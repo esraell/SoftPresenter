@@ -153,11 +153,13 @@ fn input(item: &MediaItem, name: String, state: &HomeState, now: Instant) -> Med
 fn no_picture(view: &crate::ndi_in::NdiView, item: &MediaItem) -> Option<&'static str> {
     view.media_reason(item).or_else(|| {
         let source = item.ndi_source()?;
+        if let Some(why) = view.why(source) {
+            return Some(crate::video_inputs::why_words(why));
+        }
         if view.is_stopped(source) {
             return Some(t("inputs.badge.not_sending", "Not sending"));
         }
-        (!view.looked && !view.sources.iter().any(|name| name == source))
-            .then(|| t("inputs.badge.looking", "Looking\u{2026}"))
+        (!view.looked_for(source) && !view.found(source)).then(|| t("inputs.badge.looking", "Looking\u{2026}"))
     })
 }
 

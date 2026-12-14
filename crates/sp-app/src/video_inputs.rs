@@ -1,10 +1,11 @@
-//! Video inputs: live pictures coming in over NDI, as media items. The Add Video Input tile
-//! after the strip's last tile; the window that chooses an input (one grid of cards, each with
-//! its live picture); an input's badge on its tile; and, while one is on the screens, its sound
-//! meter and its stats under the preview, in the playing video's two rows.
+//! Video inputs: live pictures coming in over NDI, or from a camera or a capture card on this
+//! computer, as media items. The Add Video Input tile after the strip's last tile; the window
+//! that chooses an input (one grid of cards, each with its live picture: the network's first,
+//! then this computer's); an input's badge on its tile; and, while one is on the screens, its
+//! sound meter and its stats under the preview, in the playing video's two rows.
 //!
-//! Receiving from capture cards and USB devices isn't built, so every input here is an NDI
-//! source.
+//! A capture input's picture comes without sound (the card's line says so). DeckLink cards'
+//! inputs, which come through their own driver, aren't built.
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use sp_engine::Show;
@@ -14,6 +15,7 @@ use crate::home::{HomeState, MediaRequest, ThumbOf};
 use crate::i18n::{t, tf};
 use crate::icons::{self, Icon};
 use crate::kit;
+use crate::ndi_in::Why;
 use crate::quick_help::Hint;
 use crate::studio::{
     LINE, MEDIA_PICTURE, RADIUS, TEXT, TEXT_DIM, TEXT_FAINT, clicked_by_pointer, fixed, fixed_semibold, paint_spaced,
@@ -52,8 +54,64 @@ pub(crate) fn none_chosen() -> &'static str {
     t("inputs.none_chosen", "No input chosen")
 }
 
-/// "NDI · STREAM-PC": how an input comes in and from where.
+/// How a capture input comes in, in a word, as its badge says it: "USB". `None` for an NDI
+/// source.
+pub(crate) fn how_words(source: &str) -> Option<&'static str> {
+    Some(match sp_model::capture_input(source)?.how {
+        "usb" => "USB",
+        "card" => t("inputs.how.card", "Card"),
+        "builtin" => t("inputs.how.builtin", "Built in"),
+        _ => t("inputs.how.other", "Camera"),
+    })
+}
+
+/// What a tile's badge says of a capture input that gives no picture.
+pub(crate) fn why_words(why: Why) -> &'static str {
+    match why {
+        Why::NotConnected => t("inputs.badge.not_connected", "Not connected"),
+        Why::NoSignal => t("inputs.no_signal", "No signal"),
+        Why::InUse => t("inputs.badge.in_use", "In use elsewhere"),
+        Why::Refused => t("inputs.badge.refused", "Not allowed"),
+        Why::Failed => t("inputs.badge.failed", "Can\u{2019}t be opened"),
+    }
+}
+
+/// Why, in a sentence, and that its picture comes back by itself: the tile's hover.
+fn why_hint(why: Why) -> &'static str {
+    match why {
+        Why::NotConnected => t(
+            "inputs.tile.not_connected",
+            "It isn\u{2019}t connected to this computer now. The tile shows it again by itself as soon as it is plugged in.",
+        ),
+        Why::NoSignal => t(
+            "inputs.tile.no_signal",
+            "Nothing is coming in on it now. The tile shows its picture by itself as soon as there is one.",
+        ),
+        Why::InUse => t(
+            "inputs.tile.in_use",
+            "Another program is using it. Close it there, and the tile shows its picture by itself.",
+        ),
+        Why::Refused if cfg!(target_os = "macos") => t(
+            "inputs.tile.refused.mac",
+            "SoftPresenter isn\u{2019}t allowed to use the camera. Allow it in System Settings, under Privacy & Security, Camera; the tile then shows its picture by itself.",
+        ),
+        Why::Refused => t(
+            "inputs.tile.refused.windows",
+            "Windows doesn\u{2019}t let apps use the camera. Allow it in Settings, under Privacy & security, Camera; the tile then shows its picture by itself.",
+        ),
+        Why::Failed => t(
+            "inputs.tile.failed",
+            "It can\u{2019}t be opened; the log says why. The tile shows its picture by itself once it can.",
+        ),
+    }
+}
+
+/// "NDI · STREAM-PC": how an input comes in and from where. A capture input is on this
+/// computer, and the line says how it is connected and which device: "USB · USB Capture HDMI".
 pub(crate) fn comes_from(source: &str) -> String {
+    if let Some(how) = how_words(source) {
+        return format!("{how} \u{b7} {}", ndi_short_name(source));
+    }
     match ndi_computer(source) {
         Some(computer) => format!("NDI \u{b7} {computer}"),
         None => "NDI".to_owned(),
@@ -104,6 +162,14 @@ pub(crate) fn badge(view: &crate::ndi_in::NdiView, item: &sp_model::MediaItem) -
     let settings = item.ndi.as_ref()?;
     let dark = |words: &str| Some((words.to_owned(), false));
     let Some(source) = item.ndi_source() else { return dark(none_chosen()) };
+    if let Some(how) = how_words(source) {
+        // A camera or a capture card on this computer: nothing to install, and no sound.
+        return match view.why(source) {
+            Some(why) => dark(why_words(why)),
+            None if !view.devices_looked => dark(t("inputs.badge.looking", "Looking\u{2026}")),
+            None => Some((how.to_owned(), true)),
+        };
+    }
     if view.not_installed() {
         return dark(t("inputs.badge.not_installed", "NDI not installed"));
     }
@@ -131,6 +197,9 @@ pub(crate) fn dark_hint(view: &crate::ndi_in::NdiView, item: &sp_model::MediaIte
     let Some(source) = item.ndi_source() else {
         return Some(t("inputs.tile.none_chosen", "No input chosen. Click to choose one."));
     };
+    if crate::ndi_in::is_capture(source) {
+        return view.why(source).map(why_hint);
+    }
     if view.not_installed() {
         return Some(t(
             "inputs.tile.not_installed",
@@ -251,7 +320,7 @@ pub(crate) fn add_tile(ui: &egui::Ui, state: &mut HomeState, tile: Rect) {
     let name = spaced_within(ui, &words.to_uppercase(), fixed(12.0), ink, 0.6, label.width());
     painter.with_clip_rect(label).galley(pos2(label.min.x, label.center().y - name.size().y / 2.0), name, ink);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
-    let hint = t("inputs.add_tile.hint", "Add a live video input: a camera or computer sending over NDI.");
+    let hint = add_hint();
     if response.hint(hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         state.choosing_input = Some(Choosing { item: None });
     }
@@ -274,6 +343,14 @@ pub(crate) fn card_key(source: &str) -> Uuid {
 /// What a card of the window goes by.
 pub(crate) fn card_id(source: &str) -> egui::Id {
     egui::Id::unique(("video input card", source))
+}
+
+/// What the Add Video Input tile and key say on hover.
+pub(crate) fn add_hint() -> &'static str {
+    t(
+        "inputs.add_tile.hint.all",
+        "Add a live video input: a camera or computer sending over NDI, or a camera or capture card on this computer.",
+    )
 }
 
 /// The window's own name among the toolkit's windows.
@@ -366,9 +443,9 @@ pub fn window(
 /// What the foot says: nothing with no inputs (the middle says it), else that it is still
 /// looking, or that new inputs show by themselves.
 fn foot_words(view: &crate::ndi_in::NdiView) -> Option<&'static str> {
-    if view.sources.is_empty() {
+    if view.inputs().next().is_none() {
         None
-    } else if !view.looked {
+    } else if !view.looked && !view.unavailable() {
         Some(t("inputs.window.looking", "Still looking on the network\u{2026}"))
     } else {
         Some(t("inputs.window.foot", "New inputs show here by themselves"))
@@ -388,8 +465,8 @@ fn window_body(
     let now = item.and_then(sp_model::MediaItem::ndi_source);
     // Its input is gone: said at the top.
     if let (Some(item), Some(source)) = (item, now)
-        && !state.ndi.not_installed()
-        && (state.ndi.is_stopped(source) || (state.ndi.looked && !state.ndi.sources.iter().any(|name| name == source)))
+        && !state.ndi.unavailable_for(source)
+        && state.ndi.gone(source)
     {
         let line = Rect::from_min_size(pos2(room.min.x, top), vec2(room.width(), 37.0));
         quiet_plate(ui.painter(), line);
@@ -400,15 +477,22 @@ fn window_body(
         let at = pos2(line.min.x + 38.0, line.center().y - name.size().y / 2.0);
         let after = at.x + name.size().x;
         ui.painter().galley(at, name, TEXT);
-        let rest = t(
-            "inputs.window.lost",
-            ": it isn\u{2019}t sending now. The tile shows it again as soon as it is back; or choose another.",
-        );
+        let rest = if crate::ndi_in::is_capture(source) {
+            t(
+                "inputs.window.lost.capture",
+                ": it gives no picture now. The tile shows it again as soon as it is back; or choose another.",
+            )
+        } else {
+            t(
+                "inputs.window.lost",
+                ": it isn\u{2019}t sending now. The tile shows it again as soon as it is back; or choose another.",
+            )
+        };
         let rest = spaced_within(ui, rest, egui::FontId::proportional(13.0), TEXT_DIM, 0.0, line.max.x - 12.0 - after);
         ui.painter().galley(pos2(after, line.center().y - rest.size().y / 2.0), rest, TEXT_DIM);
         top = line.max.y + PART_GAP;
     }
-    let sources = state.ndi.sources.clone();
+    let sources: Vec<String> = state.ndi.inputs().cloned().collect();
     let not_installed = state.ndi.not_installed();
     let line_tall = if not_installed { 44.0 + PART_GAP } else { 0.0 };
     let mut picked = None;
@@ -419,8 +503,10 @@ fn window_body(
         } else {
             t("inputs.window.none.looking", "Looking for video inputs\u{2026}")
         };
-        let under =
-            t("inputs.window.none.under", "A camera or computer sending over NDI shows here as soon as it is there.");
+        let under = t(
+            "inputs.window.none.under.all",
+            "A camera or computer sending over NDI, a capture card or a USB capture device shows here as soon as it is there.",
+        );
         let head = ui.painter().layout_no_wrap(head.to_owned(), semibold(15.0), TEXT);
         // Each of its lines is centred, as the heading over it is.
         let mut under =
@@ -569,8 +655,14 @@ fn card(ui: &mut egui::Ui, rect: Rect, source: &str, texture: Option<egui::Textu
         hint.push(' ');
         hint.push_str(t("inputs.card.in_strip.hint", "A tile in the strip shows it already."));
     }
+    if crate::ndi_in::is_capture(source) {
+        hint.push(' ');
+        hint.push_str(t("inputs.card.picture_only.hint", "Its picture comes without its sound."));
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    response.full_name_and_hint(hint, cut.then_some(source)).clicked()
+    // An NDI source's whole name has its computer's too; a device's is the name already.
+    let whole = if crate::ndi_in::is_capture(source) { name } else { source };
+    response.full_name_and_hint(hint, cut.then_some(whole)).clicked()
 }
 
 /// A video input on the screens, as the rows under the preview show it.
@@ -605,7 +697,7 @@ pub enum Signal {
 
 impl Signal {
     pub fn of(view: &crate::ndi_in::NdiView, source: &str, has_picture: bool) -> Signal {
-        if view.unavailable() || view.is_stopped(source) {
+        if view.unavailable_for(source) || view.is_stopped(source) {
             Signal::Gone
         } else if has_picture {
             Signal::Live
@@ -657,7 +749,9 @@ const VOLUME_ROW: f32 = 20.0;
 /// fill are left out: no Network (NDI has no call that measures it), no Colour (a capture
 /// card's row), and nothing counted while there is no picture.
 pub(crate) fn stat_rows(live: &Live) -> Vec<(&'static str, String)> {
-    let mut rows = vec![(t("inputs.stats.source", "Source"), live.source.clone())];
+    // An NDI source by its whole name, its computer's too; a device by its own.
+    let source = if crate::ndi_in::is_capture(&live.source) { name_of(&live.source) } else { &live.source };
+    let mut rows = vec![(t("inputs.stats.source", "Source"), source.to_owned())];
     let signal = match (live.signal, live.stream.size) {
         (Signal::Live, Some((wide, tall))) => match live.stream.rate {
             Some((n, d)) => tf(
@@ -1001,6 +1095,90 @@ mod tests {
         assert_eq!((state.choosing_input, state.media_request.clone()), (None, None));
     }
 
+    /// This computer's cameras and capture cards are cards in the same grid, after the
+    /// network's; each says how it is connected and which device it is; and one click
+    /// adds a tile named after the device. With NDI not installed they still show.
+    #[test]
+    fn this_computers_devices_are_cards_after_the_networks_and_one_click_adds_a_tile() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let show = Show::new(Vec::new());
+            let usb = sp_model::capture_source("usb", "USB Capture HDMI", "usb id");
+            let card_in = sp_model::capture_source("card", "Capture Card 4K", "card id");
+            let devices = vec![usb.clone(), card_in.clone()];
+            let view = NdiView { devices: devices.clone(), devices_looked: true, ..found(&["STREAM-PC (Camera 1)"]) };
+            assert_eq!(view.inputs().collect::<Vec<_>>(), ["STREAM-PC (Camera 1)", usb.as_str(), card_in.as_str()]);
+            let mut state = open(view, None);
+            let drawn = settled(&ctx, &show, &mut state);
+            for words in [
+                "CAMERA 1",
+                "NDI \u{b7} STREAM-PC",
+                "USB CAPTURE HDMI",
+                "USB \u{b7} USB Capture HDMI",
+                "Card \u{b7} Capture Card 4K",
+            ] {
+                assert!(drawn.words.iter().any(|said| said == words), "{words}: {:?}", drawn.words);
+            }
+            // In the grid's order: the network's, then this computer's.
+            let x = |source: &str| ctx.read_response(card_id(source)).expect("its card").rect.min.x;
+            assert!(x("STREAM-PC (Camera 1)") < x(&usb) && x(&usb) < x(&card_in));
+            let card = ctx.read_response(card_id(&usb)).expect("its card").rect;
+            for events in crate::studio::tests::click_frames(card.center(), egui::PointerButton::Primary) {
+                frame(&ctx, &show, &mut state, events);
+            }
+            assert_eq!(state.media_request, Some(MediaRequest::AddInput(usb.clone())));
+            assert_eq!(state.choosing_input, None, "the window closed");
+            let settings = sp_model::NdiMedia { source: Some(usb.clone()), muted: false };
+            assert_eq!(crate::media::NdiEntry::usual_name(&settings), "USB Capture HDMI");
+
+            // NDI not installed: the devices still show, over the line that says so.
+            let mut state = open(NdiView { devices, devices_looked: true, ..not_installed() }, None);
+            let drawn = settled(&ctx, &show, &mut state);
+            for words in ["USB CAPTURE HDMI", "Install NDI\u{2026}", "NEW INPUTS SHOW HERE BY THEMSELVES"] {
+                assert!(drawn.words.iter().any(|said| said == words), "{words}: {:?}", drawn.words);
+            }
+            // Nothing at all: what could show here, capture devices among them.
+            let mut state = open(found(&[]), None);
+            let drawn = settled(&ctx, &show, &mut state);
+            assert!(
+                drawn.words.iter().any(|said| said.contains("a capture card or a USB capture device")),
+                "{:?}",
+                drawn.words
+            );
+
+            // A tile whose device was taken out, opened to change it: the line at the top.
+            let mut show = Show::new(Vec::new());
+            let tile = input("Pulpit camera", Some(&usb));
+            let id = tile.id;
+            show.add_media(tile);
+            let mut state = open(NdiView { devices_looked: true, ..found(&["STREAM-PC (Camera 1)"]) }, Some(id));
+            let drawn = settled(&ctx, &show, &mut state);
+            assert!(drawn.words.iter().any(|said| said.starts_with(": it gives no picture now.")), "{:?}", drawn.words);
+        });
+    }
+
+    /// A capture input is picture only: where an NDI source says its computer it says its device,
+    /// its tile's badge never says muted, and under the preview it reads as its device.
+    #[test]
+    fn a_capture_input_says_it_is_picture_only() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let usb = sp_model::capture_source("usb", "USB Capture HDMI", "usb id");
+            assert_eq!(comes_from(&usb), "USB \u{b7} USB Capture HDMI");
+            assert_eq!(comes_from(&sp_model::capture_source("builtin", "Camera", "x")), "Built in \u{b7} Camera");
+            assert_eq!(comes_from(&sp_model::capture_source("other", "Virtual", "x")), "Camera \u{b7} Virtual");
+            assert_eq!(name_of(&usb), "USB Capture HDMI");
+            let mut item = input("USB Capture HDMI", Some(&usb));
+            let view = NdiView { devices: vec![usb.clone()], devices_looked: true, ..NdiView::default() };
+            assert_eq!(badge(&view, &item), Some(("USB".to_owned(), true)));
+            item.ndi.as_mut().expect("an input").muted = true;
+            assert_eq!(badge(&view, &item), Some(("USB".to_owned(), true)), "it has no sound to mute");
+            assert_eq!(Signal::of(&view, &usb, true), Signal::Live);
+            let stopped = NdiView { stopped: vec![usb.clone()], ..view };
+            assert_eq!(Signal::of(&stopped, &usb, true), Signal::Gone);
+        });
+    }
+
     #[test]
     fn a_source_already_in_the_strip_has_a_tick_and_a_tiles_own_is_the_one_changed() {
         let ctx = egui::Context::default();
@@ -1167,6 +1345,7 @@ mod tests {
                 rate: Some((60000, 1001)),
                 pictures: Some((180, 0)),
                 sound: Some((2, 48000)),
+                format: None,
             },
             meter: Meter::default(),
         }

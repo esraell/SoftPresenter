@@ -444,6 +444,8 @@
   "notices.ndi.only_wifi": "NDI va por Wi-Fi, lo que puede hacer que el vídeo vaya a tirones o pierda fotogramas. Una conexión de red por cable es más estable.",
   "notices.ndi.wifi_and_wired": "Este ordenador está conectado por Wi-Fi y por cable, así que NDI puede ir por Wi-Fi. Esto puede hacer que el vídeo vaya a tirones o pierda fotogramas. Si los demás ordenadores que usan NDI también están en la red por cable, desactivar el Wi-Fi hace que NDI vaya por el cable.",
   "notices.ndi.stopped": "La fuente NDI {source} dejó de enviar. Sus diapositivas se muestran sin ella hasta que vuelva.",
+  "notices.capture.stopped": "{source} dejó de dar imagen. Las pantallas se muestran sin ella hasta que vuelva.",
+  "notices.capture.no_picture": "{source} no ha dado ninguna imagen en dos segundos, así que las pantallas han seguido sin ella. Aparecerá en cuanto llegue una imagen.",
   "notices.ndi.no_picture": "La fuente NDI {source} no ha enviado ninguna imagen en dos segundos, así que las pantallas han seguido sin ella. Aparecerá en cuanto llegue una imagen.",
   "notices.ask.allow": "Permitir",
   "notices.ask.dont_allow": "No permitir",

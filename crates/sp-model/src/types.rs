@@ -376,14 +376,52 @@ impl NdiQuality {
 }
 
 /// The name of an NDI source without its computer's: `Camera 1` of `STREAM-PC (Camera 1)`. A name
-/// not in that shape is its own.
+/// not in that shape is its own. A capture input's ([`capture_source`]) is its device's name.
 pub fn ndi_short_name(source: &str) -> &str {
+    if let Some(input) = capture_input(source) {
+        return input.name;
+    }
     ndi_parts(source).map_or(source, |(_, short)| short)
 }
 
-/// The computer of an NDI source's name: `STREAM-PC` of `STREAM-PC (Camera 1)`.
+/// The computer of an NDI source's name: `STREAM-PC` of `STREAM-PC (Camera 1)`. A capture
+/// input has none: it is on this computer.
 pub fn ndi_computer(source: &str) -> Option<&str> {
+    if capture_input(source).is_some() {
+        return None;
+    }
     ndi_parts(source).map(|(computer, _)| computer)
+}
+
+/// What the source of a capture input (a camera or a capture card on this computer) starts
+/// with, and what its parts are apart by. It is no NDI source's name: NDI names hold no such
+/// character.
+const CAPTURE: &str = "\u{1}capture\u{1}";
+
+/// A capture input, as its source says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureInput<'a> {
+    /// How its device is connected: `usb`, `card`, `builtin` or `other`.
+    pub how: &'a str,
+    /// Its device's name, as the system gives it: "USB Capture HDMI".
+    pub name: &'a str,
+    /// What the system knows its device by. A USB device's may change with the socket it is
+    /// plugged into; its name then finds it.
+    pub id: &'a str,
+}
+
+/// The source of a capture input: a video input's source is one string everywhere (a media
+/// item's, the name its pictures are kept under), and this one says it is a device on this
+/// computer, and which.
+pub fn capture_source(how: &str, name: &str, id: &str) -> String {
+    let clean = |part: &str| part.replace('\u{1}', " ");
+    format!("{CAPTURE}{}\u{1}{}\u{1}{}", clean(how), clean(name), clean(id))
+}
+
+/// A source as a capture input, if it is one.
+pub fn capture_input(source: &str) -> Option<CaptureInput<'_>> {
+    let mut parts = source.strip_prefix(CAPTURE)?.splitn(3, '\u{1}');
+    Some(CaptureInput { how: parts.next()?, name: parts.next()?, id: parts.next()? })
 }
 
 /// An NDI source's name as its computer's and its own: the source's is in the brackets that close
@@ -2263,6 +2301,24 @@ mod ndi_name_tests {
         for own in ["Cam (1) left", "(Camera 1)", "PC(Camera 1)", "PC (Cam) 2)"] {
             assert_eq!((ndi_short_name(own), ndi_computer(own)), (own, None), "{own}");
         }
+    }
+
+    #[test]
+    fn a_capture_inputs_source_says_how_it_is_connected_its_name_and_which_device() {
+        let source = capture_source("usb", "USB Capture HDMI (2)", r"\\?\usb#vid_2935&pid_0006#5&1#{e5323777}\global");
+        let input = capture_input(&source).expect("a capture input");
+        assert_eq!((input.how, input.name), ("usb", "USB Capture HDMI (2)"));
+        assert_eq!(input.id, r"\\?\usb#vid_2935&pid_0006#5&1#{e5323777}\global");
+        // Its name is its device's, whole, and it has no computer: it is on this one.
+        assert_eq!((ndi_short_name(&source), ndi_computer(&source)), ("USB Capture HDMI (2)", None));
+        // No NDI source is one, nor a mirrored screen's.
+        for other in ["STREAM-PC (Camera 1)", "capture", "\u{1}mirror", ""] {
+            assert_eq!(capture_input(other), None, "{other:?}");
+        }
+        // It survives being saved and read.
+        let saved = serde_json::to_string(&NdiMedia { source: Some(source.clone()), muted: false }).unwrap();
+        let read: NdiMedia = serde_json::from_str(&saved).unwrap();
+        assert_eq!(read.source.as_deref(), Some(source.as_str()));
     }
     #[test]
     fn start_when_shown_is_one_start_action_for_the_timer_and_nothing_else() {

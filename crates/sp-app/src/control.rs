@@ -2524,7 +2524,11 @@ impl crate::App {
         let next = live.and(self.show.upcoming()).map(|at| at.slide + 1);
         let live_media = self.show.live_media().and_then(|at| self.show.media().get(at));
         let media = live_media.map(|item| item.name.clone());
-        let ndi_source = live_media.and_then(sp_model::MediaItem::ndi_source);
+        // An NDI source by its whole network name; a camera or a capture card of this computer
+        // by its device's name.
+        let ndi_source = live_media
+            .and_then(sp_model::MediaItem::ndi_source)
+            .map(|source| if crate::ndi_in::is_capture(source) { sp_model::ndi_short_name(source) } else { source });
         let now = std::time::Instant::now();
         let media_seconds_left =
             token.then(|| self.media_countdown(now)?.reading(now).map(|(seconds, _)| seconds)).flatten();

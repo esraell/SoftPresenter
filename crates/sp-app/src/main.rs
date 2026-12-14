@@ -3681,6 +3681,8 @@ struct App {
     /// (`video_inputs::counting_since`), and when its meter was last read.
     ndi_media_since: Option<video_inputs::Counting>,
     ndi_meter_at: Option<Instant>,
+    /// When the log last said how long the capture input on the screens takes on its way in.
+    capture_delay_at: Option<Instant>,
     /// `sp_render::ndi_changes` as the editor's picture was last drawn for it, and when.
     ndi_seen: u64,
     ndi_drawn: Option<Instant>,
@@ -5705,7 +5707,8 @@ impl App {
             .filter(|item| running.home_state.ndi_media_tiles.contains(&item.id))
             .filter_map(|item| item.ndi_source().map(str::to_owned))
             .collect();
-        let previews = ndi_in::previews(previews, cards.then_some(running.home_state.ndi.sources.as_slice()));
+        let offered: Vec<String> = running.home_state.ndi.inputs().cloned().collect();
+        let previews = ndi_in::previews(previews, cards.then_some(offered.as_slice()));
         if std::mem::take(&mut running.home_state.ndi.look_again) {
             self.ndi.look_again();
         }
@@ -5737,6 +5740,9 @@ impl App {
             running.home_window.request_redraw();
         }
         running.home_state.ndi = view;
+        // What the screens show: the boxes' sources, and the Media layer's own (the operator is
+        // told when that one stops, as when a box's does).
+        ndi_in::want_media(live.as_deref(), &mut shown);
         for source in report.notices_for(&shown) {
             applog::event("ndi", &format!("{} stopped sending", sp_model::ndi_short_name(source)));
             running.home_state.notices.trouble(ndi_in::stopped_notice(source));
@@ -5747,6 +5753,9 @@ impl App {
         }
         for source in &report.dropped {
             applog::event("ndi", &format!("no longer receiving {}", sp_model::ndi_short_name(source)));
+        }
+        for (source, why) in &report.failed {
+            applog::event("capture", &format!("{} can't be opened: {why}", sp_model::ndi_short_name(source)));
         }
         report
     }
@@ -5762,8 +5771,8 @@ impl App {
             return;
         }
         let view = &running.home_state.ndi;
-        self.ndi_card_pictures.retain(|source, _| view.sources.contains(source) && !view.is_stopped(source));
-        for source in &view.sources {
+        self.ndi_card_pictures.retain(|source, _| view.inputs().any(|have| have == source) && !view.is_stopped(source));
+        for source in view.inputs() {
             if let Some(new) = self.ndi.thumbnail(source).filter(|_| !view.is_stopped(source))
                 && self.ndi_card_pictures.get(source).is_none_or(|old| !old.same_as(&new))
             {
@@ -5785,6 +5794,7 @@ impl App {
         let Some((item, source, muted)) = on else {
             self.ndi_media_since = None;
             self.ndi_meter_at = None;
+            self.capture_delay_at = None;
             if running.home_state.input_live.take().is_some() {
                 running.home_window.request_redraw();
             }
@@ -5813,6 +5823,21 @@ impl App {
         let open = state.input_stats_open && in_sight;
         let stream = if open { self.ndi.stream(&source).unwrap_or_default() } else { ndi_in::Stream::default() };
         let seconds = since.filter(|_| open).map_or(0, |since| now.saturating_duration_since(since).as_secs());
+        // A camera's or a capture card's way in, for the log: every ten seconds while it is on
+        // the screens (the screens' thread says the whole way, to the windows).
+        if ndi_in::is_capture(&source)
+            && self.capture_delay_at.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(10))
+        {
+            let first = self.capture_delay_at.replace(now).is_none();
+            let delay = self.ndi.take_delay(&source);
+            if let Some(words) = delay.words().filter(|_| !first) {
+                let shape = self.ndi.stream(&source).unwrap_or_default();
+                let size = shape.size.map_or(String::new(), |(wide, tall)| format!(" {wide} \u{d7} {tall}"));
+                let format = shape.format.unwrap_or("");
+                let name = sp_model::ndi_short_name(&source);
+                applog::event("capture", &format!("\u{201c}{name}\u{201d}{size} {format}: {words}"));
+            }
+        }
         let live = video_inputs::Live { item, source, muted, signal, since, seconds, stream, meter };
         if state.input_live.as_ref() != Some(&live) {
             running.home_state.input_live = Some(live);
@@ -17905,6 +17930,7 @@ fn main() -> ExitCode {
         ndi_card_pictures: std::collections::HashMap::new(),
         ndi_media_since: None,
         ndi_meter_at: None,
+        capture_delay_at: None,
         ndi_seen: 0,
         ndi_drawn: None,
         voxlive,

@@ -444,6 +444,8 @@
   "notices.ndi.only_wifi": "NDI läuft über WLAN. Dadurch kann das Video ruckeln oder einzelne Bilder können ausfallen. Eine Verbindung per Netzwerkkabel ist stabiler.",
   "notices.ndi.wifi_and_wired": "Dieser Computer ist per WLAN und per Kabel mit dem Netzwerk verbunden. NDI kann daher über WLAN laufen, wodurch das Video ruckeln oder einzelne Bilder verlieren kann. Wenn die anderen NDI-Computer ebenfalls am Kabelnetz hängen, schalten Sie WLAN aus, damit NDI über Kabel läuft.",
   "notices.ndi.stopped": "Die NDI-Quelle {source} sendet nicht mehr. Folien damit werden ohne sie gezeigt, bis sie zurück ist.",
+  "notices.capture.stopped": "{source} liefert kein Bild mehr. Die Bildschirme werden ohne es gezeigt, bis es zurück ist.",
+  "notices.capture.no_picture": "{source} hat innerhalb von zwei Sekunden kein Bild geliefert. Deshalb machen die Bildschirme ohne es weiter. Es erscheint, sobald ein Bild ankommt.",
   "notices.ndi.no_picture": "Die NDI-Quelle {source} hat innerhalb von zwei Sekunden kein Bild gesendet. Deshalb machen die Bildschirme ohne sie weiter. Sie erscheint, sobald ein Bild ankommt.",
   "notices.ask.allow": "Erlauben",
   "notices.ask.dont_allow": "Nicht erlauben",

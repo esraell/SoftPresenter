@@ -3230,6 +3230,76 @@ fn a_followed_folders_new_mp4_held_up_leaves_the_mp4_playing_going_round() {
     quitted.assert_clean(&run);
 }
 
+/// A camera or a capture card of this computer, from end to end, with a made-up device (a
+/// moving pattern, thirty times a second): its tile, set in the bin's file, is shown on the
+/// Media layer; its pictures reach the screen's window, and the log says how long they take
+/// from being taken; taken out, it can't be shown and says why; plugged in again, it shows by
+/// itself. No real camera is listed or opened: a test copy opens none.
+#[test]
+fn a_capture_device_shows_is_timed_goes_missing_and_comes_back() {
+    let Some(run) = Run::new("a_capture_device_shows_is_timed_goes_missing_and_comes_back") else { return };
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e01","name":"Room","output":"window"}]}"#;
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let source = sp_model::capture_source("usb", "Pretend Capture", "pretend:Pretend Capture");
+    let saved = serde_json::json!({
+        "entries": [],
+        "ndi": [{"id": sp_model::Uuid::new_v4(), "position": 0, "source": source}]
+    });
+    std::fs::write(run.data.join("media.json"), saved.to_string()).expect("the bin's file");
+    let copy = run.start(&[("SOFTPRESENTER_PRETEND_CAPTURE", "Pretend Capture")]);
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Pretend Capture"]));
+    copy.ok(&["media", "show", "Pretend Capture"]);
+    assert_eq!(copy.status()["media_ndi_source"], "Pretend Capture", "its device's name, not how it is kept");
+    let from = wait_for_log(&run, 0, "receiving Pretend Capture", Duration::from_secs(15));
+    // The delay, from a picture being taken to the screen's window having it: said every ten
+    // seconds while it shows, with the way in (to the program, and made ready) beside it.
+    let at = wait_for_log(&run, from, "taken to on the screens", Duration::from_secs(40));
+    let log = run.log();
+    let line = log[at..].lines().next().expect("the line");
+    let pictures: u32 =
+        line.rsplit(", ").next().and_then(|said| said.strip_suffix(" pictures")?.parse().ok()).expect(line);
+    assert!(pictures >= 1, "{line}");
+    let ready = wait_for_log(&run, from, "made ready in", Duration::from_secs(15));
+    say(&format!("a made-up capture device, to the screen: {line}"));
+    say(&format!("its way in: {}", run.log()[ready..].lines().next().unwrap_or_default()));
+    wait_for_log(&run, from, "1280 \u{d7} 720 YUY2", Duration::from_secs(1));
+
+    // Taken out: its picture stops, the operator is told, and it can't be shown meanwhile.
+    let says = run.data.join("pretend-capture");
+    std::fs::create_dir_all(&says).expect("the made-up device's folder");
+    std::fs::write(says.join("Pretend Capture.unplugged"), "").expect("unplugged");
+    let told = Instant::now();
+    while !copy.ok(&["notices"]).data.to_string().contains("Pretend Capture\u{201d} stopped giving a picture") {
+        assert!(told.elapsed() < Duration::from_secs(20), "no notice that it stopped{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    copy.ok(&["clear", "media"]);
+    let refused = Instant::now();
+    loop {
+        let reply = run.sp(&["media", "show", "Pretend Capture"]);
+        if !reply.ok && reply.text.contains("Not connected to this computer") {
+            break;
+        }
+        assert!(refused.elapsed() < Duration::from_secs(20), "shown though taken out: {}{}", reply.text, run.context());
+        copy.ok(&["clear", "media"]);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // Plugged in again: it is found by itself, and shows.
+    std::fs::remove_file(says.join("Pretend Capture.unplugged")).expect("plugged in again");
+    let back = Instant::now();
+    while !run.sp(&["media", "show", "Pretend Capture"]).ok {
+        assert!(back.elapsed() < Duration::from_secs(20), "never back{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let from = run.log().len();
+    wait_for_log(&run, from.saturating_sub(400), "receiving Pretend Capture", Duration::from_secs(15));
+    copy.ok(&["clear", "media"]);
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+}
+
 #[test]
 fn ndi_media_status_clear_and_playlist_picture_time() {
     let Some(run) = Run::new("ndi_media_status_clear_and_playlist_picture_time") else { return };

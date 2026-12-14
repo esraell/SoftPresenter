@@ -504,6 +504,8 @@ struct NdiTiming {
     receiving: bool,
     /// The app says the source isn't there (not on the network, or not answering).
     missing: bool,
+    /// When its newest picture was taken, for a source that says ([`show_taken`]).
+    taken: Option<Instant>,
 }
 
 static NDI: Mutex<Option<HashMap<String, NdiTiming>>> = Mutex::new(None);
@@ -534,6 +536,13 @@ fn ndi_visible(last: Instant, back: Option<(Instant, f32)>, now: Instant) -> f32
 /// An NDI source's newest picture, as its receiver's thread hands it over: every box showing the
 /// source shows it from now on. Says the source is sending, and that the screens must draw again.
 pub fn show_ndi(source: &str, picture: Picture) {
+    show_taken(source, picture, None);
+}
+
+/// [`show_ndi`], for a source that knows when its picture was taken (a camera or a capture card
+/// on this computer): whoever shows the picture can then say how long it took to reach a
+/// screen ([`ndi_taken`]).
+pub fn show_taken(source: &str, picture: Picture, taken: Option<Instant>) {
     show_picture(&ndi_key(source), picture);
     let now = Instant::now();
     if let Ok(mut all) = NDI.lock() {
@@ -546,9 +555,36 @@ pub fn show_ndi(source: &str, picture: Picture) {
         let revision = next_ndi_revision();
         all.insert(
             source.to_owned(),
-            NdiTiming { revision, has_picture: true, last: now, back, receiving, missing: false },
+            NdiTiming { revision, has_picture: true, last: now, back, receiving, missing: false, taken },
         );
     }
+    // Whoever draws the screens is told at once, so the picture doesn't wait for its next look.
+    if taken.is_some() {
+        let came = ON_TAKEN.lock().ok().and_then(|came| came.clone());
+        if let Some(came) = came {
+            came();
+        }
+    }
+}
+
+/// Called with each picture shown with the moment it was taken ([`show_taken`]), on the thread
+/// that shows it: it should only wake whoever draws.
+static ON_TAKEN: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+/// Has `came` called whenever a camera's or a capture card's new picture is there
+/// ([`show_taken`]). Set by the thread that draws the screens; one started later takes its place.
+pub fn on_taken_picture(came: impl Fn() + Send + Sync + 'static) {
+    if let Ok(mut on_taken) = ON_TAKEN.lock() {
+        *on_taken = Some(std::sync::Arc::new(came));
+    }
+}
+
+/// When a source's newest picture was taken, and which picture that is (a number that changes
+/// with each one); `None` for a source that doesn't say, or has none.
+pub fn ndi_taken(source: &str) -> Option<(u64, Instant)> {
+    let all = NDI.lock().ok()?;
+    let timing = all.as_ref()?.get(source)?;
+    Some((timing.revision, timing.taken?))
 }
 
 /// Says whether the app is receiving a source now, and whether it knows the source isn't there.
@@ -567,6 +603,7 @@ pub fn set_ndi_receiving(source: &str, receiving: bool, missing: bool) {
             back: None,
             receiving: false,
             missing: false,
+            taken: None,
         });
         starts = receiving && !timing.receiving;
         let stops = timing.receiving && !receiving;

@@ -23,6 +23,9 @@ use sp_render::{
 /// How often a playing video is looked at for a new picture: more often than any video's
 /// frame rate.
 const VIDEO_POLL: Duration = Duration::from_millis(8);
+/// Whether the screens' thread has been told of a capture input's new picture and hasn't taken
+/// the message yet: no second one is sent meanwhile.
+static INPUT_PICTURE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// How often a video that has given no new picture for a second (paused, or ended and left on
 /// screen) is looked at: a picture after it starts again is at most this late.
 const VIDEO_IDLE_POLL: Duration = Duration::from_millis(50);
@@ -457,6 +460,8 @@ pub enum OutputMsg {
     /// (`sp_render::draw_kept_only`): what was drawn without it is drawn again with it, as
     /// `Output::picture_read` says, which never cuts a fade short.
     PictureRead,
+    /// A capture input's new picture has come (`sp_render::on_taken_picture`): looked for now.
+    InputPicture,
     /// Send a screen over NDI under this name, at this many pictures a second, or stop with
     /// `None`. Sent again with another name or rate, the source starts again with them.
     SetNdi {
@@ -1786,8 +1791,18 @@ impl OutputHandle {
             .spawn(move || {
                 // The screens never wait for the disk to take a log line.
                 crate::applog::never_wait_on_this_thread();
+                let came = wake.clone();
                 sp_render::draw_kept_only(move || {
                     let _ = wake.send(OutputMsg::PictureRead);
+                });
+                // A camera's or a capture card's new picture wakes the thread, so it is drawn at
+                // once instead of at the thread's next look. One message at a time: a thread
+                // busy drawing finds the newest picture when it comes to it.
+                INPUT_PICTURE_SAID.store(false, std::sync::atomic::Ordering::Release);
+                sp_render::on_taken_picture(move || {
+                    if !INPUT_PICTURE_SAID.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        let _ = came.send(OutputMsg::InputPicture);
+                    }
                 });
                 run(device, queue, theme, (from_ndi, rx), status, shared, waker)
             })
@@ -2733,6 +2748,8 @@ struct Output {
     /// When a video (or a box's video or NDI picture) last gave a new picture.
     video_came_at: Option<Instant>,
     ndi_pictures: NdiPictures,
+    /// How long a capture input's pictures take to reach the screens, for the log.
+    input_delay: InputDelay,
     /// Restrict a drawing from a picture poll to the inputs that changed.
     drawing_picture_changes: bool,
     video_changed: bool,
@@ -3305,6 +3322,7 @@ impl Output {
             video_moved_at: Instant::now(),
             video_came_at: None,
             ndi_pictures: NdiPictures::default(),
+            input_delay: InputDelay::default(),
             drawing_picture_changes: false,
             video_changed: false,
             preview_shown: None,
@@ -3322,6 +3340,9 @@ impl Output {
 
 /// The screens' thread's work, until the app closes (or the window's side has gone).
 fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
+    // Started, or started over after a panic that may have had the message in hand: the next
+    // capture picture says so again.
+    INPUT_PICTURE_SAID.store(false, std::sync::atomic::Ordering::Release);
     output.held.begin(Instant::now(), output.totals());
     // Started over: the video's picture now is taken before the drawing the thread asked itself
     // for, which then shows it (the player lends it again: see `Output::start_again`).
@@ -3522,6 +3543,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         // Whether a screen's window was uncovered (see `Output::uncovered`), and whether a picture
         // or a font was read (see `Output::picture_read`).
         let (mut uncovered, mut picture_read) = (false, false);
+        // Whether a capture input's new picture came.
+        let mut input_picture = false;
         while let Some(msg) = next {
             // The live preview's textures made again at another size (the operator's window
             // draws at another scale) ask for the preview alone, as another screen to look at
@@ -3542,6 +3565,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         | OutputMsg::NextPictureCame
                         | OutputMsg::Uncovered
                         | OutputMsg::PictureRead
+                        | OutputMsg::InputPicture
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
             match msg {
@@ -3632,6 +3656,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 OutputMsg::Redraw => {}
                 OutputMsg::Uncovered => uncovered = true,
                 OutputMsg::PictureRead => picture_read = true,
+                OutputMsg::InputPicture => {
+                    INPUT_PICTURE_SAID.store(false, std::sync::atomic::Ordering::Release);
+                    input_picture = true;
+                }
                 OutputMsg::SetNdi { id, name, rate } => output.set_ndi(id, name, rate),
                 OutputMsg::NdiSilent(silent) => {
                     output.ndi_silent = silent;
@@ -3798,6 +3826,12 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             if uncovered && !whole {
                 output.uncovered();
             }
+            // A capture input's picture is drawn as a look at a playing video draws one, and
+            // only where the thread would otherwise wait for that look: a fade, a build or
+            // pictures on their way back from the GPU take the newest picture themselves.
+            if input_picture && output.waits_for_video_looks() && output.take_video_picture() {
+                output.draw_video();
+            }
         } else {
             if props_cleared {
                 // The old scenes and fade textures include the prop's resolved timer text.
@@ -3830,11 +3864,78 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
 struct NdiPictures {
     seen: Vec<(u64, f32)>,
     moved: Vec<String>,
+    /// The Media layer's new picture, from a source that says when its pictures are taken (a
+    /// camera or a capture card on this computer): which picture it is, and when it was taken.
+    /// With when this thread found it. Taken once the screens have shown it
+    /// (`Output::note_input_delay`).
+    taken: Option<(u64, Instant, Instant)>,
+    /// The last picture whose way to the screens was timed.
+    timed: u64,
+}
+
+/// How often the log says how long a capture input's pictures take to reach the screens.
+const DELAY_EVERY: Duration = Duration::from_secs(10);
+
+/// How long the pictures of the video input on the Media layer took from being taken (as the
+/// device's driver stamps them; else from reaching this program) to being handed to the
+/// screens' windows, for the log: the delay a camera's picture has through this program.
+#[derive(Debug, Default)]
+struct InputDelay {
+    source: String,
+    pictures: u32,
+    sum: Duration,
+    least: Option<Duration>,
+    most: Duration,
+    /// Of that, the time until the screens' thread found each picture (its pixels made
+    /// colours, and the wait for the thread's next look).
+    found_sum: Duration,
+    said: Option<Instant>,
+}
+
+impl InputDelay {
+    /// Notes one picture's time. The line for the log, each [`DELAY_EVERY`] and when another
+    /// source takes the layer; the count starts again after it.
+    fn add(&mut self, source: &str, (found, took): (Duration, Duration), now: Instant) -> Option<String> {
+        let mut line = None;
+        if self.source != source {
+            line = self.words();
+            *self = InputDelay { source: source.to_owned(), said: Some(now), ..InputDelay::default() };
+        }
+        self.pictures += 1;
+        self.sum += took;
+        self.found_sum += found;
+        self.least = Some(self.least.map_or(took, |least| least.min(took)));
+        self.most = self.most.max(took);
+        let said = *self.said.get_or_insert(now);
+        if line.is_none() && now.saturating_duration_since(said) >= DELAY_EVERY {
+            line = self.words();
+            *self = InputDelay { source: source.to_owned(), said: Some(now), ..InputDelay::default() };
+        }
+        line
+    }
+
+    /// "“USB Capture HDMI”: taken to on the screens 14.2 ms (least 9.1, most 27.8; found by the
+    /// screens' thread after 6.0), 600 pictures".
+    fn words(&self) -> Option<String> {
+        let least = self.least?;
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        Some(format!(
+            "\u{201c}{}\u{201d}: taken to on the screens {:.1} ms (least {:.1}, most {:.1}; found by the screens\u{2019} \
+             thread after {:.1}), {} pictures",
+            sp_model::ndi_short_name(&self.source),
+            ms(self.sum) / f64::from(self.pictures),
+            ms(least),
+            ms(self.most),
+            ms(self.found_sum) / f64::from(self.pictures),
+            self.pictures
+        ))
+    }
 }
 
 impl NdiPictures {
     fn poll(&mut self, frame: &Frame) -> bool {
         self.moved.clear();
+        self.taken = None;
         if frame.ndi.is_empty() && frame.ndi_media.is_none() {
             self.seen.clear();
             return false;
@@ -3847,6 +3948,13 @@ impl NdiPictures {
             }
         }
         self.seen = seen;
+        if let Some(source) = frame.ndi_media.as_ref().filter(|source| self.changed(source))
+            && let Some((picture, taken)) = sp_render::ndi_taken(source)
+            && picture != self.timed
+        {
+            self.timed = picture;
+            self.taken = Some((picture, taken, Instant::now()));
+        }
         !self.moved.is_empty()
     }
 
@@ -5474,6 +5582,24 @@ impl Output {
         self.drawing_picture_changes = true;
         self.draw_with(false, video_drawing(steady, time_moves, self.audience_ticks()));
         self.drawing_picture_changes = false;
+        self.note_input_delay();
+    }
+
+    /// After a drawing made for new pictures: if one was a capture input's on the Media layer,
+    /// how long it took from being taken to now, when the windows have been handed it. Said
+    /// in the log every few seconds, so a slow way in is seen.
+    fn note_input_delay(&mut self) {
+        let Some((_, taken, found)) = self.ndi_pictures.taken.take() else { return };
+        let Some(source) = self.frame.ndi_media.as_ref() else { return };
+        // Only when a window was painted: with every screen dark or off, nothing was shown.
+        if self.targets.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let took = (found.saturating_duration_since(taken), now.saturating_duration_since(taken));
+        if let Some(line) = self.input_delay.add(source, took, now) {
+            crate::applog::event("capture", &line);
+        }
     }
 
     /// Draws the screens: all of them, or just those `which` takes.
@@ -6057,6 +6183,17 @@ impl Output {
     /// Takes the playing video's newest picture, if a new one has come. True when it has.
     /// How long to wait before looking at a playing video for a new picture: a refresh's
     /// worth while pictures come, longer once none has come for a second.
+    /// Whether the thread, with nothing asked of it, only waits to look at a playing video
+    /// again (see `serve`): nothing is fading, building, scrolling or on its way back.
+    fn waits_for_video_looks(&self) -> bool {
+        self.plays_video()
+            && self.fading.is_none()
+            && !self.building()
+            && !self.scrolling()
+            && !self.identify_breathing()
+            && !self.ndi_waiting()
+    }
+
     fn video_poll(&self) -> Duration {
         if self.video_moved_at.elapsed() < Duration::from_secs(1) { VIDEO_POLL } else { VIDEO_IDLE_POLL }
     }
@@ -7429,6 +7566,59 @@ mod tests {
         assert!(pictures.poll(&frame));
         assert!(pictures.changed(live));
         sp_render::forget_ndi(live);
+    }
+
+    /// The delay a camera's picture has through the program is measured: each new picture of a
+    /// capture input on the Media layer carries the moment it was taken to the screens' thread,
+    /// which times it once, after the drawing that shows it; and the log says the figures every
+    /// ten seconds. An NDI source says no such moment, so nothing is timed for it.
+    #[test]
+    fn a_capture_inputs_pictures_are_timed_from_taken_to_the_screens() {
+        let show = sp_engine::Show::new(Vec::new());
+        let mut frame = frame_of(&show, sp_model::Transition::default());
+        let mut pictures = NdiPictures::default();
+        let red = Picture::from_rgba(1, 1, vec![255, 0, 0, 255]).unwrap();
+        let camera = sp_model::capture_source("usb", "USB Capture HDMI", "delay test");
+        frame.ndi_media = Some(camera.clone());
+        let taken = Instant::now() - Duration::from_millis(12);
+        sp_render::show_taken(&camera, red.clone(), Some(taken));
+        assert!(pictures.poll(&frame));
+        let (picture, at, _) = pictures.taken.expect("the new picture's moment");
+        assert_eq!(at, taken);
+        // The same picture is timed once: a look that finds nothing new has nothing to time.
+        assert!(!pictures.poll(&frame));
+        assert_eq!(pictures.taken, None);
+        sp_render::show_taken(&camera, red.clone(), Some(taken + Duration::from_millis(33)));
+        assert!(pictures.poll(&frame));
+        assert!(pictures.taken.is_some_and(|(next, ..)| next != picture));
+        // An NDI source's pictures carry no moment.
+        let network = "PC (Delay test)";
+        frame.ndi_media = Some(network.to_owned());
+        sp_render::show_ndi(network, red);
+        assert!(pictures.poll(&frame));
+        assert_eq!(pictures.taken, None);
+        sp_render::forget_ndi(&camera);
+        sp_render::forget_ndi(network);
+
+        // The figures: the mean, the least and the most, said each ten seconds and begun again.
+        let start = Instant::now();
+        let mut delay = InputDelay::default();
+        let ms = Duration::from_millis;
+        assert_eq!(delay.add(&camera, (ms(4), ms(10)), start), None);
+        assert_eq!(delay.add(&camera, (ms(6), ms(20)), start + ms(33)), None);
+        let line = delay.add(&camera, (ms(8), ms(30)), start + DELAY_EVERY).expect("ten seconds on");
+        assert_eq!(
+            line,
+            "\u{201c}USB Capture HDMI\u{201d}: taken to on the screens 20.0 ms (least 10.0, most 30.0; found by the \
+             screens\u{2019} thread after 6.0), 3 pictures"
+        );
+        assert_eq!(delay.pictures, 0, "the count begins again");
+        // Another input taking the layer: the first one's figures are said, and its own begin.
+        assert_eq!(delay.add(&camera, (ms(3), ms(8)), start + DELAY_EVERY + ms(33)), None);
+        let other = sp_model::capture_source("usb", "Camera", "delay test 2");
+        let line = delay.add(&other, (ms(9), ms(40)), start + DELAY_EVERY + ms(66)).expect("the first one's");
+        assert!(line.starts_with("\u{201c}USB Capture HDMI\u{201d}: taken to on the screens 8.0 ms"), "{line}");
+        assert_eq!((delay.pictures, delay.most), (1, ms(40)));
     }
 
     #[test]
@@ -9537,8 +9727,8 @@ mod tests {
             changed: None,
         };
         assert!(motion.ndi_moves(id), "the source plays behind the words");
-        let new_picture = NdiPictures { seen: Vec::new(), moved: vec![camera.to_owned()] };
-        let another = NdiPictures { seen: Vec::new(), moved: vec!["PC (Wide)".to_owned()] };
+        let new_picture = NdiPictures { moved: vec![camera.to_owned()], ..NdiPictures::default() };
+        let another = NdiPictures { moved: vec!["PC (Wide)".to_owned()], ..NdiPictures::default() };
         let none = NdiPictures::default();
         let drawn_for = |video, ndi| ScreenMotion { changed: Some(Changed { video, ndi }), ..motion };
         assert!(drawn_for(false, &new_picture).ndi_moves(id), "its new picture");

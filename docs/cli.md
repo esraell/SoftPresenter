@@ -381,7 +381,10 @@ starts); open it with `playlist go` to run through the playlist.
 ## Media and video
 
 An NDI item in the media bin can be shown and cleared like other media. While it is on the
-Media layer, `sp status --json` includes its full network name in `media_ndi_source`. Media
+Media layer, `sp status --json` includes its full network name in `media_ndi_source`. A camera
+or a capture card of this computer added as a video input is shown and cleared the same way,
+and `media_ndi_source` has its device's name. `sp` neither lists the devices nor adds an input;
+that is done in the Add Video Input window. Media
 playlists use the picture time for NDI items, including any time set for the individual item.
 
 | Command | Does |

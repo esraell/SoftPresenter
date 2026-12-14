@@ -1,6 +1,12 @@
 //! Discovers NDI sources and shares one receiver per source across slide boxes, the Media
 //! layer and visible media tiles. Each receiver publishes the newest frame for the screens and
 //! hands thumbnail samples to a worker.
+//!
+//! A camera or a capture card on this computer is a video input too, and goes the same way: its
+//! source is a string of its own kind (`sp_model::capture_source`), found by `sp_capture`'s
+//! finder beside NDI's and received by `sp_capture`'s receiver in a connection here, so a tile,
+//! the Media layer, the wait for a first picture and the screens treat it as they do an NDI
+//! source. It has one stream, not a light and a full one, and no runtime to install.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -45,6 +51,61 @@ struct Signal {
     sound: Option<(usize, u32)>,
     /// The loudest sample of the left and the right channel since they were last taken.
     peaks: [f32; 2],
+    /// A capture device's own name for the pixels it sends (`YUY2`).
+    format: Option<&'static str>,
+    /// A capture device's delays, since they were last taken.
+    delay: Delay,
+}
+
+/// How long a capture device's pictures took on their way in, since last asked: from the
+/// moment its driver says each was taken to this program having it, and from there to the
+/// picture being ready for the screens (its pixels made colours).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Delay {
+    pub pictures: u32,
+    /// Those the driver stamped, and the sum and the most of their ages on arrival.
+    pub stamped: u32,
+    pub age_sum: Duration,
+    pub age_most: Duration,
+    pub ready_sum: Duration,
+    pub ready_most: Duration,
+}
+
+impl Delay {
+    fn add(&mut self, age: Option<Duration>, ready: Duration) {
+        self.pictures += 1;
+        if let Some(age) = age {
+            self.stamped += 1;
+            self.age_sum += age;
+            self.age_most = self.age_most.max(age);
+        }
+        self.ready_sum += ready;
+        self.ready_most = self.ready_most.max(ready);
+    }
+
+    /// What the log says of it: "driver to app 4.1 ms (most 9.0), made ready in 2.3 ms (most
+    /// 5.1), 300 pictures"; the first part only for a driver that stamps its pictures.
+    pub fn words(&self) -> Option<String> {
+        if self.pictures == 0 {
+            return None;
+        }
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        let mut words = String::new();
+        if self.stamped > 0 {
+            words.push_str(&format!(
+                "driver to app {:.1} ms (most {:.1}), ",
+                ms(self.age_sum) / f64::from(self.stamped),
+                ms(self.age_most)
+            ));
+        }
+        words.push_str(&format!(
+            "made ready in {:.1} ms (most {:.1}), {} pictures",
+            ms(self.ready_sum) / f64::from(self.pictures),
+            ms(self.ready_most),
+            self.pictures
+        ));
+        Some(words)
+    }
 }
 
 /// A source on the Media layer as the box under the preview says it.
@@ -58,6 +119,8 @@ pub struct Stream {
     pub pictures: Option<(u64, u64)>,
     /// The sound's channels and rate.
     pub sound: Option<(usize, u32)>,
+    /// A capture device's own name for the pixels it sends.
+    pub format: Option<&'static str>,
 }
 
 /// The loudest sample of each of a block's first two channels (one channel is both).
@@ -111,6 +174,57 @@ pub struct NdiView {
     pub stopped: Vec<String>,
     /// Asked for by the Look again button; the app takes it.
     pub look_again: bool,
+    /// The cameras and capture cards on this computer now, each as its source.
+    pub devices: Vec<String>,
+    /// This computer's devices have been looked for.
+    pub devices_looked: bool,
+    /// The capture inputs wanted that give no picture, each with why.
+    pub troubled: Vec<(String, Why)>,
+}
+
+/// Why a capture device that is wanted gives no picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// It isn't on this computer now: unplugged, or not plugged in yet.
+    NotConnected,
+    /// It is open, and nothing comes from it.
+    NoSignal,
+    /// Another program holds it.
+    InUse,
+    /// The person, or the computer's settings, doesn't let this app use cameras.
+    Refused,
+    /// It can't be opened, for a reason the log has.
+    Failed,
+}
+
+/// Whether a source is a capture input: a camera or a capture card on this computer.
+pub fn is_capture(source: &str) -> bool {
+    sp_model::capture_input(source).is_some()
+}
+
+/// A device found, as its source.
+fn device_source(device: &sp_capture::Device) -> String {
+    let how = match device.how {
+        sp_capture::How::Usb => "usb",
+        sp_capture::How::Card => "card",
+        sp_capture::How::BuiltIn => "builtin",
+        sp_capture::How::Other => "other",
+    };
+    sp_model::capture_source(how, &device.name, &device.id)
+}
+
+/// The device among `devices` (sources) that a capture input means: the one with its id; or,
+/// when none has (a USB device plugged into another socket has another id), the only one with
+/// its name, as `sp_capture::resolve` finds it.
+fn device_of<'a>(source: &str, devices: &'a [String]) -> Option<&'a str> {
+    let input = sp_model::capture_input(source)?;
+    let of = |device: &'a String| sp_model::capture_input(device).map(|its| (device.as_str(), its));
+    if let Some((device, _)) = devices.iter().filter_map(of).find(|(_, its)| its.id == input.id) {
+        return Some(device);
+    }
+    let mut named = devices.iter().filter_map(of).filter(|(_, its)| its.name == input.name);
+    let (first, _) = named.next()?;
+    named.next().is_none().then_some(first)
 }
 
 impl NdiView {
@@ -123,9 +237,55 @@ impl NdiView {
         self.not_installed || self.finder_failure.is_some()
     }
 
+    /// Whether a source can't be had at all here: an NDI source without NDI. A capture input
+    /// needs nothing installed.
+    pub fn unavailable_for(&self, source: &str) -> bool {
+        !is_capture(source) && self.unavailable()
+    }
+
+    /// Every input the window that chooses one offers: the network's first, then this
+    /// computer's.
+    pub fn inputs(&self) -> impl Iterator<Item = &String> {
+        self.sources.iter().chain(self.devices.iter())
+    }
+
+    /// Whether a source is there now: an NDI source found on the network, or a capture input
+    /// whose device is on this computer.
+    pub fn found(&self, source: &str) -> bool {
+        if is_capture(source) {
+            device_of(source, &self.devices).is_some()
+        } else {
+            self.sources.iter().any(|name| name == source)
+        }
+    }
+
+    /// Whether a source's kind has been looked for long enough to say one isn't there.
+    pub fn looked_for(&self, source: &str) -> bool {
+        if is_capture(source) { self.devices_looked } else { self.looked }
+    }
+
+    /// Why a capture input gives no picture now, if it gives none: what its receiver says, or,
+    /// with no receiver (a tile out of sight is received only once its device is found), that
+    /// its device isn't connected.
+    pub fn why(&self, source: &str) -> Option<Why> {
+        if !is_capture(source) {
+            return None;
+        }
+        let said = self.troubled.iter().find(|(name, _)| name == source).map(|(_, why)| *why);
+        said.or_else(|| (self.devices_looked && !self.found(source)).then_some(Why::NotConnected))
+    }
+
+    /// Whether a source wanted has no picture now and won't until something changes: it
+    /// stopped sending, or isn't there.
+    pub fn gone(&self, source: &str) -> bool {
+        self.is_stopped(source) || (self.looked_for(source) && !self.found(source))
+    }
+
     pub fn media_reason(&self, item: &sp_model::MediaItem) -> Option<&'static str> {
         item.ndi.as_ref()?;
         match item.ndi_source() {
+            Some(source) if is_capture(source) => (self.devices_looked && !self.found(source))
+                .then(|| t("media.capture.missing", "Not connected to this computer")),
             _ if self.not_installed => Some(t("media.ndi.not_installed", "NDI isn’t installed on this computer")),
             _ if self.finder_failure.is_some() => {
                 Some(t("media.ndi.unavailable", "NDI can’t be used on this computer"))
@@ -179,11 +339,20 @@ impl MediaWait {
         match wait.look(ready(source), now) {
             Change::Nothing => return false,
             Change::GaveUp => {
-                let text = tf(
-                    "notices.ndi.no_picture",
-                    "NDI {source} hasn’t sent a picture within two seconds, so the screens went on without it. It will show as soon as a picture arrives.",
-                    &[("source", &crate::i18n::quoted(ndi_short_name(source)))],
-                );
+                let name = crate::i18n::quoted(ndi_short_name(source));
+                let text = if is_capture(source) {
+                    tf(
+                        "notices.capture.no_picture",
+                        "{source} hasn’t given a picture within two seconds, so the screens went on without it. It will show as soon as a picture arrives.",
+                        &[("source", &name)],
+                    )
+                } else {
+                    tf(
+                        "notices.ndi.no_picture",
+                        "NDI {source} hasn’t sent a picture within two seconds, so the screens went on without it. It will show as soon as a picture arrives.",
+                        &[("source", &name)],
+                    )
+                };
                 notices.trouble(text.clone());
                 wait.notice = Some(text);
             }
@@ -206,9 +375,83 @@ impl MediaWait {
 /// The receiver only tries the lock, so a mute or source change never stalls capture.
 type AudioSlot = Arc<Mutex<Option<crate::audio::live::Writer>>>;
 
+/// What receives a source: NDI's receiver, or a capture device's.
+enum Incoming {
+    Ndi(sp_ndi::Incoming),
+    Capture(sp_capture::Incoming),
+}
+
+impl From<sp_ndi::Incoming> for Incoming {
+    fn from(incoming: sp_ndi::Incoming) -> Incoming {
+        Incoming::Ndi(incoming)
+    }
+}
+
+impl From<sp_capture::Incoming> for Incoming {
+    fn from(incoming: sp_capture::Incoming) -> Incoming {
+        Incoming::Capture(incoming)
+    }
+}
+
+/// What a receiver says of its source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Heard {
+    /// Still connecting, or open with nothing come yet.
+    Starting,
+    /// Pictures are coming.
+    Receiving,
+    /// Not there, or not usable: a capture device says why at once; an NDI source that
+    /// doesn't answer says nothing more.
+    Away(Option<Why>),
+}
+
+impl Incoming {
+    fn heard(&self) -> Heard {
+        match self {
+            Incoming::Ndi(incoming) => match incoming.state() {
+                sp_ndi::IncomingState::Starting => Heard::Starting,
+                sp_ndi::IncomingState::Receiving => Heard::Receiving,
+                sp_ndi::IncomingState::Waiting | sp_ndi::IncomingState::Failed(_) => Heard::Away(None),
+            },
+            Incoming::Capture(incoming) => Self::heard_of(&incoming.state()),
+        }
+    }
+
+    /// What a capture device's receiver says, as the app takes it.
+    fn heard_of(state: &sp_capture::State) -> Heard {
+        match state {
+            sp_capture::State::Starting | sp_capture::State::Open => Heard::Starting,
+            sp_capture::State::Receiving => Heard::Receiving,
+            sp_capture::State::NotConnected => Heard::Away(Some(Why::NotConnected)),
+            sp_capture::State::Failed(sp_capture::Problem::InUse) => Heard::Away(Some(Why::InUse)),
+            sp_capture::State::Failed(sp_capture::Problem::Refused) => Heard::Away(Some(Why::Refused)),
+            sp_capture::State::Failed(sp_capture::Problem::Other(_)) => Heard::Away(Some(Why::Failed)),
+        }
+    }
+
+    /// Why a capture device can't be opened, as the system says it, for the log.
+    fn failure(&self) -> Option<String> {
+        match self {
+            Incoming::Capture(incoming) => match incoming.state() {
+                sp_capture::State::Failed(sp_capture::Problem::Other(said)) => Some(said),
+                _ => None,
+            },
+            Incoming::Ndi(_) => None,
+        }
+    }
+
+    /// The pictures received and dropped, where the receiver counts both.
+    fn pictures(&self) -> Option<(u64, u64)> {
+        match self {
+            Incoming::Ndi(incoming) => incoming.pictures(),
+            Incoming::Capture(_) => None,
+        }
+    }
+}
+
 /// One connection, which can be replaced without losing the source's picture or status.
 struct Connection {
-    incoming: sp_ndi::Incoming,
+    incoming: Incoming,
     active: Arc<Mutex<bool>>,
     audio: Option<AudioSlot>,
 }
@@ -237,6 +480,13 @@ impl Way {
     fn of(light: bool) -> Way {
         Way { light, sound: !light }
     }
+
+    /// How `source` is received when the light stream would do (`light`). A capture device has
+    /// one stream, whatever shows it, so it is never connected again for another; and its
+    /// picture comes without sound.
+    fn for_source(source: &str, light: bool) -> Way {
+        if is_capture(source) { Way { light: false, sound: false } } else { Way::of(light) }
+    }
 }
 
 /// The Media layer's NDI sources: live, held while the next one's first picture comes, and next
@@ -258,6 +508,8 @@ struct Receiving {
     full_picture: bool,
     /// The operator has been told it stopped, and it hasn't come back.
     told: bool,
+    /// Why a capture device couldn't be opened, as last said in the log.
+    logged: Option<String>,
 }
 
 impl Receiving {
@@ -299,6 +551,8 @@ pub struct Inputs {
     thumbnails: Option<SyncSender<ThumbnailJob>>,
     sound: crate::audio::live::Live,
     sounding: Option<(sp_model::Uuid, AudioSlot)>,
+    /// Looks for this computer's cameras and capture cards, while an input is wanted or chosen.
+    devices: Option<sp_capture::Finder>,
 }
 
 /// What a look at the sources found, then at what is wanted, brought.
@@ -314,6 +568,9 @@ pub struct Report {
     pub dropped: Vec<String>,
     /// When to look again for discovered sources, or let the finder rest.
     pub discover_at: Option<Instant>,
+    /// Capture devices that couldn't be opened, each with why, as the system says it: for the
+    /// log, once for each reason.
+    pub failed: Vec<(String, String)>,
 }
 
 /// An NDI source as the menu says it: `Camera 1 · STREAM-PC`.
@@ -451,6 +708,13 @@ pub fn tag_words(source: Option<&str>, stopped: bool) -> String {
 
 /// What the operator is told when a source stops.
 pub fn stopped_notice(source: &str) -> String {
+    if is_capture(source) {
+        return tf(
+            "notices.capture.stopped",
+            "{source} stopped giving a picture. The screens show without it until it is back.",
+            &[("source", &crate::i18n::quoted(ndi_short_name(source)))],
+        );
+    }
     tf(
         "notices.ndi.stopped",
         "NDI {source} stopped sending. Its slides show without it until it is back.",
@@ -485,6 +749,19 @@ type InUse = (Vec<(String, bool)>, Vec<(String, bool)>);
 /// picture; unless a box shows it (`in_a_box`), which would blink.
 fn lets_light_picture_go(was_light: bool, light: bool, in_a_box: bool) -> bool {
     was_light && !light && !in_a_box
+}
+
+/// Whether a source being received counts as not there: a capture device that says why it is
+/// away, at once; an NDI source that doesn't answer, or isn't among those found (`listed`: it
+/// is, or the finder hasn't had its time, or it is a capture device) and isn't sending, once
+/// its grace is over. It counts the same as one that has gone quiet.
+fn is_missing(heard: &Heard, in_grace: bool, listed: bool) -> bool {
+    match heard {
+        Heard::Away(Some(_)) => true,
+        Heard::Away(None) => !in_grace,
+        Heard::Starting => !in_grace && !listed,
+        Heard::Receiving => false,
+    }
 }
 
 /// When the window looks at the finder again, while it runs and works (`looking`): often while a
@@ -525,7 +802,64 @@ fn thumbnail_worker() -> SyncSender<ThumbnailJob> {
 /// What a receiver writes as its source comes in: its thumbnails and what its stream says.
 type Kept = (Arc<Thumbnail>, Arc<Mutex<Signal>>);
 
-fn connect(source: &str, way: Way, (thumbnail, signal): &Kept, worker: SyncSender<ThumbnailJob>) -> Connection {
+/// Starts receiving a capture device: each picture wanted is made colours on the receiver's
+/// thread and handed to the screens with the moment it was taken; for a tile or a card alone,
+/// the pictures between two thumbnails pass unconverted.
+fn connect_capture(
+    source: &str,
+    input: sp_model::CaptureInput<'_>,
+    (thumbnail, signal): &Kept,
+    worker: SyncSender<ThumbnailJob>,
+) -> Connection {
+    let active = Arc::new(Mutex::new(true));
+    let enabled = Arc::clone(&active);
+    let thumbnail = Arc::clone(thumbnail);
+    let seen = Arc::clone(signal);
+    let name = source.to_owned();
+    let mut sampled: Option<Instant> = None;
+    let on_video = move |video: &sp_capture::Picture<'_>| {
+        let due = sampled.is_none_or(|at| video.arrived.duration_since(at) >= THUMBNAIL_EVERY);
+        let only = thumbnail.only.load(Ordering::Relaxed);
+        let made = if only && !due { None } else { capture_picture(video) };
+        let ready = video.arrived.elapsed();
+        // Only tried: the window reading it never holds a picture up.
+        if let Ok(mut signal) = seen.try_lock() {
+            signal.picture = Some(((video.width, video.height), video.rate));
+            signal.format = Some(video.format);
+            if made.is_some() && !only {
+                signal.delay.add(video.age, ready);
+            }
+        }
+        let Some(picture) = made else { return };
+        // A callback already in flight from a replaced receiver cannot publish over its successor.
+        if let Ok(enabled) = enabled.lock()
+            && *enabled
+        {
+            if due {
+                sampled = Some(video.arrived);
+                if thumbnail.wanted.load(Ordering::Relaxed) {
+                    let _ = worker.try_send((Arc::clone(&thumbnail), picture.clone()));
+                }
+            }
+            let taken = video.arrived.checked_sub(video.age.unwrap_or_default()).unwrap_or(video.arrived);
+            // A picture only a tile or a card shows carries no moment: nothing is timed for
+            // it, and the screens' thread isn't woken for it.
+            sp_render::show_taken(&name, picture, (!only).then_some(taken));
+        }
+    };
+    connection(Way::for_source(source, false), active, |_| sp_capture::Incoming::start(input.id, input.name, on_video))
+}
+
+/// A capture device's picture as the screens draw it.
+fn capture_picture(video: &sp_capture::Picture<'_>) -> Option<sp_render::Picture> {
+    sp_render::Picture::from_rgba(video.width, video.height, video.rgba()?)
+}
+
+fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>) -> Connection {
+    if let Some(input) = sp_model::capture_input(source) {
+        return connect_capture(source, input, kept, worker);
+    }
+    let (thumbnail, signal) = kept;
     let active = Arc::new(Mutex::new(true));
     let enabled = Arc::clone(&active);
     let thumbnail = Arc::clone(thumbnail);
@@ -589,13 +923,13 @@ fn connect(source: &str, way: Way, (thumbnail, signal): &Kept, worker: SyncSende
 /// A connection received `way`, started by `start`: only one received with its sound has a slot
 /// for the speakers' writer (`Inputs::sync_sound`), given to `start` to write through, so
 /// nothing a tile or a box receives can be heard.
-fn connection(
+fn connection<I: Into<Incoming>>(
     way: Way,
     active: Arc<Mutex<bool>>,
-    start: impl FnOnce(Option<&AudioSlot>) -> sp_ndi::Incoming,
+    start: impl FnOnce(Option<&AudioSlot>) -> I,
 ) -> Connection {
     let audio: Option<AudioSlot> = way.sound.then(|| Arc::new(Mutex::new(None)));
-    let incoming = start(audio.as_ref());
+    let incoming = start(audio.as_ref()).into();
     Connection { incoming, active, audio }
 }
 
@@ -657,7 +991,7 @@ impl Inputs {
         let now = Instant::now();
         let boxes = shown;
         let (shown, mut wanted) = in_use(boxes, media);
-        report.showing_video = installed && !shown.is_empty();
+        report.showing_video = installed && shown.iter().any(|(source, _)| !is_capture(source));
         // Discover while needed. During the linger the finder can keep its results, but
         // the window need only wake once to stop it.
         let discovering = choosing || !wanted.is_empty() || !previews.is_empty();
@@ -682,19 +1016,37 @@ impl Inputs {
             Some(sp_ndi::FinderState::Failed(reason)) => Some(reason),
             _ => None,
         };
+        // This computer's cameras and capture cards are looked for as long as the network's
+        // sources are, with or without NDI installed.
+        if sp_capture::possible() && self.finder_wanted_until.is_some_and(|until| until > now) {
+            self.devices.get_or_insert_with(sp_capture::Finder::start);
+        } else {
+            self.devices = None;
+        }
+        let listed = self.devices.as_ref().and_then(sp_capture::Finder::devices);
+        // Where there can be none (Linux), that is known without looking.
+        let devices_looked = listed.is_some() || !sp_capture::possible();
+        let devices: Vec<String> = listed.unwrap_or_default().iter().map(device_source).collect();
         // What a box or the Media layer shows takes every picture; a tile's or a card's alone
         // takes only its thumbnails'.
         let used: Vec<String> = wanted.iter().map(|(source, _)| source.clone()).collect();
         for source in previews {
-            if sources.contains(source) || (!looked && self.receiving.iter().any(|have| have.source == *source)) {
+            // A tile's or a card's device is received while it is on this computer; one taken
+            // out is found, and received again, by the finder.
+            let there = if is_capture(source) {
+                device_of(source, &devices).is_some()
+            } else {
+                sources.contains(source) || (!looked && self.receiving.iter().any(|have| have.source == *source))
+            };
+            if there {
                 want(source, true, &mut wanted);
             }
         }
         if !installed {
-            wanted.clear();
+            wanted.retain(|(source, _)| is_capture(source));
         }
         report.discover_at = next_look(
-            finder_wanted && finder_failure.is_none(),
+            (finder_wanted && finder_failure.is_none()) || self.devices.is_some(),
             (!wanted.is_empty(), discovering),
             self.finder_wanted_until,
             now,
@@ -703,7 +1055,8 @@ impl Inputs {
         self.let_go_unwanted(&wanted, &mut report);
         for (source, light) in wanted {
             let preview = previews.contains(&source);
-            let way = Way::of(light);
+            let way = Way::for_source(&source, light);
+            let light = way.light;
             if let Some(have) = self.receiving.iter_mut().find(|have| have.source == source) {
                 have.thumbnail.wanted.store(preview, Ordering::Relaxed);
                 have.thumbnail.only.store(!used.contains(&source), Ordering::Relaxed);
@@ -734,19 +1087,26 @@ impl Inputs {
                 had_picture: false,
                 full_picture: false,
                 told: false,
+                logged: None,
             });
         }
 
         let mut stopped = Vec::new();
+        let mut troubled = Vec::new();
         for receiving in &mut self.receiving {
-            let state = receiving.connection.as_ref().expect("connected source").incoming.state();
-            let sending = state == sp_ndi::IncomingState::Receiving;
+            let incoming = &receiving.connection.as_ref().expect("connected source").incoming;
+            let heard = incoming.heard();
+            let sending = heard == Heard::Receiving;
             let in_grace = now.duration_since(receiving.since) < GRACE;
-            // Not in the list of sources found (once the finder has had its time) counts the
-            // same as one that has gone quiet.
-            let missing = !in_grace
-                && (matches!(state, sp_ndi::IncomingState::Waiting | sp_ndi::IncomingState::Failed(_))
-                    || (looked && !found.contains(&receiving.source) && !sending));
+            let capture = is_capture(&receiving.source);
+            let missing = is_missing(&heard, in_grace, capture || !looked || found.contains(&receiving.source));
+            if capture {
+                let failure = incoming.failure();
+                if failure != receiving.logged {
+                    report.failed.extend(failure.clone().map(|said| (receiving.source.clone(), said)));
+                    receiving.logged = failure;
+                }
+            }
             sp_render::set_ndi_receiving(&receiving.source, true, missing);
             if sending && !receiving.had_picture {
                 receiving.had_picture = true;
@@ -755,6 +1115,13 @@ impl Inputs {
             receiving.full_picture |= sending && !receiving.light;
             let quiet = sp_render::ndi_quiet(&receiving.source).is_some_and(|quiet| quiet >= sp_render::NDI_HOLD);
             let is_stopped = missing || (!in_grace && quiet);
+            if is_stopped && capture {
+                let why = match heard {
+                    Heard::Away(Some(why)) => why,
+                    _ => Why::NoSignal,
+                };
+                troubled.push((receiving.source.clone(), why));
+            }
             if is_stopped {
                 stopped.push(receiving.source.clone());
                 let is_shown = shown.iter().any(|(name, _)| *name == receiving.source);
@@ -765,7 +1132,17 @@ impl Inputs {
                 receiving.told = false;
             }
         }
-        let view = NdiView { sources, not_installed: !installed, finder_failure, looked, stopped, look_again: false };
+        let view = NdiView {
+            sources,
+            not_installed: !installed,
+            finder_failure,
+            looked,
+            stopped,
+            look_again: false,
+            devices,
+            devices_looked,
+            troubled,
+        };
         (view, report)
     }
 
@@ -792,7 +1169,15 @@ impl Inputs {
             rate: signal.picture.and_then(|(_, rate)| rate),
             pictures: have.connection.as_ref().and_then(|connection| connection.incoming.pictures()),
             sound: signal.sound,
+            format: signal.format,
         })
+    }
+
+    /// How long a capture device's pictures took on their way in, since this was last asked.
+    pub fn take_delay(&self, source: &str) -> Delay {
+        let have = self.receiving.iter().find(|have| have.source == source);
+        have.and_then(|have| have.signal.lock().ok().map(|mut signal| std::mem::take(&mut signal.delay)))
+            .unwrap_or_default()
     }
 
     /// The loudest sample of a source's left and right channels since this was last asked.
@@ -904,6 +1289,7 @@ mod tests {
             had_picture: true,
             full_picture: true,
             told: false,
+            logged: None,
         };
         for media in [(Some(source), None, None), (None, Some(source), None), (None, None, Some(source))] {
             let now = ways(&boxed, media);
@@ -935,6 +1321,7 @@ mod tests {
             had_picture: true,
             full_picture: !way.light,
             told: false,
+            logged: None,
         };
         let slot = |inputs: &Inputs| inputs.receiving[0].connection.as_ref().and_then(|c| c.audio.clone());
         inputs.receiving.push(receiving(Way::of(true)));
@@ -970,6 +1357,7 @@ mod tests {
             had_picture: true,
             full_picture: true,
             told: false,
+            logged: None,
         });
         let slot = inputs.receiving[0].connection.as_ref().and_then(|c| c.audio.clone()).expect("a slot");
         inputs.sync_sound(Some((id, source)));
@@ -1015,6 +1403,7 @@ mod tests {
             had_picture: true,
             full_picture: false,
             told: false,
+            logged: None,
         };
         // Its receiver's thread has a picture on its way, as `connect`'s callback publishes one:
         // while it holds the connection's switch.
@@ -1055,6 +1444,7 @@ mod tests {
             had_picture: true,
             full_picture: false,
             told: false,
+            logged: None,
         });
         sp_render::set_ndi_receiving(source, true, false);
         sp_render::show_ndi(source, sp_render::Picture::from_rgba(1, 1, vec![9, 9, 9, 255]).unwrap());
@@ -1114,6 +1504,7 @@ mod tests {
             had_picture: true,
             full_picture: false,
             told: false,
+            logged: None,
         };
         let mut inputs = Inputs::default();
         inputs.receiving.extend([receiving(&tile), receiving(&card)]);
@@ -1239,6 +1630,7 @@ mod tests {
             had_picture: true,
             full_picture: false,
             told: false,
+            logged: None,
         };
         assert!(!receiving.stopped_now(false), "the tile alone raises no notice");
         assert!(!receiving.told, "the tile did not spend the live notice");
@@ -1304,6 +1696,152 @@ mod tests {
     fn badge(view: &NdiView, item: &sp_model::MediaItem) -> (&'static str, bool) {
         let (words, lit) = crate::video_inputs::badge(view, item).expect("an input's tile has a badge");
         (Box::leak(words.into_boxed_str()), lit)
+    }
+
+    fn camera(name: &str, id: &str) -> String {
+        sp_model::capture_source("usb", name, id)
+    }
+
+    /// A camera or a capture card taken out is missing as an NDI source that left is, and back
+    /// by itself: its tile says Not connected once this computer's devices have been looked
+    /// for, the item can't be taken live meanwhile, and both pass when the device is listed
+    /// again, at another socket too (the same name, another id).
+    #[test]
+    fn an_unplugged_capture_device_is_missing_and_back_when_it_is_listed_again() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let source = camera("USB Capture HDMI", "socket 1");
+            let item = sp_model::MediaItem::ndi(
+                sp_model::Uuid::new_v4(),
+                "USB Capture HDMI".into(),
+                sp_model::NdiMedia { source: Some(source.clone()), ..Default::default() },
+            );
+            // Not looked yet: nothing is said against it.
+            let mut view = NdiView::default();
+            assert_eq!(badge(&view, &item), ("Looking\u{2026}", false));
+            assert_eq!((view.why(&source), view.gone(&source), view.media_reason(&item)), (None, false, None));
+            // Looked, and it isn't there.
+            view.devices_looked = true;
+            assert_eq!(badge(&view, &item), ("Not connected", false));
+            assert_eq!(view.why(&source), Some(Why::NotConnected));
+            assert!(view.gone(&source));
+            assert_eq!(view.media_reason(&item), Some("Not connected to this computer"));
+            // Plugged in: there, lit, and it can be taken live. NDI not being installed, or
+            // its finder not having looked, says nothing about a device of this computer.
+            view.devices = vec![source.clone()];
+            view.not_installed = true;
+            assert_eq!(badge(&view, &item), ("USB", true));
+            assert_eq!((view.why(&source), view.gone(&source), view.media_reason(&item)), (None, false, None));
+            assert!(!view.unavailable_for(&source) && view.unavailable_for("PC (Lectern)"));
+            // Into another socket: another id, the same name, and it is still this tile's.
+            view.devices = vec![camera("USB Capture HDMI", "socket 2")];
+            assert_eq!(badge(&view, &item), ("USB", true));
+            assert_eq!(device_of(&source, &view.devices), Some(view.devices[0].as_str()));
+            // Two alike, neither at its socket: they can't be told apart, so neither is it.
+            view.devices.push(camera("USB Capture HDMI", "socket 3"));
+            assert_eq!(device_of(&source, &view.devices), None);
+            assert_eq!(badge(&view, &item), ("Not connected", false));
+            view.devices.push(source.clone());
+            assert_eq!(device_of(&source, &view.devices), Some(source.as_str()));
+        });
+    }
+
+    /// What a device's receiver says reaches the tile as a plain reason: held by another
+    /// program, not allowed (the tile's hover says where to allow it), or nothing coming.
+    #[test]
+    fn a_device_in_use_refused_or_silent_says_why_on_its_tile() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            use sp_capture::{Problem, State};
+            let heard = Incoming::heard_of;
+            assert_eq!(heard(&State::NotConnected), Heard::Away(Some(Why::NotConnected)));
+            assert_eq!(heard(&State::Failed(Problem::InUse)), Heard::Away(Some(Why::InUse)));
+            assert_eq!(heard(&State::Failed(Problem::Refused)), Heard::Away(Some(Why::Refused)));
+            assert_eq!(heard(&State::Failed(Problem::Other("0x80070005".into()))), Heard::Away(Some(Why::Failed)));
+            assert_eq!(heard(&State::Open), Heard::Starting);
+            assert_eq!(heard(&State::Receiving), Heard::Receiving);
+            // A device that says why is missing at once, with no time of grace; one open with
+            // nothing come yet isn't (a capture card with no signal can be added and waits).
+            assert!(is_missing(&Heard::Away(Some(Why::InUse)), true, true));
+            assert!(!is_missing(&Heard::Starting, false, true));
+            assert!(!is_missing(&Heard::Receiving, false, true));
+
+            let source = camera("Camera", "one");
+            let item = sp_model::MediaItem::ndi(
+                sp_model::Uuid::new_v4(),
+                "Camera".into(),
+                sp_model::NdiMedia { source: Some(source.clone()), ..Default::default() },
+            );
+            let mut view = NdiView { devices: vec![source.clone()], devices_looked: true, ..NdiView::default() };
+            let hint = |view: &NdiView| crate::video_inputs::dark_hint(view, &item).unwrap_or_default();
+            assert_eq!((badge(&view, &item), hint(&view)), (("USB", true), ""));
+            for (why, says, tells) in [
+                (Why::InUse, "In use elsewhere", "Another program is using it."),
+                (Why::NoSignal, "No signal", "Nothing is coming in on it now."),
+                (Why::Failed, "Can\u{2019}t be opened", "the log says why"),
+                (
+                    Why::Refused,
+                    "Not allowed",
+                    if cfg!(target_os = "macos") {
+                        "Allow it in System Settings, under Privacy & Security, Camera"
+                    } else {
+                        "Allow it in Settings, under Privacy & security, Camera"
+                    },
+                ),
+            ] {
+                view.troubled = vec![(source.clone(), why)];
+                assert_eq!(badge(&view, &item), (says, false));
+                assert!(hint(&view).contains(tells), "{why:?}: {}", hint(&view));
+                assert!(hint(&view).contains("by itself"), "{why:?} comes back by itself: {}", hint(&view));
+                // Its device is there, so the item can still be taken live: the picture
+                // shows as soon as there is one.
+                assert_eq!(view.media_reason(&item), None);
+            }
+            // Free again: nothing is said.
+            view.troubled.clear();
+            assert_eq!((badge(&view, &item), hint(&view)), (("USB", true), ""));
+        });
+    }
+
+    /// A capture input is wanted and received through the one system NDI's are: on the Media
+    /// layer its receiver starts with or without NDI installed, finds no such device on this
+    /// computer, and says so; taken off, it is let go.
+    #[test]
+    fn a_capture_input_is_received_without_ndi_and_says_its_device_is_not_connected() {
+        let source = camera("No such capture device (test)", "no such id (test)");
+        let mut inputs = Inputs::default();
+        let media = (Some(source.as_str()), None, None);
+        let (_, report) = inputs.sync(&[], media, false, false, &[], &[]);
+        assert!(!report.showing_video, "no NDI video is showing");
+        assert!(inputs.receiving.iter().any(|have| have.source == source), "its receiver started");
+        let until = Instant::now() + Duration::from_secs(10);
+        let view = loop {
+            let (view, _) = inputs.sync(&[], media, false, false, &[], &[]);
+            if view.is_stopped(&source) || Instant::now() > until {
+                break view;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(view.why(&source), Some(Why::NotConnected));
+        assert!(view.is_stopped(&source) && view.gone(&source));
+        assert_eq!(inputs.take_delay(&source), Delay::default(), "no picture came");
+        let (_, report) = inputs.sync(&[], (None, None, None), false, false, &[], &[]);
+        assert_eq!(report.dropped, [source]);
+    }
+
+    /// The way in is measured: how old each picture was when it reached the program (where the
+    /// driver stamps them) and how long it then took to be ready for the screens.
+    #[test]
+    fn the_delay_of_a_devices_pictures_is_summed_for_the_log() {
+        let ms = Duration::from_millis;
+        let mut delay = Delay::default();
+        assert_eq!(delay.words(), None, "nothing came, nothing is said");
+        delay.add(None, ms(2));
+        assert_eq!(delay.words().as_deref(), Some("made ready in 2.0 ms (most 2.0), 1 pictures"));
+        delay.add(Some(ms(4)), ms(3));
+        delay.add(Some(ms(8)), ms(4));
+        assert_eq!(
+            delay.words().as_deref(),
+            Some("driver to app 6.0 ms (most 8.0), made ready in 3.0 ms (most 4.0), 3 pictures")
+        );
     }
 
     #[test]

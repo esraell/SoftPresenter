@@ -8918,7 +8918,7 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
         (Rect::NOTHING, side)
     };
     if labelled_button(ui, ndi_button, ui.scope_id().with("add video input"), ndi_words, None, false)
-        .hint(t("inputs.add_tile.hint", "Add a live video input: a camera or computer sending over NDI."))
+        .hint(crate::video_inputs::add_hint())
         .clicked()
     {
         state.choosing_input = Some(crate::video_inputs::Choosing { item: None });

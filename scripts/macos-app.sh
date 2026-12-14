@@ -78,6 +78,8 @@ place() {
 # without a warning, will set SOFTPRESENTER_SIGN_IDENTITY to that identity, from a certificate
 # the release workflow imports from its secrets into a keychain of its own. That signing also
 # needs --options runtime and --timestamp on each codesign below, and the zip notarized after.
+# With that runtime the app also needs the entitlement com.apple.security.device.camera, or
+# macOS refuses it every camera and capture device without asking.
 # Not done yet; release.yml marks the place.
 identity="${SOFTPRESENTER_SIGN_IDENTITY:-SoftPresenter Local Signing}"
 if security find-identity -p codesigning 2>/dev/null | grep -qF "\"$identity\""; then
@@ -143,6 +145,8 @@ done
 # it shows its screen, and Remote Control's own, which it announces while it listens on the
 # network so a program can list the computer. Leaving NDI's out stopped every NDI screen being
 # found.
+# NSCameraUsageDescription: why macOS asks to let SoftPresenter use a camera or a capture device,
+# the first time one is chosen as a video input. Without it macOS ends the app at the question.
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -174,6 +178,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>SoftPresenter asks Keynote or PowerPoint to turn a presentation into slides when you import one.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>SoftPresenter shows the picture of a camera or a capture device you add as a video input.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>SoftPresenter uses the local network so an iPhone, iPad or Mac can show its screen, and for NDI and Remote Control.</string>
     <key>NSBonjourServices</key>

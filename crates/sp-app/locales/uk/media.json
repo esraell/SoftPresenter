@@ -5,6 +5,7 @@
   "media.ndi.not_installed": "NDI не встановлено на цьому комп’ютері",
   "media.ndi.unavailable": "На цьому комп’ютері не можна використовувати NDI",
   "media.ndi.missing": "Не знайдено в мережі",
+  "media.capture.missing": "Не підключено до цього компʼютера",
   "media.missing": "Немає файлу",
   "media.unreadable": "Не читається",
   "media.locate": "Знайти…",

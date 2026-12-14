@@ -1111,8 +1111,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   nothing is moved or taken out of it there. The first key of the row over the media shows All Media or one
   media playlist, and makes (New Media Playlist…, shown at once with its name ready to type),
   renames and deletes them. ("Playlist" alone is the running order.)
-- **Video inputs in the media bin.** A video input is a live picture coming in over NDI: a camera
-  or a computer on the network. (Receiving from capture cards and USB devices isn't built.) After
+- **Video inputs in the media bin.** A video input is a live picture coming in: over NDI (a camera
+  or a computer on the network), or from a camera or a capture device connected to this computer
+  (see Cameras and capture cards, below). After
   the strip's last tile are two Add tiles: ADD MEDIA, which opens the file picker, and ADD VIDEO
   INPUT, a camera drawn in the same frame, which opens the window that chooses an input; the
   empty bin has an Add Video Input key beside its file picker. Neither tile has a number, can be
@@ -1121,7 +1122,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     is dimmed and takes no clicks, as behind New Presentation. It has one grid of the
     inputs found, four across; more than two rows scroll. Each card is a key with the input's live
     picture (its light stream, sampled four times a second), its name beside a lamp that is red
-    while it has a picture, and "NDI · " with its computer. A card whose input has stopped
+    while it has a picture, and "NDI · " with its computer (a device of this computer: how it is
+    connected). A card whose input has stopped
     sending is dark and says NO SIGNAL. A card already shown by a tile in the strip has a tick,
     and can still be picked. One click on a card makes its tile, named after the input ("Camera
     1"), scrolls the strip to it and closes the window. The cards' streams are received only
@@ -1156,6 +1158,41 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   live source stops sending, its last picture holds for two seconds and fades, and the operator
   gets a notice. While only the media strip needs the sources found, the window looks for them
   once a second; four times a second while one is received.
+- **Cameras and capture cards** (Windows and Mac; not Linux). A camera or a capture device that
+  the system lists as a camera (a USB capture device, a webcam, a capture card with a camera
+  driver) is a video input like an NDI source: the same window, tile, Media layer, playlists and
+  Clear Media. It needs no NDI and nothing installed. DeckLink cards are not read this way (their
+  inputs need the DeckLink software, and aren't built).
+  - **In the window** its card comes after the network's, with its name and, under it, how it is
+    connected and which device: "USB · USB Capture HDMI" (Card, Built in or Camera for the others).
+    The devices are looked for once a second while the window is open or a tile needs one, so
+    one plugged in shows by itself. With NDI not installed they still show.
+  - **Picture only.** A device's sound is not read or played (not built): the tile's badge has
+    no "· muted", and the card's hover says its picture comes without its sound. The SOUND key
+    and the menu's Sound do nothing for such an input.
+  - **How it is read.** On Windows through Media Foundation, on a Mac through AVFoundation, on a
+    thread of the device's own. Of a device's formats the largest picture up to 1920 × 1080 is taken (a
+    larger one only if it has nothing else), then a smooth one (50 a second or more, else 24 or
+    more), and of those an uncompressed one (YUY2, UYVY, NV12) before JPEG, which Windows then
+    decodes. Uncompressed pixels are made colours in SoftPresenter, and only
+    for pictures that are wanted: a tile alone has one made four times a second.
+  - **Why a tile is dark**, on its badge, with a sentence in its hover: Not connected (taken
+    out, or not plugged in yet), No signal (open, with nothing coming), In use elsewhere (another
+    program holds it), Not allowed (the hover says where to allow the camera: System Settings,
+    Privacy & Security, Camera on a Mac; Settings, Privacy & security, Camera on Windows), or
+    Can't be opened (the log has the system's reason). Each is tried again every second, so the
+    picture comes back by itself. A device taken out and plugged into another socket is still
+    the tile's, by its name, unless two with that name are connected.
+  - **On a Mac** the system asks once whether SoftPresenter may use the camera, the first time
+    a device is opened; the app says why in its Info.plist.
+  - **The delay is measured.** While a device is on the Media layer the log has two lines every
+    ten seconds, under "capture": how long its pictures took from the driver's stamp to the
+    program and to be made ready, and how long from being taken to being handed to the screens'
+    windows (mean, least, most, and how much of it passed before the screens' thread found the
+    picture). A device's new picture wakes that thread, so it is drawn at once.
+  - **A test copy and any quiet run list and open no real device** (a camera can see a room),
+    unless `SOFTPRESENTER_CAPTURE_ALLOW` names it; `SOFTPRESENTER_PRETEND_CAPTURE` lists made-up
+    ones.
 - **NDI over Wi-Fi.** While an NDI output is on or an NDI video input is shown, SoftPresenter
   checks the computer's network connections once a minute. If Wi-Fi is in use, the notices list
   says how it can affect NDI video and when a cable can help.

@@ -77,9 +77,9 @@ pub use tidy::{
 };
 pub use transition::{Direction, Transition, TransitionKind};
 pub use types::{
-    Arrangement, CatalogOrigin, Copyright, Group, ImageFit, MOST_TIMES, MediaItem, NdiMedia, NdiQuality, Object,
-    ObjectKind, Pass, Presentation, Rgba, Role, Run, Shape, Slide, StageShows, StageWords, StrokeLook, Sung, VideoEnd,
-    VideoSettings, ndi_computer, ndi_short_name,
+    Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, MOST_TIMES, MediaItem, NdiMedia, NdiQuality,
+    Object, ObjectKind, Pass, Presentation, Rgba, Role, Run, Shape, Slide, StageShows, StageWords, StrokeLook, Sung,
+    VideoEnd, VideoSettings, capture_input, capture_source, ndi_computer, ndi_short_name,
 };
 pub use uuid::Uuid;
 
