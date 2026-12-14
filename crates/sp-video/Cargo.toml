@@ -31,7 +31,7 @@ objc2-core-foundation = "0.3"
 # another program's own folder (mac/drag.rs); and whether the computer is set to reduce motion.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility", "NSScreen", "NSGraphics", "NSWindow", "NSView", "NSResponder", "NSImage", "NSColor", "NSApplication", "NSGraphicsContext", "NSImageRep", "NSPasteboard", "objc2-core-foundation", "objc2-core-graphics"] }
 # Web pages in boxes on slides, drawn off-screen by the system's web view.
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKSnapshotConfiguration", "WKNavigationDelegate", "WKUIDelegate", "WKNavigationAction", "WKNavigationResponse", "WKNavigation", "WKWebsiteDataStore", "WKPreferences", "WKFrameInfo", "WKSecurityOrigin", "WKWindowFeatures", "WKDownload", "WKUserContentController", "WKContentWorld"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKSnapshotConfiguration", "WKNavigationDelegate", "WKUIDelegate", "WKNavigationAction", "WKNavigationResponse", "WKNavigation", "WKWebsiteDataStore", "WKPreferences", "WKFrameInfo", "WKSecurityOrigin", "WKWindowFeatures", "WKDownload", "WKUserContentController", "WKContentWorld", "WKContentRuleList", "WKContentRuleListStore"] }
 block2 = "0.6"
 # Videos the system plays go to the GPU without a copy: each decoded picture's memory is
 # handed to wgpu as a texture (mac/gpu.rs). The versions are the ones wgpu itself and Vello

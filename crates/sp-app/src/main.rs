@@ -17522,6 +17522,8 @@ fn main() -> ExitCode {
     let to_documents = if options.list_displays { Vec::new() } else { library_folder::move_to_documents() };
     start_steps::mark("library moved");
     applog::start();
+    #[cfg(target_os = "macos")]
+    sp_video::web::log_rule_failures_with(|message| applog::problem("web", message));
     // The system's player (on a Mac) gets as long to read a video's file as the screens wait
     // for a video's first picture; then FFmpeg is asked instead (see `sp_video::set_open_limit`).
     sp_video::set_open_limit(video_wait::limit());

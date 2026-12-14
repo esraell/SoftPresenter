@@ -10,11 +10,13 @@
 //! made on another computer): only `https` pages (and plain `http` on this computer, for tests)
 //! are loaded or followed, nothing is downloaded, no window opens, camera, microphone and other
 //! permissions are refused, nothing is kept between pages (no cookies on disk), and nothing in
-//! a page can call into the app.
+//! a page can call into the app. A page opened outside the local network is blocked from
+//! navigating to local addresses and loading local resources by their URL.
 //!
 //! On macOS the system's web view (WebKit) draws the page in a window far off every screen.
 //! Other systems have no web pages yet: [`WebPage::open`] says so.
 
+use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -170,28 +172,240 @@ pub fn why_refused(address: &str) -> &'static str {
     }
 }
 
-/// Whether a page may be opened at an address of this computer's own (plain `http` on
-/// 127.0.0.1, localhost or [::1]): a test's stand-in. Only such a page may then go on to this
-/// computer's other addresses (see [`may_go`]).
+/// Whether a page was opened at a plain HTTP address on this computer (a test's stand-in).
 pub fn on_this_computer(address: &str) -> bool {
     let Some((scheme, authority, _)) = parts(address) else { return false };
     scheme.eq_ignore_ascii_case("http") && allowed(address) && loopback(authority)
 }
 
-/// Whether a page, or a frame in it, may go to a place, by the place's scheme and host as the
-/// web view reads them: `https` anywhere; plain `http` on this computer only when the page was
-/// opened at such an address (`opened_here`), so an https page can't redirect, post or frame
-/// its way to a service on this computer and show what it says on the screens; and a frame
-/// inside the page may also be blank or made by the page itself (`about:`, `data:`, `blob:`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn may_go(scheme: &str, host: &str, main: bool, opened_here: bool) -> bool {
+// Every IPv4 prefix here fixes at least the first octet and at most the first two.
+const LOCAL_V4: [(u16, u8); 7] = [
+    (0x7f00, 8),  // 127.0.0.0/8
+    (0x0000, 8),  // 0.0.0.0/8
+    (0x0a00, 8),  // 10.0.0.0/8
+    (0xac10, 12), // 172.16.0.0/12
+    (0xc0a8, 16), // 192.168.0.0/16
+    (0xa9fe, 16), // 169.254.0.0/16
+    (0x6440, 10), // 100.64.0.0/10
+];
+const LOCAL_V6_WORDS: [(u16, u8); 2] = [(0xfc00, 7), (0xfe80, 10)];
+const LOCAL_V6_ADDRESSES: [Ipv6Addr; 2] = [Ipv6Addr::UNSPECIFIED, Ipv6Addr::LOCALHOST];
+const LOCAL_SUFFIXES: [&str; 2] = [".localhost", ".local"];
+
+fn word_range((first, bits): (u16, u8)) -> std::ops::RangeInclusive<u16> {
+    // A /16 fixes the entire word, so there are no remaining bits to set.
+    let host_mask = u16::MAX.checked_shr(u32::from(bits)).unwrap_or(0);
+    first..=(first | host_mask)
+}
+
+/// Whether the URL's host (without its port) names this computer or the local network.
+/// This only classifies names and IP literals. It never queries DNS.
+pub fn is_local_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if let Ok(ip) = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(&host).parse::<Ipv6Addr>()
+    {
+        return if let Some(ip) = ip.to_ipv4_mapped() {
+            local_v4(u32::from(ip))
+        } else {
+            LOCAL_V6_ADDRESSES.contains(&ip)
+                || LOCAL_V6_WORDS.iter().any(|&prefix| word_range(prefix).contains(&ip.segments()[0]))
+        };
+    }
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    host == "localhost"
+        || LOCAL_SUFFIXES.iter().any(|suffix| host.ends_with(suffix))
+        || browser_ipv4(host).is_some_and(local_v4)
+}
+
+fn local_v4(ip: u32) -> bool {
+    LOCAL_V4.iter().any(|&prefix| word_range(prefix).contains(&((ip >> 16) as u16)))
+}
+
+/// A browser lets the last component fill the remaining bytes, and accepts decimal, octal
+/// and hexadecimal components.
+fn browser_ipv4(host: &str) -> Option<u32> {
+    let mut bytes = 0;
+    let mut address = 0;
+    let mut parts = host.split('.').peekable();
+    while let Some(part) = parts.next() {
+        if part.is_empty() {
+            return None;
+        }
+        let (digits, radix) = if let Some(hex) = part.strip_prefix("0x") {
+            (hex, 16)
+        } else if let Some(octal) = part.strip_prefix('0') {
+            (octal, 8)
+        } else {
+            (part, 10)
+        };
+        if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+            return None;
+        }
+        let value = if digits.is_empty() { 0 } else { u32::from_str_radix(digits, radix).ok()? };
+        if parts.peek().is_none() {
+            let remaining = 32 - 8 * bytes;
+            return (u64::from(value) < 1u64 << remaining).then_some(address | value);
+        }
+        if bytes == 3 || value > 255 {
+            return None;
+        }
+        bytes += 1;
+        address |= value << (32 - 8 * bytes);
+    }
+    None
+}
+
+/// The privilege of a web box is set by the address the app opened it at.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) enum Opening {
+    #[default]
+    Outside,
+    Local,
+    LoopbackHttp,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Opening {
+    pub(crate) fn for_address(address: &str) -> Self {
+        if !allowed(address) {
+            return Self::Outside;
+        }
+        if on_this_computer(address) {
+            return Self::LoopbackHttp;
+        }
+        let (_, authority, _) = parts(address).expect("an allowed address has an authority");
+        let host = if authority.starts_with('[') {
+            authority.split_once(']').map_or("", |(host, _)| &host[1..])
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        if is_local_host(host) { Self::Local } else { Self::Outside }
+    }
+
+    pub(crate) fn needs_rules(self) -> bool {
+        self == Self::Outside
+    }
+}
+
+/// Whether a page or frame may navigate to the scheme and host the web view read.
+/// Only pages opened locally may go to local HTTPS addresses. The plain HTTP allowance
+/// stays limited to a page opened on plain HTTP loopback.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn may_go(scheme: &str, host: &str, main: bool, opening: Opening) -> bool {
     match scheme.to_ascii_lowercase().as_str() {
-        "https" => !host.is_empty(),
-        "http" => opened_here && loopback(host),
+        "https" => !host.is_empty() && (!opening.needs_rules() || !is_local_host(host)),
+        "http" => opening == Opening::LoopbackHttp && (host == "::1" || loopback(host)),
         "about" => true,
         "data" | "blob" => !main,
         _ => false,
     }
+}
+
+/// WebKit checks the browser's absolute URL, where the host is normally canonicalised.
+/// These filters cover dotted decimal IPv4 and compressed IPv6, including both dotted and
+/// hexadecimal mapped tails. If WebKit preserves a noncanonical spelling (e.g. short,
+/// octal, hex or single-number IPv4, expanded IPv6 or a percent-encoded host), the filter
+/// may miss it. A public-looking name that resolves to a local IP (including DNS rebinding)
+/// cannot be caught by a URL filter at all.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn local_rule_json() -> String {
+    let hosts = local_host_filters();
+    let http = url_filters(r"^https?://", &hosts);
+    let sockets = url_filters(r"^wss?://", &hosts);
+    // Without a resource-type constraint WebKit applies the rule to every type, including
+    // raw requests (fetch and WebSocket) and documents loaded into subframes.
+    let rules: Vec<_> = http
+        .iter()
+        .chain(&sockets)
+        .map(|filter| {
+            serde_json::json!({
+                "trigger": {"url-filter": filter, "unless-top-url": http},
+                "action": {"type": "block"},
+            })
+        })
+        .collect();
+    serde_json::Value::Array(rules).to_string()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn url_filters(scheme: &str, hosts: &[String]) -> Vec<String> {
+    ["", "[^/?#@]*@"]
+        .into_iter()
+        .flat_map(|credentials| hosts.iter().map(move |host| format!(r"{scheme}{credentials}{host}\.?[/:?#]")))
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn local_host_filters() -> Vec<String> {
+    let mut hosts = vec!["localhost".to_owned()];
+    hosts.extend(LOCAL_SUFFIXES.map(|suffix| format!(r"[^/:?#@]*\{suffix}")));
+    hosts.extend(LOCAL_V6_ADDRESSES.map(|ip| format!(r"\[{ip}\]")));
+    for prefix in LOCAL_V6_WORDS {
+        for word in number_filters(word_range(prefix), 16) {
+            hosts.push(format!(r"\[{word}:[0-9a-f:]+\]"));
+        }
+    }
+    for prefix in LOCAL_V4 {
+        let words = word_range(prefix);
+        let first = words.start() >> 8;
+        let second = (words.start() & 255)..=(words.end() & 255);
+        // The URL parser has already checked the range and spelling of the unbounded octets.
+        let dotted = if *second.start() == 0 && *second.end() == 255 {
+            vec![format!(r"{first}\.[0-9]+\.[0-9]+\.[0-9]+")]
+        } else {
+            number_filters(second, 10).into_iter().map(|octet| format!(r"{first}\.{octet}\.[0-9]+\.[0-9]+")).collect()
+        };
+        for ip in dotted {
+            hosts.push(format!(r"\[::ffff:{ip}\]"));
+            hosts.push(ip);
+        }
+        for word in number_filters(words, 16) {
+            hosts.push(format!(r"\[::ffff:{word}:[0-9a-f]+\]"));
+        }
+    }
+    hosts
+}
+
+/// Spell a range as patterns for numbers without leading zeroes. WebKit's filter syntax
+/// supports character classes but no alternation or counted repetition. Take the largest
+/// complete runs of interchangeable trailing digits, then cover any partial runs.
+#[cfg(any(target_os = "macos", test))]
+fn number_filters(range: std::ops::RangeInclusive<u16>, radix: u32) -> Vec<String> {
+    let digits = "0123456789abcdef";
+    let (mut first, last) = (u32::from(*range.start()), u32::from(*range.end()));
+    let mut filters = Vec::new();
+    while first <= last {
+        let mut place = 1;
+        let mut tail = String::new();
+        let digit_class = if radix == 10 { "[0-9]" } else { "[0-9a-f]" };
+        while first >= place * radix && first.is_multiple_of(place * radix) && last - first + 1 >= place * radix {
+            place *= radix;
+            tail.push_str(digit_class);
+        }
+        let low = first / place % radix;
+        let high = (low + (last - first + 1) / place - 1).min(radix - 1);
+        let prefix = first / place / radix;
+        let mut pattern = match (prefix, radix) {
+            (0, _) => String::new(),
+            (_, 10) => prefix.to_string(),
+            _ => format!("{prefix:x}"),
+        };
+        let choices = &digits[low as usize..=high as usize];
+        if low == 0 && high == radix - 1 {
+            pattern.push_str(digit_class);
+        } else if low == high {
+            pattern.push_str(choices);
+        } else {
+            pattern.push('[');
+            pattern.push_str(choices);
+            pattern.push(']');
+        }
+        pattern.push_str(&tail);
+        filters.push(pattern);
+        first += (high - low + 1) * place;
+    }
+    filters
 }
 
 /// True for this computer's own address, with or without a port.
@@ -324,6 +538,12 @@ pub fn pump(seconds: f64) {
     let _ = seconds;
 }
 
+/// Sends a Mac web rule compilation failure to the app's log. Standalone users get stderr.
+#[cfg(target_os = "macos")]
+pub fn log_rule_failures_with(logger: fn(&str)) {
+    let _ = crate::web_mac::RULE_FAILURE_LOGGER.set(logger);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,21 +661,121 @@ mod tests {
         // An https page redirecting, posting or framing its way to http on this computer is
         // stopped, in the main frame and in a frame inside it.
         for host in ["127.0.0.1", "localhost", "::1"] {
-            assert!(!may_go("http", host, true, false), "{host}");
-            assert!(!may_go("http", host, false, false), "{host}");
+            assert!(!may_go("http", host, true, Opening::Outside), "{host}");
+            assert!(!may_go("http", host, false, Opening::Outside), "{host}");
         }
-        assert!(!may_go("http", "example.com", true, false));
-        assert!(may_go("https", "example.com", true, false));
-        assert!(!may_go("file", "", true, false));
-        assert!(!may_go("data", "", true, false), "the page itself never becomes data:");
-        assert!(may_go("data", "", false, false));
+        assert!(!may_go("http", "example.com", true, Opening::Outside));
+        assert!(may_go("https", "example.com", true, Opening::Outside));
+        assert!(!may_go("file", "", true, Opening::Outside));
+        assert!(!may_go("data", "", true, Opening::Outside), "the page itself never becomes data:");
+        assert!(may_go("data", "", false, Opening::Outside));
         // A test's stand-in, opened on this computer, may go on within it, and nowhere plain.
-        assert!(may_go("http", "127.0.0.1", true, true));
-        assert!(!may_go("http", "example.com", true, true));
+        assert!(may_go("http", "127.0.0.1", true, Opening::LoopbackHttp));
+        assert!(may_go("http", "::1", true, Opening::LoopbackHttp));
+        assert!(!may_go("http", "example.com", true, Opening::LoopbackHttp));
         assert!(on_this_computer("http://127.0.0.1:8000/page.html"));
         assert!(on_this_computer("HTTP://localhost/test"));
         assert!(!on_this_computer("https://127.0.0.1/"));
         assert!(!on_this_computer("http://127.0.0.1.evil.com/"));
+    }
+
+    fn check_local_hosts(local: &[&str], outside: &[&str]) {
+        for &host in local {
+            assert!(is_local_host(host), "{host}");
+            for main in [true, false] {
+                assert!(!may_go("https", host, main, Opening::Outside), "{host}");
+                assert!(may_go("https", host, main, Opening::Local), "{host}");
+            }
+        }
+        for &host in outside {
+            assert!(!is_local_host(host), "{host}");
+            assert!(may_go("https", host, true, Opening::Outside), "{host}");
+        }
+    }
+
+    macro_rules! local_host_test {
+        ($name:ident, [$($local:literal),+], [$($outside:literal),*]) => {
+            #[test]
+            fn $name() {
+                check_local_hosts(&[$($local),+], &[$($outside),*]);
+            }
+        };
+    }
+
+    local_host_test!(local_v4_loopback, ["127.0.0.0", "127.255.255.255"], ["126.255.255.255", "128.0.0.0"]);
+    local_host_test!(local_v4_zero_network, ["0.0.0.0", "0.255.255.255"], ["1.0.0.0"]);
+    local_host_test!(local_v4_private_10, ["10.0.0.0", "10.255.255.255"], ["9.255.255.255", "11.0.0.0"]);
+    local_host_test!(local_v4_private_172, ["172.16.0.0", "172.31.255.255"], ["172.15.255.255", "172.32.0.0"]);
+    local_host_test!(local_v4_private_192, ["192.168.0.0", "192.168.255.255"], ["192.167.255.255", "192.169.0.0"]);
+    local_host_test!(local_v4_link_local, ["169.254.0.0", "169.254.255.255"], ["169.253.255.255", "169.255.0.0"]);
+    local_host_test!(local_v4_shared, ["100.64.0.0", "100.127.255.255"], ["100.63.255.255", "100.128.0.0"]);
+    local_host_test!(local_v6_loopback, ["::1", "[0:0:0:0:0:0:0:1]"], ["::2"]);
+    local_host_test!(local_v6_unspecified, ["::", "[0:0:0:0:0:0:0:0]"], []);
+    local_host_test!(local_v6_unique_local, ["fc00::", "fdff:ffff::1"], ["fbff::1", "fe00::1"]);
+    local_host_test!(local_v6_link_local, ["fe80::", "febf:abcd::1"], ["fe7f::1", "fec0::1"]);
+    local_host_test!(
+        local_v6_mapped,
+        [
+            "[::FFFF:7f00:1]",
+            "::ffff:0.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:172.31.3.4",
+            "::ffff:192.168.0.1",
+            "::ffff:169.254.0.1",
+            "0:0:0:0:0:ffff:647f:0"
+        ],
+        ["::ffff:100.128.0.1", "::ffff:8.8.8.8", "::127.0.0.1"]
+    );
+    local_host_test!(local_v4_decimal, ["2130706433", "127.0.0.1."], ["2130706432.example", "4294967296"]);
+    local_host_test!(local_v4_octal, ["017700000001", "0177.0.0.01"], ["0178.0.0.1"]);
+    local_host_test!(local_v4_hexadecimal, ["0x7f000001", "0x7F.1"], ["0x80.1", "0x7g.1"]);
+    local_host_test!(local_v4_short, ["127.1", "127.0.1"], ["127.16777216", "127.0.65536", "127.0.0.256"]);
+    local_host_test!(
+        local_host_names,
+        ["localhost", "LOCALHOST.", "one.two.Localhost.", "captions.local", "one.two.local."],
+        ["example.org", "localhost.example.org", "foo.local.example.org", "mylocalhost", "local", "not-local"]
+    );
+
+    #[test]
+    fn only_outside_top_pages_need_local_address_rules() {
+        for address in ["https://example.org/", "https://localhost.example.org/", "https://example.org/127.0.0.1"] {
+            assert!(Opening::for_address(address).needs_rules(), "{address}");
+        }
+        for address in [
+            "http://127.0.0.1:8000/page.html",
+            "http://[::1]:9000/",
+            "https://captions.local./",
+            "https://2130706433/",
+            "https://[::ffff:7f00:1]:443/",
+        ] {
+            assert!(!Opening::for_address(address).needs_rules(), "{address}");
+        }
+        assert!(!may_go("http", "localhost", true, Opening::Local));
+    }
+
+    #[test]
+    fn content_rules_block_all_resource_types_with_local_top_exceptions() {
+        let rules: Vec<serde_json::Value> = serde_json::from_str(&local_rule_json()).expect("rule JSON");
+        let filter = |pattern: &str| rules.iter().any(|rule| rule["trigger"]["url-filter"] == pattern);
+        for pattern in [
+            r"^https?://localhost\.?[/:?#]",
+            r"^https?://[^/?#@]*@[^/:?#@]*\.local\.?[/:?#]",
+            r"^https?://127\.[0-9]+\.[0-9]+\.[0-9]+\.?[/:?#]",
+            r"^https?://172\.1[6789]\.[0-9]+\.[0-9]+\.?[/:?#]",
+            r"^https?://172\.2[0-9]\.[0-9]+\.[0-9]+\.?[/:?#]",
+            r"^https?://\[::1\]\.?[/:?#]",
+            r"^https?://\[fe[89ab][0-9a-f]:[0-9a-f:]+\]\.?[/:?#]",
+            r"^wss?://\[::ffff:7f[0-9a-f][0-9a-f]:[0-9a-f]+\]\.?[/:?#]",
+        ] {
+            assert!(filter(pattern), "{pattern}");
+        }
+        let top = &rules[0]["trigger"]["unless-top-url"];
+        assert!(top.as_array().is_some_and(|urls| urls.iter().any(|url| url == r"^https?://localhost\.?[/:?#]")));
+        for rule in &rules {
+            assert_eq!(rule["action"]["type"], "block");
+            assert_eq!(&rule["trigger"]["unless-top-url"], top);
+            assert!(rule["trigger"].get("resource-type").is_none());
+        }
     }
 
     #[test]

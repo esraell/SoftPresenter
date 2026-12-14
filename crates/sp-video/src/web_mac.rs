@@ -11,40 +11,46 @@
 //! - drawing its own background, turned off: so a page with no background of its own is
 //!   see-through over the slide, as a caption layer must be.
 //!
-//! What a page may do is decided by [`Guard`], its navigation and interface delegate (see the
-//! notes in `web.rs`).
+//! [`Guard`] checks navigations and permissions. A WebKit content rule list also checks what
+//! an outside page loads (see `web.rs`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use block2::{DynBlock, RcBlock};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSBackingStoreType, NSColor, NSImage, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
 use objc2_core_foundation::{CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode};
 use objc2_foundation::{NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
-    WKAudiovisualMediaTypes, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
-    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy,
-    WKPermissionDecision, WKSecurityOrigin, WKSnapshotConfiguration, WKUIDelegate, WKWebView, WKWebViewConfiguration,
-    WKWebsiteDataStore, WKWindowFeatures,
+    WKAudiovisualMediaTypes, WKContentRuleList, WKContentRuleListStore, WKFrameInfo, WKMediaCaptureType, WKNavigation,
+    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKPermissionDecision, WKSecurityOrigin, WKSnapshotConfiguration, WKUIDelegate,
+    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 
-use crate::web::{Loading, WebFrames, host, may_go, on_this_computer};
+use crate::web::{Loading, Opening, WebFrames, host, is_local_host, local_rule_json, may_go};
 
 /// A picture asked for and not back after this long is given up on, so a page that hangs
 /// doesn't stop the pictures for good.
 const GIVE_UP: Duration = Duration::from_secs(2);
 
-/// How far the page has got, kept by its delegate: 0 loading, 1 loaded, 2 failed; and whether
-/// it was opened at an address of this computer's own (a test's stand-in), the only kind that
-/// may go on to plain http here.
+/// How far the page has got (0 loading, 1 loaded, 2 failed) and its original privileges.
 #[derive(Default)]
 struct State {
     loading: Cell<u8>,
-    opened_here: Cell<bool>,
+    opening: Cell<Opening>,
+    rules_installed: Cell<bool>,
+}
+
+impl State {
+    fn can_load(&self) -> bool {
+        !self.opening.get().needs_rules() || self.rules_installed.get()
+    }
 }
 
 define_class!(
@@ -86,8 +92,11 @@ define_class!(
                     can_say_download && action.shouldPerformDownload(),
                 )
             };
-            let here = self.ivars().opened_here.get();
-            let go = !new_window && !download && url.is_some_and(|url| goes(&url, main, here));
+            let state = self.ivars();
+            let go = state.can_load()
+                && !new_window
+                && !download
+                && url.is_some_and(|url| goes(&url, main, state.opening.get()));
             decision.call((if go { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
         }
 
@@ -124,9 +133,11 @@ define_class!(
         /// screen doesn't stay blank.
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_ended(&self, web: &WKWebView) {
-            self.ivars().loading.set(0);
-            // SAFETY: a plain call on a live web view, on the main thread.
-            unsafe { web.reload() };
+            if self.ivars().can_load() {
+                self.ivars().loading.set(0);
+                // SAFETY: a plain call on a live web view, on the main thread.
+                unsafe { web.reload() };
+            }
         }
     }
 
@@ -169,12 +180,122 @@ impl Guard {
     }
 }
 
-/// True for a place a frame may go (see `web::may_go`): https anywhere, plain http on this
-/// computer only for a page opened here.
-fn goes(url: &NSURL, main: bool, opened_here: bool) -> bool {
+/// True for a place a frame may go (see `web::may_go`).
+fn goes(url: &NSURL, main: bool, opening: Opening) -> bool {
     let scheme = url.scheme().map(|scheme| scheme.to_string()).unwrap_or_default();
     let host = url.host().map(|host| host.to_string()).unwrap_or_default();
-    may_go(&scheme, &host, main, opened_here)
+    may_go(&scheme, &host, main, opening)
+}
+
+/// An outside page waiting for compilation. Weak references let a page close while it waits.
+struct OutsideLoad {
+    view: Weak<WKWebView>,
+    guard: Weak<Guard>,
+    request: Retained<NSURLRequest>,
+}
+
+impl OutsideLoad {
+    fn complete(self, rules: Option<&WKContentRuleList>) {
+        let (Some(view), Some(guard)) = (self.view.load(), self.guard.load()) else { return };
+        let Some(rules) = rules else {
+            guard.ivars().loading.set(2);
+            return;
+        };
+        // SAFETY: plain calls on live objects on the main thread. Install the rules in this
+        // view's controller before the initial request reaches WebKit.
+        unsafe {
+            view.configuration().userContentController().addContentRuleList(rules);
+            guard.ivars().rules_installed.set(true);
+            view.loadRequest(&self.request);
+        }
+    }
+}
+
+enum RuleList {
+    Unstarted,
+    Compiling(Vec<OutsideLoad>),
+    Ready(Retained<WKContentRuleList>),
+    Failed,
+}
+
+thread_local! {
+    static RULE_LIST: RefCell<RuleList> = const { RefCell::new(RuleList::Unstarted) };
+}
+
+pub(super) static RULE_FAILURE_LOGGER: OnceLock<fn(&str)> = OnceLock::new();
+
+fn load_outside(mtm: MainThreadMarker, load: OutsideLoad) {
+    let compile = RULE_LIST.with(|cache| {
+        let mut state = cache.borrow_mut();
+        match &mut *state {
+            RuleList::Unstarted => {
+                *state = RuleList::Compiling(vec![load]);
+                true
+            }
+            RuleList::Compiling(waiting) => {
+                waiting.push(load);
+                false
+            }
+            RuleList::Ready(rules) => {
+                let rules = rules.clone();
+                drop(state);
+                load.complete(Some(&rules));
+                false
+            }
+            RuleList::Failed => {
+                drop(state);
+                load.complete(None);
+                false
+            }
+        }
+    });
+    if !compile {
+        return;
+    }
+    // SAFETY: the WebKit rule store is obtained on the main thread.
+    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
+        rules_compiled(Err("WebKit's rule list store is unavailable.".to_owned()));
+        return;
+    };
+    let done = RcBlock::new(|rules: *mut WKContentRuleList, error: *mut NSError| {
+        // SAFETY: WebKit calls this on the main thread with live objects or null pointers.
+        let result = unsafe {
+            if let Some(error) = error.as_ref() {
+                Err(error.localizedDescription().to_string())
+            } else {
+                Retained::retain(rules).ok_or_else(|| "WebKit returned no rule list.".to_owned())
+            }
+        };
+        rules_compiled(result);
+    });
+    // SAFETY: the store is live on the main thread, both strings are valid, and WebKit copies
+    // the completion block and calls it once, on the main thread.
+    unsafe {
+        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+            Some(&NSString::from_str("SoftPresenterBlockLocalAddresses")),
+            Some(&NSString::from_str(&local_rule_json())),
+            Some(&done),
+        );
+    }
+}
+
+fn rules_compiled(result: Result<Retained<WKContentRuleList>, String>) {
+    let next = match &result {
+        Ok(rules) => RuleList::Ready(rules.clone()),
+        Err(_) => RuleList::Failed,
+    };
+    let RuleList::Compiling(waiting) = RULE_LIST.with(|cache| cache.replace(next)) else { return };
+    if let Err(reason) = &result {
+        let message = format!("Outside web pages could not load because WebKit's local address rules failed: {reason}");
+        if let Some(log) = RULE_FAILURE_LOGGER.get() {
+            log(&message);
+        } else {
+            eprintln!("[web] {message}");
+        }
+    }
+    for load in waiting {
+        load.complete(result.as_deref().ok());
+    }
 }
 
 /// A page in its off-screen window.
@@ -193,6 +314,12 @@ impl Page {
         let mtm = MainThreadMarker::new().ok_or("A web page is opened on the main thread.")?;
         let url = NSURL::URLWithString(&NSString::from_str(address))
             .ok_or_else(|| format!("The web address for {} couldn't be read.", host(address)))?;
+        // Grant local privileges only when Foundation also reads a local host.
+        let opening = if url.host().is_some_and(|host| is_local_host(&host.to_string())) {
+            Opening::for_address(address)
+        } else {
+            Opening::Outside
+        };
         // The window: borderless, see-through, far off every screen, never in the window
         // cycle, Mission Control or the Window menu, and never taking a click.
         let place = CGRect::new(off_screen(), CGSize::new(f64::from(width), f64::from(height)));
@@ -241,7 +368,7 @@ impl Page {
             )
         };
         let guard = Guard::new(mtm);
-        guard.ivars().opened_here.set(on_this_computer(address));
+        guard.ivars().opening.set(opening);
         // SAFETY: the delegates are weak references; `guard` is kept by `Page` for as long as
         // the view.
         unsafe {
@@ -266,8 +393,13 @@ impl Page {
         }
         window.setContentView(Some(&view));
         window.orderFrontRegardless();
-        // SAFETY: a plain call on a live view with a request made here.
-        unsafe { view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
+        let request = NSURLRequest::requestWithURL(&url);
+        if opening.needs_rules() {
+            load_outside(mtm, OutsideLoad { view: Weak::from(&view), guard: Weak::from(&guard), request });
+        } else {
+            // SAFETY: a plain call on a live view with a request made here.
+            unsafe { view.loadRequest(&request) };
+        }
         Ok(Page {
             window,
             view,
@@ -333,6 +465,10 @@ impl Page {
     }
 
     pub fn ask(&self, script: &str, reply: impl FnOnce(Option<String>) + 'static) {
+        if !self.guard.ivars().can_load() {
+            reply(None);
+            return;
+        }
         let reply = RefCell::new(Some(reply));
         let done = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
             // SAFETY: WebKit passes the script's result as a live object, or null.

@@ -2264,8 +2264,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   doesn't make the screens draw again. The editor and the slide thumbnails show it
   too (a see-through globe until it has loaded). A page can't download anything, open a window,
   use the camera or microphone, or keep anything between pages; one whose own process stops is
-  loaded again. Songs with a web page are saved as version 3 of the song file; older
-  SoftPresenters say to update. Pages are drawn by macOS's own web view on the Mac (moving
+  loaded again. A page opened from outside the local network is blocked from reaching local
+  IP addresses, localhost and names ending in .localhost or .local. WebKit can miss IP
+  spellings it leaves unnormalised and names that DNS points to a local address. Songs with
+  a web page are saved as version 3 of the song file; older SoftPresenters say to update.
+  Pages are drawn by macOS's own web view on the Mac (moving
   content such as a scrolling ticker can look uneven; a smoother engine is planned), and not
   yet on other systems.
 - **NDI sources** on slides (NDI Source in the Add toolbar, in slides,
