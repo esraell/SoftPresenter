@@ -72,6 +72,6 @@ for line. Leave `translation` out for a song in one language.
 
 ## What you can't do here
 
-Deleting songs or playlists, importing files, changing themes, settings or the screens' setup
+Deleting songs or playlists, importing files, and changing themes or Settings
 are done by the person at the computer: say so plainly. Taking an item out of a playlist asks the
 person first, and SoftPresenter's Undo puts it back.

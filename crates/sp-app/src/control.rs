@@ -85,6 +85,9 @@ pub struct McpCall {
     /// True to be told whether it would be allowed, without carrying it out.
     #[serde(default)]
     pub check: bool,
+    /// The screen and changes as they were when the setup question was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_setup: Option<String>,
 }
 
 /// One reply: whether it worked, what to tell the person, and the same as data for programs.
@@ -2013,6 +2016,55 @@ pub(crate) fn check_playlist_order(given: &str, current: &str) -> Result<(), Str
     }
 }
 
+/// The signal and picture counts known to this receiver. NDI gives the total number of
+/// receivers to the sender, not to the other receivers of that source.
+pub(crate) fn ndi_input_status(source: &str, stream: crate::ndi_in::Stream) -> (String, serde_json::Value) {
+    let rate = stream.rate.filter(|(_, d)| *d != 0);
+    let size_words = stream.size.map_or_else(|| "size unknown".to_owned(), |(w, h)| format!("{w}x{h}"));
+    let rate_words = rate.map_or_else(
+        || "frame rate unknown".to_owned(),
+        |(n, d)| format!("{} frames a second", crate::video_inputs::rate_words(n, d)),
+    );
+    let pictures = stream.pictures.map_or_else(
+        || "picture counts unknown".to_owned(),
+        |(received, dropped)| format!("{received} received, {dropped} dropped since connecting"),
+    );
+    (
+        format!("NDI input {source}: {size_words}, {rate_words}, receivers unknown, {pictures}"),
+        serde_json::json!({
+            "name": source,
+            "width": stream.size.map(|(w, _)| w),
+            "height": stream.size.map(|(_, h)| h),
+            "rate": rate.map(|(n, d)| f64::from(n) / f64::from(d)),
+            "receivers": null,
+            "received": stream.pictures.map(|(received, _)| received),
+            "dropped": stream.pictures.map(|(_, dropped)| dropped),
+        }),
+    )
+}
+
+pub(crate) fn append_ndi_input_status(reply: &mut Reply, ndi: &crate::ndi_in::Inputs, assistant: bool) {
+    let mut inputs = Vec::new();
+    for source in ndi.status_sources(assistant) {
+        let stream = ndi.stream(source).unwrap_or_default();
+        let safe;
+        let source = if assistant {
+            safe = crate::mcp::plain_line(source, usize::MAX);
+            &safe
+        } else {
+            source
+        };
+        let (words, data) = ndi_input_status(source, stream);
+        reply.text.push('\n');
+        reply.text.push_str(&words);
+        inputs.push(data);
+    }
+    reply.data["ndi_inputs"] = serde_json::json!(inputs);
+    if assistant && let Some(source) = reply.data["media_ndi_source"].as_str() {
+        reply.data["media_ndi_source"] = serde_json::json!(crate::mcp::plain_line(source, usize::MAX));
+    }
+}
+
 impl crate::App {
     /// Carries out one command from outside the window, as the window's own controls do, and
     /// says what happened.
@@ -2392,7 +2444,72 @@ impl crate::App {
     }
 
     pub(crate) fn ctl_status(&self) -> Reply {
-        self.status_reply(true)
+        let mut reply = self.status_reply(true);
+        if self.remote_call {
+            return reply;
+        }
+        // A picture count changing does not wake a script waiting for a change to the show.
+        let mut outputs = Vec::new();
+        if let Some(running) = &self.running {
+            for screen in &running.home_state.screens {
+                let crate::screens::Output::Ndi(name) = &screen.output else { continue };
+                let rate = screen.rate.rate();
+                let (receivers, recent) = running
+                    .output
+                    .as_ref()
+                    .map_or((None, None), |output| output.ndi_figures(screen.id, name.trim(), rate));
+                let (width, height) = crate::output::NDI_SIZE;
+                let receivers_words = match receivers {
+                    None => "receivers unknown".to_owned(),
+                    Some(1) => "1 receiver".to_owned(),
+                    Some(n) => format!("{n} receivers"),
+                };
+                reply.text.push_str(&format!(
+                    "\nNDI output {} ({}): {width}x{height} at {} frames a second, {receivers_words}",
+                    screen.name,
+                    name,
+                    rate.name()
+                ));
+                if recent.is_none() {
+                    reply.text.push_str(", no picture counts yet");
+                }
+                let report = recent.map(|minute| {
+                    let dropped = u64::from(minute.skipped) + u64::from(minute.passed_over);
+                    let watched = minute.watched.as_secs_f64();
+                    let sent_per_second = (watched > 0.0).then(|| f64::from(minute.sent) / watched);
+                    reply.text.push_str(&format!(
+                        ", last {:.1}s ({watched:.1}s watched): {} sent, {} repeated, {} late, {dropped} skipped, {} not drawn, {} lost from the GPU",
+                        minute.length.as_secs_f64(), minute.sent, minute.repeated, minute.late, minute.not_drawn, minute.lost,
+                    ));
+                    if let Some(rate) = sent_per_second {
+                        reply.text.push_str(&format!(", {rate:.1} new pictures a second while watched"));
+                    }
+                    serde_json::json!({
+                        "seconds": minute.length.as_secs_f64(),
+                        "watched_seconds": watched,
+                        "sent": minute.sent,
+                        "sent_per_second": sent_per_second,
+                        "repeated": minute.repeated,
+                        "late": minute.late,
+                        "skipped": dropped,
+                        "not_drawn": minute.not_drawn,
+                        "gpu_lost": minute.lost,
+                    })
+                });
+                outputs.push(serde_json::json!({
+                    "screen": screen.name,
+                    "name": name,
+                    "width": width,
+                    "height": height,
+                    "rate": f64::from(rate.n) / f64::from(rate.d),
+                    "receivers": receivers,
+                    "recent": report,
+                }));
+            }
+        }
+        reply.data["ndi_outputs"] = serde_json::json!(outputs);
+        append_ndi_input_status(&mut reply, &self.ndi, self.mcp_call);
+        reply
     }
 
     /// `status`, with its change `token` or (for Remote Control's pages, which have no use for
@@ -5557,7 +5674,7 @@ mod tests {
             let _ = incoming.reply.send(Reply::done("heard"));
         })
         .expect("listening");
-        let call = McpCall { tool: "show_song".to_owned(), asked: true, check: true };
+        let call = McpCall { tool: "show_song".to_owned(), asked: true, check: true, screen_setup: None };
         let reply = send_as(|| Some(path.clone()), &names(&["status"]), Some(&call)).expect("a reply");
         assert!(reply.ok);
         say_to(&path, &["status"]).expect("a reply");

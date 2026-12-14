@@ -29,6 +29,8 @@ pub enum Kind {
     Removes,
     /// Changes what the audience screens show.
     Live,
+    /// Renames a screen, sets its NDI or DeckLink signal, or switches it off.
+    SetsUp,
 }
 
 /// The switches of Settings › AI assistants (Off, Prepare, Prepare and run the screens).
@@ -46,7 +48,7 @@ pub struct Switches {
 pub const SWITCHED_OFF: &str = "AI assistants are switched off in SoftPresenter. To let them in, open SoftPresenter's Settings › AI assistants and choose \u{201c}Prepare\u{201d}.";
 
 /// The refusal for a change to the screens while the second switch is off.
-pub const SCREENS_OFF: &str = "SoftPresenter doesn't let AI assistants change what's on the screens. To allow it, choose \u{201c}Prepare and run the screens\u{201d} in SoftPresenter's Settings › AI assistants (the assistant still asks you each time).";
+pub const SCREENS_OFF: &str = "SoftPresenter doesn't let AI assistants change the screens. To allow it, choose \u{201c}Prepare and run the screens\u{201d} in SoftPresenter's Settings › AI assistants (the assistant still asks you each time).";
 
 /// The refusal for a change to the screens or a removal the person hasn't said yes to.
 pub const NO_YES: &str =
@@ -63,8 +65,8 @@ pub fn decide(switches: Switches, args: &[String], call: &McpCall) -> Result<Kin
     }
     let kind = kind_of(args)?;
     match kind {
-        Kind::Live if !switches.screens => Err(SCREENS_OFF.to_owned()),
-        Kind::Live | Kind::Removes if !call.asked => Err(NO_YES.to_owned()),
+        Kind::Live | Kind::SetsUp if !switches.screens => Err(SCREENS_OFF.to_owned()),
+        Kind::Live | Kind::SetsUp | Kind::Removes if !call.asked => Err(NO_YES.to_owned()),
         _ => Ok(kind),
     }
 }
@@ -131,6 +133,10 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         // Taking an item out of a playlist.
         ("playlist", 5) if word(1) == "remove" && name(2) && word(3) == "from" && name(4) => Some(Kind::Removes),
         // The screens.
+        ("screen", _) if word(1) == "set" => {
+            screen_setup(args)?;
+            Some(Kind::SetsUp)
+        }
         ("next" | "previous", 1) => Some(Kind::Live),
         ("clear", 2) if LAYERS.contains(&word(1)) => Some(Kind::Live),
         ("go", 2) if name(1) => Some(Kind::Live),
@@ -148,6 +154,70 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         _ => None,
     };
     shape.ok_or_else(|| refusal(args))
+}
+
+/// The only settings an assistant can propose. The app also checks the current output.
+pub(crate) enum ScreenSetting<'a> {
+    Name(&'a str),
+    NdiName(&'a str),
+    Off,
+    Rate(crate::screens::NdiRate),
+    Mode(&'a str),
+}
+
+/// The question must show the exact value the app would keep.
+pub(crate) fn check_screen_value(value: &str) -> Result<(), String> {
+    if super::quoted_name(value, usize::MAX) == format!("“{value}”") {
+        Ok(())
+    } else {
+        Err("Use single spaces between words, with no spaces at either end. Use straight apostrophes in place of other quotation marks."
+            .to_owned())
+    }
+}
+
+pub(crate) fn screen_setup(args: &[String]) -> Result<(&str, Vec<ScreenSetting<'_>>), String> {
+    let [command, sub, screen, settings @ ..] = args else {
+        return Err("Give one screen and at least one setting.".to_owned());
+    };
+    let valid = |value: &str| {
+        !value.is_empty()
+            && !value.starts_with("--")
+            && value.chars().count() <= 200
+            && !value.chars().any(|c| c.is_control() || super::tools::formats_text(c))
+    };
+    if command != "screen" || sub != "set" || screen.contains('=') || !valid(screen.trim()) || settings.is_empty() {
+        return Err("Give one screen and at least one setting.".to_owned());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let settings = settings
+        .iter()
+        .map(|setting| {
+            let (key, value) = setting.split_once('=').ok_or("Each screen setting needs a key and a value.")?;
+            if !seen.insert(key) {
+                return Err(format!("Give {key} only once in a screen change."));
+            }
+            let text = if key == "output" { value.strip_prefix("ndi:").unwrap_or(value) } else { value };
+            if !valid(text) {
+                return Err("Give a value on one line, up to 200 characters, without starting with --.".to_owned());
+            }
+            check_screen_value(text)?;
+            match key {
+                "name" => Ok(ScreenSetting::Name(value)),
+                "output" if value == "off" => Ok(ScreenSetting::Off),
+                "output" if value.starts_with("ndi:") => Ok(ScreenSetting::NdiName(text)),
+                "output" => Err("An assistant can only switch an output off or rename one already on NDI.".to_owned()),
+                "rate" => crate::screens::NdiRate::parse(value)
+                    .map(ScreenSetting::Rate)
+                    .ok_or_else(|| "NDI rate is 29.97, 30, 59.94, 60, 25 or 50.".to_owned()),
+                "mode" => Ok(ScreenSetting::Mode(value)),
+                _ => {
+                    Err("An assistant can only set a screen's name, NDI name or rate, DeckLink mode, or switch it off."
+                        .to_owned())
+                }
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((screen, settings))
 }
 
 /// Whether a playlist's name, typed after `playlist`, would be read as one of the words that
@@ -220,11 +290,11 @@ mod tests {
     }
 
     fn yes() -> McpCall {
-        McpCall { tool: "test".to_owned(), asked: true, check: false }
+        McpCall { tool: "test".to_owned(), asked: true, check: false, screen_setup: None }
     }
 
     fn not_asked() -> McpCall {
-        McpCall { tool: "test".to_owned(), asked: false, check: false }
+        McpCall { tool: "test".to_owned(), asked: false, check: false, screen_setup: None }
     }
 
     #[test]
@@ -253,10 +323,107 @@ mod tests {
     #[test]
     fn song_reports_need_prepare_and_are_read_only() {
         let args = words(&["songs", "report", "--from", "2026-11-01", "--csv"]);
-        let call = McpCall { tool: "song_report".to_owned(), asked: false, check: false };
+        let call = McpCall { tool: "song_report".to_owned(), asked: false, check: false, screen_setup: None };
         assert_eq!(decide(Switches { allowed: true, screens: false }, &args, &call), Ok(Kind::Reads));
         assert_eq!(decide(Switches::default(), &args, &call), Err(SWITCHED_OFF.to_owned()));
         assert!(kind_of(&words(&["songs", "report", "--to", "some-file"])).is_err());
+    }
+
+    #[test]
+    fn screen_setup_needs_both_switches_and_a_yes() {
+        let prepare = Switches { allowed: true, screens: false };
+        for settings in [
+            &["name=Livestream"][..],
+            &["output=ndi:Stream"],
+            &["output=off"],
+            &["rate=29.97"],
+            &["rate=30"],
+            &["rate=59.94"],
+            &["rate=60"],
+            &["rate=25"],
+            &["rate=50"],
+            &["mode=1080i59.94"],
+            &["name=Stream", "output=ndi:Livestream", "rate=50"],
+        ] {
+            let mut args = words(&["screen", "set", "Stage Screen"]);
+            args.extend(words(settings));
+            assert_eq!(decide(on(), &args, &yes()), Ok(Kind::SetsUp), "{args:?}");
+            assert_eq!(decide(prepare, &args, &yes()), Err(SCREENS_OFF.to_owned()), "{args:?}");
+            assert_eq!(decide(on(), &args, &not_asked()), Err(NO_YES.to_owned()), "{args:?}");
+            assert_eq!(decide(Switches::default(), &args, &yes()), Err(SWITCHED_OFF.to_owned()), "{args:?}");
+        }
+        assert_eq!(decide(prepare, &words(&["status"]), &not_asked()), Ok(Kind::Reads));
+    }
+
+    #[test]
+    fn assistant_screen_setup_refuses_repeated_keys() {
+        for settings in [["name=A", "name=B"], ["output=ndi:Livestream", "output=off"]] {
+            let mut args = words(&["screen", "set", "Stage Screen"]);
+            args.extend(words(&settings));
+            assert!(decide(on(), &args, &yes()).unwrap_err().contains("only once"));
+        }
+    }
+
+    #[test]
+    fn assistant_policy_refuses_screen_values_the_question_would_change() {
+        for setting in ["name=Live  Stream", "output=ndi:Live \"Stream\"", "name= Stream "] {
+            let args = words(&["screen", "set", "Stage Screen", setting]);
+            assert!(decide(on(), &args, &yes()).unwrap_err().contains("Use single spaces"), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn other_screen_changes_are_refused_as_a_whole() {
+        for setting in [
+            "background=solid",
+            "alpha=straight",
+            "key=none",
+            "key_of=none",
+            "key-of=none",
+            "sound=off",
+            "format=1080p30",
+            "keyer=off",
+            "kind=stage",
+            "layers=all",
+            "voxlive=off",
+            "color=#123456",
+            "colour=#123456",
+            "edges=1,2,3,4",
+            "mask=1,2,3,4",
+            "theme=main",
+            "layout=Words Only",
+            "output=display:Second Display",
+            "output=window",
+            "output=automatic",
+            "output=auto",
+            "output=decklink:5",
+            "output=on",
+            "rate=24",
+            "name=--yes",
+            "mode=--yes",
+            "output=--yes",
+            "output=ndi: --yes",
+            "rate=--yes",
+            "name=",
+            "--yes",
+        ] {
+            for prefix in [&["screen", "set", "Stage"][..], &["screen", "set", "Stage", "name=Band"]] {
+                let mut args = words(prefix);
+                args.push(setting.to_owned());
+                assert!(decide(on(), &args, &yes()).is_err(), "{args:?}");
+            }
+        }
+        for shape in [
+            &["screen", "add", "stage", "Stage"][..],
+            &["screen", "delete", "Stage", "--yes"],
+            &["screen", "Stage", "voxlive", "off"],
+            &["screen", "set", "--yes", "name=Stage"],
+            &["screen", "set", "Stage", "Other", "name=Band"],
+            &["screen", "set", "Stage=Other", "name=Band"],
+            &["screen", "set", "Stage"],
+        ] {
+            assert!(decide(on(), &words(shape), &yes()).is_err(), "{shape:?}");
+        }
     }
 
     #[test]

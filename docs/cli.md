@@ -1601,6 +1601,21 @@ calls to the running app as `sp` commands. It never starts SoftPresenter. Nothin
 run the screens there and the person's yes each time. [mcp.md](mcp.md) says how to connect each
 assistant, what each tool does and what is refused.
 
+With **Prepare**, the assistant's `get_status` can read the figures from `sp status`. Its
+words and JSON (`ndi_outputs` and `ndi_inputs`) give each NDI output and each source being
+received, with its size and frame rate. An output gives its current receivers and the last
+report's pictures sent, repeated, late, skipped, not drawn or lost from the GPU. A source
+coming in gives pictures received and dropped since connecting. Only the sender can count
+the source's receivers. Counts still unknown are given as `null` in JSON.
+
+With **Prepare and run the screens**, the assistant's `set_screen` asks about the changes to
+one screen and goes ahead only on Yes. It can send `screen set SCREEN` with `name=TEXT`,
+`output=ndi:NAME` or `rate=29.97|30|59.94|60|25|50` on an existing NDI output,
+`mode=FORMAT` on an existing DeckLink output, or `output=off`. Use SoftPresenter's Screens
+settings to switch it back on. Adding and deleting screens, changing the display or output
+kind, and changing any other screen setting stay at the computer, as do Settings, Remote
+Control, keys, sign-ins and files.
+
 These are answered by `sp` itself, in English, with the app open or not, as the card's buttons
 are (only when typed; never by an assistant or a remote page):
 

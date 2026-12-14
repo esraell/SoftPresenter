@@ -830,6 +830,14 @@ impl Inputs {
     pub fn receiving_sources(&self) -> Vec<String> {
         self.receiving.iter().map(|r| r.source.clone()).collect()
     }
+
+    /// Assistants see only sources being received for more than tiles or chooser cards.
+    pub(crate) fn status_sources(&self, assistant: bool) -> impl Iterator<Item = &str> {
+        self.receiving
+            .iter()
+            .filter(move |r| !assistant || !r.thumbnail.only.load(Ordering::Relaxed))
+            .map(|r| r.source.as_str())
+    }
 }
 
 #[cfg(test)]
@@ -1114,6 +1122,50 @@ mod tests {
         inputs.let_go_unwanted(&wanted, &mut report);
         assert_eq!(inputs.receiving_sources(), [tile]);
         assert_eq!(report.dropped, [card]);
+    }
+
+    #[test]
+    fn assistant_status_lists_only_used_ndi_sources_when_the_chooser_is_open() {
+        let live = "PC (Live\u{0007}Camera)";
+        let card = "PC (Other Camera)";
+        let found = [live.to_owned(), card.to_owned()];
+        let mut inputs = Inputs::default();
+        for source in previews(Vec::new(), Some(&found)) {
+            let thumbnail = Arc::new(Thumbnail {
+                wanted: AtomicBool::new(true),
+                only: AtomicBool::new(source != live),
+                ..Default::default()
+            });
+            inputs.receiving.push(Receiving {
+                source,
+                light: true,
+                connection: None,
+                thumbnail,
+                signal: Arc::new(Mutex::new(Signal {
+                    picture: Some(((1280, 720), Some((50, 1)))),
+                    ..Default::default()
+                })),
+                since: Instant::now(),
+                had_picture: false,
+                full_picture: false,
+                told: false,
+            });
+        }
+        let mut reply = crate::control::Reply::with("Status", serde_json::json!({"media_ndi_source": live}));
+        crate::control::append_ndi_input_status(&mut reply, &inputs, true);
+        assert!(reply.text.contains("NDI input PC (Live Camera):"), "{}", reply.text);
+        assert!(!reply.text.contains('\u{0007}') && !reply.text.contains(card), "{}", reply.text);
+        let sources = reply.data["ndi_inputs"].as_array().unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0]["name"], "PC (Live Camera)");
+        assert_eq!(sources[0]["width"], 1280);
+        assert_eq!(reply.data["media_ndi_source"], "PC (Live Camera)");
+
+        let mut cli = crate::control::Reply::with("Status", serde_json::json!({"media_ndi_source": live}));
+        crate::control::append_ndi_input_status(&mut cli, &inputs, false);
+        assert_eq!(cli.data["ndi_inputs"][0]["name"], live);
+        assert_eq!(cli.data["ndi_inputs"][1]["name"], card);
+        assert_eq!(cli.data["media_ndi_source"], live);
     }
 
     #[test]

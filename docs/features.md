@@ -3937,18 +3937,23 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   has one, with a copy of the settings file as it was kept beside it, and never a file that isn't
   valid JSON (`sp mcp connect|disconnect|status [--json]` do the same). Apps that only reach the
   internet (ChatGPT in a browser, the Grok and Gemini apps) are named as such. With Prepare, an assistant can see what is on
-  the screens and each screen, search songs and read their words, look up and search the Bible
+  the screens and each screen, read the size, frame rate and available picture counts of NDI
+  inputs and outputs and how many receivers an output has, search songs and read their words, look up and search the Bible
   (leaving the Bible page as the operator has it), list the playlists, media, messages and
   Bibles, make a song from lyrics (sections, slides, and a translation under each slide's
   lines), make a playlist and add songs, passages, pictures and videos, headers and placeholders
   to it in order, and download an offered Bible. With the second, **Let them change what's on
   the screens**, it can put a song, a playlist item, a passage or a message on the screens, go to
-  the next or previous slide and clear a layer; each time it asks the person first through the
+  the next or previous slide and clear a layer. It can also rename one screen, set an existing
+  NDI output's NDI name or frame rate, set an existing DeckLink output's format, or switch that
+  screen off. Each time it asks the person first through the
   assistant ("Put “Amazing Grace” on the screens now?"), in words the server writes from what the
   app found, and only Yes goes ahead. Taking an item out of a playlist asks too. The app decides,
   not the assistant: each request is marked as an assistant's and checked against the switches
-  and a list of what an assistant may do; quitting, the menu bar, Settings, the screens' setup,
-  Remote Control, connections and keys, deleting, and anything that names a file are never
+  and a list of what an assistant may do. Switching a screen back on, adding or deleting
+  screens, moving a screen to another display or kind of output, and its other settings stay
+  with the operator. Quitting, the menu bar, Settings, Remote Control, connections, keys and
+  sign-ins, deleting, and anything that names a file are never
   open to it. The log has a line for each change it makes and each request refused, and why,
   never their words. Two skills (preparing a service; running the screens safely) come with it,
   for assistants that load skills from a server, and a Bible download is a task for those that

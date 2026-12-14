@@ -26,7 +26,7 @@ mod tools;
 
 pub use policy::Switches;
 pub use protocol::serve;
-pub(crate) use tools::plain_line;
+pub(crate) use tools::{plain_line, quoted_name};
 
 use crate::control::{Incoming, McpCall, Reply};
 
@@ -113,12 +113,19 @@ impl crate::App {
                 crate::applog::event("mcp", &format!("{tool}: refused ({})", policy::refusal_word(&why)));
                 let _ = reply.send(Reply::failed(why));
             }
+            Ok(policy::Kind::SetsUp) if call.check => {
+                let _ = reply.send(self.mcp_screen_setup(&request.args, &call).unwrap_or_else(Reply::failed));
+            }
             Ok(_) if call.check => {
                 let _ = reply.send(Reply::done("Allowed."));
             }
             Ok(kind) => {
                 self.mcp_call = true;
-                let answer = self.control(el, &request.args);
+                let answer = if kind == policy::Kind::SetsUp {
+                    self.mcp_screen_setup(&request.args, &call).unwrap_or_else(Reply::failed)
+                } else {
+                    self.control(el, &request.args)
+                };
                 self.mcp_call = false;
                 // What it took out goes in the history now, before any later change.
                 self.keep_removed();

@@ -81,7 +81,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_status",
         title: "What is on the screens",
-        description: "What SoftPresenter's audience screens show now (the song or passage, the slide and its words, the media behind it, any message or props), the next slide, what is playing, each screen and what it is doing, and the playlist in front. Look here before changing anything on the screens.",
+        description: "What SoftPresenter's audience screens show now (the song or passage, the slide and its words, the media behind it, any message or props), the next slide, what is playing, each screen and what it is doing, the figures for NDI inputs and outputs, and the playlist in front. Look here before changing anything on the screens.",
         need: Need::Reads,
         screens: false,
         idempotent: true,
@@ -330,6 +330,27 @@ pub const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "set_screen",
+        title: "Set up one screen",
+        description: "Renames a screen, changes the NDI name or frame rate on an existing NDI output, changes the format on an existing DeckLink output, or switches one screen off. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: false,
+        schema: || {
+            object(
+                json!({
+                    "screen": {"type": "string", "description": "The screen's name or number from get_status."},
+                    "name": {"type": "string", "description": "The new name for the screen."},
+                    "ndi_name": {"type": "string", "description": "The new NDI name, for an existing NDI output."},
+                    "rate": {"type": "string", "enum": ["29.97", "30", "59.94", "60", "25", "50"], "description": "NDI frames a second."},
+                    "mode": {"type": "string", "description": "A format offered by the DeckLink output, such as 1080p29.97."},
+                    "off": {"type": "boolean", "description": "Set true to switch the screen off, keeping where it goes."}
+                }),
+                &["screen"],
+            )
+        },
+    },
+    Tool {
         name: "show_song",
         title: "Put a song on the screens",
         description: "Puts a slide of a song, or of another presentation, from the library on the audience screens (its first slide unless told). Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
@@ -507,7 +528,7 @@ fn words(list: &[&str]) -> Vec<String> {
 
 /// Sends a command for a tool; the app's refusal or the command's failure as `Err`.
 fn ask(app: &dyn App, tool: &str, args: Vec<String>) -> Result<Reply, String> {
-    let call = McpCall { tool: tool.to_owned(), asked: false, check: false };
+    let call = McpCall { tool: tool.to_owned(), asked: false, check: false, screen_setup: None };
     let reply = app.send(&args, &call)?;
     if reply.ok { Ok(reply) } else { Err(reply.text) }
 }
@@ -621,7 +642,7 @@ fn quote_mark(c: char) -> bool {
 /// A name or words as a question quotes them: one line, without format characters or quotation
 /// marks of any kind (so nothing in them can close the quote and say more, or show otherwise
 /// than it reads), cut short when long.
-fn quoted_name(name: &str, most: usize) -> String {
+pub(crate) fn quoted_name(name: &str, most: usize) -> String {
     let flat: String = name
         .chars()
         .filter(|c| !formats_text(*c))
@@ -1199,6 +1220,31 @@ fn add_to_playlist(args: &Args, app: &dyn App, tool: &str) -> Result<Answer, Str
 /// The plan of a tool that asks first: what it names, found exactly, and the question.
 pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
     match tool.name {
+        "set_screen" => {
+            only(args, tool, &["screen", "name", "ndi_name", "rate", "mode", "off"])?;
+            let screen = word(args, "screen", 200)?;
+            let mut command = vec!["screen".to_owned(), "set".to_owned(), screen];
+            for (argument, key) in
+                [("name", "name="), ("ndi_name", "output=ndi:"), ("rate", "rate="), ("mode", "mode=")]
+            {
+                if let Some(value) = optional_word(args, argument, 200)? {
+                    super::policy::check_screen_value(args.get(argument).and_then(Value::as_str).unwrap_or(&value))?;
+                    command.push(format!("{key}{value}"));
+                }
+            }
+            match args.get("off") {
+                Some(Value::Bool(true)) => command.push("output=off".to_owned()),
+                None | Some(Value::Bool(false)) => {}
+                _ => return Err("Give true or false for off.".to_owned()),
+            }
+            let call = McpCall { tool: tool.name.to_owned(), asked: true, check: true, screen_setup: None };
+            let reply = app.send(&command, &call)?;
+            if !reply.ok {
+                return Err(reply.text);
+            }
+            let binding = reply.data["binding"].as_str().ok_or("SoftPresenter didn't describe the changes.")?;
+            Ok(Plan { question: reply.text, binding: binding.to_owned(), commands: vec![command] })
+        }
         "remove_from_playlist" => {
             only(args, tool, &["playlist", "item", "rev"])?;
             let (at, PlaylistChoices { names, rev, .. }, listing) = playlist_items(args, app, tool.name)?;
@@ -1478,7 +1524,12 @@ fn item_field(listing: &Reply, uid: &str, field: &str) -> Option<String> {
 
 /// Carries out a plan the person said yes to: its commands, marked as answered yes.
 pub fn carry_out(tool: &Tool, plan: &Plan, app: &dyn App) -> Answer {
-    let call = McpCall { tool: tool.name.to_owned(), asked: true, check: false };
+    let call = McpCall {
+        tool: tool.name.to_owned(),
+        asked: true,
+        check: false,
+        screen_setup: (tool.name == "set_screen").then(|| plan.binding.clone()),
+    };
     let mut said = Vec::new();
     for command in &plan.commands {
         match app.send(command, &call) {
@@ -1493,11 +1544,14 @@ pub fn carry_out(tool: &Tool, plan: &Plan, app: &dyn App) -> Answer {
 /// Whether the app would carry out a plan once the person says yes (the switches and its
 /// list), without doing anything: `Err` with its words when it wouldn't.
 pub fn allowed(tool: &Tool, plan: &Plan, app: &dyn App) -> Result<(), String> {
-    let call = McpCall { tool: tool.name.to_owned(), asked: true, check: true };
+    let call = McpCall { tool: tool.name.to_owned(), asked: true, check: true, screen_setup: None };
     for command in &plan.commands {
         let reply = app.send(command, &call)?;
         if !reply.ok {
             return Err(reply.text);
+        }
+        if tool.name == "set_screen" && reply.data["binding"].as_str() != Some(plan.binding.as_str()) {
+            return Err("The screen setup changed while the question was being prepared. Ask again.".to_owned());
         }
     }
     Ok(())
@@ -1534,7 +1588,7 @@ pub enum JobState {
 /// How a background job stands, checked against the run that numbered it when that is known;
 /// `Err` with the app's words when it doesn't answer about jobs (a refusal, or not open).
 pub fn job_state(app: &dyn App, job: u64, run: Option<&str>) -> Result<JobState, String> {
-    let call = McpCall { tool: "tasks/get".to_owned(), asked: false, check: false };
+    let call = McpCall { tool: "tasks/get".to_owned(), asked: false, check: false, screen_setup: None };
     let reply = app.send(&["job".to_owned(), job.to_string()], &call)?;
     if reply.data.get("job").is_none() {
         return Err(reply.text);

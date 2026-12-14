@@ -3,6 +3,7 @@
 //! window saves it, and says what it did.
 
 use crate::control::{Reply, find};
+use crate::mcp::policy::ScreenSetting;
 use crate::screens::{DeckLinkOut, Keyer, Kind, Output, Screen};
 
 /// A change to the window's state, made once every setting asked for has been read.
@@ -109,6 +110,96 @@ fn decklink_output(typed: &str, found: &sp_decklink::Found, current: Option<&Out
     }))
 }
 
+fn decklink_mode<'a>(
+    out: &DeckLinkOut,
+    value: &str,
+    found: &'a sp_decklink::Found,
+) -> Result<&'a sp_decklink::Mode, String> {
+    let device = found
+        .find(out.id, &out.device)
+        .ok_or_else(|| format!("{} isn't connected now, so its formats aren't known.", out.device))?;
+    device.mode(value).ok_or_else(|| {
+        let modes: Vec<&str> = device.offered().map(|mode| mode.name.as_str()).collect();
+        format!("{} has no format {value}. Its formats: {}.", device.name, modes.join(", "))
+    })
+}
+
+/// Work out the proposed changes without touching the screen. Only the assistant's allowed
+/// fields are changed, including when the screen already sends black.
+pub(crate) fn assistant_screen_setup(
+    screens: &[Screen],
+    at: usize,
+    settings: Vec<ScreenSetting<'_>>,
+    found: &sp_decklink::Found,
+) -> Result<(Screen, String), String> {
+    let screen = &screens[at];
+    let quote = |name: &str| crate::mcp::quoted_name(name, usize::MAX);
+    let output = match &screen.output {
+        Output::Display(name) => format!("the display {}", quote(name)),
+        Output::Ndi(name) => format!("NDI as {}", quote(name)),
+        Output::DeckLink(out) => format!("DeckLink {}", quote(&out.device)),
+        Output::Off => "no output".to_owned(),
+        _ => output_words(&screen.output, found),
+    };
+    let name = format!("{} (screen {}, on {output})", quote(&screen.name), at + 1);
+    let mut next = screen.clone();
+    let mut questions = Vec::new();
+    for setting in settings {
+        let question = match setting {
+            ScreenSetting::Name(value) => {
+                if value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(
+                        "Choose a name with more than digits so it can't be mistaken for a screen number.".to_owned()
+                    );
+                }
+                let folded = value.to_lowercase();
+                if screens.iter().enumerate().any(|(other, screen)| {
+                    other != at && screen.name.to_lowercase().split_whitespace().eq(folded.split_whitespace())
+                }) {
+                    return Err("Another screen already has that name, ignoring case and spacing.".to_owned());
+                }
+                next.name = value.to_owned();
+                format!("Rename the screen {name} to {}?", quote(value))
+            }
+            ScreenSetting::NdiName(value) => {
+                let Output::Ndi(ndi_name) = &mut next.output else {
+                    return Err("Only a screen already on NDI can have its NDI name changed.".to_owned());
+                };
+                *ndi_name = value.to_owned();
+                format!("Set the NDI name of the screen {name} to {}?", quote(value))
+            }
+            ScreenSetting::Off => {
+                next.on = false;
+                format!("Switch the screen {name} off?")
+            }
+            ScreenSetting::Rate(rate) => {
+                if !matches!(next.output, Output::Ndi(_)) {
+                    return Err("Only a screen already on NDI can have its NDI rate changed.".to_owned());
+                }
+                next.rate = rate;
+                format!("Set the NDI screen {name} to {} frames a second?", rate.name())
+            }
+            ScreenSetting::Mode(value) => {
+                let Output::DeckLink(out) = &mut next.output else {
+                    return Err("Only a screen already on DeckLink can have its DeckLink format changed.".to_owned());
+                };
+                let mode = decklink_mode(out, value, found)?;
+                if out.keyer != Keyer::Off && !mode.keying {
+                    return Err(format!(
+                        "The screen {name} uses its card's keyer, which can't be used in {}.",
+                        mode.name
+                    ));
+                }
+                crate::mcp::policy::check_screen_value(&mode.name)?;
+                out.mode = mode.name.clone();
+                format!("Set the DeckLink screen {name} to {}?", quote(&mode.name))
+            }
+        };
+        questions.push(question);
+    }
+    Ok((next, questions.join("\n")))
+}
+
 /// Weighs the background, the alpha and the keyer given to `screen set` together, once every
 /// setting is read (a keyer given is already set on the screen's DeckLink output), and says
 /// what was set. Keying and the background are one choice: a keyer turned on makes the screen
@@ -198,6 +289,46 @@ fn weigh_background(
 }
 
 impl crate::App {
+    /// Check, or apply, a screen change from an assistant. Compare the approved plan on the
+    /// app's thread, where the screen cannot change between that comparison and the edit.
+    pub(crate) fn mcp_screen_setup(
+        &mut self,
+        args: &[String],
+        call: &crate::control::McpCall,
+    ) -> Result<Reply, String> {
+        let (typed, settings) = crate::mcp::policy::screen_setup(args)?;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let names: Vec<String> = state.screens.iter().map(|screen| screen.name.clone()).collect();
+        let at = find("screen", &names, typed)?;
+        let before = &state.screens[at];
+        let (after, question) = assistant_screen_setup(&state.screens, at, settings, &state.decklink)?;
+        let binding = serde_json::json!([
+            before.id,
+            before.name,
+            before.kind,
+            before.output,
+            before.on,
+            before.rate,
+            after.name,
+            after.output,
+            after.on,
+            after.rate,
+            args,
+            question,
+        ])
+        .to_string();
+        if call.check {
+            return Ok(Reply::with(question, serde_json::json!({"binding": binding})));
+        }
+        if call.screen_setup.as_deref() != Some(binding.as_str()) {
+            return Err("The screen setup changed while you were asked. Nothing was done. Ask again.".to_owned());
+        }
+        let said = format!("Updated the screen {}.", crate::mcp::quoted_name(&before.name, 200));
+        state.screens[at] = after;
+        state.screens_changed = true;
+        Ok(Reply::done(said))
+    }
+
     /// `screen add|set|delete …`, and `screen SCREEN voxlive on|off` (see [`short_form`]).
     pub(crate) fn ctl_screen(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes";
@@ -362,13 +493,7 @@ impl crate::App {
                     let Output::DeckLink(out) = &mut screen.output else {
                         return Err("mode is for a screen on a DeckLink output (output=decklink:NAME).".to_owned());
                     };
-                    let device = found
-                        .find(out.id, &out.device)
-                        .ok_or_else(|| format!("{} isn't connected now, so its formats aren't known.", out.device))?;
-                    let mode = device.mode(value).ok_or_else(|| {
-                        let modes: Vec<&str> = device.offered().map(|mode| mode.name.as_str()).collect();
-                        format!("{} has no format {value}. Its formats: {}.", device.name, modes.join(", "))
-                    })?;
+                    let mode = decklink_mode(out, value, &found)?;
                     out.mode = mode.name.clone();
                     said.push(format!("in {}", out.mode));
                 }

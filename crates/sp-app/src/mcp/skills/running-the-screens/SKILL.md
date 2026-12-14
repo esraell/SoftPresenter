@@ -19,7 +19,7 @@ slowly and only when asked.
    let it ask. If they say no, or close the question, nothing changed: stop, and don't ask again
    unless they ask you to.
 3. **Look before you change.** `get_status` says what is on the screens now, what comes next,
-   and what is playing. If it isn't what you expected (the operator may have moved on), say so
+   what is playing, and the NDI figures. If it isn't what you expected (the operator may have moved on), say so
    and ask before doing anything.
 4. **One step at a time.** One slide, one item, one clear. Never step through slides in a loop
    or on a timer; the person, or the operator, decides when the next slide goes up.
@@ -42,6 +42,12 @@ The screens are made of layers, from the back: **media** (a picture or video beh
 - `audio`: the audio playing stops.
 - `all`: everything goes and the screens show only their background colour. Use it only when the
   person asks to clear everything.
+
+## Setting up a screen
+
+`set_screen` asks the person before changing one screen's name, its existing NDI name or
+frame rate, its existing DeckLink output's format, or switching it off. The operator uses
+SoftPresenter to switch a screen back on, change where it goes, or change its other settings.
 
 ## Going through a service
 

@@ -59,14 +59,77 @@ const OTHER_ID: &str = "e6985576-0000-4000-8000-000000000002";
 const THIRD_ID: &str = "e6985576-0000-4000-8000-000000000003";
 const ITEM_UID: &str = "7d2c6f2e-0000-4000-8000-000000000001";
 
+fn screen_setup_reply(args: &[String], call: &McpCall) -> Result<Reply, String> {
+    use crate::screens::{DeckLinkOut, Keyer, Output, Screen};
+    let (name, settings) = policy::screen_setup(args)?;
+    let mut screens = [
+        Screen::new("Stage".to_owned(), Output::Ndi("Church".to_owned())),
+        Screen::new("NDI".to_owned(), Output::Ndi("Church".to_owned())),
+        Screen::new("HDMI".to_owned(), Output::Display("Projector".to_owned())),
+        Screen::new(
+            "SDI".to_owned(),
+            Output::DeckLink(DeckLinkOut {
+                device: "Switcher".to_owned(),
+                id: Some(1),
+                mode: "1080p30".to_owned(),
+                keyer: Keyer::Off,
+            }),
+        ),
+        Screen::new("Back  Wall".to_owned(), Output::Window),
+        Screen::new("2".to_owned(), Output::Window),
+    ];
+    screens[0].on = false;
+    let names: Vec<String> = screens.iter().map(|screen| screen.name.clone()).collect();
+    let at = crate::control::find("screen", &names, name)?;
+    let mode = sp_decklink::Mode::new(
+        1,
+        "720p50".to_owned(),
+        (1280, 720),
+        (1, 50),
+        u32::from_be_bytes(*b"prog"),
+        (true, true, false),
+    );
+    let found = sp_decklink::Found {
+        driver: sp_decklink::Driver::Ready("pretend".to_owned()),
+        devices: vec![sp_decklink::Device {
+            name: "Switcher".to_owned(),
+            model: "Switcher".to_owned(),
+            id: Some(1),
+            sub_device: None,
+            sub_devices: None,
+            profile: 0,
+            duplex: 0,
+            connections: 1,
+            can_play: true,
+            internal_keying: false,
+            external_keying: false,
+            modes: vec![mode],
+            card_mode: None,
+            card_mode_3d: false,
+        }],
+    };
+    let (after, question) = crate::screen_cli::assistant_screen_setup(&screens, at, settings, &found)?;
+    assert!(!after.on || screens[at].on, "a rename or signal change never switches a screen on");
+    let binding = json!(args).to_string();
+    if call.check {
+        Ok(Reply::with(question, json!({"binding": binding})))
+    } else if call.screen_setup.as_deref() == Some(binding.as_str()) {
+        Ok(Reply::done("Updated the screen."))
+    } else {
+        Err("The screen setup changed while you were asked.".to_owned())
+    }
+}
+
 impl tools::App for FakeApp {
     fn send(&self, args: &[String], call: &McpCall) -> Result<Reply, String> {
         if !self.running {
             return Err(tools::NOT_OPEN.to_owned());
         }
         self.sent.borrow_mut().push((args.to_vec(), call.clone()));
-        if let Err(why) = policy::decide(self.switches, args, call) {
-            return Ok(Reply::failed(why));
+        match policy::decide(self.switches, args, call) {
+            Err(why) => return Ok(Reply::failed(why)),
+            Ok(policy::Kind::SetsUp) => return Ok(screen_setup_reply(args, call).unwrap_or_else(Reply::failed)),
+            Ok(_) => {}
         }
         if call.check {
             return Ok(Reply::done("Allowed."));
@@ -74,10 +137,26 @@ impl tools::App for FakeApp {
         let first = args[0].as_str();
         let second = args.get(1).map(String::as_str).unwrap_or_default();
         Ok(match (first, second) {
-            ("status", _) => Reply::with(
-                "On screen: River Song.",
-                json!({"token": "a-b-c", "live": {"song": "River Song", "slide": *self.live_slide.borrow(), "slides": 3, "kind": "song", "id": SONG_ID}, "playlist": {"name": "Sunday"}}),
-            ),
+            ("status", _) => {
+                let (input_words, input) = crate::control::ndi_input_status(
+                    "Camera",
+                    crate::ndi_in::Stream {
+                        size: Some((1280, 720)),
+                        rate: Some((50, 1)),
+                        pictures: Some((400, 3)),
+                        ..Default::default()
+                    },
+                );
+                Reply::with(
+                    format!(
+                        "On screen: River Song.\nNDI output Stream: 1920x1080 at 29.97 frames a second, 1 receiver, 2 late, 1 skipped\n{input_words}"
+                    ),
+                    json!({"token": "a-b-c", "live": {"song": "River Song", "slide": *self.live_slide.borrow(), "slides": 3, "kind": "song", "id": SONG_ID}, "playlist": {"name": "Sunday"},
+                        "ndi_inputs": [input],
+                        "ndi_outputs": [{"name": "Stream", "width": 1920, "height": 1080, "rate": 29.97, "receivers": 1, "recent": {"late": 2, "skipped": 1}}]
+                    }),
+                )
+            }
             ("screens", _) => Reply::with("  1. Screen 1: In a window", json!([{"name": "Screen 1"}])),
             // As the app gives them: `search`'s `title` says whether the title holds the words.
             ("search", _) => Reply::with(
@@ -324,7 +403,25 @@ fn a_reading_tool_goes_to_the_app_marked_as_the_tools() {
     assert!(result["structuredContent"]["status"].get("token").is_none(), "the change token isn't for the model");
     let sent = app.sent.borrow();
     assert_eq!(sent[0].0, ["status"]);
-    assert_eq!(sent[0].1, McpCall { tool: "get_status".to_owned(), asked: false, check: false });
+    assert_eq!(sent[0].1, McpCall { tool: "get_status".to_owned(), asked: false, check: false, screen_setup: None });
+}
+
+#[test]
+fn get_status_reads_ndi_figures_with_prepare_alone() {
+    let (written, _) = talk(reading_only(), &[modern(1, "tools/call", json!({"name": "get_status"}), json!({}))]);
+    let result = &written[0]["result"];
+    assert_eq!(result["isError"], false);
+    let status = &result["structuredContent"]["status"];
+    assert_eq!(
+        status["ndi_inputs"][0],
+        json!({
+            "name": "Camera", "width": 1280, "height": 720, "rate": 50.0, "receivers": null, "received": 400, "dropped": 3,
+        })
+    );
+    assert_eq!(status["ndi_outputs"][0]["receivers"], 1);
+    assert_eq!(status["ndi_outputs"][0]["recent"]["late"], 2);
+    assert!(text_of(&written[0]).contains("1920x1080 at 29.97 frames a second, 1 receiver, 2 late, 1 skipped"));
+    assert!(text_of(&written[0]).contains("1280x720, 50 frames a second, receivers unknown, 400 received, 3 dropped"));
 }
 
 #[test]
@@ -420,6 +517,135 @@ fn a_change_to_the_screens_asks_first_and_is_done_only_on_yes() {
 }
 
 #[test]
+fn screen_setup_asks_about_each_change_and_carries_it_out_only_on_yes() {
+    for (arguments, question, setting) in [
+        (
+            json!({"screen": "NDI", "name": "NDI Livestream"}),
+            "Rename the screen “NDI” (screen 2, on NDI as “Church”) to “NDI Livestream”?",
+            "name=NDI Livestream",
+        ),
+        (
+            json!({"screen": "Stage", "ndi_name": "Band"}),
+            "Set the NDI name of the screen “Stage” (screen 1, on NDI as “Church”) to “Band”?",
+            "output=ndi:Band",
+        ),
+        (
+            json!({"screen": "Stage", "rate": "29.97"}),
+            "Set the NDI screen “Stage” (screen 1, on NDI as “Church”) to 29.97 frames a second?",
+            "rate=29.97",
+        ),
+        (
+            json!({"screen": "SDI", "mode": "720P50"}),
+            "Set the DeckLink screen “SDI” (screen 4, on DeckLink “Switcher”) to “720p50”?",
+            "mode=720P50",
+        ),
+        (
+            json!({"screen": "HDMI", "off": true}),
+            "Switch the screen “HDMI” (screen 3, on the display “Projector”) off?",
+            "output=off",
+        ),
+        (json!({"screen": "2", "off": true}), "Switch the screen “2” (screen 6, on a window) off?", "output=off"),
+    ] {
+        let call = |id, state: Option<&str>, yes: bool| {
+            let mut params = json!({"name": "set_screen", "arguments": arguments});
+            if let Some(state) = state {
+                params["requestState"] = json!(state);
+                params["inputResponses"] = json!({"confirm": {"action": "accept", "content": {"confirm": yes}}});
+            }
+            modern(id, "tools/call", params, elicits())
+        };
+        let (refused, app) = talk(reading_only(), &[call(1, None, true)]);
+        assert!(text_of(&refused[0]).contains("Prepare and run the screens"));
+        assert!(!app.sent_any("screen"));
+        for yes in [false, true] {
+            let mut server = Server::new(FakeApp::new(on()));
+            let mut script = Script::new(&[call(1, None, yes)]);
+            server.run(&mut script);
+            let result = &script.written[0]["result"];
+            assert_eq!(result["resultType"], "input_required");
+            assert_eq!(result["inputRequests"]["confirm"]["params"]["message"], question);
+            assert!(!server.app.sent_any("screen"));
+            let state = result["requestState"].as_str().unwrap();
+            let mut retry = Script::new(&[call(2, Some(state), yes)]);
+            server.run(&mut retry);
+            assert_eq!(retry.written[0]["result"]["isError"], false, "{:#?}", retry.written);
+            let sent = server.app.carried_out();
+            if yes {
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0], ["screen", "set", arguments["screen"].as_str().unwrap(), setting]);
+            } else {
+                assert!(sent.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn screen_setup_approval_is_tied_to_all_the_changes_asked_about() {
+    let call = |id, arguments, extra: Value| {
+        let mut params = json!({"name": "set_screen", "arguments": arguments});
+        if let Value::Object(extra) = extra {
+            for (key, value) in extra {
+                params[key] = value;
+            }
+        }
+        modern(id, "tools/call", params, elicits())
+    };
+    let mut server = Server::new(FakeApp::new(on()));
+    let mut script = Script::new(&[call(1, json!({"screen": "NDI", "name": "Band", "rate": "50"}), json!({}))]);
+    server.run(&mut script);
+    let result = &script.written[0]["result"];
+    assert_eq!(
+        result["inputRequests"]["confirm"]["params"]["message"],
+        "Rename the screen “NDI” (screen 2, on NDI as “Church”) to “Band”?\nSet the NDI screen “NDI” (screen 2, on NDI as “Church”) to 50 frames a second?"
+    );
+    let mut retry = Script::new(&[call(
+        2,
+        json!({"screen": "NDI", "name": "Band", "rate": "60"}),
+        json!({
+            "requestState": result["requestState"],
+            "inputResponses": {"confirm": {"action": "accept", "content": {"confirm": true}}}
+        }),
+    )]);
+    server.run(&mut retry);
+    assert_eq!(retry.written[0]["result"]["resultType"], "input_required");
+    assert!(!server.app.sent_any("screen"));
+}
+
+#[test]
+fn screen_setup_cannot_change_output_kind_or_mix_in_other_settings() {
+    for arguments in [
+        json!({"screen": "HDMI", "ndi_name": "Band"}),
+        json!({"screen": "HDMI", "rate": "50"}),
+        json!({"screen": "Stage", "mode": "720p50"}),
+        json!({"screen": "Stage", "name": "Band", "output": "display:Second Display"}),
+        json!({"screen": "Stage", "name": "--yes"}),
+    ] {
+        let (written, app) =
+            talk(on(), &[modern(1, "tools/call", json!({"name": "set_screen", "arguments": arguments}), elicits())]);
+        assert_eq!(written[0]["result"]["isError"], true, "{arguments}: {written:?}");
+        assert!(!app.sent_any("screen"));
+    }
+}
+
+#[test]
+fn screen_setup_refuses_ambiguous_names_and_values_the_question_would_change() {
+    for (arguments, reason) in [
+        (json!({"screen": "NDI", "name": "back wall"}), "Another screen already has that name"),
+        (json!({"screen": "NDI", "name": "2"}), "mistaken for a screen number"),
+        (json!({"screen": "NDI", "name": "Live  Stream"}), "Use single spaces"),
+        (json!({"screen": "NDI", "ndi_name": "Live \"Stream\""}), "quotation marks"),
+        (json!({"screen": "NDI", "ndi_name": " Stream "}), "no spaces at either end"),
+    ] {
+        let (written, app) =
+            talk(on(), &[modern(1, "tools/call", json!({"name": "set_screen", "arguments": arguments}), elicits())]);
+        assert_eq!(written[0]["result"]["isError"], true, "{arguments}: {written:?}");
+        assert!(text_of(&written[0]).contains(reason), "{arguments}: {written:?}");
+        assert!(!app.sent_any("screen"));
+    }
+}
+
+#[test]
 fn no_closed_or_a_tampered_or_strange_answer_changes_nothing() {
     for answer in [
         json!({"confirm": {"action": "decline"}}),
@@ -488,7 +714,7 @@ fn with_the_screens_switch_off_nothing_is_asked_and_the_app_says_how_to_allow_it
     assert!(text_of(&written[0]).contains("Prepare and run the screens"));
     assert!(!app.sent_any("go"));
     // The app refuses even an answered yes when the switch is off.
-    let call = McpCall { tool: "show_song".to_owned(), asked: true, check: false };
+    let call = McpCall { tool: "show_song".to_owned(), asked: true, check: false, screen_setup: None };
     assert!(policy::decide(reading_only(), &["go".to_owned(), SONG_ID.to_owned()], &call).is_err());
 }
 

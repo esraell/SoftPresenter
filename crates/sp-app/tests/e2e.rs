@@ -5859,6 +5859,28 @@ fn quitting_while_the_screens_start_again_ends_cleanly() {
 }
 
 #[test]
+fn status_reports_the_figures_of_a_watched_ndi_output() {
+    let Some(run) = Run::new("status_reports_the_figures_of_a_watched_ndi_output") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_NDI", "Livestream"), ("SOFTPRESENTER_PRETEND_NDI", "2")]);
+    let status = copy.wait_for("the NDI output's picture counts", Duration::from_secs(20), |status| {
+        let output = &status["ndi_outputs"][0];
+        output["receivers"] == 1 && output["recent"]["sent"].is_number()
+    });
+    let output = &status["ndi_outputs"][0];
+    assert_eq!(output["name"], "Livestream");
+    assert_eq!(output["width"], 1920);
+    assert_eq!(output["height"], 1080);
+    assert!((output["rate"].as_f64().unwrap() - 30_000.0 / 1001.0).abs() < 0.001);
+    for count in ["repeated", "late", "skipped", "not_drawn", "gpu_lost"] {
+        assert!(output["recent"][count].is_u64(), "{count}: {output}");
+    }
+    let words = copy.ok(&["status"]).text;
+    assert!(words.contains("Livestream): 1920x1080 at 29.97 frames a second, 1 receiver"), "{words}");
+    assert!(words.contains(" repeated, ") && words.contains(" late, ") && words.contains(" skipped"), "{words}");
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
 fn quitting_while_an_ndi_screen_is_watched_stops_its_source_first_every_time() {
     let Some(run) = Run::new("quitting_while_an_ndi_screen_is_watched_stops_its_source_first_every_time") else {
         return;

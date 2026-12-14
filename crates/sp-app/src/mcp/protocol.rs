@@ -658,7 +658,7 @@ impl<A: App> Server<A> {
     }
 
     fn playlists_resource(&self, tool: &str) -> Result<String, String> {
-        let call = crate::control::McpCall { tool: tool.to_owned(), asked: false, check: false };
+        let call = crate::control::McpCall { tool: tool.to_owned(), asked: false, check: false, screen_setup: None };
         let listed = self.app.send(&["playlists".to_owned()], &call)?;
         if !listed.ok {
             return Err(listed.text);
@@ -670,7 +670,7 @@ impl<A: App> Server<A> {
     }
 
     fn live_resource(&self, tool: &str) -> Result<String, String> {
-        let call = crate::control::McpCall { tool: tool.to_owned(), asked: false, check: false };
+        let call = crate::control::McpCall { tool: tool.to_owned(), asked: false, check: false, screen_setup: None };
         let status = self.app.send(&["status".to_owned()], &call)?;
         if !status.ok {
             return Err(status.text);

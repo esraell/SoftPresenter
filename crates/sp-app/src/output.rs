@@ -963,7 +963,7 @@ fn output_room(asked: &str) -> Option<vello::ScratchSizes> {
 }
 
 /// The size of the picture sent over NDI, whatever size any window is.
-const NDI_SIZE: (u32, u32) = (1920, 1080);
+pub(crate) const NDI_SIZE: (u32, u32) = (1920, 1080);
 
 /// How the NDI pictures asked for now may differ from the ones last asked for. It decides
 /// which sources nobody is watching are told that the picture they last sent is out of date
@@ -1427,7 +1427,7 @@ fn ndi_groups(sources: &[NdiSeen]) -> Vec<NdiGroup> {
 /// now), or refused before it could start.
 #[derive(Clone)]
 enum NdiEntry {
-    Started(String, sp_ndi::Watch),
+    Started(String, sp_ndi::Rate, sp_ndi::Watch),
     Refused(String),
 }
 
@@ -1872,12 +1872,26 @@ impl OutputHandle {
         match entry {
             None => NdiStatus::Off,
             Some(NdiEntry::Refused(reason)) => NdiStatus::Failed(reason),
-            Some(NdiEntry::Started(name, watch)) => match watch.state() {
+            Some(NdiEntry::Started(name, _, watch)) => match watch.state() {
                 sp_ndi::State::Starting => NdiStatus::Off,
                 sp_ndi::State::Sending => NdiStatus::On(name, watch.receivers()),
                 sp_ndi::State::Failed(reason) => NdiStatus::Failed(reason),
             },
         }
+    }
+
+    /// A configured NDI source's current receivers and last completed report. An earlier
+    /// sender's figures are left out while the output thread is starting its replacement.
+    pub fn ndi_figures(&self, screen: Uuid, name: &str, rate: sp_ndi::Rate) -> (Option<u32>, Option<sp_ndi::Minute>) {
+        let watch = self.ndi_status.lock().ok().and_then(|all| {
+            all.iter().find_map(|(id, entry)| match entry {
+                NdiEntry::Started(have, sending, watch) if *id == screen && have == name && *sending == rate => {
+                    Some(watch.clone())
+                }
+                _ => None,
+            })
+        });
+        watch.map_or((None, None), |watch| (watch.receivers(), watch.last_minute()))
     }
 
     /// True once the screens draw no more: the thread has ended, or it panicked too often and
@@ -4433,7 +4447,7 @@ impl Output {
             let started = NdiOutput::start_with_wake(&name, rate, wake, log);
             match started {
                 Ok(ndi) => {
-                    let entry = NdiEntry::Started(ndi.name().to_owned(), ndi.watch());
+                    let entry = NdiEntry::Started(ndi.name().to_owned(), rate, ndi.watch());
                     self.ndi.push((id, ndi));
                     entry
                 }
