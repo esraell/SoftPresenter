@@ -1883,8 +1883,12 @@ impl OutputHandle {
     /// True once the screens draw no more: the thread has ended, or it panicked too often and
     /// only holds its windows and sources as they are (see `hold`).
     pub fn is_finished(&self) -> bool {
-        self.live_preview.stopped.load(std::sync::atomic::Ordering::Acquire)
-            || self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+        self.live_preview.stopped.load(std::sync::atomic::Ordering::Acquire) || self.thread_has_ended()
+    }
+
+    /// True once the thread has let go of its windows and sources and can be joined.
+    pub fn thread_has_ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
     /// How many times what was on screen has been taken off because the screens could not draw
@@ -1893,12 +1897,16 @@ impl OutputHandle {
         self.live_preview.taken_off.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Stops the thread and waits for it.
-    pub fn shutdown(mut self) {
+    /// Asks the thread to stop.
+    pub fn request_shutdown(&self) {
         // Said first, and not in the message: a thread that panics while it stops must not be
         // started again, or this would wait for it for good.
         self.live_preview.closing.store(true, std::sync::atomic::Ordering::Release);
         let _ = self.tx.send(OutputMsg::Shutdown);
+    }
+
+    /// Waits for the thread after asking it to stop.
+    pub fn wait_for_shutdown(mut self) {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

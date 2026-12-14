@@ -495,8 +495,19 @@ impl Copy<'_> {
         self.quit_within(QUIT_WITHIN)
     }
 
-    fn quit_within(mut self, within: Duration) -> Quitted {
-        self.ok(&["menu", "Quit"]);
+    fn quit_within(self, within: Duration) -> Quitted {
+        let reply = self.sp(&["menu", "Quit"]);
+        assert!(
+            reply.ok || quit_timed_out_after_starting(&reply.text, &self.run.log()),
+            "sp {} was refused: {}{}",
+            reply.words,
+            reply.text,
+            self.run.context()
+        );
+        self.wait_for_quit(within)
+    }
+
+    fn wait_for_quit(mut self, within: Duration) -> Quitted {
         let status = self.wait_exit(within).unwrap_or_else(|| {
             self.kill();
             panic!("the copy hadn't quit {within:?} after menu Quit; it was killed{}", self.run.context())
@@ -533,6 +544,25 @@ impl Copy<'_> {
         let _ = self.child.kill();
         self.exit = self.child.wait().ok();
     }
+}
+
+/// A slow reply can mean the copy is already closing. Look only at this run because the
+/// log is appended when a test starts another copy with the same data folder.
+fn quit_timed_out_after_starting(reply: &str, log: &str) -> bool {
+    reply == "SoftPresenter did not answer in time."
+        && log.rsplit(" [start] SoftPresenter ").next().is_some_and(|run| {
+            run.lines().any(|line| line.ends_with(" [quit] quitting: saving, then letting go of everything"))
+        })
+}
+
+#[test]
+fn a_quit_reply_may_time_out_only_if_this_copy_started_quitting() {
+    let timeout = "SoftPresenter did not answer in time.";
+    let quitting = "+8.3s [quit] quitting: saving, then letting go of everything\n";
+    assert!(quit_timed_out_after_starting(timeout, quitting));
+    assert!(!quit_timed_out_after_starting(timeout, ""));
+    assert!(!quit_timed_out_after_starting(timeout, &format!("{quitting}+0.0s [start] SoftPresenter started again\n")));
+    assert!(!quit_timed_out_after_starting("The app isn't running.", quitting));
 }
 
 impl Drop for Copy<'_> {
@@ -916,7 +946,8 @@ fn sp_is_answered_menu_quit_however_late_the_reply_is_written() {
     // that writes it runs late on a busy computer. `menu Quit`'s is handed over as the app begins
     // to leave, and the app had ended by then: sp read nothing ("EOF while parsing").
     let copy = run.start(&[("SOFTPRESENTER_SLOW_REPLIES", "500")]);
-    copy.quit().assert_clean(&run);
+    copy.ok(&["menu", "Quit"]);
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
 }
 
 #[test]
@@ -5791,13 +5822,13 @@ fn quitting_ends_though_the_screens_panic_as_they_are_told_to_stop() {
     assert_clean_but_for_panics(&quitted, &run, 1);
 }
 
-/// Quit while the screens start over after a panic: the copy quits cleanly every time.
+/// Quit is answered while the screens start over after a panic. The copy still quits cleanly.
 #[test]
 fn quitting_while_the_screens_start_again_ends_cleanly() {
     let name = "quitting_while_the_screens_start_again_ends_cleanly";
     for round in 1..=3 {
         let Some(run) = Run::new(name) else { return };
-        let copy = copy_whose_screens_panic(&run, "draw@2;slow-restart", &[]);
+        let copy = copy_whose_screens_panic(&run, "draw@2;slow-restart", &[("SOFTPRESENTER_TRACE_CLI", "1")]);
         first_slide_goes_on(&run, &copy);
         let from = run.log().len();
         copy.ok(&["next"]);
@@ -5808,12 +5839,19 @@ fn quitting_while_the_screens_start_again_ends_cleanly() {
             "Testing aid: starting the screens over waits three seconds",
             Duration::from_secs(10),
         );
-        let quitted = copy.quit();
+        copy.ok(&["menu", "Quit"]);
+        let quitted = copy.wait_for_quit(QUIT_WITHIN);
         let log = &quitted.log[restart..];
         let quit = log.find("quitting: saving, then letting go of everything").expect("the quit began");
         assert!(
             log.find("and were started again").is_some_and(|finished| quit < finished),
             "round {round}: quit did not begin during the restart{}",
+            run.context()
+        );
+        let replied = log.find(r#"[control] timing of ["menu", "Quit"]"#).expect("the Quit reply was written");
+        assert!(
+            log.find("and were started again").is_some_and(|finished| replied < finished),
+            "round {round}: Quit was answered after the screens restarted{}",
             run.context()
         );
         assert_clean_but_for_panics(&quitted, &run, 1);

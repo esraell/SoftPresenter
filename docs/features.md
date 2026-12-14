@@ -3050,6 +3050,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shut-down screen shows beside the app; taken back once everything is written. When an installer asks the app to close because it needs a file the app uses (Windows'
   Restart Manager, as a driver or NDI update does), the session goes on: the app saves
   everything and waits until it is written, and stays open, so the screens keep going.
+- **Quit answers while the screens close.** If a screen's window is still being set up on slow
+  graphics, the app answers `sp menu Quit` while the screens' thread finishes.
 - **The log says how each NDI screen's pictures went out.** Once a minute, for each NDI screen,
   as for each DeckLink output: the pictures sent (and how many a second, against the rate it
   says it sends), sent again, late, skipped, the longest gap between them while a video plays, not

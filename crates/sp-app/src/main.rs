@@ -3802,8 +3802,10 @@ struct App {
     capture_done: bool,
     /// How often and how long the operator window is drawn, for the log.
     home_timing: applog::Timing,
-    /// When quitting began, while it waits for Canva Sync to keep a sign-in it is refreshing.
+    /// When quitting began. Reset after the screens stop, when the wait for Canva Sync starts.
     quitting: Option<Instant>,
+    /// The screens are closing. Keep their handle until the thread has been joined.
+    stopping_output: Option<OutputHandle>,
     /// Windows is told the app is saving (`say_saving_to_windows`).
     #[cfg(windows)]
     saying_saving: bool,
@@ -12574,6 +12576,9 @@ impl App {
     /// and says what each screen is doing. Cheap when nothing has changed, so it runs every
     /// frame and notices a display being plugged in or out.
     fn sync_screens(&mut self, el: &ActiveEventLoop) {
+        if self.stopping_output.is_some() {
+            return;
+        }
         self.sync_backdrop();
         let quiet = self.quiet();
         let quitting = self.quitting.is_some();
@@ -15701,8 +15706,20 @@ impl App {
         // A sync under way is stopped, and the screens close first: nothing waits in front of
         // the audience.
         self.canva.stop();
-        if let Some(output) = self.running.as_mut().and_then(|r| r.output.take()) {
-            output.shutdown();
+        self.quitting = Some(Instant::now());
+        self.stopping_output = self.running.as_mut().and_then(|r| r.output.take());
+        if let Some(output) = &self.stopping_output {
+            output.request_shutdown();
+        } else {
+            self.finish_quit_start();
+        }
+    }
+
+    /// Once the screens have stopped, continue letting go in order. The event loop only calls
+    /// this once joining can finish. System shutdown waits here if the screens are still busy.
+    fn finish_quit_start(&mut self) {
+        if let Some(output) = self.stopping_output.take() {
+            output.wait_for_shutdown();
         }
         // With the screens gone, the display is no longer kept awake, and isn't again.
         self.keep_awake.end();
@@ -15736,6 +15753,9 @@ impl App {
         let began = Instant::now();
         if self.quitting.is_none() {
             self.begin_quit();
+        }
+        if self.stopping_output.is_some() {
+            self.finish_quit_start();
         }
         // A settings change since the quit began is handed over too.
         self.hand_over_choices(Instant::now(), true);
@@ -15782,6 +15802,9 @@ impl App {
             if self.quitting.is_none() {
                 self.begin_quit();
             }
+            if self.stopping_output.is_some() {
+                self.finish_quit_start();
+            }
             // Windows is told why it waits while the writer writes what is left.
             self.say_saving_to_windows();
             self.leave_at_once();
@@ -15794,6 +15817,14 @@ impl App {
     fn quit(&mut self, el: &ActiveEventLoop) {
         if self.quitting.is_none() {
             self.begin_quit();
+        }
+        if let Some(output) = &self.stopping_output {
+            if !output.thread_has_ended() {
+                // A screen can take seconds to set up on software graphics. Let the command
+                // hand back its reply and check again from the event loop.
+                return;
+            }
+            self.finish_quit_start();
         }
         // A reply held for a track asked to play is sent now, with what is known, rather than
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
@@ -16405,6 +16436,11 @@ impl ApplicationHandler<AppEvent> for App {
         let _busy = reports::stats::BusyGuard::new(reports::stats::Who::Ui);
         let _stall = stall::busy();
         self.woke_for_nothing = false;
+        // The screens may be in a slow graphics call. Skip drawing on the shared device
+        // while they close so the window's thread can keep handling events.
+        if self.stopping_output.is_some() && matches!(event, WindowEvent::RedrawRequested) {
+            return;
+        }
         repaints::event(|| {
             let which = match self.running.as_ref() {
                 Some(running) if running.home_window.id() == id => "the operator's window",
@@ -16959,9 +16995,8 @@ impl ApplicationHandler<AppEvent> for App {
         };
         #[cfg(not(windows))]
         let end_session_at: Option<Instant> = None;
-        // Quitting, waiting for the library's writer to write what it holds, or for Canva Sync
-        // to keep a sign-in it is refreshing: looked at again shortly (their threads also wake
-        // the loop when they are done), and nothing else is run.
+        // Quitting, waiting for the screens to stop, the library's writer to finish, or Canva
+        // Sync to keep a sign-in it is refreshing: looked at again shortly.
         if self.quitting.is_some() {
             self.quit(el);
             el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100)));
@@ -17925,6 +17960,7 @@ fn main() -> ExitCode {
         capture_done: false,
         home_timing: applog::Timing::new("operator window drawings"),
         quitting: None,
+        stopping_output: None,
         #[cfg(target_os = "macos")]
         terminate_asked: false,
         #[cfg(windows)]
