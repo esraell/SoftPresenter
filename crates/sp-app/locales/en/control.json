@@ -1,0 +1,6 @@
+{
+  "control.audio.put_aside": "{name} was put aside before it started. Another track or Stop came first.",
+  "control.audio.replaced": "{name} didn't start because a new request to play {next} came while it was opening.",
+  "control.audio.stopped": "{name} didn't start because Stop was asked for while it was opening.",
+  "control.audio.without_wait": "Started opening {name}. With {limit} audio replies already waiting, this reply comes before the outcome."
+}

@@ -460,8 +460,14 @@ impl Player {
     /// Plays a track from its start, in place of what plays (which fades out over `fade`, or
     /// a moment so it doesn't click, once this one has its first frames). A track that can't
     /// be played leaves what plays as it was, and says so ([`Event::Failed`]); only a sound
-    /// output that can't be opened is an error here.
-    pub fn play_fading(&mut self, track: &Track, fade: Duration) -> Result<(), String> {
+    /// output that can't be opened is an error here. After the deck accepts the order,
+    /// `before_replacing` can read the previous request's outcome.
+    pub fn play_fading(
+        &mut self,
+        track: &Track,
+        fade: Duration,
+        before_replacing: impl FnOnce(&Self),
+    ) -> Result<(), String> {
         self.cancel_then();
         let shared = match self.start(track, Duration::ZERO, |stream| deck::Order::Play { stream, fade }) {
             Ok(shared) => shared,
@@ -470,6 +476,7 @@ impl Player {
                 return Err(problem);
             }
         };
+        before_replacing(self);
         if let Some(out) = &self.out {
             out.controls.set_paused(false);
         }
@@ -541,7 +548,7 @@ impl Player {
         if let Some(problem) = asked.stream.failed() {
             return Some(Err(problem));
         }
-        asked.stream.ready().then_some(Ok(()))
+        (asked.stream.began.load(Ordering::Acquire) || asked.stream.ready()).then_some(Ok(()))
     }
 
     /// Whether the track is the one asked for, still on its way to be heard: not yet heard, not
@@ -1156,7 +1163,7 @@ mod tests {
         let track = Track::of(path.clone());
         let mut player = Player::default();
         player.set_volume(0.0);
-        player.play_fading(&track, Duration::ZERO).unwrap();
+        player.play_fading(&track, Duration::ZERO, |_| {}).unwrap();
         let events = tick_until(&mut player, |_, events| events.iter().any(|e| matches!(e, Event::Began { .. })));
         assert!(matches!(events.first(), Some(Event::Began { fresh: true, followed: false, .. })), "{events:?}");
         std::thread::sleep(Duration::from_millis(500));
@@ -1213,9 +1220,9 @@ mod tests {
         let (good, bad) = (Track::of(path.clone()), Track::of(broken.clone()));
         let mut player = Player::default();
         player.set_volume(0.0);
-        player.play_fading(&good, Duration::ZERO).unwrap();
+        player.play_fading(&good, Duration::ZERO, |_| {}).unwrap();
         let _ = tick_until(&mut player, |_, events| !events.is_empty());
-        player.play_fading(&bad, Duration::ZERO).unwrap();
+        player.play_fading(&bad, Duration::ZERO, |_| {}).unwrap();
         let events = tick_until(&mut player, |_, events| events.iter().any(|e| matches!(e, Event::Failed { .. })));
         assert!(events.iter().any(|e| matches!(e, Event::Failed { lined_up: false, .. })), "{events:?}");
         assert_eq!(player.playing().track, Some(good.id));

@@ -13,6 +13,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -122,6 +124,8 @@ pub struct Incoming {
 /// A request still waiting for its reply (`status --wait`, held) counts for nothing.
 pub struct ReplyTo {
     to: Sender<Handed>,
+    /// Whether this connection has room to wait for a track to open.
+    waits_for_audio: bool,
     /// When the app's main thread took the request up, for the timing a tester may ask for
     /// (`cli_timing`).
     taken_up: Option<std::time::Instant>,
@@ -131,6 +135,10 @@ pub struct ReplyTo {
 }
 
 impl ReplyTo {
+    pub fn waits_for_audio(&self) -> bool {
+        self.waits_for_audio
+    }
+
     /// Notes that the app's main thread has taken the request up (for `cli_timing`).
     pub fn taken_up(&mut self) {
         self.taken_up = Some(std::time::Instant::now());
@@ -289,9 +297,10 @@ pub(crate) fn listen_at(
     std::thread::Builder::new()
         .name("control".to_owned())
         .spawn(move || {
+            let waiting = WaitingReplies::default();
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                answer(stream, &deliver);
+                answer(stream, &deliver, &waiting);
             }
         })
         .map_err(|e| format!("Could not start listening for commands: {e}"))?;
@@ -309,16 +318,31 @@ pub const MOST_WAIT: f64 = 30.0;
 /// waking the app, so a page that keeps asking can't pile up threads.
 const MOST_WAITING: usize = 8;
 
-/// How many connections are waiting for a change now.
-static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The most socket replies that can wait for a track to open at once.
+const MOST_WAITING_FOR_AUDIO: usize = 8;
+
+#[derive(Default)]
+struct WaitingReplies {
+    status: Arc<AtomicUsize>,
+    audio: Arc<AtomicUsize>,
+}
 
 /// One connection fewer waiting, when it is dropped: when its thread ends, or when the thread
 /// couldn't be started.
-struct Leaving;
+struct Leaving(Arc<AtomicUsize>);
+
+impl Leaving {
+    fn take(count: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        count
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |waiting| (waiting < limit).then_some(waiting + 1))
+            .ok()?;
+        Some(Self(Arc::clone(count)))
+    }
+}
 
 impl Drop for Leaving {
     fn drop(&mut self) {
-        WAITING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -360,7 +384,7 @@ fn waits_for_audio(args: &[String]) -> bool {
 /// Reads one request from a connection, hands it to the app and writes back its reply. A wait
 /// for a change, and a command whose reply waits to hear whether a track can be played, are
 /// answered on a thread of their own, so the commands after them are answered meanwhile.
-fn answer(stream: UnixStream, deliver: &Deliver) {
+fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
     let taken = std::time::Instant::now();
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -399,24 +423,15 @@ fn answer(stream: UnixStream, deliver: &Deliver) {
             }
             match wait_for(&request.args) {
                 Some(Ok((wait, _))) => {
-                    let leaving = Leaving;
-                    if WAITING.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MOST_WAITING {
-                        drop(leaving);
-                        (
-                            Reply::failed(format!(
-                                "{MOST_WAITING} connections are already waiting for a change; ask again in a moment, or without --wait."
-                            )),
-                            None,
-                            None,
-                        )
-                    } else {
+                    if let Some(leaving) = Leaving::take(&waiting.status, MOST_WAITING) {
                         let deliver = deliver.clone();
                         // The app answers at the change or when the wait is up; past that, as for
                         // any command, it is given 15 seconds more. A thread that can't be started
                         // drops the connection unanswered, and `leaving` with it.
                         let _ = std::thread::Builder::new().name("control-wait".to_owned()).spawn(move || {
                             let _leaving = leaving;
-                            let (reply, unwritten, turn) = ask(&deliver, request, wait + Duration::from_secs(15));
+                            let (reply, unwritten, turn) =
+                                ask(&deliver, request, wait + Duration::from_secs(15), false);
                             write_reply(&stream, reply);
                             say_timing(timing, turn);
                             drop(stream);
@@ -424,22 +439,24 @@ fn answer(stream: UnixStream, deliver: &Deliver) {
                         });
                         return;
                     }
+                    (
+                        Reply::failed(format!(
+                            "{MOST_WAITING} connections are already waiting for a change; ask again in a moment, or without --wait."
+                        )),
+                        None,
+                        None,
+                    )
                 }
-                // A command whose reply waits to hear whether a track can be played is answered on
-                // a thread of its own too, while there is room (else here, as before), so the
-                // commands after it aren't held up behind it.
+                // With room, a thread waits for the result. Otherwise the app starts opening
+                // the track and replies straight away.
                 _ if waits_for_audio(&request.args) => {
-                    let leaving = Leaving;
-                    if WAITING.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MOST_WAITING {
-                        drop(leaving);
-                        ask(deliver, request, Duration::from_secs(15))
-                    } else {
+                    if let Some(leaving) = Leaving::take(&waiting.audio, MOST_WAITING_FOR_AUDIO) {
                         let deliver = deliver.clone();
                         // A thread that can't be started drops the connection unanswered, and
                         // `leaving` with it, as for a wait.
                         let _ = std::thread::Builder::new().name("control-audio".to_owned()).spawn(move || {
                             let _leaving = leaving;
-                            let (reply, unwritten, turn) = ask(&deliver, request, Duration::from_secs(15));
+                            let (reply, unwritten, turn) = ask(&deliver, request, Duration::from_secs(15), true);
                             write_reply(&stream, reply);
                             say_timing(timing, turn);
                             drop(stream);
@@ -447,8 +464,9 @@ fn answer(stream: UnixStream, deliver: &Deliver) {
                         });
                         return;
                     }
+                    ask(deliver, request, Duration::from_secs(15), false)
                 }
-                _ => ask(deliver, request, Duration::from_secs(15)),
+                _ => ask(deliver, request, Duration::from_secs(15), false),
             }
         }
     };
@@ -536,6 +554,7 @@ pub struct AudioReply {
     track: sp_model::Uuid,
     name: String,
     until: std::time::Instant,
+    settled: bool,
     /// The reply as the command made it, replaced if the track is refused or put aside.
     reply: Reply,
     /// Sends it, and says in the log how the command went, as for a reply sent at once.
@@ -543,26 +562,75 @@ pub struct AudioReply {
 }
 
 impl AudioReply {
+    fn send_or_hold(
+        held: &mut Vec<Self>,
+        track: sp_model::Uuid,
+        name: String,
+        reply: Reply,
+        wait: bool,
+        send: impl FnOnce(Reply) + 'static,
+    ) {
+        if wait {
+            let until = std::time::Instant::now() + AUDIO_WAIT;
+            held.push(Self { track, name, until, settled: false, reply, send: Box::new(send) });
+        } else {
+            send(audio_reply_without_wait(reply, &name));
+        }
+    }
+
+    /// Keeps the result of each held reply before Play or Stop changes what the player knows.
+    pub(crate) fn settle_before(held: &mut [Self], player: &crate::audio::Player, change: AudioOpening<'_>) {
+        let now = std::time::Instant::now();
+        for reply in held {
+            reply.ready(player.outcome(reply.track), change, now, false);
+        }
+    }
+
+    /// Keeps an outcome the player reported even if the track ends before replies are sent.
+    pub(crate) fn note_outcome(held: &mut [Self], track: sp_model::Uuid, outcome: Result<(), &str>) {
+        for reply in held.iter_mut().filter(|reply| reply.track == track && !reply.settled) {
+            reply.settle(outcome.err().map(Reply::failed));
+        }
+    }
+
+    fn settle(&mut self, replacement: Option<Reply>) {
+        if let Some(reply) = replacement {
+            self.reply = reply;
+        }
+        self.settled = true;
+    }
+
     fn ready(
         &mut self,
         outcome: Option<Result<(), String>>,
-        on_its_way: bool,
+        opening: AudioOpening<'_>,
         now: std::time::Instant,
         all: bool,
     ) -> bool {
-        match audio_answer(outcome, on_its_way, self.until, now, all) {
-            AudioAnswer::Held => return false,
-            AudioAnswer::AsMade => {}
-            AudioAnswer::Refused(problem) => self.reply = Reply::failed(problem),
-            AudioAnswer::PutAside => {
-                self.reply = Reply::failed(format!(
-                    "{} was put aside before it started. Another track or Stop came first.",
-                    self.name
-                ));
-            }
+        if self.settled {
+            return true;
         }
+        let replacement = match audio_answer(&self.name, outcome, opening, self.until, now, all) {
+            AudioAnswer::Held => return false,
+            AudioAnswer::AsMade => None,
+            AudioAnswer::Refused(problem) => Some(Reply::failed(problem)),
+            AudioAnswer::PutAside => Some(Reply::failed(crate::i18n::tf(
+                "control.audio.put_aside",
+                "{name} was put aside before it started. Another track or Stop came first.",
+                &[("name", &self.name)],
+            ))),
+        };
+        self.settle(replacement);
         true
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AudioOpening<'a> {
+    Pending,
+    Gone,
+    ReplacedBy(&'a str),
+    Stopped,
 }
 
 /// What becomes of a reply held for a track, from what the player says of the track now.
@@ -580,22 +648,45 @@ enum AudioAnswer {
 }
 
 /// [`AudioAnswer`] for a track the player says `outcome` of (`audio::Player::outcome`), still
-/// `on_its_way` or not, whose wait is up at `until`. With `all`, nothing is held on: the app is
+/// opening or put aside, whose wait is up at `until`. With `all`, nothing is held on: the app is
 /// quitting, and each reply is sent with what is known.
 fn audio_answer(
+    name: &str,
     outcome: Option<Result<(), String>>,
-    on_its_way: bool,
+    opening: AudioOpening<'_>,
     until: std::time::Instant,
     now: std::time::Instant,
     all: bool,
 ) -> AudioAnswer {
+    use crate::i18n::tf;
     match outcome {
         Some(Ok(())) => AudioAnswer::AsMade,
         Some(Err(problem)) => AudioAnswer::Refused(problem),
-        None if !all && !on_its_way => AudioAnswer::PutAside,
-        None if !all && now < until => AudioAnswer::Held,
-        None => AudioAnswer::AsMade,
+        None => match opening {
+            AudioOpening::ReplacedBy(next) => AudioAnswer::Refused(tf(
+                "control.audio.replaced",
+                "{name} didn't start because a new request to play {next} came while it was opening.",
+                &[("name", name), ("next", next)],
+            )),
+            AudioOpening::Stopped => AudioAnswer::Refused(tf(
+                "control.audio.stopped",
+                "{name} didn't start because Stop was asked for while it was opening.",
+                &[("name", name)],
+            )),
+            AudioOpening::Gone if !all => AudioAnswer::PutAside,
+            AudioOpening::Pending if !all && now < until => AudioAnswer::Held,
+            _ => AudioAnswer::AsMade,
+        },
     }
+}
+
+fn audio_reply_without_wait(mut reply: Reply, name: &str) -> Reply {
+    reply.text = crate::i18n::tf(
+        "control.audio.without_wait",
+        "Started opening {name}. With {limit} audio replies already waiting, this reply comes before the outcome.",
+        &[("name", name), ("limit", &MOST_WAITING_FOR_AUDIO.to_string())],
+    );
+    reply
 }
 
 /// The parts of a change token, in its order: what `status` says, the playlists, the library.
@@ -645,11 +736,15 @@ fn hash_of(text: &str) -> u64 {
     hasher.finish()
 }
 
-/// Hands a request to the app and waits that long for its reply.
 /// Hands a request to the app and waits for its reply, with its place among those unwritten.
-fn ask(deliver: &Deliver, request: Request, within: Duration) -> (Reply, Option<Unwritten>, Option<Turn>) {
+fn ask(
+    deliver: &Deliver,
+    request: Request,
+    within: Duration,
+    waits_for_audio: bool,
+) -> (Reply, Option<Unwritten>, Option<Turn>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    deliver(Incoming { request, reply: ReplyTo { to: tx, taken_up: None, held: None } });
+    deliver(Incoming { request, reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None } });
     match rx.recv_timeout(within) {
         Ok(Handed { reply, turn, _unwritten }) => (reply, Some(_unwritten), Some(turn)),
         Err(_) => (Reply::failed("SoftPresenter did not answer in time."), None, None),
@@ -2545,17 +2640,21 @@ impl crate::App {
         self.waiting.iter().map(|waiter| waiter.until).min()
     }
 
-    /// Holds the reply to a command that asked for a track to play until the track is heard,
-    /// refused or put aside (at most [`AUDIO_WAIT`]), for `answer_audio` to send: the window goes on
-    /// meanwhile (it waited here, up to the whole time, before).
-    pub(crate) fn hold_audio_reply(&mut self, track: sp_model::Uuid, reply: Reply, send: Box<dyn FnOnce(Reply)>) {
-        let until = std::time::Instant::now() + AUDIO_WAIT;
+    /// Answers a track still opening straight away when its connection has no room to wait.
+    /// Otherwise `answer_audio` sends the reply when the outcome is known or [`AUDIO_WAIT`] is up.
+    pub(crate) fn send_audio_reply(
+        &mut self,
+        track: sp_model::Uuid,
+        reply: Reply,
+        wait: bool,
+        send: impl FnOnce(Reply) + 'static,
+    ) {
         let name = self
             .running
             .as_ref()
             .and_then(|running| running.home_state.audio.track(track))
             .map_or_else(|| "The track".to_owned(), |track| track.name.clone());
-        self.held_audio.push(AudioReply { track, name, until, reply, send });
+        AudioReply::send_or_hold(&mut self.held_audio, track, name, reply, wait, send);
     }
 
     /// Sends each reply held for a track that is heard, can't be played, is no longer on its way,
@@ -2569,7 +2668,8 @@ impl crate::App {
         let mut answered = Vec::new();
         for mut held in std::mem::take(&mut self.held_audio) {
             let outcome = self.player.outcome(held.track);
-            if held.ready(outcome, self.player.on_its_way(held.track), now, all) {
+            let opening = if self.player.on_its_way(held.track) { AudioOpening::Pending } else { AudioOpening::Gone };
+            if held.ready(outcome, opening, now, all) {
                 answered.push(held);
             } else {
                 self.held_audio.push(held);
@@ -4586,53 +4686,102 @@ mod tests {
     /// when no outcome is known. A quit answers at once with what is known.
     #[test]
     fn a_reply_held_for_a_track_says_what_became_of_it_and_waits_no_longer_than_before() {
-        use super::{AUDIO_WAIT, AudioAnswer, audio_answer};
+        use super::{AUDIO_WAIT, AudioAnswer, AudioOpening, audio_answer};
+        use AudioOpening::{Gone, Pending};
+        let audio_answer = |outcome, opening, until, now, all| audio_answer("Tone", outcome, opening, until, now, all);
         let asked = std::time::Instant::now();
         let until = asked + AUDIO_WAIT;
         let soon = asked + std::time::Duration::from_millis(40);
         let failed = || Some(Err("Tone.wav can't be played".to_owned()));
         let refused = || AudioAnswer::Refused("Tone.wav can't be played".to_owned());
-        assert_eq!(audio_answer(None, true, until, soon, false), AudioAnswer::Held, "still opening");
-        assert_eq!(audio_answer(Some(Ok(())), true, until, soon, false), AudioAnswer::AsMade, "heard");
-        assert_eq!(audio_answer(Some(Ok(())), false, until, soon, false), AudioAnswer::AsMade, "heard, moved on");
-        for on_its_way in [true, false] {
-            assert_eq!(audio_answer(failed(), on_its_way, until, soon, false), refused());
+        assert_eq!(audio_answer(None, Pending, until, soon, false), AudioAnswer::Held, "still opening");
+        assert_eq!(audio_answer(Some(Ok(())), Pending, until, soon, false), AudioAnswer::AsMade, "heard");
+        assert_eq!(audio_answer(Some(Ok(())), Gone, until, soon, false), AudioAnswer::AsMade, "heard, moved on");
+        for opening in [Pending, Gone] {
+            assert_eq!(audio_answer(failed(), opening, until, soon, false), refused());
         }
         // The wait's end: five seconds, as before, and not a moment longer.
         assert_eq!(AUDIO_WAIT, std::time::Duration::from_secs(5));
         let just_before = until - std::time::Duration::from_millis(1);
-        assert_eq!(audio_answer(None, true, until, just_before, false), AudioAnswer::Held);
-        assert_eq!(audio_answer(None, true, until, until, false), AudioAnswer::AsMade, "the wait is up");
-        assert_eq!(audio_answer(failed(), true, until, until, false), refused());
+        assert_eq!(audio_answer(None, Pending, until, just_before, false), AudioAnswer::Held);
+        assert_eq!(audio_answer(None, Pending, until, until, false), AudioAnswer::AsMade, "the wait is up");
+        assert_eq!(audio_answer(failed(), Pending, until, until, false), refused());
         // Put aside for another track, or stopped: nothing more will be heard of it.
-        assert_eq!(audio_answer(None, false, until, soon, false), AudioAnswer::PutAside);
-        assert_eq!(audio_answer(None, false, until, until, false), AudioAnswer::PutAside);
+        assert_eq!(audio_answer(None, Gone, until, soon, false), AudioAnswer::PutAside);
+        assert_eq!(audio_answer(None, Gone, until, until, false), AudioAnswer::PutAside);
         // Quitting: nothing is held on, and a failure known is still said.
-        assert_eq!(audio_answer(None, true, until, soon, true), AudioAnswer::AsMade);
-        assert_eq!(audio_answer(failed(), true, until, soon, true), refused());
-        assert_eq!(audio_answer(None, false, until, soon, true), AudioAnswer::AsMade);
-        assert_eq!(audio_answer(failed(), false, until, soon, true), refused());
-        assert_eq!(audio_answer(Some(Ok(())), false, until, soon, true), AudioAnswer::AsMade);
+        assert_eq!(audio_answer(None, Pending, until, soon, true), AudioAnswer::AsMade);
+        assert_eq!(audio_answer(failed(), Pending, until, soon, true), refused());
+        assert_eq!(audio_answer(None, Gone, until, soon, true), AudioAnswer::AsMade);
+        assert_eq!(audio_answer(failed(), Gone, until, soon, true), refused());
+        assert_eq!(audio_answer(Some(Ok(())), Gone, until, soon, true), AudioAnswer::AsMade);
     }
 
     #[test]
-    fn a_held_audio_reply_is_refused_when_another_track_replaces_it_while_opening() {
-        use super::{AUDIO_WAIT, AudioReply, Reply};
+    fn a_held_audio_reply_is_refused_when_the_track_is_gone_without_an_outcome() {
+        use super::{AUDIO_WAIT, AudioOpening, AudioReply, Reply};
         let now = std::time::Instant::now();
         let (send, receive) = std::sync::mpsc::channel();
         let mut held = AudioReply {
             track: sp_model::Uuid::new_v4(),
             name: "Tone".to_owned(),
             until: now + AUDIO_WAIT,
+            settled: false,
             reply: Reply::done("Playing Tone."),
             send: Box::new(move |reply| send.send(reply).unwrap()),
         };
-        assert!(!held.ready(None, true, now, false));
-        assert!(held.ready(None, false, now + std::time::Duration::from_millis(40), false));
+        assert!(!held.ready(None, AudioOpening::Pending, now, false));
+        assert!(held.ready(None, AudioOpening::Gone, now + std::time::Duration::from_millis(40), false));
         (held.send)(held.reply);
         let reply = receive.try_recv().unwrap();
         assert!(!reply.ok);
         assert_eq!(reply.text, "Tone was put aside before it started. Another track or Stop came first.");
+    }
+
+    #[test]
+    fn a_replacement_track_is_named_in_the_held_audio_refusal() {
+        assert_audio_put_aside(
+            super::AudioOpening::ReplacedBy("Next Tone"),
+            "Tone didn't start because a new request to play Next Tone came while it was opening.",
+        );
+    }
+
+    #[test]
+    fn a_held_audio_reply_is_refused_when_stop_comes_while_it_is_opening() {
+        assert_audio_put_aside(
+            super::AudioOpening::Stopped,
+            "Tone didn't start because Stop was asked for while it was opening.",
+        );
+    }
+
+    fn assert_audio_put_aside(change: super::AudioOpening<'_>, expected: &str) {
+        use super::{AUDIO_WAIT, AudioAnswer, AudioOpening, AudioReply, Reply, audio_answer};
+        use crate::i18n::{Language, with_language};
+        let now = std::time::Instant::now();
+        let until = now + AUDIO_WAIT;
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut held = AudioReply {
+            track: sp_model::Uuid::new_v4(),
+            name: "Tone".to_owned(),
+            until,
+            settled: false,
+            reply: Reply::done("Playing Tone."),
+            send: Box::new(move |reply| send.send(reply).unwrap()),
+        };
+        assert!(!held.ready(None, AudioOpening::Pending, now, false));
+        with_language(Language::English, || {
+            assert_eq!(
+                audio_answer("Tone", None, change, until, now, false),
+                AudioAnswer::Refused(expected.to_owned())
+            );
+            AudioReply::settle_before(std::slice::from_mut(&mut held), &crate::audio::Player::default(), change);
+        });
+        // A later observation (even the same track opening again) keeps the original refusal.
+        assert!(held.ready(Some(Ok(())), AudioOpening::Pending, now, false));
+        (held.send)(held.reply);
+        let reply = receive.try_recv().unwrap();
+        assert!(!reply.ok);
+        assert_eq!(reply.text, expected);
     }
 
     /// The commands whose reply may wait for a track are the ones the socket answers on a thread
@@ -5223,6 +5372,94 @@ mod tests {
     fn say_to(path: &Path, words: &[&str]) -> Result<Reply, String> {
         let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
         send_to(|| Some(path.to_owned()), &words)
+    }
+
+    fn request_at(path: &Path, words: &[&str]) -> UnixStream {
+        let mut stream = UnixStream::connect(path).expect("connected");
+        stream.set_read_timeout(Some(Duration::from_secs(3))).expect("reply timeout");
+        serde_json::to_writer(&mut stream, &Request { v: PROTOCOL, args: names(words), mcp: None }).expect("request");
+        stream.write_all(b"\n").expect("end of request");
+        stream
+    }
+
+    fn read_socket_reply(stream: UnixStream) -> Reply {
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).expect("answered promptly");
+        serde_json::from_str(line.trim()).expect("a reply")
+    }
+
+    #[test]
+    fn status_and_audio_replies_have_separate_limits() {
+        let status = &["status", "--wait", "30"][..];
+        let audio = &["audio", "play", "Tone"][..];
+        for (name, full, limit, other, other_is_audio) in [
+            ("wait-full", status, MOST_WAITING, audio, true),
+            ("audio-full", audio, MOST_WAITING_FOR_AUDIO, status, false),
+        ] {
+            let folder = socket_folder(name);
+            let path = folder.join("c.sock");
+            let (send, received) = std::sync::mpsc::channel();
+            let listening = listen_at(path.clone(), move |incoming| send.send(incoming).unwrap()).expect("listening");
+            let mut held = Vec::new();
+            for _ in 0..limit {
+                let stream = request_at(&path, full);
+                let request = received.recv_timeout(Duration::from_secs(3)).expect("request admitted");
+                assert_eq!(request.reply.waits_for_audio(), !other_is_audio);
+                held.push((stream, request));
+            }
+            if other_is_audio {
+                let reply = read_socket_reply(request_at(&path, full));
+                assert!(!reply.ok);
+                assert!(reply.text.contains("8 connections are already waiting for a change"));
+            }
+            let stream = request_at(&path, other);
+            let request = received.recv_timeout(Duration::from_secs(3)).expect("other kind admitted");
+            assert_eq!(request.reply.waits_for_audio(), other_is_audio);
+            assert!(request.reply.send(Reply::done("Admitted.")).is_ok());
+            assert!(read_socket_reply(stream).ok);
+            drop(held);
+            drop(listening);
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn audio_past_the_limit_replies_while_the_track_is_still_opening() {
+        let folder = socket_folder("audio-overflow");
+        let path = folder.join("c.sock");
+        let (send, received) = std::sync::mpsc::channel();
+        let listening = listen_at(path.clone(), move |incoming| send.send(incoming).unwrap()).expect("listening");
+        let words = ["audio", "play", "Tone"];
+        let mut held = Vec::new();
+        for _ in 0..MOST_WAITING_FOR_AUDIO {
+            let stream = request_at(&path, &words);
+            let request = received.recv_timeout(Duration::from_secs(3)).expect("request admitted");
+            assert!(request.reply.waits_for_audio());
+            held.push((stream, request));
+        }
+        let stream = request_at(&path, &words);
+        let Incoming { request, reply } = received.recv_timeout(Duration::from_secs(3)).expect("play still delivered");
+        assert_eq!(request.args, names(&words));
+        assert!(!reply.waits_for_audio());
+        let mut opening = Vec::new();
+        AudioReply::send_or_hold(
+            &mut opening,
+            sp_model::Uuid::new_v4(),
+            "Tone".to_owned(),
+            Reply::done("Playing Tone."),
+            reply.waits_for_audio(),
+            move |answer| assert!(reply.send(answer).is_ok()),
+        );
+        assert!(opening.is_empty());
+        let reply = read_socket_reply(stream);
+        assert!(reply.ok);
+        assert_eq!(
+            reply.text,
+            "Started opening Tone. With 8 audio replies already waiting, this reply comes before the outcome."
+        );
+        drop(held);
+        drop(listening);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     const NOT_RUNNING: &str = "SoftPresenter isn't running";

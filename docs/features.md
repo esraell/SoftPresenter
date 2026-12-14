@@ -3991,6 +3991,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `remove ITEM… from`, `items NAME`, `off|on ITEM… in NAME`, `seconds NAME N|usual`,
   `item-seconds ITEM… in NAME N|usual`, `follow NAME FOLDER|off`, `delete`). `stage layouts` lists the stage
   layouts and the screens showing each.
+- Audio play, next and previous wait up to five seconds for the track to open. If another track
+  or Stop puts it aside while it opens, the reply says what happened. When eight socket replies
+  are already waiting for tracks, the next track is still opened and its reply comes straight
+  away. `status --wait` has its own eight places.
 - The Bible page, themes and arrangements from the command line: `bible text REF` (a passage's
   verses, leaving the page as it is), `bible search WORDS` (also leaving the page's own search), `bible
   rows [BIBLE…]`, `bible options key=value…`, `bible history`, `bibles` (installed and to

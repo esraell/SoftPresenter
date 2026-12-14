@@ -4336,6 +4336,7 @@ impl App {
         for command in commands {
             // Clear All, and Clear Audio, stop the audio.
             if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Audio)) {
+                control::AudioReply::settle_before(&mut self.held_audio, &self.player, control::AudioOpening::Stopped);
                 self.player.stop();
             }
             // Clear All, and Clear Announcements, take the Announcements layer off.
@@ -6552,13 +6553,23 @@ impl App {
                 let fade = if playing.track.is_some() && !playing.paused { crossfade } else { Duration::ZERO };
                 if let Some(track) = state.audio.track(id) {
                     applog::event("audio", &format!("play {} (asked for, crossfade {fade:?})", track.path.display()));
-                    if let Err(problem) = self.player.play_fading(track, fade) {
+                    let held = &mut self.held_audio;
+                    if let Err(problem) = self.player.play_fading(track, fade, |player| {
+                        control::AudioReply::settle_before(
+                            held,
+                            player,
+                            control::AudioOpening::ReplacedBy(&track.name),
+                        );
+                    }) {
                         state.notices.trouble(problem);
                     }
                 }
             }
             Some(AudioRequest::TogglePause) => self.player.toggle_pause(),
-            Some(AudioRequest::Stop) => self.player.stop(),
+            Some(AudioRequest::Stop) => {
+                control::AudioReply::settle_before(&mut self.held_audio, &self.player, control::AudioOpening::Stopped);
+                self.player.stop();
+            }
             Some(AudioRequest::Skip(seconds)) => {
                 let playing = self.player.playing();
                 let to = Duration::from_secs_f32((playing.position.as_secs_f32() + seconds).max(0.0));
@@ -6608,6 +6619,9 @@ impl App {
         for event in events {
             match event {
                 audio::Event::Began { track, fresh, followed, said } => {
+                    if !followed {
+                        control::AudioReply::note_outcome(&mut self.held_audio, track, Ok(()));
+                    }
                     applog::event("audio", &format!("{} {said}", if followed { "follows on:" } else { "playing" }));
                     // Shuffle's order counts each track that begins.
                     state.audio.started(track, fresh);
@@ -6621,6 +6635,7 @@ impl App {
                         // Said once however often it comes round.
                         state.notices.lasting_trouble(problem);
                     } else {
+                        control::AudioReply::note_outcome(&mut self.held_audio, track, Err(&problem));
                         state.notices.trouble(problem);
                     }
                 }
@@ -7030,6 +7045,7 @@ impl App {
         el: &ActiveEventLoop,
         args: &[String],
         from: Option<&str>,
+        wait_for_audio: bool,
         send: impl FnOnce(control::Reply) + 'static,
     ) {
         let reply = self.control(el, args);
@@ -7045,7 +7061,7 @@ impl App {
                     log_command(&args, from.as_deref(), reply.ok);
                     send(reply);
                 };
-                self.hold_audio_reply(track, reply, Box::new(send));
+                self.send_audio_reply(track, reply, wait_for_audio, send);
             }
             None => {
                 log_command(args, from, reply.ok);
@@ -16209,7 +16225,7 @@ impl ApplicationHandler<AppEvent> for App {
                 // (`cli_timing`). Unset while the command runs, so a reply sent then is no held one.
                 let carried = std::rc::Rc::new(std::cell::Cell::new(None));
                 let held_from = std::rc::Rc::clone(&carried);
-                self.run_control(el, &request.args, None, move |answer| {
+                self.run_control(el, &request.args, None, reply.waits_for_audio(), move |answer| {
                     let mut reply = reply;
                     if let Some(at) = held_from.get() {
                         reply.held_from(at);

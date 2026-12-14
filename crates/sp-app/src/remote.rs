@@ -1302,7 +1302,7 @@ impl crate::App {
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
-                        self.run_control(el, &args, Some(&from), move |answer| {
+                        self.run_control(el, &args, Some(&from), true, move |answer| {
                             let _ = reply.send(reply_for_page(answer));
                         });
                         self.remote_call = false;
