@@ -4373,12 +4373,10 @@ const KEY_DO = [['Clear', [['clearAll', 'Clear All'], ['hideWords', 'Hide the Wo
   ['Slides', [['showSelected', 'Show Selected'], ['showAgain', 'Show Again'], ['next', 'Next Slide'], ['previous', 'Previous Slide'], ['first', 'First Slide'], ['last', 'Last Slide']]],
   ['Playlist and views', [['addToPlaylist', 'Add to Playlist'], ['removeFromPlaylist', 'Remove from Playlist'], ['goBible', 'Go to Bible'], ['goService', 'Go to Service']]], [null, [['nothing', 'Nothing']]]];
 const keyDoName = a => KEY_DO.flatMap(([, xs]) => xs).find(([x]) => x === a)?.[1] || a;
-// The two styles. SoftProjector's are its 2.x keys: Esc hides the words and leaves the background, F2 and F3 add to and take out
-// of the playlist, F4 shows again, F5 shows what is chosen, F6 and F7 switch to the Bible and the songs. F1 (its Help) and F8 (its
-// Announcements, which SoftPresenter has no tab for) do nothing, so no familiar key clears more than SoftProjector's would.
+// The two layouts mirror the defaults in the app.
 const KEY_STYLES = {
   softpresenter: clone(DOC.settings.keyDoes),
-  softprojector: { ...clone(DOC.settings.keyDoes), Escape: 'hideWords', F1: 'clearAll', F2: 'addToPlaylist', F3: 'removeFromPlaylist', F4: 'showAgain', F5: 'showSelected', F6: 'goBible', F7: 'goService', F8: 'nothing', Period: 'hideWords' } };
+  softprojector: { ...clone(DOC.settings.keyDoes), Escape: 'clearSlide', F1: 'clearAll', F2: 'addToPlaylist', F3: 'removeFromPlaylist', F4: 'showAgain', F5: 'showSelected', F6: 'goBible', F7: 'goService', F8: 'nothing', Period: 'clearSlide' } };
 const keyStyle = () => KEY_STYLES[DOC.settings.keyStyle] ? DOC.settings.keyStyle : 'softpresenter';
 // The keys every layout lists, in this order, the same rows in both layouts so switching moves nothing: the F keys only off a
 // Mac, where they are the system's (brightness, sound, Mission Control); Page Down and Page Up are a clicker's forward and back,
@@ -4408,7 +4406,7 @@ const keyAddedNote = k => { if (!/^[a-z0-9]$/.test(k)) return 'Added'; const g =
 const clickMode = () => DOC.settings.clickMode || (keyStyle() === 'softprojector' ? 'double' : 'one');
 A.clickMode = ([v]) => mutate(() => { DOC.settings.clickMode = v; });
 const keyStyleLine = () => keyStyle() === 'softprojector'
-  ? (APPLE ? 'As in SoftProjector, Esc hides the words and leaves the background up.' : 'As in SoftProjector: Esc hides the words, F5 shows, F2 adds to the playlist; F1 clears all.')
+  ? (APPLE ? 'Esc and the full stop clear the slide.' : 'Esc and the full stop clear the slide. F5 shows, F2 adds to the playlist, and F1 clears all.')
   : (APPLE ? 'Esc clears everything; the layer keys under the preview clear one layer each.' : 'Esc and F1 clear everything; F2 to F6 clear one layer each.');
 const keyTable = () => { const K = DOC.settings.keyDoes, none = ['next', 'previous', 'first', 'last'].filter(a => !keysDoing(a).length).map(keyDoName);
   return html`<div class="st-kt" role="table" aria-label="What each key does">
@@ -4754,7 +4752,7 @@ function suBody(n) {
       <p class="su-lead">${u.again ? 'Your answers are filled in. Change what you like; nothing else changes.' : 'A minute to get ready for Sunday: your languages, your songs, your Bibles and the screens. Everything can be changed later, in Settings.'}</p>
       <div class="su-ui"><span class="cap">Language of SoftPresenter</span>${uiLangMenu()}</div>
       <div class="su-ui su-from"><span class="cap">Coming from SoftProjector?</span><div class="seg su-yn" role="radiogroup" aria-label="Coming from SoftProjector?">${[['yes', 'Yes', true], ['no', 'No', false]].map(([v, n, b]) => html`<button class="${u.sp === b ? 'on' : ''}" role="radio" aria-checked="${u.sp === b ? 'true' : 'false'}" data-a="suFrom:${v}">${n}</button>`)}</div></div>
-      <p class="su-small su-from-line">${APPLE ? 'Yes keeps SoftProjector’s Esc, which hides the words and leaves the background up, its double-click to show a slide, and its * * * under a song’s last slide.' : 'Yes keeps SoftProjector’s keys (Esc hides the words, F5 shows, F2 adds to the playlist), its double-click to show a slide, and its * * * under a song’s last slide.'} All can be changed in Settings › Keys and Settings › Slides.</p>
+      <p class="su-small su-from-line">${APPLE ? 'Yes selects the Like SoftProjector key layout (Esc clears the slide), a double-click to show a slide, and * * * under a song’s last slide.' : 'Yes selects the Like SoftProjector key layout (Esc clears the slide, F5 shows, F2 adds to the playlist), a double-click to show a slide, and * * * under a song’s last slide.'} All can be changed in Settings › Keys and Settings › Slides.</p>
       ${isPrerelease() ? html`<div class="su-pre"><b>This is a pre-release (${APP_VERSION})</b><span>Things may still change: the core of how SoftPresenter works and looks will stay, and bugs will be fixed in the versions that come next. Check for updates (Settings › About) tells you when one is out.</span></div>` : ''}</div>`;
   // Languages: which the church shows, and in what order, beside a slide that shows it
   if (n === 1) {
@@ -4847,7 +4845,7 @@ function suBody(n) {
       ${item(0, 'Reports', r.startsOff ? 'Off until turned on; they help us fix problems. Never your songs, Bible text, file names or anything about you.' : 'Anonymous: speeds and crashes. Never your songs, Bible text, file names or anything about you.', false, repKey, !r.on)}
     </div><figure class="su-prev"><div class="su-prev-pic">${prev}</div><figcaption class="su-small">How songs will look. Change the look in Edit › Themes.</figcaption></figure></div>
     ${suFolds()}
-    ${u.again ? '' : html`<p class="su-tips"><b>Click a slide</b> to put it on screen, <b>Space</b> for the next, <b>Esc</b> to ${spWill(u).style === 'softprojector' ? 'hide the words' : 'clear'}. Later, in Settings: <b>Phone remote</b>, to run the slides from a phone. Click <b>?</b> at the top right for Quick Help.</p>`}`;      // the first-timer's tips; run again from Settings, the sheet leaves them out
+    ${u.again ? '' : html`<p class="su-tips"><b>Click a slide</b> to put it on screen, <b>Space</b> for the next, <b>Esc</b> to ${spWill(u).style === 'softprojector' ? 'clear the slide' : 'clear'}. Later, in Settings: <b>Phone remote</b>, to run the slides from a phone. Click <b>?</b> at the top right for Quick Help.</p>`}`;      // the first-timer's tips; run again from Settings, the sheet leaves them out
 }
 // Ready's two folds side by side, one line, and the open one's words across the whole width under them: what the computer will
 // ask (none on Linux), and what the reports send. One open at a time; a fold's key keeps its size open or closed.
@@ -7920,7 +7918,7 @@ const QH_HINTS = {
   'mcpLevel:off': 'No AI assistant can connect.', 'mcpLevel:prep': 'An assistant can find songs and passages and prepare playlists. It can’t change the screens.', 'mcpLevel:run': 'An assistant can also change what is on screen, asking you each time.', mcpLevel: 'What an AI assistant may do.',
   endLookSet: 'Use this for the end mark.', endLookSize: 'Make the end mark smaller or larger.',
   uiSize: 'How large the buttons and words are in your windows.',
-  'clickMode:one': 'A click on any slide puts it on screen.', 'clickMode:double': 'A double-click puts a slide on screen. Within the item already on screen, one click does.', 'keyStyle:standard': 'SoftPresenter’s own keys.', 'keyStyle:softprojector': 'Esc and the F keys do what they do in SoftProjector.', keyStyle: 'Which set of keys runs the show.',
+  'clickMode:one': 'A click on any slide puts it on screen.', 'clickMode:double': 'A double-click puts a slide on screen. Within the item already on screen, one click does.', 'keyStyle:standard': 'SoftPresenter’s own keys.', 'keyStyle:softprojector': 'Esc and the full stop take the slide off screen.', keyStyle: 'Which set of keys runs the show.',
   keyDoes: 'Choose what this key does in the show.', keyAdd: 'Add another key, or a clicker’s button, and choose what it does.', keysReset: 'Put every key back to what it did at first.',
   cvFilter: 'Show only these rows.',
   'step:-1': 'Go back to the slide before.', 'step:1': 'Go on to the next slide.', step: 'Go to the slide before or after.',

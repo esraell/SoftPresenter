@@ -84,7 +84,7 @@
   "quickhelp.integrations.request": "Сообщить проекту SoftPresenter, с каким приложением или устройством вы хотели бы, чтобы он работал.",
   "quickhelp.integrations.revert": "Вернуть настройки, как они заданы в VoxLive, отменив ваши изменения.",
   "quickhelp.keys.does": "Выбрать, что делает эта клавиша во время показа.",
-  "quickhelp.keys.style.softprojector": "Esc и клавиши F делают то же, что в SoftProjector.",
+  "quickhelp.keys.style.softprojector": "Esc и клавиша точки убирают слайд с экрана.",
   "quickhelp.keys.style.standard": "Клавиши самого SoftPresenter.",
   "quickhelp.language.computer": "Использовать язык, выбранный на этом компьютере.",
   "quickhelp.language.menu": "Язык самого SoftPresenter: кнопки, меню и сообщения.",

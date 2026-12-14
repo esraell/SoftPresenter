@@ -1654,9 +1654,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     so.
   - **Key layout** is a switch of two halves, Standard and Like SoftProjector, on the card's
     first line, with a line saying what the layout is. Standard: Esc, F1 and "." clear
-    everything and F2 to F6 clear one layer each. Like SoftProjector: Esc and "." hide the
-    words and leave the background up, F1 clears everything, F2 and F3 add to and take out of
-    the playlist, F4 shows again, F5 shows what is picked, F6 and F7 go to Bible and Service.
+    everything and F2 to F6 clear one layer each. Like SoftProjector: Esc and "." clear the
+    slide, including its background, while media on its own layer keeps playing. F1 clears
+    everything, F2 and F3 add to and take out of the playlist, F4 brings back the cleared slide
+    if no other slide has gone up, F5 shows what is picked, and F6 and F7 go to Bible and Service.
+    Hide the Words is still available as a key action and leaves the slide's background up.
     Choosing the other layout sets every row; clicking the one already chosen does nothing.
   - **Show a slide with**, under Key layout and drawn the same way, is One Click or A
     Double-Click, with a line saying what the choice does ("A click on any slide puts it on

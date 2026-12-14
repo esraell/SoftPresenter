@@ -11283,10 +11283,7 @@ pub mod tests {
         assert_eq!(ink_of(&drawn, "SLIDE"), TEXT, "lit while the slide is up");
         assert_eq!(ink_of(&drawn, "MEDIA"), TEXT_FAINT, "(an unlit key, to compare)");
 
-        // SoftProjector's keys: Escape hides the words, and F4 shows them again. The slide is
-        // still held, but the audience sees no words: its key is dark.
-        assert_eq!(KeyTable::default_action(KeyStyle::SoftProjector, ShowKey::Escape), KeyAction::HideWords);
-        assert_eq!(KeyTable::default_action(KeyStyle::SoftProjector, ShowKey::F4), KeyAction::ShowAgain);
+        // The slide is still held while its words are hidden.
         show.apply(Command::HideWords);
         let drawn = right_column_words(&show, &mut state);
         assert!(drawn.iter().any(|(said, _)| said == "WORDS HIDDEN"), "the readout's second line: {drawn:?}");
@@ -11313,6 +11310,63 @@ pub mod tests {
         let drawn = right_column_words(&show, &mut state);
         assert_eq!((ink_of(&drawn, "MEDIA"), ink_of(&drawn, "SLIDE")), (TEXT_FAINT, TEXT_FAINT));
         assert_eq!(ink_of(&drawn, "Clear All"), TEXT_FAINT, "nothing left to clear");
+    }
+
+    #[test]
+    fn escape_and_period_clear_the_slide_and_f4_restores_it() {
+        use crate::key_table::{KeyStyle, Pressed};
+        use winit::keyboard::{Key, NamedKey};
+
+        let mut state = HomeState::default();
+        state.keys.set_style(KeyStyle::SoftProjector);
+        let command_for = |key: Key| {
+            crate::show_key_action(&Pressed::from(key), &state.keys, true)
+                .and_then(crate::action_command)
+                .expect("a show command")
+        };
+        let restore = command_for(Key::Named(NamedKey::F4));
+        let clear_keys = [Key::Named(NamedKey::Escape), Key::Character(".".into())].map(command_for);
+        let slide = sp_engine::SlideRef { presentation: 0, slide: 0 };
+
+        for clear in clear_keys {
+            let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+            let video = show.add_media(sp_model::MediaItem::new("Loop.mp4".into(), "/media/Loop.mp4".into()));
+            let input = show.add_media(sp_model::MediaItem::ndi(
+                sp_model::Uuid::new_v4(),
+                "Camera".into(),
+                sp_model::NdiMedia { source: Some("Test (Camera)".into()), muted: false },
+            ));
+            for media in [None, Some(video), Some(input)] {
+                if let Some(index) = media {
+                    show.apply(Command::ShowMedia(index));
+                }
+                show.apply(Command::GoTo(slide));
+                let changes = show.apply(clear);
+                assert!(changes.slides && !changes.media);
+                assert_eq!(show.live(), None);
+                assert!(show.live_slide().is_none());
+                assert_eq!(show.live_media(), media);
+                let drawn = right_column_words(&show, &mut state);
+                assert!(drawn.contains(&("SLIDE".to_owned(), TEXT_FAINT)), "{drawn:?}");
+                assert!(!drawn.iter().any(|(said, _)| said == "WORDS HIDDEN"), "{drawn:?}");
+                if media.is_some() {
+                    assert!(drawn.contains(&("MEDIA".to_owned(), TEXT)), "{drawn:?}");
+                    assert!(drawn.contains(&("ON SCREEN".to_owned(), TALLY)), "{drawn:?}");
+                    assert!(drawn.contains(&("Clear All".to_owned(), Color32::WHITE)), "{drawn:?}");
+                } else {
+                    assert!(drawn.contains(&("CLEAR".to_owned(), SCREEN_DIM)), "{drawn:?}");
+                    assert!(!drawn.iter().any(|(said, _)| said == "ON SCREEN"), "{drawn:?}");
+                    assert!(drawn.contains(&("Clear All".to_owned(), TEXT_FAINT)), "{drawn:?}");
+                }
+
+                assert!(show.apply(restore).slides);
+                assert_eq!(show.live(), Some(slide));
+                assert_eq!(show.live_media(), media);
+                assert!(!show.words_hidden());
+                let drawn = right_column_words(&show, &mut state);
+                assert!(drawn.contains(&("SLIDE".to_owned(), TEXT)), "{drawn:?}");
+            }
+        }
     }
 
     #[test]

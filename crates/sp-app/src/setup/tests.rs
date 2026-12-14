@@ -1341,13 +1341,13 @@ fn coming_from_softprojector_changes_the_keys_only_at_the_end_and_only_when_answ
     with_language(Language::English, || {
         let ctx = egui::Context::default();
         let env = env(System::Windows);
-        // A first start: unanswered, and what Yes keeps is said under it.
+        // A first start: unanswered, and what Yes selects is said under it.
         let mut state = home("from");
         let words = draw(&ctx, &mut state, &env);
         assert!(said(&words, "Coming from SoftProjector?"));
         assert!(said(
             &words,
-            "Yes keeps SoftProjector\u{2019}s keys (Esc hides the words, F5 shows, F2 adds to the playlist), its double-click to show a slide, and its *\u{a0}*\u{a0}* under"
+            "Yes selects the Like SoftProjector key layout (Esc clears the slide, F5 shows, F2 adds to the playlist), a double-click to show a slide, and *\u{a0}*\u{a0}* under"
         ));
         assert_eq!(state.setup.as_ref().unwrap().from_softprojector, None);
         assert!(press(&ctx, &mut state, &env, "Yes"));
@@ -1359,7 +1359,7 @@ fn coming_from_softprojector_changes_the_keys_only_at_the_end_and_only_when_answ
         let ready = draw(&ctx, &mut state, &env);
         assert!(said(&ready, "SoftProjector\u{2019}s keys \u{b7} *\u{a0}*\u{a0}* at a song\u{2019}s end"), "{ready:?}");
         assert!(
-            said(&ready, "Double-click a slide to put it on screen, Space for the next, Esc to hide the words"),
+            said(&ready, "Double-click a slide to put it on screen, Space for the next, Esc to clear the slide"),
             "{ready:?}"
         );
         assert!(press(&ctx, &mut state, &env, "Start Using SoftPresenter"));
@@ -1407,7 +1407,7 @@ fn coming_from_softprojector_changes_the_keys_only_at_the_end_and_only_when_answ
         assert!(
             said(
                 &mac,
-                "Yes keeps SoftProjector\u{2019}s Esc, which hides the words and leaves the background up, its double-click to show a slide"
+                "Yes selects the Like SoftProjector key layout (Esc clears the slide), a double-click to show a slide"
             ) && !said(&mac, "F5")
         );
     });
@@ -1442,7 +1442,7 @@ fn the_tips_name_the_click_that_will_show_a_slide() {
                         .to_owned();
                     assert!(press(&ctx, &mut state, &env, "Start Using SoftPresenter"), "{what}");
                     let click = if state.slide_click() == SlideClick::One { "Click" } else { "Double-click" };
-                    let esc = if state.keys.style == KeyStyle::SoftProjector { "hide the words" } else { "clear" };
+                    let esc = if state.keys.style == KeyStyle::SoftProjector { "clear the slide" } else { "clear" };
                     let wanted = format!("{click} a slide to put it on screen, Space for the next, Esc to {esc}.");
                     assert!(tips.starts_with(&wanted), "{what}: the tips say {tips:?}, not {wanted:?}");
                 }
@@ -1452,7 +1452,7 @@ fn the_tips_name_the_click_that_will_show_a_slide() {
         // and the Standard keys with a double-click chosen, each left as it was.
         assert!(
             ready::tips_words(SlideClick::One, true)
-                .starts_with("Click a slide to put it on screen, Space for the next, Esc to hide the words.")
+                .starts_with("Click a slide to put it on screen, Space for the next, Esc to clear the slide.")
         );
         assert!(
             ready::tips_words(SlideClick::Double, false)

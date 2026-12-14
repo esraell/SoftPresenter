@@ -7,7 +7,7 @@
 //!
 //! A style (the Key layout switch) gives every row the action it comes with: SoftPresenter's,
 //! Standard (Esc, F1 and "." clear everything, F2 to F6 one layer each), or SoftProjector's (Esc
-//! and "." hide the words, F1 clears everything, F5 shows, F2 adds to the playlist). Only the rows
+//! and "." clear the slide, F1 clears everything, F5 shows, F2 adds to the playlist). Only the rows
 //! changed from their style's action, and the keys added with theirs, are kept, with the
 //! preferences, by name. A name this copy doesn't know (a newer copy's key or action) is passed
 //! over, and that key does what its style says.
@@ -1012,7 +1012,7 @@ impl KeyTable {
             (KeyStyle::SoftPresenter, ShowKey::F5) => KeyAction::ClearAudio,
             (KeyStyle::SoftPresenter, ShowKey::F6) => KeyAction::ClearMessages,
             (KeyStyle::SoftPresenter, ShowKey::F7 | ShowKey::F8) => KeyAction::Nothing,
-            (KeyStyle::SoftProjector, ShowKey::Escape) => KeyAction::HideWords,
+            (KeyStyle::SoftProjector, ShowKey::Escape | ShowKey::Period) => KeyAction::ClearSlide,
             (KeyStyle::SoftProjector, ShowKey::F1) => KeyAction::ClearAll,
             (KeyStyle::SoftProjector, ShowKey::F8) => KeyAction::Nothing,
             (KeyStyle::SoftProjector, ShowKey::F2) => KeyAction::AddToPlaylist,
@@ -1025,7 +1025,6 @@ impl KeyTable {
             (_, ShowKey::PageDown) => KeyAction::Next,
             (_, ShowKey::PageUp) => KeyAction::Previous,
             (KeyStyle::SoftPresenter, ShowKey::Period) => KeyAction::ClearAll,
-            (KeyStyle::SoftProjector, ShowKey::Period) => KeyAction::HideWords,
             (_, ShowKey::Other(_)) => KeyAction::Nothing,
         }
     }
@@ -1172,7 +1171,7 @@ mod tests {
         use ShowKey::*;
         // The key, then what it does in SoftPresenter's style and in SoftProjector's.
         let table = [
-            (Escape, ClearAll, HideWords),
+            (Escape, ClearAll, ClearSlide),
             (F1, ClearAll, ClearAll),
             (F2, ClearSlide, AddToPlaylist),
             (F3, ClearMedia, RemoveFromPlaylist),
@@ -1192,7 +1191,7 @@ mod tests {
             (PageUp, Previous, Previous),
             (Home, First, First),
             (End, Last, Last),
-            (Period, ClearAll, HideWords),
+            (Period, ClearAll, ClearSlide),
         ];
         for (key, softpresenter, softprojector) in table {
             assert_eq!(KeyTable::default_action(KeyStyle::SoftPresenter, key), softpresenter, "{key:?}");
@@ -1234,8 +1233,8 @@ mod tests {
         for f in [ShowKey::F9, ShowKey::F10, ShowKey::F11, ShowKey::F12] {
             assert_eq!(both(f), (Nothing, Nothing), "{f:?}");
         }
-        // The blank-screen button: Clear All in Standard, Hide the Words like SoftProjector.
-        assert_eq!(both(ShowKey::Period), (ClearAll, HideWords));
+        // The blank-screen button: Clear All in Standard, Clear Slide in the other layout.
+        assert_eq!(both(ShowKey::Period), (ClearAll, ClearSlide));
         // Both layouts list the same rows, so the switch moves nothing.
         let mut softprojector = KeyTable::default();
         softprojector.set_style(KeyStyle::SoftProjector);
@@ -1317,7 +1316,7 @@ mod tests {
         assert_eq!(table.action(ShowKey::Escape), KeyAction::ClearSlide);
         assert_eq!(table.action(ShowKey::F2), KeyAction::Nothing);
         assert_eq!(table.action(ShowKey::Space), KeyAction::Previous);
-        assert_eq!(table.action(ShowKey::Period), KeyAction::HideWords, "a new row does what its style says");
+        assert_eq!(table.action(ShowKey::Period), KeyAction::ClearSlide, "a new row does what its style says");
         assert_eq!(table.listed(true), rows(true), "nothing was added");
         assert_eq!(serde_json::to_value(&table).unwrap(), saved, "written again just as it was");
         let fresh = serde_json::to_value(KeyTable::default()).unwrap();
@@ -1446,7 +1445,7 @@ mod tests {
         table.set_style(KeyStyle::SoftProjector);
         // The layout's own rows: the change to F2 goes.
         assert_eq!(table.action(ShowKey::F2), KeyAction::AddToPlaylist);
-        assert_eq!(table.action(ShowKey::Period), KeyAction::HideWords);
+        assert_eq!(table.action(ShowKey::Period), KeyAction::ClearSlide);
         // The keys added stay, where they were and as they were set.
         assert_eq!(table.listed(true)[..3], [m, b, ShowKey::Escape]);
         assert_eq!((table.action(b), table.action(m)), (KeyAction::ClearAll, KeyAction::Nothing));
@@ -1695,7 +1694,7 @@ mod tests {
         table.set(ShowKey::Escape, KeyAction::ClearAll);
         assert!(table.is_changed(ShowKey::Escape));
         table.reset();
-        assert_eq!((table.style, table.action(ShowKey::Escape)), (KeyStyle::SoftProjector, KeyAction::HideWords));
+        assert_eq!((table.style, table.action(ShowKey::Escape)), (KeyStyle::SoftProjector, KeyAction::ClearSlide));
         assert!(!table.any_changed());
     }
 
@@ -1721,7 +1720,21 @@ mod tests {
         table.set_style(KeyStyle::SoftProjector);
         assert_eq!(table.keys_for(KeyAction::ClearAll, true), [ShowKey::F1]);
         assert!(table.keys_for(KeyAction::ClearAll, false).is_empty());
-        assert_eq!(table.keys_for(KeyAction::HideWords, false), [ShowKey::Escape, ShowKey::Period]);
+        assert_eq!(table.keys_for(KeyAction::ClearSlide, false), [ShowKey::Escape, ShowKey::Period]);
+        assert!(table.keys_for(KeyAction::HideWords, true).is_empty());
+    }
+
+    #[test]
+    fn saved_escape_and_period_actions_override_the_layout() {
+        let saved = serde_json::json!({
+            "style": "softprojector",
+            "changed": {"esc": "hide_words", "period": "nothing"}
+        });
+        let table: KeyTable = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(table.style, KeyStyle::SoftProjector);
+        assert_eq!(table.action(ShowKey::Escape), KeyAction::HideWords);
+        assert_eq!(table.action(ShowKey::Period), KeyAction::Nothing);
+        assert_eq!(serde_json::to_value(&table).unwrap(), saved);
     }
 
     #[test]

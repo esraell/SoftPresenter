@@ -19296,7 +19296,7 @@ mod tests {
         changed.keys.set(ShowKey::Right, A::HideWords);
         changed.keys.set(ShowKey::Home, A::ClearSlide);
         assert!(changed.editing.is_some());
-        assert_eq!(key(&changed, named(NamedKey::Escape), false), does(A::HideWords), "Hide the Words is a clear");
+        assert_eq!(key(&changed, named(NamedKey::Escape), false), does(A::ClearSlide));
         assert_eq!(key(&changed, named(NamedKey::F1), true), does(A::ClearAll));
         assert_eq!(key(&changed, named(NamedKey::F3), true), does(A::ClearMedia), "a changed F row");
         for f in [NamedKey::F2, NamedKey::F4, NamedKey::F5, NamedKey::F6, NamedKey::F7] {
@@ -19305,6 +19305,8 @@ mod tests {
         for other in [NamedKey::Space, NamedKey::ArrowRight, NamedKey::Home] {
             assert_eq!(key(&changed, named(other), false), None, "{other:?} nudges, set to a clear or not");
         }
+        changed.keys.set(ShowKey::Escape, A::HideWords);
+        assert_eq!(key(&changed, named(NamedKey::Escape), false), does(A::HideWords), "Hide the Words is a clear");
         changed.keys.set(ShowKey::Escape, A::Next);
         assert_eq!(key(&changed, named(NamedKey::Escape), false), None, "Escape set to Next does nothing here");
         let service = home::HomeState { keys: changed.keys.clone(), ..home::HomeState::default() };
@@ -19332,11 +19334,11 @@ mod tests {
                 assert_eq!(action(table, N::End, f_keys), Some(A::Last));
             }
         }
-        // Escape clears everything in SoftPresenter's style and hides the words in SoftProjector's,
+        // Escape clears everything in SoftPresenter's style and clears the slide in SoftProjector's,
         // on a Mac too.
         for f_keys in [true, false] {
             assert_eq!(action(&softpresenter, N::Escape, f_keys), Some(A::ClearAll));
-            assert_eq!(action(&softprojector, N::Escape, f_keys), Some(A::HideWords));
+            assert_eq!(action(&softprojector, N::Escape, f_keys), Some(A::ClearSlide));
         }
         // The F keys: off a Mac each does its style's action (F1 clears everything in both); on a
         // Mac they are the system's and are never read.
@@ -19661,7 +19663,7 @@ mod tests {
         // A key pressed in a screen's window (`show_key_press`, as `window_event` reads it there).
         let press = |key: NamedKey, f_keys| show_key_press(&us(&Key::Named(key)), &table, &show, f_keys);
         let does = |action| Some(KeyPress::Action(action));
-        assert_eq!(press(NamedKey::Escape, false), does(KeyAction::HideWords));
+        assert_eq!(press(NamedKey::Escape, false), does(KeyAction::ClearSlide));
         assert_eq!(press(NamedKey::ArrowRight, false), does(KeyAction::ClearMedia), "a changed row");
         assert_eq!(press(NamedKey::Space, false), does(KeyAction::Next));
         assert_eq!(press(NamedKey::F4, true), does(KeyAction::ShowAgain));
@@ -21395,6 +21397,8 @@ mod tests {
             assert_eq!(from_a_screen(&state, key), None, "{key:?} while editing");
         }
         assert_eq!(from_a_screen(&state, NamedKey::F1), does(KeyAction::ClearAll));
+        assert_eq!(from_a_screen(&state, NamedKey::Escape), does(KeyAction::ClearSlide));
+        state.keys.set(ShowKey::Escape, KeyAction::HideWords);
         assert_eq!(from_a_screen(&state, NamedKey::Escape), does(KeyAction::HideWords));
         state.editing = None;
         assert_eq!(from_a_screen(&state, NamedKey::F3), does(KeyAction::RemoveFromPlaylist), "the Service view");
@@ -21538,11 +21542,11 @@ mod tests {
     #[test]
     fn escape_in_the_find_box_still_closes_it() {
         let mut keyboard = found_in_softprojector_style("beta");
-        assert_eq!(keyboard.state.keys.action(ShowKey::Escape), KeyAction::HideWords);
+        assert_eq!(keyboard.state.keys.action(ShowKey::Escape), KeyAction::ClearSlide);
         keyboard.press(Key::Named(NamedKey::Escape));
         keyboard.draw();
         assert_eq!(find_words(&keyboard), None, "Escape closed the find box");
-        assert!(!keyboard.show.words_hidden(), "and hid nothing");
+        assert!(!keyboard.show.words_hidden());
         assert_eq!(keyboard.live(), Some((0, 0)));
     }
 
@@ -21932,18 +21936,18 @@ mod tests {
         assert_eq!(goes(&state, &period, true), does(KeyAction::ClearAll), "Clear All in Standard");
         assert_eq!(goes(&state, &period, false), does(KeyAction::ClearAll), "on a Mac too");
         state.keys.set_style(KeyStyle::SoftProjector);
-        assert_eq!(goes(&state, &period, true), does(KeyAction::HideWords), "Hide the Words like SoftProjector");
+        assert_eq!(goes(&state, &period, true), does(KeyAction::ClearSlide), "Clear Slide in this layout");
         // In the Bible view, where a letter typed starts a reference, ю types; "." on a US
         // keyboard, which is no letter, still does its row there.
         state.bible_open = true;
         assert_eq!(goes(&state, &period, true), KeyGoes::Window, "ю starts a reference in the Bible view");
         let us_period = us(&Key::Character(".".into()));
-        assert_eq!(goes(&state, &us_period, true), does(KeyAction::HideWords), "a US \".\" in the Bible view");
+        assert_eq!(goes(&state, &us_period, true), does(KeyAction::ClearSlide), "a US \".\" in the Bible view");
         state.bible_open = false;
         // The key at "/" types "." there: it is no row, and the window has it.
         assert_eq!(goes(&state, &Pressed::at(Key::Character(".".into()), KeyCode::Slash), true), KeyGoes::Window);
         // On a US keyboard "." is the same row.
-        assert_eq!(goes(&state, &us(&Key::Character(".".into())), true), does(KeyAction::HideWords));
+        assert_eq!(goes(&state, &us(&Key::Character(".".into())), true), does(KeyAction::ClearSlide));
         // Through the window: the slide goes.
         let mut keyboard = Keyboard::new(home::HomeState::default());
         assert_eq!(keyboard.live(), Some((0, 0)));
@@ -22070,7 +22074,7 @@ mod tests {
         let period = us(&Key::Character(".".into()));
         assert_eq!(key(&state, &period, false), does(A::ClearAll), "Clear All in Standard");
         state.keys.set_style(key_table::KeyStyle::SoftProjector);
-        assert_eq!(key(&state, &period, false), does(A::HideWords), "Hide the Words is a clear");
+        assert_eq!(key(&state, &period, false), does(A::ClearSlide));
         state.keys.set(ShowKey::Period, A::Next);
         assert_eq!(key(&state, &period, false), None, "set to Next it waits, as Space does");
         // A key added never reaches the show from here, set to a clear or not...

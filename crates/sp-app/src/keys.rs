@@ -993,8 +993,8 @@ mod tests {
             group(&pc, "Clearing"),
             rows(&[
                 ("F1", "Clear everything"),
-                ("Esc  .", "Hide the words; the background stays up"),
-                (BUTTON_ONLY, LAYERS),
+                ("Esc  .", "Clear the slide"),
+                (BUTTON_ONLY, "Clear media, props, audio, messages or announcements: the layer keys under the preview"),
                 ("F8  F9  F10  F11  F12", NOTHING),
             ])
         );
@@ -1017,9 +1017,9 @@ mod tests {
         assert_eq!(
             group(&every_key_for(&table, false), "Clearing"),
             rows(&[
-                ("Esc  .", "Hide the words; the background stays up"),
+                ("Esc  .", "Clear the slide"),
                 (BUTTON_ONLY, "Clear everything: the Clear All key"),
-                (BUTTON_ONLY, LAYERS),
+                (BUTTON_ONLY, "Clear media, props, audio, messages or announcements: the layer keys under the preview"),
             ])
         );
         // The row of the pick names only the arrows still doing Previous and Next, and the keys

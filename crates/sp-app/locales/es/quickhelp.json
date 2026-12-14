@@ -84,7 +84,7 @@
   "quickhelp.integrations.request": "Decir al proyecto SoftPresenter con qué app o dispositivo te gustaría que funcionara.",
   "quickhelp.integrations.revert": "Volver a los ajustes que tiene VoxLive, descartando tus cambios.",
   "quickhelp.keys.does": "Elegir qué hace esta tecla durante el culto.",
-  "quickhelp.keys.style.softprojector": "Esc y las teclas F hacen lo mismo que en SoftProjector.",
+  "quickhelp.keys.style.softprojector": "Esc y la tecla de punto quitan la diapositiva de la pantalla.",
   "quickhelp.keys.style.standard": "Las teclas propias de SoftPresenter.",
   "quickhelp.language.computer": "Usar el idioma configurado en este ordenador.",
   "quickhelp.language.menu": "El idioma de los textos del propio SoftPresenter: botones, menús y mensajes.",

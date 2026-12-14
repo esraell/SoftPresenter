@@ -295,26 +295,25 @@ pub(super) fn reports_line(standing: &crate::reports::Standing) -> Line {
 }
 
 /// What the tips line says to a first-timer: a click or a double-click shows a slide, as Show a
-/// slide with will be (`click`); Esc clears, or with SoftProjector's keys hides the words
-/// (`hide`); then how to switch on Quick Help, to find out what anything does.
-pub(super) fn tips_words(click: crate::key_table::SlideClick, hide: bool) -> String {
+/// slide with will be (`click`), what Esc clears (`clear_slide`), and how to switch on Quick Help.
+pub(super) fn tips_words(click: crate::key_table::SlideClick, clear_slide: bool) -> String {
     use crate::key_table::SlideClick;
-    let keys = match (click, hide) {
+    let keys = match (click, clear_slide) {
         (SlideClick::One, false) => t(
             "setup.ready.tips",
             "Click a slide to put it on screen, Space for the next, Esc to clear. Later, in Settings: Phone remote, to run the slides from a phone.",
         ),
         (SlideClick::One, true) => t(
-            "setup.ready.tips_click_hide",
-            "Click a slide to put it on screen, Space for the next, Esc to hide the words. Later, in Settings: Phone remote, to run the slides from a phone.",
+            "setup.ready.tips_click_clear_slide",
+            "Click a slide to put it on screen, Space for the next, Esc to clear the slide. Later, in Settings: Phone remote, to run the slides from a phone.",
         ),
         (SlideClick::Double, false) => t(
             "setup.ready.tips_double",
             "Double-click a slide to put it on screen, Space for the next, Esc to clear. Later, in Settings: Phone remote, to run the slides from a phone.",
         ),
         (SlideClick::Double, true) => t(
-            "setup.ready.tips_hide",
-            "Double-click a slide to put it on screen, Space for the next, Esc to hide the words. Later, in Settings: Phone remote, to run the slides from a phone.",
+            "setup.ready.tips_clear_slide",
+            "Double-click a slide to put it on screen, Space for the next, Esc to clear the slide. Later, in Settings: Phone remote, to run the slides from a phone.",
         ),
     };
     format!("{keys} {}", t("setup.ready.quick_help", "Click ? at the top right for Quick Help."))
@@ -504,8 +503,8 @@ pub fn step(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env: &E
     if !again {
         ui.add_space(8.0);
         // The click by Show a slide with as it will be, Esc by the key layout.
-        let hide = super::keys_will_be(setup, state).0 == crate::key_table::KeyStyle::SoftProjector;
-        let tips = tips_words(super::click_will_be(setup, state), hide);
+        let clear_slide = super::keys_will_be(setup, state).0 == crate::key_table::KeyStyle::SoftProjector;
+        let tips = tips_words(super::click_will_be(setup, state), clear_slide);
         super::words(ui, &tips, FontId::proportional(12.5), TEXT_DIM, 18.0, 1);
     }
     go

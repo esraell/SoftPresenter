@@ -858,17 +858,17 @@ pub(crate) fn answered_from_softprojector(state: &mut HomeState, yes: bool) {
     state.end_mark = yes;
 }
 
-/// What Yes to "Coming from SoftProjector?" keeps, said under it: a Mac's F keys are its own, so
+/// What Yes to "Coming from SoftProjector?" selects, said under it: a Mac's F keys are its own, so
 /// there it speaks of Esc alone.
 fn from_softprojector_words(system: System) -> &'static str {
     match system {
         System::Mac => t(
             "setup.from.line.mac",
-            "Yes keeps SoftProjector\u{2019}s Esc, which hides the words and leaves the background up, its double-click to show a slide, and its *\u{a0}*\u{a0}* under a song\u{2019}s last slide. All can be changed in Settings \u{203a} Keys and Settings \u{203a} Slides.",
+            "Yes selects the Like SoftProjector key layout (Esc clears the slide), a double-click to show a slide, and *\u{a0}*\u{a0}* under a song\u{2019}s last slide. All can be changed in Settings \u{203a} Keys and Settings \u{203a} Slides.",
         ),
         System::Windows | System::Linux => t(
             "setup.from.line",
-            "Yes keeps SoftProjector\u{2019}s keys (Esc hides the words, F5 shows, F2 adds to the playlist), its double-click to show a slide, and its *\u{a0}*\u{a0}* under a song\u{2019}s last slide. All can be changed in Settings \u{203a} Keys and Settings \u{203a} Slides.",
+            "Yes selects the Like SoftProjector key layout (Esc clears the slide, F5 shows, F2 adds to the playlist), a double-click to show a slide, and *\u{a0}*\u{a0}* under a song\u{2019}s last slide. All can be changed in Settings \u{203a} Keys and Settings \u{203a} Slides.",
         ),
     }
 }
