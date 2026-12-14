@@ -2324,19 +2324,23 @@ fn planes_into_texture(
         *video_texture = painter.moving_picture(device, width, height, order);
         *making = began.elapsed();
     }
-    let sent = sp_render::YuvPlanes {
-        width,
-        height,
+    let sent = render_planes(planes);
+    video_texture.as_ref().filter(|kept| painter.show_planes(device, queue, kept, &sent)).map(MovingPicture::picture)
+}
+
+fn render_planes<'a>(planes: &sp_video::Planes<'a>) -> sp_render::YuvPlanes<'a> {
+    sp_render::YuvPlanes {
+        width: planes.width,
+        height: planes.height,
         luma: planes.luma,
-        luma_row: width as usize,
+        luma_row: planes.width as usize,
         chroma: match planes.chroma {
             sp_video::Chroma::Interleaved(bytes) => sp_render::YuvChroma::Interleaved(bytes),
             sp_video::Chroma::Separate { cb, cr } => sp_render::YuvChroma::Separate { cb, cr },
         },
         chroma_row: planes.chroma_row(),
         colours: yuv_colours(planes.colours),
-    };
-    video_texture.as_ref().filter(|kept| painter.show_planes(device, queue, kept, &sent)).map(MovingPicture::picture)
+    }
 }
 
 /// The colours a video's planes stand for, as the GPU's pass takes them.
@@ -2403,15 +2407,23 @@ impl CaptureRoad {
     }
 }
 
-/// A copy of a playing video's newest picture, if a new one has come, with the time taken to
-/// fetch it and to copy it noted apart.
-fn copied_from(frames: &sp_video::Frames, held: &mut Held) -> Option<Picture> {
+/// A box's newest picture, shared by all painters. Planes go straight to the GPU, and rows
+/// from a video or web page are copied as they came. Fetching and copying are timed apart.
+fn box_picture(
+    frames: &sp_video::Frames,
+    painter: &mut Painter,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    held: &mut Held,
+) -> Option<Picture> {
     let fetching = Instant::now();
     let mut copying = Duration::ZERO;
-    // The videos copied this way are opened to lend rows (`sp_video::Lend::Rows`).
     let picture = frames.next_with(|lending| {
         let began = Instant::now();
-        let picture = lending.rows().and_then(copied);
+        let picture = match lending {
+            sp_video::Lending::Rows(rows) => copied(rows),
+            sp_video::Lending::Planes(planes) => painter.picture_from_planes(device, queue, &render_planes(planes)),
+        };
         copying = began.elapsed();
         picture
     });
@@ -6314,26 +6326,16 @@ impl Output {
             }
         }
         // Each video in a box on the slide: its newest picture stands in for the box's still.
-        // It is a copy, because every thread that draws the slide (the operator's window too)
-        // shows it.
-        for (file, frames) in &self.frame.slide_video {
-            if let Some(picture) = copied_from(frames, &mut self.held) {
+        // Announcements uses the same cache, so the operator's painter can draw either too.
+        let announcement = self.announcement.as_ref().and_then(|shown| shown.video.as_ref());
+        for (file, frames) in self.frame.slide_video.iter().chain(announcement) {
+            if let Some(picture) = box_picture(frames, &mut self.painter, &self.device, &self.queue, &mut self.held) {
                 let showing = Instant::now();
                 sp_render::show_picture(file, picture);
                 self.held.since(Part::VideoCopy, For::Nothing, showing);
                 self.video_pictures += 1;
                 new = true;
             }
-        }
-        // A video on the Announcements layer, the same way: its box shows its newest picture.
-        if let Some((name, frames)) = self.announcement.as_ref().and_then(|shown| shown.video.as_ref())
-            && let Some(picture) = copied_from(frames, &mut self.held)
-        {
-            let showing = Instant::now();
-            sp_render::show_picture(name, picture);
-            self.held.since(Part::VideoCopy, For::Nothing, showing);
-            self.video_pictures += 1;
-            new = true;
         }
         self.video_changed = new;
         // Only a source named in this frame can have changed it, including the steps of a

@@ -982,6 +982,65 @@ fn a_picture_object_sits_in_its_place_as_its_fit_says() {
 }
 
 #[test]
+fn shared_box_planes_match_rows_in_two_painters() {
+    use sp_render::{Picture, YuvChroma, YuvColours, YuvMatrix, YuvPlanes};
+
+    let (device, queue) = gpu();
+    let mut output = Painter::new(device).expect("output painter");
+    let mut thumbs = Painter::new(device).expect("thumbnail painter");
+    let (width, height) = (4, 2);
+    let luma = [32, 48, 120, 150, 40, 63, 135, 179];
+    let (cb, cr) = ([95, 168], [175, 80]);
+    let colours = YuvColours { matrix: YuvMatrix::Bt709, full_range: false };
+    let planes = YuvPlanes {
+        width,
+        height,
+        luma: &luma,
+        luma_row: width as usize,
+        chroma: YuvChroma::Separate { cb: &cb, cr: &cr },
+        chroma_row: cb.len(),
+        colours,
+    };
+    let rgba = luma
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, y)| {
+            let chroma = i % width as usize / 2;
+            let [r, g, b] = colours.rgb(y, cb[chroma], cr[chroma]);
+            [r, g, b, 255]
+        })
+        .collect();
+    let file = "shared-box-planes.mkv";
+    let mut object = Object::image(file.to_owned(), "Video".to_owned(), width, height);
+    object.frame = Some(sp_model::SlideRect { x: 400.0, y: 160.0, w: 700.0, h: 700.0 });
+    object.opacity = 0.6;
+    object.kind = ObjectKind::Image { file: file.to_owned(), file_name: None, fit: sp_model::ImageFit::Fill };
+    let slide = Slide::new(vec![object]);
+    let (w, h) = (192, 108);
+    let scene = || build_scene(&mut Fonts::bundled_only(), Some(&slide), &Theme::builtin(), w, h).scene;
+
+    sp_render::show_picture(file, Picture::from_rgba(width, height, rgba).unwrap());
+    let rows = scene();
+    sp_render::show_picture(file, output.picture_from_planes(device, queue, &planes).unwrap());
+    let shared = scene();
+    sp_render::forget_picture(file);
+
+    let target = target_texture(device, w, h);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let draw = |painter: &mut Painter, scene: &sp_render::vello::Scene| {
+        painter.paint(device, queue, scene, &view, w, h).expect("paint");
+        read_pixels(device, queue, &target).expect("read back")
+    };
+    let expected = draw(&mut output, &rows);
+    assert!(expected.as_chunks::<4>().0.iter().any(|p| p[0] > 60));
+    for painter in [&mut output, &mut thumbs] {
+        let actual = draw(painter, &shared);
+        assert_eq!(actual.len(), expected.len());
+        assert!(actual.iter().zip(&expected).all(|(a, b)| a.abs_diff(*b) <= 1));
+    }
+}
+
+#[test]
 fn a_text_background_is_drawn_behind_the_lines_or_across_the_box() {
     use sp_model::{LineFill, ObjectKind, Rgba};
     let blue = [20, 40, 220];

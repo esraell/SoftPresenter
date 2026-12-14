@@ -34,6 +34,15 @@ fn announcement_end_action(item: &MediaItem) -> VideoEnd {
     item.video.end_action.unwrap_or(VideoEnd::Loop)
 }
 
+fn announcement_video_player(item: &MediaItem, looping: bool, with_ffmpeg: bool) -> Result<sp_video::Player, String> {
+    let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
+    if with_ffmpeg {
+        sp_video::Player::open_with_ffmpeg(&item.path, Lend::Planes, begin)
+    } else {
+        sp_video::Player::open(&item.path, Lend::Planes, begin)
+    }
+}
+
 /// Something asked to play on the Announcements layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Announce {
@@ -540,12 +549,7 @@ impl crate::App {
         with_ffmpeg: bool,
     ) -> Result<sp_video::Player, String> {
         let path = &item.path;
-        let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
-        let mut player = if with_ffmpeg {
-            sp_video::Player::open_with_ffmpeg(path, Lend::Rows, begin)
-        } else {
-            sp_video::Player::open(path, Lend::Rows, begin)
-        }?;
+        let mut player = announcement_video_player(item, looping, with_ffmpeg)?;
         crate::set_video_volume(&mut player, self.video_level(), self.quiet());
         player.play();
         crate::applog::event(
@@ -1042,6 +1046,14 @@ impl crate::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn announcement_video_lends_planes_and_keeps_alpha_rows() {
+        crate::tests::assert_box_video_formats("announcements", |path, with_ffmpeg| {
+            let item = MediaItem::new("Notices".to_owned(), path.to_owned());
+            announcement_video_player(&item, true, with_ffmpeg)
+        });
+    }
 
     /// A song's slide that is only media (a video dragged into the song) is drawn with Blank
     /// where its media is shown, but the layer shows the slide without it: there it stays the

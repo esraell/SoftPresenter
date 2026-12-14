@@ -6,7 +6,7 @@
 //! again. Where the codec allows, FFmpeg decodes on the graphics chip: the Mac's video hardware,
 //! or Direct3D 11's video decoder on Windows (see [`HARDWARE`]).
 //!
-//! The video behind the slide comes as 4:2:0 planes where the video allows (see [`colours_of`]).
+//! Videos lent to the GPU come as 4:2:0 planes where the video allows (see [`colours_of`]).
 //! The GPU turns them into colours. FFmpeg gives NV12 when asked to decode on the graphics
 //! chip, and keeps the separate chroma planes of 8-bit 4:2:0 video when decoding on the
 //! processor alone. Other pictures come as RGBA pixels FFmpeg converts on the processor.
@@ -1267,7 +1267,7 @@ impl Frames {
     }
 }
 
-/// Testing aid: SOFTPRESENTER_VIDEO_RGBA=1 has FFmpeg give the video behind the slide as RGBA
+/// Testing aid: SOFTPRESENTER_VIDEO_RGBA=1 has FFmpeg give videos requested as planes as RGBA
 /// pixels it converts on the processor, as before, rather than as planes the GPU turns into
 /// colours: to compare the two ways, or to go back to the old one with no new build.
 fn rgba_forced() -> bool {

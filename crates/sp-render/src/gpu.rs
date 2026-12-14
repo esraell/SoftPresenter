@@ -1,9 +1,9 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use vello::low_level::vello_encoding::Patch;
-use vello::peniko::{Color, ImageAlphaType, ImageData};
+use vello::peniko::{Blob, Color, ImageAlphaType, ImageData};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene, wgpu};
 
 use crate::picture::{clear_pixels, rows_hold};
@@ -155,6 +155,48 @@ impl MovingPicture {
     pub fn fits(&self, width: u32, height: u32, order: PixelOrder) -> bool {
         (self.picture.width(), self.picture.height(), self.picture.image.format) == (width, height, order.format())
     }
+}
+
+/// Scenes keep a frame's image blob alive. Its texture can be used by any painter on the
+/// same device, and is released when the last copy of that blob goes away.
+struct SharedFramePixels {
+    clear: Blob<u8>,
+    id: OnceLock<u64>,
+}
+
+type FrameTextures = HashMap<u64, (wgpu::Device, wgpu::Texture)>;
+static FRAME_TEXTURES: OnceLock<Mutex<FrameTextures>> = OnceLock::new();
+
+impl AsRef<[u8]> for SharedFramePixels {
+    fn as_ref(&self) -> &[u8] {
+        self.clear.data()
+    }
+}
+
+impl Drop for SharedFramePixels {
+    fn drop(&mut self) {
+        let Some(id) = self.id.get() else { return };
+        let texture = FRAME_TEXTURES.get().and_then(|textures| crate::pictures::timed_lock(textures).ok()?.remove(id));
+        drop(texture);
+    }
+}
+
+fn frame_textures<'a>(scene: &'a Scene, device: &wgpu::Device) -> Vec<(&'a ImageData, wgpu::Texture)> {
+    let Some(Ok(textures)) = FRAME_TEXTURES.get().map(crate::pictures::timed_lock) else { return Vec::new() };
+    if textures.is_empty() {
+        return Vec::new();
+    }
+    scene
+        .encoding()
+        .resources
+        .patches
+        .iter()
+        .filter_map(|patch| {
+            let Patch::Image { image, .. } = patch else { return None };
+            let (owner, texture) = textures.get(&image.data.id())?;
+            (owner == device).then(|| (image, texture.clone()))
+        })
+        .collect()
 }
 
 /// True for graphics that cannot run the renderer's early stages, so that a painter runs them
@@ -434,6 +476,35 @@ impl Painter {
         true
     }
 
+    /// Converts one frame into an immutable GPU picture. Screens, previews and thumbnails on
+    /// this device share that texture. Scenes already built keep the frame they were given.
+    pub fn picture_from_planes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        planes: &YuvPlanes<'_>,
+    ) -> Option<Picture> {
+        let (width, height) = (planes.width, planes.height);
+        let most = device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > most || height > most {
+            return None;
+        }
+        let texture = target_texture(device, width, height);
+        let to_colours = self.to_colours.get_or_insert_with(|| ToColours::new(device));
+        if !to_colours.convert(device, queue, planes, &texture) {
+            return None;
+        }
+        let pixels = Arc::new(SharedFramePixels { clear: clear_pixels(width, height)?, id: OnceLock::new() });
+        let data = Blob::new(pixels.clone());
+        let id = *pixels.id.get_or_init(|| data.id());
+        crate::pictures::timed_lock(FRAME_TEXTURES.get_or_init(Mutex::default))
+            .ok()?
+            .insert(id, (device.clone(), texture));
+        let image =
+            ImageData { data, format: PixelOrder::Rgba.format(), alpha_type: ImageAlphaType::Alpha, width, height };
+        Some(Picture { image })
+    }
+
     /// Where the time went the last time [`Painter::show_planes`] sent a picture (nothing
     /// before the first).
     pub fn planes_work(&self) -> crate::PlanesWork {
@@ -633,7 +704,22 @@ impl Painter {
             self.forget_unused_moving_pictures(scene);
             return done.map_err(PaintError::from);
         }
+        // The display and thumbnail renderers have different atlases. Give each the texture
+        // only for this render, so an atlas cannot keep old video textures alive on its own.
+        let frames = frame_textures(scene, device);
+        for (image, texture) in &frames {
+            let whole = wgpu::TexelCopyTextureInfoBase {
+                texture: texture.clone(),
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            };
+            self.renderer.override_image(image, Some(whole));
+        }
         let done = self.renderer.render_to_texture(device, queue, scene, target, &params);
+        for (image, _) in frames {
+            self.renderer.override_image(image, None);
+        }
         self.forget_unused_moving_pictures(scene);
         done.map_err(PaintError::from)
     }

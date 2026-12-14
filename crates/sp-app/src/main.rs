@@ -615,6 +615,15 @@ fn video_range(settings: sp_model::VideoSettings) -> sp_video::PlaybackRange {
     sp_video::PlaybackRange { starts_at: settings.starts_at, ends_at: settings.ends_at }
 }
 
+fn open_slide_box_video(path: &std::path::Path, with_ffmpeg: bool) -> Result<sp_video::Player, String> {
+    let begin = sp_video::Begin { looping: true, ..Default::default() };
+    if with_ffmpeg {
+        sp_video::Player::open_with_ffmpeg(path, sp_video::Lend::Planes, begin)
+    } else {
+        sp_video::Player::open(path, sp_video::Lend::Planes, begin)
+    }
+}
+
 /// Settings › Sound shows the video's level: open, it is drawn again when the sound changes.
 fn redraw_video_sound(running: &Running) {
     if running.home_state.preferences_open && running.home_state.preferences_pane == home::Pane::Sound {
@@ -5371,8 +5380,7 @@ impl App {
                 continue;
             }
             let Some(path) = images::resolve(&file) else { continue };
-            let begin = sp_video::Begin { looping: true, ..Default::default() };
-            match sp_video::Player::open(&path, sp_video::Lend::Rows, begin) {
+            match open_slide_box_video(&path, false) {
                 Ok(mut player) => {
                     applog::event("video", &format!("playing {} in a box on the slide", path.display()));
                     if quiet || !for_the_room.contains(&file) {
@@ -6206,9 +6214,7 @@ impl App {
             if player.problem().is_none() || player.uses_ffmpeg() || self.slide_video_refused.contains(file) {
                 continue;
             }
-            let begin = sp_video::Begin { looping: true, ..Default::default() };
-            let fallback = images::resolve(file)
-                .map(|path| (sp_video::Player::open_with_ffmpeg(&path, sp_video::Lend::Rows, begin), path));
+            let fallback = images::resolve(file).map(|path| (open_slide_box_video(&path, true), path));
             let Some((Ok(mut fallback), path)) = fallback else {
                 self.slide_video_refused.insert(file.clone());
                 continue;
@@ -18056,6 +18062,82 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn slide_box_video_lends_planes_and_keeps_alpha_rows() {
+        assert_box_video_formats("slide-box", super::open_slide_box_video);
+    }
+
+    pub(super) fn assert_box_video_formats(
+        name: &str,
+        open: impl Fn(&std::path::Path, bool) -> Result<sp_video::Player, String>,
+    ) {
+        use sp_video::{Chroma, Lending, PixelOrder};
+        use std::time::{Duration, Instant};
+
+        let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+            assert!(
+                !(cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some()),
+                "the Linux job installs FFmpeg"
+            );
+            eprintln!("{name}: skipped because FFmpeg isn't installed");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-{name}-planes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (format, alpha) in [("yuv420p", false), ("yuva420p", true)] {
+            // MKV takes the normal FFmpeg route on all platforms, including macOS.
+            let path = dir.join(format!("{format}.mkv"));
+            let source = format!("color=c=red@0.5:s=64x36:r=30:d=1,format={format}");
+            let made = std::process::Command::new(&ffmpeg)
+                .args(["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", &source, "-c:v", "ffv1"])
+                .arg(&path)
+                .output()
+                .expect("FFmpeg runs");
+            if !made.status.success() {
+                let why = String::from_utf8_lossy(&made.stderr);
+                if cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some() {
+                    panic!("FFmpeg could not make the {format} fixture: {why}");
+                }
+                eprintln!("{name}: skipped because FFmpeg could not make the {format} fixture: {why}");
+                break;
+            }
+            for with_ffmpeg in [false, true] {
+                let player = open(&path, with_ffmpeg).expect("opens box video");
+                let frames = player.frames();
+                let began = Instant::now();
+                loop {
+                    if frames
+                        .next_with(|lending| match lending {
+                            Lending::Planes(planes) if !alpha => {
+                                assert_eq!((planes.width, planes.height), (64, 36));
+                                assert_eq!(planes.luma.len(), 64 * 36);
+                                match planes.chroma {
+                                    Chroma::Separate { cb, cr } => assert_eq!((cb.len(), cr.len()), (32 * 18, 32 * 18)),
+                                    Chroma::Interleaved(bytes) => assert_eq!(bytes.len(), 64 * 18),
+                                }
+                            }
+                            Lending::Rows(rows) if alpha => {
+                                assert_eq!(rows.order, PixelOrder::Rgba);
+                                assert!(!rows.opaque);
+                                assert!((1..255).contains(&rows.bytes[3]), "the alpha channel was kept");
+                            }
+                            _ => panic!("unexpected frame layout for {name}, {format}, FFmpeg fallback {with_ffmpeg}"),
+                        })
+                        .is_some()
+                    {
+                        break;
+                    }
+                    if let Some(problem) = player.problem() {
+                        panic!("{name}, {format}: {problem}");
+                    }
+                    assert!(began.elapsed() < Duration::from_secs(10), "no {format} frame from {name}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The Program preview's stage picture is a stage screen's own, drawn by the screens'
     /// thread (so a video in it plays), whenever a stage screen is on to draw it.
     #[test]

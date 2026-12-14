@@ -294,13 +294,11 @@ impl Frames {
 /// How a player lends its pictures (see [`Frames::next_with`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lend {
-    /// Always as rows of four-byte pixels: for pictures copied for every thread that draws (a
-    /// video in a box on a slide, or on the Announcements layer).
+    /// Always as rows of four-byte pixels, for callers that need the pixels on the processor.
     #[default]
     Rows,
     /// As the video's planes where FFmpeg plays it and the video allows (see
-    /// [`Planes`]), otherwise as rows: for the thread that sends the video behind the slide
-    /// to the GPU, which turns the planes into colours there.
+    /// [`Planes`]), otherwise as rows. The GPU turns the planes into colours.
     Planes,
 }
 
