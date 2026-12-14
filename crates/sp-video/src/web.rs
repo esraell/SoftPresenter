@@ -190,7 +190,12 @@ const LOCAL_V4: [(u16, u8); 7] = [
 ];
 const LOCAL_V6_WORDS: [(u16, u8); 2] = [(0xfc00, 7), (0xfe80, 10)];
 const LOCAL_V6_ADDRESSES: [Ipv6Addr; 2] = [Ipv6Addr::UNSPECIFIED, Ipv6Addr::LOCALHOST];
-const LOCAL_SUFFIXES: [&str; 2] = [".localhost", ".local"];
+const LOCAL_SUFFIXES: [&str; 5] = [".localhost", ".local", ".lan", ".home.arpa", ".internal"];
+const NAT64_PREFIX: [u16; 6] = [0x64, 0xff9b, 0, 0, 0, 0];
+
+fn name_character(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || matches!(byte, b'-' | b'_')
+}
 
 fn word_range((first, bits): (u16, u8)) -> std::ops::RangeInclusive<u16> {
     // A /16 fixes the entire word, so there are no remaining bits to set.
@@ -204,17 +209,22 @@ pub fn is_local_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
     if let Ok(ip) = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(&host).parse::<Ipv6Addr>()
     {
+        let words = ip.segments();
         return if let Some(ip) = ip.to_ipv4_mapped() {
             local_v4(u32::from(ip))
+        } else if words[..6] == NAT64_PREFIX {
+            local_v4(u32::from(words[6]) << 16 | u32::from(words[7]))
         } else {
             LOCAL_V6_ADDRESSES.contains(&ip)
-                || LOCAL_V6_WORDS.iter().any(|&prefix| word_range(prefix).contains(&ip.segments()[0]))
+                || LOCAL_V6_WORDS.iter().any(|&prefix| word_range(prefix).contains(&words[0]))
         };
     }
     let host = host.strip_suffix('.').unwrap_or(&host);
-    host == "localhost"
-        || LOCAL_SUFFIXES.iter().any(|suffix| host.ends_with(suffix))
-        || browser_ipv4(host).is_some_and(local_v4)
+    if let Some(ip) = browser_ipv4(host) {
+        return local_v4(ip);
+    }
+    LOCAL_SUFFIXES.iter().any(|suffix| host.ends_with(suffix))
+        || (host.bytes().any(name_character) && host.bytes().all(|byte| name_character(byte) || byte.is_ascii_digit()))
 }
 
 fn local_v4(ip: u32) -> bool {
@@ -255,7 +265,7 @@ fn browser_ipv4(host: &str) -> Option<u32> {
     None
 }
 
-/// The privilege of a web box is set by the address the app opened it at.
+/// Local privileges start with the address the app opened and can be dropped on navigation.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
@@ -282,19 +292,14 @@ impl Opening {
         };
         if is_local_host(host) { Self::Local } else { Self::Outside }
     }
-
-    pub(crate) fn needs_rules(self) -> bool {
-        self == Self::Outside
-    }
 }
 
 /// Whether a page or frame may navigate to the scheme and host the web view read.
-/// Only pages opened locally may go to local HTTPS addresses. The plain HTTP allowance
-/// stays limited to a page opened on plain HTTP loopback.
+/// Local HTTPS navigation requires local privileges. Plain HTTP requires loopback privileges.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn may_go(scheme: &str, host: &str, main: bool, opening: Opening) -> bool {
     match scheme.to_ascii_lowercase().as_str() {
-        "https" => !host.is_empty() && (!opening.needs_rules() || !is_local_host(host)),
+        "https" => !host.is_empty() && (opening != Opening::Outside || !is_local_host(host)),
         "http" => opening == Opening::LoopbackHttp && (host == "::1" || loopback(host)),
         "about" => true,
         "data" | "blob" => !main,
@@ -304,23 +309,24 @@ pub(crate) fn may_go(scheme: &str, host: &str, main: bool, opening: Opening) -> 
 
 /// WebKit checks the browser's absolute URL, where the host is normally canonicalised.
 /// These filters cover dotted decimal IPv4 and compressed IPv6, including both dotted and
-/// hexadecimal mapped tails. If WebKit preserves a noncanonical spelling (e.g. short,
+/// hexadecimal IPv4 tails. If WebKit preserves a noncanonical spelling (e.g. short,
 /// octal, hex or single-number IPv4, expanded IPv6 or a percent-encoded host), the filter
-/// may miss it. A public-looking name that resolves to a local IP (including DNS rebinding)
-/// cannot be caught by a URL filter at all.
+/// may miss it. These rules do not cover preconnect, WebRTC, or public names with local DNS
+/// records (including DNS rebinding).
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn local_rule_json() -> String {
     let hosts = local_host_filters();
-    let http = url_filters(r"^https?://", &hosts);
-    let sockets = url_filters(r"^wss?://", &hosts);
+    // Match a whole authority. A colon alone could belong to credentials on an outside host.
+    let top = url_filters(r"^https?://", &hosts, &[r"\.?[/?#]", r"\.?:[0-9]+[/?#]"]);
+    let requests =
+        url_filters(r"^[a-z][a-z0-9+.-]*://", &hosts, &[r"\.?[/?#]", r"\.?:[0-9]+[/?#]", r"\.?$", r"\.?:[0-9]+$"]);
     // Without a resource-type constraint WebKit applies the rule to every type, including
     // raw requests (fetch and WebSocket) and documents loaded into subframes.
-    let rules: Vec<_> = http
+    let rules: Vec<_> = requests
         .iter()
-        .chain(&sockets)
         .map(|filter| {
             serde_json::json!({
-                "trigger": {"url-filter": filter, "unless-top-url": http},
+                "trigger": {"url-filter": filter, "unless-top-url": top},
                 "action": {"type": "block"},
             })
         })
@@ -329,17 +335,22 @@ pub(crate) fn local_rule_json() -> String {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn url_filters(scheme: &str, hosts: &[String]) -> Vec<String> {
-    ["", "[^/?#@]*@"]
-        .into_iter()
-        .flat_map(|credentials| hosts.iter().map(move |host| format!(r"{scheme}{credentials}{host}\.?[/:?#]")))
-        .collect()
+fn url_filters(scheme: &str, hosts: &[String], endings: &[&str]) -> Vec<String> {
+    let mut filters = Vec::new();
+    for host in hosts {
+        for credentials in ["", "[^/?#@]*@"] {
+            for ending in endings {
+                filters.push(format!("{scheme}{credentials}{host}{ending}"));
+            }
+        }
+    }
+    filters
 }
 
 #[cfg(any(target_os = "macos", test))]
 fn local_host_filters() -> Vec<String> {
-    let mut hosts = vec!["localhost".to_owned()];
-    hosts.extend(LOCAL_SUFFIXES.map(|suffix| format!(r"[^/:?#@]*\{suffix}")));
+    let mut hosts = vec!["localhost".to_owned(), "[a-z0-9_-]*[a-z_-][a-z0-9_-]*".to_owned()];
+    hosts.extend(LOCAL_SUFFIXES.map(|suffix| format!("[^/:?#@]*{}", suffix.replace('.', r"\."))));
     hosts.extend(LOCAL_V6_ADDRESSES.map(|ip| format!(r"\[{ip}\]")));
     for prefix in LOCAL_V6_WORDS {
         for word in number_filters(word_range(prefix), 16) {
@@ -358,12 +369,16 @@ fn local_host_filters() -> Vec<String> {
         };
         for ip in dotted {
             hosts.push(format!(r"\[::ffff:{ip}\]"));
+            hosts.push(format!(r"\[64:ff9b::{ip}\]"));
             hosts.push(ip);
         }
         for word in number_filters(words, 16) {
             hosts.push(format!(r"\[::ffff:{word}:[0-9a-f]+\]"));
+            hosts.push(format!(r"\[64:ff9b::{word}:[0-9a-f]+\]"));
         }
     }
+    // In the NAT64 zero network, a zero first tail word may join the prefix's compressed run.
+    hosts.push(r"\[64:ff9b::[0-9a-f]*\]".to_owned());
     hosts
 }
 
@@ -732,23 +747,38 @@ mod tests {
     local_host_test!(local_v4_short, ["127.1", "127.0.1"], ["127.16777216", "127.0.65536", "127.0.0.256"]);
     local_host_test!(
         local_host_names,
-        ["localhost", "LOCALHOST.", "one.two.Localhost.", "captions.local", "one.two.local."],
-        ["example.org", "localhost.example.org", "foo.local.example.org", "mylocalhost", "local", "not-local"]
+        [
+            "localhost",
+            "LOCALHOST.",
+            "one.two.Localhost.",
+            "captions.local",
+            "one.two.local.",
+            "router",
+            "mylocalhost",
+            "local",
+            "not-local",
+            "router.lan",
+            "router.home.arpa",
+            "router.internal"
+        ],
+        ["example.org", "localhost.example.org", "foo.local.example.org", "router.home.arpa.example.org"]
+    );
+    local_host_test!(
+        local_v6_nat64,
+        ["64:ff9b::", "64:ff9b::1", "64:ff9b::7f00:1", "[64:ff9b::192.168.0.1]"],
+        ["64:ff9b::808:808", "64:ff9b:1::7f00:1", "65:ff9b::7f00:1"]
     );
 
     #[test]
-    fn only_outside_top_pages_need_local_address_rules() {
+    fn opening_privileges_follow_the_initial_address() {
         for address in ["https://example.org/", "https://localhost.example.org/", "https://example.org/127.0.0.1"] {
-            assert!(Opening::for_address(address).needs_rules(), "{address}");
+            assert_eq!(Opening::for_address(address), Opening::Outside, "{address}");
         }
-        for address in [
-            "http://127.0.0.1:8000/page.html",
-            "http://[::1]:9000/",
-            "https://captions.local./",
-            "https://2130706433/",
-            "https://[::ffff:7f00:1]:443/",
-        ] {
-            assert!(!Opening::for_address(address).needs_rules(), "{address}");
+        for address in ["http://127.0.0.1:8000/page.html", "http://[::1]:9000/"] {
+            assert_eq!(Opening::for_address(address), Opening::LoopbackHttp, "{address}");
+        }
+        for address in ["https://captions.local./", "https://2130706433/", "https://[::ffff:7f00:1]:443/"] {
+            assert_eq!(Opening::for_address(address), Opening::Local, "{address}");
         }
         assert!(!may_go("http", "localhost", true, Opening::Local));
     }
@@ -757,24 +787,112 @@ mod tests {
     fn content_rules_block_all_resource_types_with_local_top_exceptions() {
         let rules: Vec<serde_json::Value> = serde_json::from_str(&local_rule_json()).expect("rule JSON");
         let filter = |pattern: &str| rules.iter().any(|rule| rule["trigger"]["url-filter"] == pattern);
-        for pattern in [
-            r"^https?://localhost\.?[/:?#]",
-            r"^https?://[^/?#@]*@[^/:?#@]*\.local\.?[/:?#]",
-            r"^https?://127\.[0-9]+\.[0-9]+\.[0-9]+\.?[/:?#]",
-            r"^https?://172\.1[6789]\.[0-9]+\.[0-9]+\.?[/:?#]",
-            r"^https?://172\.2[0-9]\.[0-9]+\.[0-9]+\.?[/:?#]",
-            r"^https?://\[::1\]\.?[/:?#]",
-            r"^https?://\[fe[89ab][0-9a-f]:[0-9a-f:]+\]\.?[/:?#]",
-            r"^wss?://\[::ffff:7f[0-9a-f][0-9a-f]:[0-9a-f]+\]\.?[/:?#]",
+        for host in [
+            "localhost",
+            r"[^/?#@]*@[^/:?#@]*\.local",
+            r"127\.[0-9]+\.[0-9]+\.[0-9]+",
+            r"172\.1[6789]\.[0-9]+\.[0-9]+",
+            r"172\.2[0-9]\.[0-9]+\.[0-9]+",
+            r"\[::1\]",
+            r"\[fe[89ab][0-9a-f]:[0-9a-f:]+\]",
+            r"\[::ffff:7f[0-9a-f][0-9a-f]:[0-9a-f]+\]",
         ] {
-            assert!(filter(pattern), "{pattern}");
+            let pattern = format!(r"^[a-z][a-z0-9+.-]*://{host}\.?[/?#]");
+            assert!(filter(&pattern), "{pattern}");
         }
         let top = &rules[0]["trigger"]["unless-top-url"];
-        assert!(top.as_array().is_some_and(|urls| urls.iter().any(|url| url == r"^https?://localhost\.?[/:?#]")));
+        assert!(top.as_array().is_some_and(|urls| urls.iter().any(|url| url == r"^https?://localhost\.?[/?#]")));
         for rule in &rules {
             assert_eq!(rule["action"]["type"], "block");
             assert_eq!(&rule["trigger"]["unless-top-url"], top);
             assert!(rule["trigger"].get("resource-type").is_none());
+        }
+    }
+
+    #[test]
+    fn content_rule_patterns_agree_with_the_host_classifier() {
+        let rules: Vec<serde_json::Value> = serde_json::from_str(&local_rule_json()).expect("rule JSON");
+        let compile = |patterns: Vec<&str>| {
+            regex::RegexSetBuilder::new(patterns).case_insensitive(true).build().expect("rule patterns")
+        };
+        let requests = compile(rules.iter().map(|rule| rule["trigger"]["url-filter"].as_str().unwrap()).collect());
+        let top = compile(
+            rules[0]["trigger"]["unless-top-url"].as_array().unwrap().iter().map(|url| url.as_str().unwrap()).collect(),
+        );
+
+        for (host, local) in [
+            ("127.1.2.3", true),
+            ("0.0.0.0", true),
+            ("10.1.2.3", true),
+            ("172.31.2.3", true),
+            ("192.168.2.3", true),
+            ("169.254.2.3", true),
+            ("100.64.2.3", true),
+            ("[::1]", true),
+            ("[::]", true),
+            ("[fc00::1]", true),
+            ("[FDFF:FFFF::1]", true),
+            ("[FEBF::1]", true),
+            ("[::ffff:127.1.2.3]", true),
+            ("[::ffff:7f01:203]", true),
+            ("[64:ff9b::192.168.2.3]", true),
+            ("[64:ff9b::c0a8:203]", true),
+            ("[64:ff9b::]", true),
+            ("[64:ff9b::1]", true),
+            ("localhost", true),
+            ("a.localhost", true),
+            ("a.local", true),
+            ("a.LAN.", true),
+            ("a.home.arpa", true),
+            ("a.INTERNAL", true),
+            ("router", true),
+            ("3d-printer", true),
+            ("8.8.8.8", false),
+            ("172.32.2.3", false),
+            ("100.128.2.3", false),
+            ("[::2]", false),
+            ("[2001:db8::1]", false),
+            ("[fec0::1]", false),
+            ("[::ffff:808:808]", false),
+            ("[::ffff:8.8.8.8]", false),
+            ("[64:ff9b::808:808]", false),
+            ("[64:ff9b::8.8.8.8]", false),
+            ("example.org", false),
+            ("router.lan.example.org", false),
+            ("router.home-arpa", false),
+            ("localhost.example.org", false),
+        ] {
+            assert_eq!(is_local_host(host), local, "{host}");
+            for scheme in ["http", "https", "ws", "wss", "ftp", "TEST+1.a-b"] {
+                for url in [format!("{scheme}://{host}/"), format!("{scheme}://name:password@{host}:9000/127.0.0.1")] {
+                    assert_eq!(requests.is_match(&url), local, "{url}");
+                    assert_eq!(top.is_match(&url), local && matches!(scheme, "http" | "https"), "{url}");
+                }
+                for url in [format!("{scheme}://{host}"), format!("{scheme}://{host}:9000")] {
+                    assert_eq!(requests.is_match(&url), local, "{url}");
+                }
+            }
+        }
+
+        // WebKit canonicalises these browser spellings before applying its URL filters.
+        for (spelling, canonical) in [
+            ("127.1", "127.0.0.1"),
+            ("2130706433", "127.0.0.1"),
+            ("0177.0.0.01", "127.0.0.1"),
+            ("0x7f.1", "127.0.0.1"),
+            ("0x7f000001", "127.0.0.1"),
+            ("[0:0:0:0:0:0:0:1]", "[::1]"),
+            ("[0:0:0:0:0:ffff:7f00:1]", "[::ffff:7f00:1]"),
+            ("[64:ff9b:0:0:0:0:7f00:1]", "[64:ff9b::7f00:1]"),
+            ("0x08080808", "8.8.8.8"),
+        ] {
+            let url = format!("https://{canonical}/");
+            assert_eq!(requests.is_match(&url), is_local_host(spelling), "{spelling}");
+            assert_eq!(top.is_match(&url), is_local_host(spelling), "{spelling}");
+        }
+        for url in ["https://router@example.org/a.local", "https://router:123@example.org/"] {
+            assert!(!requests.is_match(url), "{url}");
+            assert!(!top.is_match(url), "{url}");
         }
     }
 

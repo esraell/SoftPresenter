@@ -40,6 +40,7 @@ wgpu = { version = "30", default-features = false, features = ["metal", "wgpu-co
 objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice", "MTLTexture", "MTLPixelFormat", "MTLResource", "MTLAllocation"] }
 
 [dev-dependencies]
+regex = "1"
 # The colour check sums FFmpeg's planes as the GPU does, and the zero-copy check
 # (examples/zero_copy.rs) reads textures back from the GPU.
 sp-render.workspace = true

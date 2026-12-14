@@ -39,7 +39,7 @@ use crate::web::{Loading, Opening, WebFrames, host, is_local_host, local_rule_js
 /// doesn't stop the pictures for good.
 const GIVE_UP: Duration = Duration::from_secs(2);
 
-/// How far the page has got (0 loading, 1 loaded, 2 failed) and its original privileges.
+/// How far the page has got (0 loading, 1 loaded, 2 failed) and its remaining privileges.
 #[derive(Default)]
 struct State {
     loading: Cell<u8>,
@@ -48,8 +48,16 @@ struct State {
 }
 
 impl State {
-    fn can_load(&self) -> bool {
-        !self.opening.get().needs_rules() || self.rules_installed.get()
+    fn allows_navigation(&self, scheme: &str, host: &str, main: bool) -> bool {
+        let opening = self.opening.get();
+        if !self.rules_installed.get() || !may_go(scheme, host, main, opening) {
+            return false;
+        }
+        // A local page can leave for the web, but it cannot take its local privileges with it.
+        if opening != Opening::Outside && main && !host.is_empty() && !is_local_host(host) {
+            self.opening.set(Opening::Outside);
+        }
+        true
     }
 }
 
@@ -92,11 +100,13 @@ define_class!(
                     can_say_download && action.shouldPerformDownload(),
                 )
             };
-            let state = self.ivars();
-            let go = state.can_load()
-                && !new_window
+            let go = !new_window
                 && !download
-                && url.is_some_and(|url| goes(&url, main, state.opening.get()));
+                && url.is_some_and(|url| {
+                    let scheme = url.scheme().map(|scheme| scheme.to_string()).unwrap_or_default();
+                    let host = url.host().map(|host| host.to_string()).unwrap_or_default();
+                    self.ivars().allows_navigation(&scheme, &host, main)
+                });
             decision.call((if go { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
         }
 
@@ -133,7 +143,7 @@ define_class!(
         /// screen doesn't stay blank.
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_ended(&self, web: &WKWebView) {
-            if self.ivars().can_load() {
+            if self.ivars().rules_installed.get() {
                 self.ivars().loading.set(0);
                 // SAFETY: a plain call on a live web view, on the main thread.
                 unsafe { web.reload() };
@@ -180,21 +190,14 @@ impl Guard {
     }
 }
 
-/// True for a place a frame may go (see `web::may_go`).
-fn goes(url: &NSURL, main: bool, opening: Opening) -> bool {
-    let scheme = url.scheme().map(|scheme| scheme.to_string()).unwrap_or_default();
-    let host = url.host().map(|host| host.to_string()).unwrap_or_default();
-    may_go(&scheme, &host, main, opening)
-}
-
-/// An outside page waiting for compilation. Weak references let a page close while it waits.
-struct OutsideLoad {
+/// A page waiting for compilation. Weak references let a page close while it waits.
+struct PendingLoad {
     view: Weak<WKWebView>,
     guard: Weak<Guard>,
     request: Retained<NSURLRequest>,
 }
 
-impl OutsideLoad {
+impl PendingLoad {
     fn complete(self, rules: Option<&WKContentRuleList>) {
         let (Some(view), Some(guard)) = (self.view.load(), self.guard.load()) else { return };
         let Some(rules) = rules else {
@@ -212,49 +215,55 @@ impl OutsideLoad {
 }
 
 enum RuleList {
-    Unstarted,
-    Compiling(Vec<OutsideLoad>),
+    Unstarted { retry_at: Option<Instant> },
+    Compiling(Vec<PendingLoad>),
     Ready(Retained<WKContentRuleList>),
-    Failed,
+}
+
+const RULE_RETRY_DELAY: Duration = Duration::from_secs(60);
+
+impl RuleList {
+    fn start(&mut self, now: Instant) -> bool {
+        if matches!(self, RuleList::Unstarted { retry_at } if retry_at.is_none_or(|at| now >= at)) {
+            *self = RuleList::Compiling(Vec::new());
+            return true;
+        }
+        false
+    }
 }
 
 thread_local! {
-    static RULE_LIST: RefCell<RuleList> = const { RefCell::new(RuleList::Unstarted) };
+    static RULE_LIST: RefCell<RuleList> = const { RefCell::new(RuleList::Unstarted { retry_at: None }) };
 }
 
 pub(super) static RULE_FAILURE_LOGGER: OnceLock<fn(&str)> = OnceLock::new();
 
-fn load_outside(mtm: MainThreadMarker, load: OutsideLoad) {
+fn load_with_rules(mtm: MainThreadMarker, load: PendingLoad) {
     let compile = RULE_LIST.with(|cache| {
         let mut state = cache.borrow_mut();
+        let compile = state.start(Instant::now());
         match &mut *state {
-            RuleList::Unstarted => {
-                *state = RuleList::Compiling(vec![load]);
-                true
-            }
             RuleList::Compiling(waiting) => {
                 waiting.push(load);
-                false
             }
             RuleList::Ready(rules) => {
                 let rules = rules.clone();
                 drop(state);
                 load.complete(Some(&rules));
-                false
             }
-            RuleList::Failed => {
+            RuleList::Unstarted { .. } => {
                 drop(state);
                 load.complete(None);
-                false
             }
         }
+        compile
     });
     if !compile {
         return;
     }
     // SAFETY: the WebKit rule store is obtained on the main thread.
     let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
-        rules_compiled(Err("WebKit's rule list store is unavailable.".to_owned()));
+        rules_compiled(Err("WebKit's rule list store is unavailable.".to_owned()), Instant::now());
         return;
     };
     let done = RcBlock::new(|rules: *mut WKContentRuleList, error: *mut NSError| {
@@ -266,7 +275,7 @@ fn load_outside(mtm: MainThreadMarker, load: OutsideLoad) {
                 Retained::retain(rules).ok_or_else(|| "WebKit returned no rule list.".to_owned())
             }
         };
-        rules_compiled(result);
+        rules_compiled(result, Instant::now());
     });
     // SAFETY: the store is live on the main thread, both strings are valid, and WebKit copies
     // the completion block and calls it once, on the main thread.
@@ -279,14 +288,14 @@ fn load_outside(mtm: MainThreadMarker, load: OutsideLoad) {
     }
 }
 
-fn rules_compiled(result: Result<Retained<WKContentRuleList>, String>) {
+fn rules_compiled(result: Result<Retained<WKContentRuleList>, String>, now: Instant) {
     let next = match &result {
         Ok(rules) => RuleList::Ready(rules.clone()),
-        Err(_) => RuleList::Failed,
+        Err(_) => RuleList::Unstarted { retry_at: Some(now + RULE_RETRY_DELAY) },
     };
     let RuleList::Compiling(waiting) = RULE_LIST.with(|cache| cache.replace(next)) else { return };
     if let Err(reason) = &result {
-        let message = format!("Outside web pages could not load because WebKit's local address rules failed: {reason}");
+        let message = format!("Web pages could not load because WebKit's local address rules failed: {reason}");
         if let Some(log) = RULE_FAILURE_LOGGER.get() {
             log(&message);
         } else {
@@ -394,12 +403,7 @@ impl Page {
         window.setContentView(Some(&view));
         window.orderFrontRegardless();
         let request = NSURLRequest::requestWithURL(&url);
-        if opening.needs_rules() {
-            load_outside(mtm, OutsideLoad { view: Weak::from(&view), guard: Weak::from(&guard), request });
-        } else {
-            // SAFETY: a plain call on a live view with a request made here.
-            unsafe { view.loadRequest(&request) };
-        }
+        load_with_rules(mtm, PendingLoad { view: Weak::from(&view), guard: Weak::from(&guard), request });
         Ok(Page {
             window,
             view,
@@ -465,7 +469,7 @@ impl Page {
     }
 
     pub fn ask(&self, script: &str, reply: impl FnOnce(Option<String>) + 'static) {
-        if !self.guard.ivars().can_load() {
+        if !self.guard.ivars().rules_installed.get() {
             reply(None);
             return;
         }
@@ -507,4 +511,47 @@ pub fn pump(seconds: f64) {
     // SAFETY: the default mode is a static string the framework defines; running the current
     // thread's run loop for a while has no other requirement.
     unsafe { CFRunLoop::run_in_mode(kCFRunLoopDefaultMode, seconds, false) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn going_outside_in_the_main_frame_drops_local_privileges() {
+        assert!(!State::default().allows_navigation("https", "example.org", true), "outside fails closed");
+        for opening in [Opening::Local, Opening::LoopbackHttp] {
+            let state = State { opening: Cell::new(opening), ..State::default() };
+            assert!(!state.allows_navigation("https", "example.org", true), "no navigation before rules");
+            assert!(!state.allows_navigation("https", "router.lan", true), "even for a local box");
+            state.rules_installed.set(true);
+            assert!(state.allows_navigation("https", "router.lan", true));
+            assert!(state.allows_navigation("https", "example.org", false));
+            assert!(!state.allows_navigation("http", "example.org", true));
+            assert_eq!(state.opening.get(), opening, "only the main frame changes privileges");
+            assert!(state.allows_navigation("https", "example.org", true));
+            assert_eq!(state.opening.get(), Opening::Outside);
+            for main in [true, false] {
+                assert!(!state.allows_navigation("https", "router.lan", main));
+                assert!(!state.allows_navigation("http", "127.0.0.1", main));
+            }
+        }
+    }
+
+    #[test]
+    fn rule_compile_failure_can_be_retried_on_a_later_open() {
+        let start = |now| RULE_LIST.with(|cache| cache.borrow_mut().start(now));
+        let now = Instant::now();
+        assert!(start(now));
+        assert!(!start(now), "other opens share the compilation already in flight");
+        rules_compiled(Err("test compilation failure".to_owned()), now);
+        assert!(!start(now));
+        assert!(!start(now + Duration::from_secs(59)));
+        let retry = now + Duration::from_secs(60);
+        assert!(start(retry), "the next open can compile again after a minute");
+        assert!(!start(retry), "only one retry is started");
+        rules_compiled(Err("test retry failure".to_owned()), retry);
+        assert!(!start(retry), "a failed retry starts a fresh cooldown");
+        assert!(start(retry + Duration::from_secs(60)));
+    }
 }

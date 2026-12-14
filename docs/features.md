@@ -2264,9 +2264,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   doesn't make the screens draw again. The editor and the slide thumbnails show it
   too (a see-through globe until it has loaded). A page can't download anything, open a window,
   use the camera or microphone, or keep anything between pages; one whose own process stops is
-  loaded again. A page opened from outside the local network is blocked from reaching local
-  IP addresses, localhost and names ending in .localhost or .local. WebKit can miss IP
-  spellings it leaves unnormalised and names that DNS points to a local address. Songs with
+  loaded again. Outside pages are blocked from reaching local addresses, even after a web
+  box leaves a local page. Local addresses include local IP addresses, single-label names
+  such as `router`, and names ending in .localhost, .local, .lan, .home.arpa or .internal.
+  The rules depend on WebKit normalising IP spellings and do not cover preconnect, WebRTC or
+  public names that DNS points to a local address. Songs with
   a web page are saved as version 3 of the song file; older SoftPresenters say to update.
   Pages are drawn by macOS's own web view on the Mac (moving
   content such as a scrolling ticker can look uneven; a smoother engine is planned), and not
