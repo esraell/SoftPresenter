@@ -5,7 +5,11 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Nothing yet.
+The phone pages' live preview keeps up on a computer that draws without a graphics driver.
+
+### Fixed
+
+- **Phone preview on slow graphics.** On a computer without a graphics driver, the phone pages' live preview no longer stays on the previous picture.
 
 ## 0.9.0-dev.35 — 13 December 2026 (development build)
 
