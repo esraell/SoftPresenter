@@ -3886,7 +3886,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   while the slide looks the same; the live preview is the picture the window's Program preview
   shows of the audience screens (theirs still while the operator's preview looks at the stage,
   and what they would show while they are switched off), read back at most ten times a second
-  and only while a page watches it.
+  and only while a page watches it. A read may take up to five seconds (a computer that draws
+  with its processor takes a second or two, the screens' own pictures coming first), and one
+  that gives nothing is tried again a moment later, so the page isn't left on the picture
+  before.
 - **Secure**: HTTPS only, with a certificate made on this computer the first time it is
   switched on, for 396 days, naming the computer's own name on the network
   (`church-mac.local`) and `localhost`, never its address, and made again a month before it runs

@@ -835,6 +835,50 @@ fn the_live_preview_reaches_every_page_watching_and_is_never_read_for_nobody() {
     });
 }
 
+/// A read of the live preview that gives nothing (a graphics chip, or a processor drawing in
+/// its place, that took too long to hand the picture back) is tried again for the pages
+/// watching, with no other picture drawn: the picture on the screens may stand for minutes, and
+/// the page showed the one before it until the next. Nothing is read again once it has been
+/// sent, or once nobody watches.
+#[test]
+fn a_live_preview_that_could_not_be_read_is_read_again_for_the_pages_watching() {
+    let test = start_test("preview-again");
+    let token = test.token();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let fails = Arc::new(AtomicUsize::new(2));
+    let (counted, failing) = (reads.clone(), fails.clone());
+    test.shared.set_preview_read(Some(Arc::new(move || {
+        counted.fetch_add(1, Ordering::AcqRel);
+        // The next `fails` reads give nothing.
+        let failed = failing.try_update(Ordering::AcqRel, Ordering::Acquire, |left| left.checked_sub(1)).is_ok();
+        (!failed).then(|| Rgba { width: 16, height: 9, pixels: vec![200; 16 * 9 * 4] })
+    })));
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello","preview":true}"#)).await.expect("sent");
+        // Two reads give nothing, the third the picture: the page is sent it, with nothing drawn
+        // meanwhile.
+        let frame = next_binary(&mut page).await;
+        assert_eq!(&frame[..3], &[1, 0xFF, 0xD8], "the live preview, a JPEG");
+        assert_eq!(reads.load(Ordering::Acquire), 3);
+        // Sent, it is not read again.
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(reads.load(Ordering::Acquire), 3);
+        // Another picture, which can't be read however often it is tried: it is tried again
+        // while the page watches, and no longer once the page has gone.
+        fails.store(usize::MAX, Ordering::Release);
+        test.shared.preview_drawn(2);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let tried = reads.load(Ordering::Acquire);
+        assert!((5..=12).contains(&tried), "{tried} reads: tried again, each time after a longer wait");
+        drop(page);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let after = reads.load(Ordering::Acquire);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(reads.load(Ordering::Acquire), after, "read for nobody");
+    });
+}
+
 #[test]
 fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothing() {
     let test = start_test("forgotten");

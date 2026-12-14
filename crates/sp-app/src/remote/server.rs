@@ -87,6 +87,10 @@ pub const CONNECTS_A_MINUTE: f64 = 12.0;
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 /// The live preview is sent at most this often.
 pub const PREVIEW_EVERY: Duration = Duration::from_millis(100);
+/// How long after a read of the live preview that gave nothing it is tried again, and the
+/// longest that wait grows to, doubling with each read after it that gives nothing either.
+const PREVIEW_AGAIN_AFTER: Duration = Duration::from_millis(250);
+const PREVIEW_AGAIN_MOST: Duration = Duration::from_secs(2);
 /// Slide pictures being drawn for pages at once, and the bytes of them kept.
 pub const MOST_DRAWING: usize = 2;
 pub const THUMB_CACHE_BYTES: usize = 24 * 1024 * 1024;
@@ -1490,15 +1494,25 @@ pub fn jpeg(rgba: &Rgba, quality: u8) -> Option<Vec<u8>> {
 
 /// Reads the live preview back and turns it into a JPEG, at most every [`PREVIEW_EVERY`] and
 /// only while a page watches it; pages are sent only the newest.
+///
+/// A read that gives nothing (the GPU didn't hand the picture back in the time allowed, as
+/// on a computer that draws with its processor, busy with the screens' own pictures) is tried
+/// again while a page watches, after [`PREVIEW_AGAIN_AFTER`] and then after longer and longer,
+/// up to [`PREVIEW_AGAIN_MOST`]. It was not: the picture was never sent, and with nothing
+/// else drawn (a slide stands for minutes) the page went on showing the one before it, or none.
 async fn preview_feed(shared: Arc<Shared>) {
     let mut drawn = shared.preview_drawn.subscribe();
     let mut last = Instant::now() - PREVIEW_EVERY;
+    // How long until a read that gave nothing is tried again; `None` when nothing is owed.
+    let mut again: Option<Duration> = None;
     loop {
         tokio::select! {
             changed = drawn.changed() => if changed.is_err() { return },
             _ = shared.preview_wanted.notified() => {}
+            _ = tokio::time::sleep(again.unwrap_or_default()), if again.is_some() => {}
         }
         if shared.preview_watchers.load(Ordering::Acquire) == 0 {
+            again = None;
             continue;
         }
         let wait = PREVIEW_EVERY.saturating_sub(last.elapsed());
@@ -1506,14 +1520,21 @@ async fn preview_feed(shared: Arc<Shared>) {
             tokio::time::sleep(wait).await;
         }
         last = Instant::now();
-        let Some(read) = shared.preview_read.lock().ok().and_then(|read| read.clone()) else { continue };
+        let Some(read) = shared.preview_read.lock().ok().and_then(|read| read.clone()) else {
+            again = None;
+            continue;
+        };
         let frame = tokio::task::spawn_blocking(move || read().and_then(|rgba| jpeg(&rgba, 72))).await.ok().flatten();
-        if let Some(frame) = frame {
-            let mut tagged = Vec::with_capacity(frame.len() + 1);
-            tagged.push(1);
-            tagged.extend_from_slice(&frame);
-            shared.preview_frame.send_replace(Some(Bytes::from(tagged)));
-        }
+        again = match frame {
+            Some(frame) => {
+                let mut tagged = Vec::with_capacity(frame.len() + 1);
+                tagged.push(1);
+                tagged.extend_from_slice(&frame);
+                shared.preview_frame.send_replace(Some(Bytes::from(tagged)));
+                None
+            }
+            None => Some(again.map_or(PREVIEW_AGAIN_AFTER, |waited| (waited * 2).min(PREVIEW_AGAIN_MOST))),
+        };
     }
 }
 

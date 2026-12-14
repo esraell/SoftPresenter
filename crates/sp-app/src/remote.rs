@@ -942,6 +942,17 @@ pub fn reply_for_page(mut reply: Reply) -> Reply {
     reply
 }
 
+/// How long the GPU may take to hand the live preview back for the phone pages before the read
+/// gives up (it is then tried again, see `server::preview_feed`). The copy waits its turn
+/// behind the drawing already handed to the GPU. A graphics card is through with that in
+/// milliseconds; a computer that draws with its processor (no graphics driver, or GitHub's
+/// Windows machines) takes a second or two over the screens' and the window's pictures, and
+/// with one second allowed nearly every read gave up just before its picture came (38 of 39,
+/// measured on such a PC with a stage screen's time drawn each second; allowed longer, they took
+/// 1.2 to 1.9 s), so the pages were left on the picture before. Nothing waits for it but
+/// Remote Control's own reading, which looks every millisecond and never holds the device.
+const PREVIEW_READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How often it is looked, while Remote Control is on, whether its certificate must be made
 /// again (it is running out, or the computer's own name changed).
 const CERT_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
@@ -1246,7 +1257,8 @@ impl crate::App {
     }
 
     /// Gives the server the way to read the live preview back: the two textures the output thread
-    /// draws it into, turn about, and which holds the newest.
+    /// draws it into, turn about, and which holds the newest. (See [`PREVIEW_READ_WITHIN`] for
+    /// how long a read may take.)
     pub(crate) fn remote_preview_source(&mut self) {
         let Some(shared) = self.remote.shared().cloned() else { return };
         let Some(running) = self.running.as_ref() else { return };
@@ -1261,8 +1273,7 @@ impl crate::App {
                 return None;
             }
             let texture = textures.get(front)?;
-            let pixels =
-                sp_render::read_pixels_gently(&device, &queue, texture, std::time::Duration::from_secs(1)).ok()?;
+            let pixels = sp_render::read_pixels_gently(&device, &queue, texture, PREVIEW_READ_WITHIN).ok()?;
             Some(server::Rgba { width: texture.width(), height: texture.height(), pixels })
         })));
         let shared = Arc::downgrade(&shared);
