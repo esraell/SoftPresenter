@@ -5731,6 +5731,8 @@ impl App {
             &previews,
             &own,
         );
+        let mut view = view;
+        view.list_devices_as_kept(self.show.media().iter().filter_map(MediaItem::ndi_source));
         if view.finder_failure != running.home_state.ndi.finder_failure
             && let Some(reason) = &view.finder_failure
         {

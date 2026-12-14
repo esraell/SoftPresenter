@@ -249,6 +249,25 @@ impl NdiView {
         self.sources.iter().chain(self.devices.iter())
     }
 
+    /// Lists each device under the source a tile already keeps for it (`kept`: the media
+    /// bin's inputs), where that differs: a device plugged into another socket has another
+    /// id, and its tile still means it by its name. Its card in the window that chooses an
+    /// input is then the tile's own input (ticked, and one receiver), not a second way into
+    /// the same device, which would take the device from the first.
+    pub fn list_devices_as_kept<'a>(&mut self, kept: impl Iterator<Item = &'a str>) {
+        let kept: Vec<&str> = kept.filter(|source| is_capture(source)).collect();
+        for source in &kept {
+            let Some(device) = device_of(source, &self.devices) else { continue };
+            // A device listed under a tile's source already stays that tile's.
+            if device != *source
+                && !kept.contains(&device)
+                && let Some(at) = self.devices.iter().position(|listed| listed == device)
+            {
+                self.devices[at] = (*source).to_owned();
+            }
+        }
+    }
+
     /// Whether a source is there now: an NDI source found on the network, or a capture input
     /// whose device is on this computer.
     pub fn found(&self, source: &str) -> bool {
@@ -1743,6 +1762,30 @@ mod tests {
             view.devices.push(source.clone());
             assert_eq!(device_of(&source, &view.devices), Some(source.as_str()));
         });
+    }
+
+    /// A device plugged into another socket is listed under its tile's own source, so its
+    /// card in the window is the tile's input and the device is received once: a second
+    /// receiver would take the device from the first.
+    #[test]
+    fn a_replugged_devices_card_is_its_tiles_own_input_and_it_is_received_once() {
+        let tile = camera("USB Capture HDMI", "socket 1");
+        let now = camera("USB Capture HDMI", "socket 2");
+        let other = camera("Camera", "built in");
+        let mut view =
+            NdiView { devices: vec![now.clone(), other.clone()], devices_looked: true, ..NdiView::default() };
+        let network = "PC (Lectern)";
+        view.list_devices_as_kept([network, tile.as_str(), other.as_str()].into_iter());
+        assert_eq!(view.devices, [tile.clone(), other.clone()]);
+        assert!(view.found(&tile) && view.found(&now), "either way of meaning it finds it");
+        // The tile in sight and the window's cards together want its device once.
+        let offered: Vec<String> = view.inputs().cloned().collect();
+        assert_eq!(previews(vec![tile.clone()], Some(&offered)), [tile.clone(), other.clone()]);
+        // Done again (each time the devices are looked at), nothing changes; and a second
+        // tile that means the same device another way doesn't take the card from the first.
+        let third = camera("USB Capture HDMI", "socket 3");
+        view.list_devices_as_kept([tile.as_str(), third.as_str()].into_iter());
+        assert_eq!(view.devices, [tile, other]);
     }
 
     /// What a device's receiver says reaches the tile as a plain reason: held by another
