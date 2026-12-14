@@ -705,12 +705,123 @@ pub fn paint_lamp(painter: &egui::Painter, centre: egui::Pos2, size: f32, colour
     painter.circle_filled(centre, size / 2.0, mixed(colour, SOCKET, amount));
 }
 
-/// The light round a lamp `size` across: its ring and its glow, `amount` strong (0 to 1).
+/// The light round a lamp `size` across, `amount` strong (0 to 1): the design's two shadows of
+/// the lamp's colour ([`Halo`]). Its glow, a blur fading evenly to nothing, and on that its ring,
+/// one strength to its own crisp rim.
 fn paint_halo(painter: &egui::Painter, centre: egui::Pos2, size: f32, colour: Color32, amount: f32) {
     if amount > 0.0 {
-        let radius = size / 2.0;
-        painter.circle_filled(centre, radius + 5.0, colour.gamma_multiply(0.10 * amount));
-        painter.circle_filled(centre, radius + 2.5, colour.gamma_multiply(0.26 * amount));
+        let halo = Halo::of(size);
+        painter.add(halo_glow(centre, size, colour, amount));
+        painter.circle_filled(centre, size / 2.0 + halo.ring, colour.gamma_multiply(halo.ring_strength * amount));
+    }
+}
+
+/// The light round a lit lamp, as the design's CSS gives it: a ring `ring` wide of the lamp's
+/// colour at `ring_strength` (`0 0 0 3px` at 25%), and under it a glow: the lamp's disc grown by
+/// `grown`, at `glow` of its colour, blurred by a normal spread of `spread` (half the CSS blur:
+/// `0 0 9px 2px` at 55% is grown 2, spread 4.5).
+struct Halo {
+    ring: f32,
+    ring_strength: f32,
+    grown: f32,
+    spread: f32,
+    glow: f32,
+}
+
+impl Halo {
+    /// A lamp 7 across or more: a layer key's, an output's, the Notices key's, a slide's.
+    const KEY: Halo = Halo { ring: 3.0, ring_strength: 0.25, grown: 2.0, spread: 4.5, glow: 0.55 };
+    /// A lamp 6 across: a card's, a tab key's (`0 0 0 2px` at 25%, `0 0 7px 1px` at 50%).
+    const CARD: Halo = Halo { ring: 2.0, ring_strength: 0.25, grown: 1.0, spread: 3.5, glow: 0.50 };
+
+    fn of(size: f32) -> &'static Halo {
+        if size < 6.5 { &Halo::CARD } else { &Halo::KEY }
+    }
+}
+
+/// How far out the rings of a lamp's glow are, in spreads from just inside the lamp's rim, to
+/// where under half a level of any colour is left of it. Between two of them it changes evenly,
+/// and they are close enough that it stays within a level of the blur's own curve.
+const HALO_RINGS: [f32; 8] = [0.0, 0.4, 0.8, 1.25, 1.75, 2.3, 2.9, 3.6];
+/// The points round each ring of a lamp's glow.
+const HALO_AROUND: u32 = 24;
+
+/// How much is left of a disc of `radius`, blurred by a normal spread of `spread`, `out` from
+/// its centre (0 to 1): the disc summed in strips across the line to the point, each strip what
+/// a normal spread leaves of its length, weighed by how far it is from the point.
+fn blurred_disc(radius: f32, spread: f32, out: f32) -> f32 {
+    const STRIPS: u32 = 32;
+    let wide = 2.0 * radius / STRIPS as f32;
+    let whole: f32 = (0..STRIPS)
+        .map(|strip| {
+            let x = -radius + (strip as f32 + 0.5) * wide;
+            let half = (radius * radius - x * x).max(0.0).sqrt();
+            let along = (2.0 * normal_below(half / spread) - 1.0).max(0.0);
+            let off = (x - out) / spread;
+            along * (-0.5 * off * off).exp()
+        })
+        .sum();
+    whole * wide / (spread * std::f32::consts::TAU.sqrt())
+}
+
+/// The rings of the glow round a lamp `size` across: how far each is from the lamp's centre, and
+/// how much of the glow's strength is there (none at the last). Worked out once for each size.
+fn halo_rings(size: f32) -> [(f32, f32); HALO_RINGS.len()] {
+    type Rings = [(f32, f32); HALO_RINGS.len()];
+    thread_local! {
+        static WORKED_OUT: std::cell::RefCell<Vec<(u32, Rings)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    WORKED_OUT.with_borrow_mut(|worked_out| {
+        if let Some((_, rings)) = worked_out.iter().find(|(of, _)| *of == size.to_bits()) {
+            return *rings;
+        }
+        let halo = Halo::of(size);
+        let last = HALO_RINGS.len() - 1;
+        let rings: Rings = std::array::from_fn(|ring| {
+            let out = (size / 2.0 - 0.5).max(0.0) + halo.spread * HALO_RINGS[ring];
+            (out, if ring == last { 0.0 } else { blurred_disc(size / 2.0 + halo.grown, halo.spread, out) })
+        });
+        // A lamp's size is one of a few written in the code: no more than those are kept.
+        if worked_out.len() < 16 {
+            worked_out.push((size.to_bits(), rings));
+        }
+        rings
+    })
+}
+
+/// The glow round a lamp ([`Halo`]): rings from just inside the lamp's rim (the lamp is drawn
+/// on it) out to nothing ([`halo_rings`]), each of one strength and joined to the next, so
+/// there is no step anywhere in it.
+fn halo_glow(centre: egui::Pos2, size: f32, colour: Color32, amount: f32) -> Shape {
+    let strength = Halo::of(size).glow * amount;
+    let ways: [egui::Vec2; HALO_AROUND as usize] = std::array::from_fn(|step| {
+        let angle = std::f32::consts::TAU * step as f32 / HALO_AROUND as f32;
+        vec2(angle.cos(), angle.sin())
+    });
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(HALO_RINGS.len() * ways.len());
+    mesh.indices.reserve((HALO_RINGS.len() - 1) * ways.len() * 6);
+    for (out, part) in halo_rings(size) {
+        let colour = colour.gamma_multiply(strength * part);
+        for way in ways {
+            mesh.colored_vertex(centre + out * way, colour);
+        }
+    }
+    add_rings(&mut mesh, HALO_AROUND);
+    Shape::mesh(mesh)
+}
+
+/// The triangles between each ring of `mesh` and the next, each ring `around` points in order
+/// round the same middle.
+fn add_rings(mesh: &mut egui::Mesh, around: u32) {
+    let rings = mesh.vertices.len() as u32 / around;
+    for ring in 1..rings {
+        let (outer, inner) = ((ring - 1) * around, ring * around);
+        for at in 0..around {
+            let next = (at + 1) % around;
+            mesh.add_triangle(outer + at, outer + next, inner + next);
+            mesh.add_triangle(outer + at, inner + next, inner + at);
+        }
     }
 }
 
@@ -881,12 +992,12 @@ fn paint_key_at(painter: &egui::Painter, rect: Rect, look: &Key, offset: f32, ho
     let corner = round(look.corner);
     let faded = |colour: Color32| if look.enabled { colour } else { colour.gamma_multiply(GREYED) };
     let fill = faded(if hovered && look.enabled { look.hover } else { look.fill });
-    let shadow = faded(Color32::from_black_alpha(70));
+    let shadow = faded(Color32::BLACK.gamma_multiply(KEY_SHADOW));
     let see_through = !look.enabled || painter.opacity() < 1.0;
     if !see_through {
         if look.shadow {
-            let under = rect.translate(vec2(0.0, look.depth + 1.5)).expand2(vec2(0.5, 0.0));
-            painter.rect_filled(under, corner, shadow);
+            // The face and its edge are drawn on whole pixels, over the shadow's inner rim.
+            painter.add(key_shadow(rect, look.corner, look.depth, shadow, 0.75));
         }
         // The edge it stands on: what shows of it under the face.
         let edge = Rect::from_min_max(pos2(rect.min.x, face.min.y + look.corner), rect.max + vec2(0.0, look.depth));
@@ -895,8 +1006,9 @@ fn paint_key_at(painter: &egui::Painter, rect: Rect, look: &Key, offset: f32, ho
     } else {
         // See-through: greyed, or in a part of the window drawn faded. Each part is faded by
         // itself, so an edge under the face would show through it as a line across the key.
-        // The design fades the key as one picture (CSS `opacity`): here the face, and only
-        // what shows of the edge and the shadow below it, side by side and never on one another.
+        // The design fades the key as one picture (CSS `opacity`): here the face, only what
+        // shows of the edge below it, and the shadow round both, side by side and never on one
+        // another.
         let columns = |rect: Rect| columns(rect, f32::from(corner.sw));
         // What shows below an outline, `deep`: along its level foot, and round its corners only
         // where it is at least a pixel and a half thick. Where the outline curves up toward a
@@ -911,7 +1023,7 @@ fn paint_key_at(painter: &egui::Painter, rect: Rect, look: &Key, offset: f32, ho
             Shape::Band(BandShape::filled(points.collect(), colour))
         };
         if look.shadow {
-            painter.add(below(rect.translate(vec2(0.0, look.depth)), 1.5, shadow));
+            painter.add(key_shadow(rect, look.corner, look.depth, shadow, 0.0));
         }
         let showing = rect.max.y + look.depth - face.max.y;
         if showing > 0.0 {
@@ -996,17 +1108,116 @@ fn glow_inside(rect: Rect, corner: f32, colour: Color32, strength: f32, pixels_p
             drawn = depth;
         }
     }
-    let around = 4 * (ROUND + 1);
-    let rings = mesh.vertices.len() as u32 / around;
-    for ring in 1..rings {
-        let (outer, inner) = ((ring - 1) * around, ring * around);
-        for at in 0..around {
-            let next = (at + 1) % around;
-            mesh.add_triangle(outer + at, outer + next, inner + next);
-            mesh.add_triangle(outer + at, inner + next, inner + at);
-        }
-    }
+    add_rings(&mut mesh, 4 * (ROUND + 1));
     Shape::mesh(mesh)
+}
+
+/// How strong the shadow under a key is (the design's `0 4px 3px` of black at 35%), and how far
+/// it spreads: its blur of 3, which is a normal spread of half that. It lies 1 lower than the
+/// edge the key stands on (the design's edge is 3 deep).
+const KEY_SHADOW: f32 = 0.35;
+const KEY_SHADOW_SPREAD: f32 = 1.5;
+/// How far out from the key the shadow's rings are, to where nothing is left of it.
+const KEY_SHADOW_RINGS: [f32; 8] = [0.0, 0.75, 1.5, 2.25, 3.0, 4.0, 5.25, 6.5];
+
+/// How far `at` is outside `rect` with its corners rounded `corner` (inside it, less than 0).
+fn outside_rounded(rect: Rect, corner: f32, at: egui::Pos2) -> f32 {
+    let corner = corner.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
+    let off = at - rect.center();
+    let past = vec2(off.x.abs(), off.y.abs()) - (rect.size() / 2.0 - egui::Vec2::splat(corner));
+    past.max(egui::Vec2::ZERO).length() + past.x.max(past.y).min(0.0) - corner
+}
+
+/// How much of a key's shadow there is at `at` (0 to 1): the key's outline at rest (`rect`,
+/// corners of `corner`) moved 1 below its edge, `depth` deep, and blurred.
+fn key_shadow_at(rect: Rect, corner: f32, depth: f32, at: egui::Pos2) -> f32 {
+    let fallen = rect.translate(vec2(0.0, depth + 1.0));
+    1.0 - normal_below(outside_rounded(fallen, corner, at) / KEY_SHADOW_SPREAD)
+}
+
+/// The shadow under a key (`rect` at rest, corners of `corner`, on an edge `depth` deep), in
+/// `colour` at its strongest: what shows of it round the key and its edge, soft under the foot
+/// and fainter up the sides, as the design's blurred shadow. Drawn as rings round the key
+/// ([`key_shadow_points`]), each point as strong as the shadow is there and each ring joined to
+/// the next, so there is no step in it; none of it lies on the key but `under` of its rim (for a
+/// key drawn on whole pixels over it; nothing for one seen through).
+fn key_shadow(rect: Rect, corner: f32, depth: f32, colour: Color32, under: f32) -> Shape {
+    let points = key_shadow_points(rect.size(), corner, depth, under);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(points.len());
+    mesh.indices.reserve(points.len() * 6);
+    for (from_corner, part) in points.iter() {
+        mesh.colored_vertex(rect.min + *from_corner, colour.gamma_multiply(*part));
+    }
+    add_rings(&mut mesh, KEY_SHADOW_AROUND);
+    Shape::mesh(mesh)
+}
+
+/// The points of each corner of a ring of a key's shadow, less one; and the points of a ring:
+/// its four corners, and two down each side.
+const KEY_SHADOW_ROUND: u32 = 6;
+const KEY_SHADOW_AROUND: u32 = 4 * (KEY_SHADOW_ROUND + 1) + 4;
+
+/// The points of the shadow of a key of `size` ([`key_shadow`]): where each is from the key's
+/// top left corner, and how much of the shadow is there (0 to 1), ring by ring from the key
+/// out. Worked out once for a key of each size and kept: the keys of a window are of a few.
+fn key_shadow_points(size: egui::Vec2, corner: f32, depth: f32, under: f32) -> std::rc::Rc<[(egui::Vec2, f32)]> {
+    type Points = std::rc::Rc<[(egui::Vec2, f32)]>;
+    thread_local! {
+        static WORKED_OUT: std::cell::RefCell<Vec<([u32; 5], Points)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let of = [size.x, size.y, corner, depth, under].map(f32::to_bits);
+    WORKED_OUT.with_borrow_mut(|worked_out| {
+        if let Some((_, points)) = worked_out.iter().find(|(kept, _)| *kept == of) {
+            return points.clone();
+        }
+        let points: Points = key_shadow_worked_out(size, corner, depth, under).into();
+        // A window being resized has keys of a new width at every size: the oldest go.
+        if worked_out.len() >= 32 {
+            worked_out.remove(0);
+        }
+        worked_out.push((of, points.clone()));
+        points
+    })
+}
+
+fn key_shadow_worked_out(size: egui::Vec2, corner: f32, depth: f32, under: f32) -> Vec<(egui::Vec2, f32)> {
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
+    // The key with its edge: one outline, the edge's corners being the face's.
+    let whole = rect.with_max_y(rect.max.y + depth);
+    let corner = corner.min(whole.width() / 2.0).min(whole.height() / 2.0).max(0.0);
+    let inner = whole.shrink(corner);
+    let last = KEY_SHADOW_RINGS[KEY_SHADOW_RINGS.len() - 1];
+    let mut points = Vec::with_capacity((KEY_SHADOW_RINGS.len() + 1) * KEY_SHADOW_AROUND as usize);
+    let mut ring = |out: f32| {
+        let radius = (corner + out).max(0.0);
+        let mut point = |at: egui::Pos2| {
+            let part = if out < last { key_shadow_at(rect, corner, depth, at) } else { 0.0 };
+            points.push((at.to_vec2(), part));
+        };
+        let turn = |centre: egui::Pos2, quarter: u32, point: &mut dyn FnMut(egui::Pos2)| {
+            for step in 0..=KEY_SHADOW_ROUND {
+                let angle = std::f32::consts::FRAC_PI_2 * (quarter as f32 + step as f32 / KEY_SHADOW_ROUND as f32);
+                point(centre + radius * vec2(angle.cos(), angle.sin()));
+            }
+        };
+        // Down a straight side the shadow grows to its full strength where the fallen
+        // outline's upper corner ends: a point there, and one halfway to it.
+        let side = |part: f32| (inner.min.y + (depth + 1.0) * part).min(inner.max.y);
+        turn(inner.left_top(), 2, &mut point);
+        turn(inner.right_top(), 3, &mut point);
+        point(pos2(whole.max.x + out, side(0.5)));
+        point(pos2(whole.max.x + out, side(1.0)));
+        turn(inner.right_bottom(), 0, &mut point);
+        turn(inner.left_bottom(), 1, &mut point);
+        point(pos2(whole.min.x - out, side(1.0)));
+        point(pos2(whole.min.x - out, side(0.5)));
+    };
+    if under > 0.0 {
+        ring(-under.min(corner));
+    }
+    KEY_SHADOW_RINGS.into_iter().for_each(&mut ring);
+    points
 }
 
 /// A column of a rounded rectangle ([`columns`]): where it is across, its top and its foot, and
@@ -2853,7 +3064,8 @@ mod tests {
             // None of it reaches the middle of a layer key, and none lies outside its face.
             let middle = colour_at(&primitives, face.center(), under);
             assert!((0..3).all(|channel| (middle[channel] - plain[channel]).abs() < 0.5), "{scale}×: {middle:?}");
-            let outside = colour_at(&primitives, pos2(face.min.x - 1.5, face.center().y), under);
+            // (above it, where the key's shadow does not reach)
+            let outside = colour_at(&primitives, pos2(face.center().x, face.min.y - 1.5), under);
             assert_eq!(outside, [under.r(), under.g(), under.b()].map(f32::from), "{scale}×");
         }
     }
@@ -2907,6 +3119,337 @@ mod tests {
         let Shape::Mesh(glow) = glow_inside(bar, 9.0, OK, GLOW_BAR_KEY, 2.0) else { panic!("a mesh") };
         assert_eq!(glow.vertices.len(), 224, "eight rings");
         assert!(glow.vertices.iter().all(|vertex| bar.expand(0.26).contains(vertex.pos)));
+    }
+
+    /// What `contents` draws at `scale`, as triangles (every circle too, none as a picture of one).
+    fn drawn_at(scale: f32, contents: impl FnMut(&mut egui::Ui)) -> Vec<egui::ClippedPrimitive> {
+        let ctx = egui::Context::default();
+        ctx.tessellation_options_mut(|options| options.prerasterized_discs = false);
+        let mut input = egui::RawInput::default();
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+        let output = ctx.run_ui(input, contents);
+        let shapes = output.shapes.clone();
+        output.drop_without_applying_deltas();
+        ctx.tessellate(shapes, scale)
+    }
+
+    /// `colour` at `strength` on `under`, as the design mixes them.
+    fn lit_on(colour: Color32, strength: f32, under: Color32) -> [f32; 3] {
+        [(colour.r(), under.r()), (colour.g(), under.g()), (colour.b(), under.b())]
+            .map(|(colour, under)| f32::from(colour) * strength + f32::from(under) * (1.0 - strength))
+    }
+
+    #[test]
+    fn a_blurred_disc_is_the_disc_summed_under_the_blur() {
+        // Each of the design's glows (a key's lamp: a disc of 5.5 blurred by 4.5; a card's: 4
+        // by 3.5), against the plain sum of the disc's every small square under the blur.
+        for (radius, spread) in [(5.5_f32, 4.5_f32), (6.0, 4.5), (4.0, 3.5)] {
+            for out in [0.0_f32, 2.0, 3.5, 5.0, 6.5, 8.0, 10.0, 13.0, 17.0] {
+                let (cells, reach) = (400, radius + 0.01);
+                let cell = 2.0 * reach / cells as f32;
+                let mut sum = 0.0_f64;
+                for row in 0..cells {
+                    for column in 0..cells {
+                        let (x, y) = (-reach + (column as f32 + 0.5) * cell, -reach + (row as f32 + 0.5) * cell);
+                        if x * x + y * y <= radius * radius {
+                            sum += f64::from((-((x - out).powi(2) + y * y) / (2.0 * spread * spread)).exp());
+                        }
+                    }
+                }
+                let summed = sum as f32 * cell * cell / (std::f32::consts::TAU * spread * spread);
+                let worked_out = blurred_disc(radius, spread, out);
+                assert!(
+                    (worked_out - summed).abs() < 0.002,
+                    "a disc of {radius} blurred by {spread}, {out} out: {worked_out}, not {summed}"
+                );
+            }
+        }
+        // Well under all of it is left even at the middle: the disc is no wider than the blur.
+        assert!((blurred_disc(5.5, 4.5, 0.0) - 0.526).abs() < 0.003, "{}", blurred_disc(5.5, 4.5, 0.0));
+    }
+
+    #[test]
+    fn the_light_round_a_lamp_is_the_designs_ring_and_blur_with_no_step_but_the_rings_rim() {
+        // Lane G's report, 13 December: "A lamp's light is two discs (26% and 10%) where the
+        // design has a ring and a blur". Two flat discs are two steps of colour, 2.5 and 5 out
+        // from the lamp. The design's light is a ring of one strength with a crisp rim, on a
+        // glow that fades evenly to nothing: for a key's lamp `0 0 0 3px` at 25% and
+        // `0 0 9px 2px` at 55%, for a card's `0 0 0 2px` at 25% and `0 0 7px 1px` at 50%.
+        let under = KEY;
+        let centre = pos2(60.3, 50.7);
+        for scale in [1.0, 1.25, 1.75, 2.0, 3.0] {
+            for (size, ring, ring_strength, grown, spread, glow) in [
+                (7.0_f32, 3.0_f32, 0.25_f32, 2.0_f32, 4.5_f32, 0.55_f32),
+                (8.0, 3.0, 0.25, 2.0, 4.5, 0.55),
+                (6.0, 2.0, 0.25, 1.0, 3.5, 0.50),
+            ] {
+                let primitives = drawn_at(scale, |ui| paint_lamp(ui.painter(), centre, size, TALLY, 1.0));
+                let rim = size / 2.0 + ring;
+                // What the design leaves `out` from the lamp's middle: the ring on the glow.
+                let designed = |out: f32| {
+                    let glow = glow * blurred_disc(size / 2.0 + grown, spread, out);
+                    if out < rim { ring_strength + (1.0 - ring_strength) * glow } else { glow }
+                };
+                // Out along three lines, none along a line the triangles meet on.
+                for angle in [0.37_f32, 2.11, 4.6] {
+                    let way = vec2(angle.cos(), angle.sin());
+                    let seen = |out: f32| colour_at(&primitives, centre + way * out, under);
+                    // From outside the lamp itself (and the blending along its rim).
+                    let mut out = size / 2.0 + 1.0 / scale + 0.1;
+                    let mut last = (out, seen(out));
+                    let end = size / 2.0 + spread * HALO_RINGS[HALO_RINGS.len() - 1] + 1.5;
+                    while out + 0.25 <= end {
+                        out += 0.25;
+                        // The ring's rim is crisp in the design too: the one step there is.
+                        let on_rim = |out: f32| (out - rim).abs() < 1.0 / scale + 0.1;
+                        let now = seen(out);
+                        if on_rim(out) {
+                            continue;
+                        }
+                        let expected = lit_on(TALLY, designed(out), under);
+                        for channel in 0..3 {
+                            assert!(
+                                (now[channel] - expected[channel]).abs() < 1.5,
+                                "{scale}× a lamp of {size}, {out} out: {now:?}, not {expected:?}"
+                            );
+                        }
+                        let across_the_rim = (last.0 < rim) != (out < rim);
+                        if !across_the_rim {
+                            let before = lit_on(TALLY, designed(last.0), under);
+                            for channel in 0..3 {
+                                let (change, fades) =
+                                    (now[channel] - last.1[channel], expected[channel] - before[channel]);
+                                assert!(
+                                    (change - fades).abs() < 0.7,
+                                    "{scale}× a lamp of {size}: a step {out} out: {:?} to {now:?}",
+                                    last.1
+                                );
+                            }
+                            // The orange is redder than the key: less of it further out.
+                            assert!(now[0] <= last.1[0] + 0.1, "{scale}× {size}: it grows again {out} out");
+                        }
+                        last = (out, now);
+                    }
+                    // Past its last ring nothing is left.
+                    let past = seen(end + 0.5);
+                    assert_eq!(past, [under.r(), under.g(), under.b()].map(f32::from), "{scale}× {size}");
+                }
+            }
+        }
+        // Half lit (a lamp fading), each of the two is half as strong.
+        let primitives = drawn_at(2.0, |ui| paint_lamp(ui.painter(), centre, 7.0, TALLY, 0.5));
+        for (out, on_ring) in [(5.0_f32, true), (9.0, false)] {
+            let glow = 0.5 * 0.55 * blurred_disc(5.5, 4.5, out);
+            let strength = if on_ring { 0.125 + (1.0 - 0.125) * glow } else { glow };
+            let (now, expected) =
+                (colour_at(&primitives, centre + vec2(out, 0.3), under), lit_on(TALLY, strength, under));
+            assert!(
+                (0..3).all(|channel| (now[channel] - expected[channel]).abs() < 1.5),
+                "{out} out: {now:?}, not {expected:?}"
+            );
+        }
+        // A dark lamp has no light round it: only the lamp itself is drawn.
+        let dark = drawn_at(2.0, |ui| paint_lamp(ui.painter(), centre, 7.0, TALLY, 0.0));
+        assert_eq!(colour_at(&dark, centre + vec2(5.0, 0.3), under), [under.r(), under.g(), under.b()].map(f32::from));
+    }
+
+    #[test]
+    fn the_shadow_under_a_key_is_the_designs_blur_with_no_step() {
+        // Lane G's report, 13 December: "The shadow under a layer key is one strip (black at
+        // 27%) where the design has `0 4px 3px` at 35%, blurred." The design's shadow is the
+        // key's outline 4 down, blurred by a normal spread of 1.5, and shows round the key and
+        // its edge (3 deep): soft under the foot, half as strong at the sides, none above.
+        // On a light ground, where a step would show most.
+        let under = Color32::from_gray(200);
+        let ground = [200.0_f32; 3];
+        let rect = Rect::from_min_size(pos2(20.0, 30.0), vec2(104.0, 44.0));
+        let foot = rect.max.y + 3.0;
+        // How much of the blurred outline is left `past` its own rim.
+        let left = |past: f32| 1.0 - normal_below(past / 1.5);
+        for scale in [1.0, 1.25, 1.75, 2.0, 3.0] {
+            for (what, look, strength) in [
+                ("a layer key", Key::layer(), 0.35_f32),
+                ("a greyed layer key", Key::layer().enabled(false), 0.35 * GREYED),
+            ] {
+                let primitives = drawn_at(scale, |ui| {
+                    paint_key(ui, rect, egui::Id::unique("a key with its shadow"), &look, false, false);
+                });
+                // Down from under its edge, out from its left side and from its right, clear of
+                // the corners; from past the blending along the key's own rim.
+                let lines = [
+                    ("under it", pos2(rect.center().x + 7.31, foot), vec2(0.0, 1.0), 1.0_f32),
+                    ("left of it", pos2(rect.min.x, rect.center().y + 3.17), vec2(-1.0, 0.0), 0.0),
+                    ("right of it", pos2(rect.max.x, rect.center().y - 2.71), vec2(1.0, 0.0), 0.0),
+                ];
+                for (way, from, step, inside) in lines {
+                    let seen = |out: f32| colour_at(&primitives, from + step * out, under);
+                    let designed = |out: f32| lit_on(Color32::BLACK, strength * left(out - inside), under);
+                    let mut out = 1.0 / scale + 0.1;
+                    let mut last = (out, seen(out));
+                    while out + 0.25 <= 8.0 {
+                        out += 0.25;
+                        let (now, expected) = (seen(out), designed(out));
+                        assert!(
+                            (now[0] - expected[0]).abs() < 1.5,
+                            "{scale}× {what}, {out} {way}: {now:?}, not {expected:?}"
+                        );
+                        let (change, fades) = (now[0] - last.1[0], expected[0] - designed(last.0)[0]);
+                        assert!(
+                            (change - fades).abs() < 0.7,
+                            "{scale}× {what}: a step {out} {way}: {:?} to {now:?}",
+                            last.1
+                        );
+                        assert!(now[0] >= last.1[0] - 0.1, "{scale}× {what}: it darkens again {out} {way}");
+                        last = (out, now);
+                    }
+                    assert_eq!(seen(8.0), ground, "{scale}× {what}: nothing is left 8 {way}");
+                }
+                // None above the key, and under its foot it is at its strongest in the middle.
+                let above = colour_at(&primitives, pos2(rect.center().x + 7.31, rect.min.y - 1.0 / scale - 0.3), under);
+                assert!((above[0] - ground[0]).abs() < 0.5, "{scale}× {what}: {above:?} above it");
+                // Round a lower corner it is as strong as the blurred outline is there.
+                let corner = pos2(rect.min.x + 11.0, foot - 11.0);
+                for (angle, out) in [(2.3_f32, 1.9_f32), (2.6, 3.1), (1.9, 2.4), (2.9, 1.3)] {
+                    let at = corner + (11.0 + out) * vec2(angle.cos(), angle.sin());
+                    let (now, expected) = (
+                        colour_at(&primitives, at, under),
+                        lit_on(Color32::BLACK, strength * key_shadow_at(rect, 11.0, 3.0, at), under),
+                    );
+                    assert!(
+                        (now[0] - expected[0]).abs() < 1.0,
+                        "{scale}× {what} round its corner at {at:?}: {now:?}, not {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_keys_shadow_is_its_outline_fallen_and_blurred() {
+        // `0 4px 3px`: against the plain sum of the fallen outline's every small square under
+        // the blur, under the foot, beside the key and round a lower corner.
+        let rect = Rect::from_min_size(pos2(20.0, 30.0), vec2(104.0, 44.0));
+        let fallen = rect.translate(vec2(0.0, 4.0));
+        let places = [
+            pos2(70.0, 78.0),
+            pos2(70.0, 79.5),
+            pos2(70.0, 81.0),
+            pos2(18.5, 55.0),
+            pos2(126.0, 60.0),
+            pos2(21.5, 76.5),
+            pos2(23.0, 78.5),
+            pos2(27.0, 79.5),
+            pos2(120.5, 78.0),
+        ];
+        for at in places {
+            let (cells, reach) = (240, 7.5_f32);
+            let cell = 2.0 * reach / cells as f32;
+            let mut sum = 0.0_f64;
+            for row in 0..cells {
+                for column in 0..cells {
+                    let off = vec2(-reach + (column as f32 + 0.5) * cell, -reach + (row as f32 + 0.5) * cell);
+                    if outside_rounded(fallen, 11.0, at + off) <= 0.0 {
+                        sum += f64::from((-off.length_sq() / (2.0 * 1.5 * 1.5)).exp());
+                    }
+                }
+            }
+            let summed = sum as f32 * cell * cell / (std::f32::consts::TAU * 1.5 * 1.5);
+            let worked_out = key_shadow_at(rect, 11.0, 3.0, at);
+            assert!((worked_out - summed).abs() < 0.02, "at {at:?}: {worked_out}, not {summed}");
+        }
+        // How far outside a rounded outline a point is.
+        let outline = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 20.0));
+        for (at, outside) in [
+            (pos2(20.0, -3.0), 3.0),
+            (pos2(44.0, 10.0), 4.0),
+            (pos2(20.0, 10.0), -10.0),
+            (pos2(20.0, 18.0), -2.0),
+            (pos2(0.0, 0.0), 5.0 * (std::f32::consts::SQRT_2 - 1.0)),
+            (pos2(-1.0, -3.0), 10.0 - 5.0),
+        ] {
+            assert!(
+                (outside_rounded(outline, 5.0, at) - outside).abs() < 0.001,
+                "{at:?}: {}",
+                outside_rounded(outline, 5.0, at)
+            );
+        }
+    }
+
+    #[test]
+    fn a_lamps_light_and_a_keys_shadow_take_few_points_to_draw() {
+        // A lamp's glow: eight rings of 24, whatever its size.
+        for size in [6.0, 7.0, 8.0] {
+            let Shape::Mesh(glow) = halo_glow(pos2(60.0, 50.0), size, TALLY, 1.0) else { panic!("a mesh") };
+            assert_eq!(glow.vertices.len(), 192, "a lamp of {size}");
+            let reach = size / 2.0 - 0.5 + Halo::of(size).spread * 3.6;
+            assert!(glow.vertices.iter().all(|vertex| (vertex.pos - pos2(60.0, 50.0)).length() <= reach + 0.01));
+        }
+        // A key's shadow: nine rings of 32 under a key drawn whole, eight under one seen through.
+        let rect = Rect::from_min_size(pos2(20.0, 30.0), vec2(104.0, 44.0));
+        let shadow = |under: f32| {
+            let Shape::Mesh(shadow) = key_shadow(rect, 11.0, 3.0, Color32::BLACK.gamma_multiply(KEY_SHADOW), under)
+            else {
+                panic!("a mesh")
+            };
+            shadow
+        };
+        assert_eq!((shadow(0.75).vertices.len(), shadow(0.0).vertices.len()), (288, 256));
+        // None of a seen-through key's shadow lies on the key or its edge.
+        let whole = rect.with_max_y(rect.max.y + 3.0);
+        assert!(shadow(0.0).vertices.iter().all(|vertex| outside_rounded(whole, 11.0, vertex.pos) > -0.001));
+    }
+
+    /// Testing aid: how long 2000 lit lamps and 2000 layer keys take to draw and to make into
+    /// triangles. `cargo test -p sp-app --bins -- --ignored --nocapture how_long_lamps`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn how_long_lamps_and_keys_take_to_draw() {
+        let ctx = egui::Context::default();
+        // A window that holds them all: what lies outside one is not made into triangles.
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0))),
+            ..Default::default()
+        };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(2.0);
+        let mut best = [f64::MAX; 4];
+        let mut points = [0; 2];
+        for _ in 0..40 {
+            for (which, lamps) in [(0, true), (2, false)] {
+                let started = std::time::Instant::now();
+                let output = ctx.run_ui(input.clone(), |ui| {
+                    for index in 0..2000_u16 {
+                        let at = pos2(30.0 + f32::from(index % 50) * 24.0, 30.0 + f32::from(index / 50) * 20.0);
+                        if lamps {
+                            paint_lamp(ui.painter(), at, 7.0, TALLY, 1.0);
+                        } else {
+                            let rect = Rect::from_min_size(at, vec2(104.0, 44.0));
+                            paint_key_at(ui.painter(), rect, &Key::layer(), 0.0, false);
+                        }
+                    }
+                });
+                let painted = started.elapsed().as_secs_f64();
+                let shapes = output.shapes.clone();
+                output.drop_without_applying_deltas();
+                let started = std::time::Instant::now();
+                let primitives = ctx.tessellate(shapes, 2.0);
+                let made = started.elapsed().as_secs_f64();
+                points[which / 2] = primitives
+                    .iter()
+                    .map(|primitive| match &primitive.primitive {
+                        egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
+                        egui::epaint::Primitive::Callback(_) => 0,
+                    })
+                    .sum::<usize>()
+                    / 2000;
+                best[which] = best[which].min(painted);
+                best[which + 1] = best[which + 1].min(made);
+            }
+        }
+        let each = best.map(|seconds| seconds * 1e6 / 2000.0);
+        println!(
+            "TIMES (microseconds each, the best of 40): a lit lamp {:.2} to draw + {:.2} into triangles ({} points); a layer key {:.2} + {:.2} ({} points)",
+            each[0], each[1], points[0], each[2], each[3], points[1]
+        );
     }
 
     #[test]

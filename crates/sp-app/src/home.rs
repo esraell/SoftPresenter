@@ -16007,14 +16007,9 @@ mod tests {
             found
         };
         let blue = color32(blue);
-        // In a group: 7 across in its colour, with a ring and a glow round it.
-        let lit = |colour: Color32, light: f32| {
-            vec![
-                (17.0, colour.gamma_multiply(0.10 * light)),
-                (12.0, colour.gamma_multiply(0.26 * light)),
-                (7.0, colour),
-            ]
-        };
+        // In a group: 7 across in its colour, with a ring 3 wide round it at a quarter of its
+        // colour (the glow under the ring is no disc: the kit's tests look at it).
+        let lit = |colour: Color32, light: f32| vec![(13.0, colour.gamma_multiply(0.25 * light)), (7.0, colour)];
         assert_eq!(discs(&run, tiles[0]), lit(blue, kit::SLIDE_LAMP_OWN));
         assert_eq!(discs(&run, tiles[2]), lit(blue, kit::SLIDE_LAMP_OWN));
         // In no group: dark, nothing round it.
