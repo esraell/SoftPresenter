@@ -9036,7 +9036,11 @@ fn idle_announcement_video_repaint_attempt(run: &Run, video: &Path) -> Result<()
         copy.ok(&["menu", "EditView"]);
         // Edit has the clock, and FFmpeg's ready player checks in five times/s. Allow for native
         // events, display checks, VoxLive's two polls, and the change of view. The preview is
-        // out of view: no drawing is for its pictures, but the few as the view changes.
+        // out of view: no drawing is for its pictures, but the few as the view changes. (On
+        // Linux, with Mesa's graphics, the window system's answers to the screens' graphics
+        // wake the loop as well, about once for each picture of the video, with no event: the
+        // loop sleeps through those without a pass, and the line says them apart, outside the
+        // count.)
         minute(1, "Edit", 4 * 60, (0, 30), 20 * 60)
     });
     if measured.is_err() {

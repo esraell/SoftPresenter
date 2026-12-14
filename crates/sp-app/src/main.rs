@@ -3815,7 +3815,22 @@ struct App {
     terminate_asked: bool,
     /// The app's leaving has been done, by its own Quit or by `leave_at_once`: never twice.
     left: bool,
+    /// The loop was woken before the time it set, and no event has come since (`new_events`):
+    /// it sleeps on (see `WAKES_FOR_NOTHING_SLEPT_THROUGH`).
+    woke_for_nothing: bool,
 }
+
+/// Whether the loop sleeps on through a wake that brings no event, before the time it set,
+/// without its pass (`about_to_wait`): nothing has changed and nothing is due, as every thread
+/// with news for it wakes it with an event, and every clock says its time. On Linux the graphics
+/// driver talks to the X window system over the window library's own connection, so the window
+/// system's answers to the driver wake the loop too, with nothing for it: Mesa's (llvmpipe, as
+/// on GitHub's runner) asks a window's size with each picture it gives one, which woke the loop
+/// for about every picture of a screen's window, thirty times a second while a video plays, and
+/// the window library makes a whole pass of the loop for such a wake whenever a time to wake is
+/// set. Elsewhere such wakes are few (macOS gives several a second, Windows none), and they are
+/// left as they were.
+const WAKES_FOR_NOTHING_SLEPT_THROUGH: bool = cfg!(target_os = "linux");
 
 impl App {
     /// On Windows, shows the operator's window, which was made hidden (see `start`): its first
@@ -16122,6 +16137,10 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn new_events(&mut self, _el: &ActiveEventLoop, cause: winit::event::StartCause) {
         let by_clock = matches!(cause, winit::event::StartCause::ResumeTimeReached { .. });
+        // Woken before the time it set: unless an event comes before the loop waits again,
+        // nothing has happened (`about_to_wait`).
+        self.woke_for_nothing =
+            WAKES_FOR_NOTHING_SLEPT_THROUGH && matches!(cause, winit::event::StartCause::WaitCancelled { .. });
         repaints::woke(by_clock);
         // A clock's time may change what pages are shown (a slide that moves on by itself, a
         // timer that ends); a wake for nothing (the system's own, which macOS gives several of a
@@ -16134,6 +16153,7 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, event: AppEvent) {
         let _busy = reports::stats::BusyGuard::new(reports::stats::Who::Ui);
         let _stall = stall::busy();
+        self.woke_for_nothing = false;
         repaints::event(|| format!("the app was told {}", event.name()));
         self.remote.stir();
         let id = match event {
@@ -16384,6 +16404,7 @@ impl ApplicationHandler<AppEvent> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let _busy = reports::stats::BusyGuard::new(reports::stats::Who::Ui);
         let _stall = stall::busy();
+        self.woke_for_nothing = false;
         repaints::event(|| {
             let which = match self.running.as_ref() {
                 Some(running) if running.home_window.id() == id => "the operator's window",
@@ -16872,6 +16893,13 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // Woken before its time, and no event came (see `WAKES_FOR_NOTHING_SLEPT_THROUGH`):
+        // nothing has changed and nothing is due, so the loop sleeps on to the time it set at
+        // its last pass, which the window library keeps, without making this one.
+        if std::mem::take(&mut self.woke_for_nothing) {
+            repaints::slept_through();
+            return;
+        }
         let _busy = reports::stats::BusyGuard::new(reports::stats::Who::Ui);
         let _stall = stall::busy();
         self.reports_tick();
@@ -17904,6 +17932,7 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         end_session_asked: false,
         left: false,
+        woke_for_nothing: false,
     };
     if !app.options.list_displays && !repaired_lyrics.is_empty() {
         let count = repaired_lyrics.len();

@@ -225,6 +225,9 @@ struct Minute {
     by_clock: u64,
     clock_wakes: BTreeMap<&'static str, u64>,
     events: BTreeMap<String, u64>,
+    /// Wake-ups before a clock's time that brought no event, which the loop slept on through
+    /// without its pass (on Linux: `WAKES_FOR_NOTHING_SLEPT_THROUGH` in `main.rs`).
+    slept_through: u64,
 }
 
 fn book() -> std::sync::MutexGuard<'static, Book> {
@@ -429,6 +432,14 @@ pub fn event(what: impl FnOnce() -> String) {
     }
 }
 
+/// The loop was woken before its time and no event came: it sleeps on, without its pass, and
+/// this is counted apart from its wake-ups.
+pub fn slept_through() {
+    if on() {
+        book().minute.slept_through += 1;
+    }
+}
+
 /// The loop goes to sleep until its soonest clock, `soonest` (named), or until something
 /// happens (`None`); `past` when that clock asked for a time already gone. Once a minute has
 /// passed, the log says the minute's drawings and wake-ups.
@@ -526,9 +537,18 @@ impl Minute {
         let mut events: Vec<(&String, &u64)> = self.events.iter().collect();
         events.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
         let events: Vec<String> = events.iter().map(|(what, count)| format!("{count} {what}")).collect();
+        let through = if self.slept_through > 0 {
+            format!(
+                ", and slept through {} more wake-ups that brought nothing before its time ({:.1}/s)",
+                self.slept_through,
+                self.slept_through as f64 / elapsed.as_secs_f64().max(0.001),
+            )
+        } else {
+            String::new()
+        };
         let mut words = format!(
-            "the loop woke {} times in {:.0}s ({:.1}/s), {} at a clock's time, {} of them with a clock already past; \
-             it slept until {}; the events that came: {}",
+            "the loop woke {} times in {:.0}s ({:.1}/s), {} at a clock's time, {} of them with a clock already \
+             past{through}; it slept until {}; the events that came: {}",
             self.wakes,
             elapsed.as_secs_f64(),
             self.wakes as f64 / elapsed.as_secs_f64().max(0.001),
@@ -647,6 +667,14 @@ mod tests {
         minute.clock_wakes.insert("video", 99);
         minute.clock_wakes.insert("VoxLive", 1);
         assert!(minute.wakes_words(Duration::from_secs(60)).ends_with("; clocks that woke it: 1 VoxLive, 99 video"));
+        // The wake-ups slept through are said apart, after the loop's own: its count of wake-ups
+        // stays the number of its passes.
+        minute.slept_through = 1800;
+        assert!(minute.wakes_words(Duration::from_secs(60)).starts_with(
+            "the loop woke 120 times in 60s (2.0/s), 100 at a clock's time, 2 of them with a clock already past, \
+             and slept through 1800 more wake-ups that brought nothing before its time (30.0/s); it slept until 60 \
+             next drawing"
+        ));
     }
 
     #[test]

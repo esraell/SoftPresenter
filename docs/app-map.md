@@ -513,8 +513,11 @@ that picture (`sound_may_start` in `ffmpeg.rs`).
 With `SOFTPRESENTER_LOG_REPAINTS=1` (or a file `log-repaints` in the data folder), `repaints.rs`
 writes two `[repaints]` lines a minute: the operator window's drawings, where each one's time
 went and what asked for it, and how often the loop woke, for what, and which of its clocks it
-slept until. A drawing that took a tenth of a second or more gets a `[repaints]` line of its own,
-with the time it began and where its time went.
+slept until. On Linux the line also says how many wake-ups the loop slept through without a pass:
+those that came before its time and brought no event, which the window system's answers to the
+graphics driver give it, about one for each picture a screen's window is given with Mesa's
+(`WAKES_FOR_NOTHING_SLEPT_THROUGH` in `main.rs`). A drawing that took a tenth of a second or
+more gets a `[repaints]` line of its own, with the time it began and where its time went.
 
 Each NDI source's own thread (`sp-ndi`, `Pace` in `lib.rs`) writes an `[ndi]` line each minute,
 counted only while somebody watches it (or NDI can't count its receivers), like the
