@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the FFmpeg that goes inside SoftPresenter.app: the ffmpeg and ffprobe programs, which
 # play the videos macOS's own player can't (MKV, WebM, AVI and others).
+# Our build is FFmpeg 9.0.2 plus the patches in scripts/ffmpeg-patches.
 #
 # - LGPL: configured without --enable-gpl and without --enable-nonfree, from FFmpeg's own code
 #   only (no outside libraries), so its licence is LGPL 2.1 or later.
@@ -17,8 +18,8 @@
 #   scripts/build-ffmpeg.sh
 #
 # The programs land in target/ffmpeg/bin, with FFmpeg's licence and a note of the exact source
-# in target/ffmpeg; scripts/macos-app.sh puts them in the app. A second run does nothing, unless
-# the programs there are an older build: not for both processors, or for another macOS.
+# in target/ffmpeg; scripts/macos-app.sh puts them in the app. A second run does nothing if
+# the version, patches and macOS build still match.
 #
 #   scripts/build-ffmpeg.sh windows
 #
@@ -47,6 +48,17 @@ cd "$(dirname "$0")/.."
 VERSION=9.0.2
 SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
 URL="https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz"
+patches="$PWD/scripts/ffmpeg-patches"
+# shasum on a Mac; sha256sum on Linux, where shasum (Perl's) may not be installed.
+if command -v sha256sum >/dev/null; then sha256=sha256sum; else sha256="shasum -a 256"; fi
+patch_sums=$(
+    LC_ALL=C
+    export LC_ALL
+    for change in scripts/ffmpeg-patches/*.patch; do
+        [ -f "$change" ] || continue
+        $sha256 "$change" || exit 1
+    done
+)
 # The oldest macOS the app runs on, the one every Mac build is made for.
 MACOS=$(sed -n 's/^MACOSX_DEPLOYMENT_TARGET = "\(.*\)"/\1/p' .cargo/config.toml)
 if [ -z "$MACOS" ]; then
@@ -90,9 +102,10 @@ for_every_mac() {
         done
     done
 }
-# Whether $out already has this version's programs (on a Mac, for every Mac).
+# Whether $out already has these sources' programs (on a Mac, for every Mac).
 built() {
     [ -x "$out/bin/ffmpeg$exe" ] && [ -x "$out/bin/ffprobe$exe" ] && [ "$(cat "$out/VERSION" 2>/dev/null)" = "$VERSION" ] || return 1
+    [ -f "$out/PATCHES" ] && [ "$(cat "$out/PATCHES")" = "$patch_sums" ] || return 1
     [ "$platform" != macos ] || for_every_mac
 }
 if built; then
@@ -107,19 +120,26 @@ if [ ! -f "$tarball" ]; then
     curl -fsSL -o "$tarball.part" "$URL"
     mv "$tarball.part" "$tarball"
 fi
-# shasum on a Mac; sha256sum on Linux, where shasum (Perl's) may not be installed.
-if command -v sha256sum >/dev/null; then sha256=sha256sum; else sha256="shasum -a 256"; fi
 if ! echo "$SHA256  $tarball" | $sha256 -c - >/dev/null 2>&1; then
     echo "error: $tarball doesn't match its SHA-256; it has been removed" >&2
     rm -f "$tarball"
     exit 1
 fi
 
-# Unpacks a fresh copy of the source into the folder named.
+# Unpacks and patches a fresh copy of the source into the folder named.
 unpack() {
     rm -rf "$1"
     mkdir -p "$1"
     tar -xJf "$tarball" -C "$1" --strip-components 1
+    (
+        LC_ALL=C
+        export LC_ALL
+        cd "$1"
+        for change in "$patches"/*.patch; do
+            [ -f "$change" ] || continue
+            patch -p1 --forward <"$change" || exit 1
+        done
+    )
 }
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)}
 # A Mac's two builds each have a folder of their own (below); the others are built in one.
@@ -241,7 +261,7 @@ done
 # Where the build was made, and how, for SOURCE.txt (a Mac's says so for both of its builds).
 source="$work/src"
 described() {
-    echo "(SHA-256 $SHA256), configured with:"
+    echo "Configured with:"
     configuration | sed -n 's/^ *--/  --/p'
 }
 if [ "$platform" = macos ]; then
@@ -260,7 +280,7 @@ if [ "$platform" = macos ]; then
     configuration() { for arch in $MAC_ARCHS; do recorded "$arch"; done; }
     source="$work/src-arm64"
     described() {
-        echo "(SHA-256 $SHA256), once for each kind of Mac,"
+        echo "Built once for each kind of Mac,"
         echo "each for macOS $MACOS and later, and joined into programs that run on both. For Apple silicon"
         echo "(arm64) they were configured with:"
         recorded arm64 | sed -n 's/^ *--/  --/p'
@@ -303,12 +323,18 @@ cat >"$out/SOURCE.txt" <<NOTE
 These copies of ffmpeg and ffprobe are FFmpeg $VERSION, licensed under the GNU Lesser General
 Public License, version 2.1 or later (COPYING.LGPLv2.1, and LICENSE.md for the details).
 
-They were built, unchanged, from the source FFmpeg publishes at
+They were built from the source FFmpeg publishes at
   $URL
+  (SHA-256 $SHA256)
+with the patches from https://github.com/esraell/SoftPresenter/tree/master/scripts/ffmpeg-patches
+(SHA-256 and filename, in the order applied):
+$patch_sums
+
 $(described)
 
 FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project. SoftPresenter runs
 these programs as separate programs; no FFmpeg code is built into SoftPresenter itself.
 NOTE
+printf '%s\n' "$patch_sums" >"$out/PATCHES"
 echo "$VERSION" >"$out/VERSION"
 echo "built FFmpeg $VERSION in $out: $(du -sh "$out/bin" | cut -f1)"

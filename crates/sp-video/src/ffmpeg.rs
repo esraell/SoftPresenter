@@ -26,6 +26,8 @@ use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 /// The largest picture asked of FFmpeg: the screens are 1080p.
 const MAX_W: u32 = 1920;
 const MAX_H: u32 = 1080;
+/// SHA-256 of ffmpeg.exe built with the Direct3D 11 scaler fixes.
+const PATCHED_FFMPEG_SHA256: Option<&str> = None;
 /// The sound is asked for as stereo at 48 kHz, as 32-bit floats.
 const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
@@ -550,6 +552,28 @@ const REMEMBERED: usize = 256;
 /// the media bin, starts FFmpeg without starting ffprobe first. Starting ffprobe took 100 to
 /// 300 ms on the Windows test PC, every time (and up to 1.8 s at a busy moment).
 static PROBED: Memory<Info> = Memory::new(REMEMBERED);
+
+/// Whether the exact FFmpeg binary selected for playback has the scaler fixes.
+static PATCHED: Memory<bool> = Memory::new(8);
+/// The videos whose Direct3D 11 scaler stopped before its first picture.
+static SCALE_FAILED: Memory<bool> = Memory::new(REMEMBERED);
+
+type Sha256Reader = fn(&Path) -> std::io::Result<String>;
+static SHA256_READER: OnceLock<Sha256Reader> = OnceLock::new();
+
+/// Installs the app's file hasher so playback can verify the selected FFmpeg executable.
+#[cfg(windows)]
+pub fn set_ffmpeg_sha256_reader(reader: Sha256Reader) {
+    let _ = SHA256_READER.set(reader);
+}
+
+fn patched_ffmpeg(path: &Path) -> bool {
+    let (Some(expected), Some(read)) = (PATCHED_FFMPEG_SHA256, SHA256_READER.get()) else { return false };
+    remembered(&PATCHED, path, Stamp::of(path), SHARED_FOR, |path| {
+        read(path).map(|actual| actual == expected).map_err(|error| error.to_string())
+    })
+    .is_ok_and(|(patched, _)| patched)
+}
 
 /// How long one thread waits for the answer another is already asking for about the same file
 /// ([`remembered`]) before it asks for itself, as it did before answers were shared: half of
@@ -1175,6 +1199,108 @@ impl PlaneLayout {
 
 type PlaneFormat = (PlaneLayout, Colours);
 
+fn needs_downscaling(info: &Info) -> bool {
+    info.width > MAX_W || info.height > MAX_H
+}
+
+fn scale_on_chip(
+    windows: bool,
+    info: &Info,
+    hardware: Option<&str>,
+    planes: Option<PlaneFormat>,
+    patched_and_available: impl FnOnce() -> bool,
+) -> bool {
+    windows
+        && hardware == Some("d3d11va")
+        && info.codec.on_chip("d3d11va") == Some(true)
+        && needs_downscaling(info)
+        && matches!(planes, Some((PlaneLayout::Nv12, Colours { full_range: false, .. })))
+        && patched_and_available()
+}
+
+struct Pictures {
+    size: (u32, u32),
+    planes: Option<PlaneFormat>,
+    on_chip: bool,
+}
+
+impl Pictures {
+    fn command(
+        &self,
+        ffmpeg: &Path,
+        path: &Path,
+        info: &Info,
+        hardware: Option<&str>,
+        (from, goes_round, limit): (f64, bool, Option<f64>),
+    ) -> Command {
+        let (w, h) = self.size;
+        let (scale, format) = match self.planes {
+            Some(_) if self.on_chip => (format!("scale_d3d11={w}:{h}:format=nv12,hwdownload,format=nv12"), "nv12"),
+            Some((layout, colours)) => {
+                let range = if colours.full_range { "pc" } else { "tv" };
+                (format!("scale={w}:{h}:out_range={range}"), layout.pixel_format())
+            }
+            None => (format!("scale={w}:{h}"), "rgba"),
+        };
+        let mut command = quiet(ffmpeg);
+        if let Some(decoder) = hardware {
+            command.args(["-hwaccel", decoder]);
+        }
+        if self.on_chip {
+            command.args(["-hwaccel_output_format", "d3d11"]);
+        }
+        // Two decoding threads keep up through 1080 rows and hold far less memory.
+        if !self.on_chip && info.height <= MAX_H {
+            command.args(["-threads", "2"]);
+        }
+        input(&mut command, path, from, goes_round);
+        if let Some(limit) = limit {
+            command.args(["-t", &format!("{limit:.6}")]);
+        }
+        command
+            .args(["-an", "-sn", "-vf", &format!("fps={:.4},{scale},setsar=1", info.fps)])
+            .args(["-pix_fmt", format, "-f", "rawvideo", "pipe:1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+}
+
+/// The first picture and the filter's startup errors arrive on different pipes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScaleStart {
+    Waiting,
+    Picture,
+    Failed(&'static str),
+}
+
+impl ScaleStart {
+    /// With no line, FFmpeg closed the picture pipe before a complete picture.
+    fn failed(&mut self, line: Option<&str>) {
+        if *self != Self::Waiting {
+            return;
+        }
+        let why = match line {
+            Some(line) => {
+                ["Failed to configure output pad", "Failed to create input view", "Could not create the texture"]
+                    .into_iter()
+                    .find(|&message| line.contains(message))
+            }
+            None => Some("FFmpeg stopped before its first picture"),
+        };
+        if let Some(why) = why {
+            *self = Self::Failed(why);
+        }
+    }
+}
+
+fn scale_failure(start: &Mutex<ScaleStart>) -> Option<&'static str> {
+    match *start.lock().unwrap_or_else(PoisonError::into_inner) {
+        ScaleStart::Failed(why) => Some(why),
+        _ => None,
+    }
+}
+
 /// A picture as FFmpeg gave it: RGBA pixels or planes with their layout and colours; its time in
 /// the video, and when it was due on screen.
 struct Decoded {
@@ -1314,6 +1440,8 @@ struct Run {
     /// FFmpeg stopped before its first picture, asked to decode on the graphics chip: most
     /// likely the chip's decoder couldn't be set up, so the player asks again without it.
     hardware_failed: Arc<AtomicBool>,
+    /// Present on runs that use the Direct3D 11 scaler.
+    scale_start: Option<Arc<Mutex<ScaleStart>>>,
     /// FFmpeg said it went on decoding without the graphics chip, and why (see
     /// [`fell_back_to_processor`]).
     fallback: Arc<Mutex<Option<String>>>,
@@ -1358,6 +1486,10 @@ struct Direct {
     /// The graphics chip's decoder FFmpeg is asked to use: [`HARDWARE`], until it has failed
     /// for this video.
     hardware: Option<&'static str>,
+    /// The choice after the first start, kept through seeks and loops.
+    scale_on_chip: Option<bool>,
+    /// The video as it was when GPU scaling was tried.
+    scale_stamp: Option<Stamp>,
     /// Something to say in the log once, such as that the graphics chip couldn't decode it.
     note: Option<String>,
     /// The kind of video the graphics chip's decoder failed on before this video gave any
@@ -1409,6 +1541,8 @@ impl Direct {
             paused: true,
             volume: 1.0,
             hardware,
+            scale_on_chip: None,
+            scale_stamp: None,
             note: None,
             fell_back: None,
             why: Vec::new(),
@@ -1427,7 +1561,12 @@ impl Direct {
         // first comes, and the place stays at its end meanwhile; that while counts in the pace.
         let going_round = std::mem::take(&mut self.going_round);
         let ended_at = self.position();
+        let scale_start = self.run.as_ref().and_then(|run| run.scale_start.clone());
         self.run = None;
+        // A seek can arrive just as the run it replaces reports a scaler failure.
+        if let Some(why) = scale_start.as_deref().and_then(scale_failure) {
+            self.remember_scale_failure(why);
+        }
         if going_round {
             self.pace.went_round();
         } else {
@@ -1460,6 +1599,19 @@ impl Direct {
         let ended = Arc::new(AtomicBool::new(false));
         let ran_out = Arc::new(AtomicBool::new(false));
         let hardware_failed = Arc::new(AtomicBool::new(false));
+        let planes = self.planes.map(|colours| (PlaneLayout::for_run(&self.info, self.hardware), colours));
+        let on_chip = scale_on_chip(cfg!(windows), &self.info, self.hardware, planes, || {
+            if self.scale_on_chip == Some(false) || !patched_ffmpeg(&ffmpeg) {
+                return false;
+            }
+            if self.scale_on_chip == Some(true) {
+                return true;
+            }
+            self.scale_stamp = Stamp::of(&self.path);
+            self.scale_stamp.is_none_or(|stamp| SCALE_FAILED.lock().get(&self.path, stamp).is_none())
+        });
+        self.scale_on_chip = Some(on_chip);
+        let scale_start = on_chip.then(|| Arc::new(Mutex::new(ScaleStart::Waiting)));
         let fallback: Arc<Mutex<Option<String>>> = Arc::default();
         let first_error: Arc<Mutex<String>> = Arc::default();
         let problem = Arc::new(Mutex::new(None));
@@ -1471,6 +1623,7 @@ impl Direct {
             ended: ended.clone(),
             ran_out: ran_out.clone(),
             hardware_failed: hardware_failed.clone(),
+            scale_start: scale_start.clone(),
             fallback: fallback.clone(),
             said: first_error.clone(),
             problem: problem.clone(),
@@ -1482,34 +1635,15 @@ impl Direct {
         // Planes are asked for in the range their colours are taken in: the one the video says,
         // so FFmpeg has nothing to convert (a picture in another is converted to it).
         let (w, h) = self.size;
-        let planes = self.planes.map(|colours| (PlaneLayout::for_run(&self.info, self.hardware), colours));
-        let (scale, format, frame_len) = match planes {
-            Some((layout, colours)) => {
-                let range = if colours.full_range { "pc" } else { "tv" };
-                (format!("scale={w}:{h}:out_range={range}"), layout.pixel_format(), Planes::bytes(w, h))
-            }
-            None => (format!("scale={w}:{h}"), "rgba", (w as usize) * (h as usize) * 4),
-        };
+        let frame_len = if planes.is_some() { Planes::bytes(w, h) } else { (w as usize) * (h as usize) * 4 };
         let fps = self.info.fps;
-        let mut pictures = quiet(&ffmpeg);
-        if let Some(decoder) = self.hardware {
-            pictures.args(["-hwaccel", decoder]);
-        }
-        // Up to 1080p, two decoding threads keep up and hold far less memory than FFmpeg's own
-        // choice (a 1080p VP9 video: about 190 MB, against about 270 MB). Larger videos need
-        // FFmpeg's choice to keep up.
-        if self.info.height <= 1080 {
-            pictures.args(["-threads", "2"]);
-        }
-        input(&mut pictures, &self.path, from, goes_round);
-        if let Some(limit) = limit {
-            pictures.args(["-t", &format!("{limit:.6}")]);
-        }
-        pictures
-            .args(["-an", "-sn", "-vf", &format!("fps={fps:.4},{scale},setsar=1")])
-            .args(["-pix_fmt", format, "-f", "rawvideo", "pipe:1"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut pictures = Pictures { size: self.size, planes, on_chip }.command(
+            &ffmpeg,
+            &self.path,
+            &self.info,
+            self.hardware,
+            (from, goes_round, limit),
+        );
         let mut child = pictures.spawn().map_err(|e| format!("FFmpeg could not be started: {e}"))?;
         let (Some(mut out), Some(errors)) = (child.stdout.take(), child.stderr.take()) else {
             return Err("FFmpeg could not be started.".to_owned());
@@ -1519,11 +1653,18 @@ impl Direct {
         // said it went on without the graphics chip: left unread, a video that keeps logging
         // errors would fill the pipe and stop FFmpeg, and the video.
         let kept_error = first_error.clone();
+        let (scale_errors, stop_errors) = (scale_start.clone(), stop.clone());
         let drained = std::thread::spawn(move || {
             let mut errors = std::io::BufReader::new(errors);
             let (mut line, mut previous) = (Vec::new(), String::new());
             while std::io::BufRead::read_until(&mut errors, b'\n', &mut line).is_ok_and(|read| read > 0) {
                 let said = String::from_utf8_lossy(&line);
+                if let Some(start) = &scale_errors {
+                    let mut start = start.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !stop_errors.load(Ordering::Relaxed) {
+                        start.failed(Some(&said));
+                    }
+                }
                 if let Ok(mut first) = kept_error.lock()
                     && first.is_empty()
                     && !said.trim().is_empty()
@@ -1560,6 +1701,12 @@ impl Direct {
                     if shown == 0 && !stop_v.load(Ordering::Relaxed) {
                         // FFmpeg has stopped, so what it said is all read in a moment.
                         let _ = drained.join();
+                        if let Some(start) = &scale_start {
+                            if !stop_v.load(Ordering::Relaxed) {
+                                start.lock().unwrap_or_else(PoisonError::into_inner).failed(None);
+                            }
+                            return;
+                        }
                         let said = first_error.lock().map(|first| first.clone()).unwrap_or_default();
                         if on_hardware && !said.is_empty() {
                             // Most likely the graphics chip's decoder couldn't be set up: neither
@@ -1596,6 +1743,15 @@ impl Direct {
                         ran_out.store(true, Ordering::Relaxed);
                     }
                     return;
+                }
+                if shown == 0
+                    && let Some(start) = &scale_start
+                {
+                    let mut start = start.lock().unwrap_or_else(PoisonError::into_inner);
+                    if matches!(*start, ScaleStart::Failed(_)) {
+                        return;
+                    }
+                    *start = ScaleStart::Picture;
                 }
                 if !sound_drives {
                     clock_v.start();
@@ -1825,7 +1981,12 @@ impl Direct {
             }
             None => format!("pictures {w} x {h} as RGBA, converted by FFmpeg"),
         };
-        format!("{decoding}; {pictures}")
+        if cfg!(windows) && needs_downscaling(&self.info) {
+            let scaler = if self.scale_on_chip == Some(true) { "graphics chip (scale_d3d11)" } else { "processor" };
+            format!("{decoding}; {pictures}; scaling on the {scaler}")
+        } else {
+            format!("{decoding}; {pictures}")
+        }
     }
 
     /// How its pictures are decoded, for the log, when the graphics chip's decoder was asked for
@@ -1840,6 +2001,15 @@ impl Direct {
     /// all the same, if it must: a looping video's run that FFmpeg doesn't take round by itself
     /// goes round here, at its end.
     fn start_again_from(&mut self) -> Option<f64> {
+        // Try the same point with the processor's scaler before blaming the chip's decoder.
+        if let Some(run) = &self.run
+            && let Some(why) = run.scale_start.as_deref().and_then(scale_failure)
+        {
+            let from = run.from;
+            self.remember_scale_failure(why);
+            self.why.push("retrying with the processor's scaler".to_owned());
+            return Some(from);
+        }
         // FFmpeg stopped before its first picture, asked to decode on the graphics chip: asked
         // again, from the same place, with its own decoder.
         if let Some(run) = self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed)) {
@@ -1871,6 +2041,17 @@ impl Direct {
         });
         self.going_round = true;
         Some(0.0)
+    }
+
+    fn remember_scale_failure(&mut self, why: &str) {
+        if self.scale_on_chip != Some(true) {
+            return;
+        }
+        self.scale_on_chip = Some(false);
+        if let Some(stamp) = self.scale_stamp {
+            SCALE_FAILED.lock().keep(self.path.clone(), stamp, true);
+        }
+        self.note = Some(format!("{}: FFmpeg switched to scaling on the processor ({why})", shown_name(&self.path)));
     }
 
     /// The run under way, as the holder of the player sees it.
@@ -2374,6 +2555,190 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn large_h264() -> Info {
+        info_from(&serde_json::json!({
+            "streams": [{
+                "codec_type": "video",
+                "codec_name": "h264",
+                "width": 3840,
+                "height": 2160,
+                "avg_frame_rate": "30/1",
+                "pix_fmt": "yuv420p",
+                "color_space": "bt709",
+                "color_range": "tv"
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn picture_arguments_select_scaler() {
+        let large = large_h264();
+        let wide = Info { width: 2560, height: MAX_H, ..large };
+        let hd = Info { width: MAX_W, height: MAX_H, ..large };
+        let unsupported = Info { codec: Codec::ProRes, ..large };
+        let limited = large.colours.unwrap();
+        let full = Colours { full_range: true, ..limited };
+        let nv12 = Some((PlaneLayout::Nv12, limited));
+        let yuv420p = Some((PlaneLayout::Yuv420p, limited));
+        let d3d = Some("d3d11va");
+        let gpu = "fps=30.0000,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1";
+        let cpu = "fps=30.0000,scale=1920:1080:out_range=tv,setsar=1";
+        let gpu_args = &["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"][..];
+        let d3d_args = &["-hwaccel", "d3d11va"][..];
+        let mut direct = Direct::new(
+            Path::new("movie.mp4"),
+            large,
+            true,
+            d3d,
+            Begin::default(),
+            (Arc::default(), Arc::default(), Arc::default()),
+        );
+        direct.scale_on_chip = Some(true);
+        direct.remember_scale_failure("FFmpeg stopped before its first picture");
+        assert_eq!(direct.hardware, d3d);
+        let scaler_available = direct.scale_on_chip != Some(false);
+        for (case, windows, info, hardware, planes, patched, available, prefix, filter, pixel_format) in [
+            ("enabled", true, large, d3d, nv12, true, true, gpu_args, gpu, "nv12"),
+            (
+                "wide only",
+                true,
+                wide,
+                d3d,
+                nv12,
+                true,
+                true,
+                gpu_args,
+                "fps=30.0000,scale_d3d11=1920:810:format=nv12,hwdownload,format=nv12,setsar=1",
+                "nv12",
+            ),
+            ("at the cap", true, hd, d3d, nv12, true, true, &["-hwaccel", "d3d11va", "-threads", "2"], cpu, "nv12"),
+            ("not Windows", false, large, d3d, nv12, true, true, d3d_args, cpu, "nv12"),
+            ("software decoder", true, large, None, yuv420p, true, true, &[], cpu, "yuv420p"),
+            (
+                "other hardware decoder",
+                true,
+                large,
+                Some("dxva2"),
+                nv12,
+                true,
+                true,
+                &["-hwaccel", "dxva2"],
+                cpu,
+                "nv12",
+            ),
+            ("unsupported codec", true, unsupported, d3d, nv12, true, true, d3d_args, cpu, "nv12"),
+            ("other planes", true, large, d3d, yuv420p, true, true, d3d_args, cpu, "yuv420p"),
+            (
+                "full range",
+                true,
+                large,
+                d3d,
+                Some((PlaneLayout::Nv12, full)),
+                true,
+                true,
+                d3d_args,
+                "fps=30.0000,scale=1920:1080:out_range=pc,setsar=1",
+                "nv12",
+            ),
+            ("RGBA", true, large, d3d, None, true, true, d3d_args, "fps=30.0000,scale=1920:1080,setsar=1", "rgba"),
+            ("unpatched executable", true, large, d3d, nv12, false, true, d3d_args, cpu, "nv12"),
+            ("fallback", true, large, direct.hardware, nv12, true, scaler_available, d3d_args, cpu, "nv12"),
+        ] {
+            let on_chip = scale_on_chip(windows, &info, hardware, planes, || patched && available);
+            let command = Pictures { size: fitted(&info, MAX_W, MAX_H), planes, on_chip }.command(
+                Path::new("ffmpeg"),
+                Path::new("movie.mp4"),
+                &info,
+                hardware,
+                (0.0, true, None),
+            );
+            let mut expected = prefix.to_vec();
+            expected.extend([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-stream_loop",
+                "-1",
+                "-ss",
+                "0.000",
+                "-i",
+                "movie.mp4",
+                "-an",
+                "-sn",
+                "-vf",
+                filter,
+                "-pix_fmt",
+                pixel_format,
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ]);
+            assert_eq!(command.get_args().map(|arg| arg.to_str().unwrap()).collect::<Vec<_>>(), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn d3d11_scaler_preserves_seek_and_range_arguments() {
+        let info = large_h264();
+        let command = Pictures {
+            size: (MAX_W, MAX_H),
+            planes: info.colours.map(|colours| (PlaneLayout::Nv12, colours)),
+            on_chip: true,
+        }
+        .command(Path::new("ffmpeg"), Path::new("movie.mp4"), &info, Some("d3d11va"), (2.5, false, Some(3.0)));
+        assert_eq!(
+            command.get_args().map(|arg| arg.to_str().unwrap()).collect::<Vec<_>>(),
+            [
+                "-hwaccel",
+                "d3d11va",
+                "-hwaccel_output_format",
+                "d3d11",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                "2.500",
+                "-i",
+                "movie.mp4",
+                "-t",
+                "3.000000",
+                "-an",
+                "-sn",
+                "-vf",
+                "fps=30.0000,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1",
+                "-pix_fmt",
+                "nv12",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ]
+        );
+    }
+
+    #[test]
+    fn d3d11_scaler_falls_back_only_before_the_first_picture() {
+        for message in ["Failed to configure output pad", "Failed to create input view", "Could not create the texture"]
+        {
+            let line = format!("[Parsed_scale_d3d11_1 @ 00000000] {message} on scale_d3d11");
+            let mut startup = ScaleStart::Waiting;
+            startup.failed(Some(&line));
+            startup.failed(None);
+            assert_eq!(startup, ScaleStart::Failed(message));
+            let mut started = ScaleStart::Picture;
+            started.failed(Some(&line));
+            started.failed(None);
+            assert_eq!(started, ScaleStart::Picture);
+        }
+        let mut startup = ScaleStart::Waiting;
+        startup.failed(Some("another error"));
+        assert_eq!(startup, ScaleStart::Waiting);
+        startup.failed(None);
+        assert_eq!(startup, ScaleStart::Failed("FFmpeg stopped before its first picture"));
+    }
 
     #[test]
     fn tick_backs_off_while_the_first_picture_is_still_missing() {

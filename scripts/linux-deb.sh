@@ -316,9 +316,9 @@ License: LGPL-2.1+
  .
  On Debian systems, the complete text of the GNU Lesser General Public
  License, version 2.1, is in /usr/share/common-licenses/LGPL-2.1.
-Comment: FFmpeg $ffmpeg_version, built unchanged from the source FFmpeg publishes,
- configured as LGPL. FFmpeg-SOURCE.txt in this folder names the exact source
- file, its SHA-256 and the configuration; FFmpeg-LICENSE.md is FFmpeg's own
+Comment: FFmpeg $ffmpeg_version, built with the source patches in scripts/ffmpeg-patches
+ and configured as LGPL. FFmpeg-SOURCE.txt in this folder names the source archive,
+ patches, their checksums and the configuration; FFmpeg-LICENSE.md is FFmpeg's own
  note on its licence. SoftPresenter runs them as separate programs; no FFmpeg
  code is in SoftPresenter itself. FFmpeg is a trademark of Fabrice Bellard,
  originator of the FFmpeg project.
@@ -364,7 +364,7 @@ gzip -9n <"$out/changelog.Debian" >"$doc/changelog.Debian.gz"
 # writes with or without brackets depending on its version.)
 cat >"$share/lintian/overrides/softpresenter" <<'OVERRIDES'
 # FFmpeg's own programs, with FFmpeg's libraries built into them on purpose: the package brings
-# one LGPL FFmpeg, built unchanged from FFmpeg's source, so that a video plays the same on every
+# one LGPL FFmpeg build so that a video plays the same on every
 # distribution and release it installs on, whatever FFmpeg (if any) the system has.
 softpresenter: embedded-library libav* *usr/lib/softpresenter/ffmpeg*
 softpresenter: embedded-library libav* *usr/lib/softpresenter/ffprobe*

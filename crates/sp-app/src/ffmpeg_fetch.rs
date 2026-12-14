@@ -151,6 +151,8 @@ static PLAN: OnceLock<Option<Plan>> = OnceLock::new();
 /// Works out, once, as the app starts and before anything looks for FFmpeg, whether this copy
 /// keeps FFmpeg in a folder of its own, and tells the lookup where.
 pub fn prepare(quiet_run: bool) {
+    #[cfg(windows)]
+    sp_video::set_ffmpeg_sha256_reader(sha256_of);
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     let plan = PLAN.get_or_init(|| plan_from(quiet_run, cfg!(windows), beside, |name| std::env::var(name).ok()));
     if let Some(plan) = plan {

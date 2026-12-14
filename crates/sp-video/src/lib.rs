@@ -30,6 +30,8 @@ pub mod web;
 pub use web::WebPage;
 
 mod ffmpeg;
+#[cfg(windows)]
+pub use ffmpeg::set_ffmpeg_sha256_reader;
 pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info, wait_for_players_let_go};
 
 mod pace;

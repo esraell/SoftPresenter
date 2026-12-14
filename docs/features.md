@@ -975,7 +975,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the processor,
   and the log says so; once FFmpeg's own decoder has given its first picture, later videos (and
   stills) of the same codec and size go to the processor at once while the app runs, and the
-  log says why. A moment after each video's first picture, the log says how FFmpeg decoded it,
+  log says why. With the patched FFmpeg build on Windows, limited-range videos decoded on
+  the graphics chip and sent as NV12 planes are also shrunk there when larger than
+  1920 × 1080. If the scaler fails at startup, FFmpeg switches back to shrinking that
+  file on the processor. A moment after each video's first picture, the log says how FFmpeg decoded it,
   as far as FFmpeg shows it: on the processor, as FFmpeg has no decoder on the chip for its
   codec; on the processor, as FFmpeg said the chip's decoder couldn't take it (with FFmpeg's
   words); or that the chip was asked and FFmpeg reported no fallback (FFmpeg doesn't report
