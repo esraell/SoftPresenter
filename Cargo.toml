@@ -14,6 +14,7 @@ sp-model = { path = "crates/sp-model" }
 sp-engine = { path = "crates/sp-engine" }
 sp-render = { path = "crates/sp-render" }
 sp-ndi = { path = "crates/sp-ndi" }
+sp-capture = { path = "crates/sp-capture" }
 sp-decklink = { path = "crates/sp-decklink" }
 sp-bible = { path = "crates/sp-bible" }
 sp-video = { path = "crates/sp-video" }

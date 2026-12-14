@@ -1,0 +1,476 @@
+//! Windows: capture devices through Media Foundation's source reader, which every camera and
+//! capture card with a Windows driver answers to. A device's own uncompressed pixels are taken
+//! as they are and turned into colours here, only for the pictures that are wanted; a device
+//! with nothing but JPEG pictures or a video stream has them decoded by Windows.
+
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::E_ACCESSDENIED;
+use windows::Win32::Media::MediaFoundation::{
+    IMFActivate, IMFAttributes, IMFMediaSource, IMFMediaType, IMFSample, IMFSourceReader,
+    MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+    MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+    MF_E_HW_MFT_FAILED_START_STREAMING, MF_E_INVALIDMEDIATYPE, MF_E_SHUTDOWN, MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED,
+    MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED, MF_LOW_LATENCY, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_YUV_MATRIX, MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN,
+    MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED, MF_VERSION,
+    MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromMediaSource, MFEnumDeviceSources, MFGetSystemTime,
+    MFMediaType_Video, MFSampleExtension_DeviceTimestamp, MFStartup, MFVideoFormat_NV12, MFVideoFormat_RGB32,
+    MFVideoFormat_UYVY, MFVideoFormat_YUY2,
+};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::core::{GUID, HRESULT, PWSTR};
+
+use crate::{Device, Format, How, Matrix, Picture, Pixels, Problem, Read, Source, Stopper, System};
+
+/// The reader's name for a device's first stream of pictures.
+const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+/// The device was taken out (`ERROR_DEVICE_NOT_CONNECTED`, `ERROR_DEVICE_REMOVED` and
+/// `ERROR_NOT_FOUND`, as results).
+const GONE: [HRESULT; 3] = [HRESULT(0x8007_048F_u32 as i32), HRESULT(0x8007_0651_u32 as i32), NOT_FOUND];
+/// `ERROR_NOT_FOUND`, as a result.
+const NOT_FOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+
+#[derive(Default)]
+pub(crate) struct Windows;
+
+/// Media Foundation, started once for the program, and COM on the calling thread: both must be
+/// before any call below. False when Media Foundation isn't there (a Windows "N" edition
+/// without the media pack).
+fn ready() -> bool {
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    thread_local! {
+        static COM: () = {
+            // SAFETY: COM is set up on this thread, one of this crate's own, which makes no
+            // window and so takes the multithreaded kind. It stays until the thread ends; a
+            // thread that had COM already keeps what it had.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        };
+    }
+    COM.with(|()| ());
+    // SAFETY: starts Media Foundation with the version this was built against; it is never
+    // shut down, as devices may be read until the program ends.
+    *STARTED.get_or_init(|| unsafe { MFStartup(MF_VERSION, 0) }.is_ok())
+}
+
+/// A string attribute, as Media Foundation allocates it.
+fn string(attributes: &IMFAttributes, key: &GUID) -> Option<String> {
+    let mut text = PWSTR::null();
+    let mut length = 0u32;
+    // SAFETY: both out pointers are to locals; on success `text` is a string of `length`
+    // characters allocated for the caller, read before it is freed with the allocator
+    // Media Foundation used.
+    unsafe {
+        attributes.GetAllocatedString(key, &mut text, &mut length).ok()?;
+        let said = String::from_utf16_lossy(std::slice::from_raw_parts(text.0, length as usize));
+        CoTaskMemFree(Some(text.0.cast()));
+        Some(said)
+    }
+}
+
+/// Attributes that ask for video capture devices.
+fn capture_attributes(count: u32) -> Option<IMFAttributes> {
+    let mut attributes = None;
+    // SAFETY: the out pointer is to a local; the key and value are constants of the right kind.
+    unsafe {
+        MFCreateAttributes(&mut attributes, count).ok()?;
+        let attributes = attributes?;
+        attributes
+            .SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)
+            .ok()?;
+        Some(attributes)
+    }
+}
+
+/// How a device is connected, from the bus its symbolic link names (`\\?\usb#vid_…`).
+fn how(link: &str) -> How {
+    let link = link.to_ascii_lowercase();
+    if link.starts_with(r"\\?\usb#") {
+        How::Usb
+    } else if link.starts_with(r"\\?\pci#") {
+        How::Card
+    } else {
+        How::Other
+    }
+}
+
+impl System for Windows {
+    fn devices(&self) -> Vec<Device> {
+        if !ready() {
+            return Vec::new();
+        }
+        let Some(attributes) = capture_attributes(1) else { return Vec::new() };
+        let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+        let mut count = 0u32;
+        let mut found = Vec::new();
+        // SAFETY: the out pointers are to locals. On success `list` is an array of `count`
+        // activation objects allocated for the caller: each is taken out (and so released when
+        // dropped) before the array is freed.
+        unsafe {
+            if MFEnumDeviceSources(&attributes, &mut list, &mut count).is_err() || list.is_null() {
+                return found;
+            }
+            for at in 0..count as usize {
+                let Some(activate) = (*list.add(at)).take() else { continue };
+                let name = string(&activate, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
+                let link = string(&activate, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);
+                if let (Some(name), Some(link)) = (name, link) {
+                    found.push(Device { how: how(&link), id: link, name, sound: false });
+                }
+            }
+            CoTaskMemFree(Some(list.cast()));
+        }
+        found
+    }
+
+    fn open(&self, device: &Device) -> Result<Box<dyn Source>, Problem> {
+        if !ready() {
+            return Err(Problem::Other("Media Foundation isn't on this computer".to_owned()));
+        }
+        open(&device.id).map(|open| Box::new(open) as Box<dyn Source>).map_err(|error| match problem(&error) {
+            Read::Failed(problem) => problem,
+            // Listed a moment ago and gone at the open, or a device with no format to read.
+            _ => Problem::Other(said(&error)),
+        })
+    }
+}
+
+/// An error as the log says it: Windows' words and its number.
+fn said(error: &windows::core::Error) -> String {
+    let said = format!("{} ({:#010x})", error.message(), error.code().0);
+    // Seen on Windows 11 with a camera that was there and free: Windows gives a device only to
+    // a program whose file its own services can read, and says "Element not found" otherwise.
+    if error.code() == NOT_FOUND {
+        return format!(
+            "{said}. If the device is connected, Windows may be refusing this program: its file must be \
+             readable by the system (a folder only one user may read is not)"
+        );
+    }
+    said
+}
+
+/// What an error from the device means.
+fn problem(error: &windows::core::Error) -> Read {
+    let code = error.code();
+    if code == MF_E_HW_MFT_FAILED_START_STREAMING || code == MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED {
+        Read::Failed(Problem::InUse)
+    } else if code == E_ACCESSDENIED {
+        Read::Failed(Problem::Refused)
+    } else if code == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED || code == MF_E_SHUTDOWN || GONE.contains(&code) {
+        Read::Gone
+    } else {
+        Read::Failed(Problem::Other(said(error)))
+    }
+}
+
+/// What the reader's current type says of the pictures it hands over.
+#[derive(Clone, Copy)]
+struct Shape {
+    width: u32,
+    height: u32,
+    rate: Option<(u32, u32)>,
+    kind: Kind,
+    /// Bytes from one row to the next, as the type says; `None` when it doesn't.
+    stride: Option<i32>,
+    matrix: Matrix,
+    /// The device's own name for what it sends.
+    format: &'static str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Yuy2,
+    Uyvy,
+    Nv12,
+    Rgb32,
+}
+
+fn kind(subtype: GUID) -> Option<Kind> {
+    [
+        (MFVideoFormat_YUY2, Kind::Yuy2),
+        (MFVideoFormat_UYVY, Kind::Uyvy),
+        (MFVideoFormat_NV12, Kind::Nv12),
+        (MFVideoFormat_RGB32, Kind::Rgb32),
+    ]
+    .into_iter()
+    .find_map(|(guid, kind)| (guid == subtype).then_some(kind))
+}
+
+/// A subtype's four letters, for the log: `YUY2`, `MJPG`; `RGB` for the numbered ones.
+fn four_letters(subtype: GUID) -> &'static str {
+    match &subtype.data1.to_le_bytes() {
+        b"YUY2" => "YUY2",
+        b"UYVY" => "UYVY",
+        b"NV12" => "NV12",
+        b"MJPG" => "MJPG",
+        b"H264" => "H264",
+        b"I420" => "I420",
+        b"YV12" => "YV12",
+        [_, 0, 0, 0] => "RGB",
+        _ => "other",
+    }
+}
+
+/// A 64-bit attribute that holds two numbers: a size, or a rate.
+fn pair(kind: &IMFMediaType, key: &GUID) -> Option<(u32, u32)> {
+    // SAFETY: reads one attribute into a local.
+    let both = unsafe { kind.GetUINT64(key) }.ok()?;
+    Some(((both >> 32) as u32, both as u32))
+}
+
+fn subtype(kind: &IMFMediaType) -> Option<GUID> {
+    // SAFETY: reads one attribute into a local.
+    unsafe { kind.GetGUID(&MF_MT_SUBTYPE) }.ok()
+}
+
+/// A device open: its reader, and the source under it, kept so it can be shut down.
+struct Open {
+    reader: IMFSourceReader,
+    source: IMFMediaSource,
+    shape: Shape,
+    native: &'static str,
+}
+
+/// The source, for the thread that lets a waiting read go.
+struct Shut(IMFMediaSource);
+
+// SAFETY: Media Foundation's media sources are free-threaded: `Shutdown` is documented to be
+// callable from any thread, and it is the only call made through this.
+unsafe impl Send for Shut {}
+// SAFETY: as above; the reference only ever calls `Shutdown`.
+unsafe impl Sync for Shut {}
+
+impl Shut {
+    fn shut(&self) {
+        // SAFETY: shutting a media source down is allowed from any thread, and makes the read
+        // waiting on it return.
+        let _ = unsafe { self.0.Shutdown() };
+    }
+}
+
+/// Says which step an error came from, keeping its number.
+fn at<T>(step: &str, result: windows::core::Result<T>) -> windows::core::Result<T> {
+    result.map_err(|error| windows::core::Error::new(error.code(), format!("{step}: {}", error.message())))
+}
+
+/// The device's media source: from the system's list of devices, as it is found there now.
+fn source(link: &str) -> windows::core::Result<IMFMediaSource> {
+    let gone = || windows::core::Error::from(MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED);
+    let attributes = capture_attributes(1).ok_or_else(gone)?;
+    let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    let mut found = None;
+    // SAFETY: as in `devices`: the array's objects are each taken out, and so released, before
+    // the array is freed.
+    unsafe {
+        at("listing the devices", MFEnumDeviceSources(&attributes, &mut list, &mut count))?;
+        if list.is_null() {
+            return Err(gone());
+        }
+        for index in 0..count as usize {
+            let Some(activate) = (*list.add(index)).take() else { continue };
+            let its = string(&activate, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);
+            if found.is_none() && its.as_deref() == Some(link) {
+                found = Some(activate);
+            }
+        }
+        CoTaskMemFree(Some(list.cast()));
+        let activate = found.ok_or_else(gone)?;
+        at("opening the device", activate.ActivateObject::<IMFMediaSource>())
+    }
+}
+
+fn open(link: &str) -> windows::core::Result<Open> {
+    let source = source(link)?;
+    // SAFETY: Media Foundation is started and COM set up on this thread (`ready`, by the caller).
+    let made = unsafe { reader(&source) };
+    if made.is_err() {
+        // Nothing else will: a source left open keeps the device.
+        // SAFETY: the source was made just above and is used by nothing else.
+        let _ = unsafe { source.Shutdown() };
+    }
+    made
+}
+
+/// A reader on `source`, set to the best of the device's formats.
+///
+/// # Safety
+/// Called with Media Foundation started and COM set up on this thread.
+unsafe fn reader(source: &IMFMediaSource) -> windows::core::Result<Open> {
+    // SAFETY: every call takes interfaces made here and out pointers to locals.
+    unsafe {
+        let mut settings = None;
+        MFCreateAttributes(&mut settings, 3)?;
+        let settings = settings.ok_or_else(|| windows::core::Error::from(E_ACCESSDENIED))?;
+        // Decoders and converters, where one is needed at all, hold no pictures back; the
+        // converter is there for a device with neither of the formats read as they are.
+        settings.SetUINT32(&MF_LOW_LATENCY, 1)?;
+        settings.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        // The source is shut down here, when the device is closed, not by the reader.
+        settings.SetUINT32(&MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN, 1)?;
+        let reader = at("making the reader", MFCreateSourceReaderFromMediaSource(source, &settings))?;
+
+        let mut native = Vec::new();
+        for at in 0..512 {
+            let Ok(offered) = reader.GetNativeMediaType(VIDEO, at) else { break };
+            let Some(subtype) = subtype(&offered) else { continue };
+            let Some((width, height)) = pair(&offered, &MF_MT_FRAME_SIZE) else { continue };
+            let rate = pair(&offered, &MF_MT_FRAME_RATE).filter(|rate| rate.1 > 0).unwrap_or((30, 1));
+            let read_as_is = kind(subtype).is_some_and(|kind| kind != Kind::Rgb32);
+            native.push((Format { width, height, rate, uncompressed: read_as_is }, offered, subtype));
+        }
+        let formats: Vec<Format> = native.iter().map(|(format, ..)| *format).collect();
+        let chosen = crate::choose(&formats).ok_or_else(|| {
+            windows::core::Error::new(
+                MF_E_INVALIDMEDIATYPE,
+                format!("the device offers no format ({} listed)", native.len()),
+            )
+        })?;
+        let (format, offered, offered_as) = &native[chosen];
+        at("choosing the format", reader.SetCurrentMediaType(VIDEO, None, offered))?;
+        if !format.uncompressed {
+            // JPEG pictures, a video stream or pixels not read here: Windows decodes or
+            // converts them, to two planes if it can, else to four bytes a pixel.
+            let mut set = Err(windows::core::Error::from(E_ACCESSDENIED));
+            for wanted in [MFVideoFormat_NV12, MFVideoFormat_YUY2, MFVideoFormat_RGB32] {
+                let asked = MFCreateMediaType()?;
+                offered.CopyAllItems(&asked)?;
+                asked.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                asked.SetGUID(&MF_MT_SUBTYPE, &wanted)?;
+                let _ = asked.DeleteItem(&MF_MT_DEFAULT_STRIDE);
+                set = reader.SetCurrentMediaType(VIDEO, None, &asked);
+                if set.is_ok() {
+                    break;
+                }
+            }
+            at("asking Windows to decode", set)?;
+        }
+        let native = four_letters(*offered_as);
+        let shape = at("reading the format", shape(&reader, native))?;
+        Ok(Open { reader, source: source.clone(), shape, native })
+    }
+}
+
+/// What the reader hands over now.
+///
+/// # Safety
+/// Called with Media Foundation started and COM set up on this thread.
+unsafe fn shape(reader: &IMFSourceReader, native: &'static str) -> windows::core::Result<Shape> {
+    let invalid = || windows::core::Error::from(MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED);
+    // SAFETY: reads the reader's current type and attributes of it into locals.
+    unsafe {
+        let now = reader.GetCurrentMediaType(VIDEO)?;
+        let kind = subtype(&now).and_then(kind).ok_or_else(invalid)?;
+        let (width, height) = pair(&now, &MF_MT_FRAME_SIZE).ok_or_else(invalid)?;
+        let rate = pair(&now, &MF_MT_FRAME_RATE).filter(|rate| rate.1 > 0);
+        let stride = now.GetUINT32(&MF_MT_DEFAULT_STRIDE).ok().map(|stride| stride as i32);
+        // 1 is BT.709's matrix and 2 BT.601's (MFVideoTransferMatrix).
+        let matrix = match now.GetUINT32(&MF_MT_YUV_MATRIX) {
+            Ok(1) => Matrix::Bt709,
+            Ok(2) => Matrix::Bt601,
+            _ => Matrix::for_height(height),
+        };
+        Ok(Shape { width, height, rate, kind, stride, matrix, format: native })
+    }
+}
+
+/// How long before now the device's driver says it took the picture: its own stamp, on the
+/// clock Media Foundation's time is read from.
+fn age(sample: &IMFSample) -> Option<Duration> {
+    // SAFETY: reads one attribute into a local, and the system's time.
+    let (taken, now) = unsafe { (sample.GetUINT64(&MFSampleExtension_DeviceTimestamp).ok()?, MFGetSystemTime()) };
+    let ago = now.checked_sub(i64::try_from(taken).ok()?)?;
+    // A stamp from another clock is no measure: a picture is never minutes old, nor from ahead.
+    (0..600_000_000).contains(&ago).then(|| Duration::from_nanos(ago as u64 * 100))
+}
+
+impl Source for Open {
+    fn read(&mut self, on: &mut dyn FnMut(&Picture<'_>)) -> Read {
+        let (mut flags, mut stamp, mut sample) = (0u32, 0i64, None);
+        // SAFETY: the out pointers are to locals; the call waits for the device's next picture
+        // (or until its source is shut down).
+        let read =
+            unsafe { self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut stamp), Some(&mut sample)) };
+        let arrived = Instant::now();
+        if let Err(error) = read {
+            return problem(&error);
+        }
+        if flags & (MF_SOURCE_READERF_ERROR.0 | MF_SOURCE_READERF_ENDOFSTREAM.0) as u32 != 0 {
+            return Read::Gone;
+        }
+        if flags & MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0 as u32 != 0 {
+            // SAFETY: on this device's thread, as `shape` asks.
+            match unsafe { shape(&self.reader, self.native) } {
+                Ok(shape) => self.shape = shape,
+                Err(error) => return problem(&error),
+            }
+        }
+        let Some(sample) = sample else { return Read::Nothing };
+        let shape = self.shape;
+        let age = age(&sample);
+        // SAFETY: the buffer is locked for as long as `bytes` is used, and unlocked after; the
+        // lock gives a pointer to `length` bytes that stay put meanwhile.
+        unsafe {
+            let Ok(buffer) = sample.ConvertToContiguousBuffer() else { return Read::Nothing };
+            let (mut start, mut length) = (std::ptr::null_mut(), 0u32);
+            if buffer.Lock(&mut start, None, Some(&mut length)).is_err() || start.is_null() {
+                return Read::Nothing;
+            }
+            let bytes = std::slice::from_raw_parts(start, length as usize);
+            let (w, h) = (shape.width as usize, shape.height as usize);
+            let pitch = |least: usize| shape.stride.map_or(least, |stride| stride.unsigned_abs() as usize).max(least);
+            let pixels = match shape.kind {
+                Kind::Yuy2 | Kind::Uyvy => Some(Pixels::Packed {
+                    rows: bytes,
+                    pitch: pitch(w.div_ceil(2) * 4),
+                    chroma_first: shape.kind == Kind::Uyvy,
+                }),
+                Kind::Nv12 => {
+                    let pitch = pitch(w);
+                    bytes.split_at_checked(pitch * h).map(|(luma, chroma)| Pixels::TwoPlanes {
+                        luma,
+                        luma_pitch: pitch,
+                        chroma,
+                        chroma_pitch: pitch,
+                    })
+                }
+                // Windows' own four-byte pixels come last row first unless the type says its
+                // rows go down.
+                Kind::Rgb32 => Some(Pixels::Bgrx {
+                    rows: bytes,
+                    pitch: pitch(w * 4),
+                    bottom_up: shape.stride.is_none_or(|s| s < 0),
+                }),
+            };
+            if let Some(pixels) = pixels {
+                on(&Picture {
+                    width: shape.width,
+                    height: shape.height,
+                    pixels,
+                    matrix: shape.matrix,
+                    rate: shape.rate,
+                    arrived,
+                    age,
+                    format: shape.format,
+                });
+            }
+            let _ = buffer.Unlock();
+        }
+        Read::Picture
+    }
+
+    fn stopper(&self) -> Stopper {
+        let source = Shut(self.source.clone());
+        Box::new(move || source.shut())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        // SAFETY: the source was made by this object; shut down, it lets the device go, so
+        // another program (or this one, again) can open it.
+        let _ = unsafe { self.source.Shutdown() };
+    }
+}

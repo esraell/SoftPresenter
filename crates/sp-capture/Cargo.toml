@@ -1,0 +1,33 @@
+[package]
+name = "sp-capture"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Pictures from a camera or a capture card on this computer, through the system's own capture
+# framework: Media Foundation on Windows, AVFoundation on a Mac. Neither adds a package to the
+# build: `windows` is the one the graphics library already uses (windows-sys has no COM
+# interfaces, and Media Foundation is all COM), and the Mac's bindings are the ones sp-video
+# uses, with more of their features on.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media", "objc2-core-video"] }
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-core-foundation = "0.3"
+block2 = "0.6"
+# The queue AVFoundation hands pictures over on. Already built: the bindings above use it.
+dispatch2 = "0.3"
+
+# Calling the capture frameworks needs `unsafe`; this crate allows it only in its platform
+# modules. Every unsafe block says why it is sound.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
