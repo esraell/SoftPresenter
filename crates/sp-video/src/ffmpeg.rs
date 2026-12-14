@@ -6,11 +6,10 @@
 //! again. Where the codec allows, FFmpeg decodes on the graphics chip: the Mac's video hardware,
 //! or Direct3D 11's video decoder on Windows (see [`HARDWARE`]).
 //!
-//! The video behind the slide comes as the decoder's own two planes (NV12), which the GPU turns
-//! into colours, where the video allows (see [`colours_of`]); everything else comes as RGBA
-//! pixels FFmpeg converts on the processor. Planes are three eighths of RGBA's bytes, and the
-//! decoder makes them anyway: with the graphics chip decoding, FFmpeg does nothing to them at
-//! all but hand them over.
+//! The video behind the slide comes as 4:2:0 planes where the video allows (see [`colours_of`]).
+//! The GPU turns them into colours. FFmpeg gives NV12 when asked to decode on the graphics
+//! chip, and keeps the separate chroma planes of 8-bit 4:2:0 video when decoding on the
+//! processor alone. Other pictures come as RGBA pixels FFmpeg converts on the processor.
 
 use std::collections::VecDeque;
 use std::io::Read;
@@ -22,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::{Begin, Colours, Frame, Lending, Matrix, Planes};
+use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 
 /// The largest picture asked of FFmpeg: the screens are 1080p.
 const MAX_W: u32 = 1920;
@@ -158,6 +157,8 @@ pub struct Info {
     /// How its pictures stand for colours, when they can go to the GPU as their own planes
     /// (see [`colours_of`]).
     pub colours: Option<Colours>,
+    /// The stream's pixel format has separate 8-bit 4:2:0 planes.
+    planar_420: bool,
     /// How its pictures are coded, as far as the graphics chip's decoders go.
     pub codec: Codec,
 }
@@ -440,6 +441,7 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
     let sound = audio.is_some();
     let sound_length = audio.and_then(|audio| stream_length(audio).or(duration));
     let colours = colours_of(video);
+    let planar_420 = matches!(video["pix_fmt"].as_str(), Some("yuv420p" | "yuvj420p"));
     let codec = Codec::named(video["codec_name"].as_str().unwrap_or(""));
     (width > 0 && height > 0).then_some(Info {
         width,
@@ -450,6 +452,7 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
         sound_length,
         sound,
         colours,
+        planar_420,
         codec,
     })
 }
@@ -1136,13 +1139,49 @@ pub struct Frames {
     pace: Arc<crate::pace::Pace>,
 }
 
-/// A picture as FFmpeg gave it: RGBA pixels, or (with its colours) the two planes; its time in
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaneLayout {
+    Nv12,
+    Yuv420p,
+}
+
+impl PlaneLayout {
+    fn for_run(info: &Info, hardware: Option<&str>) -> Self {
+        if info.planar_420 && hardware.is_none() { Self::Yuv420p } else { Self::Nv12 }
+    }
+
+    fn pixel_format(self) -> &'static str {
+        match self {
+            Self::Nv12 => "nv12",
+            Self::Yuv420p => "yuv420p",
+        }
+    }
+
+    fn read(self, width: u32, height: u32, bytes: &[u8], colours: Colours) -> Option<Planes<'_>> {
+        if bytes.len() != Planes::bytes(width, height) {
+            return None;
+        }
+        let (luma, colour) = bytes.split_at(width as usize * height as usize);
+        let chroma = match self {
+            Self::Nv12 => Chroma::Interleaved(colour),
+            Self::Yuv420p => {
+                let (cb, cr) = colour.split_at(colour.len() / 2);
+                Chroma::Separate { cb, cr }
+            }
+        };
+        Some(Planes { width, height, luma, chroma, colours })
+    }
+}
+
+type PlaneFormat = (PlaneLayout, Colours);
+
+/// A picture as FFmpeg gave it: RGBA pixels or planes with their layout and colours; its time in
 /// the video, and when it was due on screen.
 struct Decoded {
     width: u32,
     height: u32,
     bytes: Vec<u8>,
-    planes: Option<Colours>,
+    planes: Option<PlaneFormat>,
     at: f64,
     due: Instant,
 }
@@ -1153,9 +1192,9 @@ struct Slot {
     frame: Option<Decoded>,
     spare: Option<Vec<u8>>,
     /// What the picture in `spare` was, while that is the last one lent and nothing has filled
-    /// its room since: its size, its colours if it is planes, and its time in the video (see
+    /// its room since: its size, its plane format, and its time in the video (see
     /// `again`).
-    lent: Option<(u32, u32, Option<Colours>, f64)>,
+    lent: Option<(u32, u32, Option<PlaneFormat>, f64)>,
     /// The picture in `frame` is the last one lent, made the newest again (see `again`): one
     /// the screens have had already.
     lent_again: bool,
@@ -1210,10 +1249,7 @@ impl Frames {
         let (width, height) = (decoded.width, decoded.height);
         let made = match decoded.planes {
             None => show(Lending::Rows(&crate::Lent::rgba(width, height, &decoded.bytes))),
-            Some(colours) => {
-                let (luma, chroma) = decoded.bytes.split_at_checked(width as usize * height as usize)?;
-                show(Lending::Planes(&Planes { width, height, luma, chroma, colours }))
-            }
+            Some((layout, colours)) => show(Lending::Planes(&layout.read(width, height, &decoded.bytes, colours)?)),
         };
         if let Ok(mut slot) = self.slot.lock() {
             slot.spare = Some(decoded.bytes);
@@ -1446,10 +1482,11 @@ impl Direct {
         // Planes are asked for in the range their colours are taken in: the one the video says,
         // so FFmpeg has nothing to convert (a picture in another is converted to it).
         let (w, h) = self.size;
-        let (scale, format, frame_len) = match self.planes {
-            Some(colours) => {
+        let planes = self.planes.map(|colours| (PlaneLayout::for_run(&self.info, self.hardware), colours));
+        let (scale, format, frame_len) = match planes {
+            Some((layout, colours)) => {
                 let range = if colours.full_range { "pc" } else { "tv" };
-                (format!("scale={w}:{h}:out_range={range}"), "nv12", Planes::bytes(w, h))
+                (format!("scale={w}:{h}:out_range={range}"), layout.pixel_format(), Planes::bytes(w, h))
             }
             None => (format!("scale={w}:{h}"), "rgba", (w as usize) * (h as usize) * 4),
         };
@@ -1508,7 +1545,7 @@ impl Direct {
         let sound_drives = self.info.sound && self.stream.is_some();
         let slot = self.slot.clone();
         let pace = self.pace.clone();
-        let (looping, planes) = (self.looping, self.planes);
+        let looping = self.looping;
         let (clock_v, stop_v, ended_v) = (clock.clone(), stop.clone(), ended.clone());
         let on_hardware = self.hardware.is_some();
         let first = self.first.clone();
@@ -1782,7 +1819,9 @@ impl Direct {
         let pictures = match self.planes {
             Some(Colours { matrix, full_range }) => {
                 let range = if full_range { "full" } else { "limited" };
-                format!("pictures {w} x {h} as NV12 planes the GPU turns into colours ({matrix:?}, {range} range)")
+                let layout = PlaneLayout::for_run(&self.info, self.hardware);
+                let format = layout.pixel_format().to_ascii_uppercase();
+                format!("pictures {w} x {h} as {format} planes the GPU turns into colours ({matrix:?}, {range} range)")
             }
             None => format!("pictures {w} x {h} as RGBA, converted by FFmpeg"),
         };
@@ -2456,6 +2495,7 @@ mod tests {
                 sound_length: Some(12.5),
                 sound: true,
                 colours: None,
+                planar_420: false,
                 codec: Codec::Hevc
             }
         );
@@ -2923,6 +2963,7 @@ mod tests {
             sound_length: None,
             sound: false,
             colours: None,
+            planar_420: false,
             codec: Codec::named(codec),
         };
         let hd = DecoderKind::of("d3d11va", &info(1920, 1080, "h264"));
@@ -3656,6 +3697,35 @@ mod tests {
         assert_eq!(player.problem().as_deref(), Some("words.mkv: not a video SoftPresenter can open."));
         assert!(player.ready(), "nothing more is waited for");
         assert!(!player.ended() && player.fps() == 0.0);
+    }
+
+    #[test]
+    fn software_decode_keeps_the_separate_planes_of_8_bit_420() {
+        for (pix_fmt, software) in [
+            ("yuv420p", PlaneLayout::Yuv420p),
+            ("yuvj420p", PlaneLayout::Yuv420p),
+            ("yuv420p10le", PlaneLayout::Nv12),
+            ("nv12", PlaneLayout::Nv12),
+        ] {
+            let info = info_from(&serde_json::json!({
+                "streams": [{"codec_type": "video", "width": 5, "height": 3, "pix_fmt": pix_fmt}]
+            }))
+            .unwrap();
+            assert!(info.colours.is_some(), "{pix_fmt}");
+            assert_eq!(PlaneLayout::for_run(&info, Some("d3d11va")), PlaneLayout::Nv12, "{pix_fmt}");
+            assert_eq!(PlaneLayout::for_run(&info, None), software, "{pix_fmt}");
+        }
+
+        let (luma, cb, cr) = ([16; 15], [70; 6], [150; 6]);
+        let bytes = [&luma[..], &cb[..], &cr[..]].concat();
+        assert_eq!(Planes::bytes(5, 3), bytes.len());
+        let colours = Colours { matrix: Matrix::Bt601, full_range: false };
+        let planes = PlaneLayout::Yuv420p.read(5, 3, &bytes, colours).expect("three planes for an odd size");
+        assert_eq!(planes.luma, &luma);
+        assert_eq!(planes.chroma_row(), 3);
+        let Chroma::Separate { cb: read_cb, cr: read_cr } = planes.chroma else { panic!("separate Cb and Cr planes") };
+        assert_eq!((read_cb, read_cr), (&cb[..], &cr[..]));
+        assert!(PlaneLayout::Yuv420p.read(5, 3, &bytes[..26], colours).is_none());
     }
 
     /// Which videos come as planes, and in what colours: as FFmpeg's converter takes them.

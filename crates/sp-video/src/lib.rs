@@ -298,7 +298,7 @@ pub enum Lend {
     /// video in a box on a slide, or on the Announcements layer).
     #[default]
     Rows,
-    /// As the video's own two planes where FFmpeg plays it and the video allows (see
+    /// As the video's planes where FFmpeg plays it and the video allows (see
     /// [`Planes`]), otherwise as rows: for the thread that sends the video behind the slide
     /// to the GPU, which turns the planes into colours there.
     Planes,
@@ -308,7 +308,7 @@ pub enum Lend {
 pub enum Lending<'a> {
     /// Rows of four-byte pixels.
     Rows(&'a Lent<'a>),
-    /// A video's own two planes, for the GPU to turn into colours.
+    /// A video's planes, for the GPU to turn into colours.
     Planes(&'a Planes<'a>),
 }
 
@@ -323,31 +323,43 @@ impl<'a> Lending<'a> {
     }
 }
 
-/// A video's picture as FFmpeg decodes most videos (NV12), lent for the length of a call:
-/// every pixel's brightness, a byte each, and the colour of each square of four pixels, its Cb
-/// and Cr bytes side by side, in a plane half the width and half the height (rounded up, so an
-/// odd side's edge has samples of its own). Each plane's rows follow one another with nothing
-/// between. [`Colours`] says how they stand for red, green and blue.
+/// A video's 4:2:0 picture from FFmpeg, lent for the length of a call: every pixel's
+/// brightness, a byte each, and one Cb and one Cr byte for each square of four pixels.
+/// The chroma planes are half the width and half the height, rounded up. Rows have no
+/// padding. [`Colours`] says how the bytes stand for red, green and blue.
 pub struct Planes<'a> {
     pub width: u32,
     pub height: u32,
     /// `width` bytes a row.
     pub luma: &'a [u8],
     /// [`Planes::chroma_row`] bytes a row, `ceil(height / 2)` rows.
-    pub chroma: &'a [u8],
+    pub chroma: Chroma<'a>,
     pub colours: Colours,
 }
 
+/// How the Cb and Cr bytes are laid out.
+#[derive(Clone, Copy)]
+pub enum Chroma<'a> {
+    /// NV12, with a Cb byte followed by a Cr byte for each sample.
+    Interleaved(&'a [u8]),
+    /// YUV420P, with all Cb bytes followed by all Cr bytes.
+    Separate { cb: &'a [u8], cr: &'a [u8] },
+}
+
 impl Planes<'_> {
-    /// The bytes a picture of this size takes: both planes.
+    /// The bytes a picture of this size takes, with either chroma layout.
     pub fn bytes(width: u32, height: u32) -> usize {
         let (cw, ch) = (width.div_ceil(2) as usize, height.div_ceil(2) as usize);
         width as usize * height as usize + cw * ch * 2
     }
 
-    /// How many bytes each row of the colour plane takes: `2 * ceil(width / 2)`.
+    /// How many bytes each row of a chroma plane takes.
     pub fn chroma_row(&self) -> usize {
-        self.width.div_ceil(2) as usize * 2
+        self.width.div_ceil(2) as usize
+            * match self.chroma {
+                Chroma::Interleaved(_) => 2,
+                Chroma::Separate { .. } => 1,
+            }
     }
 }
 
@@ -1705,12 +1717,24 @@ mod tests {
                     let sums = sp_render::YuvColours { matrix, full_range: planes.colours.full_range };
                     let (w, h) = (planes.width as usize, planes.height as usize);
                     assert_eq!(planes.luma.len(), w * h);
-                    assert_eq!(planes.chroma.len(), planes.chroma_row() * h.div_ceil(2));
+                    let chroma_row = planes.chroma_row();
+                    let plane_len = chroma_row * h.div_ceil(2);
+                    match planes.chroma {
+                        Chroma::Interleaved(bytes) => assert_eq!(bytes.len(), plane_len),
+                        Chroma::Separate { cb, cr } => assert_eq!((cb.len(), cr.len()), (plane_len, plane_len)),
+                    }
                     let rgb = (0..h)
                         .flat_map(|y| (0..w).map(move |x| (x, y)))
                         .map(|(x, y)| {
-                            let at = y / 2 * planes.chroma_row() + x / 2 * 2;
-                            sums.rgb(planes.luma[y * w + x], planes.chroma[at], planes.chroma[at + 1])
+                            let row = y / 2 * chroma_row;
+                            let (cb, cr) = match planes.chroma {
+                                Chroma::Interleaved(bytes) => {
+                                    let at = row + x / 2 * 2;
+                                    (bytes[at], bytes[at + 1])
+                                }
+                                Chroma::Separate { cb, cr } => (cb[row + x / 2], cr[row + x / 2]),
+                            };
+                            sums.rgb(planes.luma[y * w + x], cb, cr)
                         })
                         .collect();
                     (planes.width, planes.height, rgb, Some(planes.colours))

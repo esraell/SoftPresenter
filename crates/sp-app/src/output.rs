@@ -2268,7 +2268,7 @@ fn copied(lent: &sp_video::Lent<'_>) -> Option<Picture> {
 
 /// The picture a playing video lends, sent into its texture on the GPU (made, or made again for
 /// another size), to draw as the media: four-byte pixels as they are, a copy where that can't be
-/// done, or a video's two planes, which the GPU turns into colours.
+/// done, or a video's planes, which the GPU turns into colours.
 fn into_texture(
     lending: sp_video::Lending<'_>,
     painter: &mut Painter,
@@ -2305,7 +2305,7 @@ fn into_texture(
         .or_else(|| copied(lent))
 }
 
-/// A video's two planes, sent to the GPU, which turns them into colours in the moving picture's
+/// A video's planes, sent to the GPU, which turns them into colours in the moving picture's
 /// texture (made, or made again for another size). `None` when it could not be done (planes
 /// too large for a texture, which FFmpeg is never asked for). How long a new texture took to
 /// make is put in `making`.
@@ -2329,7 +2329,10 @@ fn planes_into_texture(
         height,
         luma: planes.luma,
         luma_row: width as usize,
-        chroma: planes.chroma,
+        chroma: match planes.chroma {
+            sp_video::Chroma::Interleaved(bytes) => sp_render::YuvChroma::Interleaved(bytes),
+            sp_video::Chroma::Separate { cb, cr } => sp_render::YuvChroma::Separate { cb, cr },
+        },
         chroma_row: planes.chroma_row(),
         colours: yuv_colours(planes.colours),
     };

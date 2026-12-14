@@ -992,12 +992,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   round where its pictures do. The last picture's stand while such a pass is started counts as
   repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does (the
   stand as a video with a start point goes round to it doesn't yet).
-  A video FFmpeg plays behind the words comes as the decoder's own two
-  planes (brightness, and colour at a quarter of the pixels), which the GPU turns into colours,
-  in the standard and range the video names (BT.601 and limited range where it names none, as
-  FFmpeg takes it): the processor no longer converts every pixel, and a third of the bytes cross
-  from FFmpeg to the app. A video with clear parts, of RGB pixels, or with colour at more than a
-  quarter of the pixels comes as RGBA, converted by FFmpeg, as before; so does a video in a box
+  A video FFmpeg plays behind the words can come as planes (brightness, and colour at a
+  quarter of the pixels). When FFmpeg is asked to decode on the graphics chip it hands over
+  two planes (NV12). When it runs without the chip's decoder, as on Linux, it keeps the three
+  separate planes of 8-bit video in YUV420P or YUVJ420P. The GPU turns either layout into
+  colours in the standard and range the video names (BT.601 and limited range where it names
+  none, as FFmpeg takes it), and about three eighths as many bytes cross from FFmpeg to the app
+  as for RGBA. A video with clear parts, of RGB pixels, or with colour at more than a quarter
+  of the pixels comes as RGBA, converted by FFmpeg, as before; so does a video in a box
   on a slide or on the Announcements layer. Nothing waits for FFmpeg: a video it plays is opened
   on a thread of the video's own, which asks FFmpeg what the video is, opens the sound output
   and starts FFmpeg (once, for opening, looping and playing), and carries out what is asked of

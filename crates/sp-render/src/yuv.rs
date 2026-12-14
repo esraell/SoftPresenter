@@ -1,4 +1,4 @@
-//! A video's picture as the decoder makes it, in two planes (NV12, as FFmpeg gives most videos),
+//! A video's picture in two (NV12) or three (YUV420P) planes,
 //! turned into red, green and blue on the GPU: every pixel's brightness, a byte each, and its
 //! colour, two bytes for each square of four pixels. That is three eighths of the bytes of
 //! four-byte pixels to move, and the conversion, which the processor used to do for every pixel
@@ -84,7 +84,7 @@ impl YuvColours {
     }
 }
 
-/// A video's picture in two planes, lent to be sent to the GPU (see
+/// A video's picture in 4:2:0 planes, lent to be sent to the GPU (see
 /// [`Painter::show_planes`](crate::Painter::show_planes)).
 #[derive(Clone, Copy, Debug)]
 pub struct YuvPlanes<'a> {
@@ -93,12 +93,18 @@ pub struct YuvPlanes<'a> {
     /// Each pixel's brightness, a byte each, each row starting `luma_row` bytes after the last.
     pub luma: &'a [u8],
     pub luma_row: usize,
-    /// The colour of each square of four pixels, its Cb and Cr bytes side by side: half the
-    /// width and half the height, rounded up (see [`YuvPlanes::chroma_size`]), each row
-    /// starting `chroma_row` bytes after the last.
-    pub chroma: &'a [u8],
+    /// The colour of each square of four pixels: half the width and half the height, rounded
+    /// up (see [`YuvPlanes::chroma_size`]), each row starting `chroma_row` bytes after the last.
+    pub chroma: YuvChroma<'a>,
     pub chroma_row: usize,
     pub colours: YuvColours,
+}
+
+/// Cb and Cr bytes in one interleaved plane or two separate planes.
+#[derive(Clone, Copy, Debug)]
+pub enum YuvChroma<'a> {
+    Interleaved(&'a [u8]),
+    Separate { cb: &'a [u8], cr: &'a [u8] },
 }
 
 impl YuvPlanes<'_> {
@@ -108,11 +114,15 @@ impl YuvPlanes<'_> {
         (width.div_ceil(2), height.div_ceil(2))
     }
 
-    /// True when both planes have the bytes their sizes need.
+    /// True when all planes have the bytes their sizes need.
     fn hold(&self) -> bool {
         let (cw, ch) = Self::chroma_size(self.width, self.height);
+        let holds_chroma = |size, len| plane_holds(cw, ch, size, len, self.chroma_row);
         plane_holds(self.width, self.height, 1, self.luma.len(), self.luma_row)
-            && plane_holds(cw, ch, 2, self.chroma.len(), self.chroma_row)
+            && match self.chroma {
+                YuvChroma::Interleaved(bytes) => holds_chroma(2, bytes.len()),
+                YuvChroma::Separate { cb, cr } => holds_chroma(1, cb.len()) && holds_chroma(1, cr.len()),
+            }
     }
 }
 
@@ -135,12 +145,14 @@ struct Colours {
     red: vec4<f32>,
     green: vec4<f32>,
     blue: vec4<f32>,
+    separate_chroma: u32,
 }
 
 @group(0) @binding(0) var luma: texture_2d<f32>;
 @group(0) @binding(1) var chroma: texture_2d<f32>;
 @group(0) @binding(2) var dest: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(3) var<uniform> colours: Colours;
+@group(0) @binding(4) var cr: texture_2d<f32>;
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -150,7 +162,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // Each colour sample is used for its square of four pixels as it is, as FFmpeg's own
     // converter uses it.
-    let colour = textureLoad(chroma, id.xy / 2u, 0).rg;
+    let sample_at = id.xy / 2u;
+    var colour = textureLoad(chroma, sample_at, 0).rg;
+    if (colours.separate_chroma != 0u) {
+        colour.y = textureLoad(cr, sample_at, 0).r;
+    }
     let pixel = vec4<f32>(textureLoad(luma, id.xy, 0).r, colour, 1.0);
     let rgb = vec3<f32>(dot(colours.red, pixel), dot(colours.green, pixel), dot(colours.blue, pixel));
     textureStore(dest, id.xy, vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
@@ -158,22 +174,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 ";
 
 /// The compute pass that turns a video's planes into a moving picture's pixels, with the
-/// textures the planes are sent into (kept from picture to picture, made again for another
-/// size) and the colours' rows.
+/// textures the planes are sent into (kept from picture to picture of the same size and layout)
+/// and the colours' rows.
 pub(crate) struct ToColours {
     pipeline: wgpu::ComputePipeline,
     uniform: wgpu::Buffer,
-    /// The colours whose rows the uniform holds.
-    written: Option<YuvColours>,
+    /// The colours and chroma layout the uniform holds.
+    written: Option<(YuvColours, bool)>,
     planes: Option<PlaneTextures>,
     /// Where the time of the last picture turned went (see [`PlanesWork`]).
     pub(crate) work: PlanesWork,
 }
 
 /// Where the time went sending a video's planes to the GPU and turning them into colours, for
-/// one picture: making the textures the planes go into (only for the first picture of a size),
+/// one picture: making the textures the planes go into (when the size or layout changes),
 /// handing the GPU's queue their bytes, and handing it the pass that turns them into colours,
-/// step by step: the colours' rows (only when they change, so for a video's first picture),
+/// step by step: the colours' rows and layout flag (only when either changes),
 /// what the pass reads and writes (the textures' views and their binding), recording the pass,
 /// and handing it over. Each is a call into the graphics library that shares its locks with
 /// the other threads that draw, so one that was held says which call waited.
@@ -191,10 +207,11 @@ struct PlaneTextures {
     size: (u32, u32),
     luma: wgpu::Texture,
     chroma: wgpu::Texture,
+    cr: Option<wgpu::Texture>,
 }
 
 impl PlaneTextures {
-    fn new(device: &wgpu::Device, width: u32, height: u32) -> PlaneTextures {
+    fn new(device: &wgpu::Device, width: u32, height: u32, separate_chroma: bool) -> PlaneTextures {
         let plane = |label, width, height, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -208,10 +225,12 @@ impl PlaneTextures {
             })
         };
         let (cw, ch) = YuvPlanes::chroma_size(width, height);
+        let chroma_format = if separate_chroma { wgpu::TextureFormat::R8Unorm } else { wgpu::TextureFormat::Rg8Unorm };
         PlaneTextures {
             size: (width, height),
             luma: plane("sp-render video brightness", width, height, wgpu::TextureFormat::R8Unorm),
-            chroma: plane("sp-render video colour", cw, ch, wgpu::TextureFormat::Rg8Unorm),
+            chroma: plane("sp-render video colour", cw, ch, chroma_format),
+            cr: separate_chroma.then(|| plane("sp-render video Cr", cw, ch, wgpu::TextureFormat::R8Unorm)),
         }
     }
 }
@@ -232,7 +251,7 @@ impl ToColours {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sp-render video colours"),
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -254,8 +273,10 @@ impl ToColours {
             return false;
         }
         let began = std::time::Instant::now();
-        if self.planes.as_ref().is_none_or(|kept| kept.size != (width, height)) {
-            self.planes = Some(PlaneTextures::new(device, width, height));
+        let separate_chroma = matches!(planes.chroma, YuvChroma::Separate { .. });
+        if self.planes.as_ref().is_none_or(|kept| kept.size != (width, height) || kept.cr.is_some() != separate_chroma)
+        {
+            self.planes = Some(PlaneTextures::new(device, width, height, separate_chroma));
         }
         let made = began.elapsed();
         let Some(textures) = self.planes.as_ref() else { return false };
@@ -268,17 +289,33 @@ impl ToColours {
             );
         };
         send(&textures.luma, planes.luma, planes.luma_row);
-        send(&textures.chroma, planes.chroma, planes.chroma_row);
+        match planes.chroma {
+            YuvChroma::Interleaved(bytes) => send(&textures.chroma, bytes, planes.chroma_row),
+            YuvChroma::Separate { cb, cr } => {
+                send(&textures.chroma, cb, planes.chroma_row);
+                let Some(texture) = &textures.cr else { return false };
+                send(texture, cr, planes.chroma_row);
+            }
+        }
         let sent = began.elapsed();
-        if self.written != Some(planes.colours) {
-            let bytes: Vec<u8> =
-                planes.colours.rows().as_flattened().iter().flat_map(|word| word.to_le_bytes()).collect();
+        let settings = (planes.colours, separate_chroma);
+        if self.written != Some(settings) {
+            // Three rows and the layout flag, padded to the uniform's 16-byte alignment.
+            let bytes: Vec<u8> = planes
+                .colours
+                .rows()
+                .as_flattened()
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .chain([u32::from(separate_chroma), 0, 0, 0].into_iter().flat_map(u32::to_le_bytes))
+                .collect();
             queue.write_buffer(&self.uniform, 0, &bytes);
-            self.written = Some(planes.colours);
+            self.written = Some(settings);
         }
         let coloured = began.elapsed();
         let view = |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (luma, chroma, to) = (view(&textures.luma), view(&textures.chroma), view(dest));
+        let cr = textures.cr.as_ref().map(view);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sp-render video colours"),
             layout: &self.pipeline.get_bind_group_layout(0),
@@ -287,6 +324,11 @@ impl ToColours {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&chroma) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&to) },
                 wgpu::BindGroupEntry { binding: 3, resource: self.uniform.as_entire_binding() },
+                // The shader only reads this binding for separate chroma.
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(cr.as_ref().unwrap_or(&luma)),
+                },
             ],
         });
         let bound = began.elapsed();
@@ -388,11 +430,18 @@ mod tests {
     fn planes_must_hold_their_sizes_bytes() {
         let colours = YuvColours { matrix: YuvMatrix::Bt709, full_range: false };
         let (luma, chroma) = (vec![0u8; 5 * 3], vec![0u8; 6 * 2]);
-        let planes =
-            YuvPlanes { width: 5, height: 3, luma: &luma, luma_row: 5, chroma: &chroma, chroma_row: 6, colours };
+        let planes = YuvPlanes {
+            width: 5,
+            height: 3,
+            luma: &luma,
+            luma_row: 5,
+            chroma: YuvChroma::Interleaved(&chroma),
+            chroma_row: 6,
+            colours,
+        };
         assert_eq!(YuvPlanes::chroma_size(5, 3), (3, 2), "an odd side's edge has a sample of its own");
         assert!(planes.hold());
-        assert!(!YuvPlanes { chroma: &chroma[..11], ..planes }.hold(), "a colour byte short");
+        assert!(!YuvPlanes { chroma: YuvChroma::Interleaved(&chroma[..11]), ..planes }.hold(), "a colour byte short");
         assert!(!YuvPlanes { chroma_row: 4, ..planes }.hold(), "colour rows too short for three samples");
         assert!(!YuvPlanes { luma: &luma[..14], ..planes }.hold(), "a brightness byte short");
         assert!(
@@ -400,5 +449,10 @@ mod tests {
             "longer rows, the last only its pixels"
         );
         assert!(!YuvPlanes { width: 0, ..planes }.hold());
+        let (cb, cr) = chroma.split_at(6);
+        let planar = YuvPlanes { chroma: YuvChroma::Separate { cb, cr }, chroma_row: 3, ..planes };
+        assert!(planar.hold());
+        assert!(!YuvPlanes { chroma: YuvChroma::Separate { cb: &cb[..5], cr }, ..planar }.hold());
+        assert!(!YuvPlanes { chroma: YuvChroma::Separate { cb, cr: &cr[..5] }, ..planar }.hold());
     }
 }

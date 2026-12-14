@@ -8,7 +8,7 @@ use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene,
 
 use crate::picture::{clear_pixels, rows_hold};
 use crate::yuv::ToColours;
-use crate::{Picture, PixelOrder, YuvColours, YuvMatrix, YuvPlanes};
+use crate::{Picture, PixelOrder, YuvChroma, YuvColours, YuvMatrix, YuvPlanes};
 
 /// Paints scenes into GPU textures. One per thread that draws.
 pub struct Painter {
@@ -20,7 +20,7 @@ pub struct Painter {
     /// Copies a BGRA texture that is already on the GPU into a moving picture's: made the first
     /// time one is shown, or by [`Painter::prepare_texture_copy`].
     swizzle: Option<Swizzle>,
-    /// Turns a video's two planes into a moving picture's pixels: made the first time a video
+    /// Turns a video's planes into a moving picture's pixels: made the first time a video
     /// is shown that way, or by [`Painter::prepare_video`].
     to_colours: Option<ToColours>,
     /// Textures [`Painter::show_texture`] sent to the GPU that it may not have finished with,
@@ -410,7 +410,7 @@ impl Painter {
         true
     }
 
-    /// Sends a moving picture its new pixels as a video's two planes (see [`YuvPlanes`]), which
+    /// Sends a moving picture its new pixels as a video's planes (see [`YuvPlanes`]), which
     /// the GPU turns into colours: the moving picture must have the planes' size and have been
     /// made for [`PixelOrder::Rgba`] (the GPU writes red first, so the picture is the very bytes
     /// [`Painter::show_rows`] would have sent had the processor turned them into colours, and is
@@ -465,13 +465,20 @@ impl Painter {
         let Some(moving) = self.moving_picture(device, width, height, PixelOrder::Rgba) else { return Ok(()) };
         let (cw, ch) = YuvPlanes::chroma_size(width, height);
         let (luma, chroma) = (vec![16u8; width as usize * height as usize], vec![128u8; cw as usize * ch as usize * 2]);
+        // Warm the layout used for most FFmpeg videos on this platform.
+        let (chroma, chroma_row) = if cfg!(any(target_os = "macos", windows)) {
+            (YuvChroma::Interleaved(&chroma), cw as usize * 2)
+        } else {
+            let (cb, cr) = chroma.split_at(chroma.len() / 2);
+            (YuvChroma::Separate { cb, cr }, cw as usize)
+        };
         let planes = YuvPlanes {
             width,
             height,
             luma: &luma,
             luma_row: width as usize,
-            chroma: &chroma,
-            chroma_row: cw as usize * 2,
+            chroma,
+            chroma_row,
             colours: YuvColours { matrix: YuvMatrix::Bt709, full_range: false },
         };
         self.show_planes(device, queue, &moving, &planes);

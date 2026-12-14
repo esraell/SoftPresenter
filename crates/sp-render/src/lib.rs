@@ -50,4 +50,4 @@ pub(crate) fn testing_aid(name: &str) -> Option<String> {
     if test_copy { std::env::var(name).ok() } else { None }
 }
 pub use vello::wgpu;
-pub use yuv::{PlanesWork, YuvColours, YuvMatrix, YuvPlanes};
+pub use yuv::{PlanesWork, YuvChroma, YuvColours, YuvMatrix, YuvPlanes};
