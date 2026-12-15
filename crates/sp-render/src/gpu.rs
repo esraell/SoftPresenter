@@ -167,7 +167,7 @@ pub struct MovingPicture {
 struct KeptMoving {
     image: ImageData,
     held: Weak<()>,
-    /// True once it has been painted, from when on the renderer keeps a copy of `image` too.
+    /// True once the GPU renderer has painted it and keeps a copy of `image` too.
     painted: bool,
     /// How many times its pixels have changed, by the painter's own count of all such changes.
     version: u64,
@@ -175,6 +175,25 @@ struct KeptMoving {
     /// video's picture sent as rows, a fade's side painted on the processor. `None` when they
     /// are only in the texture.
     pixels: Option<Arc<vello_cpu::Pixmap>>,
+}
+
+impl KeptMoving {
+    fn still_used(&mut self, scene: &Scene, painted_by_renderer: bool) -> bool {
+        if scene
+            .encoding()
+            .resources
+            .patches
+            .iter()
+            .any(|patch| matches!(patch, Patch::Image { image, .. } if image.data.id() == self.image.data.id()))
+        {
+            self.painted |= painted_by_renderer;
+            return true;
+        }
+        // The list here, the GPU renderer once it has painted the picture, and each kept
+        // scene that draws it can hold a copy. Should the renderer give away its place in
+        // the atlas, the last scene holding the picture can lose it early.
+        self.held.strong_count() != 0 || self.image.data.strong_count() > 1 + usize::from(self.painted)
+    }
 }
 
 impl MovingPicture {
@@ -728,33 +747,14 @@ impl Painter {
     /// more. One is kept while more pixels may come for it, and then while any scene drawn
     /// with it is kept (the picture a fade starts from, say), so that scene goes on showing
     /// the pixels sent last.
-    fn forget_unused_moving_pictures(&mut self, painted: &Scene) {
-        if self.moving.is_empty() {
-            return;
-        }
-        let in_scene =
-            |image: &ImageData| {
-                painted.encoding().resources.patches.iter().any(
-                    |patch| matches!(patch, Patch::Image { image: drawn, .. } if drawn.data.id() == image.data.id()),
-                )
-            };
+    fn forget_unused_moving_pictures(&mut self, scene: &Scene, painted_by_renderer: bool) {
         let renderer = &mut self.renderer;
         self.moving.retain_mut(|kept| {
-            if in_scene(&kept.image) {
-                kept.painted = true;
-                return true;
-            }
-            // Who holds the picture, now that the scene just painted isn't drawn with it: the
-            // list here, the renderer once it has painted it (it remembers every picture it
-            // has a place for), and each scene kept that is drawn with it. Should the
-            // renderer have given the place away, a last scene loses its picture early and
-            // shows it clear; nothing worse.
-            let unused =
-                kept.held.strong_count() == 0 && kept.image.data.strong_count() <= 1 + usize::from(kept.painted);
-            if unused {
+            let still_used = kept.still_used(scene, painted_by_renderer);
+            if !still_used {
                 renderer.override_image(&kept.image, None);
             }
-            !unused
+            still_used
         });
     }
 
@@ -815,7 +815,7 @@ impl Painter {
         self.paints += 1;
         self.retire_finished();
         if self.paint_with_processor(queue, scene, target, w, h, base_color == Color::TRANSPARENT).is_some() {
-            self.forget_unused_moving_pictures(scene);
+            self.forget_unused_moving_pictures(scene, false);
             return Ok(());
         }
         self.paint_with_renderer(device, queue, scene, target, w, h, base_color)
@@ -850,11 +850,11 @@ impl Painter {
                 &vello::kurbo::Rect::new(0.0, 0.0, 1.0, 1.0),
             );
             let done = self.renderer.render_to_texture(device, queue, &padded, target, &params);
-            self.forget_unused_moving_pictures(scene);
+            self.forget_unused_moving_pictures(scene, true);
             return done.map_err(PaintError::from);
         }
         let done = self.renderer.render_to_texture(device, queue, scene, target, &params);
-        self.forget_unused_moving_pictures(scene);
+        self.forget_unused_moving_pictures(scene, true);
         done.map_err(PaintError::from)
     }
 
@@ -1211,7 +1211,7 @@ impl Painter {
         self.paints += 1;
         self.retire_finished();
         if let Some(painted) = self.paint_with_processor(queue, scene, &view, w, h, transparent) {
-            self.forget_unused_moving_pictures(scene);
+            self.forget_unused_moving_pictures(scene, false);
             self.renderer.mark_override_image_dirty(&into.picture.image);
             self.moved(&into.picture.image, Some(painted.pixmap().clone()));
             return Ok(());
@@ -1293,6 +1293,32 @@ impl Painter {
 mod tests {
     use super::*;
     use wgpu::{AdapterInfo, Backend, DeviceType};
+
+    #[test]
+    fn a_processor_painted_moving_picture_stays_while_a_scene_holds_it() {
+        let mut kept = KeptMoving {
+            image: ImageData {
+                data: clear_pixels(1, 1).unwrap(),
+                format: PixelOrder::Rgba.format(),
+                alpha_type: ImageAlphaType::Alpha,
+                width: 1,
+                height: 1,
+            },
+            held: Weak::new(),
+            painted: false,
+            version: 0,
+            pixels: None,
+        };
+        let mut fade_start = Scene::new();
+        fade_start.draw_image(&kept.image, vello::kurbo::Affine::IDENTITY);
+        assert!(kept.still_used(&fade_start, false));
+        assert!(!kept.painted);
+
+        let next_slide = Scene::new();
+        assert!(kept.still_used(&next_slide, false));
+        drop(fade_start);
+        assert!(!kept.still_used(&next_slide, false));
+    }
 
     /// The Metal text of a compute shader, as the graphics library writes it for a Mac with
     /// macOS 11 (Metal's language 2.3), with or without the attribute that says how many

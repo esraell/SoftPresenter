@@ -5567,9 +5567,18 @@ fn a_copy_paints_its_slides_where_the_suite_asks() {
         wait_for_log(&run, 0, said, Duration::from_secs(60));
     }
     let quitted = copy.quit();
-    // (Left to itself, whichever this computer's own graphics ask for.)
-    if asked.as_deref().is_some_and(|asked| asked != "processor") {
+    if asked.as_deref() != Some("processor") {
         assert!(!quitted.log.contains(said), "the copy paints on the processor{}", run.context());
+    }
+    if asked.is_none() {
+        assert!(
+            !quitted
+                .log
+                .lines()
+                .any(|line| line.contains("[gpu] ") && line.ends_with("; slides are painted on the processor)")),
+            "the copy chose the processor painter by default{}",
+            run.context()
+        );
     }
     quitted.assert_clean(&run);
 }

@@ -33,4 +33,6 @@ unchanged. The copy compiles Vello's shaders with bounds checks, which Vello lea
 On a Raspberry Pi the slides are painted on the processor, by `vello_cpu` 0.2.0 (with
 `vello_common` and `glifo`, which it is built on): the same project's renderer that needs no
 GPU, under the same two licences. They are the published crates, unchanged, and are built into
-the app on every platform (the user interface's library already brought them in).
+the app on every platform. The user interface's library already built `vello_cpu` and
+`vello_common`. Enabling `vello_cpu`'s `text` feature builds `glifo` on every platform.
+Previously, `glifo` was listed in the lock file and was never compiled.
