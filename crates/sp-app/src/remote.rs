@@ -852,6 +852,27 @@ impl Remote {
         Some((phone, connected))
     }
 
+    /// Whether a phone holds the room now, and which: the room phone, while a page of it is
+    /// connected or it was last here less than [`ROOM_HELD_FOR`] ago (a locked phone lets its
+    /// connection go within seconds, and is still the one running the room). Never a phone not
+    /// heard from since this copy started: a box started overnight is nobody's.
+    pub fn room_hold(&self, now: Instant) -> Option<(auth::Device, RoomHold)> {
+        let shared = self.shared()?;
+        let (phone, connected) = self.room_phone()?;
+        if connected {
+            shared.room_present(&phone.id, now);
+        }
+        let hold = room_hold(connected, shared.room_last(&phone.id), now)?;
+        Some((phone, hold))
+    }
+
+    /// Closes the room's code, if one is drawn.
+    pub fn close_room(&self) {
+        if let Some(shared) = self.shared() {
+            shared.close_room();
+        }
+    }
+
     /// Whether a room code is drawn now, and not being used this moment.
     pub fn room_open(&self) -> bool {
         self.shared().is_some_and(|shared| shared.room_code().is_some())
@@ -1155,6 +1176,27 @@ fn role_sentence(role: Role) -> &'static str {
     }
 }
 
+/// How long the room phone holds the room after its last page went: a phone put down locked is
+/// still the one running the room, and the TV stays black for it, not back on the code to scan.
+pub const ROOM_HELD_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// How a phone holds the room: a page of it is connected, or it has been away this long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomHold {
+    Connected,
+    Away(Duration),
+}
+
+/// Whether the room phone holds the room: `connected` (a page of it is), or last here (`last`)
+/// less than [`ROOM_HELD_FOR`] before `now`.
+fn room_hold(connected: bool, last: Option<Instant>, now: Instant) -> Option<RoomHold> {
+    if connected {
+        return Some(RoomHold::Connected);
+    }
+    let away = now.saturating_duration_since(last?);
+    (away < ROOM_HELD_FOR).then_some(RoomHold::Away(away))
+}
+
 /// Whether a phone can join the room now, and if not, why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RoomDoor {
@@ -1188,8 +1230,21 @@ fn join_url(scheme: &str, ip: IpAddr, port: u16, code: &str) -> String {
 /// What `sp remote room` (the words after `room`) says: a code drawn and the address to open
 /// with it (`open`), the room phone and whether it is connected (`status`, never its token nor
 /// the code), or the room phone forgotten (`release`); the same as JSON.
-fn room_status_reply(open: bool, phone: Option<(auth::Device, bool)>, now: u64) -> Reply {
-    let code = if open {
+fn room_status_reply(open: bool, phone: Option<(auth::Device, bool)>, held: Option<RoomHold>, now: u64) -> Reply {
+    let name = phone.as_ref().map_or("", |(device, _)| device.name.as_str());
+    let held_said = held.map(|hold| match hold {
+        RoomHold::Connected => tf("remote.room.held_connected", "Held by {name} (connected).", &[("name", name)]),
+        RoomHold::Away(away) => tn(
+            "remote.room.held_away",
+            away.as_secs() / 60,
+            "Held by {name}, away for {n} minute.",
+            "Held by {name}, away for {n} minutes.",
+            &[("name", name)],
+        ),
+    });
+    let code = if let Some(held) = &held_said {
+        held.as_str()
+    } else if open {
         t("remote.room.open", "A room code is drawn: a phone may join while nothing is on the screens.")
     } else {
         t("remote.room.closed", "No room code is drawn: sp remote room open.")
@@ -1222,7 +1277,11 @@ fn room_status_reply(open: bool, phone: Option<(auth::Device, bool)>, now: u64) 
             "ip": device.ip,
         })
     });
-    Reply::with(lines.join("\n"), serde_json::json!({"open": open, "phone": phone}))
+    let held = held.map(|hold| match hold {
+        RoomHold::Connected => serde_json::json!({"connected": true}),
+        RoomHold::Away(away) => serde_json::json!({"connected": false, "away_seconds": away.as_secs()}),
+    });
+    Reply::with(lines.join("\n"), serde_json::json!({"open": open, "phone": phone, "held": held}))
 }
 
 /// How `sp remote room` is said.
@@ -1481,7 +1540,10 @@ impl crate::App {
                 Ok(Reply::with(said, serde_json::json!({"url": url})))
             }
             ["status"] | [] => {
-                Ok(room_status_reply(self.remote.room_open(), self.remote.room_phone(), auth::now_seconds()))
+                // Only a copy that runs its screens only is held by its phone.
+                let held = crate::screens_only::on().then(|| self.remote.room_hold(Instant::now())).flatten();
+                let held = held.map(|(_, hold)| hold);
+                Ok(room_status_reply(self.remote.room_open(), self.remote.room_phone(), held, auth::now_seconds()))
             }
             ["release"] => Ok(match self.remote.release_room() {
                 Some(id) => Reply::with(
@@ -2500,6 +2562,37 @@ mod tests {
     }
 
     #[test]
+    fn the_room_phone_holds_the_room_while_connected_and_for_ten_minutes_after() {
+        let t0 = Instant::now();
+        let minutes = |n: u64| Duration::from_secs(60 * n);
+        // Never here since the start: nobody's, though a room phone is remembered.
+        assert_eq!(room_hold(false, None, t0), None);
+        assert_eq!(room_hold(true, None, t0), Some(RoomHold::Connected));
+        assert_eq!(room_hold(true, Some(t0), t0 + minutes(60)), Some(RoomHold::Connected));
+        // Away: held for ten minutes, then not.
+        assert_eq!(room_hold(false, Some(t0), t0 + minutes(4)), Some(RoomHold::Away(minutes(4))));
+        assert!(room_hold(false, Some(t0), t0 + ROOM_HELD_FOR - Duration::from_secs(1)).is_some());
+        assert_eq!(room_hold(false, Some(t0), t0 + ROOM_HELD_FOR), None);
+        // What `sp remote room` says of each.
+        let phone = || {
+            let device = auth::Device {
+                id: "room1".to_owned(),
+                name: "Safari on an iPhone".to_owned(),
+                token: "ab".repeat(32),
+                first_seen: 1_795_000_000,
+                last_seen: 1_795_000_100,
+                ip: "192.168.1.20".to_owned(),
+                role: Role::Room,
+            };
+            Some((device, false))
+        };
+        let said = |held| with_language(Language::English, || room_status_reply(false, phone(), held, 0)).text;
+        assert!(said(Some(RoomHold::Connected)).starts_with("Held by Safari on an iPhone (connected)."));
+        assert!(said(Some(RoomHold::Away(minutes(4)))).starts_with("Held by Safari on an iPhone, away for 4 minutes."));
+        assert!(said(None).starts_with("No room code is drawn"));
+    }
+
+    #[test]
     fn remote_room_open_gives_the_address_to_join_and_asking_again_draws_nothing() {
         let mut trial = Trial::new("room-open");
         let off = with_language(Language::English, || trial.remote.open_room()).expect_err("off");
@@ -2579,7 +2672,7 @@ mod tests {
         let mut trial = Trial::new("room-release");
         trial.on();
         let now = auth::now_seconds();
-        let english = |open, phone| with_language(Language::English, || room_status_reply(open, phone, now));
+        let english = |open, phone| with_language(Language::English, || room_status_reply(open, phone, None, now));
         // Nothing yet: no code, no phone.
         let none = english(trial.remote.room_open(), trial.remote.room_phone());
         assert_eq!(none.text, "No room code is drawn: sp remote room open.\nNo room phone is remembered.");
@@ -2615,8 +2708,9 @@ mod tests {
         let connected = english(true, Some((phone.clone(), true)));
         assert!(connected.text.ends_with(&format!("Room phone {}: Safari on an iPhone, connected.", joined.id)));
         // In each language, and in English again for sp.
-        let later =
-            |language| with_language(language, || room_status_reply(true, Some((phone.clone(), false)), now + 300));
+        let later = |language| {
+            with_language(language, || room_status_reply(true, Some((phone.clone(), false)), None, now + 300))
+        };
         let in_english = later(Language::English);
         assert!(in_english.text.ends_with("last seen 5 minutes ago."), "{}", in_english.text);
         for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {

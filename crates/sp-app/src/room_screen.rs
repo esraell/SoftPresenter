@@ -185,6 +185,9 @@ fn wanted_with(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Seen {
     pub(crate) door: RoomDoor,
+    /// A phone holds the room (`Remote::room_hold`): the empty screens are black for it, with
+    /// no waiting screen, until it leaves or has been away long enough.
+    pub(crate) held: bool,
     /// The testing aid's figures (`SOFTPRESENTER_ROOM_ATTACH`).
     pub(crate) attach: Option<String>,
     pub(crate) name: String,
@@ -246,7 +249,7 @@ impl Kept {
     where
         Lan: FnOnce() -> Option<IpAddr>,
         See: FnOnce(Option<IpAddr>) -> Seen,
-        Send: FnOnce(&WaitingWords) -> bool,
+        Send: FnOnce(Option<&WaitingWords>) -> bool,
     {
         if !screens_only {
             return None;
@@ -284,6 +287,19 @@ impl Kept {
         if self.seen.as_ref() == Some(&seen) {
             return again;
         }
+        // Held by a phone: the empty screens are black. The waiting screen is taken off once,
+        // and comes back by the same road as ever when the hold ends.
+        if seen.held {
+            if self.sent.is_some() {
+                if !(look.send)(None) {
+                    return again;
+                }
+                crate::applog::event("room", "The waiting screen is off: a phone holds the room.");
+                self.sent = None;
+            }
+            self.seen = Some(seen);
+            return again;
+        }
         let code = &mut self.code;
         let code_of = |address: &str| {
             if code.as_ref().is_none_or(|(have, _)| have != address) {
@@ -302,7 +318,7 @@ impl Kept {
             Wanted::Show(words) if self.sent.as_ref() == Some(&words) => {}
             Wanted::Show(words) => {
                 crate::applog::event("room", &format!("The waiting screen: {}.", state_said(&words.state)));
-                if !(look.send)(&words) {
+                if !(look.send)(Some(&words)) {
                     return again;
                 }
                 self.last_modules = Some(words.last_modules);
@@ -326,17 +342,31 @@ impl crate::App {
         let remote = &self.remote;
         let look = Look {
             lan: crate::remote::lan_address,
-            see: |lan| Seen {
-                door: remote.room_door(lan),
-                // Testing aid: SOFTPRESENTER_ROOM_ATTACH=<six figures> has a screens-only test
-                // copy's waiting screen show them as the code to type at a main computer, which
-                // nothing else shows until attaching is built.
-                attach: crate::testing_aids::var("SOFTPRESENTER_ROOM_ATTACH"),
-                name: name_shown(&running.home_state.room_name),
-                language: crate::i18n::current(),
+            see: |lan| {
+                // A phone that holds the room leaves no code drawn; with none holding it, a
+                // box that runs its screens only draws its own, so its TV always has one to
+                // scan (after a start, and when a hold ends).
+                let held = remote.room_hold(Instant::now()).is_some();
+                if held {
+                    remote.close_room();
+                } else if remote.room_door(lan) == RoomDoor::Closed {
+                    let _ = remote.open_room();
+                }
+                Seen {
+                    // What the door is doesn't matter while the room is held.
+                    door: if held { RoomDoor::Closed } else { remote.room_door(lan) },
+                    held,
+                    // Testing aid: SOFTPRESENTER_ROOM_ATTACH=<six figures> has a screens-only test
+                    // copy's waiting screen show them as the code to type at a main computer, which
+                    // nothing else shows until attaching is built.
+                    attach: crate::testing_aids::var("SOFTPRESENTER_ROOM_ATTACH"),
+                    name: name_shown(&running.home_state.room_name),
+                    language: crate::i18n::current(),
+                }
             },
-            send: |words: &WaitingWords| {
-                output.send(crate::output::OutputMsg::Waiting(Some(Arc::new(Waiting::new(words.clone())))))
+            send: |words: Option<&WaitingWords>| {
+                let waiting = words.map(|words| Arc::new(Waiting::new(words.clone())));
+                output.send(crate::output::OutputMsg::Waiting(waiting))
             },
         };
         self.room_screen.look(screens_only, Instant::now(), output.waiting_dropped(), look)
@@ -385,10 +415,11 @@ mod tests {
         }
     }
 
-    const ADDRESS: &str = "https://192.168.1.20:4316/join/K7M2-Q9XW";
+    /// A long one: its code is a version 4 code, not the version 3 one a screen starts from.
+    const ADDRESS: &str = "https://192.168.100.200:14316/join/K7M2-Q9XW";
 
     fn seen(door: RoomDoor) -> Seen {
-        Seen { door, attach: None, name: "Hall".to_owned(), language: Language::English }
+        Seen { door, held: false, attach: None, name: "Hall".to_owned(), language: Language::English }
     }
 
     /// One look, counting what it asked for: the address on the network, what there is to
@@ -398,6 +429,8 @@ mod tests {
         lan: std::cell::Cell<u32>,
         saw: std::cell::Cell<u32>,
         sent: std::cell::RefCell<Vec<WaitingWords>>,
+        /// How many times the waiting screen was taken off.
+        cleared: std::cell::Cell<u32>,
     }
 
     impl Counted {
@@ -411,8 +444,11 @@ mod tests {
                     self.saw.set(self.saw.get() + 1);
                     see.clone()
                 },
-                send: |words: &WaitingWords| {
-                    self.sent.borrow_mut().push(words.clone());
+                send: |words: Option<&WaitingWords>| {
+                    match words {
+                        Some(words) => self.sent.borrow_mut().push(words.clone()),
+                        None => self.cleared.set(self.cleared.get() + 1),
+                    }
                     true
                 },
             };
@@ -443,6 +479,29 @@ mod tests {
             assert_eq!(counted.look(&mut kept, true, now, 0, &seen(door)), Some(now + LOOK_AGAIN));
         }
         assert_eq!(counted.counts(), (3, 3, 3));
+    }
+
+    /// A phone that holds the room has the empty screens black: the waiting screen is taken
+    /// off once, nothing more is sent while it holds, and the waiting screen is back when the
+    /// hold ends.
+    #[test]
+    fn a_held_room_has_no_waiting_screen_until_the_hold_ends() {
+        let (mut kept, counted, start) = (Kept::default(), Counted::default(), Instant::now());
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let ready = seen(open(ADDRESS));
+        let held = Seen { held: true, ..seen(RoomDoor::Closed) };
+        counted.look(&mut kept, true, at(0), 0, &ready);
+        assert_eq!((counted.sent.borrow().len(), counted.cleared.get()), (1, 0));
+        for second in 1..5 {
+            counted.look(&mut kept, true, at(second), 0, &held);
+        }
+        assert_eq!((counted.sent.borrow().len(), counted.cleared.get()), (1, 1), "taken off, once");
+        counted.look(&mut kept, true, at(5), 0, &ready);
+        assert_eq!((counted.sent.borrow().len(), counted.cleared.get()), (2, 1), "back when the hold ends");
+        // Held from the start (a phone back before the first look): nothing to take off.
+        let (mut kept, counted) = (Kept::default(), Counted::default());
+        counted.look(&mut kept, true, at(0), 0, &held);
+        assert_eq!((counted.sent.borrow().len(), counted.cleared.get()), (0, 0));
     }
 
     /// A look costs next to nothing while nothing changed: at most one a second, the address
