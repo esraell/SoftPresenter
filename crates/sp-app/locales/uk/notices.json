@@ -109,7 +109,6 @@
   "notices.song.not_saved": "{file}: не вдалося зберегти ({error}).",
   "notices.import.empty_folder": "{folder}: у цій папці немає пісень",
   "notices.import.no_slides": "{file}: слайдів не знайдено",
-  "notices.import.no_slides_reason": "слайдів не знайдено",
   "notices.bundle.unread_entry": "{name} (не вдалося прочитати: {error})",
   "notices.bundle.none_read_more": "Не вдалося прочитати жодної пісні з {name}: {list} і ще {more}.",
   "notices.bundle.none_read": "Не вдалося прочитати жодної пісні з {name}: {list}.",

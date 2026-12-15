@@ -127,16 +127,9 @@ fn load_library_by(paths: &[PathBuf], readers: usize) -> (Vec<Loaded>, Vec<Unrea
     let mut songs = Vec::new();
     let mut unreadable = Vec::new();
     for (path, read) in paths.iter().zip(in_order(paths, readers, |path| read_song(path, true))) {
-        let read = read.map_err(|why| why.words()).and_then(|loaded| {
-            if loaded.song.slide_count() == 0 {
-                Err(t("notices.import.no_slides_reason", "no slides found").to_owned())
-            } else {
-                Ok(loaded)
-            }
-        });
         match read {
             Ok(loaded) => songs.push(loaded),
-            Err(reason) => unreadable.push(Unreadable::of(path, reason)),
+            Err(reason) => unreadable.push(Unreadable::of(path, reason.words())),
         }
     }
     (songs, unreadable)
@@ -1060,7 +1053,7 @@ fn load_one(path: &Path, songs: &mut Vec<Loaded>, problems: &mut Vec<String>) {
         Ok(song) => song,
         Err(reason) => return problems.push(format!("{}: {reason}", path.display())),
     };
-    if song.slide_count() == 0 {
+    if !is_song_file(path) && song.slide_count() == 0 {
         return problems.push(tf(
             "notices.import.no_slides",
             "{file}: no slides found",
@@ -1175,6 +1168,44 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_ndi_pulpit_file_loads_without_slides() {
+        let dir = TempDir::new("empty-presentation-file");
+        let path = dir.write(
+            "dd0cda94-fa34-4def-afbb-d02f75691323.sppres",
+            br#"{
+      "format": "softpresenter-presentation",
+      "version": 1,
+      "id": "dd0cda94-fa34-4def-afbb-d02f75691323",
+      "title": "NDI Pulpit",
+      "groups": []
+    }"#,
+        );
+        let (songs, unreadable) = load_library(std::slice::from_ref(&path));
+        assert!(unreadable.is_empty());
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].song.title, "NDI Pulpit");
+        assert_eq!(songs[0].song.id.to_string(), "dd0cda94-fa34-4def-afbb-d02f75691323");
+        assert_eq!(songs[0].song.slide_count(), 0);
+        assert!(songs[0].song.groups.is_empty());
+        let (opened, problems) = load_songs(&[path]);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].song, songs[0].song);
+    }
+
+    #[test]
+    fn an_empty_presentation_round_trips_through_the_library() {
+        let dir = TempDir::new("empty-presentation-round-trip");
+        let mut song = parse_song_text("Empty", "Some words");
+        song.groups.clear();
+        let path = dir.write(&format!("{}.{SONG_EXTENSION}", song.id), sp_model::to_library_json(&song).as_bytes());
+        let (songs, unreadable) = load_library(&[path]);
+        assert!(unreadable.is_empty());
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].song, song);
     }
 
     const TWO_LANGUAGES: &str = "Verse 1\nRain in the valley\nДождь в долине\n\nThe wind has turned\nВетер переменился\n\nA star comes out\nПоявилась звезда";
@@ -1817,7 +1848,11 @@ mod tests {
         broken.push(dir.write(&format!("Damaged.{SONG_EXTENSION}"), damaged));
         let mut empty = parse_song_text("No Slides", "Words\n");
         empty.groups.clear();
-        broken.push(dir.write(&format!("{}.{SONG_EXTENSION}", empty.id), to_json(&empty).as_bytes()));
+        paths.push(dir.write(&format!("No Slides.{SONG_EXTENSION}"), to_json(&empty).as_bytes()));
+        let mut missing_groups: serde_json::Value = serde_json::from_str(&to_json(&empty)).unwrap();
+        assert!(missing_groups.as_object_mut().unwrap().remove("groups").is_some());
+        missing_groups["title"] = serde_json::json!("Missing groups");
+        broken.push(dir.write(&format!("Missing groups.{SONG_EXTENSION}"), missing_groups.to_string().as_bytes()));
         let large = dir.0.join(format!("Large.{SONG_EXTENSION}"));
         std::fs::File::create(&large).unwrap().set_len(LARGEST_SONG_FILE * 4 + 1).unwrap();
         broken.push(large);
@@ -1869,11 +1904,16 @@ mod tests {
             (songs, unreadable)
         };
         let (songs, unreadable) = read(1);
-        assert!(songs.len() >= 502, "the songs, the copy and the one listed twice: {}", songs.len());
+        assert!(songs.len() >= 503, "the songs, the empty one, the copy and the one listed twice: {}", songs.len());
         assert!(unreadable.len() >= 12, "each kind that can't be read: {unreadable:?}");
         assert_eq!(songs.len() + unreadable.len(), paths.len(), "every file is told of");
         let reason_of = |title: &str| unreadable.iter().find(|u| u.title == title).map(|u| u.reason.as_str());
-        assert_eq!(reason_of("No Slides"), Some("слайды не найдены"));
+        assert_eq!(reason_of("No Slides"), None);
+        let empty_path = dir.0.join(format!("No Slides.{SONG_EXTENSION}"));
+        let (_, empty) = songs.iter().find(|(path, _)| *path == empty_path).unwrap();
+        let empty = from_json(empty).unwrap();
+        assert_eq!(empty.title, "No Slides");
+        assert_eq!(empty.slide_count(), 0);
         assert_eq!(reason_of("Large"), Some("слишком большой для файла песни"));
         assert_eq!(reason_of("Evening Hymn").map(|reason| reason.contains("SoftPresenter")), Some(true));
         for readers in [2, 3, 7, 8, 13, paths.len(), paths.len() + 5] {

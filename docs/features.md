@@ -266,7 +266,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - A song is one kind of **presentation**: one with words to sing, or with a song's details (an
   author or CCLI number, an arrangement, the catalog it came from). Slides made from pictures, a
   PDF or a presentation file, and blank slides, are presentations too, kept and listed with the
-  songs.
+  songs. A presentation saved without slides opens with no slides and can still have slides added.
 - New Presentation (Command-N, or New under the library's list) asks for a name, how to start
   and a theme. While it is open the window behind it is dimmed and takes no clicks; Escape,
   Cancel or its close key put it away. Words and Files start with Main Theme, and Blank slides starts with Blank. A

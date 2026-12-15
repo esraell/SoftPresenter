@@ -109,7 +109,6 @@
   "notices.song.not_saved": "{file}: no se pudo guardar ({error}).",
   "notices.import.empty_folder": "{folder}: no hay canciones en esta carpeta",
   "notices.import.no_slides": "{file}: no se encontraron diapositivas",
-  "notices.import.no_slides_reason": "no se encontraron diapositivas",
   "notices.bundle.unread_entry": "{name} (no se pudo leer: {error})",
   "notices.bundle.none_read_more": "No se pudo leer ninguna de las canciones de {name}: {list} y {more} más.",
   "notices.bundle.none_read": "No se pudo leer ninguna de las canciones de {name}: {list}.",

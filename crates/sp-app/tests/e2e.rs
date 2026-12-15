@@ -6882,6 +6882,59 @@ fn playlist_json_follows_a_song_title_at_start_and_after_rename() {
     }
 }
 
+/// A presentation saved with no slides (the church computer had one, "NDI Pulpit") is read
+/// at start, with no "can't be read" notice, and nothing done to it puts anything on screen or
+/// stops the app; once it has a slide it goes on screen as any other.
+#[test]
+fn a_presentation_saved_without_slides_loads_and_nothing_breaks_on_it() {
+    let Some(run) = Run::new("a_presentation_saved_without_slides_loads_and_nothing_breaks_on_it") else { return };
+    let songs = run.data.join("Songs");
+    std::fs::create_dir_all(&songs).unwrap();
+    std::fs::write(
+        songs.join("dd0cda94-fa34-4def-afbb-d02f75691323.sppres"),
+        r#"{
+  "format": "softpresenter-presentation",
+  "version": 1,
+  "id": "dd0cda94-fa34-4def-afbb-d02f75691323",
+  "title": "NDI Pulpit",
+  "groups": []
+}"#,
+    )
+    .unwrap();
+
+    let copy = run.start(&[]);
+    assert_eq!(copy.ok(&["slides", "NDI Pulpit"]).data, serde_json::json!([]));
+    assert!(!copy.ok(&["notices"]).text.contains("can't be read"));
+    copy.ok(&["select", "NDI Pulpit"]);
+    for args in [&["go", "NDI Pulpit"][..], &["go", "NDI Pulpit", "1"], &["next"], &["previous"]] {
+        copy.sp(args);
+        assert!(copy.live().is_none(), "sp {args:?} put something on screen");
+    }
+    copy.ok(&["playlist", "new", "Empty Test"]);
+    copy.ok(&["playlist", "add", "NDI Pulpit", "to", "Empty Test"]);
+    copy.sp(&["playlist", "go", "1", "in", "Empty Test"]);
+    for args in [
+        &["go", "--aim", "1"][..],
+        &["go", "--aim", "1", "1"],
+        &["playlist", "go", "1", "1"],
+        &["next"],
+        &["next", "--aim", "1"],
+    ] {
+        copy.sp(args);
+        assert!(copy.live().is_none(), "sp {args:?} put something on screen");
+    }
+    copy.ok(&["songs", "report"]);
+
+    copy.ok(&["select", "NDI Pulpit"]);
+    copy.ok(&["menu", "Add Slide"]);
+    copy.wait_for("the first slide added", Duration::from_secs(5), |_| {
+        copy.ok(&["slides", "NDI Pulpit"]).data.as_array().is_some_and(|slides| slides.len() == 1)
+    });
+    copy.ok(&["go", "NDI Pulpit"]);
+    copy.assert_live("NDI Pulpit", 1);
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn a_playlist_is_made_and_run_from_item_to_item() {
     let Some(run) = Run::new("a_playlist_is_made_and_run_from_item_to_item") else { return };

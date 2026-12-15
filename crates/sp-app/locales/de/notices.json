@@ -109,7 +109,6 @@
   "notices.song.not_saved": "{file}: konnte nicht gespeichert werden ({error}).",
   "notices.import.empty_folder": "{folder}: keine Lieder in diesem Ordner",
   "notices.import.no_slides": "{file}: keine Folien gefunden",
-  "notices.import.no_slides_reason": "keine Folien gefunden",
   "notices.bundle.unread_entry": "{name} (konnte nicht gelesen werden: {error})",
   "notices.bundle.none_read_more": "Keines der Lieder in {name} konnte gelesen werden: {list} und noch {more}.",
   "notices.bundle.none_read": "Keines der Lieder in {name} konnte gelesen werden: {list}.",
