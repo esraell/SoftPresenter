@@ -337,11 +337,32 @@ impl Painter {
     /// The scene is known by its content, so the one painted later may be built again from
     /// the same things. A scene drawn with a moving picture is another once new pixels are
     /// sent to that picture.
+    ///
+    /// The finished picture is kept until [`Painter::prepare_anew`] is called and it is not
+    /// asked for again after: call that before asking for the pictures of each drawing.
     pub fn prepare(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool) -> bool {
+        self.prepare_for(scene, w, h, see_through, false)
+    }
+
+    /// As [`Painter::prepare`], for a picture that is not waited for now (the next slide's):
+    /// kept until `prepare_anew(true)` is called and it is not asked for again after.
+    pub fn prepare_ahead(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool) -> bool {
+        self.prepare_for(scene, w, h, see_through, true)
+    }
+
+    /// Says that what was asked for before with [`Painter::prepare`] (or, with `ahead`, with
+    /// [`Painter::prepare_ahead`]) is no longer wanted, unless it is asked for again.
+    pub fn prepare_anew(&mut self, ahead: bool) {
+        if let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) {
+            worker.anew(ahead);
+        }
+    }
+
+    fn prepare_for(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool, ahead: bool) -> bool {
         let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) else { return true };
         let moving = self.moving_now();
         let key = crate::worker::key_of(scene, w, h, see_through, &moving);
-        worker.ask(key, (w, h, see_through), || (scene.clone(), moving))
+        worker.ask(key, (w, h, see_through), ahead, || (scene.clone(), moving))
     }
 
     /// True while a scene asked for ahead is being painted or waits to be.

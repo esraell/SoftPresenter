@@ -5639,6 +5639,7 @@ impl Output {
         // Every one is asked for, so that they are painted one after another without this
         // thread being woken for each.
         let mut ready = true;
+        self.painter.prepare_anew(false);
         for Wanted { scene, w, h, see_through } in &wanted {
             ready &= self.painter.prepare(scene, *w, *h, *see_through);
         }
@@ -5800,15 +5801,16 @@ impl Output {
             places.push((self.preview_audience(), w, h, false, over(&self.preview_fade)));
         }
         let over_video = self.plays_video() || self.video_picture.is_some();
+        self.painter.prepare_anew(true);
         for (id, w, h, see_through, over) in places {
             if !over_video {
                 let scene = self.scene_for(id, &frame, w, h);
-                self.painter.prepare(&scene, w, h, see_through);
+                self.painter.prepare_ahead(&scene, w, h, see_through);
             } else if self.steady_allowed(id, &frame)
                 && (over || self.steady.iter().any(|steady| steady.id == id && steady.size == (w, h)))
             {
                 let over = self.over_part(id, &frame, w, h);
-                self.painter.prepare(&over, w, h, true);
+                self.painter.prepare_ahead(&over, w, h, true);
             }
         }
         self.held.since(Part::Scene, For::Nothing, asking);

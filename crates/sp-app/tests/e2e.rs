@@ -5226,9 +5226,27 @@ fn wait_for_log(run: &Run, from: usize, words: &str, within: Duration) -> usize 
 /// (What the window then shows is not read back here: only that it was given a picture and
 /// drawn into without trouble.)
 fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissolve: bool, late_window: bool) {
+    the_screens_start_again_after_a_panic_with(name, place, dissolve, late_window, &[]);
+}
+
+/// The switch that has a copy paint its slides on the processor, on the thread for it, as a
+/// Raspberry Pi does (whatever this computer's graphics are).
+const ON_THE_PROCESSOR: (&str, &str) = ("SOFTPRESENTER_SLIDE_PAINTER", "processor");
+
+/// [`the_screens_start_again_after_a_panic`], the copy started with `more` switches too.
+fn the_screens_start_again_after_a_panic_with(
+    name: &'static str,
+    place: &str,
+    dissolve: bool,
+    late_window: bool,
+    more: &[(&str, &str)],
+) {
     let Some(run) = Run::new(name) else { return };
-    let late: &[(&str, &str)] = if late_window { &[("SOFTPRESENTER_SLOW_PRESENT", "150@Room")] } else { &[] };
-    let copy = copy_whose_screens_panic(&run, &format!("{place}@2"), late);
+    let mut switches: Vec<(&str, &str)> = more.to_vec();
+    if late_window {
+        switches.push(("SOFTPRESENTER_SLOW_PRESENT", "150@Room"));
+    }
+    let copy = copy_whose_screens_panic(&run, &format!("{place}@2"), &switches);
     let restarted = "and were started again";
     let (_, first) = first_slide_goes_on(&run, &copy);
     assert!(!run.log().contains("[crash]"), "the screens panicked before the second slide{}", run.context());
@@ -5320,6 +5338,57 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
     }
     assert!(copy.ok(&["screens"]).text.contains("Stream: Playing"), "the DeckLink output went{}", run.context());
     assert_clean_but_for_panics(&copy.quit(), &run, 1);
+}
+
+/// Where slides are painted on the processor on a thread of their own (a Raspberry Pi; here by
+/// the switch, on any computer), a drawing waits for its pictures before it is made. A panic
+/// in that drawing, or in a step of its dissolve, ends as on any computer: the screens start
+/// again with a new painter and a new thread for it, and the slide asked for is on them whole.
+#[test]
+fn the_screens_start_again_after_a_panic_in_a_drawing_painted_on_the_processor() {
+    let name = "the_screens_start_again_after_a_panic_in_a_drawing_painted_on_the_processor";
+    the_screens_start_again_after_a_panic_with(name, "draw", false, false, &[ON_THE_PROCESSOR]);
+}
+
+#[test]
+fn the_screens_start_again_after_a_panic_in_a_fade_painted_on_the_processor() {
+    let name = "the_screens_start_again_after_a_panic_in_a_fade_painted_on_the_processor";
+    the_screens_start_again_after_a_panic_with(name, "fade", true, false, &[ON_THE_PROCESSOR]);
+}
+
+/// Slides painted on the processor on a thread of their own go on as on any computer: each
+/// drawing waits for its pictures to be painted there, and the slide asked for is the one the
+/// screens end on, after a dissolve, after going back, and after three quick changes whose
+/// pictures are asked for before the ones before them are finished. The copy says that it
+/// paints so, and quits cleanly with that thread still there.
+#[test]
+fn slides_painted_on_their_own_thread_end_on_the_slide_asked_for() {
+    let Some(run) = Run::new("slides_painted_on_their_own_thread_end_on_the_slide_asked_for") else { return };
+    let copy = copy_whose_screens_panic(&run, "", &[ON_THE_PROCESSOR]);
+    let (_, first) = first_slide_goes_on(&run, &copy);
+    wait_for_log(&run, 0, "Slides are painted on the processor, on a thread of their own", Duration::from_secs(5));
+    copy.ok(&["settings", "set", "transition=dissolve:1"]);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let second = sent_leaves(&run, from, &first, "the second slide");
+    for (id, mean) in &second {
+        assert!(mean - first[id] > 1.0, "the slides are alike on {id}: {first:?} {second:?}{}", run.context());
+    }
+    let from = run.log().len();
+    copy.ok(&["previous"]);
+    sent_comes_to(&run, from, &first, "back on the first slide");
+    // Three changes at once: each cuts the dissolve before it short.
+    let from = run.log().len();
+    for change in ["next", "previous", "next"] {
+        copy.ok(&[change]);
+    }
+    sent_comes_to(&run, from, &second, "on the second slide after three quick changes");
+    copy.assert_live("Brighter", 2);
+    let log = run.log();
+    for bad in ["could not draw a frame", "Pictures painted ahead were not the ones drawn"] {
+        assert!(!log.contains(bad), "the copy's log says {bad:?}{}", run.context());
+    }
+    assert_clean_but_for_panics(&copy.quit(), &run, 0);
 }
 
 #[test]
