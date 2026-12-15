@@ -2856,13 +2856,16 @@ fn memory_hints_words(hints: &wgpu::MemoryHints) -> String {
     }
 }
 
-/// The displays the window library lists, and the main one; none where no window library runs
-/// the app (`host`).
-fn monitors_of(el: &dyn Host) -> (Vec<winit::monitor::MonitorHandle>, Option<winit::monitor::MonitorHandle>) {
-    match el.windows() {
-        Some(el) => (el.available_monitors().collect(), el.primary_monitor()),
-        None => (Vec::new(), None),
-    }
+/// The displays the window library lists; none where no window library runs the app (`host`).
+/// Cheap to ask for, so it is asked on every pass.
+fn monitors_of(el: &dyn Host) -> Vec<winit::monitor::MonitorHandle> {
+    el.windows().map(|el| el.available_monitors().collect()).unwrap_or_default()
+}
+
+/// The main display, as the window library says; none where no window library runs the app.
+/// Asked only where the displays are read afresh.
+fn primary_of(el: &dyn Host) -> Option<winit::monitor::MonitorHandle> {
+    el.windows().and_then(ActiveEventLoop::primary_monitor)
 }
 
 /// Makes the surface a window is drawn on and gives it to the output thread. False (with the
@@ -4024,7 +4027,7 @@ impl App {
             }
         }
         start_steps::mark("event loop started");
-        let (monitors, primary) = monitors_of(el);
+        let (monitors, primary) = (monitors_of(el), primary_of(el));
         let displays = display_list(monitors.iter().cloned(), primary.clone());
         start_steps::mark("displays listed");
         if self.options.list_displays {
@@ -12754,12 +12757,13 @@ impl App {
         // list of displays is cheap to ask for and is looked at every time, so one plugged in or
         // out is seen at once; the rest (each display's name and size, which display the window
         // is on) costs more and is asked again only when that list changes, or after a second.
-        let (monitors, primary) = monitors_of(el);
+        let monitors = monitors_of(el);
         let fresh = running
             .displays_seen
             .as_ref()
             .is_some_and(|seen| seen.monitors == monitors && seen.at.elapsed() < DisplaysSeen::KEPT_FOR);
         if !fresh {
+            let primary = primary_of(el);
             let displays = display_list(monitors.iter().cloned(), primary.clone());
             // Nobody works at a screens-only copy's displays (`screens_only`): every one is a screen's.
             let operator = match running.home_window.window() {
@@ -16409,7 +16413,7 @@ impl App {
                 // A display asked for on the command line takes the first screen, this run only.
                 if let Some(index) = self.options.output_display
                     && let Some(display) = {
-                        let (monitors, primary) = monitors_of(el);
+                        let (monitors, primary) = (monitors_of(el), primary_of(el));
                         display_list(monitors.into_iter(), primary)
                     }
                     .into_iter()
@@ -16683,7 +16687,7 @@ impl App {
                 // Dock), many times in a service: when every display's id, frame and scale, and
                 // each screen's window, are as they were, nothing is read again or redone.
                 if let Some(running) = self.running.as_mut() {
-                    let (monitors, primary) = monitors_of(el);
+                    let (monitors, primary) = (monitors_of(el), primary_of(el));
                     let now = display_facts(&monitors, primary.as_ref());
                     let windows: Vec<displays::WindowSpot> = running
                         .screen_windows

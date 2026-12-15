@@ -1120,6 +1120,15 @@ mod tests {
         stirs("fn window_told(", "reports::ui::window_event");
         // A request to redraw the window, seen by the pass that follows.
         stirs("fn pass(", "repaints::redraw_asked()");
+        // The window library's loop still hands each of those on (`host`).
+        for (handler, hands_on) in [
+            ("fn new_events(", "self.woke(cause)"),
+            ("fn user_event(", "self.event(el, event)"),
+            ("fn window_event(", "self.window_told(el, id, event)"),
+            ("fn about_to_wait(", "self.pass(el)"),
+        ] {
+            assert!(body_of(main, handler).contains(hands_on), "{handler} no longer calls {hands_on}");
+        }
         for signature in ["pub fn request_redraw(&self)", "pub fn request_redraw_for("] {
             let body = body_of(repaints, signature);
             assert!(body.contains("REDRAW_ASKED.store(true"), "{signature} no longer notes the request");

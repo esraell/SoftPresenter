@@ -17,10 +17,14 @@ use crate::AppEvent;
 pub(crate) trait Host {
     /// Ends the loop once the pass under way returns.
     fn exit(&self);
-    /// How long the loop sleeps after this pass, unless something wakes it first.
+    /// How long the loop sleeps after this pass, unless something wakes it first. Kept until
+    /// it is set again: a pass may return without setting it (one woken for nothing, on
+    /// Linux), and the loop then sleeps on to the time set before.
     fn set_control_flow(&self, flow: ControlFlow);
     /// The window library's loop, where it runs the app: what lists the displays and opens
-    /// windows. `None` where there is no window system.
+    /// windows. `None` where there is no window system: the app then sees no displays and
+    /// opens no window through it, so such a loop brings its own displays and says in the log
+    /// where each screen went.
     fn windows(&self) -> Option<&ActiveEventLoop>;
 }
 
