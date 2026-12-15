@@ -5,6 +5,10 @@ name: Linux package
 # display (scripts/linux-deb-check.sh); removed with apt, checking nothing of it is left; and
 # kept as the run's artifact. It publishes nothing itself.
 #
+# Each run makes two: amd64 (PCs) and arm64 (a Raspberry Pi with a 64-bit system, for
+# SoftPresenter Room), each on a machine of its own kind. The release takes only the amd64 one
+# for now, and a failed arm64 one doesn't fail the run.
+#
 # The release workflow (release.yml) runs it for a pushed tag v0.9.0-dev.18, with that version
 # and the tagged commit, and puts the .deb in the draft release. Run it by hand (Actions ›
 # Linux package › Run workflow) to try a package: with a version such as 0.9.0-dev.18, or empty
@@ -40,8 +44,19 @@ permissions:
 
 jobs:
   package:
-    name: Build, check, install and remove the .deb
-    runs-on: ubuntu-22.04
+    name: Build, check, install and remove the .deb (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+            artifact: softpresenter-linux-deb
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            artifact: softpresenter-linux-deb-arm64
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.arch == 'arm64' }}
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
@@ -82,8 +97,15 @@ jobs:
           libx11-dev libxcursor-dev libxrandr-dev libxi-dev
           dpkg-dev librsvg2-bin lintian appstream desktop-file-utils
           xvfb xauth
+      # The arm64 machines may come without rustup.
       - name: Install the Rust version in rust-toolchain.toml
-        run: rustup toolchain install
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
       # A clean build, with no cache from other runs: it is what people will install.
       - name: Build the .deb
         run: scripts/linux-deb.sh
@@ -126,6 +148,6 @@ jobs:
           echo "nothing of the package is left"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: softpresenter-linux-deb
+          name: ${{ matrix.artifact }}
           path: target/linux-deb/softpresenter_*.deb
           if-no-files-found: error
