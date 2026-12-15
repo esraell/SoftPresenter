@@ -489,6 +489,10 @@ pub enum OutputMsg {
     /// (`crate::screens::shows_backdrop` says on which), or `None` for black. It changes at
     /// once, as a screen's look does.
     Backdrop(Option<Backdrop>),
+    /// The waiting screen an audience screen shows while nothing is on the screens (see
+    /// `room_screen.rs`), or `None` for none: only a copy that runs its screens only is ever
+    /// sent one. It changes at once, as the Backdrop does.
+    Waiting(Option<Arc<sp_render::Waiting>>),
     /// The audience screens drawn with a theme of their own, and the theme.
     Themes(Vec<(Uuid, Arc<Theme>)>),
     /// Which screens are stage screens and the layout each is drawn with, and whether stage
@@ -1760,8 +1764,12 @@ impl TakenOff {
 /// The stage message, the timers and a test pattern stay through a take-off, so they don't
 /// count here either: a fault of theirs would otherwise be taken off for ever and never held.
 fn nothing_on(frame: &Frame, announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
+    frame_bare(frame) && over_bare(announcement, overlay)
+}
+
+/// The frame's part of [`nothing_on`]: no slide and no media of any kind.
+fn frame_bare(frame: &Frame) -> bool {
     let Frame { slide, media, ndi_media, video, slide_video, ndi, voxlive, .. } = frame;
-    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _, clock_12: _ } = overlay;
     slide.is_none()
         && media.is_none()
         && ndi_media.is_none()
@@ -1769,10 +1777,12 @@ fn nothing_on(frame: &Frame, announcement: Option<&Announcement>, overlay: &Over
         && slide_video.is_empty()
         && ndi.is_empty()
         && !voxlive
-        && announcement.is_none()
-        && message.is_none()
-        && props.is_empty()
-        && copyright.is_none()
+}
+
+/// The rest of [`nothing_on`]: no announcement, message, prop or copyright line.
+fn over_bare(announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
+    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _, clock_12: _ } = overlay;
+    announcement.is_none() && message.is_none() && props.is_empty() && copyright.is_none()
 }
 
 /// What is said in the log when something taken off is sent again and left off.
@@ -2704,6 +2714,8 @@ struct Output {
     looks: Vec<(Uuid, crate::screens::Look)>,
     /// The Backdrop, if one is set (see `OutputMsg::Backdrop`).
     backdrop: Option<Backdrop>,
+    /// The waiting screen, if this copy shows one (see `OutputMsg::Waiting`).
+    waiting: Option<Arc<sp_render::Waiting>>,
     themes: Vec<(Uuid, Arc<Theme>)>,
     /// Themes without their background colour and picture, for see-through screens, each with
     /// the theme it was made from (see `plain_theme`).
@@ -3323,6 +3335,7 @@ impl Output {
             stage_on: true,
             looks: Vec::new(),
             backdrop: None,
+            waiting: None,
             themes: Vec::new(),
             plain_themes: Vec::new(),
             voxlive_free: Default::default(),
@@ -3772,6 +3785,21 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         output.ndi_shown.clear();
                     }
                 }
+                OutputMsg::Waiting(waiting) => {
+                    let same = match (&output.waiting, &waiting) {
+                        (Some(was), Some(now)) => was.words() == now.words(),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    // As for the Backdrop: forgotten, so the change (a new code) goes out at once.
+                    if !same {
+                        output.waiting = waiting;
+                        for target in &mut output.targets {
+                            target.shown = None;
+                        }
+                        output.ndi_shown.clear();
+                    }
+                }
                 OutputMsg::Themes(themes) => {
                     // A screen's own theme given another look for the end of a song's mark
                     // while a marked slide is up: the mark dissolves there too, as on the
@@ -3946,6 +3974,9 @@ struct ScreenLayers {
     test_pattern: bool,
     /// The Backdrop, on a screen that shows it (`Output::screen_layers`).
     backdrop: Option<Backdrop>,
+    /// The waiting screen, on an audience screen while no message, prop, copyright line or
+    /// announcement is on the screens (`Output::screen_layers`).
+    waiting: Option<Arc<sp_render::Waiting>>,
 }
 
 impl ScreenLayers {
@@ -3961,6 +3992,19 @@ impl ScreenLayers {
     fn backdrop_picture(&self, frame: &Frame) -> Option<(&Picture, sp_model::ImageFit)> {
         let shown = frame.enabled && !self.see_through && !self.dark && !self.stage && !self.test_pattern;
         self.backdrop.as_ref().filter(|_| shown).map(|backdrop| (&backdrop.picture, backdrop.fit))
+    }
+
+    /// The waiting screen, where this screen draws it: only while nothing at all is on the
+    /// screens (what `nothing_on` says of `frame`, and nothing in what this screen draws of it),
+    /// and never while the screens are switched off, on a see-through or stage screen, or
+    /// under a test pattern. A slide, a video or anything else put on takes its place, and it
+    /// is back when the screens are cleared.
+    fn waiting_screen(&self, frame: &Frame, content: &Content) -> Option<&sp_render::Waiting> {
+        let (media, slide, overlay, _, announcement) = content;
+        let bare =
+            frame_bare(frame) && media.is_none() && slide.is_none() && overlay.is_none() && announcement.is_none();
+        let shown = bare && frame.enabled && !self.see_through && !self.dark && !self.stage && !self.test_pattern;
+        self.waiting.as_deref().filter(|_| shown)
     }
 
     fn layers<'a>(&'a self, frame: &'a Frame, content: &'a Content, time: f32) -> Layers<'a> {
@@ -3981,6 +4025,7 @@ impl ScreenLayers {
             mask: self.look.mask,
             ndi_media: self.ndi_media(frame),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
+            waiting: self.waiting_screen(frame, content),
         }
     }
 }
@@ -4376,6 +4421,7 @@ impl Output {
         self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
         // What is on screen, or nothing. (Taken off, the window is told, and clears the same
         // layers on its side: `HomeState::output_took_off`.)
+        let bare = self.shows_nothing();
         if take_off {
             fresh.taken_off = TakenOff::of(&self.frame, self.announcement.as_ref(), &self.overlay);
             fresh.frame = self.frame.emptied();
@@ -4395,6 +4441,8 @@ impl Output {
             crate::applog::event("output", "The backdrop was taken off the screens with everything else");
         }
         fresh.backdrop = backdrop.filter(|_| !take_off);
+        // The waiting screen stays too, unless it was all the screens showed when they stopped.
+        fresh.waiting = self.waiting.take().filter(|_| !(take_off && bare));
         fresh.themes = std::mem::take(&mut self.themes);
         fresh.stage = std::mem::take(&mut self.stage);
         fresh.stage_on = self.stage_on;
@@ -4668,6 +4716,7 @@ impl Output {
         let shows = crate::screens::shows_backdrop(kind, &self.look_of(id)).is_ok();
         ScreenLayers {
             backdrop: self.backdrop.clone().filter(|_| shows),
+            waiting: self.waiting.clone().filter(|_| !stage && over_bare(self.announcement.as_ref(), &self.overlay)),
             look: if stage { crate::screens::Look::default() } else { self.look_of(id) },
             see_through: self.see_through(id).is_some(),
             dark: self.dark.contains(&id),
@@ -7912,6 +7961,52 @@ mod tests {
         }
         frame.enabled = false;
         assert!(audience.layers(&frame, &content, 0.0).backdrop_picture.is_none(), "the screens are off");
+    }
+
+    /// The waiting screen is drawn by an ordinary audience screen while nothing is on the
+    /// screens, and by no other; a slide or media put on takes its place, and clearing the
+    /// screens brings it back. A copy that isn't screens-only is never sent one, so its empty
+    /// screens stay black (`room_screen::wanted`).
+    #[test]
+    fn output_layers_include_the_waiting_screen_only_while_an_audience_screen_is_empty() {
+        let show = sp_engine::Show::new(Vec::new());
+        let mut frame = frame_of(&show, sp_model::Transition::default());
+        let empty: Content = (None, None, None, frame.theme.clone(), None);
+        let waiting = Arc::new(sp_render::Waiting::new(sp_render::WaitingWords {
+            name: "Hall".to_owned(),
+            state: sp_render::WaitingState::Notice { headline: "Off".to_owned(), line: "Ask.".to_owned() },
+            last_modules: sp_render::WAITING_MODULES,
+        }));
+        let with = |screen: ScreenLayers| ScreenLayers { waiting: Some(waiting.clone()), ..screen };
+        let audience = with(ScreenLayers::default());
+        let drawn = audience.layers(&frame, &empty, 0.0).waiting.expect("the waiting screen");
+        assert_eq!(drawn.id(), waiting.id());
+        assert!(ScreenLayers::default().layers(&frame, &empty, 0.0).waiting.is_none(), "none sent: black");
+        // A slide on the screens: gone, and back when they are cleared.
+        let slide = Arc::new(Slide::new(Vec::new()));
+        let showing = Frame { slide: Some(slide.clone()), ..frame.clone() };
+        let content: Content = (None, Some(slide), None, frame.theme.clone(), None);
+        assert!(audience.layers(&showing, &content, 0.0).waiting.is_none(), "a slide is on");
+        assert!(audience.layers(&showing, &empty, 0.0).waiting.is_none(), "a slide this screen leaves out is still on");
+        assert!(audience.layers(&frame, &empty, 0.0).waiting.is_some(), "cleared");
+        // Media, an NDI picture, or a message over nothing: gone too.
+        let photo = Picture::from_rgba(2, 2, vec![200; 16]).expect("a picture");
+        let media: Content = (Some(photo), None, None, frame.theme.clone(), None);
+        assert!(audience.layers(&frame, &media, 0.0).waiting.is_none());
+        let camera = Frame { ndi_media: Some("T".to_owned()), ..frame.clone() };
+        assert!(audience.layers(&camera, &empty, 0.0).waiting.is_none());
+        let message: Content = (None, None, Some(Arc::new(Slide::new(Vec::new()))), frame.theme.clone(), None);
+        assert!(audience.layers(&frame, &message, 0.0).waiting.is_none());
+        for screen in [
+            ScreenLayers { dark: true, ..ScreenLayers::default() },
+            ScreenLayers { stage: true, ..ScreenLayers::default() },
+            ScreenLayers { test_pattern: true, ..ScreenLayers::default() },
+            ScreenLayers { see_through: true, ..ScreenLayers::default() },
+        ] {
+            assert!(with(screen).layers(&frame, &empty, 0.0).waiting.is_none());
+        }
+        frame.enabled = false;
+        assert!(audience.layers(&frame, &empty, 0.0).waiting.is_none(), "the screens are off");
     }
 
     fn no_values() -> crate::links::Values<'static> {

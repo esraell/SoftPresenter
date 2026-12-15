@@ -810,6 +810,23 @@ impl Remote {
         Some(join_url(running.scheme(), ip, running.local.port(), &code))
     }
 
+    /// Where a phone joining the room stands, for the room's waiting screen ([`RoomDoor`]). No
+    /// address is looked at before whether a code is drawn: drawing one is refused without an
+    /// address, so "no code" alone would hide that the network is what is missing.
+    pub fn room_door(&self) -> RoomDoor {
+        let Some(running) = self.running.as_ref() else { return RoomDoor::Off };
+        if self.here_only {
+            return RoomDoor::HereOnly;
+        }
+        if running.local.ip().is_unspecified() && lan_address().is_none() {
+            return RoomDoor::NoAddress;
+        }
+        if !running.shared.room_drawn() {
+            return RoomDoor::Closed;
+        }
+        self.room_join_url().map_or(RoomDoor::InUse, RoomDoor::Open)
+    }
+
     /// The room phone, if one is remembered, and whether a page of it is connected now.
     pub fn room_phone(&self) -> Option<(auth::Device, bool)> {
         let phone = self.store.as_ref()?.lock().ok()?.room_phone().cloned()?;
@@ -1118,6 +1135,23 @@ fn role_sentence(role: Role) -> &'static str {
         // No pairing is opened as Room (a phone joins the room by its code), but it is said too.
         Role::Room => t("remote.room.may", "It shows songs and Bible passages only."),
     }
+}
+
+/// Whether a phone can join the room now, and if not, why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomDoor {
+    /// Remote Control is off.
+    Off,
+    /// It listens on this computer only: no phone reaches it.
+    HereOnly,
+    /// It listens on the network, but the computer has no address there.
+    NoAddress,
+    /// No room code is drawn.
+    Closed,
+    /// A phone is joining with the code this moment: the next one isn't drawn yet.
+    InUse,
+    /// A phone joins by opening this address.
+    Open(String),
 }
 
 /// The address a phone opens to join the room: the server's scheme, an address of the computer

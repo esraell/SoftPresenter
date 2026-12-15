@@ -93,6 +93,7 @@ mod renamed;
 mod repaints;
 mod report_request;
 mod reports;
+mod room_screen;
 mod running;
 mod samples;
 mod screen_cli;
@@ -3637,6 +3638,8 @@ struct App {
     /// The backdrop the screens' thread was last told to draw, with its Size: none while none
     /// is set, or while its picture is being read or is missing.
     backdrop_sent: Option<(Uuid, sp_model::ImageFit)>,
+    /// A screens-only copy's waiting screen, as the screens' thread was last told (`room_screen`).
+    room_screen: room_screen::Kept,
     /// When the bin's small copies started being read at the start, and how many there are,
     /// until they all have been (for the log).
     bin_started: Option<(Instant, usize)>,
@@ -7559,6 +7562,7 @@ impl App {
             mask: [0.0; 4],
             ndi_media: self.ndi_media_on_screens.as_deref().filter(|_| self.show.output_enabled()),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
+            waiting: None,
         };
         running.stage_preview_at = Instant::now();
         running.preview_shows_stage = state.preview_stage;
@@ -7586,6 +7590,7 @@ impl App {
                 mask: [0.0; 4],
                 ndi_media: None,
                 announcement: None,
+                waiting: None,
             };
             // A picture of an audience screen in the layout shows what the audience preview
             // shows, as the stage screens show that screen's own picture.
@@ -17293,6 +17298,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.remote.stir();
         }
         let remote_at = self.tick_remote();
+        // A screens-only copy's waiting screen, kept in line with Remote Control and the network.
+        let room_at = self.sync_room_screen();
         // AirPlay: what Settings asked, what the receiving program said, and a still
         // screen's picture kept from fading.
         let mirror_at = self.tick_mirror();
@@ -17335,6 +17342,7 @@ impl ApplicationHandler<AppEvent> for App {
             (waiting_at, "status waits"),
             (audio_replies_at, "audio replies"),
             (remote_at, "Remote Control"),
+            (room_at, "the room's waiting screen"),
             (mirror_at, "phone screens"),
             (looked_at, "the displays"),
             (close_at, "the screens' close buttons"),
@@ -18060,6 +18068,7 @@ fn main() -> ExitCode {
         bin_pictures,
         backdrop_reader,
         backdrop_sent: None,
+        room_screen: room_screen::Kept::default(),
         bin_started: None,
         added_by_hand: std::collections::HashSet::new(),
         unsaved: Vec::new(),

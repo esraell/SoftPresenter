@@ -57,6 +57,10 @@ pub struct Layers<'a> {
     /// The Announcements layer: a slide of its own, drawn with its own theme over the slide and
     /// the media, and under the props and the message.
     pub announcement: Option<(&'a Slide, &'a Theme)>,
+    /// The waiting screen of a copy that runs its screens only ([`crate::Waiting`]), where a
+    /// screen with nothing on it shows it: drawn over the whole target, for the target's own
+    /// size, where the screen would be its backdrop.
+    pub waiting: Option<&'a crate::Waiting>,
 }
 
 /// Draws a slide for a target of the given pixel size: black, with the slide fitted inside.
@@ -75,6 +79,7 @@ pub fn build_scene(fonts: &mut Fonts, slide: Option<&Slide>, theme: &Theme, targ
             backdrop_picture: None,
             mask: [0.0; 4],
             announcement: None,
+            waiting: None,
         },
         theme,
         target_w,
@@ -134,6 +139,8 @@ pub struct UnderOf {
     media: Option<(u64, ImageFit)>,
     /// The theme's own picture, shown while there is no media.
     theme_picture: Option<String>,
+    /// The waiting screen, by its number.
+    waiting: Option<u64>,
 }
 
 /// What [`build_under`] draws these layers' lower part from.
@@ -151,6 +158,7 @@ pub fn under_of(layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) ->
         ndi,
         media,
         theme_picture,
+        waiting: layers.waiting.map(crate::Waiting::id),
     }
 }
 
@@ -229,6 +237,10 @@ fn paint_under(scene: &mut Scene, layers: &Layers, theme: &Theme, target_w: u32,
         let (x, y, w, _) = fit_rect(target_w, target_h);
         let to_target = Affine::translate((x, y)) * Affine::scale(w / f64::from(SLIDE_WIDTH));
         draw_fitted(scene, to_target, picture, fit);
+    }
+    // The waiting screen covers all of a screen with nothing on it, for the screen's own size.
+    if let Some(waiting) = layers.waiting {
+        scene.append(&waiting.scene(target_w, target_h), None);
     }
     paint_theme_and_media(scene, layers, theme, theme_colour_drawn(layers, theme), target_w, target_h);
 }
@@ -1955,7 +1967,7 @@ pub(crate) fn lay_out(
 /// Lays text out at a size, wrapping it at `width`, or on lines as long as they are with `None`.
 /// `spans` (counted in the characters of `text`) set their own look over the box's; their sizes
 /// and the spacing between letters grow and shrink with `size` as the box's own do.
-fn lay_out_within(
+pub(crate) fn lay_out_within(
     fonts: &mut Fonts,
     text: &str,
     spans: &[TextSpan],
@@ -2221,7 +2233,7 @@ fn shadow_layers(std_dev: f64, alpha: f32, group_alpha: f32, count: usize) -> im
 /// and where the words it drew lie: `None` when it drew none (no words, or none of their
 /// paragraphs shown yet), or when they scroll and so lie nowhere for long.
 #[allow(clippy::too_many_arguments)]
-fn draw_text_box(
+pub(crate) fn draw_text_box(
     scene: &mut Scene,
     fonts: &mut Fonts,
     to_target: Affine,
@@ -2689,6 +2701,7 @@ mod tests {
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,
+            waiting: None,
         };
         let on_screen = build_layers(&mut fonts, &layers, &theme, 1920, 1080);
         let greys = [Rgba { r: 28, g: 28, b: 28, a: 255 }, Rgba { r: 42, g: 42, b: 42, a: 255 }];

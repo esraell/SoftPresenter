@@ -1766,6 +1766,7 @@ Screens and settings
                                start_with=nothing|media-playlist:NAME|announcements:SONG
                                view=grid|words|table columns=1-12
                                language=auto|en|es|ru|uk|de (the app's own words)
+                               room_name=NAME (on a screens-only copy's waiting screen)
   view words [SONG]            Edit Words: a song's words as text to change (view reflow too)
   help COMMAND                 the help for one command
 

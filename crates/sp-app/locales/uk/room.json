@@ -1,0 +1,13 @@
+{
+  "_note": "Ukrainian drafts from the design session (15 December 2026), as the design wrote them to prove the fit; not yet reviewed by a Ukrainian speaker. SoftPresenter Room's waiting screen on a room's TV (room_screen.rs).",
+  "room.tv.scan": "Наведіть камеру, щоб керувати екраном",
+  "room.tv.wifi": "Телефон має бути в мережі Wi-Fi церкви.",
+  "room.tv.warning": "Якщо телефон повідомить, що сторінка не захищена, виберіть «продовжити». Тут це нормально.",
+  "room.tv.off": "Керування з телефона вимкнено",
+  "room.tv.off_line": "Попросіть адміністратора ввімкнути його.",
+  "room.tv.attach": "Щоб під’єднати цю залу, введіть цей код на головному комп’ютері.",
+  "room.tv.code": "Код",
+  "room.tv.expiry": "Код діє 2 хвилини.",
+  "room.tv.no_network": "Немає мережі",
+  "room.tv.no_network_line": "Перевірте мережеве підключення пристрою за цим екраном."
+}

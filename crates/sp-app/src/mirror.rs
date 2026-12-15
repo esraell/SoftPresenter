@@ -111,7 +111,7 @@ pub fn clean_name(name: &str) -> String {
 }
 
 /// This computer's name as its owner wrote it ("Front Mac"), for the name devices see.
-fn computer_name() -> Option<String> {
+pub(crate) fn computer_name() -> Option<String> {
     let raw = if cfg!(target_os = "macos") {
         Command::new("/usr/sbin/scutil")
             .args(["--get", "ComputerName"])

@@ -667,6 +667,7 @@ fn render_layers(media: Option<&sp_render::Picture>, slide: Option<&Slide>, w: u
         mask: [0.0; 4],
         ndi_media: None,
         announcement: None,
+        waiting: None,
     };
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h);
     let texture = target_texture(device, w, h);
@@ -1023,6 +1024,7 @@ fn scrolling_text_starts_in_its_box_and_moves_with_time() {
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,
+            waiting: None,
         };
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 640, 360);
         let texture = target_texture(device, 640, 360);
@@ -1061,6 +1063,7 @@ fn a_themes_picture_is_behind_its_slides_until_media_shows() {
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,
+            waiting: None,
         };
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &theme, 160, 90);
         let texture = target_texture(device, 160, 90);
@@ -1161,6 +1164,7 @@ fn a_screens_colour_fills_the_empty_room_and_its_covered_edges() {
         mask: [480.0, 0.0, 0.0, 0.0],
         ndi_media: None,
         announcement: None,
+        waiting: None,
     };
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 160, 120);
     let texture = target_texture(device, 160, 120);
@@ -1344,6 +1348,7 @@ fn media_scene(media: &sp_render::Picture, w: u32, h: u32) -> sp_render::vello::
         mask: [0.0; 4],
         ndi_media: None,
         announcement: None,
+        waiting: None,
     };
     sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h).scene
 }
@@ -2673,6 +2678,7 @@ fn layers_of<'a>(media: &'a sp_render::Picture, slide: &'a Slide) -> sp_render::
         mask: [0.0; 4],
         ndi_media: None,
         announcement: None,
+        waiting: None,
     }
 }
 

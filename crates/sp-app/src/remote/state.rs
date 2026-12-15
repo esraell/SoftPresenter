@@ -321,6 +321,7 @@ impl crate::App {
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,
+            waiting: None,
         };
         let texture = running.thumbs.draw_alone(&running.gpu, &layers, &theme)?;
         let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());

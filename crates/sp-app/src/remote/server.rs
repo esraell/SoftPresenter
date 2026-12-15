@@ -576,6 +576,11 @@ impl Shared {
         room.as_ref().filter(|room| !room.spent()).map(|room| room.code().to_owned())
     }
 
+    /// Whether a room code is drawn at all, one a phone is using this moment too.
+    pub fn room_drawn(&self) -> bool {
+        self.room.lock().is_ok_and(|room| room.is_some())
+    }
+
     /// Closes the room's code, if one is drawn: it lets nobody in any more.
     pub fn close_room(&self) {
         if let Ok(mut room) = self.room.lock() {

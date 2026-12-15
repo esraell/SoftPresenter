@@ -758,7 +758,7 @@ impl crate::App {
     pub(crate) fn ctl_settings(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "settings | settings set transition=KIND[:SECONDS] media_transition=… copyright=never|first|last|every \
                      ccli_licence=NUMBER continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
-                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175";
+                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         if args.get(1).is_none() {
             let prefs = state.prefs();
@@ -783,6 +783,10 @@ impl crate::App {
                 format!("slides: {}, {} across", view_words(&prefs.slide_view), prefs.columns),
                 format!("language: {}", prefs.language),
                 interface_size_words(state.interface_size, state.zoom_now),
+                format!(
+                    "room name: {}",
+                    if prefs.room_name.is_empty() { "(none: the computer's name)" } else { &prefs.room_name }
+                ),
             ];
             let data = serde_json::to_value(&prefs).unwrap_or_default();
             return Ok(Reply::with(lines.join("\n"), data));
@@ -895,6 +899,16 @@ impl crate::App {
                         InterfaceSize::Percent(n) => format!("interface size {n}%"),
                     });
                     changes.push(Box::new(move |state| state.interface_size = size));
+                }
+                // The name on the waiting screen of a copy that runs its screens only.
+                "room_name" | "room" => {
+                    let name = crate::room_screen::name_typed(value)?;
+                    said.push(if name.is_empty() {
+                        "room name the computer's".to_owned()
+                    } else {
+                        format!("room name {name}")
+                    });
+                    changes.push(Box::new(move |state| state.room_name = name));
                 }
                 other => return Err(format!("{other} isn't a setting. {usage}")),
             }

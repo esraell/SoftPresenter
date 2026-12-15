@@ -13,6 +13,7 @@ mod picture;
 mod pictures;
 mod scene;
 mod see_through;
+mod waiting;
 mod worker;
 mod yuv;
 
@@ -43,6 +44,10 @@ pub use scene::{
 };
 pub use see_through::{Solid, SolidPass, see_through_transition};
 pub use vello;
+pub use waiting::{
+    WAITING_MODULES, Waiting, WaitingCode, WaitingGrid, WaitingLaid, WaitingPart, WaitingState, WaitingText,
+    WaitingWords, waiting_grid, waiting_laid,
+};
 
 /// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a
 /// data folder of its own (`SOFTPRESENTER_DATA`). Left set on a church's computer, a switch that
