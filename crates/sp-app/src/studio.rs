@@ -1807,7 +1807,7 @@ fn toolbar_at(
         } else if state.remote.on {
             // Otherwise, while Remote Control is on, that it is and how many pages are connected.
             // A click opens its page in Settings.
-            let mut words = match state.remote.pages.len() {
+            let words = match state.remote.pages.len() {
                 0 => t("topbar.remote.on", "Remote on").to_owned(),
                 pages => tn(
                     "topbar.remote.connected",
@@ -1817,19 +1817,9 @@ fn toolbar_at(
                     &[],
                 ),
             };
-            // Wrong passwords coming again and again: somebody may be guessing.
-            let guessing = state.remote.wrong >= 3;
-            if guessing {
-                words.push_str(" \u{b7} ");
-                words.push_str(&tn(
-                    "topbar.remote.wrong",
-                    state.remote.wrong as u64,
-                    "{n} wrong password",
-                    "{n} wrong passwords",
-                    &[],
-                ));
-            }
-            let ink = if guessing { TALLY } else { TEXT_DIM };
+            // Wrong passwords are said in Notices only, never here in red (the owner, 15 Dec: "stuff like
+            // that should go into notices not on the screen").
+            let ink = TEXT_DIM;
             let right = clock.min.x - 10.0;
             let wide = (right - free_from).min(320.0);
             if wide >= 60.0 {
