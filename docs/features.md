@@ -979,8 +979,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   as far as FFmpeg shows it: on the processor, as FFmpeg has no decoder on the chip for its
   codec; on the processor, as FFmpeg said the chip's decoder couldn't take it (with FFmpeg's
   words); or that the chip was asked and FFmpeg reported no fallback (FFmpeg doesn't report
-  every video it decodes on the processor). A seek to where a video already is (less than a
-  picture away) goes on without starting FFmpeg again. Every start of FFmpeg after a video's
+  every video it decodes on the processor). On Linux, HEVC playback uses DRM hardware decoding
+  when the FFmpeg in use lists DRM and the system exposes an HEVC decoder, as on a Raspberry Pi
+  5 with Raspberry Pi OS's FFmpeg. If hardware decoding gives no first picture, playback retries
+  from the same point in software. A successful retry disables DRM until SoftPresenter restarts
+  and says so in the log. Set `SOFTPRESENTER_VIDEO_HWACCEL=off` to use software decoding from the
+  start. A seek to where a video already is (less than a picture away) goes on without starting
+  FFmpeg again. Every start of FFmpeg after a video's
   first is said in the log with what asked for it (a seek, looping turned on or off, a new end
   point, Play after the end, the chip's decoder failing, its pictures running out while it
   loops, or a looping video's run reaching its end), up to twenty for a video. A looping video

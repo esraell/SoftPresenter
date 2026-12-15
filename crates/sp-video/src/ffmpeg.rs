@@ -4,7 +4,7 @@
 //! once. The pictures are paced here, by a clock that the sound starts, so they keep in step;
 //! pausing simply stops reading, and FFmpeg waits on its full pipe. Only a seek starts FFmpeg
 //! again. Where the codec allows, FFmpeg decodes on the graphics chip: the Mac's video hardware,
-//! or Direct3D 11's video decoder on Windows (see [`HARDWARE`]).
+//! Direct3D 11's video decoder on Windows, or DRM for HEVC on supported Linux systems.
 //!
 //! The video behind the slide comes as the decoder's own two planes (NV12), which the GPU turns
 //! into colours, where the video allows (see [`colours_of`]); everything else comes as RGBA
@@ -46,6 +46,59 @@ const HARDWARE: Option<&str> = if cfg!(target_os = "macos") {
 } else {
     None
 };
+
+#[cfg(target_os = "linux")]
+const DRM: &str = "drm";
+
+#[cfg(target_os = "linux")]
+static DRM_FAILED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+fn lists_drm(hwaccels: &str) -> bool {
+    hwaccels.lines().any(|line| line.trim() == DRM)
+}
+
+#[cfg(target_os = "linux")]
+fn names_hevc_decoder(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("hevc")
+}
+
+/// Checks the FFmpeg playback uses and the decoder exposed by the kernel, once on a player's
+/// thread. FFmpeg can list DRM even on a computer without an HEVC decoder.
+#[cfg(target_os = "linux")]
+fn drm_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let Some(ffmpeg) = tool("ffmpeg") else { return false };
+        let has_hevc = std::fs::read_dir("/sys/class/video4linux").is_ok_and(|entries| {
+            entries.filter_map(Result::ok).any(|entry| {
+                entry.file_name().to_string_lossy().starts_with("video")
+                    && std::fs::read_to_string(entry.path().join("name")).is_ok_and(|name| names_hevc_decoder(&name))
+            })
+        });
+        has_hevc
+            && quiet(ffmpeg)
+                .args(["-hide_banner", "-hwaccels"])
+                .stdin(Stdio::null())
+                .output()
+                .is_ok_and(|out| out.status.success() && lists_drm(&String::from_utf8_lossy(&out.stdout)))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn drm_decoder(codec: Codec, override_value: Option<&str>, available: impl FnOnce() -> bool) -> Option<&'static str> {
+    if override_value.is_some_and(|value| value.trim().eq_ignore_ascii_case("off")) {
+        return None;
+    }
+    (available() && codec == Codec::Hevc).then_some(DRM)
+}
+
+/// A DRM start can be retried when FFmpeg stopped or the first-picture wait ran out. Claim the
+/// timeout before the picture reader can put out a late picture from the run being replaced.
+#[cfg(target_os = "linux")]
+fn drm_retry_needed(first: &OnceLock<bool>, exited: bool, waited: Duration, limit: Duration) -> bool {
+    first.get().is_none() && (exited || waited >= limit) && first.set(false).is_ok()
+}
 
 /// Where an FFmpeg program is: in the app, then where Homebrew and others put it. An app opened
 /// from the Finder isn't given the shell's search path, so the places are named in full.
@@ -740,6 +793,28 @@ fn input(command: &mut Command, path: &Path, from: f64, goes_round: bool) {
     command.args(["-ss", &format!("{from:.3}"), "-i"]).arg(path).stdin(Stdio::null());
 }
 
+fn picture_input(
+    ffmpeg: &Path,
+    path: &Path,
+    from: f64,
+    goes_round: bool,
+    height: u32,
+    hardware: Option<&str>,
+) -> Command {
+    let mut pictures = quiet(ffmpeg);
+    if let Some(decoder) = hardware {
+        pictures.args(["-hwaccel", decoder]);
+    }
+    // Up to 1080p, two decoding threads keep up and hold far less memory than FFmpeg's own
+    // choice (a 1080p VP9 video: about 190 MB, against about 270 MB). Larger videos need
+    // FFmpeg's choice to keep up.
+    if height <= 1080 {
+        pictures.args(["-threads", "2"]);
+    }
+    input(&mut pictures, path, from, goes_round);
+    pictures
+}
+
 /// FFmpeg asked to decode a file's sound from `from` seconds (going round and round by itself
 /// with `goes_round`), for `limit` seconds at most: stereo 32-bit floats at `rate` samples a
 /// second, to its output. The video player's sound and the audio player's tracks are both
@@ -1006,6 +1081,9 @@ struct Sound {
     clock: Arc<Clock>,
     /// The run's first picture is out (put where the screens take it).
     picture_out: Arc<AtomicBool>,
+    /// A DRM attempt may be restarted from the same place, so hold its sound until it has a picture.
+    #[cfg(target_os = "linux")]
+    drm_attempt: bool,
     /// When the run was started, for how long its sound has waited for that picture.
     began: Instant,
 }
@@ -1030,6 +1108,8 @@ impl Sound {
             volume: AtomicU32::new(volume.to_bits()),
             clock,
             picture_out,
+            #[cfg(target_os = "linux")]
+            drm_attempt: false,
             began,
         }
     }
@@ -1086,7 +1166,12 @@ impl Sound {
 
     /// Whether the run's sound may start now (see [`sound_may_start`]).
     fn may_start(&self) -> bool {
-        sound_may_start(self.picture_out.load(Ordering::Acquire), self.began.elapsed())
+        let picture_out = self.picture_out.load(Ordering::Acquire);
+        #[cfg(target_os = "linux")]
+        if self.drm_attempt {
+            return picture_out;
+        }
+        sound_may_start(picture_out, self.began.elapsed())
     }
 }
 
@@ -1393,6 +1478,8 @@ struct Run {
     /// FFmpeg stopped before its first picture, asked to decode on the graphics chip: most
     /// likely the chip's decoder couldn't be set up, so the player asks again without it.
     hardware_failed: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
+    drm_start: Option<(Instant, Arc<OnceLock<bool>>)>,
     /// FFmpeg said it went on decoding without the graphics chip, and why (see
     /// [`fell_back_to_processor`]).
     fallback: Arc<Mutex<Option<String>>>,
@@ -1431,9 +1518,11 @@ struct Direct {
     range: crate::PlaybackRange,
     paused: bool,
     volume: f32,
-    /// The graphics chip's decoder FFmpeg is asked to use: [`HARDWARE`], until it has failed
-    /// for this video.
+    /// The hardware decoder FFmpeg is asked to use, until it has failed for this video.
     hardware: Option<&'static str>,
+    /// The next start is a software retry from the point where DRM gave no picture.
+    #[cfg(target_os = "linux")]
+    drm_retry: bool,
     /// Something to say in the log once, such as that the graphics chip couldn't decode it.
     note: Option<String>,
     /// The kind of video the graphics chip's decoder failed on before this video gave any
@@ -1485,6 +1574,8 @@ impl Direct {
             paused: true,
             volume: 1.0,
             hardware,
+            #[cfg(target_os = "linux")]
+            drm_retry: false,
             note: None,
             fell_back: None,
             why: Vec::new(),
@@ -1498,7 +1589,7 @@ impl Direct {
     }
 
     /// Starts FFmpeg from a point, in place of any run before.
-    fn start_at(&mut self, from: f64) -> Result<(), String> {
+    fn start_at(&mut self, from: f64, #[cfg(target_os = "linux")] told: &Arc<Mutex<Told>>) -> Result<(), String> {
         // A looping video's next pass: its last picture stays on the screens until this run's
         // first comes, and the place stays at its end meanwhile; that while counts in the pace.
         let going_round = std::mem::take(&mut self.going_round);
@@ -1510,6 +1601,15 @@ impl Direct {
             self.pace.break_run();
         }
         let ffmpeg = tool("ffmpeg").ok_or_else(|| missing(&self.path))?;
+        #[cfg(target_os = "linux")]
+        let drm_retry = {
+            if self.hardware == Some(DRM) && DRM_FAILED.load(Ordering::Relaxed) {
+                self.hardware = None;
+            }
+            std::mem::take(&mut self.drm_retry).then(|| (Arc::clone(told), shown_name(&self.path)))
+        };
+        #[cfg(target_os = "linux")]
+        let drm_first = (self.hardware == Some(DRM)).then(|| Arc::new(OnceLock::new()));
         let (start_point, end_point) = self.range.bounds(self.info.duration);
         let from = if self.range.starts_at == Some(from) { start_point } else { from.max(start_point) };
         let from = end_point.map_or(from, |end| from.min((end - 0.05).max(start_point)));
@@ -1547,6 +1647,8 @@ impl Direct {
             ended: ended.clone(),
             ran_out: ran_out.clone(),
             hardware_failed: hardware_failed.clone(),
+            #[cfg(target_os = "linux")]
+            drm_start: drm_first.as_ref().map(|first| (Instant::now(), Arc::clone(first))),
             fallback: fallback.clone(),
             said: first_error.clone(),
             problem: problem.clone(),
@@ -1566,17 +1668,7 @@ impl Direct {
             None => (format!("scale={w}:{h}"), "rgba", (w as usize) * (h as usize) * 4),
         };
         let fps = self.info.fps;
-        let mut pictures = quiet(&ffmpeg);
-        if let Some(decoder) = self.hardware {
-            pictures.args(["-hwaccel", decoder]);
-        }
-        // Up to 1080p, two decoding threads keep up and hold far less memory than FFmpeg's own
-        // choice (a 1080p VP9 video: about 190 MB, against about 270 MB). Larger videos need
-        // FFmpeg's choice to keep up.
-        if self.info.height <= 1080 {
-            pictures.args(["-threads", "2"]);
-        }
-        input(&mut pictures, &self.path, from, goes_round);
+        let mut pictures = picture_input(&ffmpeg, &self.path, from, goes_round, self.info.height, self.hardware);
         if let Some(limit) = limit {
             pictures.args(["-t", &format!("{limit:.6}")]);
         }
@@ -1636,6 +1728,11 @@ impl Direct {
                     if shown == 0 && !stop_v.load(Ordering::Relaxed) {
                         // FFmpeg has stopped, so what it said is all read in a moment.
                         let _ = drained.join();
+                        #[cfg(target_os = "linux")]
+                        if drm_first.is_some() {
+                            hardware_failed.store(true, Ordering::Relaxed);
+                            return;
+                        }
                         let said = first_error.lock().map(|first| first.clone()).unwrap_or_default();
                         if on_hardware && !said.is_empty() {
                             // Most likely the graphics chip's decoder couldn't be set up: neither
@@ -1671,6 +1768,10 @@ impl Direct {
                         // end, or where FFmpeg couldn't take it round by itself.
                         ran_out.store(true, Ordering::Relaxed);
                     }
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                if shown == 0 && drm_first.as_ref().is_some_and(|first| first.set(true).is_err()) {
                     return;
                 }
                 if !sound_drives {
@@ -1711,6 +1812,17 @@ impl Direct {
                 }
                 if shown == 1 {
                     picture_out_v.store(true, Ordering::Release);
+                    #[cfg(target_os = "linux")]
+                    if let Some((told, name)) = &drm_retry
+                        && !DRM_FAILED.swap(true, Ordering::Relaxed)
+                    {
+                        tell(told, |told| {
+                            told.notes.push_back(format!(
+                                "FFmpeg gave no picture for {name} with DRM hardware decoding. \
+                                 Software decoding worked, so DRM is disabled until SoftPresenter restarts."
+                            ));
+                        });
+                    }
                 }
                 let _ = first.set(Instant::now());
             }
@@ -1719,7 +1831,13 @@ impl Direct {
         // The sound goes directly to the device-rate mixer. A rodio Sink's queue can
         // advertise a different rate before its first sound and trigger resampling.
         if let Some(stream) = self.stream.as_ref().filter(|_| self.info.sound) {
-            let sound = Arc::new(Sound::new(stream.rate(), clock, picture_out, began, stop, self.paused, self.volume));
+            #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
+            let mut sound = Sound::new(stream.rate(), clock, picture_out, began, stop, self.paused, self.volume);
+            #[cfg(target_os = "linux")]
+            {
+                sound.drm_attempt = self.hardware == Some(DRM);
+            }
+            let sound = Arc::new(sound);
             let (child, out) = sound.decode(&ffmpeg, &self.path, from, goes_round, sound_limit)?;
             run.children.push(child);
             let reader = sound.clone();
@@ -1837,6 +1955,8 @@ impl Direct {
     /// allows) or with its own decoder on the processor, and the pictures it gives.
     fn asked(&self) -> String {
         let decoding = match self.hardware {
+            #[cfg(target_os = "linux")]
+            Some(DRM) => "DRM hardware decoding requested for HEVC".to_owned(),
             Some(decoder) => format!("decoding asked of the graphics chip ({decoder}) where the codec allows"),
             None => "decoding on the processor".to_owned(),
         };
@@ -1856,6 +1976,11 @@ impl Direct {
     fn decoding(&self) -> Option<String> {
         let decoder = self.hardware?;
         let fallback = self.run.as_ref().and_then(|run| run.fallback.lock().ok().and_then(|said| said.clone()));
+        #[cfg(target_os = "linux")]
+        if decoder == DRM && fallback.is_none() {
+            // The opening line already says DRM was requested.
+            return None;
+        }
         Some(decoding_words(&shown_name(&self.path), decoder, self.info.codec, fallback.as_deref()))
     }
 
@@ -1863,6 +1988,21 @@ impl Direct {
     /// all the same, if it must: a looping video's run that FFmpeg doesn't take round by itself
     /// goes round here, at its end.
     fn start_again_from(&mut self) -> Option<f64> {
+        #[cfg(target_os = "linux")]
+        if let Some(run) = &self.run
+            && let Some((began, first)) = &run.drm_start
+            && drm_retry_needed(
+                first,
+                run.hardware_failed.load(Ordering::Relaxed),
+                began.elapsed(),
+                crate::open_limit(),
+            )
+        {
+            self.hardware = None;
+            self.drm_retry = true;
+            self.why.push("the DRM hardware decoder gave no picture".to_owned());
+            return Some(run.from);
+        }
         // FFmpeg stopped before its first picture, asked to decode on the graphics chip: asked
         // again, from the same place, with its own decoder.
         if let Some(run) = self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed)) {
@@ -2031,7 +2171,7 @@ fn tell<R>(told: &Mutex<Told>, change: impl FnOnce(&mut Told) -> R) -> R {
 /// and then carries out what the holder asks until the player is let go, which ends FFmpeg.
 /// Everything that can wait on the computer (two programs started, a sound device opened,
 /// programs ended and their threads joined) waits here, never on the thread that asked.
-fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told>) {
+fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<Told>>) {
     let asked_at = Instant::now();
     let Opening { path, planes, hardware, begin, wait, slot, first, pace } = opening;
     std::thread::sleep(wait);
@@ -2045,6 +2185,11 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
             return;
         }
     };
+    #[cfg(target_os = "linux")]
+    let hardware = hardware.or_else(|| {
+        let override_value = std::env::var("SOFTPRESENTER_VIDEO_HWACCEL").ok();
+        drm_decoder(info.codec, override_value.as_deref(), drm_available)
+    });
     let probed = asked_at.elapsed();
     let (hardware, failed_before) = decoder_for(hardware, &info);
     let mut direct = Direct::new(&path, info, planes, hardware, begin, (slot, first, pace));
@@ -2080,7 +2225,11 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         if let Some(from) = start.take() {
             let starting = Instant::now();
             let why = std::mem::take(&mut direct.why);
-            let started = direct.start_at(from);
+            let started = direct.start_at(
+                from,
+                #[cfg(target_os = "linux")]
+                told,
+            );
             starts += 1;
             // Every start after the first is said, with what asked for it: one nobody can see
             // the reason for holds the pictures up for as long as FFmpeg takes to start.
@@ -2610,6 +2759,57 @@ mod tests {
         assert!(round.windows(2).any(|two| two == ["-stream_loop", "-1"]) && !round.contains(&"-t".to_owned()));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_supported_hevc_playback_asks_for_drm_before_input() {
+        let args = |codec, override_value, available| {
+            let decoder = drm_decoder(Codec::named(codec), override_value, || available);
+            picture_input(Path::new("ffmpeg"), Path::new("clip.mkv"), 2.5, false, 1080, decoder)
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let software = args("hevc", None, false);
+        let hardware = args("hevc", None, true);
+        assert_eq!(hardware[..2], ["-hwaccel", "drm"]);
+        assert_eq!(&hardware[2..], software.as_slice());
+        assert!(software.iter().any(|arg| arg == "-i"));
+        assert!(!software.iter().any(|arg| arg == "-hwaccel"));
+        assert_eq!(args("h264", None, true), software);
+        assert_eq!(args("hevc", Some("off"), true), software);
+        assert_eq!(drm_decoder(Codec::Hevc, Some("off"), || panic!("override skips the probe")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn drm_and_hevc_are_detected_in_probe_text() {
+        assert!(lists_drm("Hardware acceleration methods:\r\nvdpau\r\n drm \r\n"));
+        assert!(!lists_drm("Hardware acceleration methods:\nvaapi\ndrm_prime\n"));
+        assert!(!lists_drm(""));
+        assert!(names_hevc_decoder("rpi-hevc-dec\n"));
+        assert!(names_hevc_decoder("HEVC decoder\n"));
+        assert!(!names_hevc_decoder("bcm2835-codec-decode\n"));
+        assert!(!names_hevc_decoder(""));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn drm_retries_an_early_exit_or_a_missing_picture_once() {
+        let limit = Duration::from_secs(10);
+        let first = OnceLock::new();
+        assert!(!drm_retry_needed(&first, false, Duration::from_secs(1), limit));
+        assert!(drm_retry_needed(&first, true, Duration::from_secs(1), limit));
+        assert!(!drm_retry_needed(&first, true, limit, limit));
+
+        let first = OnceLock::new();
+        assert!(!drm_retry_needed(&first, false, limit - Duration::from_millis(1), limit));
+        assert!(drm_retry_needed(&first, false, limit, limit));
+        assert!(first.set(true).is_err(), "a late DRM picture is discarded");
+
+        let first = OnceLock::from(true);
+        assert!(!drm_retry_needed(&first, true, limit, limit), "playback already gave a picture");
+    }
+
     /// A file looked at once isn't looked at again while it stays as it was; one changed (its
     /// length or its time of change) is, and so is one whose look failed. The oldest used goes
     /// past the bound.
@@ -2940,8 +3140,8 @@ mod tests {
 
     /// The log says how a video FFmpeg plays was decoded, once, with the chip's decoder asked
     /// for: here (a lossless grey video, whose codec no chip decodes) on the processor, or, where
-    /// the chip's decoder can't be set up at all, the fall back is said instead. Linux asks for
-    /// no chip decoder, so there is no such line to check there.
+    /// the chip's decoder can't be set up at all, the fallback is said instead. On Linux, the
+    /// grey video's codec doesn't qualify for hardware decoding.
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn the_log_says_once_how_a_video_was_decoded() {
