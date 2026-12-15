@@ -1,7 +1,7 @@
 //! Turns a slide and a theme into a picture on the GPU. The same code draws outputs,
 //! thumbnails and previews, so the operator sees what the audience sees. Knows nothing about
 //! windows. (On a Raspberry Pi the picture is painted on the processor and handed to the GPU
-//! finished: `cpu`.)
+//! finished: `cpu`; for the screens, on a thread of its own: `worker`.)
 
 mod close_mark;
 mod cpu;
@@ -13,6 +13,7 @@ mod picture;
 mod pictures;
 mod scene;
 mod see_through;
+mod worker;
 mod yuv;
 
 pub use close_mark::{CloseMark, MarkLook, Square};

@@ -284,6 +284,11 @@ impl Run {
                 command.env_remove(&name);
             }
         }
+        // The whole suite can be run with every copy painting its slides on the processor, as a
+        // Raspberry Pi does (E2E_SLIDE_PAINTER=processor), which no other computer's run shows.
+        if let Some(painter) = std::env::var_os("E2E_SLIDE_PAINTER") {
+            command.env("SOFTPRESENTER_SLIDE_PAINTER", painter);
+        }
         command
             .env("SOFTPRESENTER_QUIET", "1")
             .env("SOFTPRESENTER_DATA", &self.data)
@@ -5476,6 +5481,28 @@ fn a_take_off_clears_the_live_slide_without_drawing_the_operator_window() {
     wait_for_log(&run, from, "what was on screen was taken off", Duration::from_secs(60));
     copy.wait_for("nothing live without drawing", Duration::from_secs(20), |status| status["live"].is_null());
     assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
+/// Run with `E2E_SLIDE_PAINTER=processor` (see `Run::program`), the suite's copies paint their
+/// slides on the processor, on the thread for it, as a Raspberry Pi does, and every other test
+/// here then shows that road: the screens' thread says so as it starts. Without it, on a
+/// computer whose graphics are trusted with a slide, it never does.
+#[test]
+fn a_copy_paints_its_slides_where_the_suite_asks() {
+    let Some(run) = Run::new("a_copy_paints_its_slides_where_the_suite_asks") else { return };
+    let copy = run.start(&[]);
+    let said = "Slides are painted on the processor, on a thread of their own";
+    wait_for_log(&run, 0, "The screens' painter was readied", Duration::from_secs(60));
+    let asked = std::env::var("E2E_SLIDE_PAINTER").ok();
+    if asked.as_deref() == Some("processor") {
+        wait_for_log(&run, 0, said, Duration::from_secs(60));
+    }
+    let quitted = copy.quit();
+    // (Left to itself, whichever this computer's own graphics ask for.)
+    if asked.as_deref().is_some_and(|asked| asked != "processor") {
+        assert!(!quitted.log.contains(said), "the copy paints on the processor{}", run.context());
+    }
+    quitted.assert_clean(&run);
 }
 
 /// The operator's Next while the screens are starting over must not be undone: the slide asked

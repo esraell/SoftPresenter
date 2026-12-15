@@ -30,6 +30,8 @@ pub struct Painter {
     /// ([`slides_on_processor`](crate::slides_on_processor)): the renderer above then paints
     /// only what that painter cannot.
     processor: Option<OnProcessor>,
+    /// How many times the pixels of any moving picture have changed.
+    changes: u64,
 }
 
 /// The processor's painter of a [`Painter`], and how it has gone.
@@ -44,6 +46,12 @@ struct OnProcessor {
     why: Option<crate::NotDrawn>,
     /// The reason last given out, so that the same one is said once, not for every picture.
     said: Option<crate::NotDrawn>,
+    /// A thread that paints the scenes asked for ahead ([`Painter::prepare`]), where the
+    /// thread this painter belongs to must not be held for a painting
+    /// ([`Painter::paint_on_worker`]).
+    worker: Option<crate::worker::Worker>,
+    /// How many pictures were handed over that the worker's thread had painted.
+    from_worker: u64,
 }
 
 /// The most textures [`Painter::show_texture`] holds on to at once. More than this many
@@ -161,6 +169,12 @@ struct KeptMoving {
     held: Weak<()>,
     /// True once it has been painted, from when on the renderer keeps a copy of `image` too.
     painted: bool,
+    /// How many times its pixels have changed, by the painter's own count of all such changes.
+    version: u64,
+    /// Its pixels kept on the processor's side too, for a painter that paints there: a
+    /// video's picture sent as rows, a fade's side painted on the processor. `None` when they
+    /// are only in the texture.
+    pixels: Option<Arc<vello_cpu::Pixmap>>,
 }
 
 impl MovingPicture {
@@ -287,7 +301,83 @@ impl Painter {
             left: 0,
             why: None,
             said: None,
+            worker: None,
+            from_worker: 0,
         });
+    }
+
+    /// Has the scenes asked for with [`Painter::prepare`] painted on a thread of their own,
+    /// for a painter that paints on the processor and whose thread must not be held for a
+    /// painting (the thread that draws the screens). `wake` is called from that thread each
+    /// time a scene asked for is finished; it must not wait. False, with nothing changed, for
+    /// a painter that paints on the GPU, or when the thread could not be started.
+    ///
+    /// The painter then goes on painting on its own thread whatever was not asked for ahead:
+    /// nothing is ever left undrawn for not having been prepared.
+    pub fn paint_on_worker(&mut self, wake: impl Fn() + Send + Sync + 'static) -> bool {
+        let Some(on) = &mut self.processor else { return false };
+        if on.worker.is_none() {
+            on.worker = crate::worker::Worker::start(wake).ok();
+        }
+        on.worker.is_some()
+    }
+
+    /// True when scenes asked for ahead are painted on a thread of their own.
+    pub fn paints_on_worker(&self) -> bool {
+        self.processor.as_ref().is_some_and(|on| on.worker.is_some())
+    }
+
+    /// Asks for a scene to be painted ahead, at a size, on clear or on black, as it will be
+    /// painted with [`Painter::paint`], [`Painter::paint_see_through`], [`Painter::cache_whole`]
+    /// or [`Painter::cache_split`] (its upper part, on clear). True when painting it now holds
+    /// the thread only for sending finished pixels to the GPU: the picture is finished, or
+    /// the scene is one the GPU's renderer paints, or this painter has no thread to paint
+    /// ahead on. False when it is being painted: `wake` is called when it is finished.
+    ///
+    /// The scene is known by its content, so the one painted later may be built again from
+    /// the same things. A scene drawn with a moving picture is another once new pixels are
+    /// sent to that picture.
+    pub fn prepare(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool) -> bool {
+        let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) else { return true };
+        let moving = self.moving_now();
+        let key = crate::worker::key_of(scene, w, h, see_through, &moving);
+        worker.ask(key, (w, h, see_through), || (scene.clone(), moving))
+    }
+
+    /// True while a scene asked for ahead is being painted or waits to be.
+    pub fn prepares(&self) -> bool {
+        self.processor.as_ref().and_then(|on| on.worker.as_ref()).is_some_and(|worker| worker.busy())
+    }
+
+    /// How many pictures handed over were taken finished from those kept (painted ahead on
+    /// the worker's thread, or painted here before), and how many that thread has painted and
+    /// how long they took it in all.
+    pub fn worker_paints(&self) -> (u64, u64, std::time::Duration) {
+        let Some(on) = &self.processor else { return (0, 0, std::time::Duration::ZERO) };
+        let (painted, took) = on.worker.as_ref().map_or((0, std::time::Duration::ZERO), |worker| worker.painted());
+        (on.from_worker, painted, took)
+    }
+
+    /// The moving pictures made here, as the processor's painter is told of them.
+    fn moving_now(&self) -> Vec<crate::cpu::Moving> {
+        self.moving
+            .iter()
+            .map(|kept| crate::cpu::Moving {
+                id: kept.image.data.id(),
+                version: kept.version,
+                pixels: kept.pixels.clone(),
+            })
+            .collect()
+    }
+
+    /// A moving picture's pixels have changed: `pixels` are the new ones as the processor's
+    /// painter draws them, if they are kept on its side.
+    fn moved(&mut self, image: &ImageData, pixels: Option<Arc<vello_cpu::Pixmap>>) {
+        self.changes += 1;
+        if let Some(kept) = self.moving.iter_mut().find(|kept| kept.image.data.id() == image.data.id()) {
+            kept.version = self.changes;
+            kept.pixels = pixels;
+        }
     }
 
     /// True when the painter paints its scenes on the processor.
@@ -295,8 +385,10 @@ impl Painter {
         self.processor.is_some()
     }
 
-    /// How many pictures the processor's painter painted, how long they took in all, and how
-    /// many scenes it left to the GPU's renderer. Zeros for a painter that paints on the GPU.
+    /// How many pictures painted on the processor were handed to the GPU (those painted ahead
+    /// on the worker's thread among them), how long this painter's own thread spent painting,
+    /// and how many scenes were left to the GPU's renderer. Zeros for a painter that paints on
+    /// the GPU.
     pub fn processor_paints(&self) -> (u64, std::time::Duration, u64) {
         self.processor.as_ref().map_or((0, std::time::Duration::ZERO, 0), |on| (on.painted, on.took, on.left))
     }
@@ -345,6 +437,7 @@ impl Painter {
                 to_colours: None,
                 in_flight: VecDeque::new(),
                 processor: None,
+                changes: 0,
             })
             .map_err(|e| e.to_string())
     }
@@ -400,7 +493,14 @@ impl Painter {
         };
         self.renderer.override_image(&image, Some(whole));
         let held = Arc::new(());
-        self.moving.push(KeptMoving { image: image.clone(), held: Arc::downgrade(&held), painted: false });
+        self.changes += 1;
+        self.moving.push(KeptMoving {
+            image: image.clone(),
+            held: Arc::downgrade(&held),
+            painted: false,
+            version: self.changes,
+            pixels: None,
+        });
         Some(MovingPicture { texture, picture: Picture { image }, _held: held })
     }
 
@@ -427,6 +527,13 @@ impl Painter {
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         self.renderer.mark_override_image_dirty(&moving.picture.image);
+        // A painter that paints on the processor keeps the pixels on its side too, and draws
+        // the picture from them: nothing of it goes through the GPU's renderer.
+        let pixels = self.processor.is_some().then(|| {
+            let blue_first = moving.picture.image.format == PixelOrder::Bgra.format();
+            crate::cpu::pixmap_of_rows(rows, bytes_per_row, width, height, blue_first)
+        });
+        self.moved(&moving.picture.image, pixels.flatten());
         true
     }
 
@@ -484,6 +591,7 @@ impl Painter {
             self.in_flight.pop_front();
         }
         self.renderer.mark_override_image_dirty(&moving.picture.image);
+        self.moved(&moving.picture.image, None);
         true
     }
 
@@ -508,6 +616,7 @@ impl Painter {
             return false;
         }
         self.renderer.mark_override_image_dirty(&moving.picture.image);
+        self.moved(&moving.picture.image, None);
         true
     }
 
@@ -683,10 +792,25 @@ impl Painter {
     ) -> Result<(), PaintError> {
         self.paints += 1;
         self.retire_finished();
-        if self.paint_with_processor(queue, scene, target, w, h, base_color == Color::TRANSPARENT) {
+        if self.paint_with_processor(queue, scene, target, w, h, base_color == Color::TRANSPARENT).is_some() {
             self.forget_unused_moving_pictures(scene);
             return Ok(());
         }
+        self.paint_with_renderer(device, queue, scene, target, w, h, base_color)
+    }
+
+    /// Paints with the GPU's renderer: what [`Painter::paint`] says of it.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_with_renderer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        target: &wgpu::TextureView,
+        w: u32,
+        h: u32,
+        base_color: Color,
+    ) -> Result<(), PaintError> {
         let params = RenderParams { base_color, width: w, height: h, antialiasing_method: AaConfig::Area };
         // A scene of plain colour fills only (no text, gradient or picture) makes vello 0.12 take
         // a shortcut that throws its picture atlas away while still counting the pictures in it
@@ -713,9 +837,10 @@ impl Painter {
     }
 
     /// Paints the scene on the processor and sends the finished pixels into the target's
-    /// texture; true when it did. False, with nothing touched, for a painter that paints on the
-    /// GPU, a scene the processor's painter cannot paint whole (the reason is kept for
-    /// [`Painter::take_left_to_gpu`]), or a target pixels cannot be sent into: the GPU's
+    /// texture, giving the finished picture when it did (painted ahead by the worker's thread,
+    /// if it was asked for, or else here). `None`, with nothing touched, for a painter that
+    /// paints on the GPU, a scene the processor's painter cannot paint whole (the reason is kept
+    /// for [`Painter::take_left_to_gpu`]), or a target pixels cannot be sent into: the GPU's
     /// renderer then paints it.
     fn paint_with_processor(
         &mut self,
@@ -725,36 +850,56 @@ impl Painter {
         w: u32,
         h: u32,
         see_through: bool,
-    ) -> bool {
-        let Some(on) = &mut self.processor else { return false };
+    ) -> Option<Arc<crate::cpu::Painted>> {
+        self.processor.as_ref()?;
         let texture = target.texture();
         if texture.format() != wgpu::TextureFormat::Rgba8Unorm
             || !texture.usage().contains(wgpu::TextureUsages::COPY_DST)
             || (texture.width(), texture.height()) != (w, h)
         {
+            let on = self.processor.as_mut()?;
             on.left += 1;
             on.why = Some(crate::NotDrawn::Unknown("a texture pixels cannot be sent into"));
-            return false;
+            return None;
         }
-        // The pictures whose pixels are only on the GPU: the moving pictures made here.
-        let on_gpu: Vec<u64> = self.moving.iter().map(|kept| kept.image.data.id()).collect();
-        let painting = std::time::Instant::now();
-        match on.painter.paint(scene, w, h, see_through, &on_gpu) {
-            Ok(pixels) => {
+        // The pictures whose pixels are in textures: the moving pictures made here.
+        let moving = self.moving_now();
+        let on = self.processor.as_mut()?;
+        // Painted ahead, if it was asked for: known by the scene's content.
+        let key = on.worker.as_ref().map(|_| crate::worker::key_of(scene, w, h, see_through, &moving));
+        let ahead = key.and_then(|key| on.worker.as_ref()?.finished(key));
+        let painted = match ahead {
+            Some(painted) => {
+                on.from_worker += u64::from(painted.is_ok());
+                painted
+            }
+            None => {
+                let painting = std::time::Instant::now();
+                let painted = on.painter.paint_kept(scene, w, h, see_through, &moving);
+                on.took += painting.elapsed();
+                // Kept for whoever draws this scene next (the side of a fade that starts
+                // from it), as one painted ahead is.
+                if let (Some(key), Some(worker)) = (key, &on.worker) {
+                    worker.keep(key, painted.clone());
+                }
+                painted
+            }
+        };
+        match painted {
+            Ok(painted) => {
                 queue.write_texture(
                     texture.as_image_copy(),
-                    pixels,
+                    painted.bytes(),
                     wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
                     wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
                 );
                 on.painted += 1;
-                on.took += painting.elapsed();
-                true
+                Some(painted)
             }
             Err(why) => {
                 on.left += 1;
                 on.why = Some(why);
-                false
+                None
             }
         }
     }
@@ -1039,9 +1184,20 @@ impl Painter {
     ) -> Result<(), PaintError> {
         let view = into.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (w, h) = (into.picture.width(), into.picture.height());
+        // Painted on the processor, the side keeps its pixels there too, and the scenes of its
+        // fade are painted from them.
+        self.paints += 1;
+        self.retire_finished();
+        if let Some(painted) = self.paint_with_processor(queue, scene, &view, w, h, transparent) {
+            self.forget_unused_moving_pictures(scene);
+            self.renderer.mark_override_image_dirty(&into.picture.image);
+            self.moved(&into.picture.image, Some(painted.pixmap().clone()));
+            return Ok(());
+        }
         let base = if transparent { Color::TRANSPARENT } else { Color::BLACK };
-        self.paint_on(device, queue, scene, &view, w, h, base)?;
+        self.paint_with_renderer(device, queue, scene, &view, w, h, base)?;
         self.renderer.mark_override_image_dirty(&into.picture.image);
+        self.moved(&into.picture.image, None);
         Ok(())
     }
 
@@ -1090,6 +1246,7 @@ impl Painter {
         );
         queue.submit([encoder.finish()]);
         self.renderer.mark_override_image_dirty(&picture.picture.image);
+        self.moved(&picture.picture.image, None);
         Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None })
     }
 

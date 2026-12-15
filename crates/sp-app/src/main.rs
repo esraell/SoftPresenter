@@ -2686,6 +2686,16 @@ fn log_late_placements(displays: &[DisplayInfo]) {
     });
 }
 
+/// Whether slides are painted on the processor (`sp_render::slides_on_processor`), known once
+/// the graphics are chosen.
+static SLIDES_ON_PROCESSOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// How the video behind the slide lends its pictures: as planes the GPU turns into colours,
+/// or, where slides are painted on the processor, as rows, which that painter draws from.
+fn lend_behind() -> sp_video::Lend {
+    if SLIDES_ON_PROCESSOR.get().copied().unwrap_or(false) { sp_video::Lend::Rows } else { sp_video::Lend::Planes }
+}
+
 /// The program file this copy started from, as it was then (its size and time written).
 static STARTED_FROM: std::sync::OnceLock<Option<(PathBuf, u64, std::time::SystemTime)>> = std::sync::OnceLock::new();
 
@@ -4033,6 +4043,7 @@ impl App {
         // Mac's. Or whether they paint every slide on the processor and hand the graphics only
         // the finished picture (`sp_render::slides_on_processor`): a Raspberry Pi's.
         let chosen = handle.adapter().get_info();
+        let _ = SLIDES_ON_PROCESSOR.set(sp_render::slides_on_processor(&chosen));
         let stages = if sp_render::slides_on_processor(&chosen) {
             "; slides are painted on the processor"
         } else if !sp_render::early_stages_on_processor(&chosen) {
@@ -5274,7 +5285,7 @@ impl App {
         // and the system's player reads its file on a thread of its own (which the system has
         // kept waiting for minutes); each says in the log how long it took (`tick_video`).
         let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-        match sp_video::Player::open(&item.path, sp_video::Lend::Planes, begin) {
+        match sp_video::Player::open(&item.path, lend_behind(), begin) {
             Ok(mut player) => {
                 let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
@@ -6407,7 +6418,7 @@ impl App {
                 let quiet = self.quiet();
                 let running = self.running.as_mut()?;
                 let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-                match sp_video::Player::open_with_ffmpeg(&item.path, sp_video::Lend::Planes, begin) {
+                match sp_video::Player::open_with_ffmpeg(&item.path, lend_behind(), begin) {
                     Ok(mut fallback) => {
                         applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
                         let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);

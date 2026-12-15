@@ -26,7 +26,7 @@ use vello::peniko::{
     ImageSampler, Mix, WeakBlob,
 };
 use vello::wgpu;
-use vello_cpu::{Glyph, ImageSource, PaintType, Pixmap, PixmapMut, RenderContext, RenderSettings, Resources};
+use vello_cpu::{Glyph, ImageSource, PaintType, Pixmap, RenderContext, RenderSettings, Resources};
 
 /// True for graphics whose pictures of a slide cannot be trusted, so that every painter paints
 /// its slides on the processor instead ([`ProcessorPainter`]) and hands the GPU only the
@@ -99,8 +99,8 @@ impl std::fmt::Display for NotDrawn {
 pub struct ProcessorPainter {
     context: Option<RenderContext>,
     resources: Resources,
-    /// The last picture painted: four bytes a pixel, red first.
-    pixels: Vec<u8>,
+    /// The last picture [`ProcessorPainter::paint`] painted.
+    last: Option<Arc<Painted>>,
     /// Pictures made ready for the processor's painter (premultiplied, red first), by the name
     /// of the pixels they were made from, each kept for as long as something else holds those.
     pictures: HashMap<u64, (WeakBlob<u8>, Arc<Pixmap>)>,
@@ -109,6 +109,92 @@ pub struct ProcessorPainter {
 impl Default for ProcessorPainter {
     fn default() -> Self {
         ProcessorPainter::new()
+    }
+}
+
+/// A finished picture: its pixels as a texture takes them, and as the processor's painter
+/// draws them again (a fade's side, drawn in the scenes of the fade).
+pub(crate) struct Painted {
+    /// Premultiplied, red first.
+    pixmap: Arc<Pixmap>,
+    /// For a picture painted on clear: each pixel's colour as it is, with how solid it is
+    /// beside it. One painted on black is solid all over, and its premultiplied pixels are
+    /// those already.
+    straight: Option<Vec<u8>>,
+}
+
+impl Painted {
+    /// Rows of four bytes a pixel, red first, straight alpha: what a texture is sent.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.straight.as_deref().unwrap_or_else(|| self.pixmap.data_as_u8_slice())
+    }
+
+    /// The pixels as the processor's painter draws them.
+    pub(crate) fn pixmap(&self) -> &Arc<Pixmap> {
+        &self.pixmap
+    }
+
+    /// How many bytes of memory the picture holds.
+    pub(crate) fn bytes_held(&self) -> usize {
+        self.pixmap.data_as_u8_slice().len() + self.straight.as_ref().map_or(0, Vec::len)
+    }
+}
+
+/// A picture whose pixels change under one name, in a texture on the GPU (a playing video's,
+/// a fade's side): the name scenes draw it by, how many times its pixels have changed, and the
+/// pixels themselves where they are kept on the processor's side too. A scene drawn with one
+/// that has none cannot be painted here ([`NotDrawn::OnGpu`]).
+#[derive(Clone)]
+pub(crate) struct Moving {
+    pub(crate) id: u64,
+    pub(crate) version: u64,
+    pub(crate) pixels: Option<Arc<Pixmap>>,
+}
+
+/// Pixels sent to a moving picture (rows of four bytes, straight alpha, in the order of bytes
+/// said) as the processor's painter draws them. `None` for a picture larger than it can hold.
+pub(crate) fn pixmap_of_rows(
+    rows: &[u8],
+    bytes_per_row: usize,
+    width: u32,
+    height: u32,
+    blue_first: bool,
+) -> Option<Arc<Pixmap>> {
+    let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height)) else { return None };
+    if !crate::picture::rows_hold(width, height, rows.len(), bytes_per_row) {
+        return None;
+    }
+    let mut ready: Vec<PremulRgba8> = Vec::with_capacity(usize::from(w) * usize::from(h));
+    let mut clear = false;
+    for row in rows.chunks(bytes_per_row).take(usize::from(h)) {
+        let pixels = row[..usize::from(w) * 4].as_chunks::<4>().0;
+        // A video's picture is solid nearly always, and comes thirty times a second: a row
+        // that is solid is only copied (two passes with nothing to decide in them).
+        if pixels.iter().fold(255, |solid, pixel| solid & pixel[3]) == 255 {
+            ready.extend(pixels.iter().map(|&[first, g, third, a]| {
+                let (r, b) = if blue_first { (third, first) } else { (first, third) };
+                PremulRgba8 { r, g, b, a }
+            }));
+            continue;
+        }
+        ready.extend(pixels.iter().map(|pixel| ready_pixel(*pixel, blue_first, true, &mut clear)));
+    }
+    Some(Arc::new(Pixmap::from_parts_with_opacity(ready, w, h, clear)))
+}
+
+/// One pixel as the processor's painter takes it: red first, and premultiplied.
+#[inline]
+fn ready_pixel(pixel: [u8; 4], blue_first: bool, straight: bool, clear: &mut bool) -> PremulRgba8 {
+    let [r, g, b, a] = if blue_first { [pixel[2], pixel[1], pixel[0], pixel[3]] } else { pixel };
+    if a == 255 {
+        return PremulRgba8 { r, g, b, a };
+    }
+    *clear = true;
+    if straight {
+        let times = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+        PremulRgba8 { r: times(r), g: times(g), b: times(b), a }
+    } else {
+        PremulRgba8 { r, g, b, a }
     }
 }
 
@@ -131,7 +217,7 @@ enum Brush {
 
 impl ProcessorPainter {
     pub fn new() -> ProcessorPainter {
-        ProcessorPainter { context: None, resources: Resources::new(), pixels: Vec::new(), pictures: HashMap::new() }
+        ProcessorPainter { context: None, resources: Resources::new(), last: None, pictures: HashMap::new() }
     }
 
     /// Paints a scene `w` by `h` pixels and gives its pixels: rows of four bytes, red first. On
@@ -149,6 +235,22 @@ impl ProcessorPainter {
         see_through: bool,
         on_gpu: &[u64],
     ) -> Result<&[u8], NotDrawn> {
+        let moving: Vec<Moving> = on_gpu.iter().map(|id| Moving { id: *id, version: 0, pixels: None }).collect();
+        let painted = self.paint_kept(scene, w, h, see_through, &moving)?;
+        Ok(self.last.insert(painted).bytes())
+    }
+
+    /// Paints as [`ProcessorPainter::paint`] does, and gives the finished picture to keep.
+    /// `moving` are the pictures whose pixels are in textures: one with its pixels kept here
+    /// too is drawn from those.
+    pub(crate) fn paint_kept(
+        &mut self,
+        scene: &Scene,
+        w: u32,
+        h: u32,
+        see_through: bool,
+        moving: &[Moving],
+    ) -> Result<Arc<Painted>, NotDrawn> {
         let (Ok(width), Ok(height)) = (u16::try_from(w), u16::try_from(h)) else { return Err(NotDrawn::TooLarge) };
         if width == 0 || height == 0 {
             return Err(NotDrawn::TooLarge);
@@ -157,11 +259,10 @@ impl ProcessorPainter {
         // the thread that draws the screens: the scene goes to the GPU instead, and the painter
         // starts afresh.
         let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.paint_inner(scene.encoding(), width, height, see_through, on_gpu)
+            self.paint_inner(scene.encoding(), width, height, see_through, moving)
         }));
         match painted {
-            Ok(Ok(())) => Ok(&self.pixels),
-            Ok(Err(why)) => Err(why),
+            Ok(painted) => painted.map(Arc::new),
             Err(_) => {
                 self.context = None;
                 self.resources = Resources::new();
@@ -181,13 +282,13 @@ impl ProcessorPainter {
         width: u16,
         height: u16,
         see_through: bool,
-        on_gpu: &[u64],
-    ) -> Result<(), NotDrawn> {
+        moving: &[Moving],
+    ) -> Result<Painted, NotDrawn> {
         // Pictures nothing else holds any more are let go.
         self.pictures.retain(|_, (pixels, _)| pixels.upgrade().is_some());
         // Read first, whole: nothing is drawn of a scene that cannot be drawn whole.
         let shapes = shapes(encoding)?;
-        let draws = self.draws(encoding, &shapes, on_gpu)?;
+        let draws = self.draws(encoding, &shapes, moving)?;
 
         // One thread: the picture is painted on the thread that asks for it.
         let context = self.context.get_or_insert_with(|| {
@@ -322,21 +423,23 @@ impl ProcessorPainter {
         }
         context.reset_transform();
         context.flush();
-        self.pixels.resize(usize::from(width) * usize::from(height) * 4, 0);
-        let Some(target) = PixmapMut::new(width, height, &mut self.pixels) else {
-            return Err(NotDrawn::Garbled("the picture's own size"));
-        };
-        context.render(target, &mut self.resources);
-        if see_through {
-            straighten(&mut self.pixels);
+        let mut pixmap = Pixmap::new(width, height);
+        context.render(&mut pixmap, &mut self.resources);
+        let straight = if see_through {
+            let mut straight = pixmap.data_as_u8_slice().to_vec();
+            straighten(&mut straight);
+            pixmap.set_may_have_transparency(true);
+            Some(straight)
         } else {
             // Painted on black every pixel is solid; the painter's arithmetic in bytes leaves
             // some a step or two short of it.
-            for pixel in self.pixels.as_chunks_mut::<4>().0 {
-                pixel[3] = 255;
+            for pixel in pixmap.data_mut() {
+                pixel.a = 255;
             }
-        }
-        Ok(())
+            pixmap.set_may_have_transparency(false);
+            None
+        };
+        Ok(Painted { pixmap: Arc::new(pixmap), straight })
     }
 
     /// The scene's draws in their order, each with its shape and what it is drawn with, read
@@ -345,7 +448,7 @@ impl ProcessorPainter {
         &mut self,
         encoding: &'a Encoding,
         shapes: &'a [Shape],
-        on_gpu: &[u64],
+        moving: &[Moving],
     ) -> Result<Vec<Draw<'a>>, NotDrawn> {
         let resources = &encoding.resources;
         let mut runs: HashMap<usize, &GlyphRun> = HashMap::new();
@@ -402,9 +505,19 @@ impl ProcessorPainter {
                     let Some(image) = images.get(&at) else {
                         return Err(NotDrawn::Garbled("a picture that is not there"));
                     };
-                    if on_gpu.contains(&image.data.id()) {
-                        return Err(NotDrawn::OnGpu);
-                    }
+                    // A picture whose pixels are in a texture: drawn from the pixels kept
+                    // beside it, if they are.
+                    let name = image.data.id();
+                    let stood_for = match moving.iter().find(|moving| moving.id == name) {
+                        Some(Moving { pixels: None, .. }) => return Err(NotDrawn::OnGpu),
+                        Some(Moving { pixels: Some(pixels), .. }) => {
+                            if (u32::from(pixels.width()), u32::from(pixels.height())) != (image.width, image.height) {
+                                return Err(NotDrawn::Garbled("a moving picture of another size than its pixels"));
+                            }
+                            Some(pixels.clone())
+                        }
+                        None => None,
+                    };
                     let sampler = data[2];
                     let sampler = ImageSampler {
                         x_extend: extend_of(sampler >> 10)?,
@@ -412,7 +525,10 @@ impl ProcessorPainter {
                         quality: quality_of(sampler >> 12)?,
                         alpha: (sampler & 0xff) as f32 / 255.0,
                     };
-                    let pixmap = self.picture(image)?;
+                    let pixmap = match stood_for {
+                        Some(pixels) => pixels,
+                        None => self.picture(image)?,
+                    };
                     Some(Brush::Paint(PaintType::Image(vello_cpu::Image {
                         image: ImageSource::Pixmap(pixmap),
                         sampler,
@@ -499,20 +615,7 @@ impl ProcessorPainter {
             .as_chunks::<4>()
             .0
             .iter()
-            .map(|pixel| {
-                let (r, g, b, a) = if blue_first {
-                    (pixel[2], pixel[1], pixel[0], pixel[3])
-                } else {
-                    (pixel[0], pixel[1], pixel[2], pixel[3])
-                };
-                clear |= a != 255;
-                if straight && a != 255 {
-                    let times = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
-                    PremulRgba8 { r: times(r), g: times(g), b: times(b), a }
-                } else {
-                    PremulRgba8 { r, g, b, a }
-                }
-            })
+            .map(|pixel| ready_pixel(*pixel, blue_first, straight, &mut clear))
             .collect();
         let ready = Arc::new(Pixmap::from_parts_with_opacity(ready, width, height, clear));
         self.pictures.insert(name, (image.data.downgrade(), ready.clone()));
@@ -721,6 +824,31 @@ fn straighten(pixels: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows sent to a moving picture are kept as the painter draws them: red first whichever
+    /// order they came in, the bytes after a row's pixels left out, a pixel that is not solid
+    /// multiplied by how solid it is, and the picture known to be solid when every pixel is.
+    #[test]
+    fn rows_are_kept_as_the_painter_draws_them() {
+        // Two rows of two pixels, with four bytes more after each row's.
+        let rows = [10, 20, 30, 255, 40, 50, 60, 255, 9, 9, 9, 9, 70, 80, 90, 255, 100, 110, 120, 255, 9, 9, 9, 9];
+        let solid = pixmap_of_rows(&rows, 12, 2, 2, false).expect("a pixmap");
+        assert_eq!(solid.data_as_u8_slice(), [10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255]);
+        assert!(!solid.may_have_transparency());
+        let blue_first = pixmap_of_rows(&rows, 12, 2, 2, true).expect("a pixmap");
+        assert_eq!(
+            blue_first.data_as_u8_slice(),
+            [30, 20, 10, 255, 60, 50, 40, 255, 90, 80, 70, 255, 120, 110, 100, 255]
+        );
+        let mut clear = rows;
+        clear[16..20].copy_from_slice(&[200, 100, 50, 51]);
+        let clear = pixmap_of_rows(&clear, 12, 2, 2, true).expect("a pixmap");
+        assert_eq!(clear.data_as_u8_slice(), [30, 20, 10, 255, 60, 50, 40, 255, 90, 80, 70, 255, 10, 20, 40, 51]);
+        assert!(clear.may_have_transparency());
+        // (The last row needs only its pixels.)
+        assert!(pixmap_of_rows(&rows[..20], 12, 2, 2, false).is_some());
+        assert!(pixmap_of_rows(&rows[..19], 12, 2, 2, false).is_none(), "too few bytes");
+    }
     use vello::kurbo::{Circle, RoundedRect};
     use vello::peniko::Color;
     use wgpu::{AdapterInfo, Backend, DeviceType};

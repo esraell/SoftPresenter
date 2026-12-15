@@ -3972,22 +3972,212 @@ fn a_painter_on_the_processor_hands_the_gpu_finished_pictures() {
     let (_, worst, far) = compare(&half, &mean, 3);
     assert!(far == 0, "the blend is the two pictures' mean: {far} pixels off, the largest {worst}");
 
-    // A side's own scene draws its texture: that picture is only on the GPU, so the scene goes
-    // to the GPU's renderer, and shows the side as painted.
+    // A side's own scene draws its picture, whose pixels the painter kept as it painted them:
+    // that is painted on the processor too, and shows the side as painted.
     painter.paint(device, queue, from.scene(), &view, w, h).expect("paint");
     let side = read_pixels(device, queue, &texture).expect("read back");
     let (_, worst, far) = compare(&side, &shown, 3);
     assert!(far == 0, "the side shows what was painted into it: {far} pixels off, the largest {worst}");
+    assert_eq!(painter.processor_paints(), (5, painter.processor_paints().1, 0));
+    assert_eq!(painter.take_left_to_gpu(), None);
+    // A side copied on the GPU from a painted texture is only there: a scene drawn with it
+    // goes to the GPU's renderer, whole, and shows the same.
+    let copied = painter.cache_copy(device, queue, &texture).expect("copy");
+    painter.paint(device, queue, copied.scene(), &view, w, h).expect("paint");
+    let side = read_pixels(device, queue, &texture).expect("read back");
+    let (_, worst, far) = compare(&side, &shown, 3);
+    assert!(far == 0, "the copy shows what was painted: {far} pixels off, the largest {worst}");
     assert_eq!(painter.processor_paints().2, 1);
     assert_eq!(painter.take_left_to_gpu(), Some(sp_render::NotDrawn::OnGpu));
     // The same reason again is not said again.
-    painter.paint(device, queue, to.scene(), &view, w, h).expect("paint");
+    painter.paint(device, queue, copied.scene(), &view, w, h).expect("paint");
     assert_eq!(painter.processor_paints().2, 2);
     assert_eq!(painter.take_left_to_gpu(), None);
     // Back on the GPU, nothing more is painted on the processor.
     painter.paint_on_processor(false);
     painter.paint(device, queue, &first, &view, w, h).expect("paint");
     assert_eq!(painter.processor_paints(), (0, std::time::Duration::ZERO, 0));
+}
+
+/// What moves is painted on the processor too, by a painter that paints there, from pixels
+/// kept on its side: a video's picture sent as rows (in either order of bytes), under a slide
+/// kept in a picture of its own; and every kind of fade between two kept pictures. Nothing
+/// of them goes to the GPU's renderer, and they look as that renderer paints them.
+#[test]
+fn a_painter_on_the_processor_paints_what_moves_from_pixels_it_keeps() {
+    use sp_model::{Direction, TransitionKind};
+    use sp_render::PixelOrder;
+    let (w, h) = (640, 360);
+    let (device, queue) = gpu();
+    let mut fonts = Fonts::bundled_only();
+    let theme = outlined_theme();
+    let words = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
+    // A video's picture, with the three colours apart so that their order shows.
+    let frame_of = |shade: u8, order: PixelOrder| {
+        let mut rows = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let across = (x * 255 / w) as u8;
+                let stripe = if (x / 30 + y / 30) % 2 == 0 { 40 } else { 0 };
+                let (r, g, b) = (across / 2 + shade / 2, 200u8.saturating_sub(stripe), 255 - across);
+                rows.extend_from_slice(&if order == PixelOrder::Bgra { [b, g, r, 255] } else { [r, g, b, 255] });
+            }
+        }
+        rows
+    };
+    let mut failures = Vec::new();
+    for order in [PixelOrder::Rgba, PixelOrder::Bgra] {
+        // The same drawn by a painter on the GPU and by one on the processor.
+        let mut pictures = Vec::new();
+        for on_processor in [false, true] {
+            let mut painter = Painter::new(device).expect("painter");
+            painter.paint_on_processor(on_processor);
+            let texture = sp_render::target_texture_for(device, w, h, true);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let moving = painter.moving_picture(device, w, h, order).expect("moving picture");
+            let video = moving.picture();
+            let layers = layers_of(&video, &words);
+            let parts = sp_render::build_layer_parts(&mut fonts, &layers, &theme, w, h);
+            let whole = sp_render::build_layers(&mut fonts, &layers, &theme, w, h).scene;
+            let side = painter.cache_split(device, queue, parts.under, &parts.over, w, h).expect("cache");
+            for shade in [0u8, 120] {
+                assert!(painter.show_rows(queue, &moving, &frame_of(shade, order), (w * 4) as usize));
+                painter.paint(device, queue, side.scene(), &view, w, h).expect("paint");
+                pictures.push(read_pixels(device, queue, &texture).expect("read back"));
+                painter.paint(device, queue, &whole, &view, w, h).expect("paint");
+                pictures.push(read_pixels(device, queue, &texture).expect("read back"));
+            }
+            if on_processor {
+                // The side, and four pictures; nothing left to the GPU's renderer.
+                assert_eq!((painter.processor_paints().0, painter.processor_paints().2), (5, 0));
+                assert_eq!(painter.take_left_to_gpu(), None);
+            }
+        }
+        let (on_gpu, on_processor) = pictures.split_at(4);
+        for (at, name) in ["kept over", "whole", "kept over the next", "the next whole"].into_iter().enumerate() {
+            let Apart { far, worst, worst_square, pixels } = apart(&on_gpu[at], &on_processor[at], w, h, false);
+            eprintln!(
+                "{order:?} {name}: {far} of {pixels} far, the largest {worst}, the worst square {worst_square:.2}"
+            );
+            if far * 500 > pixels || worst_square > 6.0 {
+                failures.push(format!("{order:?} {name}: {far} far, the worst square {worst_square:.2}"));
+            }
+        }
+        // The slide kept over the video is the slide drawn whole, on the processor as on the GPU.
+        let (_, worst, far) = compare(&on_processor[0], &on_processor[1], 3);
+        if far * 500 > (w * h) as usize {
+            failures.push(format!("{order:?}: kept over and whole are {far} pixels apart, the largest {worst}"));
+        }
+    }
+
+    // Every kind of fade, drawn from two kept pictures, against the same fade drawn from the
+    // two slides. The kinds that only fade, cut or slide a picture put each pixel where the
+    // slide had it. The four that make a picture smaller (it flies or zooms in, flips, swaps)
+    // lay it between its pixels: softer while it moves, and a busy photo squeezed to a fifth
+    // of its width (this one is made to be the worst) loses fine detail a slide drawn again
+    // at that size keeps. Their bounds only say that each picture is in its place: one laid
+    // elsewhere is a square 50 and more off.
+    let mut painter = Painter::new(device).expect("painter");
+    painter.paint_on_processor(true);
+    let texture = sp_render::target_texture_for(device, w, h, true);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let picture = busy_picture(w, h);
+    let from = sp_render::build_layers(&mut fonts, &layers_of(&picture, &words), &theme, w, h).scene;
+    let to = build_scene(&mut fonts, Some(&two_language_words()), &outlined_shadowed_theme(), w, h).scene;
+    let (kept_from, kept_to) = (
+        painter.cache_whole(device, queue, &from, w, h).expect("cache from"),
+        painter.cache_whole(device, queue, &to, w, h).expect("cache to"),
+    );
+    let mut alone = sp_render::ProcessorPainter::new();
+    for kind in TransitionKind::ALL.into_iter().filter(|kind| *kind != TransitionKind::Cut) {
+        let amount = 0.4;
+        let kept = sp_render::transition(kind, Direction::FromLeft, kept_from.scene(), kept_to.scene(), amount, w, h);
+        painter.paint(device, queue, &kept, &view, w, h).expect("paint");
+        let from_kept = read_pixels(device, queue, &texture).expect("read back");
+        let drawn = sp_render::transition(kind, Direction::FromLeft, &from, &to, amount, w, h);
+        let from_slides = alone.paint(&drawn, w, h, false, &[]).expect("painted").to_vec();
+        let Apart { far, worst, worst_square, pixels } = apart(&from_slides, &from_kept, w, h, false);
+        eprintln!("{kind:?} from kept pictures: {far} of {pixels} far, the largest {worst}, square {worst_square:.2}");
+        let made_smaller = matches!(
+            kind,
+            TransitionKind::FlyIn | TransitionKind::ZoomIn | TransitionKind::Flip | TransitionKind::Swap
+        );
+        let (one_in, square) = if made_smaller { (50, 30.0) } else { (500, 6.0) };
+        if far * one_in > pixels || worst_square > square {
+            failures.push(format!("{kind:?} from kept pictures: {far} far, the worst square {worst_square:.2}"));
+        }
+    }
+    assert_eq!(painter.processor_paints().2, 0, "{:?}", painter.take_left_to_gpu());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A painter on the processor with a thread of its own for the pictures asked for ahead: the
+/// thread paints them and says when; painting one then only hands the GPU the finished
+/// picture, the same bytes as painted here. A scene never asked for is painted here, and kept
+/// as one painted ahead is. A painter on the GPU has no such thread, and is never waited for.
+#[test]
+fn a_painter_on_the_processor_is_handed_pictures_painted_ahead() {
+    use std::time::Duration;
+    let (w, h) = (640, 360);
+    let (device, queue) = gpu();
+    let mut fonts = Fonts::bundled_only();
+    let theme = outlined_shadowed_theme();
+    let first = build_scene(&mut fonts, Some(&two_language_words()), &theme, w, h).scene;
+    let second = build_scene(&mut fonts, Some(&slide("Another verse", Some("Другой куплет"))), &theme, w, h).scene;
+    let texture = sp_render::target_texture_for(device, w, h, true);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut on_gpu = Painter::new(device).expect("painter");
+    on_gpu.paint_on_processor(false);
+    assert!(!on_gpu.paint_on_worker(|| ()) && !on_gpu.paints_on_worker());
+    assert!(on_gpu.prepare(&first, w, h, false), "a painter on the GPU is not waited for");
+
+    let mut painter = Painter::new(device).expect("painter");
+    painter.paint_on_processor(true);
+    assert!(painter.prepare(&first, w, h, false), "nor one with no thread to paint ahead on");
+    let (tell, told) = std::sync::mpsc::channel();
+    assert!(painter.paint_on_worker(move || {
+        let _ = tell.send(());
+    }));
+    assert!(painter.paints_on_worker());
+    assert!(!painter.prepare(&first, w, h, false), "being painted");
+    told.recv_timeout(Duration::from_secs(30)).expect("the thread says when it has painted");
+    assert!(!painter.prepares());
+    // The same slide built again is the same scene.
+    let again = build_scene(&mut fonts, Some(&two_language_words()), &theme, w, h).scene;
+    assert!(painter.prepare(&again, w, h, false), "finished");
+    assert!(!painter.prepare(&again, w, h, true), "on clear is another picture");
+    told.recv_timeout(Duration::from_secs(30)).expect("the thread says when it has painted");
+    painter.paint(device, queue, &again, &view, w, h).expect("paint");
+    let mut alone = sp_render::ProcessorPainter::new();
+    let shown = read_pixels(device, queue, &texture).expect("read back");
+    assert!(shown == alone.paint(&first, w, h, false, &[]).expect("painted"), "the bytes painted ahead");
+    painter.paint_see_through(device, queue, &again, &view, w, h).expect("paint");
+    let clear = read_pixels(device, queue, &texture).expect("read back");
+    assert!(clear == alone.paint(&first, w, h, true, &[]).expect("painted"), "on clear too");
+    let (handed, here_took, left) = painter.processor_paints();
+    assert_eq!((handed, here_took, left), (2, Duration::ZERO, 0), "nothing was painted on this thread");
+    assert_eq!((painter.worker_paints().0, painter.worker_paints().1), (2, 2));
+
+    // Never asked for: painted here, and kept, so the side of a fade that starts from it is
+    // not painted again.
+    painter.paint(device, queue, &second, &view, w, h).expect("paint");
+    assert!(painter.processor_paints().1 > Duration::ZERO);
+    assert_eq!((painter.processor_paints().0, painter.worker_paints().0), (3, 2));
+    let here_took = painter.processor_paints().1;
+    let side = painter.cache_whole(device, queue, &second, w, h).expect("cache");
+    assert_eq!((painter.processor_paints().0, painter.worker_paints().0), (4, 3));
+    assert_eq!(painter.processor_paints().1, here_took, "the kept picture was handed over");
+    // A scene drawn with a kept picture is known by that picture's pixels: asked for ahead,
+    // painted there, and another scene once the pixels have changed.
+    assert!(!painter.prepare(side.scene(), w, h, false));
+    told.recv_timeout(Duration::from_secs(30)).expect("the thread says when it has painted");
+    assert!(painter.prepare(side.scene(), w, h, false));
+    painter.paint(device, queue, side.scene(), &view, w, h).expect("paint");
+    let from_side = read_pixels(device, queue, &texture).expect("read back");
+    let (_, worst, far) = compare(&from_side, alone.paint(&second, w, h, false, &[]).expect("painted"), 3);
+    assert!(far == 0, "the side shows what was painted into it: {far} pixels off, the largest {worst}");
+    assert_eq!(painter.processor_paints().2, 0);
 }
 
 /// Not a check: how long the processor's painter takes for a slide at 1920 by 1080 on this
