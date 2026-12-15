@@ -558,7 +558,7 @@ const songById = id => byId(DOC.songs, id);
 const mediaById = id => byId(DOC.media, id);
 const playlist = () => byId(DOC.playlists, state.src.id);
 const groupColour = name => { const g = DOC.groups.find(x => x.name === name) || DOC.groups.find(x => name.toLowerCase().startsWith(x.name.toLowerCase().split(' ')[0])); return g ? g.color : '#808080'; };
-const slideWords = (s, role) => (s.objects.find(o => o.role === (role || 'main')) || s.objects.find(o => o.kind === 'text' && !o.linked) || { text: '' }).text || '';
+const slideWords = (s, role) => !s ? '' : (s.objects.find(o => o.role === (role || 'main')) || s.objects.find(o => o.kind === 'text' && !o.linked) || { text: '' }).text || '';
 // How small a slide's words must be written to fit its box when they stand in for its picture: by the lines they will take
 const wordsFit = w => { const n = String(w).split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 26)), 0); return n > 9 ? 'sl-w3' : n > 5 ? 'sl-w2' : ''; };
 const allWords = s => s.objects.filter(o => o.kind === 'text').map(o => o.text).join('\n');
@@ -1172,7 +1172,7 @@ function runStep(st) {
   if (st.do === 'message') { if (st.what === 'hide') state.message = null; else { const m = DOC.messages.find(x => x.name === st.name); if (m) showMessage(m.id, true); } }
   if (st.do === 'prop') { const p = DOC.props.find(x => x.name === st.name); if (p) { state.propsOn = state.propsOn.filter(x => x !== p.id); if (st.what === 'show') state.propsOn.push(p.id); } }
   if (st.do === 'media') showMedia(st.id, true);
-  if (st.do === 'ann') { const s = songById(st.id); if (s) { state.ann = { song: s.id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; } }
+  if (st.do === 'ann') { const s = songById(st.id); if (s && s.slides.length) { state.ann = { song: s.id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; } }
   if (st.do === 'version') versionUse(st.id && byId(DOC.versions, st.id) ? st.id : null, st.keep, true);
   if (st.do === 'song') { const d = decks().find(x => x.song && x.song.id === st.id); if (d) { state.openItem = d.key; } }
   if (st.do === 'ha' && haSt().on && !st.held) toast(stepText(st));      // the call goes off the window's thread; the show never waits for it
@@ -1673,7 +1673,7 @@ M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSe
   { t: 'Theme', sub: [{ t: 'The songs theme', on: !s.theme, f: () => mutate(() => { s.theme = null; }) }, ...DOC.themes.map(t => ({ t: t.name, on: s.theme === t.id, f: () => mutate(() => { s.theme = t.id; }) }))] },
   { t: 'Transition', sub: transitionSub(s.transition, v => mutate(() => { s.transition = v; })) },
   { t: 'Loop to First Slide', on: s.loop, f: () => mutate(() => { s.loop = !s.loop; }) },
-  { t: 'Play on Announcements Layer', f: () => { state.ann = { song: id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; render();  } },
+  { t: 'Play on Announcements Layer', dim: !s.slides.length, f: () => { if (!s.slides.length) return; state.ann = { song: id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; render();  } },
   { sep: true }, { t: 'Export…', f: () => exportSheet(s.title, [id]) },
   !inPl && { t: 'Delete…', f: () => confirmDo(`Delete “${s.title}”?`, 'It leaves every library. Playlists keep its place and show it as missing. This can’t be undone.', 'Delete', () => mutate(() => { DOC.songs.splice(DOC.songs.indexOf(s), 1); DOC.libraries.forEach(l => { l.songs = l.songs.filter(x => x !== id); }); if (state.openSong === id) state.openSong = (DOC.songs[0] || {}).id; })) }]; };
 
@@ -9052,10 +9052,11 @@ const aimOf = key => { const d = deckByKey(key), p = frontPl(); if (!(d && d.ite
 remoteWrap('go', (orig, key, q, s) => {
   const d = deckByKey(key); if (!d || !d.slides) return;
   if (q == null) q = d.seq.indexOf(s);
-  const n = (q >= 0 ? d.seq[q] : s) + 1, aim = aimOf(key);
+  const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide number to send, and the app puts nothing on screen
+  const n = none ? [] : [(q >= 0 ? d.seq[q] : s) + 1];
   state.cue = null;
-  if (aim) return remoteSend(['go', aim[0], aim[1], n, ...aim.slice(2)]);
-  if (d.song && (d.song.appId || d.song.num)) return remoteSend(['go', d.song.appId || d.song.num, n]);
+  if (aim) return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)]);
+  if (d.song && (d.song.appId || d.song.num)) return remoteSend(['go', d.song.appId || d.song.num, ...n]);
   refuse('That can’t be put on screen from here yet.');
 });
 remoteWrap('step', (orig, dir) => {
