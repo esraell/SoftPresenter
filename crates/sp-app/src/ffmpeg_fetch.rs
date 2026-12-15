@@ -24,18 +24,18 @@ use sha2::{Digest, Sha256};
 
 use crate::i18n::{t, tf, tn};
 
-/// SoftPresenter's own build of FFmpeg for Windows, the one the Windows package carries, as the
-/// project's releases publish it.
-pub const URL: &str =
-    "https://github.com/esraell/SoftPresenter/releases/download/ffmpeg-windows-9.0.2/ffmpeg-9.0.2-windows-x86_64.zip";
+/// SoftPresenter's own build of FFmpeg for Windows (9.0.2 with the patches in
+/// `scripts/ffmpeg-patches/windows`), the one the Windows package carries, as the project's
+/// releases publish it.
+pub const URL: &str = "https://github.com/esraell/SoftPresenter/releases/download/ffmpeg-windows-9.0.2-1/ffmpeg-9.0.2-1-windows-x86_64.zip";
 /// Its size, to the byte.
-pub const SIZE: u64 = 23_359_893;
+pub const SIZE: u64 = 23_239_219;
 /// Its SHA-256.
-pub const SHA256: &str = "ee896ed83430f5b6c86d88db7b988d95d1859d21bd2c7f656c76198e56d2f11d";
+pub const SHA256: &str = "0577621e4edd5a4044392d42ff40e2ac1bbc24acf0b8c57c480563eab7e14014";
 /// The SHA-256 of the two programs in it (and beside the program in the package): the app's
 /// own FFmpeg.
-pub const FFMPEG_SHA256: &str = "4e0ef74ad23d04313c9ad4a5b51c35f81f905a51922340b059c234259192f485";
-pub const FFPROBE_SHA256: &str = "afa58277c8db57dd3ba781ea818f6662c1d608fce74ef332e1bc29084dc18c18";
+pub const FFMPEG_SHA256: &str = "1dd937c45621067c18427d62ae44f0a1780bbced565562e0214021c47f1e9b5b";
+pub const FFPROBE_SHA256: &str = "8e0a0fa734bf05f11ac1fd03d7193014584a134cfbdf4152e77d71e4f9b27c73";
 
 /// The two programs, by their names in the folder and beside the program; in the zip they are
 /// in `ffmpeg/`.

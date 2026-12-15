@@ -27,7 +27,7 @@ use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 const MAX_W: u32 = 1920;
 const MAX_H: u32 = 1080;
 /// SHA-256 of ffmpeg.exe built with the Direct3D 11 scaler fixes.
-const PATCHED_FFMPEG_SHA256: Option<&str> = None;
+const PATCHED_FFMPEG_SHA256: Option<&str> = Some("1dd937c45621067c18427d62ae44f0a1780bbced565562e0214021c47f1e9b5b");
 /// The sound is asked for as stereo at 48 kHz, as 32-bit floats.
 const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
