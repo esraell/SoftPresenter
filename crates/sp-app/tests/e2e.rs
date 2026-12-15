@@ -8197,6 +8197,107 @@ mod remote {
     }
 }
 
+fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket, String) {
+    const PASSWORD: &str = "a password for this test";
+    let run = copy.run;
+    let password = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
+    assert!(password.ok, "{}", password.text);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[
+            ("Origin", &page.origin()),
+            ("Content-Type", "application/json"),
+            ("User-Agent", "Mozilla/5.0 (iPad) Safari/604.1"),
+        ],
+        &serde_json::json!({"password": PASSWORD}).to_string(),
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let cookie = signed.header("set-cookie").expect("a cookie");
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token");
+    let mut socket = page.socket(token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    let name = snapshot["you"]["device"].as_str().expect("the device's name").to_owned();
+    (page, socket, name)
+}
+
+#[test]
+fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
+    let Some(run) = Run::new("a_page_is_asked_before_deleting_a_song_and_nothing_changes") else { return };
+    let copy = run.start(&[]);
+    let added = copy.ok(&["song", "new", "Old Hymn", "--words", "The old hymn"]);
+    let id = added.data["id"].as_str().expect("the song's id");
+    let file = run.data.join("Songs").join(format!("{id}.sppres"));
+    wait_until(&run, "the song's file", Duration::from_secs(10), || file.is_file());
+    let (page, mut socket, name) = page_for_confirmation_test(&copy);
+    let asked = page.command(&mut socket, 1, &["song", "delete", "Old Hymn"]);
+    assert_eq!(asked["ok"], false, "{asked}");
+    assert_eq!(asked["text"], asked["data"]["ask"]["question"], "{asked}");
+    assert_eq!(asked["data"]["ask"]["yes"], "Delete", "{asked}");
+    assert!(
+        asked["text"].as_str().is_some_and(|text| text.starts_with("Delete “Old Hymn”?") && text.contains("Trash")),
+        "{asked}"
+    );
+    assert!(copy.ok(&["songs"]).text.contains("Old Hymn") && file.is_file(), "the song is still in the library");
+    let done = page.command(&mut socket, 2, &["song", "delete", "Old Hymn", "--yes"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(!copy.ok(&["songs"]).text.contains("Old Hymn"), "the song left the library");
+
+    let added = copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let id = added.data["id"].as_str().expect("the song's id");
+    let river = run.data.join("Songs").join(format!("{id}.sppres"));
+    wait_until(&run, "the song's file", Duration::from_secs(10), || river.is_file());
+    copy.ok(&["go", "River", "1"]);
+    let original = std::fs::read_to_string(&river).expect("River's file");
+    std::fs::write(&river, original.replace("\"River\"", "\"River from the page\"")).expect("changed outside");
+    let asked = page.command(&mut socket, 3, &["song", "reload", "River", "--now"]);
+    assert_eq!(asked["ok"], false, "{asked}");
+    assert_eq!(asked["text"], asked["data"]["ask"]["question"], "{asked}");
+    assert_eq!(asked["data"]["ask"]["yes"], "Reload", "{asked}");
+    assert!(!copy.ok(&["songs"]).text.contains("River from the page"), "the file has yet to be read");
+    let done = page.command(&mut socket, 4, &["song", "reload", "River", "--now", "--yes"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(copy.ok(&["songs"]).text.contains("River from the page"), "the page reloaded the file");
+    std::fs::write(&river, original.replace("\"River\"", "\"River from the CLI\"")).expect("changed outside again");
+    copy.ok(&["song", "reload", "River from the page", "--now"]);
+    assert!(copy.ok(&["songs"]).text.contains("River from the CLI"), "sp reloaded the file");
+
+    let stopped = copy.quit();
+    stopped.assert_clean(&run);
+    assert!(!file.exists(), "the song's file went to the Trash");
+    assert!(!stopped.log.contains("Could not move the presentation to the Trash"), "{}", stopped.log);
+    assert!(
+        stopped.log.lines().any(|line| line.contains(&format!("[remote] {name} ("))
+            && line.contains(r#"["song", "delete", "Old Hymn", "--yes"] -> done"#)),
+        "{}",
+        stopped.log
+    );
+}
+
+#[test]
+fn the_question_is_in_the_apps_language() {
+    let Some(run) = Run::new("the_question_is_in_the_apps_language") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_LANGUAGE", "ru")]);
+    copy.ok(&["song", "new", "Quiet River", "--words", "The river flows"]);
+    let (page, mut socket, _) = page_for_confirmation_test(&copy);
+    let asked = page.command(&mut socket, 1, &["song", "delete", "Quiet River"]);
+    let question = "Удалить «Quiet River»? Презентация, созданная в SoftPresenter, попадёт в Корзину. Презентация, открытая из другого места, останется там, где лежит на вашем Mac. Это нельзя отменить.";
+    assert_eq!(
+        asked,
+        serde_json::json!({"ok": false, "text": question, "data": {"ask": {"question": question, "yes": "Удалить"}}})
+    );
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     const PASSWORD: &str = "a password for this test";

@@ -490,11 +490,10 @@ reply:
 
     {"type": "reply", "id": 7, "reply": {"ok": true, "text": "On screen: River Song, slide 1 of 6 (Verse 1).", "data": …}}
 
-`reply` is the reply `sp --json` gets, byte for byte, but for two things: any absolute path in it
+`reply` usually follows the form of `sp --json`. Any absolute path in it
 (a picture's file, a folder) is cut to its file name, so the computer's folders and the user's
-name in them stay on the computer (the state is sent the same way); and its words are in the
-app's language where the app has them in it, where `sp` always gets English
-([below](#the-apps-language)). It is carried out on the
+name in them stay on the computer (the state is sent the same way). The words available in the
+app's language follow that language ([below](#the-apps-language)). Commands are carried out on the
 app's main thread by the same handler as `sp` and the window's own buttons. `ok: false` is a **refusal**; `text` is the
 app's own words for why (show it as the cue chip), such as "River Song has 6 slides; there is no
 slide 9.". Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
@@ -540,6 +539,36 @@ twelve pages a minute (ten at once).
 
 A message the server can't read gets `{"type": "error", "text": "…"}` (in the app's language:
 `"Eso no es JSON."`).
+
+### Commands that ask before making a change
+
+For a command that needs confirmation, a page or program with the Control role gets an
+`ask` reply in the app's language. Nothing changes. The text and the question are the same.
+Show `question` with a Cancel button and a button labelled `yes` from the reply.
+
+    {"type":"command","id":8,"args":["theme","delete","Evening"]}
+    {"type":"reply","id":8,"reply":{"ok":false,"text":"Delete the theme \"Evening\"? This can’t be undone.","data":{"ask":{"question":"Delete the theme \"Evening\"? This can’t be undone.","yes":"Delete"}}}}
+
+When the person confirms, send the command again with a new id and `"--yes"` added to `args`.
+Send the same `expect`, if there was one. The app checks policy and `expect` on every request.
+It accepts `--yes` on the first request too and logs the device that sent the command. For a
+command whose `sp` form takes no `--yes`, the app takes the flag off before carrying it out.
+
+| Command | Where the window asks | `sp` needs `--yes` |
+|---|---|---|
+| `song delete SONG` | Delete Song from Library in the song menu. A song made in SoftPresenter goes to the Trash | Yes |
+| `media delete ITEM` | Delete in the media bin | Yes |
+| `media-playlist delete NAME` | The media playlist menu deletes immediately | Yes |
+| `screen delete SCREEN` | Settings › Screens, the minus button | Yes |
+| `theme delete THEME` | Delete in Themes | Yes |
+| `bible remove NAME` | Remove in the Bibles window acts immediately | Yes |
+| `catalog remove LANG` | Remove in Settings › Integrations › Worship Leader App (at the computer) | Yes |
+| `songbook remove NAME` | Remove in Free Songbooks (at the computer) | Yes |
+| `voxlive disconnect` | Disconnect in Settings › Integrations › VoxLive (at the computer) | Yes |
+| `canva disconnect` | Disconnect in Settings › Integrations › Canva Sync (at the computer) | Yes |
+| `timelychurch disconnect` | Disconnect in Settings › Integrations › TimelyChurch (at the computer) | Yes |
+| `song reload SONG --now` | Reload under a song changed outside SoftPresenter, or in Notices | No |
+| `song keep SONG` | Keep mine under a song changed outside SoftPresenter, or in Notices | No |
 
 ### Commands that say what they relied on
 
@@ -811,7 +840,8 @@ itself in that language, as the window says it:
   only the command line words (most usage lines, "No item called …") are still in English;
   show `text` whatever language it is in;
 - `{"type": "error"}` texts;
-- the notices and their answers' labels (as the window said them);
+- confirmation questions and their button labels in `data.ask`, and the notices and their
+  answers' labels (as the window says them);
 - a playlist item's `text`, in the `playlist` part and in `["playlist", NAME]` replies.
 
 What stays as it is: names and words the church typed (songs, slides, playlists, headers),

@@ -15,6 +15,8 @@
 //! API, and the security model.
 
 pub mod announce;
+#[path = "asks.rs"]
+mod asks;
 pub mod auth;
 pub mod cert;
 pub mod hub;
@@ -1332,7 +1334,7 @@ impl crate::App {
     /// Something the server asked of the main thread.
     pub(crate) fn remote_event(&mut self, el: &winit::event_loop::ActiveEventLoop, asked: ToApp) {
         match asked {
-            ToApp::Command { caller, args, expect, reply } => {
+            ToApp::Command { caller, mut args, expect, reply } => {
                 // The policy was checked by the server; checked again here, where it counts, and
                 // with what is on screen, which only the main thread knows.
                 let ndi_on_screen = self.live_ndi_item().is_some();
@@ -1358,6 +1360,27 @@ impl crate::App {
                                 || shared.check_expect(&expect),
                             ) {
                                 let _ = reply.send(refused);
+                                return;
+                            }
+                        }
+                        if caller.role == Role::Control {
+                            if asks::confirmed(&args) {
+                                if asks::window_only(&args) {
+                                    asks::strip_page_yes(&mut args);
+                                    // The handler must still see a permitted shape after stripping
+                                    // the flag. A reload must still name one song.
+                                    if let Some(refused) = policy::refusal(caller.role, &args) {
+                                        let _ = reply.send(Reply::failed(refused));
+                                        return;
+                                    }
+                                }
+                            } else if let Some(ask) = asks::window_asks(self, &args) {
+                                let answer = Reply {
+                                    ok: false,
+                                    text: ask.question.clone(),
+                                    data: serde_json::json!({"ask": {"question": ask.question, "yes": ask.yes}}),
+                                };
+                                let _ = reply.send(reply_for_page(answer));
                                 return;
                             }
                         }
