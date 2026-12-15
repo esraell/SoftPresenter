@@ -340,14 +340,28 @@ pub enum Opening {
     LoopbackHttp,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 impl Opening {
+    /// The initial privileges of a successfully opened page, before any navigation.
+    pub fn for_opened_address(address: &str) -> Self {
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            url::Url::parse(address)
+                .map_or(Self::Outside, |url| Self::confirmed(address, url.host_str().unwrap_or_default()))
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            Self::for_address(address)
+        }
+    }
+
     /// Grants local privileges only when the URL parser also reads a local host.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
     pub(crate) fn confirmed(address: &str, parsed_host: &str) -> Self {
         if is_local_host(parsed_host) { Self::for_address(address) } else { Self::Outside }
     }
 
     /// An allowed main-frame navigation can only keep or lose local privileges.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
     pub(crate) fn after_navigation(self, host: &str, main: bool) -> Self {
         if main && !host.is_empty() && !is_local_host(host) { Self::Outside } else { self }
     }
@@ -409,10 +423,46 @@ pub(crate) fn resource_allowed(address: &str, opening: Opening) -> bool {
         })
 }
 
-/// Said when a page from outside would load without the guard that keeps it off this
-/// computer's and the local network's addresses.
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) const UNGUARDED: &str = "Web pages from the internet are unavailable because SoftPresenter couldn't keep them away from this computer and its network.";
+/// Refusals that an operator may need to act on, shared by boxes with the same problem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Unguarded,
+    RuntimeUnavailable,
+    RuntimeUpdate,
+    StartFailed,
+}
+
+impl Refusal {
+    /// The English wording for the log and callers that do not choose a language.
+    pub fn english(self) -> &'static str {
+        match self {
+            Self::Unguarded => {
+                "Web pages from the internet can't be shown: SoftPresenter couldn't start the filter that keeps them away from this computer and its network. Opening SoftPresenter again may fix it."
+            }
+            Self::RuntimeUnavailable => {
+                "Web pages on slides need the Microsoft Edge WebView2 Runtime on this computer."
+            }
+            Self::RuntimeUpdate => "Web pages on slides need Microsoft Edge WebView2 Runtime version 131 or newer.",
+            Self::StartFailed => "Web pages on slides are unavailable because WebView2 couldn't start.",
+        }
+    }
+}
+
+/// A reason the app can translate, or the original diagnostic for another opening error.
+#[derive(Debug)]
+pub enum OpenError {
+    Refused(Refusal),
+    Other(String),
+}
+
+impl OpenError {
+    pub fn english(&self) -> &str {
+        match self {
+            Self::Refused(reason) => reason.english(),
+            Self::Other(problem) => problem,
+        }
+    }
+}
 
 /// WebView2's browser switches. With a proxy, every connection goes through it: this
 /// computer's own names and addresses too (Chromium otherwise sends loopback, link-local and
@@ -625,25 +675,36 @@ impl WebPage {
     /// where the page has none. On the main thread only. The error is a sentence for the
     /// operator.
     pub fn open(address: &str, width: u32, height: u32) -> Result<WebPage, String> {
+        Self::open_with_reason(address, width, height).map_err(|problem| match problem {
+            OpenError::Refused(reason) => reason.english().to_owned(),
+            OpenError::Other(problem) => problem,
+        })
+    }
+
+    /// Opens a page as in [`Self::open`], with a reason the app can translate.
+    pub fn open_with_reason(address: &str, width: u32, height: u32) -> Result<WebPage, OpenError> {
         if !allowed(address) {
             let (host, why) = (host(address), why_refused(address));
-            return Err(if host.is_empty() {
+            return Err(OpenError::Other(if host.is_empty() {
                 format!("SoftPresenter couldn't read the web address ({why}).")
             } else {
                 format!("SoftPresenter couldn't open the web address for {host} ({why}).")
-            });
+            }));
         }
         let frames = WebFrames::default();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             let (width, height) = (width.clamp(64, 3840), height.clamp(64, 2160));
-            let page = backend::Page::open(address, width, height, frames.clone())?;
+            let page = backend::Page::open(address, width, height, frames.clone());
+            #[cfg(target_os = "macos")]
+            let page = page.map_err(OpenError::Other);
+            let page = page?;
             Ok(WebPage { page, frames, address: address.to_owned(), size: (width, height) })
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (frames, width, height);
-            Err("Web pages on slides are available on macOS, Windows and Linux.".to_owned())
+            Err(OpenError::Other("Web pages on slides are available on macOS, Windows and Linux.".to_owned()))
         }
     }
 

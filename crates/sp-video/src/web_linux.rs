@@ -25,7 +25,7 @@ use webkit2gtk::*;
 use webkit2gtk::SettingsExt as _;
 
 use crate::Frame;
-use crate::web::{GIVE_UP, Loading, Opening, UNGUARDED, WebFrames, cairo_frame, host, navigation_allowed};
+use crate::web::{GIVE_UP, Loading, OpenError, Opening, Refusal, WebFrames, cairo_frame, host, navigation_allowed};
 use crate::web_proxy::{Privilege, Proxy};
 
 pub(super) static RULE_FAILURE_LOGGER: OnceLock<fn(&str)> = OnceLock::new();
@@ -201,13 +201,14 @@ pub(super) struct Page {
 }
 
 impl Page {
-    pub fn open(address: &str, width: u32, height: u32, frames: WebFrames) -> Result<Self, String> {
-        let url =
-            url::Url::parse(address).map_err(|_| format!("The web address for {} couldn't be read.", host(address)))?;
+    pub fn open(address: &str, width: u32, height: u32, frames: WebFrames) -> Result<Self, OpenError> {
+        let url = url::Url::parse(address)
+            .map_err(|_| OpenError::Other(format!("The web address for {} couldn't be read.", host(address))))?;
         let opening = Opening::confirmed(address, url.host_str().unwrap_or_default());
         let unguarded = || {
-            problem(&format!("{UNGUARDED} ({})", host(address)));
-            Err(UNGUARDED.to_owned())
+            let reason = Refusal::Unguarded;
+            problem(&format!("{} ({})", reason.english(), host(address)));
+            Err(OpenError::Refused(reason))
         };
         let privilege = Privilege::new(opening);
         let proxy = Proxy::start(privilege.clone(), problem)
@@ -216,8 +217,8 @@ impl Page {
         if opening == Opening::Outside && proxy.is_none() {
             return unguarded();
         }
-        ::gtk::init().map_err(|error| format!("WebKitGTK couldn't start: {error}"))?;
-        check_sandbox()?;
+        ::gtk::init().map_err(|error| OpenError::Other(format!("WebKitGTK couldn't start: {error}")))?;
+        check_sandbox().map_err(OpenError::Other)?;
 
         let context = WebContext::new_ephemeral();
         context.set_sandbox_enabled(true);

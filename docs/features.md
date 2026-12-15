@@ -2278,7 +2278,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Pages are drawn by WebKit on the Mac, WebView2 on Windows and WebKitGTK on Linux.
   Moving content such as a scrolling ticker can look uneven on the Mac. Windows needs
   WebView2 Runtime 131 or newer. Linux uses the system's WebKitGTK 4.1 and requires its
-  web process sandbox to start. The page's sound goes to the computer's speakers.
+  web process sandbox to start. On Windows and Linux, Notices gives one entry per shared
+  refusal to open web boxes. The Web Page tab shows the box's refusal and says that a
+  page can't open files, print, or use the camera or microphone. The page's sound goes
+  to the computer's speakers.
 - **NDI sources** on slides (NDI Source in the Add toolbar, in slides,
   props and stage layouts): a box, over the whole slide and under the words when added, and
   see-through until it has a picture, as a web page box is, that shows a live NDI source from the network. It is set up as a web page box is: adding one picks it and gives the inspector's

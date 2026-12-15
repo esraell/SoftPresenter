@@ -46,13 +46,10 @@ use windows::core::{BOOL, Error, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, 
 use windows_numerics::Vector2;
 
 use crate::web::{
-    Loading, Opening, UNGUARDED, WebFrames, browser_arguments, host, navigation_allowed, resource_allowed,
+    Loading, OpenError, Opening, Refusal, WebFrames, browser_arguments, host, navigation_allowed, resource_allowed,
 };
 use crate::web_proxy::{Privilege, Proxy};
 
-const UNAVAILABLE: &str = "Web pages on slides need the Microsoft Edge WebView2 Runtime on this computer.";
-const UPDATE: &str = "Web pages on slides need Microsoft Edge WebView2 Runtime version 131 or newer.";
-const START_FAILED: &str = "Web pages on slides are unavailable because WebView2 couldn't start.";
 /// Under the data folder: the user data folders of the browsers of pages opened locally, one
 /// each, emptied when the app starts its first page and when it quits.
 const LOCAL_FOLDER: &str = "WebView2 local";
@@ -113,15 +110,16 @@ struct Loader {
 }
 
 impl Loader {
-    fn check() -> std::result::Result<Self, &'static str> {
-        let path = std::env::current_exe().map_err(|_| UNAVAILABLE)?.with_file_name("WebView2Loader.dll");
+    fn check() -> std::result::Result<Self, Refusal> {
+        let path =
+            std::env::current_exe().map_err(|_| Refusal::RuntimeUnavailable)?.with_file_name("WebView2Loader.dll");
         let path = wide(path.as_os_str());
         // SAFETY: this is the absolute, NUL-terminated path beside our executable.
         let module = unsafe { LoadLibraryExW(PCWSTR(path.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
             .map(Module)
             .map_err(|error| {
             log(&format!("WebView2 Runtime version unavailable: WebView2Loader.dll couldn't load ({error})."));
-            UNAVAILABLE
+            Refusal::RuntimeUnavailable
         })?;
         // SAFETY: these names and signatures are the two C entry points exported by the
         // Microsoft loader. The module is kept alive for the lifetime of the entry points.
@@ -130,7 +128,7 @@ impl Loader {
             let create = GetProcAddress(module.0, s!("CreateCoreWebView2EnvironmentWithOptions"));
             let (Some(version), Some(create)) = (version, create) else {
                 log("WebView2 Runtime version unavailable: the loader's entry points are missing.");
-                return Err(UNAVAILABLE);
+                return Err(Refusal::RuntimeUnavailable);
             };
             (
                 std::mem::transmute::<unsafe extern "system" fn() -> isize, RuntimeVersion>(version),
@@ -141,7 +139,7 @@ impl Loader {
         // SAFETY: null asks for the installed runtime; found is valid COM string out storage.
         unsafe { version(PCWSTR::null(), &mut found.0).ok() }.map_err(|error| {
             log(&format!("WebView2 Runtime version unavailable ({error})."));
-            UNAVAILABLE
+            Refusal::RuntimeUnavailable
         })?;
         let found = found.text();
         log(&format!("WebView2 Runtime version found: {found}."));
@@ -151,7 +149,7 @@ impl Loader {
             .and_then(|major| major.parse::<u32>().ok())
             .is_none_or(|major| major < MIN_RUNTIME_MAJOR)
         {
-            return Err(UPDATE);
+            return Err(Refusal::RuntimeUpdate);
         }
         Ok(Self { create, _module: module })
     }
@@ -275,7 +273,7 @@ struct Checked {
 
 enum Runtime {
     Unprepared,
-    Unavailable(&'static str),
+    Unavailable(Refusal),
     Checked(Checked),
     Running(Rc<Engine>),
     /// The app is quitting: its pages are gone, and WebView2 is closing since then.
@@ -301,7 +299,7 @@ pub(super) fn prepare(data: Option<PathBuf>, quiet: bool, logger: fn(&str)) {
                 (Err(problem), _) => Runtime::Unavailable(problem),
                 (Ok(_), None) => {
                     log("WebView2 couldn't start without SoftPresenter's data folder.");
-                    Runtime::Unavailable(START_FAILED)
+                    Runtime::Unavailable(Refusal::StartFailed)
                 }
             };
             runtime.replace(state);
@@ -309,7 +307,7 @@ pub(super) fn prepare(data: Option<PathBuf>, quiet: bool, logger: fn(&str)) {
     });
 }
 
-fn engine() -> std::result::Result<Rc<Engine>, &'static str> {
+fn engine() -> std::result::Result<Rc<Engine>, Refusal> {
     RUNTIME.with(|runtime| {
         let state = runtime.replace(Runtime::Closed);
         let (state, answer) = match state {
@@ -317,12 +315,12 @@ fn engine() -> std::result::Result<Rc<Engine>, &'static str> {
                 Ok(engine) => (Runtime::Running(engine.clone()), Ok(engine)),
                 Err(error) => {
                     log(&format!("WebView2 couldn't start: {error}"));
-                    (Runtime::Unavailable(START_FAILED), Err(START_FAILED))
+                    (Runtime::Unavailable(Refusal::StartFailed), Err(Refusal::StartFailed))
                 }
             },
             Runtime::Running(engine) => (Runtime::Running(engine.clone()), Ok(engine)),
             Runtime::Unavailable(problem) => (Runtime::Unavailable(problem), Err(problem)),
-            other => (other, Err(START_FAILED)),
+            other => (other, Err(Refusal::StartFailed)),
         };
         runtime.replace(state);
         answer
@@ -395,7 +393,7 @@ impl Engine {
     }
 
     /// The browser for a page: outside pages share one, a page opened locally gets its own.
-    fn browser(self: &Rc<Self>, opening: Opening) -> std::result::Result<Rc<Browser>, &'static str> {
+    fn browser(self: &Rc<Self>, opening: Opening) -> std::result::Result<Rc<Browser>, Refusal> {
         if opening == Opening::Outside
             && let Some(browser) = self.outside.borrow().clone()
         {
@@ -413,12 +411,12 @@ impl Engine {
             .map_err(|error| log(&format!("A web page's proxy couldn't start: {error}")))
             .ok();
         if opening == Opening::Outside && proxy.is_none() {
-            return Err(UNGUARDED);
+            return Err(Refusal::Unguarded);
         }
         let browser = Rc::new(Browser { environment: RefCell::new(None), privilege, proxy });
         if let Err(error) = self.start_browser(&browser, &folder) {
             log(&format!("WebView2 couldn't start a browser: {error}"));
-            return Err(START_FAILED);
+            return Err(Refusal::StartFailed);
         }
         if opening == Opening::Outside {
             self.outside.replace(Some(browser.clone()));
@@ -1003,19 +1001,19 @@ impl PageState {
 pub(super) struct Page(Rc<PageState>);
 
 impl Page {
-    pub fn open(address: &str, width: u32, height: u32, frames: WebFrames) -> std::result::Result<Self, String> {
-        let parsed =
-            url::Url::parse(address).map_err(|_| format!("The web address for {} couldn't be read.", host(address)))?;
+    pub fn open(address: &str, width: u32, height: u32, frames: WebFrames) -> std::result::Result<Self, OpenError> {
+        let parsed = url::Url::parse(address)
+            .map_err(|_| OpenError::Other(format!("The web address for {} couldn't be read.", host(address))))?;
         let opening = Opening::confirmed(address, parsed.host_str().unwrap_or_default());
-        let engine = engine()?;
-        let browser = engine.browser(opening).map_err(|problem| {
-            if problem == UNGUARDED {
-                log(&format!("{UNGUARDED} ({})", host(address)));
+        let engine = engine().map_err(OpenError::Refused)?;
+        let browser = engine.browser(opening).map_err(|reason| {
+            if reason == Refusal::Unguarded {
+                log(&format!("{} ({})", reason.english(), host(address)));
             }
-            problem.to_owned()
+            OpenError::Refused(reason)
         })?;
         if browser.environment.borrow().as_ref().is_some_and(Result::is_err) {
-            return Err(START_FAILED.to_owned());
+            return Err(OpenError::Refused(Refusal::StartFailed));
         }
         let own = opening != Opening::Outside;
         let state = Rc::new(PageState {

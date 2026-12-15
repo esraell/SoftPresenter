@@ -128,6 +128,7 @@ mod versions;
 mod video_inputs;
 mod video_wait;
 mod voxlive;
+mod web_notices;
 mod whats_new;
 mod whole_file;
 mod window_plan;
@@ -3750,8 +3751,8 @@ struct App {
     copy_told: bool,
     /// The pages of web page boxes: those on screen, and those loaded ahead (see `WebBox`).
     web_pages: Vec<WebBox>,
-    /// Web page boxes whose page couldn't be opened, not tried again until they change.
-    web_refused: Vec<String>,
+    /// Opening errors by page key. A box with a translated refusal can try again when reopened.
+    web_refused: HashMap<String, sp_video::web::OpenError>,
     /// Testing aid: when the web pages' state was last logged (SOFTPRESENTER_TRACE_WEB).
     web_traced: Option<Instant>,
     /// The NDI sources slides on screen or being edited show: finding and receiving them.
@@ -5487,6 +5488,8 @@ impl App {
     /// every screen and opens anew each time it goes back. True when the pages on screen changed
     /// (the screens are then told of them by `refresh_output`).
     fn sync_web_pages(&mut self) -> bool {
+        use sp_video::web::OpenError;
+
         let behind = self.live_layout_objects();
         let (wanted, waited_for) = web_pages_wanted(
             &self.show,
@@ -5496,7 +5499,12 @@ impl App {
             self.announcing.as_ref().map(|announcing| &announcing.shown),
         );
         let now = Instant::now();
-        let unchanged = wanted.len() == self.web_pages.len()
+        let refused_before = self.web_refused.len();
+        // Let a refused box try again when it comes back. A successful open clears the notice.
+        self.web_refused
+            .retain(|key, error| matches!(error, OpenError::Other(_)) || wanted.iter().any(|(want, ..)| want == key));
+        let unchanged = refused_before == self.web_refused.len()
+            && wanted.len() == self.web_pages.len()
             && wanted.iter().zip(&self.web_pages).all(|((key, .., live), web)| *key == web.key && *live == web.live);
         if unchanged {
             return false;
@@ -5504,6 +5512,7 @@ impl App {
         let live_before: Vec<String> =
             self.web_pages.iter().filter(|web| web.live).map(|web| web.key.clone()).collect();
         let mut kept = std::mem::take(&mut self.web_pages);
+        let mut notices_changed = false;
         for (key, url, width, height, live) in wanted {
             if let Some(at) = kept.iter().position(|web| web.key == key) {
                 let mut web = kept.remove(at);
@@ -5511,14 +5520,18 @@ impl App {
                 self.web_pages.push(web);
                 continue;
             }
-            if self.web_refused.contains(&key) {
+            if self.web_refused.contains_key(&key) {
                 continue;
             }
-            match sp_video::WebPage::open(&url, width, height) {
+            match sp_video::WebPage::open_with_reason(&url, width, height) {
                 Ok(page) => {
                     #[cfg(target_os = "linux")]
                     if self.quiet() {
                         page.mute();
+                    }
+                    if let Some(running) = self.running.as_mut() {
+                        let state = &mut running.home_state;
+                        notices_changed |= state.web_notices.page_opened(page.address(), &mut state.notices);
                     }
                     applog::event("web", &format!("opened a web page box ({})", web_host(&url)));
                     self.web_pages.push(WebBox {
@@ -5533,14 +5546,28 @@ impl App {
                     });
                 }
                 Err(problem) => {
-                    applog::problem("web", &problem);
+                    applog::problem("web", problem.english());
+                    if let OpenError::Refused(reason) = &problem
+                        && let Some(running) = self.running.as_mut()
+                    {
+                        let state = &mut running.home_state;
+                        notices_changed |= state.web_notices.report_refusal(*reason, &mut state.notices);
+                    }
                     #[cfg(windows)]
-                    if let Some(running) = self.running.as_mut() {
-                        running.home_state.notices.trouble(problem);
+                    if let OpenError::Other(text) = &problem
+                        && let Some(running) = self.running.as_mut()
+                    {
+                        running.home_state.notices.trouble(text.clone());
                         running.home_window.request_redraw();
                     }
-                    self.web_refused.push(key);
+                    self.web_refused.insert(key, problem);
                 }
+            }
+        }
+        if let Some(running) = self.running.as_mut() {
+            let inspector_changed = running.home_state.web_notices.sync_boxes(&self.web_refused);
+            if inspector_changed || notices_changed {
+                running.home_window.request_redraw();
             }
         }
         // Those no longer wanted are closed, their windows with them. VoxLive's live display is
@@ -18207,7 +18234,7 @@ fn main() -> ExitCode {
         copy_left: bundle::MOST_COPIED_AT_ONCE,
         copy_told: false,
         web_pages: Vec::new(),
-        web_refused: Vec::new(),
+        web_refused: HashMap::new(),
         web_traced: None,
         ndi: ndi_in::Inputs::default(),
         ndi_network: ndi_network::Check::default(),

@@ -1891,6 +1891,7 @@ fn web_address(
     url: &mut String,
     address: &mut Option<AddressField>,
     also: &[&str],
+    refusal: impl FnOnce(&str) -> Option<sp_video::web::Refusal>,
 ) -> f32 {
     let caption = t("inspector.row.address", "Address");
     let column = caption_column(ui, &[&[caption][..], also].concat());
@@ -1928,14 +1929,28 @@ fn web_address(
         }
         ui.data_mut(|data| data.insert_temp(bad_id, refused));
     }
-    if ui.data_mut(|data| data.get_temp::<bool>(bad_id)).unwrap_or(false) {
-        let refused = t("inspector.web.refused", "Only web pages whose address starts with https:// can be shown.");
-        line_of_words(ui, refused, crate::studio::TALLY);
-    } else {
-        let live = t("inspector.web.live", "The page shows, live, while the slide is on screen.");
-        line_of_words(ui, live, crate::studio::TEXT_DIM);
-    }
+    let bad_address = ui.data(|data| data.get_temp::<bool>(bad_id)).unwrap_or(false);
+    let (words, ink) = web_status_line(bad_address, refusal(url));
+    line_of_words(ui, words, ink);
+    line_of_words(ui, web_limits_line(), crate::studio::TEXT_DIM);
     column
+}
+
+fn web_status_line(bad_address: bool, refusal: Option<sp_video::web::Refusal>) -> (&'static str, Color32) {
+    if bad_address {
+        (
+            t("inspector.web.refused", "Only web pages whose address starts with https:// can be shown."),
+            crate::studio::TALLY,
+        )
+    } else if let Some(reason) = refusal {
+        (crate::web_notices::wording(reason), crate::studio::TALLY)
+    } else {
+        (t("inspector.web.live", "The page shows, live, while the slide is on screen."), crate::studio::TEXT_DIM)
+    }
+}
+
+pub(crate) fn web_limits_line() -> &'static str {
+    t("inspector.web.limits", "The page can't open files, print, or use the camera or microphone.")
 }
 
 /// How a picture sits in its box: a row with the three ways.
@@ -2381,6 +2396,8 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
         return;
     }
     let mut video = false;
+    let web_frame = object.frame.unwrap_or(sp_model::WHOLE_SLIDE);
+    let hidden = object.hidden;
     let column = match &mut object.kind {
         ObjectKind::Text { .. } | ObjectKind::Shape { .. } | ObjectKind::Screen { .. } => return,
         // A picture: how it sits in its place.
@@ -2399,7 +2416,9 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
             column
         }
         // A web page: its address. The page is laid out at the box's size.
-        ObjectKind::Web { url } => web_address(ui, object_id, url, address, &also),
+        ObjectKind::Web { url } => web_address(ui, object_id, url, address, &also, |url| {
+            if hidden { None } else { state.web_notices.refusal(url, web_frame) }
+        }),
         // An NDI source: which one, and how its picture is received and shown.
         ObjectKind::Ndi { source, scaling, quality, sound } => {
             let ndi = (source, scaling, quality, sound);
@@ -4327,6 +4346,37 @@ mod tests {
 
     use super::*;
     use crate::editor::EditDraft;
+
+    #[test]
+    fn web_inspector_replaces_the_live_line_for_a_refused_box() {
+        use crate::i18n::{Language, with_language};
+        use sp_video::web::{OpenError, Refusal};
+
+        with_language(Language::English, || {
+            let frame = sp_model::WHOLE_SLIDE;
+            let url = "https://example.org/clock";
+            let mut web = crate::web_notices::WebNotices::default();
+            let mut failures = std::collections::HashMap::from([(
+                sp_render::web_key(url, frame.w, frame.h),
+                OpenError::Refused(Refusal::Unguarded),
+            )]);
+            web.sync_boxes(&failures);
+            let live = ("The page shows, live, while the slide is on screen.", crate::studio::TEXT_DIM);
+            assert_eq!(
+                web_status_line(false, web.refusal(url, frame)),
+                (Refusal::Unguarded.english(), crate::studio::TALLY)
+            );
+            assert_eq!(web_status_line(false, web.refusal("https://example.org/other", frame)), live);
+            assert_eq!(
+                web_status_line(true, None),
+                ("Only web pages whose address starts with https:// can be shown.", crate::studio::TALLY)
+            );
+            failures.clear();
+            web.sync_boxes(&failures);
+            assert_eq!(web_status_line(false, web.refusal(url, frame)), live);
+            assert_eq!(web_limits_line(), "The page can't open files, print, or use the camera or microphone.");
+        });
+    }
 
     #[test]
     fn the_linked_song_title_has_the_same_name_as_on_stage() {

@@ -90,6 +90,7 @@
   "inspector.web": "Веб-страница",
   "inspector.web.refused": "Показать можно только веб-страницы, адрес которых начинается с https://.",
   "inspector.web.live": "Страница показывается вживую, пока слайд на экране.",
+  "inspector.web.limits": "Страница не может открывать файлы, печатать или использовать камеру и микрофон.",
   "inspector.ndi": "Источник NDI",
   "inspector.ndi.choose": "Выбрать источник…",
   "inspector.ndi.menu_not_sending": "{name} · не передаёт",

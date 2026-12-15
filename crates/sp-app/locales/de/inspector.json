@@ -90,6 +90,7 @@
   "inspector.web": "Webseite",
   "inspector.web.refused": "Es können nur Webseiten gezeigt werden, deren Adresse mit https:// beginnt.",
   "inspector.web.live": "Die Seite wird live gezeigt, solange die Folie auf den Bildschirmen ist.",
+  "inspector.web.limits": "Die Seite kann keine Dateien öffnen, nicht drucken und weder Kamera noch Mikrofon verwenden.",
   "inspector.ndi": "NDI-Quelle",
   "inspector.ndi.choose": "Quelle wählen…",
   "inspector.ndi.menu_not_sending": "{name} · sendet nicht",

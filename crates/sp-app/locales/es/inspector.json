@@ -90,6 +90,7 @@
   "inspector.web": "Página web",
   "inspector.web.refused": "Solo se pueden mostrar páginas web cuya dirección empiece por https://.",
   "inspector.web.live": "La página se muestra en directo mientras la diapositiva está en pantalla.",
+  "inspector.web.limits": "La página no puede abrir archivos, imprimir ni usar la cámara o el micrófono.",
   "inspector.ndi": "Fuente NDI",
   "inspector.ndi.choose": "Elegir una fuente…",
   "inspector.ndi.menu_not_sending": "{name} · no envía",

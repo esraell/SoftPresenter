@@ -330,6 +330,8 @@ pub struct HomeState {
     /// bar, with the questions waiting for an answer (a song or theme changed outside
     /// SoftPresenter), and the cue of the last refusal (see `notices`).
     pub notices: crate::notices::Notices,
+    /// The web boxes whose opening refusals are shown in Notices and in their settings.
+    pub(crate) web_notices: crate::web_notices::WebNotices,
     /// Reload (true) or Keep mine, chosen for something changed outside SoftPresenter, in the
     /// list or in the strip under the song's title bar.
     pub waiting_choice: Option<(crate::outside::Waiting, bool)>,
@@ -2370,6 +2372,7 @@ impl Default for HomeState {
             drop_hover: false,
             file_drag: crate::file_drop::FileDrag::default(),
             notices: crate::notices::Notices::default(),
+            web_notices: crate::web_notices::WebNotices::default(),
             waiting_choice: None,
             dropped_songs: crate::file_drop::DroppedSongs::default(),
             export_request: None,
