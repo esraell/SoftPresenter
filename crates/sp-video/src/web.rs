@@ -331,9 +331,9 @@ fn browser_ipv4(host: &str) -> Option<u32> {
 }
 
 /// Local privileges start with the address the app opened and can be dropped on navigation.
-#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub(crate) enum Opening {
+#[repr(u8)]
+pub enum Opening {
     #[default]
     Outside,
     Local,

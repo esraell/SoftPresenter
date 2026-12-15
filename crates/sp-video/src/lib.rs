@@ -35,6 +35,7 @@ mod web_linux;
 
 pub mod web;
 pub use web::WebPage;
+pub mod web_proxy;
 
 mod ffmpeg;
 #[cfg(windows)]
