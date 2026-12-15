@@ -365,6 +365,8 @@ pub struct Shared {
     page_count: AtomicUsize,
     next_page: AtomicU64,
     guard: Mutex<auth::Guard>,
+    /// Counts wrong room codes: past a few, a new code is drawn and joins are refused a while.
+    room_guard: Mutex<auth::RoomGuard>,
     hashing: Semaphore,
     drawing: Semaphore,
     thumbs: Mutex<ThumbCache>,
@@ -410,6 +412,7 @@ impl Shared {
             page_count: AtomicUsize::new(0),
             next_page: AtomicU64::new(1),
             guard: Mutex::new(auth::Guard::default()),
+            room_guard: Mutex::new(auth::RoomGuard::default()),
             hashing: Semaphore::new(1),
             drawing: Semaphore::new(MOST_DRAWING),
             thumbs: Mutex::new(ThumbCache::default()),
@@ -604,15 +607,36 @@ impl Shared {
         }
     }
 
+    /// How long a room join from `ip` is refused for, after too many wrong room codes.
+    fn room_wait(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
+        self.room_guard.lock().ok().and_then(|guard| guard.wait(ip, now))
+    }
+
     /// A code sent for the room, from `ip`. It is tried with the code held, and the right one
     /// spends it, so two phones sending it at the same moment can't both be right. Anything
     /// else (a wrong code, a spent one, none drawn) is counted against the address by the guard,
     /// as a wrong password is.
     fn try_room(&self, typed: &str, ip: IpAddr, now: Instant) -> Option<auth::RoomPass> {
         let pass = self.room.lock().ok().and_then(|mut room| room.as_mut()?.try_code(typed));
-        if pass.is_none() {
+        if pass.is_some() {
+            if let Ok(mut guard) = self.room_guard.lock() {
+                guard.right();
+            }
+        } else {
             if let Ok(mut guard) = self.guard.lock() {
                 guard.wrong(ip, now);
+            }
+            // One too many from everywhere: whatever was learnt of the code is worth nothing
+            // now. A code a phone is joining with this moment is drawn anew as well; that join
+            // goes on, and the new code stays. Neither code nor guess is ever written down.
+            let too_many = self.room_guard.lock().is_ok_and(|mut guard| guard.wrong(ip, now));
+            if too_many {
+                if let Ok(mut room) = self.room.lock()
+                    && let Some(fresh) = room.as_ref().map(|open| open.redrawn().ok())
+                {
+                    *room = fresh;
+                }
+                self.backend.log("Too many wrong room codes: a new one was drawn, and joining waits.");
             }
             self.backend.log(&format!("A wrong room code from {ip}."));
             // Settings and the status line say when wrong codes keep coming, as wrong passwords.
@@ -1743,6 +1767,9 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     // first look before any was counted. Nothing waits between here and the code being tried.
     let now = Instant::now();
     if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, now)) {
+        return refuse_wait(wait);
+    }
+    if let Some(wait) = shared.room_wait(gate.ip, now) {
         return refuse_wait(wait);
     }
     let Some(pass) = shared.try_room(&code, gate.ip, now) else {

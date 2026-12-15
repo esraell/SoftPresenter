@@ -2478,7 +2478,7 @@ mod tests {
         let url = trial.remote.open_room().expect("drawn");
         let port = trial.local().port();
         let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
-        assert_eq!(code.len(), 22, "{url}");
+        assert_eq!(code.len(), 9, "{url}");
         assert!(trial.remote.room_open());
         // Asked again (the QR code drawn again), the same address: no new code is drawn.
         assert_eq!(trial.remote.room_join_url().as_deref(), Some(url.as_str()));

@@ -764,6 +764,74 @@ pub fn room_code_typed(typed: &str) -> String {
     }
 }
 
+/// Wrong room codes from everywhere together before a new code is drawn and every join is
+/// refused for a while; wrong room codes a minute from one address before that address is
+/// refused for longer. A code of 40 bits is safe only with these: at ten guesses for each code
+/// drawn, and a wait after them, guessing one takes longer than anyone has.
+pub const ROOM_WRONG_MOST: u32 = 10;
+pub const ROOM_REFUSED_FOR: Duration = Duration::from_secs(30);
+pub const ROOM_ADDRESS_MOST: usize = 10;
+pub const ROOM_ADDRESS_REFUSED_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// Counts wrong room codes ([`ROOM_WRONG_MOST`] and the constants beside it). It keeps no
+/// code and no guess, only when wrong ones came and from where.
+#[derive(Default)]
+pub struct RoomGuard {
+    /// Wrong codes from everywhere since the code was drawn, or since a phone joined.
+    wrong: u32,
+    /// Until when every join is refused.
+    refused_until: Option<Instant>,
+    /// For each address: when its wrong codes of the last minute came, and until when it is
+    /// refused.
+    addresses: HashMap<IpAddr, (std::collections::VecDeque<Instant>, Option<Instant>)>,
+}
+
+impl RoomGuard {
+    /// How long a join from an address is refused for, before its code is even looked at.
+    pub fn wait(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
+        let own = self.addresses.get(&ip).and_then(|(_, until)| *until);
+        [self.refused_until, own].into_iter().flatten().filter(|until| *until > now).map(|until| until - now).max()
+    }
+
+    /// A wrong code came from an address. `true` when it was one too many from everywhere: the
+    /// room's code must be drawn anew, and every join is refused for a while.
+    #[must_use]
+    pub fn wrong(&mut self, ip: IpAddr, now: Instant) -> bool {
+        let minute = Duration::from_secs(60);
+        // Addresses neither refused nor heard from this minute are forgotten, and with too many
+        // kept (each wrong code could come from an address of its own) all that aren't refused.
+        let kept = |(tries, until): &(std::collections::VecDeque<Instant>, Option<Instant>)| {
+            until.is_some_and(|until| until > now)
+                || tries.back().is_some_and(|last| now.saturating_duration_since(*last) < minute)
+        };
+        self.addresses.retain(|_, of| kept(of));
+        if self.addresses.len() >= MOST_ADDRESSES {
+            self.addresses.retain(|_, (_, until)| until.is_some_and(|until| until > now));
+        }
+        let (tries, until) = self.addresses.entry(ip).or_default();
+        while tries.front().is_some_and(|first| now.saturating_duration_since(*first) >= minute) {
+            tries.pop_front();
+        }
+        tries.push_back(now);
+        if tries.len() >= ROOM_ADDRESS_MOST {
+            tries.clear();
+            *until = Some(now + ROOM_ADDRESS_REFUSED_FOR);
+        }
+        self.wrong += 1;
+        if self.wrong < ROOM_WRONG_MOST {
+            return false;
+        }
+        self.wrong = 0;
+        self.refused_until = Some(now + ROOM_REFUSED_FOR);
+        true
+    }
+
+    /// A phone joined with the right code: the count from everywhere starts again.
+    pub fn right(&mut self) {
+        self.wrong = 0;
+    }
+}
+
 /// A new room code as it is shown ("K7M2-Q9XW"), each letter as likely as any other.
 fn room_code() -> Result<String, String> {
     let random = ring::rand::SystemRandom::new();
@@ -1546,17 +1614,29 @@ mod tests {
     }
 
     #[test]
-    fn a_room_code_is_128_random_bits_and_works_once() {
+    fn a_room_code_is_eight_unmistakable_letters_and_works_once() {
         let mut code = RoomCode::draw(0).expect("drawn");
         let typed = code.code().to_owned();
-        assert_eq!(typed.len(), 22, "16 bytes of URL-safe base64");
-        assert!(typed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{typed}");
-        assert_ne!(RoomCode::draw(0).expect("drawn").code(), typed, "drawn afresh");
-        // Nothing but the code itself: not with a space, not a part of it, not in other letters.
-        for wrong in [format!("{typed} "), typed[..21].to_owned(), typed.to_lowercase(), String::new()] {
-            if wrong != typed {
-                assert_eq!(code.try_code(&wrong), None, "{wrong:?}");
-            }
+        // Shown as K7M2-Q9XW: eight from the alphabet, a hyphen in the middle.
+        assert_eq!((typed.len(), typed.as_bytes()[4]), (9, b'-'), "its shape");
+        let letters = typed.replace('-', "");
+        assert_eq!(letters.len(), ROOM_CODE_LETTERS);
+        assert!(letters.bytes().all(|b| ROOM_CODE_ALPHABET.contains(&b)), "only the alphabet's letters");
+        for unclear in *b"01ILO" {
+            assert!(!ROOM_CODE_ALPHABET.contains(&unclear));
+        }
+        // Many drawn: all differ here (a repeat among 500 of 31^8 is a broken source), and
+        // every letter of the alphabet turns up.
+        let drawn: Vec<String> = (0..500).map(|_| RoomCode::draw(0).expect("drawn").code().to_owned()).collect();
+        let different: std::collections::HashSet<&String> = drawn.iter().collect();
+        assert_eq!(different.len(), drawn.len());
+        for letter in ROOM_CODE_ALPHABET {
+            assert!(drawn.iter().any(|code| code.bytes().any(|b| b == *letter)), "{}", *letter as char);
+        }
+        // A wrong code: a part of it, one letter changed, nothing.
+        let last = if typed.ends_with('2') { '3' } else { '2' };
+        for wrong in [typed[..8].to_owned(), format!("{}{last}", &typed[..8]), String::new()] {
+            assert_eq!(code.try_code(&wrong), None);
         }
         assert!(!code.spent(), "wrong codes don't spend it");
         assert_eq!(code.try_code(&typed), Some(RoomPass { wiped: 0 }));
@@ -1568,6 +1648,80 @@ mod tests {
         assert_eq!(code.try_code(&typed), None);
         // Its code is never printed with it.
         assert!(!format!("{code:?}").contains(&typed));
+    }
+
+    #[test]
+    fn a_room_code_is_taken_in_any_case_with_or_without_its_hyphen() {
+        assert_eq!(room_code_typed("k7m2q9xw"), "K7M2-Q9XW");
+        assert_eq!(room_code_typed("K7M2-Q9XW"), "K7M2-Q9XW");
+        assert_eq!(room_code_typed(" k7m2 - q9xw\n"), "K7M2-Q9XW");
+        // What isn't a code is left without a hyphen, never cut in the middle of a letter.
+        assert_eq!(room_code_typed("k7m2"), "K7M2");
+        assert_eq!(room_code_typed("пароль12"), "пароль12");
+        for typed in [|code: &str| code.to_lowercase(), |code: &str| code.replace('-', ""), |code: &str| {
+            format!(" {} ", code.to_lowercase().replace('-', " "))
+        }] {
+            let mut code = RoomCode::draw(0).expect("drawn");
+            let as_typed = typed(code.code());
+            assert!(code.try_code(&as_typed).is_some(), "typed another way");
+        }
+    }
+
+    #[test]
+    fn ten_wrong_room_codes_from_everywhere_ask_for_a_new_code_and_refuse_every_join_for_half_a_minute() {
+        let t0 = Instant::now();
+        let mut guard = RoomGuard::default();
+        let address = |n: u8| IpAddr::from([192, 168, 1, n]);
+        // Each from an address of its own, so no address has too many.
+        for n in 1..ROOM_WRONG_MOST as u8 {
+            assert!(!guard.wrong(address(n), t0), "the {n}th");
+            assert_eq!(guard.wait(address(n), t0), None);
+        }
+        assert!(guard.wrong(address(100), t0), "the tenth: a new code");
+        // Everyone waits, also an address never heard from.
+        assert_eq!(guard.wait(address(200), t0), Some(ROOM_REFUSED_FOR));
+        assert_eq!(guard.wait(address(200), t0 + ROOM_REFUSED_FOR), None);
+        // The count starts again for the new code, and a phone that joins clears it.
+        let t1 = t0 + Duration::from_secs(120);
+        for n in 1..ROOM_WRONG_MOST as u8 {
+            assert!(!guard.wrong(address(n), t1));
+        }
+        guard.right();
+        assert!(!guard.wrong(address(50), t1), "counted from nothing after a join");
+    }
+
+    #[test]
+    fn ten_wrong_room_codes_a_minute_from_one_address_refuse_it_for_five_minutes() {
+        let t0 = Instant::now();
+        let mut guard = RoomGuard::default();
+        let (one, other) = (IpAddr::from([192, 168, 1, 7]), IpAddr::from([192, 168, 1, 8]));
+        // Nine in a minute are let be; spread over more than a minute, more are.
+        let mut forced = 0;
+        for n in 0..9u64 {
+            forced += u32::from(guard.wrong(one, t0 + Duration::from_secs(n * 7)));
+            guard.right();
+        }
+        assert_eq!((forced, guard.wait(one, t0 + Duration::from_secs(63))), (0, None));
+        for n in 0..9u64 {
+            let _ = guard.wrong(one, t0 + Duration::from_secs(70 + n * 7));
+            guard.right();
+        }
+        assert_eq!(guard.wait(one, t0 + Duration::from_secs(140)), None, "never ten within a minute");
+        // Ten within a minute: refused for five minutes, and nobody else is.
+        let t1 = t0 + Duration::from_secs(600);
+        for _ in 0..ROOM_ADDRESS_MOST {
+            let _ = guard.wrong(one, t1);
+            guard.right();
+        }
+        assert_eq!(guard.wait(one, t1), Some(ROOM_ADDRESS_REFUSED_FOR));
+        assert_eq!(guard.wait(other, t1), None);
+        assert_eq!(guard.wait(one, t1 + ROOM_ADDRESS_REFUSED_FOR), None);
+        // So one device forces one new code, then is out: it can't keep forcing them.
+        let mut guard = RoomGuard::default();
+        let forced = (0..ROOM_ADDRESS_MOST).filter(|_| guard.wrong(one, t1)).count();
+        assert_eq!(forced, 1);
+        assert!(guard.wait(one, t1 + ROOM_REFUSED_FOR + Duration::from_secs(1)).is_some(), "still out after the 30 s");
+        assert_eq!(guard.wait(other, t1 + ROOM_REFUSED_FOR), None);
     }
 
     #[test]

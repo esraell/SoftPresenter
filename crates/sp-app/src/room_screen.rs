@@ -25,11 +25,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use sp_render::{WAITING_MODULES, Waiting, WaitingCode, WaitingFaces, WaitingState, WaitingWords};
-
-/// The faces the waiting screen is written in: the interface's own two, the same data.
-pub(crate) const FACES: WaitingFaces =
-    WaitingFaces { sans: crate::studio::INTER, fixed: crate::studio::JETBRAINS_MONO };
+use sp_render::{WAITING_MODULES, Waiting, WaitingCode, WaitingState, WaitingWords};
 
 use crate::i18n::t;
 use crate::remote::RoomDoor;
@@ -340,7 +336,7 @@ impl crate::App {
                 language: crate::i18n::current(),
             },
             send: |words: &WaitingWords| {
-                output.send(crate::output::OutputMsg::Waiting(Some(Arc::new(Waiting::new(words.clone(), FACES)))))
+                output.send(crate::output::OutputMsg::Waiting(Some(Arc::new(Waiting::new(words.clone())))))
             },
         };
         self.room_screen.look(screens_only, Instant::now(), output.waiting_dropped(), look)
@@ -379,7 +375,7 @@ mod tests {
     /// whatever Remote Control does. Only a screens-only copy has a waiting screen.
     #[test]
     fn only_a_screens_only_copy_has_a_waiting_screen() {
-        let address = "https://192.168.1.20:4316/join/AAAAAAAAAAAAAAAAAAAAAA";
+        let address = "https://192.168.1.20:4316/join/K7M2-Q9XW";
         for door in
             [RoomDoor::Off, RoomDoor::HereOnly, RoomDoor::NoAddress, RoomDoor::Closed, RoomDoor::InUse, open(address)]
         {
@@ -389,7 +385,7 @@ mod tests {
         }
     }
 
-    const ADDRESS: &str = "https://192.168.1.20:4316/join/AAAAAAAAAAAAAAAAAAAAAA";
+    const ADDRESS: &str = "https://192.168.1.20:4316/join/K7M2-Q9XW";
 
     fn seen(door: RoomDoor) -> Seen {
         Seen { door, attach: None, name: "Hall".to_owned(), language: Language::English }
@@ -483,7 +479,7 @@ mod tests {
         // A phone joining keeps the picture; the next code is sent as soon as it is drawn.
         counted.look(&mut kept, true, at(70), 0, &seen(RoomDoor::InUse));
         assert_eq!(counted.counts().2, 2);
-        let next = Seen { door: open("https://192.168.1.20:4316/join/BBBBBBBBBBBBBBBBBBBBBB"), ..renamed };
+        let next = Seen { door: open("https://192.168.1.20:4316/join/W3HN-8PDR"), ..renamed };
         counted.look(&mut kept, true, at(80), 0, &next);
         assert_eq!(counted.counts().2, 3);
         assert_ne!(kept.code.as_ref(), Some(&code_made));
@@ -528,14 +524,16 @@ mod tests {
         // A phone joining this moment: the screen stays as it is until the next code is drawn.
         assert_eq!(wanted(true, &RoomDoor::InUse, None, "Hall", WAITING_MODULES), Wanted::Keep);
         // Ready: the code, what to do, and with https the line about the browser's warning.
-        let ready = shown(&open("https://192.168.1.20:4316/join/AAAAAAAAAAAAAAAAAAAAAA"), None);
+        let ready = shown(&open("https://192.168.1.20:4316/join/K7M2-Q9XW"), None);
         assert_eq!(ready.name, "Fellowship Hall");
-        let WaitingState::Ready { code, what_to_do, wifi, warning, .. } = ready.state else { panic!("ready") };
-        assert_eq!(code.modules(), 33, "an address with a room code is a version 4 code at level M");
+        let WaitingState::Ready { code, what_to_do, address, wifi, warning } = ready.state else { panic!("ready") };
+        assert_eq!(address, "https://192.168.1.20:4316/join/K7M2-Q9XW", "the address the code holds, to type");
+        assert_eq!(code.modules(), 29, "an address with a room code is a version 3 code at level M");
+        assert_eq!(ready.lamp, "Ready");
         assert_eq!(what_to_do, "Scan to run this screen");
         assert_eq!(wifi, "Your phone must be on the church Wi-Fi.");
         assert!(warning.is_some_and(|line| line.starts_with("If your phone says the page is not private")));
-        let plain = shown(&open("http://192.168.1.20:4316/join/AAAAAAAAAAAAAAAAAAAAAA"), None);
+        let plain = shown(&open("http://192.168.1.20:4316/join/K7M2-Q9XW"), None);
         assert!(matches!(plain.state, WaitingState::Ready { warning: None, .. }), "nothing to warn of");
         // Attaching, by the testing aid's six figures only.
         let attaching = shown(&RoomDoor::Off, Some("482917"));
@@ -548,9 +546,9 @@ mod tests {
 
     #[test]
     fn a_new_room_code_changes_the_code_drawn() {
-        let first = shown(&open("https://192.168.1.20:4316/join/AAAAAAAAAAAAAAAAAAAAAA"), None);
-        let again = shown(&open("https://192.168.1.20:4316/join/AAAAAAAAAAAAAAAAAAAAAA"), None);
-        let second = shown(&open("https://192.168.1.20:4316/join/BBBBBBBBBBBBBBBBBBBBBB"), None);
+        let first = shown(&open("https://192.168.1.20:4316/join/K7M2-Q9XW"), None);
+        let again = shown(&open("https://192.168.1.20:4316/join/K7M2-Q9XW"), None);
+        let second = shown(&open("https://192.168.1.20:4316/join/W3HN-8PDR"), None);
         assert_eq!(first, again, "the same address: nothing to send");
         assert_ne!(first, second, "a new code: the screens are told");
         let (WaitingState::Ready { code: one, .. }, WaitingState::Ready { code: other, .. }) =
@@ -562,7 +560,7 @@ mod tests {
         assert_ne!(one, other);
         // And the picture drawn differs.
         let drawn = |words: &WaitingWords| {
-            let scene = Waiting::new(words.clone(), FACES).scene(960, 540);
+            let scene = Waiting::new(words.clone()).scene(960, 540);
             sp_render::ProcessorPainter::new().paint(&scene, 960, 540, false, &[]).expect("painted").to_vec()
         };
         assert_eq!(drawn(&first), drawn(&again));
@@ -580,15 +578,15 @@ mod tests {
             assert!(code.dark(x, y));
         }
         assert!(!code.dark(1, 1) && code.dark(2, 2) && !code.dark(7, 7));
-        // A room's address by IPv4 is at most 56 letters: version 4.
-        let long = "https://192.168.100.200:14316/join/AAAAAAAAAAAAAAAAAAAAAA";
+        // A room's address by IPv4 is at most 44 letters: version 4.
+        let long = "https://192.168.100.200:14316/join/K7M2-Q9XW";
         assert_eq!(code_of(long).expect("a code").modules(), 33);
         assert!(code_of(&"a".repeat(5000)).is_none());
     }
 
     #[test]
     fn the_words_are_in_the_apps_language() {
-        let door = open("https://192.168.1.20:4316/join/AAAAAAAAAAAAAAAAAAAAAA");
+        let door = open("https://192.168.1.20:4316/join/K7M2-Q9XW");
         for (language, scan) in [
             (Language::Spanish, "Escanea para manejar esta pantalla"),
             (Language::Russian, "Наведите камеру, чтобы управлять экраном"),
@@ -630,7 +628,7 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("the folder");
         let mut painter = sp_render::ProcessorPainter::new();
         let mut save = |file: String, words: &WaitingWords, (w, h): (u32, u32)| {
-            let scene = Waiting::new(words.clone(), FACES).scene(w, h);
+            let scene = Waiting::new(words.clone()).scene(w, h);
             let pixels = painter.paint(&scene, w, h, false, &[]).expect("painted").to_vec();
             let out = std::io::BufWriter::new(std::fs::File::create(folder.join(&file)).expect("a file"));
             let mut png = png::Encoder::new(out, w, h);

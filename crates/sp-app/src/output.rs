@@ -8022,11 +8022,13 @@ mod tests {
         let show = sp_engine::Show::new(Vec::new());
         let mut frame = frame_of(&show, sp_model::Transition::default());
         let empty: Content = (None, None, None, frame.theme.clone(), None);
-        let waiting = Arc::new(sp_render::Waiting::new(sp_render::WaitingWords {
+        let words = sp_render::WaitingWords {
             name: "Hall".to_owned(),
+            lamp: "Off".to_owned(),
             state: sp_render::WaitingState::Notice { headline: "Off".to_owned(), line: "Ask.".to_owned() },
             last_modules: sp_render::WAITING_MODULES,
-        }));
+        };
+        let waiting = Arc::new(sp_render::Waiting::new(words));
         let with = |screen: ScreenLayers| ScreenLayers { waiting: Some(waiting.clone()), ..screen };
         let audience = with(ScreenLayers::default());
         let drawn = audience.layers(&frame, &empty, 0.0).waiting.expect("the waiting screen");
