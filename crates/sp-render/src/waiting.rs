@@ -1050,4 +1050,41 @@ mod tests {
         assert_ne!(drawn(&one), drawn(&other), "another code, another picture");
         assert!(WaitingCode::new(29, vec![true; 5]).is_none() && WaitingCode::new(20, vec![true; 400]).is_none());
     }
+
+    /// The way a screen draws it: as a layer under everything (`Layers::waiting`), through the
+    /// same `build_layers` as a slide. Painted on the processor, the band is light and the
+    /// rest dark; without it the picture is black.
+    #[test]
+    fn the_layers_draw_the_waiting_screen() {
+        use crate::{Fonts, Layers, ProcessorPainter, build_layers};
+        let attaching = |words: &WaitingWords| matches!(words.state, WaitingState::Attaching { .. });
+        let waiting =
+            Waiting::new(screens(&SAID[0], "Hall").into_iter().find(attaching).expect("a screen with a band"));
+        let (mut fonts, theme) = (Fonts::bundled_only(), sp_model::Theme::builtin());
+        let (w, h) = (640, 360);
+        fn layers(waiting: Option<&Waiting>) -> Layers<'_> {
+            Layers {
+                media_fit: sp_model::ImageFit::Fill,
+                media: None,
+                slide: None,
+                overlay: None,
+                time: 0.0,
+                backdrop: None,
+                backdrop_picture: None,
+                mask: [0.0; 4],
+                ndi_media: None,
+                announcement: None,
+                waiting,
+            }
+        }
+        let mut painted = |waiting: Option<&Waiting>| {
+            let scene = build_layers(&mut fonts, &layers(waiting), &theme, w, h).scene;
+            let pixels = ProcessorPainter::new().paint(&scene, w, h, false, &[]).expect("painted").to_vec();
+            let at = |x: usize, y: usize| pixels[(y * w as usize + x) * 4];
+            (at(500, 250), at(100, 30))
+        };
+        let (band, dark) = painted(Some(&waiting));
+        assert!(band > 200 && dark < 40, "the band {band}, the dark half {dark}");
+        assert_eq!(painted(None), (0, 0), "no waiting screen: black");
+    }
 }
