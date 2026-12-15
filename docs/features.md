@@ -3873,6 +3873,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on, it stays on the next time the app opens. Off, nothing listens; switching it off closes
   every page's connection at once. While on, the top bar's status line (when no timer runs and
   Canva Sync has nothing to say) reads REMOTE ON · N CONNECTED, and a click opens its pane.
+  Disconnect removes the page from the connected count while its connection closes.
 - **Pair a program with a code**: `sp remote pair` opens a one-time code of six figures, for
   two minutes, that a program (a button panel's module or plugin) types in to run the show
   without the password, and says the key fingerprint for the program to pin

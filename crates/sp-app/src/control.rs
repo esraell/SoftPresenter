@@ -1966,6 +1966,21 @@ pub(crate) fn find(kind: &str, names: &[String], typed: &str) -> Result<usize, S
     }
 }
 
+/// A revision pins the order, so a number names a place even if a name matches it.
+fn find_in_order(kind: &str, names: &[String], typed: &str, pinned: bool) -> Result<usize, String> {
+    let typed = typed.trim();
+    let number = typed.strip_prefix('+').unwrap_or(typed);
+    if pinned && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+        return number
+            .parse::<usize>()
+            .ok()
+            .filter(|at| (1..=names.len()).contains(at))
+            .map(|at| at - 1)
+            .ok_or_else(|| format!("No {kind} at place {typed}."));
+    }
+    find(kind, names, typed)
+}
+
 /// Which slides differ between two versions of a song, as words to follow its name:
 /// ", slide 2", ", slides 2 and 5", ", its slides (now 6)", or nothing when only the song's
 /// other settings changed.
@@ -2121,16 +2136,13 @@ impl crate::App {
         self.audio_reply_due = None;
         self.capture_reply_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
-        let args = match playlist_order_words(args) {
-            (words, Some(rev)) => {
-                let Some(running) = self.running.as_ref() else { return Reply::failed("The app isn't ready.") };
-                if let Err(problem) = check_playlist_order(rev, &running.home_state.services.order_rev()) {
-                    return Reply::failed(problem);
-                }
-                words
+        let (args, order_rev) = playlist_order_words(args);
+        if let Some(rev) = order_rev {
+            let Some(running) = self.running.as_ref() else { return Reply::failed("The app isn't ready.") };
+            if let Err(problem) = check_playlist_order(rev, &running.home_state.services.order_rev()) {
+                return Reply::failed(problem);
             }
-            (words, None) => words,
-        };
+        }
         let result = match word.as_str() {
             "" | "help" => Ok(Reply::done(HELP.trim_end())),
             // `status --wait …` comes here only to be answered at once: something changed since
@@ -2154,7 +2166,7 @@ impl crate::App {
             "playlists" => Ok(self.ctl_playlists(args.get(1).is_some_and(|word| word == "--rev"))),
             "libraries" => Ok(self.ctl_libraries()),
             "library" => self.ctl_library(args),
-            "playlist" => self.ctl_playlist(args),
+            "playlist" => self.ctl_playlist(args, order_rev.is_some()),
             "media" => self.ctl_media(args),
             "backdrop" => self.ctl_backdrop(args),
             "media-playlist" => self.ctl_media_playlist(args),
@@ -3141,7 +3153,7 @@ impl crate::App {
             ));
         }
         let titles: Vec<String> = list.items.iter().map(|item| item.title().to_owned()).collect();
-        find("item", &titles, &aim.item)
+        find_in_order("item", &titles, &aim.item, aim.rev.is_some())
             .map_err(|problem| format!("{problem} {} has {} items.", list.name, titles.len()))
     }
 
@@ -3502,7 +3514,7 @@ impl crate::App {
         Reply::with(numbered(&names), data)
     }
 
-    fn ctl_playlist(&mut self, args: &[String]) -> Result<Reply, String> {
+    fn ctl_playlist(&mut self, args: &[String], pinned: bool) -> Result<Reply, String> {
         if args.len() == 2 && args[1].eq_ignore_ascii_case("list") {
             return Ok(self.ctl_playlists(false));
         }
@@ -3516,7 +3528,7 @@ impl crate::App {
             .unwrap_or_default();
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("open") => {
-                let at = find("playlist", &names, &rest(args, 2))?;
+                let at = find_in_order("playlist", &names, &rest(args, 2), pinned)?;
                 self.with_state(|state| {
                     state.services.show(at);
                     state.playlist_open = true;

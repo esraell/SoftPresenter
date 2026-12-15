@@ -909,7 +909,7 @@ it and `slide frame` moves it, while `slide text` and `slide style` say "The sli
 | Command | Does |
 |---|---|
 | `playlists`, `playlist list` | Lists the playlists in chooser order |
-| `playlist open NAME` | Puts a playlist in front |
+| `playlist open NAME`, `playlist open NUMBER --rev REV` | Puts a playlist in front |
 | `playlist add SONG [to PLAYLIST]` | Adds a song at the end (of the playlist in front if none is named); `VoxLive` adds the VoxLive item, once VoxLive is connected. A song the playlist has already goes in again, as another item (a song sung again later), and the reply says where each is: "Added River Song to Sunday again: it is items 2 and 5 now." (so a script run twice adds it twice; `playlist` lists them, each with its own `uid`) |
 | `playlist new NAME`, `playlist rename OLD to NEW`, `playlist delete NAME` | Makes, renames or deletes a playlist (the last one stays; deleted at once, `sp undo` puts it back). The playlist in front stays in front with its open item; deleting the one in front brings the one before it (or the next) to the front |
 | `playlist move NAME\|NUMBER PLACE\|up\|down` | Moves a playlist in the chooser, counting from 1. The playlist in front and its open item stay open |
@@ -939,6 +939,11 @@ Romans`.
 Quote a name containing the word `to` when moving a whole playlist. With `--json`, `playlists --rev`
 gives the names and their order's `rev`. Send that value as `--rev REV` at the end of a playlist
 command that uses a number to have it refused if the order has changed.
+
+With `--rev`, `playlist open` reads a number as a one-based place in the playlist chooser.
+The same rule applies to `--aim` in `go`, `next` and `previous`, using the items' revision and
+their places in the playlist in front. Without `--rev`, these commands look for an exact
+name or title first, then a valid place, then a partial name or title.
 
     $ sp playlist new Sunday Evening
     Made the playlist Sunday Evening.
@@ -1556,7 +1561,7 @@ in [remote-api.md](remote-api.md).
 | `remote listen this-computer` | Listens on this computer only (127.0.0.1), for a remote that runs on it, such as a button panel's plugin: no other device can connect. A program or a browser here opens `https://127.0.0.1:PORT`, never `localhost` ([remote-api.md](remote-api.md#this-computer-only)). Kept: off and on, and the next time the app opens, it listens here still. With Remote Control on, it listens on the new address at once: every connection closes, a page's or a paired program's, and the reply says how many ("1 connection was closed.") |
 | `remote listen network` | Listens on every network the computer is on again, as it comes; with Remote Control on, at once, as above |
 | `remote forget ID\|all` | Forgets a device (its id from `remote`), or all, a program paired too: it must sign in, or pair, again, and its open pages close now |
-| `remote disconnect N` | Closes page N's connection; its device stays remembered (the page built in doesn't reconnect by itself after this) |
+| `remote disconnect N` | Closes page N's connection and removes it from the connected count before replying. Its device stays remembered (the page built in doesn't reconnect by itself after this) |
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
 | `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
 | `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a change of where it listens, a new certificate, a new password and Forget All close it too |

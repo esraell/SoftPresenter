@@ -8065,9 +8065,18 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     }
     let copy = run.start(&[]);
     copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Sample song", "to", "Service"]);
+    copy.ok(&["playlist", "add", "Sample song", "to", "Service"]);
+    copy.ok(&["playlist", "header", "2", "in", "Service"]);
     let mut add = vec!["media".to_owned(), "add".to_owned()];
     add.extend(pictures.iter().map(|file| file.to_string_lossy().into_owned()));
     copy.ok(&add.iter().map(String::as_str).collect::<Vec<_>>());
+    for name in ["Welcome Picture", "Loop", "Empty"] {
+        copy.ok(&["media-playlist", "new", name]);
+    }
+    copy.ok(&["media-playlist", "add", "blue", "to", "Welcome Picture"]);
+    copy.ok(&["media-playlist", "add", "red", "green", "blue", "to", "Loop"]);
+    copy.ok(&["media-playlist", "off", "green", "in", "Loop"]);
     copy.refused(&["remote", "on"], "password");
     let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
     assert!(set.ok, "{}", set.text);
@@ -8167,6 +8176,15 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
         item["id"].as_str().expect("an id").to_owned()
     };
     let (green, red) = (id_of("Green.png"), id_of("Red.png"));
+    let blue = id_of("Blue.png");
+    let media_playlists = bin["playlists"].as_array().expect("the media playlists");
+    let media_playlist = |name: &str| {
+        media_playlists.iter().find(|list| list["name"] == name).unwrap_or_else(|| panic!("{name} in {bin}"))
+    };
+    assert_eq!(media_playlist("Welcome Picture")["items"], serde_json::json!([blue]));
+    assert_eq!(media_playlist("Loop")["items"], serde_json::json!([red, green, blue]));
+    assert_eq!(media_playlist("Loop")["off"], serde_json::json!([green]));
+    assert_eq!(media_playlist("Empty")["items"], serde_json::json!([]));
     // The bin is put in another order behind the page's back: Red, which the page has as
     // number 3, is first now.
     copy.ok(&["media", "move", "red", "to", "1"]);
@@ -8220,6 +8238,47 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     assert!(stale["reply"]["text"].as_str().unwrap_or_default().contains("playlist order has changed"), "{stale}");
     assert_eq!(copy.ok(&["playlists"]).data, serde_json::json!(["Evening", "Service"]));
     assert_eq!(copy.status()["playlist"]["name"], "Service");
+
+    // The same number names a playlist on the CLI and a place when sent with the order revision.
+    copy.ok(&["playlist", "new", "2"]);
+    copy.ok(&["playlist", "open", "2"]);
+    assert_eq!(copy.status()["playlist"]["name"], "2");
+    let order = copy.ok(&["playlists", "--rev"]).data;
+    let rev = order["rev"].as_str().expect("the current order revision");
+    let (opened, _) = ask(&mut socket, 15, &["playlist", "open", "2", "--rev", rev]);
+    assert_eq!(opened["reply"]["ok"], true, "{opened}");
+    assert_eq!(copy.status()["playlist"]["name"], "Service");
+
+    // All three aimed commands use the item's place with a revision, even with a header named 2.
+    let rev = snapshot["parts"]["playlist"]["rev"].as_str().expect("the Service items' revision");
+    copy.refused(&["go", "--aim", "2", "1"], "2 has nothing to show");
+    let (shown, _) = ask(&mut socket, 16, &["go", "--aim", "2", "1", "--rev", rev]);
+    assert_eq!(shown["reply"]["ok"], true, "{shown}");
+    assert_eq!(copy.status()["live"]["item"], 2);
+    for (id, command) in [(17, "next"), (18, "previous")] {
+        copy.ok(&["playlist", "go", "1", "1"]);
+        let (stepped, _) = ask(&mut socket, id, &[command, "--aim", "2", "--rev", rev]);
+        assert_eq!(stepped["reply"]["ok"], true, "{stepped}");
+        assert_eq!(copy.status()["live"]["item"], 2, "{command}");
+    }
+
+    // The command's reply and a separate status read both omit the page as it closes.
+    let mut other = page.socket(&token);
+    page.send(&mut other, serde_json::json!({"type": "hello"}));
+    let joined = page.receive_type(&mut other, "snapshot");
+    let id = joined["you"]["client"].as_u64().expect("the page number").to_string();
+    assert_eq!(copy.ok(&["remote"]).data["pages"].as_array().map(Vec::len), Some(2));
+    let disconnected = copy.ok(&["remote", "disconnect", &id]);
+    for reply in [disconnected, copy.ok(&["remote"])] {
+        assert!(reply.text.contains("Pages connected: 1   Devices remembered: 1"), "{reply:?}");
+        assert_eq!(reply.data["pages"][0]["id"], snapshot["you"]["client"]);
+    }
+    let closed = loop {
+        if let Err(code) = page.receive(&mut other) {
+            break code;
+        }
+    };
+    assert_eq!(closed, Some(4000), "the page's socket closes with 4000 (disconnected)");
 
     // Signing out forgets the device, closes its pages, and clears the cookie.
     let out = page.http("POST", "/api/logout", &[("Origin", &origin), ("Cookie", &with_cookie)], "");

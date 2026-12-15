@@ -745,6 +745,27 @@ fn commands_come_back_as_the_same_reply_sp_gets_and_closed_ones_never_reach_the_
 }
 
 #[test]
+fn a_disconnected_page_stops_counting_before_its_socket_closes() {
+    let test = start_test("disconnect");
+    let token = test.token();
+    let device = test.shared.store.lock().unwrap().device_of(&token).expect("remembered").id.clone();
+    let caller =
+        Caller { client: 1, device, name: "Page".to_owned(), ip: IpAddr::from([127, 0, 0, 1]), role: Role::Control };
+    let kick = Arc::new(Kick::default());
+    // Hold the registration here so the socket's asynchronous cleanup cannot win the race.
+    let registered = register(&test.shared, &caller, kick.clone()).expect("registered");
+    assert_eq!(test.shared.page_count(), 1);
+    assert_eq!(test.shared.pages()[0].id, caller.client);
+    test.shared.disconnect(caller.client);
+    assert_eq!(kick.code.load(Ordering::Acquire), close::DISCONNECTED);
+    assert_eq!(test.shared.page_count(), 0);
+    assert!(test.shared.pages().is_empty());
+    assert!(test.shared.remembered(&caller.device));
+    drop(registered);
+    assert_eq!(test.shared.page_count(), 0);
+}
+
+#[test]
 fn switching_off_closes_every_page_and_stops_listening() {
     let mut test = start_test("off");
     let token = test.token();

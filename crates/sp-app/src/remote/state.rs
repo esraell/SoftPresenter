@@ -495,13 +495,12 @@ impl crate::App {
                        "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster})
             })
             .collect();
-        // Each media playlist with how long it shows a picture, and what it keeps of single
-        // items by their ids: those switched off in it, and pictures and videos with a time of
-        // their own (a video's is the most it is shown: it gives way at its end if that comes
-        // first).
+        // Membership comes from files. The per-file settings only hold exceptions, such as
+        // items switched off or given a time of their own.
         let bin = self.show.media();
         let id_of = |file: &std::path::Path| bin.iter().find(|item| item.path == file).map(|item| item.id);
         let playlist = |p: &crate::media::Playlist| {
+            let items: Vec<Uuid> = p.files.iter().filter_map(|file| id_of(file)).collect();
             let off: Vec<Uuid> = p.own.iter().filter(|own| own.off).filter_map(|own| id_of(&own.file)).collect();
             let times: Map<String, Value> = p
                 .own
@@ -509,7 +508,7 @@ impl crate::App {
                 .filter_map(|own| Some((id_of(&own.file)?.to_string(), json!(p.own_seconds(&own.file)?))))
                 .collect();
             json!({"id": p.id, "name": p.name, "seconds": p.seconds.unwrap_or(crate::media::PICTURE_SECONDS),
-                   "off": off, "times": times})
+                   "items": items, "off": off, "times": times})
         };
         let playlists: Vec<Value> = self
             .running

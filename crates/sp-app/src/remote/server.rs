@@ -317,6 +317,12 @@ struct Connected {
     kick: Arc<Kick>,
 }
 
+impl Connected {
+    fn active(&self) -> bool {
+        self.kick.code.load(Ordering::Acquire) == 0
+    }
+}
+
 /// A slide picture kept, by slide and version: its look and its JPEG.
 struct Kept {
     look: String,
@@ -463,9 +469,16 @@ impl Shared {
         self.page_count.load(Ordering::Acquire)
     }
 
+    fn update_page_count(&self, pages: &[Connected]) {
+        self.page_count.store(pages.iter().filter(|c| c.active()).count(), Ordering::Release);
+    }
+
     /// The pages connected now.
     pub fn pages(&self) -> Vec<Page> {
-        self.pages.lock().map(|pages| pages.iter().map(|c| c.page.clone()).collect()).unwrap_or_default()
+        self.pages
+            .lock()
+            .map(|pages| pages.iter().filter(|c| c.active()).map(|c| c.page.clone()).collect())
+            .unwrap_or_default()
     }
 
     /// Closes one page's connection (its device stays remembered).
@@ -493,6 +506,8 @@ impl Shared {
             for connected in pages.iter().filter(|c| which(&c.page)) {
                 connected.kick.kick(code);
             }
+            // Keep the sockets' places in the connection limits until they finish closing.
+            self.update_page_count(&pages);
         }
     }
 
@@ -1649,7 +1664,7 @@ impl Drop for Registered {
         self.watch(false);
         if let Ok(mut pages) = self.shared.pages.lock() {
             pages.retain(|c| c.page.id != self.id);
-            self.shared.page_count.store(pages.len(), Ordering::Release);
+            self.shared.update_page_count(&pages);
         }
         self.shared.backend.pages_changed();
     }
@@ -1670,7 +1685,7 @@ fn register(shared: &Arc<Shared>, caller: &Caller, kick: Arc<Kick>) -> Option<Re
         },
         kick,
     });
-    shared.page_count.store(pages.len(), Ordering::Release);
+    shared.update_page_count(&pages);
     drop(pages);
     let registered = Registered { shared: shared.clone(), id: caller.client, watching: false };
     // Listed first, then looked at: a device forgotten from here on is closed by the forget's

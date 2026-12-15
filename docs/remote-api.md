@@ -650,6 +650,7 @@ name) are told apart by their order only.
 untouched first playlist). A playlist's items come on demand with `["playlist", "NAME"]`.
 When using a number, send the list's `order_rev` as in `["playlist", "2", "--rev", REV]` or
 `["playlist", "open", "2", "--rev", REV]`. This refuses requests made with an old playlist order.
+With that revision, `playlist open` reads a number as a one-based place.
 With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the whole playlist and
 `["library", "move", "Hymns", "up"]` moves a library. Places start at 1, and either takes `up` or `down`.
 
@@ -659,8 +660,10 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
-"loop", "poster": "/thumb/<id>/usual/<look>.jpg"}], "playlists": [{"id", "name", "seconds", "off":
-["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`. A media playlist's `seconds` is how
+"loop", "poster": "/thumb/<id>/usual/<look>.jpg"}], "playlists": [{"id", "name", "items":
+["<item id>"], "seconds", "off": ["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`.
+A media playlist's `items` array contains its bin item IDs in playlist order, including
+switched-off items. An empty playlist has `items: []`. Its `seconds` is how
 long it shows each picture when it plays, `off` the items switched off in it (passed over when
 it plays, and still in it), and `times` the pictures and videos with a time of their own (a video's is the most it is shown:
 the playlist goes on at the video's end if that comes first; a video not in `times` plays to its
@@ -822,12 +825,11 @@ act "on the open item" are told which item:
 `first`, `last`, `group NAME` and `hotkey KEY` still act on the song the window shows; from a
 page use `go --aim ITEM SLIDE` (or `go SONG SLIDE`), and `group NAME in SONG`.
 
-The window's open item, picks and chosen song stay as they are. `--rev` is the playlist's `rev`
-from the `playlist` part (a page that names its open item by `uid` can leave it out): if the playlist changed since the page saw it, the command is refused
-("Sunday has changed since it was last looked at; look again and try once more.") rather than
-the wrong item shown. Items are named by their number in the playlist in front; to run from
-another playlist, put it in front first (`["playlist", "open", "NAME"]`, which the window shows
-too).
+The window's open item, picks and chosen song stay as they are. A numeric aim with `--rev`
+is a one-based place in the playlist in front. Use its `rev` from the `playlist` part. If the
+playlist changed since the page saw it, the command is refused ("Sunday has changed since it
+was last looked at; look again and try once more."). To run from another playlist, put it in
+front first (`["playlist", "open", "NAME"]`, which the window shows too).
 
 ## Words styled inside a box
 
