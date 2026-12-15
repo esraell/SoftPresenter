@@ -1864,7 +1864,8 @@ Remote Control (a web page on the church's network that runs the show)
                                other device can connect (kept; the pages connected are closed)
   remote listen network        listen on every network this computer is on (as it comes)
   remote forget ID|all         forget a device: it signs in again, and its pages close now
-  remote disconnect N          close page N's connection (its device stays remembered)
+  remote disconnect N          close page N's connection, using the page number listed under
+                               Pages connected in sp remote (its device stays remembered)
   remote pair [--editing]      a one-time code, for two minutes, a program types in to run the
                                show without the password (--editing: and edit, as a page may)
   remote pair off              close the pairing open

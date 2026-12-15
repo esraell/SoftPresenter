@@ -8284,9 +8284,22 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     let mut other = page.socket(&token);
     page.send(&mut other, serde_json::json!({"type": "hello"}));
     let joined = page.receive_type(&mut other, "snapshot");
-    let id = joined["you"]["client"].as_u64().expect("the page number").to_string();
+    let joined_id = joined["you"]["client"].as_u64().expect("the page number").to_string();
     assert_eq!(copy.ok(&["remote"]).data["pages"].as_array().map(Vec::len), Some(2));
-    let disconnected = copy.ok(&["remote", "disconnect", &id]);
+    let mut command = run.program();
+    command.arg("remote");
+    let (status, stdout, stderr, _) = run_to_end(command, None, COMMAND_WITHIN);
+    assert!(status.is_some_and(|status| status.success()), "sp remote: {status:?} {stdout:?} {stderr:?}");
+    let (id, details) = stdout
+        .lines()
+        .skip_while(|line| !line.starts_with("Pages connected: 2 "))
+        .skip(1)
+        .map_while(|line| line.strip_prefix("  page "))
+        .filter_map(|line| line.split_once(": "))
+        .find(|(id, _)| *id == joined_id)
+        .unwrap_or_else(|| panic!("missing page {joined_id} in {stdout:?}"));
+    assert!(details.starts_with("Safari on an iPad (127.0.0.1), since "), "{details}");
+    let disconnected = copy.ok(&["remote", "disconnect", id]);
     for reply in [disconnected, copy.ok(&["remote"])] {
         assert!(reply.text.contains("Pages connected: 1   Devices remembered: 1"), "{reply:?}");
         assert_eq!(reply.data["pages"][0]["id"], snapshot["you"]["client"]);
@@ -8297,6 +8310,7 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
         }
     };
     assert_eq!(closed, Some(4000), "the page's socket closes with 4000 (disconnected)");
+    copy.refused(&["remote", "disconnect", id], "See Pages connected in sp remote.");
 
     // Signing out forgets the device, closes its pages, and clears the cookie.
     let out = page.http("POST", "/api/logout", &[("Origin", &origin), ("Cookie", &with_cookie)], "");

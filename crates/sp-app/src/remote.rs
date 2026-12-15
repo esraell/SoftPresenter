@@ -1165,9 +1165,9 @@ impl crate::App {
                 let id = args
                     .get(2)
                     .and_then(|w| w.parse::<u64>().ok())
-                    .ok_or("remote disconnect N   (N from sp remote)")?;
+                    .ok_or("remote disconnect N   (use the page number listed under Pages connected in sp remote)")?;
                 if !self.remote.pages().iter().any(|page| page.id == id) {
-                    return Err(format!("No page {id} is connected."));
+                    return Err(format!("No page {id} is connected. See Pages connected in sp remote."));
                 }
                 self.remote.disconnect(id);
                 Some(format!("Disconnected page {id}."))
@@ -1180,15 +1180,24 @@ impl crate::App {
                     .to_owned());
             }
         };
-        let pages: Vec<serde_json::Value> = self
+        let (page_lines, pages): (Vec<_>, Vec<_>) = self
             .remote
             .pages()
             .iter()
             .map(|page| {
                 let since = page.since.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                serde_json::json!({"id": page.id, "device": page.device, "name": page.name, "ip": page.ip.to_string(), "since": since})
+                let at = chrono::DateTime::from_timestamp(since as i64, 0)
+                    .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string());
+                let name = if page.name.is_empty() { &page.device } else { &page.name };
+                let mut line = format!("  page {}: {name} ({})", page.id, page.ip);
+                if let Some(at) = at {
+                    line.push_str(", since ");
+                    line.push_str(&at);
+                }
+                let json = serde_json::json!({"id": page.id, "device": page.device, "name": page.name, "ip": page.ip.to_string(), "since": since});
+                (line, json)
             })
-            .collect();
+            .unzip();
         let (device_lines, devices) = listed_devices(&self.remote.saved().unwrap_or_default());
         let pairing = self.remote.pairing_left();
         let address = self.remote.address();
@@ -1229,6 +1238,7 @@ impl crate::App {
             lines.push("No password is set: echo \"$PASSWORD\" | sp remote password".to_owned());
         }
         lines.push(format!("Pages connected: {}   Devices remembered: {}", pages.len(), devices.len()));
+        lines.extend(page_lines);
         lines.extend(device_lines);
         Ok(Reply::with(
             lines.join("\n"),
