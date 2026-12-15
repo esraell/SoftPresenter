@@ -224,7 +224,7 @@ impl Output {
 
     /// Hands the thread's work to the GPU at the end of a drawing in which a screen was shown
     /// with no texture. Pictures are still written into textures on this route (a fade's two
-    /// sides as it begins, each picture of a video the painter draws), and nothing else hands
+    /// sides as it begins), and nothing else hands
     /// those writes over, which is also when the GPU lets go of what was dropped. Left to wait,
     /// they stayed in the GPU's memory: 1.1 GB after 30 fades on a Raspberry Pi 5, and 3.9 GB
     /// after a minute of a video.

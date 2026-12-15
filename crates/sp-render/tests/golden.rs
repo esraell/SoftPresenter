@@ -4037,6 +4037,64 @@ fn a_painter_on_the_processor_hands_the_gpu_finished_pictures() {
     assert_eq!(painter.processor_paints(), (0, std::time::Duration::ZERO, 0));
 }
 
+/// A painter on the processor keeps a video's picture on its side and sends its texture
+/// nothing while only the processor paints. When the GPU's renderer paints after all (here the
+/// painter is told to paint on the GPU from now on), it draws the picture sent last, whether
+/// that came as rows or as planes, as a painter on the GPU all along draws it.
+#[test]
+fn the_gpus_renderer_draws_the_picture_a_painter_on_the_processor_kept() {
+    use sp_render::{PixelOrder, YuvColours, YuvMatrix, YuvPlanes};
+    let (w, h) = (640u32, 360u32);
+    let (device, queue) = gpu();
+    let (cw, ch) = YuvPlanes::chroma_size(w, h);
+    let luma: Vec<u8> = (0..(w * h) as usize).map(|n| (16 + n * 7 % 220) as u8).collect();
+    let chroma: Vec<u8> = (0..(cw * ch * 2) as usize).map(|n| (30 + n * 11 % 200) as u8).collect();
+    let colours = YuvColours { matrix: YuvMatrix::Bt709, full_range: false };
+    let planes = YuvPlanes {
+        width: w,
+        height: h,
+        luma: &luma,
+        luma_row: w as usize,
+        chroma: &chroma,
+        chroma_row: cw as usize * 2,
+        colours,
+    };
+    let stride = (w * 4) as usize;
+    let mut pictures = Vec::new();
+    for kept_on_processor in [false, true] {
+        let mut painter = Painter::new(device).expect("painter");
+        painter.paint_on_processor(kept_on_processor);
+        let moving = painter.moving_picture(device, w, h, PixelOrder::Rgba).expect("moving picture");
+        let scene = media_scene(&moving.picture(), w, h);
+        // Two pictures as rows, of which the second is the one to draw; then one as planes.
+        assert!(painter.show_rows(queue, &moving, &video_rows(w, h, 40), stride));
+        assert!(painter.show_rows(queue, &moving, &video_rows(w, h, 160), stride));
+        painter.paint_on_processor(false);
+        pictures.push(paint_to_pixels(&mut painter, &scene, w, h));
+        painter.paint_on_processor(kept_on_processor);
+        assert!(painter.show_planes(device, queue, &moving, &planes));
+        painter.paint_on_processor(false);
+        pictures.push(paint_to_pixels(&mut painter, &scene, w, h));
+    }
+    let (_, worst, _) = compare(&pictures[0], &pictures[2], 0);
+    assert_eq!(worst, 0, "rows kept on the processor reach the GPU's renderer as they were sent");
+    // (The processor's whole numbers are within one of the GPU's pass.)
+    let (_, worst, _) = compare(&pictures[1], &pictures[3], 1);
+    assert!(worst <= 1, "planes kept on the processor reach the GPU's renderer: {worst} apart");
+    let (_, apart, _) = compare(&pictures[0], &pictures[1], 0);
+    assert!(apart > 20, "the two pictures differ, so each comparison says something");
+
+    // Pixels still owed to a texture don't keep the picture: once nothing draws it and no
+    // more pixels can come, it is let go as any other is.
+    let mut painter = Painter::new(device).expect("painter");
+    painter.paint_on_processor(true);
+    let moving = painter.moving_picture(device, w, h, PixelOrder::Rgba).expect("moving picture");
+    assert!(painter.show_rows(queue, &moving, &video_rows(w, h, 40), stride));
+    drop(moving);
+    let _ = paint_to_pixels(&mut painter, &sp_render::vello::Scene::new(), w, h);
+    assert_eq!(painter.moving_pictures(), 0, "let go with its pixels unsent");
+}
+
 /// What moves is painted on the processor too, by a painter that paints there, from pixels
 /// kept on its side: a video's picture sent as rows (in either order of bytes), under a slide
 /// kept in a picture of its own; and every kind of fade between two kept pictures. Nothing
