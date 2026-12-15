@@ -4030,9 +4030,12 @@ impl App {
         // Which graphics the app drew with, for the log of a computer that draws slowly: and
         // whether the painters take the early stages of every picture off them
         // (`sp_render::early_stages_on_processor`): Windows' software graphics, or an Intel
-        // Mac's.
+        // Mac's. Or whether they paint every slide on the processor and hand the graphics only
+        // the finished picture (`sp_render::slides_on_processor`): a Raspberry Pi's.
         let chosen = handle.adapter().get_info();
-        let stages = if !sp_render::early_stages_on_processor(&chosen) {
+        let stages = if sp_render::slides_on_processor(&chosen) {
+            "; slides are painted on the processor"
+        } else if !sp_render::early_stages_on_processor(&chosen) {
             ""
         } else if chosen.backend == wgpu::Backend::Metal {
             "; an Intel Mac's graphics: pictures are worked out on the processor and filled in by the GPU"

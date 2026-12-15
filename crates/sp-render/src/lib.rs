@@ -1,8 +1,10 @@
 //! Turns a slide and a theme into a picture on the GPU. The same code draws outputs,
 //! thumbnails and previews, so the operator sees what the audience sees. Knows nothing about
-//! windows.
+//! windows. (On a Raspberry Pi the picture is painted on the processor and handed to the GPU
+//! finished: `cpu`.)
 
 mod close_mark;
+mod cpu;
 mod edit;
 mod fade_blend;
 mod fonts;
@@ -14,6 +16,7 @@ mod see_through;
 mod yuv;
 
 pub use close_mark::{CloseMark, MarkLook, Square};
+pub use cpu::{NotDrawn, ProcessorPainter, slides_on_processor};
 pub use edit::{CaretLine, TextLine, TextPlace, text_place};
 pub use fade_blend::{FadeBlend, Weights, blend_weights};
 pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches};

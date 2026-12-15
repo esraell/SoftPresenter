@@ -5866,8 +5866,18 @@ impl Output {
             self.painter.paint(&self.device, &self.queue, scene, view, w, h)
         };
         self.held.since(Part::Paint, what, painting);
+        self.say_left_to_gpu();
         self.paint_noted(pretending, &painted);
         painted
+    }
+
+    /// Where the screens' slides are painted on the processor (a Raspberry Pi): says in the log
+    /// why a picture was painted by the GPU's renderer instead, once for each reason as it
+    /// comes, not for every picture of a playing video.
+    fn say_left_to_gpu(&mut self) {
+        if let Some(why) = self.painter.take_left_to_gpu() {
+            crate::applog::event("output", &format!("A picture was painted on the GPU, not on the processor: {why}"));
+        }
     }
 
     /// Notes how one painting went: a picture that was given up counts against a pretended slow
@@ -5962,6 +5972,7 @@ impl Output {
         let caching = Instant::now();
         let made = make(&mut self.painter, &self.device, &self.queue);
         self.held.since(Part::Paint, what, caching);
+        self.say_left_to_gpu();
         self.paint_noted(pretending, &made);
         made.ok()
     }

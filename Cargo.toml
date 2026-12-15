@@ -25,6 +25,10 @@ sha2 = "0.10"
 # Graphics crates change their APIs between releases: pinned exactly.
 vello = "=0.12.0"
 parley = "=0.13.0"
+# Vello's painter for the processor, for slides on graphics that cannot be trusted with them (a
+# Raspberry Pi's): the version the interface toolkit's own painting already builds, with its
+# text and its 8-bit pipeline. One thread: its several-thread mode needs crates not in the tree.
+vello_cpu = { version = "=0.2.0", default-features = false, features = ["std", "text", "u8_pipeline"] }
 winit = "=0.30.13"
 egui = { version = "=0.37.0", features = ["default_fonts"] }
 egui-wgpu = "=0.37.0"

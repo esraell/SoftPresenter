@@ -219,7 +219,9 @@ SoftPresenter draws with Vello (<https://github.com/linebender/vello>), copyrigh
 Authors, licensed under Apache-2.0 OR MIT. Its `vello` crate, version 0.12.0, is built from the
 copy in `third_party/vello`, which SoftPresenter has changed: the copy keeps Vello's licence
 files, marks each change, and says what was changed and why in its `PROVENANCE.md`.
-[`docs/licences/vello.md`](docs/licences/vello.md) explains.
+On a Raspberry Pi the slides are painted by the same project's `vello_cpu` crate, version 0.2.0,
+unchanged and under the same licences. [`docs/licences/vello.md`](docs/licences/vello.md)
+explains.
 
 ### Fontique
 

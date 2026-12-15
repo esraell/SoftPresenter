@@ -3988,6 +3988,7 @@ dependencies = [
  "pollster 1.0.3",
  "sp-model",
  "vello",
+ "vello_cpu",
 ]
 
 [[package]]

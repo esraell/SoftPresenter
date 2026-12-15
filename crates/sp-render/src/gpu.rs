@@ -26,6 +26,24 @@ pub struct Painter {
     /// Textures [`Painter::show_texture`] sent to the GPU that it may not have finished with,
     /// each with what says it has.
     in_flight: VecDeque<(wgpu::Texture, Arc<AtomicBool>)>,
+    /// Paints scenes on the processor, where the graphics cannot be trusted with them
+    /// ([`slides_on_processor`](crate::slides_on_processor)): the renderer above then paints
+    /// only what that painter cannot.
+    processor: Option<OnProcessor>,
+}
+
+/// The processor's painter of a [`Painter`], and how it has gone.
+struct OnProcessor {
+    painter: crate::ProcessorPainter,
+    /// How many pictures it painted, and how long they took in all.
+    painted: u64,
+    took: std::time::Duration,
+    /// How many scenes it could not paint, which the GPU's renderer painted instead.
+    left: u64,
+    /// Why the last of those was left, until [`Painter::take_left_to_gpu`] is asked.
+    why: Option<crate::NotDrawn>,
+    /// The reason last given out, so that the same one is said once, not for every picture.
+    said: Option<crate::NotDrawn>,
 }
 
 /// The most textures [`Painter::show_texture`] holds on to at once. More than this many
@@ -174,6 +192,13 @@ impl MovingPicture {
 ///   are treated the same way: an Intel Iris 5100 (a Mac mini of 2014, macOS 11.6) draws so.
 ///   (Its compiler takes no compute shader that says its workgroup's size in the shader's
 ///   text, the last stage's included: `third_party/wgpu-hal/PROVENANCE.md`.)
+/// - A Raspberry Pi's GPU (V3D, through Vulkan). The renderer's own stages hand the GPU work
+///   whose size the GPU reads from a buffer (an indirect dispatch), and a Pi 5's V3D 7.1 with
+///   Mesa 24.2.8 never finishes one: the first picture stood the app still as it started. With
+///   the early stages on the processor every piece of work has its size said outright. A Pi
+///   paints its slides on the processor altogether ([`slides_on_processor`](crate::slides_on_processor));
+///   this is for the pictures that still go to the renderer there (a playing video's, a fade
+///   drawn step by step).
 ///
 /// Every other graphics device runs all the stages itself, as before; so does an Intel Mac's
 /// program run on Apple silicon, whose GPU is Apple's.
@@ -181,6 +206,7 @@ pub fn early_stages_on_processor(graphics: &wgpu::AdapterInfo) -> bool {
     match graphics.backend {
         wgpu::Backend::Dx12 => graphics.device_type == wgpu::DeviceType::Cpu,
         wgpu::Backend::Metal => !graphics.name.starts_with("Apple"),
+        wgpu::Backend::Vulkan => crate::cpu::is_v3d(graphics),
         _ => false,
     }
 }
@@ -235,7 +261,57 @@ impl Painter {
     /// refused and why.
     pub fn new(device: &wgpu::Device) -> Result<Painter, String> {
         refused(device, || shader_fails_aid(device))?;
-        Painter::make(device, early_stages_on_processor(&device.adapter_info()))
+        let graphics = device.adapter_info();
+        let mut painter = Painter::make(device, early_stages_on_processor(&graphics))?;
+        if crate::slides_on_processor(&graphics) {
+            painter.paint_on_processor(true);
+        }
+        Ok(painter)
+    }
+
+    /// Has the painter paint its scenes on the processor ([`ProcessorPainter`](crate::ProcessorPainter))
+    /// and hand the GPU only the finished pictures, or on the GPU as it always has.
+    /// [`Painter::new`] chooses by the graphics ([`slides_on_processor`](crate::slides_on_processor));
+    /// this is for tests, which can then paint either way on any computer.
+    ///
+    /// A scene the processor's painter cannot paint whole (one drawn with a picture kept only on
+    /// the GPU: a playing video, a fade's side) is painted by the GPU's renderer, as before.
+    pub fn paint_on_processor(&mut self, on: bool) {
+        if on == self.processor.is_some() {
+            return;
+        }
+        self.processor = on.then(|| OnProcessor {
+            painter: crate::ProcessorPainter::new(),
+            painted: 0,
+            took: std::time::Duration::ZERO,
+            left: 0,
+            why: None,
+            said: None,
+        });
+    }
+
+    /// True when the painter paints its scenes on the processor.
+    pub fn paints_on_processor(&self) -> bool {
+        self.processor.is_some()
+    }
+
+    /// How many pictures the processor's painter painted, how long they took in all, and how
+    /// many scenes it left to the GPU's renderer. Zeros for a painter that paints on the GPU.
+    pub fn processor_paints(&self) -> (u64, std::time::Duration, u64) {
+        self.processor.as_ref().map_or((0, std::time::Duration::ZERO, 0), |on| (on.painted, on.took, on.left))
+    }
+
+    /// Why the processor's painter left a scene to the GPU's renderer, when it has since the
+    /// last call and for another reason than the one given out last: for the log, which then
+    /// says each reason as it first comes and not for every picture of a playing video.
+    pub fn take_left_to_gpu(&mut self) -> Option<crate::NotDrawn> {
+        let on = self.processor.as_mut()?;
+        let why = on.why.take()?;
+        if on.said.as_ref() == Some(&why) {
+            return None;
+        }
+        on.said = Some(why.clone());
+        Some(why)
     }
 
     /// A painter that runs the renderer's early stages on the processor whatever the graphics
@@ -268,6 +344,7 @@ impl Painter {
                 swizzle: None,
                 to_colours: None,
                 in_flight: VecDeque::new(),
+                processor: None,
             })
             .map_err(|e| e.to_string())
     }
@@ -606,6 +683,10 @@ impl Painter {
     ) -> Result<(), PaintError> {
         self.paints += 1;
         self.retire_finished();
+        if self.paint_with_processor(queue, scene, target, w, h, base_color == Color::TRANSPARENT) {
+            self.forget_unused_moving_pictures(scene);
+            return Ok(());
+        }
         let params = RenderParams { base_color, width: w, height: h, antialiasing_method: AaConfig::Area };
         // A scene of plain colour fills only (no text, gradient or picture) makes vello 0.12 take
         // a shortcut that throws its picture atlas away while still counting the pictures in it
@@ -629,6 +710,53 @@ impl Painter {
         let done = self.renderer.render_to_texture(device, queue, scene, target, &params);
         self.forget_unused_moving_pictures(scene);
         done.map_err(PaintError::from)
+    }
+
+    /// Paints the scene on the processor and sends the finished pixels into the target's
+    /// texture; true when it did. False, with nothing touched, for a painter that paints on the
+    /// GPU, a scene the processor's painter cannot paint whole (the reason is kept for
+    /// [`Painter::take_left_to_gpu`]), or a target pixels cannot be sent into: the GPU's
+    /// renderer then paints it.
+    fn paint_with_processor(
+        &mut self,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        target: &wgpu::TextureView,
+        w: u32,
+        h: u32,
+        see_through: bool,
+    ) -> bool {
+        let Some(on) = &mut self.processor else { return false };
+        let texture = target.texture();
+        if texture.format() != wgpu::TextureFormat::Rgba8Unorm
+            || !texture.usage().contains(wgpu::TextureUsages::COPY_DST)
+            || (texture.width(), texture.height()) != (w, h)
+        {
+            on.left += 1;
+            on.why = Some(crate::NotDrawn::Unknown("a texture pixels cannot be sent into"));
+            return false;
+        }
+        // The pictures whose pixels are only on the GPU: the moving pictures made here.
+        let on_gpu: Vec<u64> = self.moving.iter().map(|kept| kept.image.data.id()).collect();
+        let painting = std::time::Instant::now();
+        match on.painter.paint(scene, w, h, see_through, &on_gpu) {
+            Ok(pixels) => {
+                queue.write_texture(
+                    texture.as_image_copy(),
+                    pixels,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                );
+                on.painted += 1;
+                on.took += painting.elapsed();
+                true
+            }
+            Err(why) => {
+                on.left += 1;
+                on.why = Some(why);
+                false
+            }
+        }
     }
 
     /// Call when nothing more will be drawn for a while: GPU memory that a heavy picture made
@@ -720,10 +848,12 @@ pub fn target_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
+        // (COPY_DST: a picture painted on the processor is sent into it, `paint_with_processor`.)
         usage: wgpu::TextureUsages::STORAGE_BINDING
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC,
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
 }
@@ -1028,6 +1158,19 @@ mod tests {
                 assert!(!early_stages_on_processor(&AdapterInfo::new(kind, backend)), "{kind:?} through {backend:?}");
             }
         }
+        // A Raspberry Pi's GPU, by the name Mesa gives it; no other Vulkan device.
+        for pi in ["V3D 7.1.7.0", "V3D 4.2.14.0"] {
+            assert!(early_stages_on_processor(&named(pi, DeviceType::IntegratedGpu, Backend::Vulkan)), "{pi}");
+            assert!(
+                !early_stages_on_processor(&named(pi, DeviceType::IntegratedGpu, Backend::Gl)),
+                "{pi} through OpenGL"
+            );
+        }
+        assert!(!early_stages_on_processor(&named(
+            "llvmpipe (LLVM 19.1.7, 256 bits)",
+            DeviceType::Cpu,
+            Backend::Vulkan
+        )));
         for apple in ["Apple M1", "Apple M4 Max", "Apple Paravirtual device"] {
             let kind = DeviceType::IntegratedGpu;
             assert!(!early_stages_on_processor(&named(apple, kind, Backend::Metal)), "{apple}");
