@@ -1671,7 +1671,8 @@ fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
     // No password is set: the code is the proof, and nothing asks for one.
     let test = start_test_with("room-join", false);
     let code = test.shared.open_room().expect("drawn");
-    assert_eq!(code.len(), 9);
+    // Eight letters, a hyphen in the middle ("K7M2-9QXP").
+    assert_eq!(code.len(), auth::ROOM_CODE_LETTERS + 1);
     assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()));
     // The page the QR code opens spends nothing: a link preview fetching it twice uses nothing up.
     for _ in 0..2 {
