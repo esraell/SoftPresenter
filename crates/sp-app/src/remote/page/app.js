@@ -559,6 +559,8 @@ const mediaById = id => byId(DOC.media, id);
 const playlist = () => byId(DOC.playlists, state.src.id);
 const groupColour = name => { const g = DOC.groups.find(x => x.name === name) || DOC.groups.find(x => name.toLowerCase().startsWith(x.name.toLowerCase().split(' ')[0])); return g ? g.color : '#808080'; };
 const slideWords = (s, role) => (s.objects.find(o => o.role === (role || 'main')) || s.objects.find(o => o.kind === 'text' && !o.linked) || { text: '' }).text || '';
+// How small a slide's words must be written to fit its box when they stand in for its picture: by the lines they will take
+const wordsFit = w => { const n = String(w).split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 26)), 0); return n > 9 ? 'sl-w3' : n > 5 ? 'sl-w2' : ''; };
 const allWords = s => s.objects.filter(o => o.kind === 'text').map(o => o.text).join('\n');
 
 /* ───────── actions: every control names one, so there is one click handler ───────── */
@@ -893,7 +895,7 @@ function objHTML(o, ctx, ed) {
 // One slide as HTML: the theme's colour, the slide's own media, then its objects.
 function slideHTML(slide, ctx = {}, ed = false) {
   if (slide.pending && !ed) return html`<div class="bg" style="background:#111"></div><div class="sl-words">${slide.label || 'A page'}…</div>`;      // a PDF's page still being drawn
-  if (slide.img && !ed) return html`<div class="bg" style="background:#000"></div><div class="sl-words">${slideWords(slide)}</div><img class="sl-img" src="${slide.img}" alt="" draggable="false">`;      // the words show if the picture can't be had      // the app's own picture of it (Remote Control)
+  if (slide.img && !ed) return html`<div class="bg" style="background:#000"></div><div class="sl-words ${wordsFit(slideWords(slide))}">${slideWords(slide)}</div><img class="sl-img" src="${slide.img}" alt="" draggable="false">`;      // the words show if the picture can't be had      // the app's own picture of it (Remote Control)
   const r = resolved(slide, ctx), m = slide.media && !ctx.noMedia ? mediaById(slide.media) : null;
   return html`${ctx.noBg ? '' : html`<div class="bg" style="background:${r.picture ? (mediaById(r.picture) || {}).bg || r.bg : r.bg}"></div>`}${m ? html`<div class="bg" style="background:${m.bg}"></div>` : ''}${r.objects.map(o => objHTML(o, { ...ctx, slide }, ed))}`;
 }
@@ -1348,7 +1350,7 @@ function renderShowLeft() {
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   // One row of the chooser: a mark for what kind of thing it is, its name, what is in it, and a tick on the one that is open
   const src = (type, id, name, sub, menu = '') => { const on = state.src.type === type && state.src.id === id;
-    return html`<div class="sh-src ${type} ${on ? 'on' : ''}"><button class="rowbtn" data-a="src:${type},${id}"><span class="sh-mark">${type === 'pl' ? I.playlist : type === 'cat' ? I.catalog : I.library}</span><span class="t">${name}</span><span class="meta mono" title="${sub}">${sub.split(' ')[0]}</span>${on ? html`<span class="sh-open">${I.check}</span>` : ''}</button>${menu}</div>`; };
+    return html`<div class="sh-src ${type} ${on ? 'on' : ''}"><button class="rowbtn" data-a="src:${type},${id}"><span class="sh-mark">${type === 'pl' ? I.playlist : type === 'cat' ? I.catalog : I.library}</span><span class="t ${type === 'lib' && id === 'all' ? 'sh-allnm' : ''}">${name}</span><span class="meta mono" title="${sub}">${sub.split(' ')[0]}</span>${on ? html`<span class="sh-open">${I.check}</span>` : ''}</button>${menu}</div>`; };
   const panel = html`<div class="sh-panel ${state.srcMenu ? '' : 'closed'}">
     <div class="sect-h"><span class="cap">Playlists</span><span class="sh-what">a service, in order</span><button class="iconbtn" data-a="newPlaylist" title="New playlist">${I.plus}</button></div>
     ${DOC.playlists.map(p => src('pl', p.id, p.name, plural(p.items.filter(i => i.kind !== 'header').length, 'item'), dots('pl', p.id)))}
@@ -2207,7 +2209,7 @@ function renderRight() {
       : state.test !== 'off' ? html`<div class="lv-line"><span>Test pattern: <b>${({ bars: 'Colour bars', grid: 'Grid', white: 'White' })[state.test]}</b></span><button class="vk wide" data-a="test:off">Off</button></div>`
       : typeof state.ndiMuted === 'boolean' ? html`<div class="lv-vid"><button class="vk wide vd-snd ${state.ndiMuted ? '' : 'act'}" data-a="video:mute" title="This input’s sound, on or off"><i class="lamp ${state.ndiMuted ? '' : 'run'}"></i>Sound</button>${mp ? html`<button class="vk wide" data-a="clear:media">Stop</button>` : ''}</div>`      /* a network source from the app: its sound key, as a video input's */
       : state.identify ? html`<div class="lv-line"><span>Identifying the screens: <b>the room sees it</b></span><button class="vk wide" data-a="identify" title="Take each screen’s name and colour off it">Stop</button></div>` : ''}
-      ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span>${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>${rv && state.vidLook === 'a' && state.vidMore === 2 ? html`<button class="vd-handle ${state.vidOpen ? 'open' : ''}" data-a="vidFold" aria-expanded="${!!state.vidOpen}"><i class="lamp ${rv.v.playing ? 'run' : ''}"></i><b>Video</b>${state.mediaPl ? '' : html`<span class="vd-then">${({ stop: 'Then stops', clear: 'Then clears', loop: 'Loops', next: 'Then next' })[vidEnd(rv.m, rv.v)]}</span>`}<span>${state.vidOpen ? 'Hide' : 'Controls'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${ri && state.vidLook === 'a' ? html`<button class="vd-handle ${state.inOpen ? 'open' : ''}" data-a="inFold" aria-expanded="${!!state.inOpen}"><i class="lamp in-lamp ${ri.x.live ? 'run' : ''}"></i><b>${ri.x.live ? 'Live' : ri.x.gone ? 'Gone' : 'No signal'}</b><span class="vd-then">${ri.x.plug} · ${ri.x.from.replace(' · ', ', ')}</span><span>${state.inOpen ? 'Hide' : 'Stats'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${!rv && !ri && state.vidLook === 'a' && state.vidMore === 2 ? html`<div class="vd-room"></div>` : ''}${ri && state.vidLook === 'a' && state.inOpen ? inputDeep(ri) : ''}${rv && state.vidLook === 'a' && state.vidOpen ? vidDeep(rv, 'pre') : ''}`);      // Identify can be stopped from anywhere
+      ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span class="rm-content">${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>${rv && state.vidLook === 'a' && state.vidMore === 2 ? html`<button class="vd-handle ${state.vidOpen ? 'open' : ''}" data-a="vidFold" aria-expanded="${!!state.vidOpen}"><i class="lamp ${rv.v.playing ? 'run' : ''}"></i><b>Video</b>${state.mediaPl ? '' : html`<span class="vd-then">${({ stop: 'Then stops', clear: 'Then clears', loop: 'Loops', next: 'Then next' })[vidEnd(rv.m, rv.v)]}</span>`}<span>${state.vidOpen ? 'Hide' : 'Controls'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${ri && state.vidLook === 'a' ? html`<button class="vd-handle ${state.inOpen ? 'open' : ''}" data-a="inFold" aria-expanded="${!!state.inOpen}"><i class="lamp in-lamp ${ri.x.live ? 'run' : ''}"></i><b>${ri.x.live ? 'Live' : ri.x.gone ? 'Gone' : 'No signal'}</b><span class="vd-then">${ri.x.plug} · ${ri.x.from.replace(' · ', ', ')}</span><span>${state.inOpen ? 'Hide' : 'Stats'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${!rv && !ri && state.vidLook === 'a' && state.vidMore === 2 ? html`<div class="vd-room"></div>` : ''}${ri && state.vidLook === 'a' && state.inOpen ? inputDeep(ri) : ''}${rv && state.vidLook === 'a' && state.vidOpen ? vidDeep(rv, 'pre') : ''}`);      // Identify can be stopped from anywhere
   paintMediaCountdown();
 
   // in the order the screens stack them, from the back (the app, 58a7d95); audio is heard, not seen, so it comes last
@@ -2440,7 +2442,7 @@ TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm
   const st = state.msgTo === 'stage', on = st ? !!state.stageMsg : qOn, anyStage = stageScreens().length > 0;
   return html`<div class="card lv-smsg ${on ? 'shown' : ''}"><div class="lv-smsg-h"><span class="cap">Message</span><span class="lv-smsg-on">${on ? (st ? 'On stage' : 'On screen') : ''}</span></div>
       ${anyStage ? html`<div class="tm-rock lv-to" role="group" aria-label="Where the message goes"><button class="${st ? '' : 'on'} ${qOn ? 'lit' : ''}" data-a="msgTo:screens" aria-pressed="${!st}"><i></i>Screens</button><button class="${st ? 'on' : ''} ${state.stageMsg ? 'lit' : ''}" data-a="msgTo:stage" aria-pressed="${st}"><i></i>Stage</button></div>` : ''}
-      ${st ? html`<input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg}" data-enter="stageMsg:show">` : html`<input class="field" id="quickMsg" placeholder="Type a message for the screens" value="${qOn ? qm.text : state.quickDraft || ''}" data-enter="messageQuick:show">`}
+      ${st ? html`<input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg || state.stageDraft || ''}" data-i="stageDraft" data-enter="stageMsg:show">` : html`<input class="field" id="quickMsg" placeholder="Type a message for the screens" value="${qOn ? qm.text : state.quickDraft || ''}" data-i="quickDraft" data-enter="messageQuick:show">`}
       <div class="lv-smsg-k"><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:show">${sw(on, 'Change it', 'Show')}</button><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:clear" ${{ disabled: !on }}>Take off</button></div></div>
     ${head('Saved', 'messageEdit')}${saved.map(card)}`; };
 A.message = ([id]) => { if (state.message === id) { state.message = null; render(); } else showMessage(id); };
@@ -2556,7 +2558,7 @@ const stageSel = () => { const all = stageScreens(); return state.stageSel && al
 A.stageLay = ([id]) => mutate(() => { const all = stageScreens(), sel = stageSel(); (sel === 'all' ? all : all.filter(s => s.id === sel)).forEach(s => { s.layout = id; });  });
 C.stageSel = v => { state.stageSel = v === 'all' ? null : v; render(); };
 C.stageLayout = (v, [id]) => mutate(() => { byId(DOC.screens, id).layout = v; });
-A.stageMsg = ([what]) => { state.stageMsg = what === 'show' ? $('stageMsg').value : ''; render(); toast(state.stageMsg ? 'The stage sees the message' : 'Stage message cleared'); };
+A.stageMsg = ([what]) => { state.stageMsg = what === 'show' ? $('stageMsg').value : ''; state.stageDraft = ''; render(); toast(state.stageMsg ? 'The stage sees the message' : 'Stage message cleared'); };
 A.editLayouts = () => editOther('layout', DOC.stageLayouts[0].id);
 
 const audioPl = () => byId(DOC.audio, state.audio.pl) || DOC.audio[0];
@@ -5693,10 +5695,16 @@ function addAudioFiles(files) {
 const REMOTE_WORDS = {
  "de": {
   "exact": {
+   "+1 s": "+1 s",
+   "+10 s": "+10 s",
+   "−1 s": "−1 s",
+   "−10 s": "−10 s",
    "A Bible passage…": "Bibelstelle…",
    "A header…": "Überschrift…",
    "A Library Folder…": "Bibliotheksordner…",
    "A media playlist": "Medienliste",
+   "A note for the people on stage": "Eine Notiz für die Leute auf der Bühne",
+   "A picture": "Ein Bild",
    "A picture or video": "Bild oder Video",
    "A placeholder…": "Platzhalter…",
    "A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.": "Ein Ablauf ist das Programm eines Gottesdienstes: Lieder, Bibelstellen, Bilder und Videos in der Reihenfolge, in der sie drankommen.",
@@ -5705,18 +5713,26 @@ const REMOTE_WORDS = {
    "A small tag beside each button with its key. Also in Settings › Keys.": "Ein kleines Schild neben jeder Schaltfläche mit ihrer Taste. Auch unter Einstellungen › Tasten.",
    "A Song Bundle…": "Liedbündel…",
    "A song…": "Lied…",
+   "A Table": "Tabelle",
+   "A video": "Ein Video",
+   "A video that plays again from its start": "Ein Video, das wieder von vorn beginnt",
    "A–Z": "A–Z",
    "Actions": "Aktionen",
    "Add a Bible passage": "Bibelstelle hinzufügen",
    "Add a header": "Überschrift hinzufügen",
+   "Add a live video input: a camera or computer sending over NDI": "Eine Live-Quelle hinzufügen: eine Kamera oder einen Computer, der über NDI sendet",
    "Add a song": "Lied hinzufügen",
    "Add a track to this playlist": "Füge dieser Liste einen Track hinzu",
+   "Add a video input": "Videoeingang hinzufügen",
    "Add pictures or videos": "Bilder oder Videos hinzufügen",
+   "Add pictures or videos from this computer": "Bilder oder Videos von diesem Computer hinzufügen",
    "Add pictures or videos to show behind the words": "Füge Bilder oder Videos hinzu, die hinter dem Text gezeigt werden",
    "Add Slide": "Folie hinzufügen",
+   "Add songs": "Lieder hinzufügen",
    "Add the Sample Backgrounds": "Beispielhintergründe hinzufügen",
    "Add to playlist": "Zum Ablauf hinzufügen",
    "Add to Playlist": "Zu einem Ablauf hinzufügen",
+   "Add tracks": "Tracks hinzufügen",
    "Adding music is done at the computer for now.": "Musik wird vorerst am Computer hinzugefügt.",
    "Adding pictures and videos from here comes with the next step. Add them at the computer for now.": "Bilder und Videos von hier aus hinzufügen kommt mit dem nächsten Schritt. Füge sie vorerst am Computer hinzu.",
    "Advanced": {
@@ -5729,27 +5745,50 @@ const REMOTE_WORDS = {
     "else": "Mehr"
    },
    "All Media": "Alle Medien",
+   "An empty place": "Ein Platzhalter",
    "Announce": "Ankündigungen",
+   "Another…": "Anderer …",
    "Arrangement": "Arrangement: die Teile des Lieds in anderer Reihenfolge spielen",
+   "Artist": "Interpret",
    "As listed": "Original",
+   "At the end": "Am ende",
+   "At the end of a song, Next": "Am Liedende: „Weiter“",
    "Audience": "Saal",
    "Audience screens on or off (⇧⌘1)": "Bildschirme im Saal ein- oder ausschalten (⇧⌘1)",
    "Audience screens, stage screens, on or off": "Bildschirme im Saal, Bildschirme auf der Bühne ein- oder ausschalten",
    "Audio": "Audio",
    "Audio playlist": "Audioliste",
+   "Author": "Autor",
    "Back 15 seconds": "15 Sekunden zurück",
+   "Back to where the video starts": "Zurück an den Beginn des Videos",
    "Bible": "Bibel",
    "Bible, too (Bold while editing a slide)": "Auch Bibel (beim Bearbeiten einer Folie: Fett)",
+   "Bibles": "Bibeln",
    "Blinds": "Jalousie",
+   "Built in": "Mitgeliefert",
+   "Built-in": "Standard",
    "Cancel": "Abbrechen",
+   "CCLI Song #": "CCLI-Liednummer",
+   "Change it": "Ändern",
    "Changing songs, playlists and settings is done at the computer for now. Running the show works from here.": "Lieder, Abläufe und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst kannst du von hier aus fahren.",
    "Changing things": "Ändern",
    "Checkerboard": "Schachbrett",
    "Choose": "Wählen",
    "Choose a library or playlist (⌘P)": "Ablauf oder Bibliothek wählen (⌘P)",
    "Choose a song…": "Lied wählen…",
+   "Choose which media the strip shows": "Wähle, welche Medien die Leiste zeigt",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Punkte in der Menüleiste wählst du am Computer, nicht über die Fernsteuerung.",
    "Choosing the stage layouts": "Die Auswahl der Bühnenlayouts",
+   "Chorus": "Refrain",
+   "Clear": {
+    "in": [
+     [
+      ".vd",
+      "Aus"
+     ]
+    ],
+    "else": "Ausblenden"
+   },
    "CLEAR": {
     "in": [
      [
@@ -5759,12 +5798,6 @@ const REMOTE_WORDS = {
     ],
     "else": "LEER"
    },
-   "AT THE END": "AM ENDE",
-   "STARTS AT": "BEGINNT BEI",
-   "ENDS AT": "ENDET BEI",
-   "STOP": "STOPP",
-   "LOOP": "SCHLEIFE",
-   "NEXT": "WEITER",
    "Clear All": "Alles ausblenden",
    "Clear everything": "Alles ausblenden",
    "Clear it": "Ausblenden",
@@ -5773,11 +5806,14 @@ const REMOTE_WORDS = {
    "Click to show it": "Zum Zeigen klicken",
    "Clock": "Uhr",
    "Close": "Schließen",
+   "Colour bars": "Farbbalken",
    "comes to the remote page with the next step. Use the computer for now.": "kommt mit dem nächsten Schritt auf die Fernsteuerungsseite. Nutze vorerst den Computer.",
    "Connect": "Verbinden",
+   "Connect Again": "Wieder verbinden",
    "Connected": "Verbunden",
    "Connecting…": "Wird verbunden…",
    "Continuous": "Durchgehend",
+   "Controls": "Steuerung",
    "Copy": "Kopieren",
    "Copy Style": "Stil kopieren",
    "Copy, cut, paste the picked slides (objects in Edit)": "Ausgewählte Folien kopieren, ausschneiden, einfügen (im Editor: Objekte)",
@@ -5807,6 +5843,7 @@ const REMOTE_WORDS = {
    "Details": "Details: Autor, Verlag und CCLI-Nummer des Lieds",
    "Disable": "Folie deaktivieren",
    "Disconnected at the computer: click to connect again": "Am Computer getrennt: Klick, um wieder zu verbinden",
+   "Disconnected at the computer.": "Am Computer getrennt.",
    "Dissolve": "Blende",
    "Done": "Fertig",
    "Door": "Tür",
@@ -5825,11 +5862,25 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Diese Folie bearbeiten",
    "Edit Words": "Text bearbeiten",
+   "End here": "Bis hier",
+   "End the video where it is now, every time": "Das Video jedes Mal an der jetzigen Stelle enden lassen",
+   "Ends at": "Endet",
+   "English": "Englisch",
    "Every other transition": "Alle anderen Übergänge und wie lange sie dauern",
    "every song you keep": "alle deine Lieder",
+   "Exporting is done at the computer for now.": "Exportiert wird vorerst am Computer.",
    "Fade": "Verblassen",
    "Fade Black": "Über Schwarz",
    "Fade White": "Über Weiß",
+   "File": {
+    "in": [
+     [
+      ".vd",
+      "Datei"
+     ]
+    ],
+    "else": "Datei"
+   },
    "Fill with Song…": "Mit Lied füllen…",
    "Filter": "Filtern",
    "Find a song, a line or a verse": "Lied, Zeile oder Vers suchen",
@@ -5837,28 +5888,51 @@ const REMOTE_WORDS = {
    "First slide of the song, or verse in Bible": "Erste Folie des Lieds, oder erster Vers in der Bibel",
    "Flip": "Umdrehen",
    "Fly In": "Einfliegen",
+   "Folders become libraries": "Aus Ordnern werden Bibliotheken",
    "Forward 15 seconds": "15 Sekunden vor",
+   "Free songbooks are added at the computer for now.": "Kostenlose Liederbücher werden vorerst am Computer hinzugefügt.",
+   "Free Songbooks…": "Kostenlose Liederbücher…",
    "Go to Next": "Automatisch weiter",
+   "Go to the next item": "Zum nächsten Eintrag gehen",
    "Go to the slide on screen": "Zur Folie gehen, die gerade live ist",
+   "Goes On to the Next Song": "Geht zum nächsten Lied",
    "Going places": "Gehe zu",
+   "Gone": {
+    "in": [
+     [
+      ".vd",
+      "Gespielt"
+     ]
+    ],
+    "else": "Entfernt"
+   },
    "Grid": "Raster",
    "Group": "Teil",
    "Hide": "Ausblenden",
    "Hide the media strip": "Medienleiste verbergen",
    "Hot Key…": "Tastenkürzel…",
-   "How long one track fades into the next": "Wie lange ein Track in den nächsten überblendet",
+   "How slides and media go on screen": "Wie Folien und Medien auf dem Bildschirm erscheinen",
+   "How the slides are drawn here": "Wie die Folien hier aussehen",
+   "Import Folder…": "Ordner importieren…",
    "Import Songs": "Lieder importieren",
-   "Import songs or slides": "Lieder oder Folien importieren",
    "Import…": "Importieren…",
+   "Importing a folder of songs is done at the computer for now.": "Ein Ordner mit Liedern wird vorerst am Computer importiert.",
    "In Edit: a new text box, duplicate, pick everything": "Im Editor: neues Textfeld, duplizieren, alles auswählen",
    "In Edit: nudge the picked object (Shift for one pixel)": "Im Editor: ausgewähltes Objekt verschieben (mit Umschalt um ein Pixel)",
+   "Install": "Installieren",
+   "Install from File…": "Aus Datei installieren…",
    "Iris": "Iris",
    "is empty": "ist leer",
+   "Jump": "Springen",
    "Jump to a group (C for the chorus), or a slide’s own hot key": "Zu einem Liedteil springen (C für den Refrain) oder zur eigenen Schnelltaste einer Folie",
    "Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)": "Weiterspielen, bis gestoppt wird: nach dem letzten Track wieder mit dem ersten beginnen (ist „Nacheinander“ aus, diesen Track wiederholen)",
    "Keys": "Tasten",
    "Label": "Bezeichnung",
+   "Languages": "Sprachen",
+   "Large": "Groß",
    "Last slide of the song, or verse in Bible": "Letzte Folie des Lieds, oder letzter Vers in der Bibel",
+   "Layout": "Layout",
+   "Length": "Dauer",
    "Library": "Bibliothek",
    "Longest": "Längste",
    "Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.": "Das Nachschlagen in der Bibel kommt mit dem nächsten Schritt auf die Fernsteuerungsseite. Nutze vorerst die Bibel-Ansicht am Computer.",
@@ -5871,10 +5945,24 @@ const REMOTE_WORDS = {
     ],
     "else": "Schleife"
    },
+   "Loops": {
+    "in": [
+     [
+      ".vd, .vd-handle",
+      "Läuft in Schleife"
+     ]
+    ],
+    "else": "Schleife"
+   },
+   "Lower third": "Bauchbinde",
    "Macros": "Makros",
+   "Main": "Hauptdesign",
    "Media": "Medien",
+   "Media goes on with": "Übergang für Medien",
    "Media Playlists": "Medienlisten",
+   "Medium": "Mittel",
    "Menus and windows": "Menüs und Fenster",
+   "Message": "Nachricht",
    "Messages": "Nachrichten",
    "More": "Mehr",
    "Move": "Auswahl bewegen",
@@ -5886,18 +5974,23 @@ const REMOTE_WORDS = {
    "Mute": "Stummschalten",
    "New": "Neuer Timer",
    "New library": "Neue Bibliothek",
+   "New Media Playlist": "Neue Medienliste",
    "New Media Playlist…": "Neue Medienliste…",
    "New playlist": "Neuer Ablauf",
+   "New Presentation: from words, blank slides or files": "Neue Präsentation: aus Text, leeren Folien oder Dateien",
    "New song": "Neues Lied",
    "Next": "Weiter",
    "Next at the end of a song goes on to the next song": "„Weiter“ am Ende eines Lieds geht zum nächsten Lied",
    "Next slide": "Nächste Folie",
    "Next track": "Nächster Track",
+   "No media is on screen": "Keine Medien auf den Bildschirmen",
    "No song is open": "Kein Lied geöffnet",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Hier sind noch keine Lieder. Erstelle eins, importiere welche oder ziehe Lieder auf den Namen dieser Bibliothek.",
    "No tracks yet. Add music files from this computer.": "Noch keine Tracks. Füge Musikdateien von diesem Computer hinzu.",
    "Not connected to SoftPresenter.": "Keine Verbindung zu SoftPresenter.",
+   "Not connected to SoftPresenter. Trying again…": "Keine Verbindung zu SoftPresenter. Neuer Versuch …",
    "Notes": "Notizen",
+   "Nothing": "Nichts",
    "Nothing found": "Nichts gefunden",
    "Nothing showing": "Nichts aktiv",
    "Nothing to play": "Nichts zum abspielen",
@@ -5905,6 +5998,8 @@ const REMOTE_WORDS = {
    "Nothing to tell you. Trouble, questions, and what happens out of sight (added to another playlist, a file read or written) come here.": "Nichts zu melden. Hier erscheinen Probleme, Fragen und was außer Sicht geschieht (etwas zu einem anderen Ablauf hinzugefügt, eine Datei gelesen oder geschrieben).",
    "Nothing to undo": "Nichts zu widerrufen",
    "Notices": "Meldungen",
+   "Notices: A question is waiting: click to answer it": "Meldungen: Eine Frage wartet. Klick, um zu antworten",
+   "Notices: Something went wrong: click to see": "Meldungen: Etwas ist schiefgegangen. Klick, um es zu sehen",
    "Off": {
     "in": [
      [
@@ -5919,22 +6014,27 @@ const REMOTE_WORDS = {
     "else": "Aus"
    },
    "ON": "EIN",
+   "On screen": "Live",
    "ON SCREEN": "LIVE",
+   "One language": "Eine Sprache",
    "Open": "Öffnen",
    "Open a group of choices; go back": "Untermenü öffnen; zurück",
    "Open Timers, Messages, Props, Macros, Stage, Audio, VoxLive": "Timer, Nachrichten, Grafiken, Makros, Bühne, Audio, VoxLive öffnen",
    "Or use the sample backgrounds": "Oder Beispielhintergründe",
    "Order": "Ordnen",
+   "Other languages": "Andere Sprachen",
    "Password": "Passwort",
    "Paste": "Einfügen",
    "Paste Style": "Stil einfügen",
    "Pause": "Pause",
    "Pick several in the left column: grow the pick, or pick them all": "Mehrere in der linken Spalte auswählen: die Auswahl erweitern oder alle auswählen",
    "Picture": "Bild",
+   "Pictures": "Bilder",
    "Placeholder": "Platzhalter",
    "Play": "Abspielen",
    "Play on Announcements Layer": "Auf der Ankündigungsebene abspielen",
    "Play the tracks in a random order": "Die Tracks in zufälliger Reihenfolge abspielen",
+   "Play this track": "Diesen Track abspielen",
    "Play through": "Nacheinander",
    "Playing": "Läuft",
    "Playlist": "Ablauf",
@@ -5946,7 +6046,10 @@ const REMOTE_WORDS = {
    "Previous slide": "Vorherige Folie",
    "Previous track": "Vorheriger Track",
    "Props": "Grafiken",
+   "Public domain": "Gemeinfrei",
+   "Publisher": "Verlag",
    "Push": "Schieben",
+   "Put it on screen": "Auf dem Bildschirm zeigen",
    "Quick Help": "Schnellhilfe",
    "Quick Help: switch it on, then point at anything to see what it does. For every key, press ?": "Schnellhilfe: Schalte sie ein und zeige dann auf etwas, um zu sehen, was es tut. Für alle Tasten drücke ?",
    "Ready": "Bereit",
@@ -5959,61 +6062,103 @@ const REMOTE_WORDS = {
    "Reveal": "Aufdecken",
    "Running the slides": "Folien steuern",
    "s": "s",
+   "Save": "Sichern",
+   "Saved": "Gespeicherte",
    "Scaling": "Skalierung",
+   "Screens": "Bildschirme",
    "Service": "Ablauf",
    "Service (⌥S)": "Ablauf (⌥S)",
    "Service, Bible (ready for a reference), Edit (in the app ⌘1 ⌘2 ⌘3; a browser keeps those)": "Ablauf, Bibel (bereit für eine Bibelstelle), Editor (in der App ⌘1 ⌘2 ⌘3; ein Browser behält diese für sich)",
    "Settings": "Einstellungen",
    "Settings are changed at the computer.": "Einstellungen werden am Computer geändert.",
+   "Shared by churches": "Von Gemeinden geteilt",
    "Show": "Zeigen",
-   "Show a message": "Eine Nachricht zeigen",
    "Show keys on buttons": "Tasten an Schaltflächen anzeigen",
    "Show that picture or video": "Dieses Bild oder Video zeigen",
+   "Show the slides as": "Folien anzeigen als",
    "Shuffle": "Zufällig",
    "Sign In": "Anmelden",
+   "Sign Out": "Abmelden",
+   "Sign out of this device?": "Dieses Gerät abmelden?",
    "Sign Out of This Device…": "Von diesem Gerät abmelden …",
    "Signing in…": "Anmeldung läuft …",
+   "Size": "Größe",
    "Slide": "Folie",
    "Slide size": "Foliengröße",
+   "Slides go on with": "Übergang für Folien",
    "Slides…": "Folien…",
+   "Small": "Klein",
+   "SoftPresenter forgets this device. Signing in again needs the password.": "SoftPresenter vergisst dieses Gerät. Für die nächste Anmeldung brauchst du das Passwort.",
    "SoftPresenter Remote Control": "SoftPresenter Fernsteuerung",
    "Something went wrong: click to see": "Etwas ist schiefgegangen: Klicke, um es anzusehen",
    "Song": "Lied",
    "Song Files…": "Lieddateien…",
-   "Song libraries": "Liedbibliotheken",
    "Sound": "Ton",
    "Split": "Teilen",
    "Stage": "Bühne",
    "Stage screens on or off (⇧⌘2)": "Bildschirme auf der Bühne ein- oder ausschalten (⇧⌘2)",
+   "Start": "Starten",
+   "Start again from the beginning": "Wieder von vorn beginnen",
+   "Start here": "Ab hier",
+   "Start or stop": "Starten oder anhalten",
    "Start that timer, show that message or prop, run that macro, switch the stage to that layout, play that track": "Diesen Timer starten, diese Nachricht oder Grafik zeigen, dieses Makro ausführen, die Bühne auf dieses Layout umschalten, diesen Track abspielen",
+   "Start the video from where it is now, every time": "Das Video jedes Mal ab der jetzigen Stelle starten",
+   "Starts at": "Beginnt",
+   "Stay on the last picture": "Auf dem letzten Bild bleiben",
+   "Stays on the Last Slide": "Bleibt auf der letzten Folie",
    "Stop": "Stopp",
    "Swap": "Tauschen",
    "Table": "Tabelle",
+   "Take off": "Ausblenden",
+   "Take the video off the screen": "Das Video vom Bildschirm nehmen",
    "Template": "Vorlage",
-   "The car with the lights on, please": "Das Auto mit eingeschaltetem Licht, bitte",
+   "Test pattern:": "Testbild:",
+   "The backdrop is set at the computer for now: Settings › Screens.": "Das Grundbild wird vorerst am Computer gewählt: Einstellungen › Bildschirme.",
    "The computer didn't answer.": "Der Computer hat nicht geantwortet.",
    "The item above or below, picked at its first slide; in Bible, the verse before or after": "Eintrag darüber oder darunter; in der Bibel den Vers davor oder danach auswählen",
    "The keys listed in Settings › Keys do what it says there. Any other key can be added.": "Die Tasten unter Einstellungen › Tasten tun, was dort steht. Jede andere Taste lässt sich hinzufügen.",
    "The live tools": "Live-Werkzeuge",
    "The menu for the slide on screen": "Das Menü der Folie, die gerade live ist",
    "The picked slide or verse goes on screen (after a search, or ↑ ↓)": "Die ausgewählte Folie oder der ausgewählte Vers geht auf die Bildschirme (nach einer Suche oder ↑ ↓)",
+   "The sample backgrounds are added at the computer for now: the media bin’s list, Add the Sample Backgrounds.": "Die Beispielhintergründe werden vorerst am Computer hinzugefügt: in der Liste der Mediathek, „Beispielhintergründe hinzufügen“.",
+   "The video's sound, on or off": "Der Ton des Videos, an oder aus",
+   "The video's volume": "Die Lautstärke des Videos",
+   "The volume videos play at is set at the computer for now.": "Die Lautstärke der Videos wird vorerst am Computer eingestellt.",
+   "The whole video again": "Wieder das ganze Video",
+   "Theme": "Design",
    "then 1–9": "dann 1 … 9",
+   "Then clears": "Wird dann ausgeblendet",
    "This device is remembered once it signs in, until it is forgotten in Settings › Phone remote on the computer.": "Dieses Gerät wird nach der Anmeldung gemerkt, bis es am Computer unter Einstellungen › Fernbedienung vergessen wird.",
+   "This input’s sound, on or off": "Ton dieses Eingangs ein- oder ausschalten",
    "This library has no songs yet.": "Diese Bibliothek hat noch keine Lieder.",
    "This list": "Diese Liste (unten: „Tasten an Schaltflächen anzeigen“)",
+   "This picture": "Dieses Bild",
    "This sample only has": "Dieses Beispiel hat nur",
    "Timers": "Timer",
    "track": "Track",
    "Transition": "Übergang",
+   "Transitions": "Übergänge",
+   "Translation": "Übersetzung",
+   "Two languages": "Zwei Sprachen",
+   "Type a message for the screens": "Tippe eine Nachricht für die Bildschirme",
+   "Type the message first.": "Schreib zuerst die Nachricht.",
    "Typing in a box: bold, italic, underlined, for the words selected (or the whole box)": "Beim Tippen in einem Feld: fett, kursiv, unterstrichen, für den markierten Text (oder das ganze Feld)",
    "Undo": "Widerrufen",
    "Undo, redo": "Widerrufen, wiederholen",
-   "Unmute": "Ton einschalten",
+   "Use as Backdrop": "Als Grundbild verwenden",
+   "Use it in": "Verwenden in",
+   "Verse 1": "Strophe 1",
+   "Verse 2": "Strophe 2",
+   "Video": "Video",
+   "Video inputs are added at the computer for now.": "Videoeingänge werden vorerst am Computer hinzugefügt.",
+   "View": "Ansicht",
    "Volume": "Lautstärke",
-   "VoxLive": "VoxLive",
    "Waiting for SoftPresenter": "Warten auf SoftPresenter",
    "Waiting for SoftPresenter to answer. Try again in a moment.": "SoftPresenter hat noch nicht geantwortet. Versuch es gleich noch einmal.",
    "When a track ends, go on to the next": "Wenn ein Track endet, zum nächsten gehen",
+   "Where in the track": "Stelle im Track",
+   "Where the message goes": "Wohin die Nachricht geht",
+   "White": "Weiß",
    "Wipe": "Wischen",
    "With nothing on screen, move the pick; Space or Page Down or Enter puts it on": "Ist nichts auf den Bildschirmen, bewegst du die Auswahl; Leertaste, Bild ab oder Enter zeigt sie",
    "Words": {
@@ -6026,8 +6171,10 @@ const REMOTE_WORDS = {
     "else": "Text"
    },
    "Words from Text…": "Liedtexte aus Textdateien…",
-   "Words once…": "Schnellnachricht…",
    "Words only": "Nur Text",
+   "Words Only": "Nur Text",
+   "Year": "Jahr",
+   "Your languages": "Deine Sprachen",
    "Zoom In": "Hineinzoomen",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Ob ein Handy, iPad oder Mac seinen Bildschirm zeigen darf, entscheidest du am Computer, nicht über die Fernsteuerung.",
    "There is no track to play. Add music at the computer.": "Es gibt keinen Track zum Abspielen. Füge am Computer Musik hinzu.",
@@ -6049,10 +6196,32 @@ const REMOTE_WORDS = {
    "Choose which audio playlist plays.": "Wähle, welche Audioliste spielt.",
    "Move to another place in the track.": "Zu einer anderen Stelle im Track springen.",
    "How loud the music plays.": "Wie laut die Musik spielt.",
+   "How long one track fades into the next": "Wie lange ein Track in den nächsten überblendet",
    "Add music to this audio playlist.": "Musik zu dieser Audioliste hinzufügen.",
    "Show or hide the playlist.": "Den Ablauf anzeigen oder verbergen.",
    "Go back to the slide before.": "Zurück zur vorherigen Folie.",
-   "Go on to the next slide.": "Weiter zur nächsten Folie."
+   "Go on to the next slide.": "Weiter zur nächsten Folie.",
+   "Add Media": "+ Medien",
+   "Add Video Input": "+ Videoeingang",
+   "All Songs": "Alle Lieder",
+   "At the End": "Am Ende",
+   "Band": "Balken",
+   "What the audience sees": "Was das Publikum sieht",
+   "1 item": "1 Eintrag",
+   "1 song": "1 Lied",
+   "AT THE END": "AM ENDE",
+   "STARTS AT": "BEGINNT BEI",
+   "ENDS AT": "ENDET BEI",
+   "STOP": "STOPP",
+   "LOOP": "SCHLEIFE",
+   "NEXT": "WEITER",
+   "Import songs or slides": "Lieder oder Folien importieren",
+   "Show a message": "Eine Nachricht zeigen",
+   "Song libraries": "Liedbibliotheken",
+   "The car with the lights on, please": "Das Auto mit eingeschaltetem Licht, bitte",
+   "Unmute": "Ton einschalten",
+   "VoxLive": "VoxLive",
+   "Words once…": "Schnellnachricht…"
   },
   "patterns": [
    {
@@ -6061,9 +6230,24 @@ const REMOTE_WORDS = {
     "key": "page.tool_tab.hint"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
+    "to": "{1} lang · Schleife",
+    "key": "page.media.long_loops"
+   },
+   {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "SoftPresenter wird gesteuert als {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
+    "to": "{1} lang",
+    "key": "page.media.long"
+   },
+   {
+    "re": "^Add to “(.+)” as a Slide$",
+    "to": "Zu „{1}“ als Folie hinzufügen",
+    "key": "page.media.add_as_slide"
    },
    {
     "re": "^Notices: (\\d+) need you$",
@@ -6071,9 +6255,19 @@ const REMOTE_WORDS = {
     "key": "page.notices.many"
    },
    {
+    "re": "^(.+), (\\d+(?:\\.\\d+)?) s$",
+    "to": "{1t}, {2} s",
+    "key": "page.transition.comma_time"
+   },
+   {
     "re": "^Counts down from (.+?)$",
     "to": "Countdown ab {1}",
     "key": "tools.timer.down_from"
+   },
+   {
+    "re": "^Add to Playlist “(.+)”$",
+    "to": "Zum Ablauf „{1}“ hinzufügen",
+    "key": "page.media.add_to_playlist"
    },
    {
     "re": "^(.+) (\\d+(?:\\.\\d+)?)s$",
@@ -6086,6 +6280,11 @@ const REMOTE_WORDS = {
     "key": "page.notices.one"
    },
    {
+    "re": "^CCLI Licence # (.+)$",
+    "to": "CCLI-Lizenz Nr. {1}",
+    "key": "page.song.ccli"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} s",
     "key": "common.seconds_unit"
@@ -6094,6 +6293,16 @@ const REMOTE_WORDS = {
     "re": "^(\\d+(?:\\.\\d+)?)s$",
     "to": "{1} s",
     "key": "common.seconds_unit"
+   },
+   {
+    "re": "^(.+?) libraries$",
+    "to": "{1} Bibliotheken",
+    "key": "setup.ready.libraries"
+   },
+   {
+    "re": "^(.+) · details$",
+    "to": "{1} · Details",
+    "key": "page.song.details"
    },
    {
     "re": "^Bible · (.+)$",
@@ -6109,6 +6318,11 @@ const REMOTE_WORDS = {
     "re": "^(.+?) tracks$",
     "to": "{1} Tracks",
     "key": "tools.audio.tracks"
+   },
+   {
+    "re": "^(.+?) slides$",
+    "to": "{1} Folien",
+    "key": "edit.slides.dragged"
    },
    {
     "re": "^Song · (.+)$",
@@ -6134,6 +6348,16 @@ const REMOTE_WORDS = {
     "re": "^Start (.+?)$",
     "to": "Starten: {1}",
     "key": "tools.steps.timer_start"
+   },
+   {
+    "re": "^(.+?) verse$",
+    "to": "{1} Vers",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(.+?) video$",
+    "to": "{1} Video",
+    "key": "notices.pack.videos_plain"
    }
   ],
   "keys": {
@@ -6149,10 +6373,16 @@ const REMOTE_WORDS = {
  },
  "es": {
   "exact": {
+   "+1 s": "+1 s",
+   "+10 s": "+10 s",
+   "−1 s": "−1 s",
+   "−10 s": "−10 s",
    "A Bible passage…": "Un pasaje de la Biblia…",
    "A header…": "Un encabezado…",
    "A Library Folder…": "Una carpeta de biblioteca…",
    "A media playlist": "Una lista multimedia",
+   "A note for the people on stage": "Una nota para los que están en el escenario",
+   "A picture": "Una imagen",
    "A picture or video": "Una imagen o un vídeo",
    "A placeholder…": "Un hueco…",
    "A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.": "Una lista es el orden de un culto: canciones, pasajes de la Biblia, imágenes y vídeos, en el orden en que van.",
@@ -6161,18 +6391,26 @@ const REMOTE_WORDS = {
    "A small tag beside each button with its key. Also in Settings › Keys.": "Una etiqueta pequeña junto a cada botón con su tecla. También en Ajustes › Teclas.",
    "A Song Bundle…": "Un paquete de canciones…",
    "A song…": "Una canción…",
+   "A Table": "Tabla",
+   "A video": "Un vídeo",
+   "A video that plays again from its start": "Un vídeo que vuelve a empezar al terminar",
    "A–Z": "A–Z",
    "Actions": "Acciones",
    "Add a Bible passage": "Añadir un pasaje de la Biblia",
    "Add a header": "Añadir un encabezado",
+   "Add a live video input: a camera or computer sending over NDI": "Añade una entrada de vídeo en directo: una cámara o un ordenador que envía por NDI",
    "Add a song": "Añadir una canción",
    "Add a track to this playlist": "Añade una pista a esta lista",
+   "Add a video input": "Añadir una entrada de vídeo",
    "Add pictures or videos": "Añadir imágenes o vídeos",
+   "Add pictures or videos from this computer": "Añade imágenes o vídeos de este ordenador",
    "Add pictures or videos to show behind the words": "Añade imágenes o vídeos para mostrarlos detrás de la letra",
    "Add Slide": "Añadir diapositiva",
+   "Add songs": "Añadir canciones",
    "Add the Sample Backgrounds": "Añadir los fondos de ejemplo",
    "Add to playlist": "Añadir a la lista",
    "Add to Playlist": "Añadir a una lista",
+   "Add tracks": "Añadir pistas",
    "Adding music is done at the computer for now.": "Por ahora, la música se añade en el ordenador.",
    "Adding pictures and videos from here comes with the next step. Add them at the computer for now.": "Añadir imágenes y vídeos desde aquí llegará en el próximo paso. Por ahora, añádelos en el ordenador.",
    "Advanced": {
@@ -6185,27 +6423,50 @@ const REMOTE_WORDS = {
     "else": "Más"
    },
    "All Media": "Todo",
+   "An empty place": "Un hueco",
    "Announce": "Anuncios",
+   "Another…": "Otra…",
    "Arrangement": "Arreglo: reproducir los grupos de la canción en otro orden",
+   "Artist": "Artista",
    "As listed": "Como está",
+   "At the end": "Al final",
+   "At the end of a song, Next": "Al final de una canción, “Siguiente”",
    "Audience": "Público",
    "Audience screens on or off (⇧⌘1)": "Pantallas del público: encender o apagar (⇧⌘1)",
    "Audience screens, stage screens, on or off": "Pantallas del público y del escenario, encender o apagar",
    "Audio": "Audio",
    "Audio playlist": "lista de audio",
+   "Author": "Autor",
    "Back 15 seconds": "Retroceder 15 segundos",
+   "Back to where the video starts": "Volver a donde empieza el vídeo",
    "Bible": "Biblia",
    "Bible, too (Bold while editing a slide)": "También Biblia (Negrita al editar una diapositiva)",
+   "Bibles": "Biblias",
    "Blinds": "Persianas",
+   "Built in": "Incluida",
+   "Built-in": "Incluido",
    "Cancel": "Cancelar",
+   "CCLI Song #": "N.º CCLI de la canción",
+   "Change it": "Cambiarlo",
    "Changing songs, playlists and settings is done at the computer for now. Running the show works from here.": "Por ahora, las canciones, las listas y los ajustes se cambian en el ordenador. Llevar la presentación sí se puede desde aquí.",
    "Changing things": "Cambios",
    "Checkerboard": "Tablero",
    "Choose": "Elegir",
    "Choose a library or playlist (⌘P)": "Elegir una lista o una biblioteca (⌘P)",
    "Choose a song…": "Elegir una canción…",
+   "Choose which media the strip shows": "Elige qué multimedia muestra la tira",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Elegir en la barra de menús se hace en el ordenador, no desde la página remota.",
    "Choosing the stage layouts": "Elegir los diseños del escenario",
+   "Chorus": "Coro",
+   "Clear": {
+    "in": [
+     [
+      ".vd",
+      "Quitar"
+     ]
+    ],
+    "else": "Quitar"
+   },
    "CLEAR": {
     "in": [
      [
@@ -6215,12 +6476,6 @@ const REMOTE_WORDS = {
     ],
     "else": "DESPEJADA"
    },
-   "AT THE END": "AL FINAL",
-   "STARTS AT": "EMPIEZA EN",
-   "ENDS AT": "TERMINA EN",
-   "STOP": "PARAR",
-   "LOOP": "EN BUCLE",
-   "NEXT": "SIGUIENTE",
    "Clear All": "Borrar todo",
    "Clear everything": "Borrar todo",
    "Clear it": "Quitarlo",
@@ -6229,11 +6484,14 @@ const REMOTE_WORDS = {
    "Click to show it": "Haz clic para mostrarlo",
    "Clock": "Reloj",
    "Close": "Cerrar",
+   "Colour bars": "Barras de color",
    "comes to the remote page with the next step. Use the computer for now.": "llegará a esta página en el próximo paso. Por ahora, usa el ordenador.",
    "Connect": "Conectar",
+   "Connect Again": "Volver a conectar",
    "Connected": "Conectado",
    "Connecting…": "Conectando…",
    "Continuous": "Continuo",
+   "Controls": "Controles",
    "Copy": "Copiar",
    "Copy Style": "Copiar estilo",
    "Copy, cut, paste the picked slides (objects in Edit)": "Copiar, cortar y pegar las diapositivas elegidas (objetos en Editar)",
@@ -6263,6 +6521,7 @@ const REMOTE_WORDS = {
    "Details": "Detalles: el autor, el editor y el número CCLI de la canción",
    "Disable": "Desactivar diapositiva",
    "Disconnected at the computer: click to connect again": "Desconectado desde el ordenador: haz clic para volver a conectar",
+   "Disconnected at the computer.": "Desconectado desde el ordenador.",
    "Dissolve": "Fundido",
    "Done": "Hecho",
    "Door": "Puerta",
@@ -6281,11 +6540,25 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Editar esta diapositiva",
    "Edit Words": "Editar letra",
+   "End here": "Hasta aquí",
+   "End the video where it is now, every time": "Terminar el vídeo donde está ahora, siempre",
+   "Ends at": "Termina",
+   "English": "inglés",
    "Every other transition": "Todas las demás transiciones, y lo que tardan",
    "every song you keep": "todas tus canciones",
+   "Exporting is done at the computer for now.": "Por ahora, se exporta en el ordenador.",
    "Fade": "Desvanecer",
    "Fade Black": "Desvanecer a negro",
    "Fade White": "Desvanecer a blanco",
+   "File": {
+    "in": [
+     [
+      ".vd",
+      "Archivo"
+     ]
+    ],
+    "else": "Archivo"
+   },
    "Fill with Song…": "Rellenar con una canción…",
    "Filter": "Filtrar",
    "Find a song, a line or a verse": "Buscar una canción, una línea o un versículo",
@@ -6293,28 +6566,51 @@ const REMOTE_WORDS = {
    "First slide of the song, or verse in Bible": "Primera diapositiva de la canción, o primer versículo en Biblia",
    "Flip": "Girar",
    "Fly In": "Entrar volando",
+   "Folders become libraries": "Las carpetas se convierten en bibliotecas",
    "Forward 15 seconds": "Adelantar 15 segundos",
+   "Free songbooks are added at the computer for now.": "Por ahora, los cancioneros gratis se añaden en el ordenador.",
+   "Free Songbooks…": "Cancioneros gratis…",
    "Go to Next": "Pasar a la siguiente",
+   "Go to the next item": "Pasar al siguiente elemento",
    "Go to the slide on screen": "Ir a la diapositiva que está en pantalla",
+   "Goes On to the Next Song": "Pasa a la siguiente canción",
    "Going places": "Ir a sitios",
+   "Gone": {
+    "in": [
+     [
+      ".vd",
+      "Tiempo"
+     ]
+    ],
+    "else": "Ya no existe"
+   },
    "Grid": "Cuadrícula",
    "Group": "Grupo",
    "Hide": "Ocultar",
    "Hide the media strip": "Ocultar la tira multimedia",
    "Hot Key…": "Tecla rápida…",
-   "How long one track fades into the next": "Cuánto tarda una pista en fundirse con la siguiente",
+   "How slides and media go on screen": "Cómo aparecen en pantalla las diapositivas y el contenido multimedia",
+   "How the slides are drawn here": "Cómo se muestran aquí las diapositivas",
+   "Import Folder…": "Importar carpeta…",
    "Import Songs": "Importar canciones",
-   "Import songs or slides": "Importar canciones o diapositivas",
    "Import…": "Importar…",
+   "Importing a folder of songs is done at the computer for now.": "Por ahora, una carpeta de canciones se importa en el ordenador.",
    "In Edit: a new text box, duplicate, pick everything": "En Editar: un cuadro de texto nuevo, duplicar, elegirlo todo",
    "In Edit: nudge the picked object (Shift for one pixel)": "En Editar: mover el objeto elegido (con Mayús, un píxel)",
+   "Install": "Instalar",
+   "Install from File…": "Instalar desde archivo…",
    "Iris": "Iris",
    "is empty": "está vacía",
+   "Jump": "Saltar",
    "Jump to a group (C for the chorus), or a slide’s own hot key": "Saltar a un grupo (C para el coro), o a la tecla propia de una diapositiva",
    "Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)": "Seguir sonando hasta que lo pares: tras la última pista, volver a empezar por la primera (con Continuo apagado, repetir esta pista)",
    "Keys": "Teclas",
    "Label": "Etiqueta",
+   "Languages": "Idiomas",
+   "Large": "Grande",
    "Last slide of the song, or verse in Bible": "Última diapositiva de la canción, o último versículo en Biblia",
+   "Layout": "Diseño",
+   "Length": "Duración",
    "Library": "Biblioteca",
    "Longest": "Más largas",
    "Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.": "Buscar en la Biblia llegará a esta página en el próximo paso. Por ahora, usa la página de la Biblia en el ordenador.",
@@ -6327,10 +6623,24 @@ const REMOTE_WORDS = {
     ],
     "else": "En bucle"
    },
+   "Loops": {
+    "in": [
+     [
+      ".vd, .vd-handle",
+      "En bucle"
+     ]
+    ],
+    "else": "En bucle"
+   },
+   "Lower third": "Tercio inferior",
    "Macros": "Macros",
+   "Main": "Principal",
    "Media": "Multimedia",
+   "Media goes on with": "Transición multimedia",
    "Media Playlists": "Listas multimedia",
+   "Medium": "Mediano",
    "Menus and windows": "Menús y ventanas",
+   "Message": "Mensaje",
    "Messages": "Mensajes",
    "More": "Más",
    "Move": "Moverse",
@@ -6342,18 +6652,23 @@ const REMOTE_WORDS = {
    "Mute": "Silenciar",
    "New": "Temporizador nuevo",
    "New library": "Biblioteca nueva",
+   "New Media Playlist": "Lista multimedia nueva",
    "New Media Playlist…": "Lista multimedia nueva…",
    "New playlist": "Lista nueva",
+   "New Presentation: from words, blank slides or files": "Presentación nueva: a partir de un texto, de diapositivas en blanco o de archivos",
    "New song": "Canción nueva",
    "Next": "Siguiente",
    "Next at the end of a song goes on to the next song": "Al final de una canción, Siguiente pasa a la siguiente canción",
    "Next slide": "Diapositiva siguiente",
    "Next track": "Pista siguiente",
+   "No media is on screen": "No hay ningún medio en pantalla",
    "No song is open": "No hay ninguna canción abierta",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Aún no hay canciones aquí. Crea una, importa algunas o arrastra canciones sobre el nombre de esta biblioteca.",
    "No tracks yet. Add music files from this computer.": "Aún no hay pistas. Añade archivos de música de este ordenador.",
    "Not connected to SoftPresenter.": "No hay conexión con SoftPresenter.",
+   "Not connected to SoftPresenter. Trying again…": "No hay conexión con SoftPresenter. Reintentando…",
    "Notes": "Notas",
+   "Nothing": "Nada",
    "Nothing found": "No se encontró nada",
    "Nothing showing": "No se muestra nada",
    "Nothing to play": "Nada que reproducir",
@@ -6361,6 +6676,8 @@ const REMOTE_WORDS = {
    "Nothing to tell you. Trouble, questions, and what happens out of sight (added to another playlist, a file read or written) come here.": "Nada que contarte. Aquí llegan los problemas, las preguntas y lo que pasa fuera de la vista (algo añadido a otra lista, un archivo leído o guardado).",
    "Nothing to undo": "Nada que deshacer",
    "Notices": "Avisos",
+   "Notices: A question is waiting: click to answer it": "Avisos: hay una pregunta esperando; haz clic para responder",
+   "Notices: Something went wrong: click to see": "Avisos: algo ha fallado; haz clic para verlo",
    "Off": {
     "in": [
      [
@@ -6375,22 +6692,27 @@ const REMOTE_WORDS = {
     "else": "No"
    },
    "ON": "SÍ",
+   "On screen": "En pantalla",
    "ON SCREEN": "EN PANTALLA",
+   "One language": "Un idioma",
    "Open": "Abrir",
    "Open a group of choices; go back": "Abrir un grupo de opciones; volver",
    "Open Timers, Messages, Props, Macros, Stage, Audio, VoxLive": "Abrir Temporizadores, Mensajes, Gráficos, Macros, Escenario, Audio, VoxLive",
    "Or use the sample backgrounds": "O usa los fondos de ejemplo",
    "Order": "Orden",
+   "Other languages": "Otros idiomas",
    "Password": "Contraseña",
    "Paste": "Pegar",
    "Paste Style": "Pegar estilo",
    "Pause": "Pausa",
    "Pick several in the left column: grow the pick, or pick them all": "Elegir varios en la columna izquierda: ampliar la selección o elegirlos todos",
    "Picture": "Imagen",
+   "Pictures": "Imágenes",
    "Placeholder": "Hueco",
    "Play": "Reproducir",
    "Play on Announcements Layer": "Reproducir en la capa de anuncios",
    "Play the tracks in a random order": "Reproducir las pistas en orden aleatorio",
+   "Play this track": "Reproducir esta pista",
    "Play through": "Continuo",
    "Playing": "Sonando",
    "Playlist": "Lista",
@@ -6402,7 +6724,10 @@ const REMOTE_WORDS = {
    "Previous slide": "Diapositiva anterior",
    "Previous track": "Pista anterior",
    "Props": "Gráficos",
+   "Public domain": "Dominio público",
+   "Publisher": "Editorial",
    "Push": "Empujar",
+   "Put it on screen": "Mostrar en pantalla",
    "Quick Help": "Ayuda rápida",
    "Quick Help: switch it on, then point at anything to see what it does. For every key, press ?": "Ayuda rápida: actívala y señala cualquier cosa para ver qué hace. Para ver todas las teclas, pulsa ?",
    "Ready": "Listo",
@@ -6415,61 +6740,103 @@ const REMOTE_WORDS = {
    "Reveal": "Revelar",
    "Running the slides": "Las diapositivas",
    "s": "s",
+   "Save": "Guardar",
+   "Saved": "Guardados",
    "Scaling": "Tamaño",
+   "Screens": "Pantallas",
    "Service": "Culto",
    "Service (⌥S)": "Culto (⌥S)",
    "Service, Bible (ready for a reference), Edit (in the app ⌘1 ⌘2 ⌘3; a browser keeps those)": "Culto, Biblia (lista para una referencia), Editar (en el programa ⌘1 ⌘2 ⌘3; un navegador se los queda)",
    "Settings": "Ajustes",
    "Settings are changed at the computer.": "Los ajustes se cambian en el ordenador.",
+   "Shared by churches": "Compartidos por iglesias",
    "Show": "Mostrar",
-   "Show a message": "Mostrar un mensaje",
    "Show keys on buttons": "Teclas en los botones",
    "Show that picture or video": "Mostrar esa imagen o ese vídeo",
+   "Show the slides as": "Mostrar las diapositivas como",
    "Shuffle": "Aleatorio",
    "Sign In": "Iniciar sesión",
+   "Sign Out": "Cerrar sesión",
+   "Sign out of this device?": "¿Cerrar la sesión en este dispositivo?",
    "Sign Out of This Device…": "Cerrar sesión en este dispositivo…",
    "Signing in…": "Iniciando sesión…",
+   "Size": "Tamaño",
    "Slide": "Diapositiva",
    "Slide size": "Tamaño de las diapositivas",
+   "Slides go on with": "Transición de diapositivas",
    "Slides…": "Diapositivas…",
+   "Small": "Pequeño",
+   "SoftPresenter forgets this device. Signing in again needs the password.": "SoftPresenter olvida este dispositivo. Para volver a entrar hará falta la contraseña.",
    "SoftPresenter Remote Control": "Control remoto de SoftPresenter",
    "Something went wrong: click to see": "Algo ha fallado: haz clic para verlo",
    "Song": "Canción",
    "Song Files…": "Archivos de canciones…",
-   "Song libraries": "Bibliotecas de canciones",
    "Sound": "Sonido",
    "Split": "Dividir",
    "Stage": "Escenario",
    "Stage screens on or off (⇧⌘2)": "Pantallas del escenario: encender o apagar (⇧⌘2)",
+   "Start": "Iniciar",
+   "Start again from the beginning": "Volver a empezar desde el principio",
+   "Start here": "Desde aquí",
+   "Start or stop": "Iniciar o parar",
    "Start that timer, show that message or prop, run that macro, switch the stage to that layout, play that track": "Iniciar ese temporizador, mostrar ese mensaje o gráfico, ejecutar esa macro, poner el escenario en ese diseño, reproducir esa pista",
+   "Start the video from where it is now, every time": "Empezar el vídeo desde donde está ahora, siempre",
+   "Starts at": "Empieza",
+   "Stay on the last picture": "Quedarse en la última imagen",
+   "Stays on the Last Slide": "Se queda en la última diapositiva",
    "Stop": "Parar",
    "Swap": "Intercambiar",
    "Table": "Tabla",
+   "Take off": "Quitar",
+   "Take the video off the screen": "Quitar el vídeo de la pantalla",
    "Template": "Plantilla",
-   "The car with the lights on, please": "El coche con las luces encendidas, por favor",
+   "Test pattern:": "Patrón de prueba:",
+   "The backdrop is set at the computer for now: Settings › Screens.": "Por ahora, el telón de fondo se elige en el ordenador: Ajustes › Pantallas.",
    "The computer didn't answer.": "El ordenador no respondió.",
    "The item above or below, picked at its first slide; in Bible, the verse before or after": "El elemento de arriba o de abajo; en Biblia, elegir el versículo anterior o siguiente",
    "The keys listed in Settings › Keys do what it says there. Any other key can be added.": "Las teclas de la lista de Ajustes › Teclas hacen lo que allí se indica. Se puede añadir cualquier otra tecla.",
    "The live tools": "Las herramientas en vivo",
    "The menu for the slide on screen": "El menú de la diapositiva que está en pantalla",
    "The picked slide or verse goes on screen (after a search, or ↑ ↓)": "La diapositiva o el versículo marcado pasa a pantalla (después de una búsqueda, o con ↑ ↓)",
+   "The sample backgrounds are added at the computer for now: the media bin’s list, Add the Sample Backgrounds.": "Por ahora, los fondos de ejemplo se añaden en el ordenador: en la lista de la mediateca, Añadir los fondos de ejemplo.",
+   "The video's sound, on or off": "El sonido del vídeo, activado o desactivado",
+   "The video's volume": "El volumen del vídeo",
+   "The volume videos play at is set at the computer for now.": "Por ahora, el volumen de los vídeos se ajusta en el ordenador.",
+   "The whole video again": "El vídeo entero otra vez",
+   "Theme": "Tema",
    "then 1–9": "luego 1 … 9",
+   "Then clears": "Luego se quita",
    "This device is remembered once it signs in, until it is forgotten in Settings › Phone remote on the computer.": "Este dispositivo se recuerda en cuanto inicia sesión, hasta que lo olvides en Ajustes › Mando del móvil en el ordenador.",
+   "This input’s sound, on or off": "Activa o desactiva el sonido de esta entrada",
    "This library has no songs yet.": "Esta biblioteca aún no tiene canciones.",
    "This list": "Esta lista (al pie tiene Teclas en los botones)",
+   "This picture": "Esta imagen",
    "This sample only has": "Esta muestra solo tiene",
    "Timers": "Temporizadores",
    "track": "Pista",
    "Transition": "Transición",
+   "Transitions": "Transiciones",
+   "Translation": "Traducción",
+   "Two languages": "Dos idiomas",
+   "Type a message for the screens": "Escribe un mensaje para las pantallas",
+   "Type the message first.": "Escribe primero el mensaje.",
    "Typing in a box: bold, italic, underlined, for the words selected (or the whole box)": "Al escribir en un cuadro: negrita, cursiva, subrayado, para el texto elegido (o todo el cuadro)",
    "Undo": "Deshacer",
    "Undo, redo": "Deshacer, rehacer",
-   "Unmute": "Activar sonido",
+   "Use as Backdrop": "Usar como telón de fondo",
+   "Use it in": "Usar en",
+   "Verse 1": "Estrofa 1",
+   "Verse 2": "Estrofa 2",
+   "Video": "Vídeo",
+   "Video inputs are added at the computer for now.": "Por ahora, las entradas de vídeo se añaden en el ordenador.",
+   "View": "Vista",
    "Volume": "Volumen",
-   "VoxLive": "VoxLive",
    "Waiting for SoftPresenter": "Esperando a SoftPresenter",
    "Waiting for SoftPresenter to answer. Try again in a moment.": "Esperando la respuesta de SoftPresenter. Vuelve a intentarlo en un momento.",
    "When a track ends, go on to the next": "Al terminar una pista, pasar a la siguiente",
+   "Where in the track": "Posición en la pista",
+   "Where the message goes": "Adónde va el mensaje",
+   "White": "Blanco",
    "Wipe": "Barrido",
    "With nothing on screen, move the pick; Space or Page Down or Enter puts it on": "Sin nada en pantalla, mueve la marca; Espacio, Av Pág o Intro la pone en pantalla",
    "Words": {
@@ -6482,8 +6849,10 @@ const REMOTE_WORDS = {
     "else": "Letra"
    },
    "Words from Text…": "Letra desde texto…",
-   "Words once…": "Texto una vez…",
    "Words only": "Solo letra",
+   "Words Only": "Solo letra",
+   "Year": "Año",
+   "Your languages": "Tus idiomas",
    "Zoom In": "Acercar",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Dejar que un teléfono, iPad o Mac muestre su pantalla se decide en el ordenador, no desde la página remota.",
    "There is no track to play. Add music at the computer.": "No hay ninguna pista para reproducir. Añade música en el ordenador.",
@@ -6505,10 +6874,32 @@ const REMOTE_WORDS = {
    "Choose which audio playlist plays.": "Elige qué lista de audio suena.",
    "Move to another place in the track.": "Ve a otro punto de la pista.",
    "How loud the music plays.": "El volumen de la música.",
+   "How long one track fades into the next": "Cuánto tarda una pista en fundirse con la siguiente",
    "Add music to this audio playlist.": "Añade música a esta lista de audio.",
    "Show or hide the playlist.": "Muestra u oculta la lista.",
    "Go back to the slide before.": "Vuelve a la diapositiva anterior.",
-   "Go on to the next slide.": "Pasa a la siguiente diapositiva."
+   "Go on to the next slide.": "Pasa a la siguiente diapositiva.",
+   "Add Media": "+ Multimedia",
+   "Add Video Input": "Añadir entrada",
+   "All Songs": "Todas las canciones",
+   "At the End": "Al terminar",
+   "Band": "Franja",
+   "What the audience sees": "Lo que ve el público",
+   "1 item": "1 elemento",
+   "1 song": "1 canción",
+   "AT THE END": "AL FINAL",
+   "STARTS AT": "EMPIEZA EN",
+   "ENDS AT": "TERMINA EN",
+   "STOP": "PARAR",
+   "LOOP": "EN BUCLE",
+   "NEXT": "SIGUIENTE",
+   "Import songs or slides": "Importar canciones o diapositivas",
+   "Show a message": "Mostrar un mensaje",
+   "Song libraries": "Bibliotecas de canciones",
+   "The car with the lights on, please": "El coche con las luces encendidas, por favor",
+   "Unmute": "Activar sonido",
+   "VoxLive": "VoxLive",
+   "Words once…": "Texto una vez…"
   },
   "patterns": [
    {
@@ -6517,9 +6908,24 @@ const REMOTE_WORDS = {
     "key": "page.tool_tab.hint"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
+    "to": "{1} de duración · en bucle",
+    "key": "page.media.long_loops"
+   },
+   {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Usando SoftPresenter como {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
+    "to": "{1} de duración",
+    "key": "page.media.long"
+   },
+   {
+    "re": "^Add to “(.+)” as a Slide$",
+    "to": "Añadir a “{1}” como diapositiva",
+    "key": "page.media.add_as_slide"
    },
    {
     "re": "^Notices: (\\d+) need you$",
@@ -6527,9 +6933,19 @@ const REMOTE_WORDS = {
     "key": "page.notices.many"
    },
    {
+    "re": "^(.+), (\\d+(?:\\.\\d+)?) s$",
+    "to": "{1t}, {2} s",
+    "key": "page.transition.comma_time"
+   },
+   {
     "re": "^Counts down from (.+?)$",
     "to": "Cuenta atrás desde {1}",
     "key": "tools.timer.down_from"
+   },
+   {
+    "re": "^Add to Playlist “(.+)”$",
+    "to": "Añadir a la lista “{1}”",
+    "key": "page.media.add_to_playlist"
    },
    {
     "re": "^(.+) (\\d+(?:\\.\\d+)?)s$",
@@ -6542,6 +6958,11 @@ const REMOTE_WORDS = {
     "key": "page.notices.one"
    },
    {
+    "re": "^CCLI Licence # (.+)$",
+    "to": "Licencia CCLI n.º {1}",
+    "key": "page.song.ccli"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} s",
     "key": "common.seconds_unit"
@@ -6550,6 +6971,16 @@ const REMOTE_WORDS = {
     "re": "^(\\d+(?:\\.\\d+)?)s$",
     "to": "{1} s",
     "key": "common.seconds_unit"
+   },
+   {
+    "re": "^(.+?) libraries$",
+    "to": "{1} bibliotecas",
+    "key": "setup.ready.libraries"
+   },
+   {
+    "re": "^(.+) · details$",
+    "to": "{1} · detalles",
+    "key": "page.song.details"
    },
    {
     "re": "^Bible · (.+)$",
@@ -6565,6 +6996,11 @@ const REMOTE_WORDS = {
     "re": "^(.+?) tracks$",
     "to": "{1} pistas",
     "key": "tools.audio.tracks"
+   },
+   {
+    "re": "^(.+?) slides$",
+    "to": "{1} diapositivas",
+    "key": "edit.slides.dragged"
    },
    {
     "re": "^Song · (.+)$",
@@ -6590,6 +7026,16 @@ const REMOTE_WORDS = {
     "re": "^Start (.+?)$",
     "to": "Iniciar {1}",
     "key": "tools.steps.timer_start"
+   },
+   {
+    "re": "^(.+?) verse$",
+    "to": "{1} versículo",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(.+?) video$",
+    "to": "{1} vídeo",
+    "key": "notices.pack.videos_plain"
    }
   ],
   "keys": {
@@ -6605,10 +7051,16 @@ const REMOTE_WORDS = {
  },
  "ru": {
   "exact": {
+   "+1 s": "+1 С",
+   "+10 s": "+10 С",
+   "−1 s": "−1 С",
+   "−10 s": "−10 С",
    "A Bible passage…": "Отрывок из Библии…",
    "A header…": "Заголовок…",
    "A Library Folder…": "Папка библиотеки…",
    "A media playlist": "Медиасписок",
+   "A note for the people on stage": "Заметка для тех, кто на сцене",
+   "A picture": "Картинка",
    "A picture or video": "Картинка или видео",
    "A placeholder…": "Пустое место…",
    "A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.": "Список — это порядок служения: песни, отрывки из Библии, картинки и видео, в том порядке, в каком они идут.",
@@ -6617,18 +7069,26 @@ const REMOTE_WORDS = {
    "A small tag beside each button with its key. Also in Settings › Keys.": "Маленькая метка с клавишей возле каждой кнопки. Также в разделе Настройки › Клавиши.",
    "A Song Bundle…": "Пакет песен…",
    "A song…": "Песня…",
+   "A Table": "Таблица",
+   "A video": "Видео",
+   "A video that plays again from its start": "Видео, которое играет снова с начала",
    "A–Z": "А–Я",
    "Actions": "Действия",
    "Add a Bible passage": "Добавить отрывок из Библии",
    "Add a header": "Добавить заголовок",
+   "Add a live video input: a camera or computer sending over NDI": "Добавить видеовход для прямого показа: камеру или компьютер, передающий по NDI",
    "Add a song": "Добавить песню",
    "Add a track to this playlist": "Добавьте трек в этот список",
+   "Add a video input": "Добавить видеовход",
    "Add pictures or videos": "Добавить картинки или видео",
+   "Add pictures or videos from this computer": "Добавить картинки или видео с этого компьютера",
    "Add pictures or videos to show behind the words": "Добавьте картинки или видео, чтобы показывать их за словами",
    "Add Slide": "Добавить слайд",
+   "Add songs": "Добавить песни",
    "Add the Sample Backgrounds": "Добавить образцы фонов",
    "Add to playlist": "Добавить в список",
    "Add to Playlist": "Добавить в список",
+   "Add tracks": "Добавить треки",
    "Adding music is done at the computer for now.": "Музыка пока добавляется за компьютером.",
    "Adding pictures and videos from here comes with the next step. Add them at the computer for now.": "Добавлять картинки и видео отсюда можно будет на следующем этапе. Пока добавляйте их за компьютером.",
    "Advanced": {
@@ -6641,27 +7101,50 @@ const REMOTE_WORDS = {
     "else": "Другие"
    },
    "All Media": "Все медиа",
+   "An empty place": "Пустое место",
    "Announce": "Объявления",
+   "Another…": "Другой…",
    "Arrangement": "Порядок исполнения: петь части песни в другом порядке",
+   "Artist": "Исполнитель",
    "As listed": "Как в библиотеке",
+   "At the end": "В КОНЦЕ",
+   "At the end of a song, Next": "В конце песни кнопка «Далее»",
    "Audience": "Зал",
    "Audience screens on or off (⇧⌘1)": "Экраны для зала: включить или выключить (⇧⌘1)",
    "Audience screens, stage screens, on or off": "Экраны для зала, экраны для сцены: вкл. или выкл.",
    "Audio": "Аудио",
    "Audio playlist": "Аудиосписок",
+   "Author": "Автор",
    "Back 15 seconds": "Назад на 15 секунд",
+   "Back to where the video starts": "Вернуться туда, где видео начинается",
    "Bible": "Библия",
    "Bible, too (Bold while editing a slide)": "Тоже Библия (при правке слайда — жирный)",
+   "Bibles": "Библии",
    "Blinds": "Жалюзи",
+   "Built in": "Встроенная",
+   "Built-in": "Встроенная",
    "Cancel": "Отмена",
+   "CCLI Song #": "Номер CCLI",
+   "Change it": "Изменить",
    "Changing songs, playlists and settings is done at the computer for now. Running the show works from here.": "Песни, списки и настройки пока меняются за компьютером. Вести показ можно отсюда.",
    "Changing things": "Изменения",
    "Checkerboard": "Шахматы",
    "Choose": "Выбрать",
    "Choose a library or playlist (⌘P)": "Выберите список или библиотеку (⌘P)",
    "Choose a song…": "Выбрать песню…",
+   "Choose which media the strip shows": "Выберите, какие медиа показать на полосе",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Выбор в строке меню делается за компьютером, а не со страницы пульта.",
    "Choosing the stage layouts": "Выбор макетов сцены",
+   "Chorus": "Припев",
+   "Clear": {
+    "in": [
+     [
+      ".vd",
+      "УБРАТЬ"
+     ]
+    ],
+    "else": "Очистить"
+   },
    "CLEAR": {
     "in": [
      [
@@ -6671,12 +7154,6 @@ const REMOTE_WORDS = {
     ],
     "else": "ПУСТО"
    },
-   "AT THE END": "В КОНЦЕ",
-   "STARTS AT": "НАЧАЛО",
-   "ENDS AT": "КОНЕЦ",
-   "STOP": "СТОП",
-   "LOOP": "ПО КРУГУ",
-   "NEXT": "ДАЛЕЕ",
    "Clear All": "Очистить всё",
    "Clear everything": "Очистить всё",
    "Clear it": "Убрать",
@@ -6685,11 +7162,14 @@ const REMOTE_WORDS = {
    "Click to show it": "Нажмите, чтобы показать",
    "Clock": "Часы",
    "Close": "Закрыть",
+   "Colour bars": "Полосы",
    "comes to the remote page with the next step. Use the computer for now.": "появится на странице пульта на следующем этапе. Пока пользуйтесь компьютером.",
    "Connect": "Подключить",
+   "Connect Again": "Подключиться снова",
    "Connected": "Подключено",
    "Connecting…": "Подключение…",
    "Continuous": "Подряд",
+   "Controls": "УПРАВЛЕНИЕ",
    "Copy": "Копировать",
    "Copy Style": "Копировать стиль",
    "Copy, cut, paste the picked slides (objects in Edit)": "Копировать, вырезать, вставить выбранные слайды (в Редакторе — объекты)",
@@ -6719,6 +7199,7 @@ const REMOTE_WORDS = {
    "Details": "Сведения: автор песни, издатель и номер CCLI",
    "Disable": "Отключить слайд",
    "Disconnected at the computer: click to connect again": "Отключено на компьютере: нажмите, чтобы подключиться снова",
+   "Disconnected at the computer.": "Отключено на компьютере.",
    "Dissolve": "Плавно",
    "Done": "Готово",
    "Door": "Двери",
@@ -6737,11 +7218,25 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Изменить этот слайд",
    "Edit Words": "Изменить слова",
+   "End here": "КОНЕЦ ЗДЕСЬ",
+   "End the video where it is now, every time": "Заканчивать видео на этом месте каждый раз",
+   "Ends at": "КОНЕЦ",
+   "English": "на английском",
    "Every other transition": "Все остальные переходы и их длительность",
    "every song you keep": "все ваши песни",
+   "Exporting is done at the computer for now.": "Экспорт пока делается за компьютером.",
    "Fade": "Затухание",
    "Fade Black": "Через чёрный",
    "Fade White": "Через белый",
+   "File": {
+    "in": [
+     [
+      ".vd",
+      "ФАЙЛ"
+     ]
+    ],
+    "else": "Файл"
+   },
    "Fill with Song…": "Заполнить песней…",
    "Filter": "Фильтр",
    "Find a song, a line or a verse": "Найти песню, строку или стих",
@@ -6749,28 +7244,51 @@ const REMOTE_WORDS = {
    "First slide of the song, or verse in Bible": "Первый слайд песни или первый стих в Библии",
    "Flip": "Переворот",
    "Fly In": "Влёт",
+   "Folders become libraries": "Папки становятся библиотеками",
    "Forward 15 seconds": "Вперёд на 15 секунд",
+   "Free songbooks are added at the computer for now.": "Бесплатные сборники пока добавляются за компьютером.",
+   "Free Songbooks…": "Бесплатные сборники…",
    "Go to Next": "Переход дальше",
+   "Go to the next item": "Перейти к следующему пункту",
    "Go to the slide on screen": "Перейти к слайду, который на экране",
+   "Goes On to the Next Song": "Переходит к следующей песне",
    "Going places": "Переходы",
+   "Gone": {
+    "in": [
+     [
+      ".vd",
+      "ПРОШЛО"
+     ]
+    ],
+    "else": "Удалено"
+   },
    "Grid": "Сетка",
    "Group": "Часть",
    "Hide": "Скрыть",
    "Hide the media strip": "Скрыть полосу медиа",
    "Hot Key…": "Горячая клавиша…",
-   "How long one track fades into the next": "Сколько длится плавный переход одного трека в следующий",
+   "How slides and media go on screen": "Как слайды и медиа появляются на экране",
+   "How the slides are drawn here": "Как здесь выглядят слайды",
+   "Import Folder…": "Импорт папки…",
    "Import Songs": "Импорт песен",
-   "Import songs or slides": "Импорт песен или слайдов",
    "Import…": "Импорт…",
+   "Importing a folder of songs is done at the computer for now.": "Папка с песнями пока импортируется за компьютером.",
    "In Edit: a new text box, duplicate, pick everything": "В Редакторе: новый текстовый блок, дублировать, выбрать всё",
    "In Edit: nudge the picked object (Shift for one pixel)": "В Редакторе: сдвинуть выбранный объект (с Shift — на один пиксель)",
+   "Install": "Установить",
+   "Install from File…": "Установить из файла…",
    "Iris": "Диафрагма",
    "is empty": "— пустой список",
+   "Jump": "ПЕРЕМОТКА",
    "Jump to a group (C for the chorus), or a slide’s own hot key": "Перейти к части (C — припев) или по собственной горячей клавише слайда",
    "Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)": "Играть, пока не остановят: после последнего трека начать снова с первого (если «Подряд» выключено — повторять этот трек)",
    "Keys": "Клавиши",
    "Label": "Метка",
+   "Languages": "Языки",
+   "Large": "Большой",
    "Last slide of the song, or verse in Bible": "Последний слайд песни или последний стих в Библии",
+   "Layout": "Макет",
+   "Length": "Длительность",
    "Library": "Библиотека",
    "Longest": "Самые длинные",
    "Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.": "Поиск по Библии появится на странице пульта на следующем этапе. Пока пользуйтесь страницей Библии на компьютере.",
@@ -6783,10 +7301,24 @@ const REMOTE_WORDS = {
     ],
     "else": "По кругу"
    },
+   "Loops": {
+    "in": [
+     [
+      ".vd, .vd-handle",
+      "По кругу"
+     ]
+    ],
+    "else": "По кругу"
+   },
+   "Lower third": "Нижняя треть",
    "Macros": "Макросы",
+   "Main": "Основная",
    "Media": "Медиа",
+   "Media goes on with": "Переход для медиа",
    "Media Playlists": "Медиасписки",
+   "Medium": "Средний",
    "Menus and windows": "Меню и окна",
+   "Message": "Сообщение",
    "Messages": "Сообщения",
    "More": "Ещё",
    "Move": "Перемещаться",
@@ -6798,18 +7330,23 @@ const REMOTE_WORDS = {
    "Mute": "Выключить звук",
    "New": "Новый таймер",
    "New library": "Новая библиотека",
+   "New Media Playlist": "Новый медиасписок",
    "New Media Playlist…": "Новый медиасписок…",
    "New playlist": "Новый список",
+   "New Presentation: from words, blank slides or files": "Новая презентация: из текста, пустых слайдов или файлов",
    "New song": "Новая песня",
    "Next": "Далее",
    "Next at the end of a song goes on to the next song": "«Далее» в конце песни переходит к следующей песне",
    "Next slide": "Следующий слайд",
    "Next track": "Следующий трек",
+   "No media is on screen": "На экране нет медиа",
    "No song is open": "Песня не открыта",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Здесь пока нет песен. Создайте песню, импортируйте или перетащите песни на название этой библиотеки.",
    "No tracks yet. Add music files from this computer.": "Треков пока нет. Добавьте музыкальные файлы с этого компьютера.",
    "Not connected to SoftPresenter.": "Нет связи с SoftPresenter.",
+   "Not connected to SoftPresenter. Trying again…": "Нет связи с SoftPresenter. Пробуем снова…",
    "Notes": "Заметки",
+   "Nothing": "Ничего",
    "Nothing found": "Ничего не найдено",
    "Nothing showing": "Ничего не показано",
    "Nothing to play": "НЕЧЕГО ИГРАТЬ",
@@ -6817,6 +7354,8 @@ const REMOTE_WORDS = {
    "Nothing to tell you. Trouble, questions, and what happens out of sight (added to another playlist, a file read or written) come here.": "Пока сообщать нечего. Сюда приходят неполадки, вопросы и то, что происходит вне поля зрения (добавлено в другой список, файл прочитан или записан).",
    "Nothing to undo": "Нечего отменять",
    "Notices": "Уведомления",
+   "Notices: A question is waiting: click to answer it": "Уведомления: вопрос ждёт ответа — нажмите, чтобы ответить",
+   "Notices: Something went wrong: click to see": "Уведомления: что-то пошло не так — нажмите, чтобы посмотреть",
    "Off": {
     "in": [
      [
@@ -6831,22 +7370,27 @@ const REMOTE_WORDS = {
     "else": "Выкл"
    },
    "ON": "ВКЛ",
+   "On screen": "На экране",
    "ON SCREEN": "НА ЭКРАНЕ",
+   "One language": "Один язык",
    "Open": "Открыть",
    "Open a group of choices; go back": "Открыть группу пунктов; назад",
    "Open Timers, Messages, Props, Macros, Stage, Audio, VoxLive": "Открыть Таймеры, Сообщения, Накладки, Макросы, Сцену, Аудио, VoxLive",
    "Or use the sample backgrounds": "Или возьмите образцы фонов",
    "Order": "Порядок",
+   "Other languages": "Другие языки",
    "Password": "Пароль",
    "Paste": "Вставить",
    "Paste Style": "Вставить стиль",
    "Pause": "Пауза",
    "Pick several in the left column: grow the pick, or pick them all": "Выбрать несколько в левой колонке: расширить выбор или выбрать всё",
    "Picture": "Картинка",
+   "Pictures": "Картинки",
    "Placeholder": "Пустое место",
    "Play": "Воспроизвести",
    "Play on Announcements Layer": "Показать на слое объявлений",
    "Play the tracks in a random order": "Воспроизводить треки в случайном порядке",
+   "Play this track": "Воспроизвести этот трек",
    "Play through": "Подряд",
    "Playing": "ИГРАЕТ",
    "Playlist": "Список",
@@ -6858,7 +7402,10 @@ const REMOTE_WORDS = {
    "Previous slide": "Предыдущий слайд",
    "Previous track": "Предыдущий трек",
    "Props": "Накладки",
+   "Public domain": "Общественное достояние",
+   "Publisher": "Издатель",
    "Push": "Выталкивание",
+   "Put it on screen": "Показать на экране",
    "Quick Help": "Быстрая справка",
    "Quick Help: switch it on, then point at anything to see what it does. For every key, press ?": "Быстрая справка: включите её и наведите указатель на что угодно, чтобы узнать, что это делает. Все клавиши — нажмите ?",
    "Ready": "Готово",
@@ -6871,61 +7418,103 @@ const REMOTE_WORDS = {
    "Reveal": "Открытие",
    "Running the slides": "Показ слайдов",
    "s": "с",
+   "Save": "Сохранить",
+   "Saved": "Сохранённые",
    "Scaling": "Масштаб",
+   "Screens": "Экраны",
    "Service": "Служение",
    "Service (⌥S)": "Служение (⌥S)",
    "Service, Bible (ready for a reference), Edit (in the app ⌘1 ⌘2 ⌘3; a browser keeps those)": "Служение, Библия (готова к вводу ссылки), Редактор (в приложении ⌘1 ⌘2 ⌘3; в браузере они заняты)",
    "Settings": "Настройки",
    "Settings are changed at the computer.": "Настройки меняются за компьютером.",
+   "Shared by churches": "Ими поделились церкви",
    "Show": "Показать",
-   "Show a message": "Показать сообщение",
    "Show keys on buttons": "Клавиши на кнопках",
    "Show that picture or video": "Показать эту картинку или видео",
+   "Show the slides as": "Показать слайды как",
    "Shuffle": "Вперемешку",
    "Sign In": "Войти",
+   "Sign Out": "Выйти",
+   "Sign out of this device?": "Выйти на этом устройстве?",
    "Sign Out of This Device…": "Выйти на этом устройстве…",
    "Signing in…": "Вход…",
+   "Size": "Размер",
    "Slide": "Слайд",
    "Slide size": "Размер слайдов",
+   "Slides go on with": "Переход для слайдов",
    "Slides…": "Слайды…",
+   "Small": "Маленький",
+   "SoftPresenter forgets this device. Signing in again needs the password.": "SoftPresenter забудет это устройство. Чтобы войти снова, понадобится пароль.",
    "SoftPresenter Remote Control": "Пульт SoftPresenter",
    "Something went wrong: click to see": "Что-то пошло не так: нажмите, чтобы посмотреть",
    "Song": "Песня",
    "Song Files…": "Файлы песен…",
-   "Song libraries": "Библиотеки песен",
    "Sound": "Звук",
    "Split": "Разделение",
    "Stage": "Сцена",
    "Stage screens on or off (⇧⌘2)": "Экраны для сцены: включить или выключить (⇧⌘2)",
+   "Start": "Старт",
+   "Start again from the beginning": "Начать заново с начала",
+   "Start here": "НАЧАЛО ЗДЕСЬ",
+   "Start or stop": "Запустить или остановить",
    "Start that timer, show that message or prop, run that macro, switch the stage to that layout, play that track": "Запустить этот таймер, показать это сообщение или накладку, выполнить этот макрос, переключить сцену на этот макет, включить этот трек",
+   "Start the video from where it is now, every time": "Начинать видео с этого места каждый раз",
+   "Starts at": "НАЧАЛО",
+   "Stay on the last picture": "Остаться на последнем кадре",
+   "Stays on the Last Slide": "Остаётся на последнем слайде",
    "Stop": "Стоп",
    "Swap": "Обмен",
    "Table": "Таблица",
+   "Take off": "Убрать",
+   "Take the video off the screen": "Убрать видео с экрана",
    "Template": "Шаблон",
-   "The car with the lights on, please": "Чья машина с включёнными фарами?",
+   "Test pattern:": "Тестовая картинка:",
+   "The backdrop is set at the computer for now: Settings › Screens.": "Заставка пока выбирается за компьютером: Настройки › Экраны.",
    "The computer didn't answer.": "Компьютер не ответил.",
    "The item above or below, picked at its first slide; in Bible, the verse before or after": "Пункт выше или ниже; в Библии — стих до или после",
    "The keys listed in Settings › Keys do what it says there. Any other key can be added.": "Клавиши из списка Настройки › Клавиши делают то, что там указано. Можно добавить любую другую клавишу.",
    "The live tools": "Инструменты показа",
    "The menu for the slide on screen": "Меню слайда, который на экране",
    "The picked slide or verse goes on screen (after a search, or ↑ ↓)": "Выбранный слайд или стих выходит на экран (после поиска или ↑ ↓)",
+   "The sample backgrounds are added at the computer for now: the media bin’s list, Add the Sample Backgrounds.": "Образцы фонов пока добавляются за компьютером: в списке медиатеки, «Добавить образцы фонов».",
+   "The video's sound, on or off": "Звук видео: включён или выключен",
+   "The video's volume": "Громкость видео",
+   "The volume videos play at is set at the computer for now.": "Громкость видео пока настраивается за компьютером.",
+   "The whole video again": "Снова видео целиком",
+   "Theme": "Тема",
    "then 1–9": "затем 1 … 9",
+   "Then clears": "Затем уйдёт с экрана",
    "This device is remembered once it signs in, until it is forgotten in Settings › Phone remote on the computer.": "Это устройство запоминается после входа, пока его не забудут на компьютере: Настройки › Пульт на телефоне.",
+   "This input’s sound, on or off": "Включить или выключить звук этого входа",
    "This library has no songs yet.": "В этой библиотеке пока нет песен.",
    "This list": "Этот список (внизу — «Клавиши на кнопках»)",
+   "This picture": "Эта картинка",
    "This sample only has": "В этом примере есть только",
    "Timers": "Таймеры",
    "track": "Трек",
    "Transition": "Переход",
+   "Transitions": "Переходы",
+   "Translation": "Перевод",
+   "Two languages": "Два языка",
+   "Type a message for the screens": "Напишите сообщение для экранов",
+   "Type the message first.": "Сначала введите сообщение.",
    "Typing in a box: bold, italic, underlined, for the words selected (or the whole box)": "При вводе в блоке: жирный, курсив, подчёркнутый — для выбранных слов (или всего блока)",
    "Undo": "Отменить",
    "Undo, redo": "Отменить, повторить",
-   "Unmute": "Включить звук",
+   "Use as Backdrop": "Сделать заставкой",
+   "Use it in": "Использовать в",
+   "Verse 1": "Куплет 1",
+   "Verse 2": "Куплет 2",
+   "Video": "Видео",
+   "Video inputs are added at the computer for now.": "Видеовходы пока добавляются за компьютером.",
+   "View": "Вид",
    "Volume": "Громкость",
-   "VoxLive": "VoxLive",
    "Waiting for SoftPresenter": "Ждём SoftPresenter",
    "Waiting for SoftPresenter to answer. Try again in a moment.": "Ждём ответа SoftPresenter. Попробуйте ещё раз через минуту.",
    "When a track ends, go on to the next": "Когда трек кончится, перейти к следующему",
+   "Where in the track": "Место в треке",
+   "Where the message goes": "Куда идёт сообщение",
+   "White": "Белый",
    "Wipe": "Шторка",
    "With nothing on screen, move the pick; Space or Page Down or Enter puts it on": "Когда на экране пусто, выбрать слайд; пробел, Page Down или Enter выводит его на экран",
    "Words": {
@@ -6938,8 +7527,10 @@ const REMOTE_WORDS = {
     "else": "Слова"
    },
    "Words from Text…": "Слова из текста…",
-   "Words once…": "Слова один раз…",
    "Words only": "Только слова",
+   "Words Only": "Только слова",
+   "Year": "Год",
+   "Your languages": "Ваши языки",
    "Zoom In": "Приближение",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Разрешить телефону, iPad или Mac показывать свой экран можно только за компьютером, а не со страницы пульта.",
    "There is no track to play. Add music at the computer.": "Нет трека для воспроизведения. Добавьте музыку за компьютером.",
@@ -6961,10 +7552,32 @@ const REMOTE_WORDS = {
    "Choose which audio playlist plays.": "Выберите, какой аудиосписок играет.",
    "Move to another place in the track.": "Перейти к другому месту трека.",
    "How loud the music plays.": "Громкость музыки.",
+   "How long one track fades into the next": "Сколько длится плавный переход одного трека в следующий",
    "Add music to this audio playlist.": "Добавить музыку в этот аудиосписок.",
    "Show or hide the playlist.": "Показать или скрыть список.",
    "Go back to the slide before.": "Вернуться к предыдущему слайду.",
-   "Go on to the next slide.": "Перейти к следующему слайду."
+   "Go on to the next slide.": "Перейти к следующему слайду.",
+   "Add Media": "Добавить медиа",
+   "Add Video Input": "Добавить вход",
+   "All Songs": "Все песни",
+   "At the End": "В конце",
+   "Band": "Полоса",
+   "What the audience sees": "Что видит зал",
+   "1 item": "1 пункт",
+   "1 song": "1 песня",
+   "AT THE END": "В КОНЦЕ",
+   "STARTS AT": "НАЧАЛО",
+   "ENDS AT": "КОНЕЦ",
+   "STOP": "СТОП",
+   "LOOP": "ПО КРУГУ",
+   "NEXT": "ДАЛЕЕ",
+   "Import songs or slides": "Импорт песен или слайдов",
+   "Show a message": "Показать сообщение",
+   "Song libraries": "Библиотеки песен",
+   "The car with the lights on, please": "Чья машина с включёнными фарами?",
+   "Unmute": "Включить звук",
+   "VoxLive": "VoxLive",
+   "Words once…": "Слова один раз…"
   },
   "patterns": [
    {
@@ -6973,9 +7586,24 @@ const REMOTE_WORDS = {
     "key": "page.tool_tab.hint"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
+    "to": "{1} · по кругу",
+    "key": "page.media.long_loops"
+   },
+   {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Вы управляете SoftPresenter с устройства {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
+    "to": "Длительность {1}",
+    "key": "page.media.long"
+   },
+   {
+    "re": "^Add to “(.+)” as a Slide$",
+    "to": "Добавить в «{1}» как слайд",
+    "key": "page.media.add_as_slide"
    },
    {
     "re": "^Notices: (\\d+) need you$",
@@ -6983,9 +7611,19 @@ const REMOTE_WORDS = {
     "key": "page.notices.many"
    },
    {
+    "re": "^(.+), (\\d+(?:\\.\\d+)?) s$",
+    "to": "{1t}, {2} с",
+    "key": "page.transition.comma_time"
+   },
+   {
     "re": "^Counts down from (.+?)$",
     "to": "Обратный отсчёт от {1}",
     "key": "tools.timer.down_from"
+   },
+   {
+    "re": "^Add to Playlist “(.+)”$",
+    "to": "Добавить в список «{1}»",
+    "key": "page.media.add_to_playlist"
    },
    {
     "re": "^(.+) (\\d+(?:\\.\\d+)?)s$",
@@ -6998,6 +7636,11 @@ const REMOTE_WORDS = {
     "key": "page.notices.one"
    },
    {
+    "re": "^CCLI Licence # (.+)$",
+    "to": "Лицензия CCLI № {1}",
+    "key": "page.song.ccli"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} с",
     "key": "common.seconds_unit"
@@ -7006,6 +7649,16 @@ const REMOTE_WORDS = {
     "re": "^(\\d+(?:\\.\\d+)?)s$",
     "to": "{1} с",
     "key": "common.seconds_unit"
+   },
+   {
+    "re": "^(.+?) libraries$",
+    "to": "{1} библиотеках",
+    "key": "setup.ready.libraries"
+   },
+   {
+    "re": "^(.+) · details$",
+    "to": "{1} · сведения",
+    "key": "page.song.details"
    },
    {
     "re": "^Bible · (.+)$",
@@ -7021,6 +7674,11 @@ const REMOTE_WORDS = {
     "re": "^(.+?) tracks$",
     "to": "{1} трека",
     "key": "tools.audio.tracks"
+   },
+   {
+    "re": "^(.+?) slides$",
+    "to": "{1} слайда",
+    "key": "edit.slides.dragged"
    },
    {
     "re": "^Song · (.+)$",
@@ -7046,6 +7704,16 @@ const REMOTE_WORDS = {
     "re": "^Start (.+?)$",
     "to": "Запустить: {1}",
     "key": "tools.steps.timer_start"
+   },
+   {
+    "re": "^(.+?) verse$",
+    "to": "{1} стих",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(.+?) video$",
+    "to": "{1} видео",
+    "key": "notices.pack.videos_plain"
    }
   ],
   "keys": {
@@ -7061,10 +7729,16 @@ const REMOTE_WORDS = {
  },
  "uk": {
   "exact": {
+   "+1 s": "+1 С",
+   "+10 s": "+10 С",
+   "−1 s": "−1 С",
+   "−10 s": "−10 С",
    "A Bible passage…": "Уривок з Біблії…",
    "A header…": "Заголовок…",
    "A Library Folder…": "Папка бібліотеки…",
    "A media playlist": "Медіасписок",
+   "A note for the people on stage": "Нотатка для тих, хто на сцені",
+   "A picture": "Зображення",
    "A picture or video": "Зображення або відео",
    "A placeholder…": "Порожнє місце…",
    "A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.": "Список — це порядок служіння: пісні, уривки з Біблії, зображення й відео в тому порядку, в якому вони йдуть.",
@@ -7073,18 +7747,26 @@ const REMOTE_WORDS = {
    "A small tag beside each button with its key. Also in Settings › Keys.": "Маленька мітка з клавішею біля кожної кнопки. Також у розділі Налаштування › Клавіші.",
    "A Song Bundle…": "Пакет пісень…",
    "A song…": "Пісня…",
+   "A Table": "Таблиця",
+   "A video": "Відео",
+   "A video that plays again from its start": "Відео, яке грає знову з початку",
    "A–Z": "А–Я",
    "Actions": "Дії",
    "Add a Bible passage": "Додати уривок з Біблії",
    "Add a header": "Додати заголовок",
+   "Add a live video input: a camera or computer sending over NDI": "Додати відеовхід для показу наживо: камеру чи компʼютер, що передає через NDI",
    "Add a song": "Додати пісню",
    "Add a track to this playlist": "Додайте трек до цього списку",
+   "Add a video input": "Додати відеовхід",
    "Add pictures or videos": "Додати зображення або відео",
+   "Add pictures or videos from this computer": "Додати зображення або відео з цього компʼютера",
    "Add pictures or videos to show behind the words": "Додайте зображення або відео, щоб показувати їх за словами",
    "Add Slide": "Додати слайд",
+   "Add songs": "Додати пісні",
    "Add the Sample Backgrounds": "Додати зразки фонів",
    "Add to playlist": "Додати до списку",
    "Add to Playlist": "Додати до списку",
+   "Add tracks": "Додати треки",
    "Adding music is done at the computer for now.": "Додавати музику поки що можна за компʼютером.",
    "Adding pictures and videos from here comes with the next step. Add them at the computer for now.": "Додавати зображення й відео звідси можна буде на наступному етапі. Поки що додавайте їх за компʼютером.",
    "Advanced": {
@@ -7097,27 +7779,50 @@ const REMOTE_WORDS = {
     "else": "Більше"
    },
    "All Media": "Усі медіа",
+   "An empty place": "Порожнє місце",
    "Announce": "Оголошення",
+   "Another…": "Інший…",
    "Arrangement": "Порядок виконання: співати частини пісні в іншому порядку",
+   "Artist": "Виконавець",
    "As listed": "Як є",
+   "At the end": "У КІНЦІ",
+   "At the end of a song, Next": "Наприкінці пісні кнопка «Далі»",
    "Audience": "Зал",
    "Audience screens on or off (⇧⌘1)": "Екрани для залу: увімкнути або вимкнути (⇧⌘1)",
    "Audience screens, stage screens, on or off": "Екрани для залу, екрани для сцени: увімкнути чи вимкнути",
    "Audio": "Аудіо",
    "Audio playlist": "аудіосписок",
+   "Author": "Автор",
    "Back 15 seconds": "Назад на 15 секунд",
+   "Back to where the video starts": "Повернутися туди, де відео починається",
    "Bible": "Біблія",
    "Bible, too (Bold while editing a slide)": "Також Біблія (жирний шрифт під час редагування слайда)",
+   "Bibles": "Біблії",
    "Blinds": "Жалюзі",
+   "Built in": "Вбудована",
+   "Built-in": "Вбудована",
    "Cancel": "Скасувати",
+   "CCLI Song #": "№ пісні в CCLI",
+   "Change it": "Змінити",
    "Changing songs, playlists and settings is done at the computer for now. Running the show works from here.": "Пісні, списки й налаштування поки що змінюють за компʼютером. Керувати служінням можна звідси.",
    "Changing things": "Зміни",
    "Checkerboard": "Шахівниця",
    "Choose": "Вибрати",
    "Choose a library or playlist (⌘P)": "Вибрати список або бібліотеку (⌘P)",
    "Choose a song…": "Вибрати пісню…",
+   "Choose which media the strip shows": "Виберіть, які медіа показувати на смузі",
    "Choosing from the menu bar is done at the computer, not from the remote page.": "Вибирати в смузі меню можна за компʼютером, не зі сторінки пульта.",
    "Choosing the stage layouts": "Вибір макетів сцени",
+   "Chorus": "Приспів",
+   "Clear": {
+    "in": [
+     [
+      ".vd",
+      "ЗНЯТИ"
+     ]
+    ],
+    "else": "Прибрати"
+   },
    "CLEAR": {
     "in": [
      [
@@ -7127,12 +7832,6 @@ const REMOTE_WORDS = {
     ],
     "else": "ЧИСТО"
    },
-   "AT THE END": "НАПРИКІНЦІ",
-   "STARTS AT": "ПОЧАТОК",
-   "ENDS AT": "КІНЕЦЬ",
-   "STOP": "СТОП",
-   "LOOP": "ПО КОЛУ",
-   "NEXT": "ДАЛІ",
    "Clear All": "Очистити все",
    "Clear everything": "Очистити все",
    "Clear it": "Прибрати",
@@ -7141,11 +7840,14 @@ const REMOTE_WORDS = {
    "Click to show it": "Клацніть, щоб показати",
    "Clock": "Годинник",
    "Close": "Закрити",
+   "Colour bars": "Смуги",
    "comes to the remote page with the next step. Use the computer for now.": "зʼявиться на сторінці пульта на наступному етапі. Поки що користуйтеся компʼютером.",
    "Connect": "Підключити",
+   "Connect Again": "Підключитися знову",
    "Connected": "Підключено",
    "Connecting…": "Підключення…",
    "Continuous": "Підряд",
+   "Controls": "КЕРУВАННЯ",
    "Copy": "Скопіювати",
    "Copy Style": "Скопіювати стиль",
    "Copy, cut, paste the picked slides (objects in Edit)": "Скопіювати, вирізати, вставити вибрані слайди (обʼєкти в Редакторі)",
@@ -7175,6 +7877,7 @@ const REMOTE_WORDS = {
    "Details": "Відомості: автор, видавець і номер CCLI пісні",
    "Disable": "Вимкнути слайд",
    "Disconnected at the computer: click to connect again": "Відключено на компʼютері: клацніть, щоб підключитися знову",
+   "Disconnected at the computer.": "Відключено на компʼютері.",
    "Dissolve": "Плавно",
    "Done": "Готово",
    "Door": "Двері",
@@ -7193,11 +7896,25 @@ const REMOTE_WORDS = {
    },
    "Edit this slide": "Редагувати цей слайд",
    "Edit Words": "Редагувати слова",
+   "End here": "КІНЕЦЬ ТУТ",
+   "End the video where it is now, every time": "Закінчувати відео на цьому місці щоразу",
+   "Ends at": "КІНЕЦЬ",
+   "English": "англійською",
    "Every other transition": "Усі інші переходи і їхня тривалість",
    "every song you keep": "усі ваші пісні",
+   "Exporting is done at the computer for now.": "Експортувати поки що можна за компʼютером.",
    "Fade": "Згасання",
    "Fade Black": "Згасання в чорне",
    "Fade White": "Згасання в біле",
+   "File": {
+    "in": [
+     [
+      ".vd",
+      "ФАЙЛ"
+     ]
+    ],
+    "else": "Файл"
+   },
    "Fill with Song…": "Заповнити піснею…",
    "Filter": "Фільтр",
    "Find a song, a line or a verse": "Знайти пісню, рядок або вірш",
@@ -7205,28 +7922,51 @@ const REMOTE_WORDS = {
    "First slide of the song, or verse in Bible": "Перший слайд пісні або перший вірш у Біблії",
    "Flip": "Перевертання",
    "Fly In": "Виліт",
+   "Folders become libraries": "Папки стають бібліотеками",
    "Forward 15 seconds": "Уперед на 15 секунд",
+   "Free songbooks are added at the computer for now.": "Безкоштовні збірники поки що додають за компʼютером.",
+   "Free Songbooks…": "Безкоштовні збірники…",
    "Go to Next": "Перейти далі",
+   "Go to the next item": "Перейти до наступного елемента",
    "Go to the slide on screen": "Перейти до слайда, що на екрані",
+   "Goes On to the Next Song": "Переходить до наступної пісні",
    "Going places": "Переходи",
+   "Gone": {
+    "in": [
+     [
+      ".vd",
+      "МИНУЛО"
+     ]
+    ],
+    "else": "Немає"
+   },
    "Grid": "Сітка",
    "Group": "Частина",
    "Hide": "Сховати",
    "Hide the media strip": "Сховати смугу медіа",
    "Hot Key…": "Гаряча клавіша…",
-   "How long one track fades into the next": "Скільки триває плавний перехід одного треку в наступний",
+   "How slides and media go on screen": "Як слайди й медіа зʼявляються на екрані",
+   "How the slides are drawn here": "Як тут виглядають слайди",
+   "Import Folder…": "Імпортувати папку…",
    "Import Songs": "Імпортувати пісні",
-   "Import songs or slides": "Імпортувати пісні або слайди",
    "Import…": "Імпортувати…",
+   "Importing a folder of songs is done at the computer for now.": "Папку з піснями поки що імпортують за компʼютером.",
    "In Edit: a new text box, duplicate, pick everything": "У Редакторі: нове текстове поле, дублювати, вибрати все",
    "In Edit: nudge the picked object (Shift for one pixel)": "У Редакторі: зсунути вибраний обʼєкт (із Shift — на один піксель)",
+   "Install": "Встановити",
+   "Install from File…": "Встановити з файлу…",
    "Iris": "Діафрагма",
    "is empty": "— порожній список",
+   "Jump": "ПЕРЕМОТКА",
    "Jump to a group (C for the chorus), or a slide’s own hot key": "Перейти до частини (C — приспів) або за власною гарячою клавішею слайда",
    "Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)": "Грати, доки не зупините: після останнього треку почати знову з першого (коли «Підряд» вимкнено, повторювати цей трек)",
    "Keys": "Клавіші",
    "Label": "Мітка",
+   "Languages": "Мови",
+   "Large": "Великий",
    "Last slide of the song, or verse in Bible": "Останній слайд пісні або останній вірш у Біблії",
+   "Layout": "Макет",
+   "Length": "Тривалість",
    "Library": "Бібліотека",
    "Longest": "Найдовші",
    "Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.": "Пошук у Біблії зʼявиться на сторінці пульта на наступному етапі. Поки що користуйтеся сторінкою Біблії на компʼютері.",
@@ -7239,10 +7979,24 @@ const REMOTE_WORDS = {
     ],
     "else": "По колу"
    },
+   "Loops": {
+    "in": [
+     [
+      ".vd, .vd-handle",
+      "По колу"
+     ]
+    ],
+    "else": "По колу"
+   },
+   "Lower third": "Нижня третина",
    "Macros": "Макроси",
+   "Main": "Основна",
    "Media": "Медіа",
+   "Media goes on with": "Перехід для медіа",
    "Media Playlists": "Медіасписки",
+   "Medium": "Середній",
    "Menus and windows": "Меню і вікна",
+   "Message": "Повідомлення",
    "Messages": "Повідомлення",
    "More": "Більше",
    "Move": "Переміщення",
@@ -7254,18 +8008,23 @@ const REMOTE_WORDS = {
    "Mute": "Вимкнути звук",
    "New": "Новий таймер",
    "New library": "Нова бібліотека",
+   "New Media Playlist": "Новий медіасписок",
    "New Media Playlist…": "Новий медіасписок…",
    "New playlist": "Новий список",
+   "New Presentation: from words, blank slides or files": "Нова презентація: з тексту, порожніх слайдів або файлів",
    "New song": "Нова пісня",
    "Next": "Далі",
    "Next at the end of a song goes on to the next song": "«Далі» в кінці пісні переходить до наступної пісні",
    "Next slide": "Наступний слайд",
    "Next track": "Наступний трек",
+   "No media is on screen": "На екрані немає медіа",
    "No song is open": "Жодну пісню не відкрито",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Тут ще немає пісень. Створіть пісню, імпортуйте кілька або перетягніть пісні на назву цієї бібліотеки.",
    "No tracks yet. Add music files from this computer.": "Треків ще немає. Додайте музичні файли з цього компʼютера.",
    "Not connected to SoftPresenter.": "Немає звʼязку з SoftPresenter.",
+   "Not connected to SoftPresenter. Trying again…": "Немає звʼязку з SoftPresenter. Пробуємо знову…",
    "Notes": "Нотатки",
+   "Nothing": "Нічого",
    "Nothing found": "Нічого не знайдено",
    "Nothing showing": "Нічого не показується",
    "Nothing to play": "НЕМАЄ ЩО ГРАТИ",
@@ -7273,6 +8032,8 @@ const REMOTE_WORDS = {
    "Nothing to tell you. Trouble, questions, and what happens out of sight (added to another playlist, a file read or written) come here.": "Поки нічого. Сюди приходять проблеми, запитання і те, що стається поза увагою (додано до іншого списку, файл прочитано чи записано).",
    "Nothing to undo": "Нічого відміняти",
    "Notices": "Сповіщення",
+   "Notices: A question is waiting: click to answer it": "Сповіщення: запитання чекає на відповідь — клацніть, щоб відповісти",
+   "Notices: Something went wrong: click to see": "Сповіщення: щось пішло не так — клацніть, щоб переглянути",
    "Off": {
     "in": [
      [
@@ -7287,22 +8048,27 @@ const REMOTE_WORDS = {
     "else": "Вимк"
    },
    "ON": "УВІМК",
+   "On screen": "На екрані",
    "ON SCREEN": "НА ЕКРАНІ",
+   "One language": "Одна мова",
    "Open": "Відкрити",
    "Open a group of choices; go back": "Відкрити набір варіантів; повернутися",
    "Open Timers, Messages, Props, Macros, Stage, Audio, VoxLive": "Відкрити Таймери, Повідомлення, Накладки, Макроси, Сцену, Аудіо, VoxLive",
    "Or use the sample backgrounds": "Або візьміть зразки фонів",
    "Order": "Порядок",
+   "Other languages": "Інші мови",
    "Password": "Пароль",
    "Paste": "Вставити",
    "Paste Style": "Вставити стиль",
    "Pause": "Пауза",
    "Pick several in the left column: grow the pick, or pick them all": "Вибрати кілька в лівій колонці: розширити вибір або вибрати все",
    "Picture": "Зображення",
+   "Pictures": "Зображення",
    "Placeholder": "Порожнє місце",
    "Play": "Відтворити",
    "Play on Announcements Layer": "Відтворити в шарі оголошень",
    "Play the tracks in a random order": "Відтворювати треки у випадковому порядку",
+   "Play this track": "Відтворити цей трек",
    "Play through": "Підряд",
    "Playing": "ГРАЄ",
    "Playlist": "Список",
@@ -7314,7 +8080,10 @@ const REMOTE_WORDS = {
    "Previous slide": "Попередній слайд",
    "Previous track": "Попередній трек",
    "Props": "Накладки",
+   "Public domain": "Суспільне надбання",
+   "Publisher": "Видавець",
    "Push": "Виштовхування",
+   "Put it on screen": "Показати на екрані",
    "Quick Help": "Швидка довідка",
    "Quick Help: switch it on, then point at anything to see what it does. For every key, press ?": "Швидка довідка: увімкніть її і наведіть вказівник на будь-що, щоб дізнатися, що це робить. Усі клавіші — натисніть ?",
    "Ready": "Готово",
@@ -7327,61 +8096,103 @@ const REMOTE_WORDS = {
    "Reveal": "Відкриття",
    "Running the slides": "Ведення слайдів",
    "s": "с",
+   "Save": "Зберегти",
+   "Saved": "Збережені",
    "Scaling": "Масштаб",
+   "Screens": "Екрани",
    "Service": "Служіння",
    "Service (⌥S)": "Служіння (⌥S)",
    "Service, Bible (ready for a reference), Edit (in the app ⌘1 ⌘2 ⌘3; a browser keeps those)": "Служіння, Біблія (готова до введення посилання), Редактор (у програмі ⌘1 ⌘2 ⌘3; у браузері вони зайняті)",
    "Settings": "Налаштування",
    "Settings are changed at the computer.": "Налаштування змінюють за компʼютером.",
+   "Shared by churches": "Ними поділилися церкви",
    "Show": "Показати",
-   "Show a message": "Показати повідомлення",
    "Show keys on buttons": "Клавіші на кнопках",
    "Show that picture or video": "Показати це зображення чи відео",
+   "Show the slides as": "Показати слайди як",
    "Shuffle": "Вперемішку",
    "Sign In": "Увійти",
+   "Sign Out": "Вийти",
+   "Sign out of this device?": "Вийти на цьому пристрої?",
    "Sign Out of This Device…": "Вийти на цьому пристрої…",
    "Signing in…": "Вхід…",
+   "Size": "Розмір",
    "Slide": "Слайд",
    "Slide size": "Розмір слайдів",
+   "Slides go on with": "Перехід для слайдів",
    "Slides…": "Слайди…",
+   "Small": "Малий",
+   "SoftPresenter forgets this device. Signing in again needs the password.": "SoftPresenter забуде цей пристрій. Щоб увійти знову, знадобиться пароль.",
    "SoftPresenter Remote Control": "Пульт SoftPresenter",
    "Something went wrong: click to see": "Щось пішло не так: клацніть, щоб побачити",
    "Song": "Пісня",
    "Song Files…": "Файли пісень…",
-   "Song libraries": "Бібліотеки пісень",
    "Sound": "Звук",
    "Split": "Розділення",
    "Stage": "Сцена",
    "Stage screens on or off (⇧⌘2)": "Екрани для сцени: увімкнути або вимкнути (⇧⌘2)",
+   "Start": "Запустити",
+   "Start again from the beginning": "Почати знову з початку",
+   "Start here": "ПОЧАТОК ТУТ",
+   "Start or stop": "Запустити або зупинити",
    "Start that timer, show that message or prop, run that macro, switch the stage to that layout, play that track": "Запустити цей таймер, показати це повідомлення чи накладку, виконати цей макрос, перемкнути сцену на цей макет, відтворити цей трек",
+   "Start the video from where it is now, every time": "Починати відео з цього місця щоразу",
+   "Starts at": "ПОЧАТОК",
+   "Stay on the last picture": "Лишитися на останньому кадрі",
+   "Stays on the Last Slide": "Залишається на останньому слайді",
    "Stop": "Зупинити",
    "Swap": "Обмін",
    "Table": "Таблиця",
+   "Take off": "Прибрати",
+   "Take the video off the screen": "Прибрати відео з екрана",
    "Template": "Шаблон",
-   "The car with the lights on, please": "Чиє авто з увімкненими фарами?",
+   "Test pattern:": "Тестове зображення:",
+   "The backdrop is set at the computer for now: Settings › Screens.": "Заставку поки що вибирають за компʼютером: Налаштування › Екрани.",
    "The computer didn't answer.": "Компʼютер не відповів.",
    "The item above or below, picked at its first slide; in Bible, the verse before or after": "Пункт вище чи нижче; у Біблії — вибрати попередній чи наступний вірш",
    "The keys listed in Settings › Keys do what it says there. Any other key can be added.": "Клавіші зі списку Налаштування › Клавіші роблять те, що там указано. Можна додати будь-яку іншу клавішу.",
    "The live tools": "Під час служіння",
    "The menu for the slide on screen": "Меню слайда, що на екрані",
    "The picked slide or verse goes on screen (after a search, or ↑ ↓)": "Вибраний слайд або вірш виходить на екран (після пошуку або ↑ ↓)",
+   "The sample backgrounds are added at the computer for now: the media bin’s list, Add the Sample Backgrounds.": "Зразки фонів поки що додають за компʼютером: у списку медіатеки, «Додати зразки фонів».",
+   "The video's sound, on or off": "Звук відео: увімкнено чи вимкнено",
+   "The video's volume": "Гучність відео",
+   "The volume videos play at is set at the computer for now.": "Гучність відео поки що налаштовують за компʼютером.",
+   "The whole video again": "Знову відео повністю",
+   "Theme": "Тема",
    "then 1–9": "потім 1 … 9",
+   "Then clears": "Потім зникне з екрана",
    "This device is remembered once it signs in, until it is forgotten in Settings › Phone remote on the computer.": "Цей пристрій запамʼятовується після входу, доки його не забудуть на компʼютері: Налаштування › Пульт на телефоні.",
+   "This input’s sound, on or off": "Увімкнути чи вимкнути звук цього входу",
    "This library has no songs yet.": "У цій бібліотеці поки що немає пісень.",
    "This list": "Цей перелік (унизу є «Клавіші на кнопках»)",
+   "This picture": "Це зображення",
    "This sample only has": "У цьому зразку є лише",
    "Timers": "Таймери",
    "track": "Трек",
    "Transition": "Перехід",
+   "Transitions": "Переходи",
+   "Translation": "Переклад",
+   "Two languages": "Дві мови",
+   "Type a message for the screens": "Напишіть повідомлення для екранів",
+   "Type the message first.": "Спочатку введіть повідомлення.",
    "Typing in a box: bold, italic, underlined, for the words selected (or the whole box)": "Під час введення в полі: жирний, курсив, підкреслений — для вибраних слів (або всього поля)",
    "Undo": "Відмінити",
    "Undo, redo": "Відмінити, повторити",
-   "Unmute": "Увімкнути звук",
+   "Use as Backdrop": "Зробити заставкою",
+   "Use it in": "Використати в",
+   "Verse 1": "Куплет 1",
+   "Verse 2": "Куплет 2",
+   "Video": "Відео",
+   "Video inputs are added at the computer for now.": "Відеовходи поки що додають за компʼютером.",
+   "View": "Вигляд",
    "Volume": "Гучність",
-   "VoxLive": "VoxLive",
    "Waiting for SoftPresenter": "Чекаємо на SoftPresenter",
    "Waiting for SoftPresenter to answer. Try again in a moment.": "Чекаємо на відповідь SoftPresenter. Спробуйте ще раз за мить.",
    "When a track ends, go on to the next": "Коли трек закінчується, переходити до наступного",
+   "Where in the track": "Місце в треку",
+   "Where the message goes": "Куди йде повідомлення",
+   "White": "Біле",
    "Wipe": "Шторка",
    "With nothing on screen, move the pick; Space or Page Down or Enter puts it on": "Коли на екрані порожньо, вибрати слайд; пробіл, Page Down або Enter виводить його на екран",
    "Words": {
@@ -7394,8 +8205,10 @@ const REMOTE_WORDS = {
     "else": "Слова"
    },
    "Words from Text…": "Слова з тексту…",
-   "Words once…": "Швидкий текст…",
    "Words only": "Лише слова",
+   "Words Only": "Лише слова",
+   "Year": "Рік",
+   "Your languages": "Ваші мови",
    "Zoom In": "Наближення",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Дозволити телефону, iPad чи Mac показувати свій екран можна лише за компʼютером, не зі сторінки пульта.",
    "There is no track to play. Add music at the computer.": "Немає треку для відтворення. Додайте музику за компʼютером.",
@@ -7417,10 +8230,32 @@ const REMOTE_WORDS = {
    "Choose which audio playlist plays.": "Виберіть, який аудіосписок грає.",
    "Move to another place in the track.": "Перейти до іншого місця треку.",
    "How loud the music plays.": "Гучність музики.",
+   "How long one track fades into the next": "Скільки триває плавний перехід одного треку в наступний",
    "Add music to this audio playlist.": "Додати музику до цього аудіосписку.",
    "Show or hide the playlist.": "Показати або сховати список.",
    "Go back to the slide before.": "Повернутися до попереднього слайда.",
-   "Go on to the next slide.": "Перейти до наступного слайда."
+   "Go on to the next slide.": "Перейти до наступного слайда.",
+   "Add Media": "Додати медіа",
+   "Add Video Input": "Додати вхід",
+   "All Songs": "Усі пісні",
+   "At the End": "Наприкінці",
+   "Band": "Смуга",
+   "What the audience sees": "Що бачить зал",
+   "1 item": "1 пункт",
+   "1 song": "1 пісня",
+   "AT THE END": "НАПРИКІНЦІ",
+   "STARTS AT": "ПОЧАТОК",
+   "ENDS AT": "КІНЕЦЬ",
+   "STOP": "СТОП",
+   "LOOP": "ПО КОЛУ",
+   "NEXT": "ДАЛІ",
+   "Import songs or slides": "Імпортувати пісні або слайди",
+   "Show a message": "Показати повідомлення",
+   "Song libraries": "Бібліотеки пісень",
+   "The car with the lights on, please": "Чиє авто з увімкненими фарами?",
+   "Unmute": "Увімкнути звук",
+   "VoxLive": "VoxLive",
+   "Words once…": "Швидкий текст…"
   },
   "patterns": [
    {
@@ -7429,9 +8264,24 @@ const REMOTE_WORDS = {
     "key": "page.tool_tab.hint"
    },
    {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
+    "to": "{1} · по колу",
+    "key": "page.media.long_loops"
+   },
+   {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Ви керуєте SoftPresenter із пристрою {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
+    "to": "Тривалість {1}",
+    "key": "page.media.long"
+   },
+   {
+    "re": "^Add to “(.+)” as a Slide$",
+    "to": "Додати до «{1}» як слайд",
+    "key": "page.media.add_as_slide"
    },
    {
     "re": "^Notices: (\\d+) need you$",
@@ -7439,9 +8289,19 @@ const REMOTE_WORDS = {
     "key": "page.notices.many"
    },
    {
+    "re": "^(.+), (\\d+(?:\\.\\d+)?) s$",
+    "to": "{1t}, {2} с",
+    "key": "page.transition.comma_time"
+   },
+   {
     "re": "^Counts down from (.+?)$",
     "to": "Зворотний відлік від {1}",
     "key": "tools.timer.down_from"
+   },
+   {
+    "re": "^Add to Playlist “(.+)”$",
+    "to": "Додати до списку «{1}»",
+    "key": "page.media.add_to_playlist"
    },
    {
     "re": "^(.+) (\\d+(?:\\.\\d+)?)s$",
@@ -7454,6 +8314,11 @@ const REMOTE_WORDS = {
     "key": "page.notices.one"
    },
    {
+    "re": "^CCLI Licence # (.+)$",
+    "to": "Ліцензія CCLI № {1}",
+    "key": "page.song.ccli"
+   },
+   {
     "re": "^(\\d+(?:\\.\\d+)?) s$",
     "to": "{1} с",
     "key": "common.seconds_unit"
@@ -7462,6 +8327,16 @@ const REMOTE_WORDS = {
     "re": "^(\\d+(?:\\.\\d+)?)s$",
     "to": "{1} с",
     "key": "common.seconds_unit"
+   },
+   {
+    "re": "^(.+?) libraries$",
+    "to": "{1} бібліотеках",
+    "key": "setup.ready.libraries"
+   },
+   {
+    "re": "^(.+) · details$",
+    "to": "{1} · відомості",
+    "key": "page.song.details"
    },
    {
     "re": "^Bible · (.+)$",
@@ -7477,6 +8352,11 @@ const REMOTE_WORDS = {
     "re": "^(.+?) tracks$",
     "to": "{1} треки",
     "key": "tools.audio.tracks"
+   },
+   {
+    "re": "^(.+?) slides$",
+    "to": "{1} слайди",
+    "key": "edit.slides.dragged"
    },
    {
     "re": "^Song · (.+)$",
@@ -7502,6 +8382,16 @@ const REMOTE_WORDS = {
     "re": "^Start (.+?)$",
     "to": "Запустити {1}",
     "key": "tools.steps.timer_start"
+   },
+   {
+    "re": "^(.+?) verse$",
+    "to": "{1} вірш",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(.+?) video$",
+    "to": "{1} відео",
+    "key": "notices.pack.videos_plain"
    }
   ],
   "keys": {
@@ -7532,7 +8422,7 @@ const UI_LANGS = ['en', 'de', 'es', 'ru', 'uk'];
 // What is content: langtool's list (less the keys: a key's name is a word of the page's, "Space" is Espacio, Shift is
 // Mayús), and the remote page's own (a message's words, a header's name, a group's name on a
 // slide, the running timer's name and time). The harvest of the page's words reads this same line.
-const UI_CONTENT = '.thumb, #canvas, .canvas, .ob, .sl-words, .tt, .clip .nm, .grp-h b, .verse, .vt, input, textarea, select option[value=""] ~ option, .st-key, .readout .txtline, #found .t, .ed-songs .t, .plbtn > span, .sh-src .t, .mono.num, .item .num, script, style, svg, .cat-words, .bi-hit, .lv-name, .lv-tname, .lv-track .t, [data-c="audioPl"] option, .card .t b, .card .t span, .sh-hrow .hn, .sh-head, .strip .lbl:not(.say), #found .fd-row b, #found .fd-row em, #runTimer, #remotetest, #selftest, .rm-content';
+const UI_CONTENT = '.thumb, #canvas, .canvas, .ob, .sl-words, .tt, .clip:not(.sh-addtile) .nm, .grp-h b, .verse, .vt, input, textarea, select option[value=""] ~ option, .st-key, .readout .txtline, #found .t, .ed-songs .t, .plbtn > span, .sh-src .t:not(.sh-allnm), .mono.num, .item .num, script, style, svg, .cat-words, .bi-hit, .lv-name, .lv-tname, .lv-track .t, [data-c="audioPl"] option, .card .t b, .card .t span, .sh-hrow .hn, .sh-head, .strip .lbl:not(.say), #found .fd-row b, #found .fd-row em, #runTimer, #remotetest, #selftest, .rm-content, .bb-name b, .bb-short, .bb-lang b, .sh-easy .w, .sh-trow .w, .vd-file b';
 const UI_ATTRS = ['title', 'placeholder', 'aria-label'];
 
 const UI = (() => {
@@ -7670,18 +8560,23 @@ function remoteConnect() {
     if (e.code === 4401) { REMOTE.status = 'off'; return location.replace('/login'); }      // signed out: the device was forgotten, or the password changed
     if (e.code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
     REMOTE.status = 'lost'; renderTop();
+    if (REMOTE.hold) return;      // ?away=lost: the look of a lost connection, held to be looked at
     setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped') remoteConnect(); }, REMOTE.retry);
     REMOTE.retry = Math.min(REMOTE.retry * 2, 8000);
   });
 }
 function remoteTake(m) {
   if (typeof m.now === 'number') REMOTE.offset = m.now - Date.now();
-  if (m.type === 'snapshot') { REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true); }
+  if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
+    if (state.src.type === 'lib' && !REMOTE.library && state.src.id === 'all') remoteFetchSongs(); else if (state.src.type === 'lib') { const l = byId(DOC.libraries, state.src.id); if (l && !REMOTE.libs[l.name]) remoteFetchLibrary(l.name); } }
   else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); }
   else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (done) done(m.reply || { ok: false }); }
   else if (m.type === 'beat') REMOTE.lastBeat = Date.now();
   else if (m.type === 'error') trouble(m.text || 'The app couldn’t read what this page sent.');
 }
+// The app started again: what was read from the one before is dropped and read again. Its slides' pictures have new addresses,
+// so a slide kept from before would show a picture that is no longer there (the app's test, 14 December).
+function remoteForget() { REMOTE.slides.clear(); REMOTE.queue.length = 0; REMOTE.loading.clear(); REMOTE.libs = {}; REMOTE.library = null; REMOTE.lists = {}; REMOTE.tracks = null; REMOTE.tracksAsked = false; }
 // The live preview: the first byte says what the picture is (1: what the audience sees), a JPEG after it.
 function remotePicture(blob) {
   blob.slice(0, 1).arrayBuffer().then(head => {
@@ -7736,7 +8631,10 @@ function remoteApply(all, changed = []) {
   if (has('timers')) DOC.timers = (P.timers || []).filter(t => okId(t.id)).map(t => { const k = t.kind || {};
     return { id: t.id, name: t.name, kind: k.type === 'countdown' ? 'down' : k.type === 'countdown_to' ? 'to' : 'up', start: k.type === 'countdown' ? k.seconds || 0 : k.type === 'elapsed' ? k.start || 0 : 0,
       at: k.type === 'countdown_to' ? `${two(k.hour)}:${two(k.minute)}` : '10:30', left: 0, run: !!t.running, description: t.description, app: t }; });
-  if (has('messages')) DOC.messages = (P.messages || []).map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: 'Band', showing: !!m.showing }));
+  // The typed message is the app's own kept one, marked `quick` in its list; the Messages plate shows it as its own, never among
+  // the saved cards. An app that doesn't say (before dev.36) is read by that message's English name, as well as can be done.
+  if (has('messages')) { const list = P.messages || [], says = list.some(m => typeof m.quick === 'boolean');
+    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: 'Band', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
   if (has('props')) DOC.props = (P.props || []).map(p => ({ id: nameId('rp', p.name), name: p.name, clears: p.clears_after || 0, objects: [], showing: !!p.showing }));
   if (has('macros')) DOC.macros = (P.macros || []).map((m, n) => ({ id: nameId('rc', m.name), name: m.name, color: SWATCHES[2 + n % 6], atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
   if (has('versions')) DOC.versions = ((P.versions || {}).versions || []).filter(v => okId(v.id)).map(v => ({ id: v.id, name: v.name }));
@@ -7851,7 +8749,7 @@ function remoteTimes() {
     // A point set: the start after the video's beginning, or the end before its length (both are always sent, as bounds)
     const trimmed = startsAt > 0.001 || (endsAt != null && length != null && endsAt < length - 0.001);
     let pos = (v.started_at ? now - v.started_at : v.position_ms || 0) / 1000;
-    if (v.loop && endsAt > startsAt && pos >= endsAt) pos = startsAt + (pos - startsAt) % (endsAt - startsAt);
+    if (v.started_at && v.loop && endsAt > startsAt && pos >= endsAt) pos = startsAt + (pos - startsAt) % (endsAt - startsAt);      // only a running video goes round: paused at its end point, it is at its end point
     Object.assign(state.video, { playing: !!v.playing, pos: Math.min(endsAt ?? Infinity, Math.max(startsAt, pos)),
       loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, trimmed, endAction: v.end_action });
     // The design draws the points on the media item itself: the groove's hatching (in, out) and the handle's “Then …” (end)
@@ -7864,7 +8762,8 @@ function remoteTimes() {
   const au = REMOTE.parts.audio || {};
   state.audio.pos = Math.floor((au.started_at ? now - au.started_at : au.position_ms || 0) / 1000);
 }
-function remoteTick() { remoteTimes(); remoteAudioPlace(); paintAudio(); paintClock(); }      // in place, as the sample's clock does: a press is never lost to a redraw
+function remoteTick() { if (REMOTE.status !== 'on') return paintClock();      // the app is gone: nothing counts on without it
+  remoteTimes(); remoteAudioPlace(); paintAudio(); paintClock(); }      // in place, as the sample's clock does: a press is never lost to a redraw
 
 // The audio player (the app since 9bc1cc6). The status names the playing track, where it is (from when it started, on the
 // app's clock, or where it was paused) and the switches; the tracks' names come from `audio`, asked for when the track isn't
@@ -7897,10 +8796,10 @@ function remoteSliders() { if (remoteSliders.done) return; remoteSliders.done = 
   TYPED.seek = v => { if (!REMOTE.on) return seek(v); state.audio.pos = +v; paintAudio(); settle('seek', () => remoteSend(['audio', 'seek', String(Math.round(+v))])); };
   TYPED.vseek = v => {
     if (!REMOTE.on) return vseek(v);
-    const item = state.mediaOn;
-    state.video.pos = +v;
+    const item = state.mediaOn, sv = state.video, to = Math.max(sv.startsAt ?? 0, Math.min(sv.endsAt ?? Infinity, +v)), e = $('vSeek');      // kept between the video's points, as the jumps are
+    sv.pos = to; if (e && +e.value !== to) e.value = to;
     paintClock();
-    settle('vseek', () => { if (item && item === state.mediaOn) remoteSend(['video', 'seek', String(+v)]); });
+    settle('vseek', () => { if (item && item === state.mediaOn) remoteSend(['video', 'seek', String(to)]); });
   };
   const soundLevel = TYPED.soundLevel;
   TYPED.soundLevel = (v, el) => { if (!REMOTE.on) return soundLevel(v, el); renderRight(); refuse('The volume videos play at is set at the computer for now.'); };      // the app has no command for it yet; the slider goes back
@@ -7985,7 +8884,17 @@ remoteWrap('clear', (orig, layer) => remoteSend(['clear', layer || 'all']));
 remoteWrap('showMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['media', 'show', REMOTE.mediaById ? m.id : m.num || m.name]); });
 remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(['media-playlist', 'play', mp.name]); });
 remoteWrap('versionUse', (orig, id, keep) => remoteSend(id ? ['version', 'use', versionName(id), ...(keep ? ['--keep'] : [])] : ['version', 'off']));
-remoteWrap('mutate', () => refuse(AT_THE_COMPUTER));
+// A change is refused, and what the page would have said after it ("Added 2 songs…") is not said: in the same turn a
+// notice is dropped.
+remoteWrap('mutate', () => { refuse(AT_THE_COMPUTER); REMOTE.refusedNow = true; queueMicrotask(() => { REMOTE.refusedNow = false; }); });
+remoteWrap('toast', (orig, ...a) => { if (!REMOTE.refusedNow) return orig(...a); });
+// A sheet that could only end in that sentence says it at once, instead of asking for a name first (14 December: the app's
+// test found the import sheet; these are its kin). None of them leads to anything the app is sent. The page's own
+// question, signing out, asks through the real one.
+const remoteConfirm = confirmDo;
+for (const name of ['ask', 'confirmDo', 'pickSong']) remoteWrap(name, () => refuse(AT_THE_COMPUTER));
+remoteWrap('renameInPlace', () => { refuse(AT_THE_COMPUTER); return true; });      // a name is not opened for typing either (true: it was dealt with, so no sheet is asked for)
+remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
 remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));      // Bible and Edit aren't on the page yet: a tap says so
 remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
 remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : 'on']));
@@ -8002,14 +8911,17 @@ remoteWrapA('video', (orig, [what]) => { const v = state.video;
 remoteWrapA('vidEnd', (orig, [e]) => remoteSend(['video', 'end', e]));
 remoteWrapA('vidMark', (orig, [w]) => w === 'in' ? remoteSend(['video', 'starts-at', 'here']) : w === 'out' ? remoteSend(['video', 'ends-at', 'here']) : remoteSend(['video', 'starts-at', 'reset']).then(() => remoteSend(['video', 'ends-at', 'reset'])));
 // The Messages plate's own message: for the stage (the app's `stage message`), or typed for the screens (its quick message)
-remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') return remoteSend(['stage', 'message', 'clear']); if (!text) return refuse('Type the message first.'); remoteSend(['stage', 'message', text]); });
-remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') return remoteSend(['message', 'hide']); if (!text) return refuse('Type the message first.'); remoteSend(['message', 'show', '--text', text]); });
+remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); remoteSend(['stage', 'message', text]); });
+remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = ''; return remoteSend(['message', 'hide']); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]); });      // the words stay in the field until the app says they are up
 remoteWrapA('addInput', () => refuse('Video inputs are added at the computer for now.'));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
 for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'newSong', 'importSheet', 'audioNew', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
 // The backdrop is set at the computer (the app keeps its command from pages: it can name a file on the computer), and a folder is imported there
 for (const name of ['bdSet', 'bdClear', 'bdChoose', 'bdFile', 'bdFit', 'bdKeep']) remoteWrapA(name, () => refuse('The backdrop is set at the computer for now: Settings › Screens.'));
 remoteWrapA('importFolder', () => refuse('Importing a folder of songs is done at the computer for now.'));
+// Nothing is imported from here yet, and no file chooser opens to say otherwise (the app's test, 14 December: Song Files… said a song came in)
+for (const name of ['importDo', 'importPres', 'npFiles']) remoteWrapA(name, (orig, [what]) => { closeSheet(); refuse(what === 'folder' ? 'Importing a folder of songs is done at the computer for now.' : REASON.edit); });
+remoteWrapA('freeSongbooks', () => refuse('Free songbooks are added at the computer for now.'));
 remoteWrapA('addMedia', () => refuse('Adding pictures and videos from here comes with the next step. Add them at the computer for now.'));
 remoteWrapA('sampleBackgrounds', () => refuse('The sample backgrounds are added at the computer for now: the media bin’s list, Add the Sample Backgrounds.'));
 // A message shown once: the app keeps it as "Quick message"
@@ -8034,15 +8946,22 @@ remoteWrap('renderTop', orig => {
   const why = { bible: REASON.bible, edit: REASON.edit };
   for (const b of document.querySelectorAll('#modes [data-a^="mode:"]')) { const m = b.dataset.a.slice(5); if (why[m]) { b.classList.add('rm-not'); b.title = why[m]; } }
   const gear = $('gear'); if (gear) { gear.classList.add('rm-not'); gear.title = REASON.settings; }
+  // Without the app the page says so in words, and what it last knew goes grey: nothing here is live until the app answers
+  // again (the app's test, 14 December: for 16 s the page kept "on screen" and the lit Audience and Stage keys)
+  const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped'; let band = $('rmAway');
+  if (!band) { band = document.createElement('div'); band.id = 'rmAway'; band.setAttribute('role', 'status'); const say = document.createElement('span'), again = document.createElement('button'); again.className = 'btn sm'; again.dataset.a = 'remoteAgain'; again.textContent = 'Connect Again'; band.append(document.createElement('i'), say, again); document.body.append(band); }
+  document.body.classList.toggle('rm-away', away); band.hidden = !away; band.lastChild.hidden = REMOTE.status !== 'stopped';
+  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : 'Not connected to SoftPresenter. Trying again…';
   const c = $('connBtn'); if (!c) return;
   c.classList.add('rm'); c.classList.toggle('live', REMOTE.status === 'on'); c.classList.toggle('lost', REMOTE.status === 'lost' || REMOTE.status === 'stopped');
   c.querySelector('span').textContent = { on: 'Connected', connecting: 'Connecting…', lost: 'Reconnecting…', stopped: 'Connect', off: 'Not connected' }[REMOTE.status] || 'Not connected';
   c.title = REMOTE.status === 'on' ? `Running SoftPresenter${REMOTE.you ? ` as ${REMOTE.you.device}` : ''}` : REMOTE.status === 'stopped' ? 'Disconnected at the computer: click to connect again' : 'Waiting for SoftPresenter';
 });
+A.remoteAgain = () => { if (REMOTE.status !== 'stopped') return; REMOTE.status = 'connecting'; renderTop(); remoteConnect(); };
 M.link = () => REMOTE.on ? [
   { head: REMOTE.you ? REMOTE.you.device : 'This device' },
-  REMOTE.status === 'stopped' ? { t: 'Connect Again', f: () => { REMOTE.status = 'connecting'; renderTop(); remoteConnect(); } } : null,
-  { t: 'Sign Out of This Device…', f: () => confirmDo('Sign out of this device?', 'SoftPresenter forgets this device. Signing in again needs the password.', 'Sign Out', () => remoteSignOut()) },
+  REMOTE.status === 'stopped' ? { t: 'Connect Again', f: () => A.remoteAgain() } : null,
+  { t: 'Sign Out of This Device…', f: () => remoteConfirm('Sign out of this device?', 'SoftPresenter forgets this device. Signing in again needs the password.', 'Sign Out', () => remoteSignOut()) },
 ].filter(Boolean) : [];
 function remoteSignOut() {
   if (REMOTE.mode === 'fixture') { REMOTE.status = 'off'; return renderTop(); }
@@ -8148,10 +9067,12 @@ A.nav = () => document.body.classList.toggle('nav-open');
 
 /* ───────── typing ───────── */
 const TYPED = {
+  quickDraft: v => { state.quickDraft = v; }, stageDraft: v => { state.stageDraft = v; },      // words half typed on the Messages plate are kept through a redraw (on the remote page the app's changes redraw it at any moment)
   find: () => renderFind(),
   filter: (v, el) => { state.filter = v; renderShowLeft(); const f = document.querySelector('[data-i="filter"]'); f.focus(); f.setSelectionRange(v.length, v.length); },
   size: v => { DOC.settings.size = +v; document.documentElement.style.setProperty('--tile', v + 'px'); },
-  vseek: v => { const r = rowVideo(); if (r) r.v.pos = +v; syncVideo(); paintClock(); const e = $('vSeek'); if (e && r) e.style.setProperty('--p', (r.m.length ? +v / r.m.length * 100 : 0) + '%'); },
+  vseek: v => { const r = rowVideo(), e = $('vSeek'); if (r) { v = Math.max(r.m.in || 0, Math.min(vidEndAt(r.m), +v)); r.v.pos = v; if (e && +e.value !== v) e.value = v; }      // the handle stays between the video's points, as the jumps do
+    syncVideo(); paintClock(); if (e && r) e.style.setProperty('--p', (r.m.length ? +v / r.m.length * 100 : 0) + '%'); },
   volume: v => { const a = state.audio; a.volume = +v; if (+v > 0) a.muted = false; syncAudio(); document.querySelectorAll('[data-i="volume"]').forEach(e => { e.style.setProperty('--p', v + '%'); if (e !== document.activeElement) e.value = v; }); for (const id of ['aVol', 'soundPctM']) if ($(id)) $(id).textContent = v + '%'; },
   soundLevel: v => { DOC.settings.sound.video.level = +v; document.querySelectorAll('[data-i="soundLevel"]').forEach(e => e.style.setProperty('--p', v + '%')); if ($('soundPct')) $('soundPct').textContent = v + '%'; syncVideo(); },
   seek: v => { const a = state.audio; a.pos = +v; syncAudio(); paintAudio(); },
@@ -8578,7 +9499,7 @@ A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes
 function paintClock() {
   $('clock').textContent = new Date().toLocaleTimeString('en-GB');
   for (const t of DOC.timers) { const el = document.querySelector(`[data-time="${CSS.escape(t.id)}"]`); if (el) el.textContent = fmt(t.left); }
-  const run = DOC.timers.find(t => t.run), rt = $('runTimer'); rt.hidden = !run; if (run) rt.textContent = `${run.name} ${fmt(run.left)}`;
+  const run = DOC.timers.find(t => t.run), rt = $('runTimer'); rt.hidden = !run; if (run) { if (!rt.firstChild || rt.firstChild.nodeType !== 1) { const n = document.createElement('span'), tm = document.createElement('span'); n.className = 'rt-n'; tm.className = 'rt-t'; rt.replaceChildren(n, tm); } rt.firstChild.textContent = run.name; rt.lastChild.textContent = fmt(run.left); rt.title = run.name; }      // the name gives way before the time does
   const r = rowVideo(), m = r && r.m, v = r ? r.v : state.video;
   if (m && $('vSeek')) { if (document.activeElement !== $('vSeek')) $('vSeek').value = v.pos; $('vSeek').style.setProperty('--p', (m.length ? v.pos / m.length * 100 : 0) + '%'); $('vGone').textContent = mmss(v.pos); const left = Math.max(0, vidEndAt(m) - v.pos); $('vLeft').textContent = '-' + mmss(left);
     const soon = state.vidLook && v.playing && vidEnd(m, v) !== 'loop' && left <= 30, last = soon && left <= 10; for (const id of ['vLeft', 'vLeftD']) { const e = $(id); if (e) { e.textContent = '-' + mmss(left); e.classList.toggle('soon', !!soon && !last); e.classList.toggle('last', !!last); } } if ($('vGoneD')) $('vGoneD').textContent = mmss(Math.max(0, v.pos - (m.in || 0))); }
@@ -8614,7 +9535,8 @@ function tick() {
 /* ───────── start ───────── */
 // Served by SoftPresenter, the address's testing switches (?demo=, ?selftest…) are ignored: a demo presses buttons, and there they would press them in the real app.
 const q = new URLSearchParams(REMOTE_MODE === 'app' ? '' : location.search);
-if (REMOTE_MODE) remoteStart();      // served by SoftPresenter: its own state; only reads are sent until someone presses something
+if (REMOTE_MODE) { document.body.classList.add('rm-page'); remoteStart(); const away = new URLSearchParams(location.search).get('away');      // ?remote=fixture&away=lost|stopped: the page without the app, held to be looked at
+  if (away && REMOTE_MODE === 'fixture') setTimeout(() => { REMOTE.hold = true; REMOTE.socket && REMOTE.socket.close(away === 'stopped' ? 4000 : 1006); }, 600); }      // served by SoftPresenter: its own state; only reads are sent until someone presses something
 else { go(DOC.playlists[0].items[3].id, null, 2); showMedia('m1'); }          // start as the app's sample does
 tick(); setInterval(tick, 1000);
 requestAnimationFrame(() => scrollToDeck(state.openItem, false));
@@ -8700,7 +9622,8 @@ if (!q.get('dashold') && !q.get('tabs')) { state.tabLook = 'd'; state.tabLit = '
      one row of keys over the media strip in place of two, and the service list's redrawn icons. ?dots=old, ?media=old and
      ?list=old each show that part as it was, for comparison. */
   if (q.get('dots') !== 'old') document.body.classList.add('sdot', 'sdot-3');
-  if (q.get('bible') !== 'old' && !q.has('selftest')) state.bibleNew = true;      // PROPOSED, 11 December: the Bible view's simpler top line, Show key and reading room (?bible=old for the view as it was)
+  if (q.get('bible') !== 'old' && !q.has('selftest') && !/strict\.html$/.test(location.pathname)) state.bibleNew = true;      // strict.html is the self-test under the app's policy: it runs without ?selftest, and checks the view as it was      // PROPOSED, 11 December: the Bible view's simpler top line, Show key and reading room (?bible=old for the view as it was)
+  if (q.get('phonevid') === 'full') document.body.classList.add('phonevid-full');      // PROPOSED, 14 December: on a phone the open video handle leaves out two rows (?phonevid=full for all its rows)
   if (q.get('opts') === 'popup') state.boPopup = true;
   if (q.get('get') === 'old') state.getOld = true;
   if (q.get('backdrop') === 'old') state.bdOld = true;      // the page without the backdrop (approved 13 December)      // the chooser without its Add songs part

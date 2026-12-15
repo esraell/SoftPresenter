@@ -3242,3 +3242,49 @@ body:not(.face-old) { --font: 'SP UI', system-ui, sans-serif; --mono: 'SP Mono',
    off the column's edge, and the clock leaves the top bar as it does in the first look. Where a row fits, nothing changes. */
 body.dash .vd-seg, body.dash .vd-keys, body.dash .vd-trim { flex-wrap: wrap; row-gap: 4px; }
 @media (max-width: 900px) { body.dash .clock { display: none; } }
+
+/* The Bible view's first verse or slide starts below the title's fade (the owner, 14 December: "the top slide or verse thing is
+   being cut off by the fade at the very top"). The fade still softens what scrolls up under the title. */
+.reader .bi-title + * { margin-top: 14px; }
+
+/* The remote page without the app (PROPOSED 14 December, from the app's test of the page): a line of words under the top bar,
+   and what the page last knew in grey. The line lies over the page and pushes nothing: Clear All stays where it is. */
+#rmAway { position: fixed; left: 12px; right: 12px; top: 58px; width: fit-content; margin: 0 auto; z-index: 60; display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: 12px;
+  background: #2a2412; color: var(--ink); font: 600 13px var(--font); box-shadow: 0 0 0 1px color-mix(in srgb, var(--next) 55%, transparent), 0 10px 30px rgba(0,0,0,.5); }
+#rmAway[hidden] { display: none; } #rmAway i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--next); } #rmAway [hidden] { display: none; }
+/* (each part by itself: a filter on the whole page would move what is fixed inside it) */
+body.rm-away .left, body.rm-away .center, body.rm-away .program, body.rm-away .layers, body.rm-away .transport, body.rm-away .tabs, body.rm-away .tabbody, body.rm-away .top .out, body.rm-away .top .note, body.rm-away .top .runtimer, body.rm-away #mobilebar { filter: grayscale(1); opacity: .45; transition: opacity .3s, filter .3s; }
+
+/* The media heading in a narrow column (the app's test of the remote page, 14 December: at 820 wide View ran past the panel).
+   Undo and Redo give way first, as they do in the app (their keys still work); then the source key's name shortens. */
+@media (max-width: 1000px) { body.md3 .media-h .ui-ur, body.md3 .media-h .sh-urdiv { display: none; } }
+body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; overflow: hidden; } body.md3 .media-h > .mh-pick:first-child > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The top bar between a phone and a tablet (724 to 778 wide): the find box gives up room, so the connection's light never
+   slides under the Notices key (the same test: at 744, an iPad mini upright, the light was hidden) */
+@media (max-width: 800px) { .findwrap { min-width: 72px; } }
+
+/* A running timer and the find box (14 December): between 1181 and about 1330 wide the timer lay under the find box, which
+   keeps its width whatever is beside it. Now the timer's name shortens first ("Coun… 00:04:50"), the time stays whole, and
+   only when the name is gone does the find box give up room. Wider than that, nothing changes. */
+@media (min-width: 1181px) {
+  .top-mid { flex: 1 1 auto; min-width: 0; }
+  .findwrap { flex: 0 1 auto; min-width: 170px; }
+  .top-right { flex: 0 1000 auto; min-width: auto; }
+  .top-right > * { flex-shrink: 0; }
+  .top-right > .runtimer:not([hidden]) { display: grid !important; grid-template-columns: minmax(0, auto) max-content; column-gap: 6px; flex: 0 1 auto; min-width: auto; max-width: 150px; overflow: visible; }      /* a grid, so the least it needs is the time alone */
+  .runtimer .rt-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* A slide's words standing in for a picture the app could not give (14 December): many lines are written smaller so they
+   fit the box, and what still does not fit is cut at the bottom, never at the top. */
+.thumb .sl-words { align-items: safe center; }
+.thumb .sl-words.sl-w2 { font-size: 4.3cqw; }
+.thumb .sl-words.sl-w3 { font-size: 3.1cqw; }
+
+/* The open video handle on a phone (PROPOSED 14 December, from the app's test of the page): with all its rows it left the
+   slides about one row tall. On a phone it leaves out Gone and Length (the line above the handle already shows where the
+   video is) and, on the remote page, Volume (set at the computer). ?phonevid=full shows every row, as before. */
+@media (max-width: 720px) {
+  body:not(.phonevid-full) .program .vd-pre .vd-line { display: none; }
+  body.rm-page:not(.phonevid-full) .program .vd-pre .vd-row:has(> input[data-i="soundLevel"]) { display: none; }
+}
