@@ -729,10 +729,8 @@ mod tests {
             (Language::Russian, "ru", ["Малый зал", "Зал молодёжного служения, нижний этаж"]),
             (Language::German, "de", ["Jugendraum", "Gemeinschaftsraum im Untergeschoss (Süd)"]),
         ];
-        let (https, http) = (
-            open("https://192.168.11.50:4316/join/K7M2-Q9XW"),
-            open("http://192.168.11.50:4316/join/K7M2-Q9XW"),
-        );
+        let (https, http) =
+            (open("https://192.168.11.50:4316/join/K7M2-Q9XW"), open("http://192.168.11.50:4316/join/K7M2-Q9XW"));
         let states: [(&str, &RoomDoor, Option<&str>); 5] = [
             ("ready-warning", &https, None),
             ("ready", &http, None),

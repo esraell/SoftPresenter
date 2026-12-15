@@ -1192,8 +1192,7 @@ mod tests {
                 unreachable!()
             };
             let state = WaitingState::Ready { code, what_to_do, address: address.to_owned(), wifi, warning };
-            let words =
-                WaitingWords { name: "Hall".to_owned(), lamp: "Ready".to_owned(), state, last_modules: 37 };
+            let words = WaitingWords { name: "Hall".to_owned(), lamp: "Ready".to_owned(), state, last_modules: 37 };
             let laid = waiting_laid(&words, w, h);
             let line = laid.texts.iter().find(|text| text.part == WaitingPart::Address).expect("the address");
             println!("{w}x{h}: the address at {:.3}, {:.0} px wide", line.size, line.right - line.left);

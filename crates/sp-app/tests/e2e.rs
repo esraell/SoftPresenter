@@ -8726,7 +8726,11 @@ fn the_rooms_waiting_screen_is_in_the_window_and_never_goes_out_on_ndi_or_deckli
         let ids: std::collections::BTreeSet<&str> = sent.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids.len(), 2, "{when}: NDI and DeckLink were both sent pictures: {sent:?}{}", run.context());
         let brightest = sent.iter().map(|(_, mean)| *mean).fold(0.0, f64::max);
-        assert!(brightest < 40.0, "{when}: a picture sent out was {brightest:.1} bright where the card is{}", run.context());
+        assert!(
+            brightest < 40.0,
+            "{when}: a picture sent out was {brightest:.1} bright where the card is{}",
+            run.context()
+        );
     };
     sent_rests_on(&run, 0, "with nothing on the screens");
     dark(&sent_pictures(&run.log()), "with nothing on the screens");
