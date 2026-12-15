@@ -8673,6 +8673,75 @@ fn in_a_screens_only_copy_a_phone_joins_the_room_only_while_the_screens_are_clea
     again.quit().assert_clean(&run);
 }
 
+/// The room's waiting screen holds the code a phone joins by, so it never leaves the room. In a
+/// screens-only copy with the room's screen in a window, a livestream on a (pretend) DeckLink
+/// output and a screen on a stand-in for NDI, the window's picture has the waiting screen (here
+/// the attaching one, by its testing aid: a light band on the right) and no picture sent to
+/// DeckLink or NDI ever has: not at rest, and not in the steps of the fades as a slide comes
+/// on and goes off again. (`SOFTPRESENTER_NDI_SAMPLE` names a part of the band no words are on.)
+#[test]
+fn the_rooms_waiting_screen_is_in_the_window_and_never_goes_out_on_ndi_or_decklink() {
+    let name = "the_rooms_waiting_screen_is_in_the_window_and_never_goes_out_on_ndi_or_decklink";
+    let Some(run) = Run::new(name) else { return };
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e21","name":"Room","output":"window"},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22","name":"Stream",
+         "output":{"decklink":{"device":"Pretend DeckLink (1)","mode":"1080p29.97"}}}]}"#;
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture (the window's)
+    // once something is on it, which the waiting screen is.
+    let on_screen = run.file("on-screen.png");
+    let copy = run.start_with(
+        &["--screens-only"],
+        &[
+            ("SOFTPRESENTER_ROOM_ATTACH", "482917"),
+            ("SOFTPRESENTER_PRETEND_DECKLINK", "1"),
+            ("SOFTPRESENTER_NDI", "Watched"),
+            ("SOFTPRESENTER_PRETEND_NDI", "2"),
+            ("SOFTPRESENTER_NDI_SAMPLE", "1000,600,800,250"),
+            ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+            ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "0"),
+        ],
+    );
+    wait_for_log(&run, 0, "The waiting screen: attaching", Duration::from_secs(60));
+    let began = Instant::now();
+    while !copy.ok(&["screens"]).text.contains("Stream: Playing") {
+        assert!(began.elapsed() < Duration::from_secs(20), "the DeckLink output didn't start{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The window has it: the band is light, the left half dark.
+    let began = Instant::now();
+    while !on_screen.exists() {
+        assert!(began.elapsed() < Duration::from_secs(60), "no picture of the window was saved{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let shown = image::open(&on_screen).expect("the picture of the window").to_rgb8();
+    let (band, left) = (shown.get_pixel(1400, 700).0, shown.get_pixel(300, 100).0);
+    assert!(band.iter().all(|part| *part > 200), "the window's band is {band:?}{}", run.context());
+    assert!(left.iter().all(|part| *part < 60), "the window's left half is {left:?}{}", run.context());
+    // What goes out, at rest: black where the window has the band.
+    let dark = |sent: &[(String, f64)], when: &str| {
+        let ids: std::collections::BTreeSet<&str> = sent.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids.len(), 2, "{when}: NDI and DeckLink were both sent pictures: {sent:?}{}", run.context());
+        let brightest = sent.iter().map(|(_, mean)| *mean).fold(0.0, f64::max);
+        assert!(brightest < 40.0, "{when}: a picture sent out was {brightest:.1} bright in the band{}", run.context());
+    };
+    sent_rests_on(&run, 0, "with nothing on the screens");
+    dark(&sent_pictures(&run.log()), "with nothing on the screens");
+    // A slide comes on by a fade and goes off by one: no step of either has the band.
+    copy.ok(&["song", "new", "Quiet", "--words", "[Verse 1]\n."]);
+    let from = run.log().len();
+    copy.ok(&["go", "Quiet"]);
+    sent_rests_on(&run, from, "with a slide on");
+    let from = run.log().len();
+    copy.ok(&["clear"]);
+    sent_rests_on(&run, from, "cleared again");
+    dark(&sent_pictures(&run.log()), "through a slide coming on and going off");
+    copy.quit().assert_clean(&run);
+}
+
 /// A screens-only copy paints nothing for the phone pages' live preview: it is the audience
 /// window's own picture, copied small as each is painted. A page signed in is sent the red
 /// picture shown, then the blue one after it; and the picture of the slide on screen, which a

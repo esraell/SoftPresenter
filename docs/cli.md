@@ -1342,7 +1342,8 @@ nobody at the computer.
   phone to scan. It shows the next code as soon as a phone has joined. With Remote Control off or
   listening on this computer only, or with no code drawn, it says that phone control is off;
   with no address on a network, that there is no network. Whatever is put on the screens takes
-  its place until they are cleared. A copy started without `--screens-only` never shows it.
+  its place until they are cleared. A copy started without `--screens-only` never shows it, and
+  a screen sent over NDI or to a DeckLink output never has it.
 - It can't be used with `--capture-home`, which saves a picture of the window it doesn't open.
 
 ## VoxLive
