@@ -99,7 +99,7 @@ impl crate::App {
     /// Carries out a request from an AI assistant (`sp mcp`), once the switches and the policy
     /// allow it: with `check`, only says whether they would. Files are closed while it runs, as
     /// for a remote page. The log has the tool and the outcome, never the command's words.
-    pub(crate) fn mcp_control(&mut self, el: &winit::event_loop::ActiveEventLoop, incoming: Incoming) {
+    pub(crate) fn mcp_control(&mut self, el: &dyn crate::host::Host, incoming: Incoming) {
         let Incoming { request, reply } = incoming;
         let call: McpCall = request.mcp.clone().unwrap_or_default();
         let tool = shown_tool(&call.tool);

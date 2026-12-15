@@ -44,6 +44,7 @@ mod followed;
 mod free_songbooks;
 mod free_songbooks_cli;
 mod home;
+mod host;
 mod i18n;
 mod icons;
 mod images;
@@ -149,6 +150,8 @@ use std::collections::HashMap;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+
+use host::{Host, LoopWaker};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
@@ -2853,6 +2856,15 @@ fn memory_hints_words(hints: &wgpu::MemoryHints) -> String {
     }
 }
 
+/// The displays the window library lists, and the main one; none where no window library runs
+/// the app (`host`).
+fn monitors_of(el: &dyn Host) -> (Vec<winit::monitor::MonitorHandle>, Option<winit::monitor::MonitorHandle>) {
+    match el.windows() {
+        Some(el) => (el.available_monitors().collect(), el.primary_monitor()),
+        None => (Vec::new(), None),
+    }
+}
+
 /// Makes the surface a window is drawn on and gives it to the output thread. False (with the
 /// reason in the notices) when it can't be made.
 fn add_surface(
@@ -3537,7 +3549,7 @@ struct App {
     last_sung: std::cell::Cell<Option<(u64, usize, Option<end_mark::Last>)>>,
     options: Options,
     /// Wakes the event loop from other threads (the output thread, for a new live preview).
-    waker: Option<winit::event_loop::EventLoopProxy<AppEvent>>,
+    waker: Option<LoopWaker>,
     /// Song packs written or read on threads of their own report here.
     pack_tx: std::sync::mpsc::Sender<PackJob>,
     pack_rx: std::sync::mpsc::Receiver<PackJob>,
@@ -3885,7 +3897,7 @@ impl App {
     /// picture is drawn into it first, here and now, so that it appears with the app in it. It
     /// is shown whether or not that drawing reached it (a surface whose set-up was lost, say):
     /// then the drawing asked for below fills it a moment later. Nothing to do elsewhere.
-    fn show_home_window(&mut self, el: &ActiveEventLoop) {
+    fn show_home_window(&mut self, el: &dyn Host) {
         if !cfg!(windows) {
             return;
         }
@@ -3893,7 +3905,8 @@ impl App {
         else {
             return;
         };
-        self.window_event(el, id, WindowEvent::RedrawRequested);
+        let Some(el) = el.windows() else { return };
+        self.window_told(el, id, WindowEvent::RedrawRequested);
         if let Some(running) = self.running.as_ref()
             && let Some(window) = running.home_window.window()
         {
@@ -4001,16 +4014,18 @@ impl App {
         Ok(home_window)
     }
 
-    fn start(&mut self, el: &ActiveEventLoop) -> Result<Option<Running>, String> {
+    fn start(&mut self, el: &dyn Host) -> Result<Option<Running>, String> {
         // Keep an output window separate from the operator's window on macOS.
         #[cfg(target_os = "macos")]
         {
             use winit::platform::macos::ActiveEventLoopExtMacOS;
-            el.set_allows_automatic_window_tabbing(false);
+            if let Some(el) = el.windows() {
+                el.set_allows_automatic_window_tabbing(false);
+            }
         }
         start_steps::mark("event loop started");
-        let monitors: Vec<_> = el.available_monitors().collect();
-        let displays = display_list(monitors.iter().cloned(), el.primary_monitor());
+        let (monitors, primary) = monitors_of(el);
+        let displays = display_list(monitors.iter().cloned(), primary.clone());
         start_steps::mark("displays listed");
         if self.options.list_displays {
             for d in &displays {
@@ -4021,7 +4036,10 @@ impl App {
         }
 
         // A screens-only copy opens no window of its own (`screens_only`): only the screens'.
-        let home_window = if screens_only::on() { None } else { Some(self.open_home_window(el, &monitors)?) };
+        let home_window = match el.windows() {
+            Some(el) if !screens_only::on() => Some(self.open_home_window(el, &monitors)?),
+            _ => None,
+        };
         if home_window.is_none() {
             applog::event("start", "screens only: no window of SoftPresenter's own, only the screens");
         }
@@ -4045,7 +4063,7 @@ impl App {
         }
         // Nobody works at a screens-only copy's displays: every one is a screen's.
         let operator = match &home_window {
-            Some(window) => operator_displays(&monitors, window.current_monitor(), el.primary_monitor()),
+            Some(window) => operator_displays(&monitors, window.current_monitor(), primary),
             None => displays::NO_OPERATOR.to_vec(),
         };
 
@@ -7139,7 +7157,7 @@ impl App {
     /// screens up to date at once.
     fn run_control(
         &mut self,
-        el: &ActiveEventLoop,
+        el: &dyn Host,
         args: &[String],
         from: Option<&str>,
         wait_for_audio: bool,
@@ -7182,7 +7200,7 @@ impl App {
     /// awake): after a command that changes nothing shown (`control::redraws_after`), a new
     /// preview picture or the DeckLink cards found changing, nothing else asks for a drawing,
     /// and the notice would wait for the clock's.
-    fn sync_screens_and_show_notices(&mut self, el: &ActiveEventLoop) {
+    fn sync_screens_and_show_notices(&mut self, el: &dyn Host) {
         let said = self.running.as_ref().map(|running| running.home_state.notices.mark());
         self.sync_screens(el);
         if let Some(running) = self.running.as_ref()
@@ -12585,7 +12603,7 @@ impl App {
 
     /// Looks at the displays when it is time (see `DISPLAYS_LOOK_EVERY`), and says when it will
     /// be time again.
-    fn look_at_displays(&mut self, el: &ActiveEventLoop) -> Option<Instant> {
+    fn look_at_displays(&mut self, el: &dyn Host) -> Option<Instant> {
         let due = self.running.as_ref()?.displays_look_at;
         if due > Instant::now() {
             return Some(due);
@@ -12691,7 +12709,7 @@ impl App {
     /// displays connected now: opens, moves and closes windows, starts, renames and stops NDI,
     /// and says what each screen is doing. Cheap when nothing has changed, so it runs every
     /// frame and notices a display being plugged in or out.
-    fn sync_screens(&mut self, el: &ActiveEventLoop) {
+    fn sync_screens(&mut self, el: &dyn Host) {
         if self.stopping_output.is_some() {
             return;
         }
@@ -12736,19 +12754,19 @@ impl App {
         // list of displays is cheap to ask for and is looked at every time, so one plugged in or
         // out is seen at once; the rest (each display's name and size, which display the window
         // is on) costs more and is asked again only when that list changes, or after a second.
-        let monitors: Vec<_> = el.available_monitors().collect();
+        let (monitors, primary) = monitors_of(el);
         let fresh = running
             .displays_seen
             .as_ref()
             .is_some_and(|seen| seen.monitors == monitors && seen.at.elapsed() < DisplaysSeen::KEPT_FOR);
         if !fresh {
-            let displays = display_list(monitors.iter().cloned(), el.primary_monitor());
+            let displays = display_list(monitors.iter().cloned(), primary.clone());
             // Nobody works at a screens-only copy's displays (`screens_only`): every one is a screen's.
             let operator = match running.home_window.window() {
-                Some(window) => operator_displays(&monitors, window.current_monitor(), el.primary_monitor()),
+                Some(window) => operator_displays(&monitors, window.current_monitor(), primary.clone()),
                 None => displays::NO_OPERATOR.to_vec(),
             };
-            running.display_facts = display_facts(&monitors, el.primary_monitor().as_ref());
+            running.display_facts = display_facts(&monitors, primary.as_ref());
             running.displays_seen =
                 Some(DisplaysSeen { at: Instant::now(), monitors: monitors.clone(), displays, operator });
         }
@@ -13068,7 +13086,9 @@ impl App {
                 attrs
             };
             let attrs = if quiet { attrs.with_active(false) } else { attrs };
-            let window = match el.create_window(attrs) {
+            // (Only the window library opens windows: see `host`.)
+            let Some(windows) = el.windows() else { continue };
+            let window = match windows.create_window(attrs) {
                 Ok(window) => Arc::new(window),
                 Err(e) => {
                     home_state.notices.lasting_trouble(i18n::tf(
@@ -15174,7 +15194,7 @@ impl App {
     }
 
     /// Carries out a choice from the menu bar.
-    fn menu_action(&mut self, el: &ActiveEventLoop, action: menubar::Action) {
+    fn menu_action(&mut self, el: &dyn Host, action: menubar::Action) {
         use menubar::Action as A;
         reports::stats::feature_of(&action);
         if action == A::Quit {
@@ -15935,7 +15955,7 @@ impl App {
     /// Windows is ending the session (a log-off, a restart, a shut-down): it asked the operator's
     /// window to close, and may end the program as soon as this returns, so everything the app's
     /// Quit does is done now (`leave_at_once`), then the loop is told to end.
-    fn leave_for_session_end(&mut self, el: &ActiveEventLoop) {
+    fn leave_for_session_end(&mut self, el: &dyn Host) {
         let late = sp_winapi::session_end_late();
         applog::event(
             "quit",
@@ -15961,7 +15981,7 @@ impl App {
         el.exit();
     }
 
-    fn quit(&mut self, el: &ActiveEventLoop) {
+    fn quit(&mut self, el: &dyn Host) {
         if self.quitting.is_none() {
             self.begin_quit();
         }
@@ -16053,7 +16073,7 @@ impl App {
     /// chosen in it (`commands`), then the requests it and the commands left, the screens kept in
     /// step, and the rest. A screens-only copy has no window: this is done without one
     /// (`windowless_pass`), whenever it would have been drawn.
-    fn work_pass(&mut self, el: &ActiveEventLoop, commands: Vec<Command>) {
+    fn work_pass(&mut self, el: &dyn Host, commands: Vec<Command>) {
         self.apply(commands);
         // Testing aid: drag files over the window (SOFTPRESENTER_HOVER, kept there, for a
         // picture of where they would land) or drop them on it a few frames after they
@@ -16081,7 +16101,7 @@ impl App {
                 frame.checked_sub(6).filter(|n| n % 4 == 0).and_then(|n| ids.split(',').nth((n / 4) as usize))
             {
                 eprintln!("menu {id}");
-                self.user_event(el, AppEvent::Menu(id.to_owned()));
+                self.event(el, AppEvent::Menu(id.to_owned()));
             }
         }
         // Testing aid: SOFTPRESENTER_EDIT=props or =stage opens the Edit view on the
@@ -16206,7 +16226,7 @@ impl App {
     /// stops there: the Next line, the playlists' song titles, the history) and the work its
     /// drawing sets going (`work_pass`) are done, at most once a frame, as a drawn window's are.
     /// Not while the screens are closing, as a drawing isn't.
-    fn windowless_pass(&mut self, el: &ActiveEventLoop) {
+    fn windowless_pass(&mut self, el: &dyn Host) {
         let Some(running) = self.running.as_mut() else { return };
         if running.home_window.window().is_some() || self.stopping_output.is_some() {
             return;
@@ -16222,8 +16242,9 @@ impl App {
     }
 }
 
-impl ApplicationHandler<AppEvent> for App {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
+impl App {
+    /// The loop has started: opens the windows and starts everything (once).
+    fn started(&mut self, el: &dyn Host) {
         if self.running.is_some() {
             return;
         }
@@ -16387,9 +16408,12 @@ impl ApplicationHandler<AppEvent> for App {
                 running.home_state.actions_to_run.extend(startup);
                 // A display asked for on the command line takes the first screen, this run only.
                 if let Some(index) = self.options.output_display
-                    && let Some(display) = display_list(el.available_monitors(), el.primary_monitor())
-                        .into_iter()
-                        .find(|d| d.index == index)
+                    && let Some(display) = {
+                        let (monitors, primary) = monitors_of(el);
+                        display_list(monitors.into_iter(), primary)
+                    }
+                    .into_iter()
+                    .find(|d| d.index == index)
                     && let Some(first) = running.home_state.screens.first_mut()
                 {
                     first.go_to(screens::Output::Display(display.name));
@@ -16495,7 +16519,8 @@ impl ApplicationHandler<AppEvent> for App {
         }
     }
 
-    fn new_events(&mut self, _el: &ActiveEventLoop, cause: winit::event::StartCause) {
+    /// The loop woke, and why.
+    fn woke(&mut self, cause: winit::event::StartCause) {
         let by_clock = matches!(cause, winit::event::StartCause::ResumeTimeReached { .. });
         // Woken before the time it set: unless an event comes before the loop waits again,
         // nothing has happened (`about_to_wait`).
@@ -16510,7 +16535,8 @@ impl ApplicationHandler<AppEvent> for App {
         }
     }
 
-    fn user_event(&mut self, el: &ActiveEventLoop, event: AppEvent) {
+    /// Something another thread handed the loop.
+    fn event(&mut self, el: &dyn Host, event: AppEvent) {
         let _busy = reports::stats::BusyGuard::new(reports::stats::Who::Ui);
         let _stall = stall::busy();
         self.woke_for_nothing = false;
@@ -16657,8 +16683,8 @@ impl ApplicationHandler<AppEvent> for App {
                 // Dock), many times in a service: when every display's id, frame and scale, and
                 // each screen's window, are as they were, nothing is read again or redone.
                 if let Some(running) = self.running.as_mut() {
-                    let monitors: Vec<_> = el.available_monitors().collect();
-                    let now = display_facts(&monitors, el.primary_monitor().as_ref());
+                    let (monitors, primary) = monitors_of(el);
+                    let now = display_facts(&monitors, primary.as_ref());
                     let windows: Vec<displays::WindowSpot> = running
                         .screen_windows
                         .iter()
@@ -16761,7 +16787,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn window_told(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let _busy = reports::stats::BusyGuard::new(reports::stats::Who::Ui);
         let _stall = stall::busy();
         self.woke_for_nothing = false;
@@ -17098,7 +17124,7 @@ impl ApplicationHandler<AppEvent> for App {
     /// caught (see `leave_at_once`). Once the app has left (its Quit, or the system ending it), a
     /// settings change made since (an `sp` command answered on the way out) is still handed over
     /// and written, every time.
-    fn exiting(&mut self, _el: &ActiveEventLoop) {
+    fn leaving(&mut self) {
         // The copies of pictures no longer the backdrop go now; a backdrop not kept past the
         // quit goes with them.
         let kept = self.running.as_ref().and_then(|r| backdrop::at_next_start(r.home_state.backdrop.clone()));
@@ -17119,7 +17145,9 @@ impl ApplicationHandler<AppEvent> for App {
         finish_replies();
     }
 
-    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+    /// The pass the loop makes before it sleeps: what is due is done, and the loop is told how
+    /// long it may sleep.
+    fn pass(&mut self, el: &dyn Host) {
         // Woken before its time, and no event came (see `WAKES_FOR_NOTHING_SLEPT_THROUGH`):
         // nothing has changed and nothing is due, so the loop sleeps on to the time it set at
         // its last pass, which the window library keeps, without making this one.
@@ -17349,6 +17377,33 @@ impl ApplicationHandler<AppEvent> for App {
             }
             None => el.set_control_flow(ControlFlow::Wait),
         }
+    }
+}
+
+/// The window library's loop runs the app's passes (see `host`).
+impl ApplicationHandler<AppEvent> for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        self.started(el);
+    }
+
+    fn new_events(&mut self, _el: &ActiveEventLoop, cause: winit::event::StartCause) {
+        self.woke(cause);
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: AppEvent) {
+        self.event(el, event);
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        self.window_told(el, id, event);
+    }
+
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.leaving();
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.pass(el);
     }
 }
 
@@ -17884,10 +17939,12 @@ fn main() -> ExitCode {
         }
     };
     event_loop.set_control_flow(ControlFlow::Wait);
+    // How every other thread wakes the loop (see `host`).
+    let waker = LoopWaker::Windows(event_loop.create_proxy());
     // A menu bar choice wakes the event loop with the item's id.
     #[cfg(target_os = "macos")]
     {
-        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        let proxy = std::sync::Mutex::new(waker.clone());
         muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
             if let Ok(proxy) = proxy.lock() {
                 let _ = proxy.send_event(AppEvent::Menu(event.id().as_ref().to_owned()));
@@ -17928,7 +17985,7 @@ fn main() -> ExitCode {
     let control: std::sync::Arc<std::sync::Mutex<Option<control::Listening>>> = std::sync::Arc::default();
     {
         let kept = control.clone();
-        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        let proxy = std::sync::Mutex::new(waker.clone());
         let set_up = std::thread::Builder::new().name("control setup".to_owned()).spawn(move || {
             let started = Instant::now();
             match control::listen(move |incoming| {
@@ -17959,7 +18016,7 @@ fn main() -> ExitCode {
         if options.list_displays { song_report::History::default() } else { song_report::History::at_start() };
     // The backdrop's picture, read, wakes it the same way.
     let backdrop_reader = {
-        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        let proxy = std::sync::Mutex::new(waker.clone());
         backdrop::Reader::new(move || {
             if let Ok(proxy) = proxy.lock() {
                 let _ = proxy.send_event(AppEvent::MediaRead);
@@ -17968,7 +18025,7 @@ fn main() -> ExitCode {
     };
     // A picture read on a reader's thread wakes the window's thread to take it in.
     let bin_pictures = {
-        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        let proxy = std::sync::Mutex::new(waker.clone());
         bin_pictures::BinPictures::new(move || {
             if let Ok(proxy) = proxy.lock() {
                 let _ = proxy.send_event(AppEvent::MediaRead);
@@ -17977,7 +18034,7 @@ fn main() -> ExitCode {
     };
     start_steps::mark("picture readers started");
     let voxlive = {
-        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        let proxy = std::sync::Mutex::new(waker.clone());
         voxlive::Client::new(Arc::new(move || {
             if let Ok(proxy) = proxy.lock() {
                 let _ = proxy.send_event(AppEvent::VoxLive);
@@ -17986,7 +18043,7 @@ fn main() -> ExitCode {
     };
     start_steps::mark("voxlive client made");
     let canva = {
-        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        let proxy = std::sync::Mutex::new(waker.clone());
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             if let Ok(proxy) = proxy.lock() {
                 let _ = proxy.send_event(AppEvent::Canva);
@@ -17997,7 +18054,7 @@ fn main() -> ExitCode {
     start_steps::mark("canva client made");
     // A file window's answer comes back through the event loop.
     let dialogs = {
-        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        let proxy = std::sync::Mutex::new(waker.clone());
         let deliver: dialogs::Deliver = Arc::new(move |answered| {
             if let Ok(proxy) = proxy.lock() {
                 let _ = proxy.send_event(AppEvent::Dialog(answered));
@@ -18010,7 +18067,7 @@ fn main() -> ExitCode {
     let quiet_run = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
     let mut app = App {
         options,
-        waker: Some(event_loop.create_proxy()),
+        waker: Some(waker.clone()),
         pack_tx,
         pack_rx,
         bible_tx,
@@ -18109,7 +18166,7 @@ fn main() -> ExitCode {
         announcement_not_started: None,
         stamps,
         writer: {
-            let proxy = event_loop.create_proxy();
+            let proxy = waker.clone();
             writer::Writer::start(move || {
                 let _ = proxy.send_event(AppEvent::Saved);
             })

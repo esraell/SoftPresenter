@@ -134,7 +134,7 @@ impl Route {
 struct BundleHandOver {
     tx: std::sync::mpsc::Sender<PackJob>,
     key: PathBuf,
-    waker: Option<winit::event_loop::EventLoopProxy<AppEvent>>,
+    waker: Option<crate::host::LoopWaker>,
     /// Where the bundle is opened; it goes when the bundle came to nothing.
     staging: PathBuf,
     name: String,
