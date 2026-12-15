@@ -5793,6 +5793,32 @@ fn a_message_put_on_while_the_screens_start_over_stays_and_the_slide_taken_off_s
     assert_clean_but_for_panics(&copy.quit(), &run, 2);
 }
 
+#[test]
+fn status_shows_the_stage_message_until_it_is_cleared() {
+    let Some(run) = Run::new("status_shows_the_stage_message_until_it_is_cleared") else { return };
+    let copy = run.start(&[]);
+    let status_text = || {
+        let mut command = run.program();
+        command.arg("status");
+        let (status, stdout, stderr, _) = run_to_end(command, None, COMMAND_WITHIN);
+        assert!(status.is_some_and(|status| status.success()), "sp status: {stdout} {stderr}");
+        stdout
+    };
+    let assert_absent = || {
+        assert!(copy.status().get("stage_message").is_none());
+        assert!(!status_text().lines().any(|line| line.starts_with("Stage message:")));
+    };
+    assert_absent();
+    copy.ok(&["stage", "message", "Two minutes\\nThen the sermon"]);
+    let data = copy.status();
+    assert_eq!(data["stage_message"], "Two minutes\nThen the sermon");
+    assert_eq!(data["message"], Value::Null, "the audience message is separate");
+    assert!(status_text().lines().any(|line| line == "Stage message: Two minutes / Then the sermon"));
+    copy.ok(&["stage", "message", "clear"]);
+    assert_absent();
+    copy.quit().assert_clean(&run);
+}
+
 /// A take-off leaves the stage its countdown: a stage screen on NDI whose layout shows the
 /// timer shows it before the slide is taken off and after. (The timers reach the screens with
 /// the props and messages, which a take-off removes; the window sends them again only when
@@ -8050,7 +8076,17 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     copy.ok(&["remote", "port", &port.to_string()]);
     let on = copy.ok(&["remote", "on"]);
     assert_eq!(on.data["on"], true, "{on:?}");
-    assert_eq!(on.data["address_by_ip"], format!("https://127.0.0.1:{port}"), "a quiet copy listens on 127.0.0.1");
+    assert_eq!(on.data["address"], format!("https://127.0.0.1:{port}"), "a quiet copy listens on 127.0.0.1");
+    assert_eq!(on.data["address_by_ip"], Value::Null);
+    copy.ok(&["message", "new", "Welcome", "Welcome to the service"]);
+    copy.ok(&["message", "show", "--text", "Please take a seat"]);
+    let messages = copy.ok(&["messages"]).data;
+    let messages_list = messages.as_array().expect("the messages list");
+    for (words, quick) in [("Welcome to the service", false), ("Please take a seat", true)] {
+        let message = messages_list.iter().find(|message| message["text"] == words).expect("the message");
+        assert_eq!(message["quick"], quick, "{message}");
+        assert_eq!(message["showing"], quick, "{message}");
+    }
     let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
     let page = remote::Page::new(port, certificate);
     let origin = page.origin();
@@ -8094,6 +8130,7 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     for part in ["app", "live", "playlist", "playlists", "library", "bin", "audio", "timers", "messages", "props"] {
         assert!(snapshot["parts"].get(part).is_some(), "the snapshot has {part}: {snapshot}");
     }
+    assert_eq!(snapshot["parts"]["messages"], messages);
     assert_eq!(snapshot["you"]["role"], "control", "{snapshot}");
     page.send(&mut socket, serde_json::json!({"type": "command", "id": 7, "args": ["go", "Sample song", "2"]}));
     // Its reply, and the change it made to what is on screen, in whichever order they come.
@@ -8668,8 +8705,14 @@ fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
     assert_eq!(first_two, [NETWORK, "Remote Control is off."], "{}", kept_off.text);
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
     copy.ok(&["remote", "port", &port.to_string()]);
-    let on = copy.ok(&["remote", "on"]);
-    assert_eq!(on.data["address_by_ip"], format!("https://127.0.0.1:{port}"), "{on:?}");
+    copy.ok(&["remote", "on"]);
+    let on = copy.ok(&["remote", "status"]);
+    assert_eq!(on.data["listen"], "this-computer", "{on:?}");
+    assert_eq!(on.data["address"], format!("https://127.0.0.1:{port}"), "{on:?}");
+    assert_eq!(on.data["address_by_ip"], Value::Null);
+    assert!(on.text.lines().any(|line| line == THIS_COMPUTER), "{}", on.text);
+    assert!(on.text.contains(&format!("Remote Control is on: open https://127.0.0.1:{port}")), "{}", on.text);
+    assert!(!on.text.contains("By address"), "{}", on.text);
     let settings = || -> Value {
         let text = std::fs::read_to_string(run.data.join("remote").join("settings.json")).expect("the settings");
         serde_json::from_str(&text).expect("JSON")
@@ -8731,11 +8774,12 @@ fn remote_listen_this_computer_is_kept_and_disconnects_the_pages() {
     assert_eq!(again.data["address"], format!("https://127.0.0.1:{port}"), "{again:?}");
     assert_eq!(again.data["address_by_ip"], Value::Null);
 
-    // Back to every network: nobody connected, so nobody to tell of.
+    // Keep the choice of every network again. The running quiet copy still listens here.
     let back = copy.ok(&["remote", "listen", "network"]);
-    assert_eq!(back.text.lines().next(), Some(NETWORK), "{}", back.text);
-    assert_eq!(back.data["listen"], "network");
-    assert_eq!(back.data["address_by_ip"], format!("https://127.0.0.1:{port}"), "a quiet copy listens on 127.0.0.1");
+    assert_eq!(back.text.lines().next(), Some(THIS_COMPUTER), "{}", back.text);
+    assert_eq!(back.data["listen"], "this-computer");
+    assert_eq!(back.data["address"], format!("https://127.0.0.1:{port}"));
+    assert_eq!(back.data["address_by_ip"], Value::Null);
     assert_eq!(settings().get("this_computer_only"), None);
     copy.ok(&["remote", "off"]);
     copy.quit().assert_clean(&run);

@@ -4033,8 +4033,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   set ITEM scaling=… loop=…`, `stage message TEXT|clear`, `stage layout SCREEN LAYOUT`, `stage
   objects LAYOUT`, `stage picture LAYOUT main|SCREEN|off` (a picture of an audience screen on a
   stage layout), `stage frame LAYOUT OBJECT x= y= w= h=`, and `test bars|grid|white|off`. `sp status` also says what is on the Announcements layer, the media
-  playlist playing, the timers running, the audio, the playlist and item open, the continuous
-  playlist, Identify and the main theme; `timers`, `messages`, `props` and `macros` list each
+  playlist playing, the stage message while it is up, the timers running, the audio, the playlist
+  and item open, the continuous playlist, Identify and the main theme; `timers`, `messages`, `props` and `macros` list each
   with its state, and `slide SONG N` and `slides` show what a slide sets for itself (off, label,
   hot key, transition, template, actions, notes).
 - Reading a playlist from the command line, for a script or a control page: `slides item N [in

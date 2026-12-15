@@ -703,7 +703,8 @@ A countdown to a time of day also has a localised `description` with the target 
 computer's 12- or 24-hour format.
 
 **`messages`**, **`props`**, **`macros`** — as `sp messages|props|macros --json` give them
-(which is on screen included).
+(which is on screen included). Each message has a Boolean `quick` field. It is `true` for the
+message used by the typing field and `message show --text` and `false` for saved messages.
 
 **`screens`** — `{"screens": [ … as sp screens --json (each with `"kind": "audience|stage"`), each with "tone": "good|trouble" ],
 "audience_on", "stage_on", "identify"}`. `doing` is the screen's status in words.

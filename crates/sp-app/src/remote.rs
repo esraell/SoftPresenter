@@ -175,8 +175,7 @@ pub struct Remote {
     /// ([`bind_address`]). Where it listens is decided each time it is switched on, from this
     /// and what is kept then.
     quiet: bool,
-    /// The server running was switched on to listen on this computer only, as chosen then: the
-    /// address to open is `https://127.0.0.1:PORT`, and no other.
+    /// The listening option chosen when the current server was switched on.
     here_only: bool,
     /// The responder announcing Remote Control on the network, while it listens there, kept
     /// across a restart ([`announce`]). Above `running`, so that dropped as the app ends, the
@@ -309,10 +308,10 @@ impl Remote {
         self.saved().is_some_and(|saved| saved.this_computer_only)
     }
 
-    /// Whether it listens on this computer only, as the operator is told: while on, what runs
-    /// (the choice it was switched on with); while off, the choice kept.
+    /// Whether it listens on this computer only, as the operator is told: while on, the
+    /// address it bound; while off, the choice kept.
     pub fn listens_here(&self) -> bool {
-        if self.is_on() { self.here_only } else { self.this_computer_only() }
+        self.running.as_ref().map_or_else(|| self.this_computer_only(), |running| running.local.ip().is_loopback())
     }
 
     /// Something happened that may have changed the state pages are sent: an event came to the
@@ -347,7 +346,7 @@ impl Remote {
     /// computer has listening on `[::1]` at that port.
     pub fn address(&self) -> Option<String> {
         let running = self.running.as_ref()?;
-        if self.here_only {
+        if running.local.ip().is_loopback() {
             return Some(format!("https://{}", running.local));
         }
         match &self.local_name {
@@ -360,7 +359,7 @@ impl Remote {
     /// certificate doesn't name it. None while it listens on this computer only: no other
     /// device could open it.
     pub fn address_by_ip(&self) -> Option<String> {
-        let running = self.running.as_ref().filter(|_| !self.here_only)?;
+        let running = self.running.as_ref().filter(|running| !running.local.ip().is_loopback())?;
         let ip = lan_address().unwrap_or(running.local.ip());
         Some(match ip {
             IpAddr::V4(v4) => format!("https://{v4}:{}", running.local.port()),
@@ -653,7 +652,7 @@ impl Remote {
             _ => return Err(LISTEN_USAGE.to_owned()),
         };
         let disconnected = self.set_this_computer_only(only, bridge)?;
-        Ok(listen_said(only, disconnected))
+        Ok(listen_said(self.listens_here(), disconnected))
     }
 
     /// Sets a new password, hashed on a thread of its own; every device is forgotten (and its
@@ -1910,7 +1909,8 @@ mod tests {
         let mut trial = Trial::new("listen-here");
         trial.on();
         assert!(!trial.remote.this_computer_only());
-        assert!(trial.remote.address_by_ip().is_some(), "an address as figures for other devices too");
+        assert_eq!(trial.remote.address(), trial.here(), "a quiet copy offers its loopback address");
+        assert_eq!(trial.remote.address_by_ip(), None, "no second address in a quiet copy");
         let before = trial.remote.shared().cloned().expect("on");
 
         assert_eq!(trial.listen(&["this-computer"]), Ok(THIS_COMPUTER.to_owned()));
@@ -1956,7 +1956,7 @@ mod tests {
         assert_eq!(trial.remote.address(), trial.here());
         let here = trial.remote.shared().cloned().expect("on");
 
-        assert_eq!(trial.listen(&["network"]), Ok(NETWORK.to_owned()));
+        assert_eq!(trial.listen(&["network"]), Ok(THIS_COMPUTER.to_owned()));
         assert!(!trial.remote.this_computer_only());
         assert!(trial.remote.shared().is_some_and(|now| !Arc::ptr_eq(now, &here)), "the server didn't start again");
         // Started again for every network: 0.0.0.0 in a copy that isn't quiet. This trial is
@@ -1965,7 +1965,8 @@ mod tests {
         assert!(!trial.remote.here_only);
         assert_eq!(listen_on(trial.remote.here_only, false), EVERY_NETWORK);
         assert_eq!(trial.local().ip(), listen_on(trial.remote.here_only, true));
-        assert!(trial.remote.address_by_ip().is_some(), "opened by the computer's name or address again");
+        assert_eq!(trial.remote.address(), trial.here());
+        assert_eq!(trial.remote.address_by_ip(), None, "only the bound address is offered");
         // Kept as a file from before has it: with the field left out.
         let file = std::fs::read_to_string(trial.folder.join("settings.json")).expect("the settings");
         assert!(!file.contains("this_computer_only"), "{file}");
@@ -2034,8 +2035,8 @@ mod tests {
         assert!(!trial.store().saved.this_computer_only, "the choice changed though it wasn't kept");
         assert!(trial.remote.shared().is_some_and(|now| Arc::ptr_eq(now, &before)), "the server started again");
         assert!(!trial.remote.here_only);
-        assert!(!trial.remote.listens_here(), "said to listen here while it listens on every network");
-        assert_eq!(with_language(Language::English, || listening_line(trial.remote.listens_here())), NETWORK);
+        assert!(trial.remote.listens_here(), "the quiet listener is still on loopback");
+        assert_eq!(with_language(Language::English, || listening_line(trial.remote.listens_here())), THIS_COMPUTER);
         // Once it can be written, said again: kept in the file too, and listening here.
         std::fs::remove_dir(&blocker).expect("the folder taken away");
         assert_eq!(trial.listen(&["this-computer"]), Ok(THIS_COMPUTER.to_owned()));
@@ -2069,13 +2070,25 @@ mod tests {
     fn where_it_listens_is_said_as_it_runs_while_on() {
         let mut trial = Trial::new("listen-said");
         trial.on();
+        trial.remote.local_name = Some("church-mac.local".to_owned());
+        assert_eq!(trial.remote.address(), trial.here());
+        assert_eq!(trial.remote.address_by_ip(), None);
+        assert_eq!(with_language(Language::English, || listening_line(trial.remote.listens_here())), THIS_COMPUTER);
+
+        // Report the bound address of a normal network listener without opening one for the test.
+        let port = trial.local().port();
+        trial.remote.quiet = false;
+        trial.remote.running.as_mut().expect("on").local = (EVERY_NETWORK, port).into();
         // Kept without starting again: while on, what runs is what is said.
         trial.store().saved.this_computer_only = true;
         assert!(!trial.remote.listens_here(), "said to listen here while it listens on every network");
+        assert_eq!(with_language(Language::English, || listening_line(trial.remote.listens_here())), NETWORK);
+        assert_eq!(trial.remote.address(), Some(format!("https://church-mac.local:{port}")));
+        assert!(trial.remote.address_by_ip().is_some(), "a network listener also offers an IP address");
         // Off, the choice kept is said; on again, it runs.
         trial.off();
         assert!(trial.remote.listens_here());
-        trial.on();
+        trial.on_here();
         assert!(trial.remote.here_only && trial.remote.listens_here());
     }
 

@@ -211,6 +211,7 @@ mistake impossible:
     Words: Heir of salvation, purchase of God / Born of His Spirit, washed in His blood
     Next: Chorus
     Media: Bars.mp4
+    Stage message: Two minutes / Then the sermon
     Audience screens: on   Stage screens: on
     Display kept awake: yes (caffeinate -d -i)
     Song shown in the window: Blessed Assurance
@@ -281,6 +282,10 @@ number is named by its number, its id, or its title in quotes (`sp slides "Item 
       1. Built-in Retina Display (3024x1964), the main display
 
 An empty list says `(none)`.
+
+While a stage message is up, `status` shows its words on a `Stage message` line, with lines
+joined by ` / `. `status --json` gives the full text with its line breaks in `data.stage_message`.
+The field is omitted when the message is off.
 
 ### Waiting for a change
 
@@ -453,6 +458,9 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `macro move NAME N to M` | Step N becomes step M; the steps between close up |
 | `macro startup NAME on\|off` | Runs the macro when SoftPresenter opens, or not (start-up is a macro: Settings has no start-up choice of its own) |
 | `announce SONG`, `announce media ITEM`, `announce media-playlist NAME`, `announce stop` | Plays something on the Announcements layer, going round until it is cleared: a song's slides in turn, a picture, a video (looping), or a media playlist's pictures and videos in turn; `stop` clears the layer |
+
+Each entry in `messages --json` has `quick: true` for the message used by the typing field and
+`message show --text`, or `quick: false` for a saved message.
 
 Macro steps: `clear all|slide|media|props|messages|audio|announcements`, `show|hide message NAME`,
 `show|hide prop NAME`, `start|stop|reset timer NAME`, `audience on|off`, `song SONG`,
@@ -1552,6 +1560,10 @@ in [remote-api.md](remote-api.md).
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
 | `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
 | `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a change of where it listens, a new certificate, a new password and Forget All close it too |
+
+While Remote Control is on, `remote status` reports where it actually listens. A quiet test copy
+reports `this-computer` and offers only `https://127.0.0.1:PORT`. While off it reports the saved
+listening option.
 
     $ echo "$PASSWORD" | sp remote password
     The password is set; every device signs in again with it.

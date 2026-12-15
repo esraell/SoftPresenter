@@ -2585,6 +2585,7 @@ impl crate::App {
             let (live, _) = s.message_live.as_ref()?;
             s.messages.iter().find(|m| m.id == live.id).map(|m| m.name.clone())
         });
+        let stage_message = state.and_then(|s| s.stage_message_live.then_some(s.stage_message.as_str()));
         let props: Vec<String> = state
             .map(|s| {
                 s.props_live
@@ -2617,6 +2618,9 @@ impl crate::App {
         }
         if let Some(message) = &message {
             lines.push(format!("Message: {message}"));
+        }
+        if let Some(words) = stage_message {
+            lines.push(format!("Stage message: {}", words.replace('\n', " / ")));
         }
         if !props.is_empty() {
             lines.push(format!("Props: {}", props.join(", ")));
@@ -2734,6 +2738,9 @@ impl crate::App {
         let mut data = data;
         if let Some(seconds) = media_seconds_left {
             data["media_seconds_left"] = seconds.into();
+        }
+        if let Some(words) = stage_message {
+            data["stage_message"] = words.into();
         }
         if token {
             data["token"] = serde_json::json!(self.change_token(&data));
@@ -2973,8 +2980,8 @@ impl crate::App {
         Reply::with(numbered(&lines), serde_json::json!(timers))
     }
 
-    /// `messages`: each with its words (tokens such as {timer:Sermon} as written), and the one
-    /// showing.
+    /// `messages`: each with its words (tokens such as {timer:Sermon} as written), whether it
+    /// shows and whether it is the quick message.
     pub(crate) fn ctl_messages(&self) -> Reply {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return Reply::done("(none)") };
         let live = state.message_live.as_ref().map(|(message, _)| message.id);
@@ -2993,7 +3000,15 @@ impl crate::App {
         let data: Vec<serde_json::Value> = state
             .messages
             .iter()
-            .map(|m| serde_json::json!({"name": m.name, "text": m.text, "showing": live == Some(m.id), "leaves_after": m.dismiss_after}))
+            .map(|m| {
+                serde_json::json!({
+                    "name": m.name,
+                    "text": m.text,
+                    "showing": live == Some(m.id),
+                    "leaves_after": m.dismiss_after,
+                    "quick": m.quick,
+                })
+            })
             .collect();
         Reply::with(numbered(&lines), serde_json::json!(data))
     }
