@@ -8852,8 +8852,9 @@ fn a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear() {
     assert_eq!(shown["ok"], true, "{shown}");
     let next = page.command(&mut socket, 2, &["next"]);
     assert_eq!(next["ok"], true, "{next}");
-    let message = page.command(&mut socket, 3, &["message", "show", "Parking"]);
-    assert_eq!(message["ok"], false, "{message}");
+    // Settings stay with the admin, signed in with the password.
+    let setting = page.command(&mut socket, 3, &["settings", "set", "continuous=on"]);
+    assert_eq!(setting["ok"], false, "{setting}");
     // The code it joined with works no more.
     let again = join();
     assert_eq!(again.status, 403, "{}", again.body);

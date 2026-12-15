@@ -1664,37 +1664,44 @@ fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
         phone.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
         let snapshot = next_json(&mut phone).await;
         assert_eq!(snapshot["you"]["role"], "room");
-        // A library song shown, and Next: they reach the app.
+        // A library song shown, Next, a message typed onto the screens, a song edited and one
+        // layer cleared by itself: they reach the app, as from Control.
         assert_eq!(test.command(&mut phone, 1, &["go", "River Song", "2"]).await["ok"], true);
         assert_eq!(test.command(&mut phone, 2, &["next"]).await["ok"], true);
-        assert_eq!(test.command(&mut phone, 3, &["clear", "slide"]).await["ok"], true);
-        // A message, a song edited, one other layer cleared by itself, Remote Control: refused,
-        // never sent on.
+        assert_eq!(test.command(&mut phone, 3, &["message", "show", "--text", "Parking"]).await["ok"], true);
+        assert_eq!(test.command(&mut phone, 4, &["song", "rename", "River Song", "Other"]).await["ok"], true);
+        assert_eq!(test.command(&mut phone, 5, &["clear", "media"]).await["ok"], true);
+        // A setting, a song deleted, Remote Control: refused, never sent on.
         let room_words = |command: &str| {
             format!(
-                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}{command}\u{201d}."
+                "A phone joined to the room can't use \u{201c}{command}\u{201d}; sign in with the password for that."
             )
         };
-        let message = test.command(&mut phone, 4, &["message", "show", "Parking"]).await;
-        assert_eq!((message["ok"].clone(), message["text"].clone()), (false.into(), room_words("message").into()));
-        let edit = test.command(&mut phone, 5, &["song", "rename", "River Song", "Other"]).await;
-        assert_eq!((edit["ok"].clone(), edit["text"].clone()), (false.into(), room_words("song rename").into()));
-        let media = test.command(&mut phone, 6, &["clear", "media"]).await;
-        assert_eq!((media["ok"].clone(), media["text"].clone()), (false.into(), room_words("clear media").into()));
-        let remote = test.command(&mut phone, 7, &["remote", "status"]).await;
+        let setting = test.command(&mut phone, 6, &["settings", "set", "continuous=on"]).await;
+        assert_eq!((setting["ok"].clone(), setting["text"].clone()), (false.into(), room_words("settings set").into()));
+        let delete = test.command(&mut phone, 7, &["song", "delete", "River Song", "--yes"]).await;
+        assert_eq!((delete["ok"].clone(), delete["text"].clone()), (false.into(), room_words("song delete").into()));
+        let remote = test.command(&mut phone, 8, &["remote", "status"]).await;
         assert_eq!(remote["ok"], false);
         let control = crate::i18n::with_language(Language::English, || {
             policy::refusal(Role::Control, &["remote".to_owned(), "status".to_owned()])
         });
         assert_eq!(remote["text"].as_str(), control.as_deref(), "refused as for any page");
         // `clear` alone takes everything off (the owner's word, 15 Dec 2026).
-        assert_eq!(test.command(&mut phone, 8, &["clear"]).await["ok"], true);
+        assert_eq!(test.command(&mut phone, 9, &["clear"]).await["ok"], true);
     });
     let sent: Vec<Vec<String>> = test.fake.commands.lock().unwrap().clone();
-    let expected: Vec<Vec<String>> = [&["go", "River Song", "2"][..], &["next"], &["clear", "slide"], &["clear"]]
-        .iter()
-        .map(|args| args.iter().map(|w| (*w).to_owned()).collect())
-        .collect();
+    let expected: Vec<Vec<String>> = [
+        &["go", "River Song", "2"][..],
+        &["next"],
+        &["message", "show", "--text", "Parking"],
+        &["song", "rename", "River Song", "Other"],
+        &["clear", "media"],
+        &["clear"],
+    ]
+    .iter()
+    .map(|args| args.iter().map(|w| (*w).to_owned()).collect())
+    .collect();
     assert_eq!(sent, expected);
 }
 
