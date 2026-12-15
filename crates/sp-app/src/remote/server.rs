@@ -622,6 +622,12 @@ impl Shared {
         Ok(code)
     }
 
+    /// Whether this is a room box (a copy that runs its screens only): its bare address asks for
+    /// the room's code, not the password.
+    pub fn is_room_box(&self) -> bool {
+        self.room_held_by_its_phone.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The room's code, while one is drawn and not being used this moment.
     pub fn room_code(&self) -> Option<String> {
         let room = self.room.lock().ok()?;
@@ -1028,6 +1034,7 @@ fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/", any(page_at))
         .route("/login", any(page_at))
+        .route("/join", any(join_typed))
         .route("/login.js", any(page_at))
         .route("/style.css", any(page_at))
         .route("/app.js", any(page_at))
@@ -1243,7 +1250,8 @@ async fn page_at(State(shared): State<Arc<Shared>>, request: Request) -> Respons
     };
     if who == Who::SignedIn && gate.device.is_none() {
         return if path == "/" {
-            see_other(&gate.host, "/login")
+            // A room box is joined with the room's code; its admin signs in from that page.
+            see_other(&gate.host, if shared.is_room_box() { "/join" } else { "/login" })
         } else {
             plain(StatusCode::UNAUTHORIZED, &gate.host, "Sign in first.")
         };
@@ -1628,7 +1636,7 @@ const JOIN_JS: &str = r#""use strict";
     }).catch(function () { go.disabled = false; });
   }
   form.addEventListener("submit", function (event) { event.preventDefault(); join(); });
-  join();
+  if (field && field.type === "hidden") { join(); }
 })();
 "#;
 
@@ -1692,35 +1700,79 @@ async fn join_page(State(shared): State<Arc<Shared>>, request: Request) -> Respo
     if !code_shaped(code) {
         return plain(StatusCode::NOT_FOUND, host, room_code_refused(&shared));
     }
+    let page = join_html(&shared, Some(code));
+    let response = Response::builder()
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(Body::from(page))
+        .unwrap_or_default();
+    finish(response, host)
+}
+
+/// The join page: with the code from the QR in it (sent at once by its script), or, with none,
+/// a field to type the code shown under it, and a way to the password for the box's admin.
+fn join_html(shared: &Shared, code: Option<&str>) -> String {
     let language = shared.language().code();
-    let (title, joining, button) = shared.said(|| {
+    let (title, joining, button, typed, password) = shared.said(|| {
         (
             t("remote.room.title", "Join the room"),
             t("remote.room.joining", "Joining the room's screens…"),
             t("remote.room.join", "Join"),
+            t("remote.room.type_code", "Type the code shown on the screen"),
+            t("remote.room.password_instead", "Sign in with the password"),
         )
     });
-    let page = format!(
+    let (what, field, note) = match code {
+        Some(code) => (
+            joining,
+            format!("<input type=\"hidden\" name=\"code\" value=\"{}\">\n", escaped(code)),
+            String::new(),
+        ),
+        None => (
+            typed,
+            "<input class=\"field\" id=\"code\" name=\"code\" type=\"text\" inputmode=\"text\" \
+             autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" \
+             placeholder=\"K7M2-Q9XW\" required autofocus>\n"
+                .to_owned(),
+            format!("<p class=\"lg-note\"><a href=\"/login\">{}</a></p>\n", escaped(password)),
+        ),
+    };
+    format!(
         "<!doctype html>\n<html lang=\"{language}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <meta name=\"referrer\" content=\"no-referrer\">\n<title>{title}</title>\n\
          <link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body class=\"login\">\n<main class=\"lg-card\">\n\
          <div class=\"lg-brand\"><span class=\"mark\"></span><b>SoftPresenter</b></div>\n\
-         <p class=\"lg-what\">{joining}</p>\n\
+         <p class=\"lg-what\">{what}</p>\n\
          <form id=\"join\" class=\"lg-form\" method=\"post\" action=\"/api/join\">\n\
-         <input type=\"hidden\" name=\"code\" value=\"{code}\">\n\
+         {field}\
          <button class=\"btn primary lg-go\" type=\"submit\" id=\"joinGo\">{button}</button>\n\
-         <p id=\"said\" class=\"lg-said\" role=\"status\"></p>\n</form>\n</main>\n\
+         <p id=\"said\" class=\"lg-said\" role=\"status\"></p>\n</form>\n{note}</main>\n\
          <script src=\"/join.js\"></script>\n</body>\n</html>\n",
         language = escaped(language),
         title = escaped(title),
-        joining = escaped(joining),
-        code = escaped(code),
+        what = escaped(what),
         button = escaped(button),
-    );
+    )
+}
+
+/// GET /join: on a room box, the page to type the room's code (the line under the QR, typed on
+/// a laptop, or the box's bare address). A device signed in already goes to the remote page.
+async fn join_typed(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
+    let (parts, _) = request.into_parts();
+    let gate = match gate(&shared, &parts) {
+        Ok(gate) => gate,
+        Err(answer) => return *answer,
+    };
+    let host = gate.host.as_str();
+    if let Some(answer) = only_get(&parts, host) {
+        return answer;
+    }
+    if gate.device.is_some() {
+        return see_other(host, "/");
+    }
     let response = Response::builder()
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(Body::from(page))
+        .body(Body::from(join_html(&shared, None)))
         .unwrap_or_default();
     finish(response, host)
 }
