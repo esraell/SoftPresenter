@@ -100,9 +100,22 @@ fn outside_pages_cannot_reach_loopback() {
     let local = format!("http://{}/start", redirect.local_addr().unwrap());
     let page = WebPage::open(&local, 64, 64).expect("open the local box");
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut stream = loop {
+    // WebKit may open a spare connection and send nothing on it, then send the request on
+    // another: take connections until one carries the request.
+    let (mut stream, mut request, mut line) = loop {
         match redirect.accept() {
-            Ok((stream, _)) => break stream,
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+                stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut request = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                match request.read_line(&mut line) {
+                    Ok(read) if read > 0 && line.starts_with("GET /start ") => break (stream, request, line),
+                    Ok(read) if read > 0 => panic!("the local page asked for {line:?}"),
+                    _ => assert!(Instant::now() < deadline, "the local page never sent its request"),
+                }
+            }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 assert!(Instant::now() < deadline, "the local page never reached its listener");
                 pump(0.02);
@@ -110,12 +123,7 @@ fn outside_pages_cannot_reach_loopback() {
             Err(error) => panic!("accepting the local page's request: {error}"),
         }
     };
-    stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
-    let mut request = BufReader::new(&stream);
-    let mut line = String::new();
-    assert!(request.read_line(&mut line).unwrap() > 0 && line.starts_with("GET /start "));
     loop {
         line.clear();
         assert!(request.read_line(&mut line).unwrap() > 0, "incomplete local request");
