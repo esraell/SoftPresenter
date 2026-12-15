@@ -68,6 +68,10 @@ regex = "1"
 # (examples/zero_copy.rs) reads textures back from the GPU.
 sp-render.workspace = true
 url = "2"
+# The web block's check (examples/web_probe.rs) serves its outside site over TLS with a
+# certificate made for the run: the rustls and rcgen the app already has.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The web engine's check (examples/web_check.rs) runs outside the app, so it starts AppKit itself.
