@@ -1,7 +1,7 @@
 //! Web pages on macOS: the system's web view (WKWebView), in a borderless window far off every
 //! screen, its pictures taken with its own snapshot call and drawn into RGBA frames.
 //!
-//! Two of the web view's settings used here are not in Apple's published interface, and are
+//! Three of the web view's settings used here are not in Apple's published interface, and are
 //! called only when the web view answers to them (so a macOS without them gets a slower page,
 //! never a crash):
 //!
@@ -9,7 +9,12 @@
 //!   off-screen as hidden and all but stops it (no animation frames, timers twice a second,
 //!   pictures taking a second), which was measured;
 //! - drawing its own background, turned off: so a page with no background of its own is
-//!   see-through over the slide, as a caption layer must be.
+//!   see-through over the slide, as a caption layer must be;
+//! - WebRTC's peer connections, turned off: the content rules never see their connections
+//!   (UDP, and TURN over TCP), and the web block probe showed an outside page reaching this
+//!   computer through them. A page has no `RTCPeerConnection` then, as on Linux; the VoxLive
+//!   screen page doesn't use one. If a macOS lacks the setting, the view logs it and keeps
+//!   WebRTC.
 //!
 //! [`Guard`] checks navigations and permissions. A WebKit content rule list also checks what
 //! an outside page loads (see `web.rs`).
@@ -359,7 +364,17 @@ impl Page {
             configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
             // A page's video or sound plays without a click: a slide is never clicked.
             configuration.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::None);
-            configuration.preferences().setJavaScriptCanOpenWindowsAutomatically(false);
+            let preferences = configuration.preferences();
+            preferences.setJavaScriptCanOpenWindowsAutomatically(false);
+            // Set before the view takes the preferences. The setter takes one BOOL and returns
+            // nothing, and is called only when the preferences say they have it.
+            let peer_connections = sel!(_setPeerConnectionEnabled:);
+            let answers: bool = msg_send![&*preferences, respondsToSelector: peer_connections];
+            if answers {
+                let _: () = msg_send![&*preferences, _setPeerConnectionEnabled: false];
+            } else if let Some(log) = RULE_FAILURE_LOGGER.get() {
+                log("This Mac's web view has no setting to turn WebRTC off: web pages keep it.");
+            }
             WKWebView::initWithFrame_configuration(
                 WKWebView::alloc(mtm),
                 CGRect::new(CGPoint::new(0.0, 0.0), points),
