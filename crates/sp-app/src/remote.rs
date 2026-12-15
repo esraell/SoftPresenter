@@ -18,6 +18,7 @@ pub mod announce;
 pub mod auth;
 pub mod cert;
 pub mod hub;
+pub mod name;
 pub mod pane;
 pub mod policy;
 pub mod server;
@@ -138,6 +139,16 @@ fn listen_on(this_computer_only: bool, quiet: bool) -> IpAddr {
     if this_computer_only || quiet { IpAddr::from([127, 0, 0, 1]) } else { IpAddr::from([0, 0, 0, 0]) }
 }
 
+/// The port a Room box (a screens-only copy) listens on, so its addresses need no port number:
+/// `https://k7q2m9.r.example.com/join/…`. When it can't (no permission, or in use), it listens
+/// on the port kept (4316) and `sp remote` says why. The desktop app keeps 4316.
+pub const ROOM_PORT: u16 = server::HTTPS_PORT;
+
+/// The port as an address writes it: nothing for 443, which HTTPS needs no number for.
+fn at_port(port: u16) -> String {
+    if port == server::HTTPS_PORT { String::new() } else { format!(":{port}") }
+}
+
 /// The computer's address on its network, as other devices reach it: the one the system would
 /// send from (no packet is sent to find it); 127.0.0.1 in a quiet copy, which listens there.
 pub fn lan_address() -> Option<IpAddr> {
@@ -238,6 +249,12 @@ pub struct Remote {
     /// The room's code, while the server is switched off to start again at once (a new
     /// certificate, port or place to listen): the code a QR code on the wall shows works on.
     room_kept: Option<auth::RoomCode>,
+    /// This computer's lookup of its public name (`name`), for the join address.
+    lookup: name::Lookup,
+    /// Why a Room box listens on the port kept rather than [`ROOM_PORT`], when it couldn't.
+    port_problem: Option<String>,
+    /// Why the public certificate kept can't be used, when one is kept that can't.
+    name_problem: Option<String>,
 }
 
 /// How many wrong passwords or pairing codes in the hour are said in the notices.
@@ -301,6 +318,9 @@ impl Remote {
             devices_checked: None,
             wrong_said: false,
             room_kept: None,
+            lookup: name::Lookup::default(),
+            port_problem: None,
+            name_problem: None,
         }
     }
 
@@ -361,10 +381,10 @@ impl Remote {
     pub fn address(&self) -> Option<String> {
         let running = self.running.as_ref()?;
         if running.local.ip().is_loopback() {
-            return Some(format!("https://{}", running.local));
+            return Some(format!("https://{}{}", running.local.ip(), at_port(running.local.port())));
         }
         match &self.local_name {
-            Some(name) => Some(format!("https://{name}:{}", running.local.port())),
+            Some(name) => Some(format!("https://{name}{}", at_port(running.local.port()))),
             None => self.address_by_ip(),
         }
     }
@@ -375,10 +395,7 @@ impl Remote {
     pub fn address_by_ip(&self) -> Option<String> {
         let running = self.running.as_ref().filter(|running| !running.local.ip().is_loopback())?;
         let ip = lan_address().unwrap_or(running.local.ip());
-        Some(match ip {
-            IpAddr::V4(v4) => format!("https://{v4}:{}", running.local.port()),
-            IpAddr::V6(v6) => format!("https://[{v6}]:{}", running.local.port()),
-        })
+        Some(format!("https://{}{}", host_of(ip), at_port(running.local.port())))
     }
 
     pub fn fingerprint(&self) -> Option<&str> {
@@ -537,7 +554,37 @@ impl Remote {
         // A test never listens on the network: the computers the tests run on may be live.
         #[cfg(test)]
         assert!(bind.is_loopback(), "a test would listen on the network");
-        let running = server::start(server::Config { bind, port, cert }, shared)?;
+        // A Room box listens on 443 unless another port was chosen, and on the port kept when it
+        // can't; never a quiet test copy.
+        let room_port = crate::screens_only::on() && !self.quiet && port == auth::DEFAULT_PORT;
+        self.port_problem = None;
+        let running = match room_port {
+            true => match server::start(server::Config { bind, port: ROOM_PORT, cert: cert.clone() }, shared.clone()) {
+                Ok(running) => running,
+                Err(problem) => {
+                    crate::applog::problem("remote", &format!("Could not listen on port {ROOM_PORT}: {problem}"));
+                    self.port_problem = Some(problem);
+                    server::start(server::Config { bind, port, cert }, shared)?
+                }
+            },
+            false => server::start(server::Config { bind, port, cert }, shared)?,
+        };
+        // The public certificate kept, presented for its name; its name looked up here.
+        self.name_problem = None;
+        self.lookup.clear();
+        if let Some(certs) = running.shared.certs() {
+            match name::load(&folder, certs.key()) {
+                Ok(Some(public)) => {
+                    self.lookup.start(public.about.name.clone(), running.local.port());
+                    certs.set_public(Some(Arc::new(public)));
+                }
+                Ok(None) => {}
+                Err(problem) => {
+                    crate::applog::problem("remote", &format!("The public certificate kept can't be used: {problem}"));
+                    self.name_problem = Some(problem);
+                }
+            }
+        }
         let only = if this_computer_only { ", on this computer only" } else { "" };
         crate::applog::event("remote", &format!("Switched on, on port {}{only}.", running.local.port()));
         self.here_only = this_computer_only;
@@ -821,7 +868,120 @@ impl Remote {
         // computer's address there.
         let bound = running.local.ip();
         let ip = if bound.is_unspecified() { lan()? } else { bound };
-        Some(join_url(running.scheme(), ip, running.local.port(), &code))
+        // By the public name when it can be used, which phones open with no warning.
+        let host = self.public_name(ip).unwrap_or_else(|_| host_of(ip));
+        Some(join_url_at(running.scheme(), &host, running.local.port(), &code))
+    }
+
+    /// The public name, when the join address uses it for a phone reaching this computer at `ip`
+    /// (`name::usable_name`); otherwise why not. Reads only what is held: the lookup runs on a
+    /// thread of its own.
+    fn public_name(&self, ip: IpAddr) -> Result<String, name::Unused> {
+        let public = self.shared().and_then(|shared| shared.certs()).and_then(|certs| certs.public());
+        name::usable_name(public.as_deref(), self.lookup.looked().as_ref(), ip, auth::now_seconds())
+    }
+
+    /// Whether the room's join address uses the public name now (phones open it with no
+    /// warning), for a computer whose address on the network is `lan` (as `room_door` takes it):
+    /// what the waiting screen's line about the browser's warning can follow.
+    #[allow(dead_code, reason = "for the waiting screen's Ready line (room_screen.rs browser_warns), next")]
+    pub fn uses_public_name(&self, lan: Option<IpAddr>) -> bool {
+        let Some(running) = self.running.as_ref().filter(|_| !self.here_only) else { return false };
+        let bound = running.local.ip();
+        let ip = if bound.is_unspecified() { lan } else { Some(bound) };
+        ip.is_some_and(|ip| self.public_name(ip).is_ok())
+    }
+
+    /// The public name's line for `sp remote`, and the same as JSON: whether the join address
+    /// uses it, or why not, and when its certificate ends. `None` when none is kept.
+    fn name_said(&self) -> Option<(String, serde_json::Value)> {
+        let held = self.shared().and_then(|shared| shared.certs()).and_then(|certs| certs.public());
+        let public = match held {
+            Some(public) => public,
+            None => {
+                let folder = self.store.as_ref()?.lock().ok()?.folder().to_owned();
+                if let Some(problem) = &self.name_problem {
+                    let line = format!("Name: not used: the certificate kept can't be used: {problem}");
+                    return Some((line, serde_json::json!({"in_use": false, "reason": problem})));
+                }
+                // While off, what is kept (checked against the key kept).
+                let key = name::kept_key(&folder).ok()?;
+                Arc::new(name::load(&folder, &key).ok()??)
+            }
+        };
+        let ip = self.running.as_ref().map(|running| running.local.ip()).filter(|ip| !ip.is_unspecified());
+        let used = match ip.or_else(lan_address) {
+            _ if !self.is_on() => Err("Remote Control is off".to_owned()),
+            _ if self.here_only => Err("it listens on this computer only".to_owned()),
+            Some(ip) => self.public_name(ip).map_err(|why| why.said()),
+            None => Err("no address on a network".to_owned()),
+        };
+        let until = name::when(public.about.not_after);
+        let line = match &used {
+            Ok(_) => format!("Name: {} (in use), certificate until {until}", public.about.name),
+            Err(why) => format!("Name: {} (not used: {why}), certificate until {until}", public.about.name),
+        };
+        let json = serde_json::json!({
+            "host": public.about.name,
+            "in_use": used.is_ok(),
+            "reason": used.err(),
+            "until": public.about.not_after,
+        });
+        Some((line, json))
+    }
+
+    /// The Remote Control folder, where the key and certificates are kept.
+    fn kept_folder(&self) -> Result<PathBuf, String> {
+        self.store
+            .as_ref()
+            .and_then(|store| store.lock().ok().map(|store| store.folder().to_owned()))
+            .ok_or_else(|| t("remote.no_folder.short", "No data folder.").to_owned())
+    }
+
+    /// `sp remote name csr NAME`: a certificate signing request for NAME (PEM), made with this
+    /// computer's Remote Control key, which never leaves it.
+    pub fn name_request(&self, name: &str) -> Result<String, String> {
+        name::request(&self.kept_folder()?, name)
+    }
+
+    /// `sp remote name install FILE`: checks the chain (PEM) in FILE and keeps it; with Remote
+    /// Control on, it is presented for its name at once, with no restart, and the name looked up.
+    pub fn name_install(&mut self, file: &str) -> Result<name::About, String> {
+        let path = std::path::Path::new(file);
+        if !path.is_absolute() {
+            return Err("Give the chain file's full path: sp remote name install /path/to/chain.pem".to_owned());
+        }
+        let size = std::fs::metadata(path).map_err(|e| format!("Could not read {file}: {e}"))?.len();
+        if size > name::MOST_PEM_BYTES {
+            return Err(format!("{file} is too big to be a certificate chain."));
+        }
+        let pem = std::fs::read(path).map_err(|e| format!("Could not read {file}: {e}"))?;
+        let public = name::install(&self.kept_folder()?, &pem, auth::now_seconds())?;
+        let about = public.about.clone();
+        crate::applog::event("remote", &format!("Installed the public certificate for {}.", about.name));
+        self.name_problem = None;
+        if let Some(running) = self.running.as_ref()
+            && let Some(certs) = running.shared.certs()
+        {
+            self.lookup.start(about.name.clone(), running.local.port());
+            certs.set_public(Some(Arc::new(public)));
+        }
+        Ok(about)
+    }
+
+    /// `sp remote name release`: the public certificate removed, and no longer presented;
+    /// whether one was kept.
+    pub fn name_release(&mut self) -> Result<bool, String> {
+        let had = name::release(&self.kept_folder()?);
+        self.lookup.clear();
+        self.name_problem = None;
+        if let Some(certs) = self.shared().and_then(|shared| shared.certs()) {
+            certs.set_public(None);
+        }
+        if had {
+            crate::applog::event("remote", "Released the public certificate.");
+        }
+        Ok(had)
     }
 
     /// Where a phone joining the room stands, for the room's waiting screen ([`RoomDoor`]). No
@@ -1174,14 +1334,25 @@ pub enum RoomDoor {
 
 /// The address a phone opens to join the room: the server's scheme, an address of the computer
 /// (an IPv6 one in brackets, one mapped from IPv4 as its IPv4 figures), its port and the code.
+#[cfg(test)]
 fn join_url(scheme: &str, ip: IpAddr, port: u16, code: &str) -> String {
-    let ip = match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        v4 => v4,
-    };
+    join_url_at(scheme, &host_of(ip), port, code)
+}
+
+/// The address a phone opens to join the room at `host` (an address as [`host_of`] writes it,
+/// or the public name): the port left out on 443.
+fn join_url_at(scheme: &str, host: &str, port: u16, code: &str) -> String {
+    format!("{scheme}://{host}{}/join/{code}", at_port(port))
+}
+
+/// An address as a URL holds it: IPv6 in brackets, one mapped from IPv4 as its IPv4 figures.
+fn host_of(ip: IpAddr) -> String {
     match ip {
-        IpAddr::V4(v4) => format!("{scheme}://{v4}:{port}/join/{code}"),
-        IpAddr::V6(v6) => format!("{scheme}://[{v6}]:{port}/join/{code}"),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => format!("[{v6}]"),
+        },
+        IpAddr::V4(v4) => v4.to_string(),
     }
 }
 
@@ -1227,6 +1398,10 @@ fn room_status_reply(open: bool, phone: Option<(auth::Device, bool)>, now: u64) 
 
 /// How `sp remote room` is said.
 const ROOM_USAGE: &str = "remote room open | remote room status | remote room release";
+
+/// How `sp remote name` is said.
+const NAME_USAGE: &str =
+    "remote name [status] | remote name csr NAME | remote name install /full/path/chain.pem | remote name release";
 
 /// What `sp remote pair` says of the pairing it opened: how long its code works and the code,
 /// what a program that types it may do, and the key fingerprint the program is to pin; the same
@@ -1379,9 +1554,12 @@ impl crate::App {
             "pair" => return self.remote.pair(&args[2..]),
             // Its own reply: the address with the room's code, or the room phone.
             "room" => return self.remote_room(&args[2..]),
+            // Its own reply: a request, a certificate installed or released, or the name's line.
+            "name" => return self.remote_name(&args[2..]),
             _ => {
                 return Err("remote [status] | on | off | port N | listen this-computer|network | password | forget \
-                            ID|all | disconnect N | pair [--editing] | pair off | room open|status|release"
+                            ID|all | disconnect N | pair [--editing] | pair off | room open|status|release | name \
+                            [status] | name csr NAME | name install FILE | name release"
                     .to_owned());
             }
         };
@@ -1430,6 +1608,14 @@ impl crate::App {
         if let Some(fingerprint) = self.remote.fingerprint().filter(|_| self.remote.is_on()) {
             lines.push(format!("Key fingerprint (SHA-256): {fingerprint}"));
         }
+        if let Some(problem) = self.remote.port_problem.as_ref().filter(|_| self.remote.is_on()) {
+            lines
+                .push(format!("Port {ROOM_PORT} couldn't be used, so it listens on {}: {problem}", self.remote.port()));
+        }
+        let name = self.remote.name_said();
+        if let Some((line, _)) = &name {
+            lines.push(line.clone());
+        }
         if let Some((role, left)) = pairing {
             lines.push(pairing_line(role, left));
         }
@@ -1449,7 +1635,9 @@ impl crate::App {
             lines.join("\n"),
             serde_json::json!({
                 "on": self.remote.is_on(),
-                "port": self.remote.port(),
+                "port": self.remote.running.as_ref().map_or(self.remote.port(), |running| running.local.port()),
+                "port_problem": self.remote.port_problem.as_ref().filter(|_| self.remote.is_on()),
+                "name": name.map(|(_, json)| json),
                 "listen": if listens_here { "this-computer" } else { "network" },
                 "address": address,
                 "address_by_ip": address_ip,
@@ -1498,6 +1686,38 @@ impl crate::App {
                 ),
             }),
             _ => Err(ROOM_USAGE.to_owned()),
+        }
+    }
+
+    /// `sp remote name [status] | csr NAME | install FILE | release` (the words after `name`):
+    /// the public name's line, a request for a certificate for NAME (PEM, said here), a chain
+    /// installed, or the certificate released.
+    fn remote_name(&mut self, words: &[String]) -> Result<Reply, String> {
+        let first = words.first().map(|word| word.to_lowercase()).unwrap_or_default();
+        match (first.as_str(), &words[words.len().min(1)..]) {
+            ("" | "status", []) => Ok(match self.remote.name_said() {
+                Some((line, json)) => Reply::with(line, json),
+                None => Reply::with("No public certificate is kept.".to_owned(), serde_json::Value::Null),
+            }),
+            ("csr", [name]) => {
+                let csr = self.remote.name_request(name)?;
+                Ok(Reply::with(csr.trim_end().to_owned(), serde_json::json!({"csr": csr})))
+            }
+            ("install", [file]) => {
+                let about = self.remote.name_install(file)?;
+                let said = format!(
+                    "Installed the certificate for {}, until {}. New connections to that name get it at once.",
+                    about.name,
+                    name::when(about.not_after)
+                );
+                Ok(Reply::with(said, serde_json::json!({"host": about.name, "until": about.not_after})))
+            }
+            ("release", []) => {
+                let had = self.remote.name_release()?;
+                let said = if had { "The public certificate is removed." } else { "No public certificate was kept." };
+                Ok(Reply::with(said.to_owned(), serde_json::json!({"released": had})))
+            }
+            _ => Err(NAME_USAGE.to_owned()),
         }
     }
 

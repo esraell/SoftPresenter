@@ -4346,6 +4346,7 @@ dependencies = [
  "ring",
  "rodio",
  "roxmltree",
+ "rustls-webpki",
  "security-framework",
  "serde",
  "serde_json",
@@ -4369,6 +4370,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "winit",
+ "yasna",
  "zip",
 ]
 
