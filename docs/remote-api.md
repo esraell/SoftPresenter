@@ -541,6 +541,43 @@ twelve pages a minute (ten at once).
 A message the server can't read gets `{"type": "error", "text": "…"}` (in the app's language:
 `"Eso no es JSON."`).
 
+### Commands that say what they relied on
+
+Pages and programs with the Control role may add `expect` to a command.
+
+    {"type": "command", "id": 7, "args": ["playlist", "rename", "Sunday", "to", "Morning Service"],
+     "expect": {"version": 41, "parts": ["playlist"]}}
+
+Use the version of the snapshot or change the page had applied when it showed the state the
+operator acted on. The version is an unsigned 64-bit integer in the current epoch. Stay in
+that epoch when sending the command. Name the [state parts](#the-state-part-by-part) the command
+relies on, up to 16 names of at most 32 bytes each.
+
+| Command | Parts to name |
+|---|---|
+| Rename the playlist in front or edit its items | `playlist` |
+| Rename another playlist, reorder playlists or choose one by number | `playlists` |
+| Step from the slide on screen or from an item in the playlist in front | `live` for the slide on screen, `playlist` for the playlist item |
+| Edit a song from the library or add it to the playlist in front | `library`, plus `playlist` for the add |
+| Move or remove a picture or video from the bin | `bin` |
+| Change a timer, message, prop, macro or screen | `timers`, `messages`, `props`, `macros` or `screens`, respectively |
+
+SoftPresenter publishes the current state on the app's main thread before checking the named
+parts, so changes at the computer count even if they were still waiting to be sent. Changes
+to other parts leave the command free to run. Keep sending any command-specific revisions
+such as `--rev` where the command calls for them.
+
+If a named part changed after that version, the reply has `ok: false`, the text “That changed
+since this page last showed it. Look again, then try.” and `data` such as
+`{"moved": ["playlist"]}` naming the parts that changed. A version ahead of the app gets the
+same refusal with all the named parts in `moved`. Show the refreshed state before the
+operator tries again.
+
+An unknown part gets `ok: false` and “This page asked about a part SoftPresenter doesn't have:
+{part}.” with the part's name. A malformed `expect` is refused with the command's id before the
+app sees it. The Buttons role is refused if it sends `expect`. Omit the field for the usual
+command behaviour. Refusal text follows the app's language.
+
 ### The live preview
 
 With `"preview": true` in the hello (or `{"type": "preview", "on": true}` later; `false` stops
@@ -994,9 +1031,6 @@ importer reads untrusted files).
 Undo, app-wide (`["undo"]`, `["redo"]`, with what was undone in the reply): playlist items,
 songs and slides, renames, screens, settings, macro steps, and lastly the Edit page's objects.
 An `undo` part gives `{"can": true, "what": "…"}` and the same for redo.
-
-**9. Reliability, further.** A command may carry `"expect": VERSION`: refused if the state moved
-on since (for edits more than for Next).
 
 **10. Roles.** A `view` role (state, pictures and the preview; only commands that read), signed
 in with a second password. Each device already keeps its role (`sp remote --json`'s

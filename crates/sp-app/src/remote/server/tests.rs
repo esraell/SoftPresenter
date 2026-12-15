@@ -19,6 +19,7 @@ const PASSWORD: &str = "right password";
 #[derive(Default)]
 struct Fake {
     commands: Mutex<Vec<Vec<String>>>,
+    expects: Mutex<Vec<Expect>>,
     refreshed: AtomicUsize,
     drawn: AtomicUsize,
     versions_asked: Mutex<Vec<Option<Uuid>>>,
@@ -32,11 +33,14 @@ fn answer_for(args: &[String]) -> Reply {
 }
 
 impl Backend for FakeBackend {
-    fn command(&self, _caller: Caller, args: Vec<String>) -> oneshot::Receiver<Reply> {
+    fn command(&self, _caller: Caller, args: Vec<String>, expect: Option<Expect>) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
         let _ = reply.send(answer_for(&args));
         if let Ok(mut commands) = self.0.commands.lock() {
             commands.push(args);
+        }
+        if let Some(expect) = expect {
+            self.0.expects.lock().unwrap().push(expect);
         }
         answer
     }
@@ -742,6 +746,65 @@ fn commands_come_back_as_the_same_reply_sp_gets_and_closed_ones_never_reach_the_
     });
     let commands = test.fake.commands.lock().unwrap().clone();
     assert_eq!(commands, vec![vec!["next".to_owned(), "--aim".to_owned(), "2".to_owned()]]);
+}
+
+#[test]
+fn a_malformed_expect_is_refused_before_the_app() {
+    use serde_json::json;
+
+    let test = start_test("command-expect");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let send = |id, expect| json!({"type": "command", "id": id, "args": ["next"], "expect": expect});
+        for (id, expect) in [
+            (1, json!(41)),
+            (2, json!({"version": "41", "parts": ["playlist"]})),
+            (3, json!({"version": 41, "parts": vec!["playlist"; 17]})),
+            (4, json!({"version": 41, "parts": ["é".repeat(17)]})),
+            (5, json!(null)),
+            (6, json!({"version": 41, "parts": [1]})),
+        ] {
+            page.send(tungstenite::Message::text(send(id, expect).to_string())).await.expect("sent");
+            let reply = next_json(&mut page).await;
+            assert_eq!(reply["type"], "reply");
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["reply"]["ok"], false);
+            assert_eq!(
+                reply["reply"]["text"],
+                "A command's expect needs a version and a list of up to 16 part names, each at most 32 bytes."
+            );
+        }
+        assert!(test.fake.commands.lock().unwrap().is_empty());
+
+        let expect = json!({"version": 41, "parts": ["playlist", "live"]});
+        page.send(tungstenite::Message::text(send(7, expect).to_string())).await.expect("sent");
+        let reply = next_json(&mut page).await;
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["reply"]["ok"], true);
+    });
+
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let paired = test.pair(&code, "Buttons");
+    assert_eq!(paired.status, 200);
+    let paired = said(&paired);
+    let token = paired["token"].as_str().expect("a token");
+    test.runtime.block_on(async {
+        let mut buttons = test.socket(token, Some(&test.origin())).await.expect("connected");
+        let command = json!({
+            "type": "command", "id": 8, "args": ["next"], "expect": {"version": 41, "parts": ["playlist"]}
+        });
+        buttons.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+        let refused = next_json(&mut buttons).await;
+        assert_eq!(refused["id"], 8);
+        assert_eq!(refused["reply"]["ok"], false);
+        assert_eq!(refused["reply"]["text"], "A device paired to run the show can't use expect.");
+    });
+    assert_eq!(*test.fake.commands.lock().unwrap(), [vec!["next".to_owned()]]);
+    assert_eq!(
+        *test.fake.expects.lock().unwrap(),
+        [Expect { version: 41, parts: vec!["playlist".to_owned(), "live".to_owned()] }]
+    );
 }
 
 #[test]

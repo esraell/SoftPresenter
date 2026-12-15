@@ -44,7 +44,7 @@ use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::rustls;
 
 use super::auth;
-use super::hub::{self, Hub};
+use super::hub::{self, Expect, Expectation, Hub};
 use super::policy::{self, Role};
 use crate::control::Reply;
 use crate::i18n::{Language, t, tf};
@@ -275,7 +275,7 @@ pub struct Caller {
 /// What the server asks of the app. Each answer comes back on its channel; none blocks.
 pub trait Backend: Send + Sync + 'static {
     /// Carries a command out as `sp`'s are, and replies.
-    fn command(&self, caller: Caller, args: Vec<String>) -> oneshot::Receiver<Reply>;
+    fn command(&self, caller: Caller, args: Vec<String>, expect: Option<Expect>) -> oneshot::Receiver<Reply>;
     /// Draws a slide (by id, in a theme version or the usual look) as the window's thumbnails
     /// are drawn, but only when `look` is the look it has now: the app compares first, so an
     /// address with a made-up look draws nothing.
@@ -462,6 +462,14 @@ impl Shared {
             hub.version()
         };
         self.hub_tx.send_replace(version);
+    }
+
+    /// Checks against the state published by the app's main thread.
+    pub fn check_expect(&self, expect: &Expect) -> Expectation {
+        match self.hub.lock() {
+            Ok(hub) => hub.check(expect),
+            Err(_) => Expectation::Moved(expect.parts.clone()),
+        }
     }
 
     /// How many pages are connected now.
@@ -1911,6 +1919,20 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
     let _ = started;
 }
 
+fn parse_expect(value: &serde_json::Value) -> Option<Expect> {
+    let object = value.as_object()?;
+    let version = object.get("version")?.as_u64()?;
+    let parts = object.get("parts")?.as_array()?;
+    if parts.len() > 16 {
+        return None;
+    }
+    let parts = parts
+        .iter()
+        .map(|name| name.as_str().filter(|name| name.len() <= 32).map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Expect { version, parts })
+}
+
 /// Acts on one message from a page; what to send it back at once, if anything.
 async fn take_message(
     shared: &Arc<Shared>,
@@ -2001,6 +2023,25 @@ async fn take_message(
             if let Some(refusal) = shared.said(|| policy::refusal(caller.role, &args)) {
                 return Some(reply_message(&id, &Reply::failed(refusal)));
             }
+            let expect = match message.get("expect") {
+                None => None,
+                Some(_) if caller.role == Role::Buttons => {
+                    return Some(refused(shared.said(|| {
+                        t("remote.refused.buttons_expect", "A device paired to run the show can't use expect.")
+                    })));
+                }
+                Some(value) => {
+                    let Some(expect) = parse_expect(value) else {
+                        return Some(refused(shared.said(|| {
+                            t(
+                                "remote.refused.expect",
+                                "A command's expect needs a version and a list of up to 16 part names, each at most 32 bytes.",
+                            )
+                        })));
+                    };
+                    Some(expect)
+                }
+            };
             // Every page's commands together are counted too: the app carries each out.
             if !shared.commands.lock().is_ok_and(|mut all| all.take()) {
                 return Some(refused(shared.said(|| {
@@ -2015,7 +2056,7 @@ async fn take_message(
                     shared.said(|| t("remote.refused.waiting", "Still busy with the commands before; try again.")),
                 ));
             };
-            let answer = shared.backend.command(caller.clone(), args);
+            let answer = shared.backend.command(caller.clone(), args, expect);
             let replies = replies.clone();
             let late = shared.said(|| t("remote.refused.late", "SoftPresenter did not answer in time."));
             tokio::spawn(async move {

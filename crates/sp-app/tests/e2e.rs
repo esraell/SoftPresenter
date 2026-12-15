@@ -8462,6 +8462,85 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
 }
 
 #[test]
+fn a_page_command_expecting_an_old_playlist_is_refused() {
+    use serde_json::json;
+
+    let Some(run) = Run::new("a_page_command_expecting_an_old_playlist_is_refused") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Before"]);
+    copy.ok(&["playlist", "open", "Before"]);
+
+    const PASSWORD: &str = "a password for this test";
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[("Origin", &page.origin()), ("Content-Type", "application/json")],
+        &json!({"password": PASSWORD}).to_string(),
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let token = signed
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token");
+    let mut a = page.socket(token);
+    let mut b = page.socket(token);
+    page.send(&mut a, json!({"type": "hello"}));
+    page.receive_type(&mut a, "snapshot");
+    page.send(&mut b, json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut b, "snapshot");
+    let playlist = &snapshot["parts"]["playlist"];
+    assert_eq!(playlist["name"], "Before");
+    let old = snapshot["version"].as_u64().expect("the old version");
+    let number = playlist["number"].as_u64().expect("the playlist number").to_string();
+
+    let renamed = page.command(&mut a, 1, &["playlist", "rename", "Before", "to", "Page A"]);
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    let rename_on_b = |b: &mut remote::Socket, id, version| {
+        page.send(
+            b,
+            json!({
+                "type": "command", "id": id, "args": ["playlist", "rename", &number, "to", "Page B"],
+                "expect": {"version": version, "parts": ["playlist"]}
+            }),
+        );
+    };
+    rename_on_b(&mut b, 2, old);
+    let (mut refused, mut new) = (None, None);
+    for _ in 0..200 {
+        let message = page.receive(&mut b).expect("page B is connected");
+        if message["type"] == "reply" && message["id"] == 2 {
+            refused = Some(message);
+        } else if message["type"] == "change" && message["parts"]["playlist"]["name"] == "Page A" {
+            new = message["version"].as_u64();
+        }
+        if refused.is_some() && new.is_some() {
+            break;
+        }
+    }
+    let refused = refused.expect("a reply to page B");
+    assert_eq!(refused["reply"]["ok"], false, "{refused}");
+    assert_eq!(refused["reply"]["text"], "That changed since this page last showed it. Look again, then try.");
+    assert_eq!(refused["reply"]["data"]["moved"], json!(["playlist"]));
+    assert_eq!(copy.status()["playlist"]["name"], "Page A");
+
+    let new = new.expect("the version with page A's rename");
+    assert!(new > old);
+    rename_on_b(&mut b, 3, new);
+    let reply = page.receive_type(&mut b, "reply");
+    assert_eq!(reply["id"], 3);
+    assert_eq!(reply["reply"]["ok"], true, "{reply}");
+    assert_eq!(copy.status()["playlist"]["name"], "Page B");
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
 fn remote_control_sends_a_change_at_once_and_one_that_happens_by_itself_with_it() {
     const PASSWORD: &str = "a password for this test";
     let name = "remote_control_sends_a_change_at_once_and_one_that_happens_by_itself_with_it";

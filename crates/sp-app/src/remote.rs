@@ -41,6 +41,7 @@ pub enum ToApp {
     Command {
         caller: server::Caller,
         args: Vec<String>,
+        expect: Option<hub::Expect>,
         reply: oneshot::Sender<Reply>,
     },
     Thumb {
@@ -76,9 +77,14 @@ impl Bridge {
 }
 
 impl server::Backend for Bridge {
-    fn command(&self, caller: server::Caller, args: Vec<String>) -> oneshot::Receiver<Reply> {
+    fn command(
+        &self,
+        caller: server::Caller,
+        args: Vec<String>,
+        expect: Option<hub::Expect>,
+    ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
-        (self.send)(ToApp::Command { caller, args, reply });
+        (self.send)(ToApp::Command { caller, args, expect, reply });
         answer
     }
 
@@ -950,6 +956,27 @@ pub fn reply_for_page(mut reply: Reply) -> Reply {
     reply
 }
 
+/// Publish even the parts that are not yet due before checking a page's command.
+fn check_expect_after_publish(publish: impl FnOnce(), check: impl FnOnce() -> hub::Expectation) -> Option<Reply> {
+    publish();
+    match check() {
+        hub::Expectation::Holds => None,
+        hub::Expectation::Moved(parts) => {
+            let mut reply = Reply::failed(t(
+                "remote.refused.moved",
+                "That changed since this page last showed it. Look again, then try.",
+            ));
+            reply.data = serde_json::json!({"moved": parts});
+            Some(reply)
+        }
+        hub::Expectation::UnknownPart(name) => Some(Reply::failed(tf(
+            "remote.refused.unknown_part",
+            "This page asked about a part SoftPresenter doesn't have: {part}.",
+            &[("part", &name)],
+        ))),
+    }
+}
+
 /// How long the GPU may take to hand the live preview back for the phone pages before the read
 /// gives up (it is then tried again, see `server::preview_feed`). The copy waits its turn
 /// behind the drawing already handed to the GPU. A graphics card is through with that in
@@ -1305,7 +1332,7 @@ impl crate::App {
     /// Something the server asked of the main thread.
     pub(crate) fn remote_event(&mut self, el: &winit::event_loop::ActiveEventLoop, asked: ToApp) {
         match asked {
-            ToApp::Command { caller, args, reply } => {
+            ToApp::Command { caller, args, expect, reply } => {
                 // The policy was checked by the server; checked again here, where it counts, and
                 // with what is on screen, which only the main thread knows.
                 let ndi_on_screen = self.live_ndi_item().is_some();
@@ -1316,6 +1343,24 @@ impl crate::App {
                         let _ = reply.send(Reply::failed(refused));
                     }
                     None => {
+                        if let Some(expect) = expect {
+                            let Some(shared) = self.remote.shared().cloned() else {
+                                let _ = reply.send(Reply::failed(t(
+                                    "remote.error.signed_out",
+                                    "This device has been signed out.",
+                                )));
+                                return;
+                            };
+                            if let Some(refused) = check_expect_after_publish(
+                                || {
+                                    self.tick_remote_state(true);
+                                },
+                                || shared.check_expect(&expect),
+                            ) {
+                                let _ = reply.send(refused);
+                                return;
+                            }
+                        }
                         let from = format!("{} ({}, {})", caller.name, caller.device, caller.ip);
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
@@ -1540,6 +1585,26 @@ pub enum Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_not_yet_sent_to_pages_counts_against_expect() {
+        let mut hub = hub::Hub::new("test".to_owned());
+        hub.publish([("playlist", r#"{"name":"Before"}"#.to_owned())]);
+        let expect = hub::Expect { version: hub.version(), parts: vec!["playlist".to_owned()] };
+        let hub = std::cell::RefCell::new(hub);
+        let playlist_now = r#"{"name":"After"}"#;
+        assert_eq!(hub.borrow().check(&expect), hub::Expectation::Holds);
+
+        let refused = check_expect_after_publish(
+            || {
+                hub.borrow_mut().publish([("playlist", playlist_now.to_owned())]);
+            },
+            || hub.borrow().check(&expect),
+        )
+        .expect("the unpublished change counts");
+        assert!(!refused.ok);
+        assert_eq!(refused.data, serde_json::json!({"moved": ["playlist"]}));
+    }
 
     #[test]
     fn paths_are_cut_to_file_names_and_nothing_else_is_touched() {
