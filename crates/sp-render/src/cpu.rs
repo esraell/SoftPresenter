@@ -182,6 +182,68 @@ pub(crate) fn pixmap_of_rows(
     Some(Arc::new(Pixmap::from_parts_with_opacity(ready, w, h, clear)))
 }
 
+/// The fewest pixels of a picture whose turning into colours is shared out among cores.
+const SHARED_OUT_FROM: usize = 640 * 360;
+
+/// A video's picture in two planes as the processor's painter draws it: every pixel turned
+/// into red, green and blue as the GPU's pass turns it (`yuv.rs`). `None` for a picture larger
+/// than it can hold, or planes without their bytes.
+pub(crate) fn pixmap_of_planes(planes: &crate::YuvPlanes<'_>) -> Option<Arc<Pixmap>> {
+    let (Ok(w), Ok(h)) = (u16::try_from(planes.width), u16::try_from(planes.height)) else { return None };
+    if !planes.hold() {
+        return None;
+    }
+    let (wide, whole) = (usize::from(w), planes.colours.whole());
+    // Every pixel is written in place, a row at a time, two pixels to each colour sample:
+    // nothing grows and nothing is checked for room on the way (this runs for every picture
+    // of a video that is painted).
+    let mut ready = vec![PremulRgba8 { r: 0, g: 0, b: 0, a: 255 }; wide * usize::from(h)];
+    let band = |first: usize, pixels: &mut [PremulRgba8], luma: &[u8]| {
+        let rows = pixels.chunks_exact_mut(wide).zip(luma.chunks(planes.luma_row));
+        for (row, (pixels, luma)) in rows.enumerate() {
+            let (at, samples) = (((first + row) / 2) * planes.chroma_row, wide.div_ceil(2));
+            let pairs = pixels.chunks_mut(2).zip(luma[..wide].chunks(2));
+            let paint = |pair: &mut [PremulRgba8], bright: &[u8], cb: u8, cr: u8| {
+                let colour = whole.of_colour(cb, cr);
+                for (pixel, &y) in pair.iter_mut().zip(bright) {
+                    [pixel.r, pixel.g, pixel.b] = whole.rgb(y, colour);
+                }
+            };
+            // NV12 has each square's Cb and Cr side by side; YUV420P has them in planes of
+            // their own, each `chroma_row` bytes a row.
+            match planes.chroma {
+                crate::YuvChroma::Interleaved(chroma) => {
+                    for ((pair, bright), &[cb, cr]) in pairs.zip(chroma[at..][..samples * 2].as_chunks::<2>().0) {
+                        paint(pair, bright, cb, cr);
+                    }
+                }
+                crate::YuvChroma::Separate { cb, cr } => {
+                    for ((pair, bright), (&cb, &cr)) in pairs.zip(cb[at..][..samples].iter().zip(&cr[at..][..samples]))
+                    {
+                        paint(pair, bright, cb, cr);
+                    }
+                }
+            }
+        }
+    };
+    // A large picture is shared out in bands of rows among the processor's cores, four at the
+    // most: on a small computer this is most of what a painted video's picture costs.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(4);
+    let rows = (usize::from(h).div_ceil(cores)).next_multiple_of(2);
+    if cores == 1 || ready.len() < SHARED_OUT_FROM || wide == 0 {
+        band(0, &mut ready, planes.luma);
+    } else {
+        std::thread::scope(|scope| {
+            let bands = ready.chunks_mut(rows * wide).zip(planes.luma.chunks(rows * planes.luma_row));
+            for (index, (pixels, luma)) in bands.enumerate() {
+                let band = &band;
+                scope.spawn(move || band(index * rows, pixels, luma));
+            }
+        });
+    }
+    Some(Arc::new(Pixmap::from_parts_with_opacity(ready, w, h, false)))
+}
+
 /// One pixel as the processor's painter takes it: red first, and premultiplied.
 #[inline]
 fn ready_pixel(pixel: [u8; 4], blue_first: bool, straight: bool, clear: &mut bool) -> PremulRgba8 {
@@ -823,6 +885,46 @@ fn straighten(pixels: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
+    /// Every pixel of a picture in planes comes out as the standard gives its brightness with
+    /// its square's colour, an odd side's last column and row with the samples of their own:
+    /// in a small picture, and in one large enough to be shared out among the cores, whose
+    /// rows have bytes after their pixels.
+    #[test]
+    fn planes_become_the_pixels_the_standard_gives() {
+        for (w, h, luma_row) in [(5usize, 3usize, 5usize), (641, 363, 648)] {
+            let chroma_row = w.div_ceil(2) * 2 + (luma_row - w) / 2 * 2;
+            let luma: Vec<u8> = (0..luma_row * h).map(|at| (16 + at * 14 % 220) as u8).collect();
+            let chroma: Vec<u8> = (0..chroma_row * h.div_ceil(2)).map(|at| (40 + at * 17 % 180) as u8).collect();
+            let colours = crate::YuvColours { matrix: crate::YuvMatrix::Bt709, full_range: false };
+            let (width, height) = (w as u32, h as u32);
+            let planes = crate::YuvPlanes {
+                width,
+                height,
+                luma: &luma,
+                luma_row,
+                chroma: crate::YuvChroma::Interleaved(&chroma),
+                chroma_row,
+                colours,
+            };
+            let pixels = super::pixmap_of_planes(&planes).expect("planes of their size");
+            assert_eq!((usize::from(pixels.width()), usize::from(pixels.height())), (w, h));
+            for (at, pixel) in pixels.data().iter().enumerate() {
+                let (x, y) = (at % w, at / w);
+                let sample = (y / 2) * chroma_row + (x / 2) * 2;
+                let exact = colours.rgb(luma[y * luma_row + x], chroma[sample], chroma[sample + 1]);
+                let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
+                assert!(
+                    near(pixel.r, exact[0]) && near(pixel.g, exact[1]) && near(pixel.b, exact[2]) && pixel.a == 255,
+                    "{w} x {h}, pixel {x},{y}: {pixel:?} for {exact:?}"
+                );
+            }
+            // One byte fewer than the last row's pixels ask for (the bytes after them aren't needed).
+            let short = &chroma[..chroma.len() - (chroma_row - w.div_ceil(2) * 2) - 1];
+            let short = crate::YuvChroma::Interleaved(short);
+            assert!(super::pixmap_of_planes(&crate::YuvPlanes { chroma: short, ..planes }).is_none());
+        }
+    }
+
     use super::*;
 
     /// Rows sent to a moving picture are kept as the painter draws them: red first whichever

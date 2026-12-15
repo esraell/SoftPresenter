@@ -30,6 +30,11 @@ pub struct Painter {
     /// ([`slides_on_processor`](crate::slides_on_processor)): the renderer above then paints
     /// only what that painter cannot.
     processor: Option<OnProcessor>,
+    /// The moving pictures whose newest pixels are kept on the processor's side only, each
+    /// by its picture's name and with its texture: sent when the GPU's renderer is about to
+    /// paint ([`Painter::send_unsent`]). (By name: a copy of the picture kept here would
+    /// count as a scene that still draws it, and it would never be let go.)
+    unsent: Vec<(wgpu::Texture, u64)>,
     /// How many times the pixels of any moving picture have changed.
     changes: u64,
 }
@@ -96,6 +101,36 @@ impl Swizzle {
             cache: None,
         });
         Swizzle { pipeline }
+    }
+}
+
+/// A picture as the processor's painter painted it: rows of four bytes a pixel (red, green,
+/// blue, then alpha), with no padding. A whole picture is solid throughout; a slide's own
+/// part ([`Painter::over_pixels`]) is clear where what lies below it shows, each colour value
+/// multiplied by its alpha. Copies share the one allocation.
+#[derive(Clone)]
+pub struct Pixels(Arc<vello_cpu::Pixmap>);
+
+impl Pixels {
+    /// A picture from its bytes, for one put together outside the painter; `None` when they
+    /// are not a picture of this size.
+    pub fn from_bytes(bytes: &[u8], w: u16, h: u16) -> Option<Pixels> {
+        if bytes.len() != usize::from(w) * usize::from(h) * 4 {
+            return None;
+        }
+        let mut pixmap = vello_cpu::Pixmap::new(w, h);
+        pixmap.data_as_u8_slice_mut().copy_from_slice(bytes);
+        Some(Pixels(Arc::new(pixmap)))
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.0.data_as_u8_slice()
+    }
+
+    /// The allocation that holds the pixels: the same one for the same picture, by which
+    /// whoever shows it knows a picture it has already.
+    pub fn held(&self) -> Arc<dyn std::any::Any + Send + Sync> {
+        self.0.clone()
     }
 }
 
@@ -482,6 +517,44 @@ impl Painter {
             kept.version = self.changes;
             kept.pixels = pixels;
         }
+        // (Whatever was still to be sent of its pixels before is the past now.)
+        self.unsent.retain(|(_, owed)| *owed != image.data.id());
+    }
+
+    /// As [`Painter::moved`], for pixels that were not sent to the picture's texture: a painter
+    /// that paints on the processor draws the picture from the pixels kept here, and the GPU's
+    /// renderer, which seldom paints at all then, is sent them only when it is about to
+    /// ([`Painter::send_unsent`]). A video's picture is megabytes thirty times a second, and
+    /// sending each to a texture nothing draws took a tenth of the pictures a Raspberry Pi 5
+    /// could paint.
+    fn moved_unsent(&mut self, moving: &MovingPicture, pixels: Arc<vello_cpu::Pixmap>) {
+        self.moved(&moving.picture.image, Some(pixels));
+        self.unsent.push((moving.texture.clone(), moving.picture.image.data.id()));
+    }
+
+    /// Whether pixels kept on the processor's side can be sent to their texture later as they
+    /// are kept: solid ones with red first, which are then the very bytes the texture takes.
+    /// (Pixels with clear parts are kept multiplied by their alpha, and the texture takes them
+    /// straight.)
+    fn sent_later(&self, pixels: &vello_cpu::Pixmap, blue_first: bool) -> bool {
+        self.processor.is_some() && !blue_first && !pixels.may_have_transparency()
+    }
+
+    /// Sends every moving picture's texture the pixels it is still owed (`moved_unsent`):
+    /// before the GPU's renderer paints, which draws from the textures.
+    fn send_unsent(&mut self, queue: &wgpu::Queue) {
+        for (texture, name) in std::mem::take(&mut self.unsent) {
+            let Some(kept) = self.moving.iter().find(|kept| kept.image.data.id() == name) else { continue };
+            let Some(pixels) = &kept.pixels else { continue };
+            let (width, height) = (u32::from(pixels.width()), u32::from(pixels.height()));
+            queue.write_texture(
+                texture.as_image_copy(),
+                pixels.data_as_u8_slice(),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+            self.renderer.mark_override_image_dirty(&kept.image);
+        }
     }
 
     /// True when the painter paints its scenes on the processor.
@@ -541,6 +614,7 @@ impl Painter {
                 to_colours: None,
                 in_flight: VecDeque::new(),
                 processor: None,
+                unsent: Vec::new(),
                 changes: 0,
             })
             .map_err(|e| e.to_string())
@@ -624,6 +698,19 @@ impl Painter {
         if !rows_hold(width, height, rows.len(), bytes_per_row) {
             return false;
         }
+        // A painter that paints on the processor keeps the pixels on its side too, and draws
+        // the picture from them: nothing of it goes through the GPU's renderer, and the
+        // texture is sent them only if that renderer comes to paint (`moved_unsent`).
+        let blue_first = moving.picture.image.format == PixelOrder::Bgra.format();
+        let pixels = self
+            .processor
+            .is_some()
+            .then(|| crate::cpu::pixmap_of_rows(rows, bytes_per_row, width, height, blue_first))
+            .flatten();
+        if let Some(pixels) = pixels.as_ref().filter(|pixels| self.sent_later(pixels, blue_first)) {
+            self.moved_unsent(moving, pixels.clone());
+            return true;
+        }
         queue.write_texture(
             moving.texture.as_image_copy(),
             rows,
@@ -631,13 +718,7 @@ impl Painter {
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         self.renderer.mark_override_image_dirty(&moving.picture.image);
-        // A painter that paints on the processor keeps the pixels on its side too, and draws
-        // the picture from them: nothing of it goes through the GPU's renderer.
-        let pixels = self.processor.is_some().then(|| {
-            let blue_first = moving.picture.image.format == PixelOrder::Bgra.format();
-            crate::cpu::pixmap_of_rows(rows, bytes_per_row, width, height, blue_first)
-        });
-        self.moved(&moving.picture.image, pixels.flatten());
+        self.moved(&moving.picture.image, pixels);
         true
     }
 
@@ -714,6 +795,18 @@ impl Painter {
     ) -> bool {
         if moving.picture.image.format != PixelOrder::Rgba.format() {
             return false;
+        }
+        // A painter that paints on the processor turns the planes into colours there and draws
+        // the picture from those pixels: nothing of it waits for the GPU's pass, and the
+        // texture is sent them only if the GPU's renderer comes to paint (`moved_unsent`).
+        if self.processor.is_some() {
+            let (width, height) = (planes.width, planes.height);
+            if (moving.texture.width(), moving.texture.height()) != (width, height) {
+                return false;
+            }
+            let Some(pixels) = crate::cpu::pixmap_of_planes(planes) else { return false };
+            self.moved_unsent(moving, pixels);
+            return true;
         }
         let to_colours = self.to_colours.get_or_insert_with(|| ToColours::new(device));
         if !to_colours.convert(device, queue, planes, &moving.texture) {
@@ -855,6 +948,8 @@ impl Painter {
             }
             still_used
         });
+        let moving = &self.moving;
+        self.unsent.retain(|(_, owed)| moving.iter().any(|kept| kept.image.data.id() == *owed));
     }
 
     /// Paints into a view of a texture made by [`target_texture`] with the same size.
@@ -933,6 +1028,7 @@ impl Painter {
         base_color: Color,
     ) -> Result<(), PaintError> {
         let params = RenderParams { base_color, width: w, height: h, antialiasing_method: AaConfig::Area };
+        self.send_unsent(queue);
         // A scene of plain colour fills only (no text, gradient or picture) makes vello 0.12 take
         // a shortcut that throws its picture atlas away while still counting the pictures in it
         // as uploaded, so the next picture drawn from it comes out black. Such a scene is given a
@@ -998,6 +1094,27 @@ impl Painter {
             on.why = Some(crate::NotDrawn::Unknown("a texture pixels cannot be sent into"));
             return None;
         }
+        let painted = self.processor_picture(scene, w, h, see_through)?;
+        queue.write_texture(
+            texture.as_image_copy(),
+            painted.bytes(),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        Some(painted)
+    }
+
+    /// The scene painted on the processor (painted ahead by the worker's thread, if it was
+    /// asked for, or else here), and counted as a picture handed over. `None` for a painter
+    /// that paints on the GPU or a scene the processor's painter cannot paint whole (the
+    /// reason is kept for [`Painter::take_left_to_gpu`]).
+    fn processor_picture(
+        &mut self,
+        scene: &Scene,
+        w: u32,
+        h: u32,
+        see_through: bool,
+    ) -> Option<Arc<crate::cpu::Painted>> {
         // The pictures whose pixels are in textures: the moving pictures made here.
         let moving = self.moving_now(scene);
         let on = self.processor.as_mut()?;
@@ -1023,12 +1140,6 @@ impl Painter {
         };
         match painted {
             Ok(painted) => {
-                queue.write_texture(
-                    texture.as_image_copy(),
-                    painted.bytes(),
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                );
                 on.painted += 1;
                 Some(painted)
             }
@@ -1038,6 +1149,39 @@ impl Painter {
                 None
             }
         }
+    }
+
+    /// Paints a whole picture (on black) on the processor and gives its pixels, with nothing
+    /// sent to the GPU: for a screen shown with no window, through the display hardware's own
+    /// planes. `None` for a painter that paints on the GPU, or a scene the processor's painter
+    /// cannot paint whole (the reason is kept for [`Painter::take_left_to_gpu`]): it is then
+    /// painted into a texture as any picture is.
+    pub fn paint_pixels(&mut self, scene: &Scene, w: u32, h: u32) -> Option<Pixels> {
+        self.processor.as_ref()?;
+        self.paints += 1;
+        self.retire_finished();
+        let painted = self.processor_picture(scene, w, h, false)?;
+        self.forget_unused_moving_pictures(scene, false);
+        Some(Pixels(painted.pixmap().clone()))
+    }
+
+    /// The pixels of a fade's side kept whole, when it was painted on the processor: what a
+    /// screen shown on the display hardware's planes puts on a plane of its own.
+    pub fn side_pixels(&self, side: &CachedSide) -> Option<Pixels> {
+        if side.is_split() { None } else { self.kept_pixels(side) }
+    }
+
+    /// The pixels of the slide's own part of a side kept in two parts
+    /// ([`Painter::cache_split`]), when it was painted on the processor: what a screen shown
+    /// on the display hardware's planes puts on the plane above a video's.
+    pub fn over_pixels(&self, side: &CachedSide) -> Option<Pixels> {
+        if side.is_split() { self.kept_pixels(side) } else { None }
+    }
+
+    fn kept_pixels(&self, side: &CachedSide) -> Option<Pixels> {
+        let id = side.picture.picture.image.data.id();
+        let kept = self.moving.iter().find(|kept| kept.image.data.id() == id)?;
+        Some(Pixels(kept.pixels.clone()?))
     }
 
     /// Call when nothing more will be drawn for a while: GPU memory that a heavy picture made

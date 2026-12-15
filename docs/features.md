@@ -982,8 +982,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   as far as FFmpeg shows it: on the processor, as FFmpeg has no decoder on the chip for its
   codec; on the processor, as FFmpeg said the chip's decoder couldn't take it (with FFmpeg's
   words); or that the chip was asked and FFmpeg reported no fallback (FFmpeg doesn't report
-  every video it decodes on the processor). A seek to where a video already is (less than a
-  picture away) goes on without starting FFmpeg again. Every start of FFmpeg after a video's
+  every video it decodes on the processor). On Linux, HEVC playback uses DRM hardware decoding
+  when the FFmpeg in use lists DRM and the system exposes an HEVC decoder, as on a Raspberry Pi
+  5 with Raspberry Pi OS's FFmpeg. If hardware decoding gives no first picture, playback retries
+  from the same point in software. A successful retry disables DRM until SoftPresenter restarts
+  and says so in the log. Set `SOFTPRESENTER_VIDEO_HWACCEL=off` to use software decoding from the
+  start. A seek to where a video already is (less than a picture away) goes on without starting
+  FFmpeg again. Every start of FFmpeg after a video's
   first is said in the log with what asked for it (a seek, looping turned on or off, a new end
   point, Play after the end, the chip's decoder failing, its pictures running out while it
   loops, or a looping video's run reaching its end), up to twenty for a video. A looping video
@@ -1019,7 +1024,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   once, with another reader of the file)`. Each time FFmpeg starts (as a video opens, after a seek, or going round between two
   points), the video's sound waits, silent, for its first picture, two seconds at most: the clock
   both go by starts with that picture put out for the screens, so the pictures after it each wait
-  for their time instead of going out together, most of them never shown. Until the first
+  for their time instead of going out together, most of them never shown. FFmpeg decodes
+  the sound at the sound output's own sample rate, so it keeps in step with the pictures
+  on computers whose sound output runs at 44.1 kHz or another rate. Until the first
   picture of a video behind the words
   has come, the screens keep what they showed, the video that played before still playing; then
   they go to the new one by the media's transition. They keep it for ten seconds at most: a
@@ -3383,6 +3390,34 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on it lets a phone run the screens, so it stays in the room: a screen sent over NDI or to a
   DeckLink output never has it (it is black while empty), and neither does a stage screen's
   picture of an audience screen.
+- **Screens on the display's own planes, on a Linux box with no desktop.** Started from the
+  console or as a service, with no Wayland or X11 desktop running, a screens-only copy shows its
+  screens through the display hardware itself (the kernel's mode setting), so the box needs no
+  compositor. Each connected display is one a screen can fill, at the display's preferred mode,
+  and one plugged in or out is noticed at once. Where the slides are painted on the processor,
+  as on a Raspberry Pi, a slide goes to the display with one copy and nothing on the GPU, and a
+  dissolve or a fade through black between two slides is the display mixing two pictures at
+  each refresh. A video behind a slide is read from FFmpeg straight into the display's own
+  memory (five buffers, made once and used for every video) and shown from there on a plane of
+  its own, scaled and turned into colours by the display hardware, with the slide's words on
+  the plane over it: a new picture of the video changes which buffer is shown and touches no
+  pixel, and a new slide or a dissolve between two slides changes only the upper plane. That
+  holds for a video that is all that is seen behind the slide (one that fills the slide,
+  whatever picture or colour it hides, or one fitted inside it on black), in BT.601, BT.709 or
+  BT.2020 colours (its pictures are at most 1920 x 1080, as everywhere, and the display scales
+  them). How a video's pictures are read is chosen as it starts, from what the screens show
+  then: one that no screen would show from the display's memory is asked of FFmpeg as ready
+  pixels, which the painter draws from as they are. A phone page's preview of such a screen is a small still put
+  together from the video and the slide, twice a second at most. Anything the planes can't show
+  that way (a see-through screen or a key, a fade through white, the fade in which a video
+  starts or stops, a video with a picture or a colour showing around it, slides painted on the
+  GPU) is painted
+  as for a window and then handed to the display whole, so the picture is the same; the log
+  says which, once for each reason, and when a video goes onto its plane and leaves it. A screen that is switched off stays black on its display,
+  which keeps its signal. A screen set to a window, or with no display to fill, isn't shown, and
+  the log says so.
+  `SOFTPRESENTER_PLANES=off` goes back to windows. See
+  [licences/display-planes.md](licences/display-planes.md) for the libraries.
 
 <img src="images/screens.png" alt="Output, theme, layers and background controls for a screen" width="620">
 

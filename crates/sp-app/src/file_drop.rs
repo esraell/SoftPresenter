@@ -253,10 +253,7 @@ pub struct Listening {
 impl Listening {
     /// Starts taking files dragged onto `window`, if it is on a Wayland desktop; the app is
     /// told through `waker` (`AppEvent::FilesDragged`). It stops when this is dropped.
-    pub fn start(
-        window: &winit::window::Window,
-        waker: Option<winit::event_loop::EventLoopProxy<crate::AppEvent>>,
-    ) -> Listening {
+    pub fn start(window: &winit::window::Window, waker: Option<crate::host::LoopWaker>) -> Listening {
         #[cfg(target_os = "linux")]
         {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};

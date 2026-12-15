@@ -1371,6 +1371,11 @@ nobody at the computer.
   its place until they are cleared. A copy started without `--screens-only` never shows it, and
   a screen sent over NDI or to a DeckLink output never has it.
 - It can't be used with `--capture-home`, which saves a picture of the window it doesn't open.
+- On Linux with no desktop running (no Wayland or X11 to connect to), it shows the screens on
+  the displays themselves, through the graphics card's planes, and needs no compositor: each
+  connected display is one a screen can fill. Another program drawing on the card (a compositor
+  left running) keeps it from doing so, and the log says so. `SOFTPRESENTER_PLANES=off` in the
+  environment keeps to windows, and `=on` asks for the planes even when a desktop is found.
 
 ## VoxLive
 

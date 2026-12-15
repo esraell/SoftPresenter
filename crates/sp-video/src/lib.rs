@@ -42,6 +42,12 @@ mod ffmpeg;
 pub use ffmpeg::set_ffmpeg_sha256_reader;
 pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info, wait_for_players_let_go};
 
+mod room;
+pub use room::{Lender, LentRoom, lend_planes_from};
+
+/// The largest picture FFmpeg is asked for: a larger video's pictures are made to fit within it.
+pub const LARGEST_PICTURE: (u32, u32) = (ffmpeg::MAX_W, ffmpeg::MAX_H);
+
 mod pace;
 pub use pace::{PaceMinute, fps_words, take_pace_totals};
 
@@ -341,6 +347,9 @@ pub struct Planes<'a> {
     /// [`Planes::chroma_row`] bytes a row, `ceil(height / 2)` rows.
     pub chroma: Chroma<'a>,
     pub colours: Colours,
+    /// Which lent room the picture is in ([`LentRoom::number`]), when planes are read into
+    /// lent rooms ([`lend_planes_from`]) and one was free for it.
+    pub room: Option<usize>,
 }
 
 /// How the Cb and Cr bytes are laid out.
@@ -460,19 +469,18 @@ macro_rules! either {
     };
 }
 
-/// How long the system's player may take to read a video's file before FFmpeg is asked to play
-/// it instead, in milliseconds (see [`set_open_limit`]).
+/// How long to wait before switching decoders, in milliseconds (see [`set_open_limit`]).
 static OPEN_LIMIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10_000);
 
-/// How long the system's player may take to read a video's file (on a Mac, on a thread of its
-/// own) before it is given up on and FFmpeg is asked to play the video instead: ten seconds
-/// unless the app says otherwise (the same limit the screens wait for a video's first picture).
+/// How long to wait for the Mac's player to open a file or for FFmpeg on Linux to return its
+/// first picture with DRM before trying another decoder. Defaults to ten seconds, the same
+/// limit the screens wait for a video's first picture.
 pub fn set_open_limit(limit: Duration) {
     let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX).max(1);
     OPEN_LIMIT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn open_limit() -> Duration {
     Duration::from_millis(OPEN_LIMIT_MS.load(std::sync::atomic::Ordering::Relaxed))
 }

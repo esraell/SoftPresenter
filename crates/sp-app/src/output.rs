@@ -16,6 +16,8 @@ mod decklink;
 mod gpu_memory;
 mod held;
 mod next_picture;
+#[cfg(target_os = "linux")]
+mod planes;
 use held::{For, Happened, Held, Part, Totals};
 use next_picture::{Next, NextPicture};
 use sp_render::{
@@ -448,6 +450,14 @@ pub enum OutputMsg {
         format: wgpu::TextureFormat,
         w: u32,
         h: u32,
+    },
+    /// A display to show a screen on through its own planes, where there is no window system.
+    /// The thread takes ownership of it. The screen's name is for the log.
+    #[cfg(target_os = "linux")]
+    AddPlanes {
+        id: Uuid,
+        name: String,
+        screen: Box<sp_kms::Screen>,
     },
     /// A screen's window changed size, in pixels.
     Resized(Uuid, u32, u32),
@@ -1517,6 +1527,10 @@ pub struct LivePreview {
     shown_in_window: std::sync::atomic::AtomicBool,
     /// Tells phone pages about new pictures independently of the operator's window.
     remote_preview: Mutex<Option<PreviewListener>>,
+    /// The newest picture as pixels on the processor's side, where the screen it is of is
+    /// shown with no texture (on a display's planes): the phone pages' preview is made from
+    /// these, by their own thread, when a page asks.
+    pixels: Mutex<Option<PreviewPixels>>,
     /// True while the window has been woken for a new picture and hasn't shown it yet, so a
     /// burst of pictures wakes it once.
     wake_pending: std::sync::atomic::AtomicBool,
@@ -1540,6 +1554,38 @@ pub struct LivePreview {
     closing: std::sync::atomic::AtomicBool,
 }
 
+/// A whole picture of a screen, with its size: what [`LivePreview::pixels`] gives.
+pub type PreviewPixels = (sp_render::Pixels, u32, u32);
+
+/// A whole picture (rows of four bytes a pixel, no padding) made smaller: each pixel of the
+/// result is the mean of the block of the picture it covers. `None` when the picture is not
+/// its size, or either is empty.
+pub fn scaled_down(picture: &[u8], (w, h): (u32, u32), (to_w, to_h): (u32, u32)) -> Option<Vec<u8>> {
+    let (w, h, to_w, to_h) = (w as usize, h as usize, to_w as usize, to_h as usize);
+    if w == 0 || h == 0 || to_w == 0 || to_h == 0 || picture.len() != w * h * 4 {
+        return None;
+    }
+    let mut small = Vec::with_capacity(to_w * to_h * 4);
+    for y in 0..to_h {
+        // The rows and columns this pixel covers: at least one of each.
+        let (top, bottom) = (y * h / to_h, ((y + 1) * h / to_h).max(y * h / to_h + 1).min(h));
+        for x in 0..to_w {
+            let (left, right) = (x * w / to_w, ((x + 1) * w / to_w).max(x * w / to_w + 1).min(w));
+            let mut sum = [0u32; 4];
+            for row in top..bottom {
+                for pixel in picture[(row * w + left) * 4..(row * w + right) * 4].as_chunks::<4>().0 {
+                    for (sum, value) in sum.iter_mut().zip(pixel) {
+                        *sum += u32::from(*value);
+                    }
+                }
+            }
+            let count = ((bottom - top) * (right - left)) as u32;
+            small.extend(sum.map(|sum| (sum / count) as u8));
+        }
+    }
+    Some(small)
+}
+
 /// Wakes the operator's window (from the output thread) to show a new live preview.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 type PreviewListener = Arc<dyn Fn(u64) + Send + Sync>;
@@ -1557,6 +1603,19 @@ impl LivePreview {
     pub fn newest_stage(&self) -> (usize, u64) {
         use std::sync::atomic::Ordering::Acquire;
         (self.stage_front.load(Acquire), self.stage_drawn.load(Acquire))
+    }
+
+    /// The newest picture as pixels, where it is in no texture (see the field).
+    pub fn pixels(&self) -> Option<PreviewPixels> {
+        self.pixels.lock().ok()?.clone()
+    }
+
+    /// Keeps the newest picture as pixels (shared, never copied), or says it is in the
+    /// textures again.
+    fn set_pixels(&self, pixels: Option<PreviewPixels>) {
+        if let Ok(mut kept) = self.pixels.lock() {
+            *kept = pixels;
+        }
     }
 
     pub fn listen_for_remote_preview(&self, listener: PreviewListener) {
@@ -2162,8 +2221,18 @@ struct Steady {
 /// laid over the video's newest picture (`Output::paint_over_video`).
 enum Draw<'a> {
     Scene(&'a vello::Scene),
+    /// The scene of a slide kept over a playing video (`Output::steady_scene`): painted as any
+    /// scene is, but a screen on a display's planes shows the kept slide over the video's own
+    /// plane instead.
+    Laid(&'a vello::Scene),
     Blend(&'a sp_render::CachedSide, &'a sp_render::CachedSide, sp_render::Weights),
-    Over(&'a sp_render::CachedSide, &'a sp_render::CachedSide, sp_render::Weights),
+    /// (With what lies under both slides, which only a screen on a display's planes asks.)
+    Over(
+        &'a sp_render::CachedSide,
+        &'a sp_render::CachedSide,
+        sp_render::Weights,
+        #[cfg_attr(not(target_os = "linux"), expect(dead_code))] &'a sp_render::UnderOf,
+    ),
 }
 
 impl Fade {
@@ -2183,7 +2252,7 @@ impl Fade {
     fn plain(&self, look: sp_model::Transition, amount: f32) -> Option<Draw<'_>> {
         if let Some(over) = &self.over {
             let weights = sp_render::blend_weights(look.kind, amount)?;
-            return Some(Draw::Over(&over.from, &over.to.side, weights));
+            return Some(Draw::Over(&over.from, &over.to.side, weights, &over.to.under));
         }
         self.blend(look, amount).map(|(from, to, weights)| Draw::Blend(from, to, weights))
     }
@@ -2192,7 +2261,8 @@ impl Fade {
     /// the video, whatever kind the fade was.
     fn over_ended(&self) -> Option<Draw<'_>> {
         let over = self.over.as_ref()?;
-        Some(Draw::Over(&over.from, &over.to.side, sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] }))
+        let whole = sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
+        Some(Draw::Over(&over.from, &over.to.side, whole, &over.to.under))
     }
 
     /// The picture `amount` of the way through the fade, as a scene to paint. (Two slides kept
@@ -2279,19 +2349,48 @@ fn fades_over_video(road: OverVideoRoad) -> bool {
         && road.same_video
 }
 
+/// Where a screen's pictures are shown.
+enum Onto {
+    Window(InWindow),
+    /// With no window system: on the display hardware's own planes (`output/planes.rs`).
+    #[cfg(target_os = "linux")]
+    Planes(Box<planes::OnPlanes>),
+}
+
+impl Onto {
+    /// The window, of a screen shown in one.
+    fn window(&mut self) -> Option<&mut InWindow> {
+        match self {
+            Onto::Window(window) => Some(window),
+            #[cfg(target_os = "linux")]
+            Onto::Planes(_) => None,
+        }
+    }
+}
+
+/// A screen's window, as the thread draws into it.
+struct InWindow {
+    /// The window's surface, and its next picture to draw into, asked for on a thread of its
+    /// own (see `output/next_picture.rs`).
+    next: NextPicture,
+    /// What copies the painted picture into the window's, shared by the windows of its format.
+    blitter: Arc<wgpu::util::TextureBlitter>,
+    /// What lays the X over the window's picture (see `close_button`), shared likewise.
+    close_mark: Arc<sp_render::CloseMark>,
+}
+
 struct Target {
     id: Uuid,
     /// The screen's name when its window opened, for the log.
     name: String,
-    /// The window's surface, and its next picture to draw into, asked for on a thread of its
-    /// own (see `output/next_picture.rs`).
-    next: NextPicture,
+    /// Where its pictures are shown: a window, or the display's own planes.
+    onto: Onto,
     config: wgpu::SurfaceConfiguration,
-    /// What copies the painted picture into the window's, shared by the windows of its format.
-    blitter: Arc<wgpu::util::TextureBlitter>,
     /// What a see-through screen's picture, or a key, is shown through in place of the
     /// blitter: made the first time one is shown, and again if it must show another way.
     pass: Option<SolidPass>,
+    /// The texture its pictures are painted into. (A screen on planes has one of its size only
+    /// once a picture of its is painted on the GPU: see `Target::in_texture`.)
     texture: wgpu::Texture,
     /// The picture now in the window in full, kept so the next one can fade in over it.
     shown: Option<vello::Scene>,
@@ -2310,11 +2409,10 @@ struct Target {
     /// picture is as late as a display keeping up never is.
     passed_over: Option<Instant>,
     passed_over_said: bool,
-    /// The X the window is to show over its picture, the X it last showed, and what lays it
-    /// there (see `close_button`), shared by the windows of its format.
+    /// The X the window is to show over its picture, and the X it last showed (see
+    /// `close_button`).
     close: Option<crate::close_button::Drawn>,
     close_shown: Option<crate::close_button::Drawn>,
-    close_mark: Arc<sp_render::CloseMark>,
     /// How many times the X as it is now couldn't be shown (see `CLOSE_TRIES`).
     close_tries: u8,
     /// The window was uncovered while a fade was under way: it is shown again the picture it
@@ -2333,6 +2431,18 @@ impl Target {
     /// and not passed over. A drawing that leaves it out then leaves it right.
     fn up_to_date(&self) -> bool {
         self.configured && self.passed_over.is_none() && self.state == Shown::default() && self.shown.is_some()
+    }
+
+    /// Whether `texture` holds the picture the screen shows: always for a window; for a screen
+    /// on planes only while its newest picture was painted on the GPU (one painted on the
+    /// processor goes to the display with no texture). Whatever makes another picture from the
+    /// texture (a fade's start, an NDI picture, a key) asks first.
+    fn in_texture(&self) -> bool {
+        match &self.onto {
+            Onto::Window(_) => true,
+            #[cfg(target_os = "linux")]
+            Onto::Planes(planes) => planes.in_texture,
+        }
     }
 }
 
@@ -2899,6 +3009,10 @@ struct Output {
     /// with (`copy_preview_from`), made the first time.
     preview_blitter: Option<wgpu::util::TextureBlitter>,
     previewed_at: Instant,
+    /// Where the playing video's newest picture is, for a screen that shows it on a display
+    /// plane of its own.
+    #[cfg(target_os = "linux")]
+    video_room: planes::VideoRoom,
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
     video_moved_at: Instant,
@@ -3493,6 +3607,8 @@ impl Output {
             preview_targets: Vec::new(),
             preview_blitter: None,
             previewed_at: Instant::now(),
+            #[cfg(target_os = "linux")]
+            video_room: planes::VideoRoom::default(),
             video_moved_at: Instant::now(),
             video_came_at: None,
             ndi_pictures: NdiPictures::default(),
@@ -3821,6 +3937,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.add_surface(id, name, surface, format, w, h);
                     output.held.since(Part::Setup, For::Window(id), setting_up);
                 }
+                #[cfg(target_os = "linux")]
+                OutputMsg::AddPlanes { id, name, screen } => output.add_planes(id, name, *screen),
                 OutputMsg::PreviewTargets(targets) => {
                     // What the preview showed, and any fade under way in it, were the old size's.
                     if preview_resized {
@@ -4504,10 +4622,9 @@ impl Output {
         self.targets.push(Target {
             id,
             name,
-            blitter,
+            onto: Onto::Window(InWindow { next, blitter, close_mark }),
             pass: None,
             texture: target_texture(&self.device, config.width, config.height),
-            next,
             config,
             shown: None,
             fade: None,
@@ -4521,7 +4638,6 @@ impl Output {
             picture_in_hand: false,
             close: None,
             close_shown: None,
-            close_mark,
             close_tries: 0,
         });
     }
@@ -4614,8 +4730,12 @@ impl Output {
             .targets
             .iter()
             .map(|window| {
-                let (blitter, close_mark) = fresh.window_tools(window.config.format);
-                (blitter, close_mark, target_texture(&self.device, window.config.width, window.config.height))
+                // (A screen on planes has no window's tools, and its texture is made when a
+                // picture is first painted into it: `output/planes.rs`.)
+                let in_window = matches!(window.onto, Onto::Window(_));
+                let tools = in_window.then(|| fresh.window_tools(window.config.format));
+                let (w, h) = if in_window { (window.config.width, window.config.height) } else { (1, 1) };
+                (tools, target_texture(&self.device, w, h))
             })
             .collect();
         // From here on nothing fails: values are only moved.
@@ -4681,15 +4801,26 @@ impl Output {
         fresh.started = self.started;
         fresh.adapter = self.adapter.take();
         // The windows: each surface as it is, with the thread that asks for its pictures.
-        for (window, (blitter, close_mark, texture)) in std::mem::take(&mut self.targets).into_iter().zip(made) {
-            let Target { id, name, next, config, passed_over, passed_over_said, close, .. } = window;
+        for (window, (tools, texture)) in std::mem::take(&mut self.targets).into_iter().zip(made) {
+            let Target { id, name, onto, config, passed_over, passed_over_said, close, .. } = window;
+            #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+            let mut onto = match (onto, tools) {
+                (Onto::Window(InWindow { next, .. }), Some((blitter, close_mark))) => {
+                    Onto::Window(InWindow { next, blitter, close_mark })
+                }
+                // A display's planes are kept as they are, showing what they show.
+                (onto, _) => onto,
+            };
+            #[cfg(target_os = "linux")]
+            if let Onto::Planes(planes) = &mut onto {
+                planes.in_texture = false;
+            }
             fresh.targets.push(Target {
                 id,
                 name,
-                blitter,
+                onto,
                 pass: None,
                 texture,
-                next,
                 config,
                 shown: None,
                 fade: None,
@@ -4703,7 +4834,6 @@ impl Output {
                 picture_in_hand: false,
                 close,
                 close_shown: None,
-                close_mark,
                 close_tries: 0,
             });
         }
@@ -4730,6 +4860,10 @@ impl Output {
         if w == target.config.width && h == target.config.height {
             return;
         }
+        // (Only a window changes size: a display's planes are made for its mode.)
+        let Some(InWindow { next, .. }) = target.onto.window() else {
+            return;
+        };
         target.config.width = w;
         target.config.height = h;
         // For a tester's log: the present modes the surface offers at its new size (another
@@ -4737,7 +4871,7 @@ impl Output {
         // each screen at most once a second, for a window being dragged larger, and not while
         // a picture asked for is still to come, when asking the surface anything may wait for
         // it (such a change of size is then not said).
-        if !target.next.waiting()
+        if !next.waiting()
             && let Some(adapter) = &self.adapter
         {
             let at = match self.present_modes_said.iter().position(|(screen, _)| *screen == id) {
@@ -4748,14 +4882,14 @@ impl Output {
                 }
             };
             if self.present_modes_said[at].1.told(Instant::now()).is_some() {
-                let offered = target.next.surface().get_capabilities(adapter).present_modes;
+                let offered = next.surface().get_capabilities(adapter).present_modes;
                 let whose = format!("the window of \"{}\"", target.name);
                 crate::applog::event("output", &crate::surface_setup::present_modes_words(&whose, &offered, (w, h)));
             }
         }
         // Not while a picture asked for is still to come: setting the surface up would wait for
         // it. It is set up before the next picture is shown, once that one has come.
-        target.configured = !target.next.waiting() && configure(&self.device, target.next.surface(), &target.config);
+        target.configured = !next.waiting() && configure(&self.device, next.surface(), &target.config);
         target.texture = target_texture(&self.device, w, h);
         // Pictures built for the old size cannot be faded at the new one.
         target.shown = None;
@@ -5118,6 +5252,11 @@ impl Output {
         if !self.steady_wanted(id, frame) {
             return None;
         }
+        self.steady_kept(id, frame, w, h)
+    }
+
+    /// `steady_scene` for a screen and a moment it is wanted for.
+    fn steady_kept(&mut self, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<vello::Scene> {
         let picture = self.video_picture.clone()?;
         if let Some(at) = self.steady.iter().position(|steady| steady.id == id && steady.size == (w, h)) {
             if !self.steady[at].video.same_as(&picture) {
@@ -6257,7 +6396,7 @@ impl Output {
         let Some(target) = self.preview_targets.get(first + back).cloned() else { return false };
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let painted = match draw {
-            Draw::Scene(scene) => self.paint(scene, &view, w, h, false, For::Preview),
+            Draw::Scene(scene) | Draw::Laid(scene) => self.paint(scene, &view, w, h, false, For::Preview),
             Draw::Blend(from, to, weights) => {
                 let blending = Instant::now();
                 let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &target);
@@ -6268,7 +6407,7 @@ impl Output {
                     Err(sp_render::PaintError::Failed("the fade's pictures are not the preview's size".to_owned()))
                 }
             }
-            Draw::Over(from, to, weights) => self.paint_over_video(from, to, weights, &target, For::Preview),
+            Draw::Over(from, to, weights, _) => self.paint_over_video(from, to, weights, &target, For::Preview),
         };
         if let Err(e) = painted {
             self.preview_state.failed(&e);
@@ -6356,6 +6495,10 @@ impl Output {
             self.steady_before = std::mem::take(&mut self.steady);
             self.draw_when_faded = false;
         }
+        #[cfg(target_os = "linux")]
+        if which == Which::All {
+            self.say_video_road(&frame);
+        }
         // How far a fade already under way has got, before the clock is started again.
         let amount = self.fading.map(|(started, look)| fade_amount(started, look.duration()));
         self.windows_behind = Some(Behind { new_picture, amount });
@@ -6395,16 +6538,31 @@ impl Output {
             {
                 continue;
             }
-            let steady = if which == Which::All { None } else { self.steady_scene(id, &frame, w, h) };
-            let scene = steady.unwrap_or_else(|| self.scene_for(id, &frame, w, h));
             let fades = self.window_fades(index, new_picture);
+            // A screen that shows the video on a display plane of its own keeps the slide over
+            // it in a whole drawing too (a new slide that cuts in): painted whole, the picture
+            // would leave the plane for this one drawing and come back with the next.
+            #[cfg(target_os = "linux")]
+            let on_plane = which == Which::All && !fades && self.keeps_video_on_plane(index, &frame);
+            #[cfg(not(target_os = "linux"))]
+            let on_plane = false;
+            let steady = if on_plane {
+                self.steady_kept(id, &frame, w, h)
+            } else if which == Which::All {
+                None
+            } else {
+                self.steady_scene(id, &frame, w, h)
+            };
+            let laid = steady.is_some();
+            let scene = steady.unwrap_or_else(|| self.scene_for(id, &frame, w, h));
             // What the next fade starts from: the last whole picture, or for a fade cut short,
             // one of its two whole pictures.
             let target = &mut self.targets[index];
             // With no fade under way, the window's texture holds that last whole picture as it
             // was painted (a picture that could not be painted left it as it was, and so did
             // one that reached no window), and a cached fade starts from a copy of it.
-            let painted = (target.fade.is_none() && target.shown.is_some()).then(|| target.texture.clone());
+            let painted = (target.fade.is_none() && target.shown.is_some() && target.in_texture())
+                .then(|| target.texture.clone());
             // (A fade over a video cut short by a new picture hands on the slide it was going to,
             // in its texture, as the side the next fade starts from.)
             let (before, kept) = match target.fade.take() {
@@ -6431,7 +6589,8 @@ impl Output {
                 // A picture that could not be painted was never shown: the next fade starts
                 // from the one that was.
                 before => {
-                    let painted = self.present(index, &scene);
+                    let draw = if laid { Draw::Laid(&scene) } else { Draw::Scene(&scene) };
+                    let painted = self.present_draw(index, draw);
                     self.targets[index].shown = if painted { Some(scene) } else { before };
                 }
             }
@@ -6637,6 +6796,8 @@ impl Output {
     /// too slow, tells the operator's window when something is not showing what it should, and
     /// keeps a drawing in which nothing could be shown from being followed by the next at once.
     fn end_round(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.hand_over_for_planes();
         // Given up: the pictures that were waiting for another try are not coming for now.
         if self.round.end(Instant::now()) == Ended::GivenUp {
             self.targets.iter_mut().for_each(|target| target.state.given_up());
@@ -6752,7 +6913,11 @@ impl Output {
         // on the way. Only this thread's painter draws it (the screens, the live preview, NDI).
         #[cfg(target_os = "macos")]
         let Output { frame, painter, device, queue, video_texture, video_import, held, .. } = self;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        let (stays, small) = (self.video_stays_on_planes(), copies_preview().then(|| self.preview_size()));
+        #[cfg(target_os = "linux")]
+        let Output { frame, painter, device, queue, video_texture, held, video_room, .. } = self;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let Output { frame, painter, device, queue, video_texture, held, .. } = self;
         if let Some(frames) = frame.video.as_ref() {
             let fetching = Instant::now();
@@ -6789,6 +6954,15 @@ impl Output {
                 frames.next_with(|lending| {
                     let began = Instant::now();
                     as_planes = matches!(lending, sp_video::Lending::Planes(_));
+                    // A picture every screen shows from the display's own memory goes into no
+                    // texture.
+                    #[cfg(target_os = "linux")]
+                    if let Some(kept) = video_room.take(&lending, stays, video_texture.as_ref(), small) {
+                        return Some(kept);
+                    }
+                    #[cfg(target_os = "linux")]
+                    let shown = video_room.show_in_texture(lending, painter, device, queue, video_texture, &mut making);
+                    #[cfg(not(target_os = "linux"))]
                     let shown = into_texture(lending, painter, device, queue, video_texture, &mut making);
                     copying = began.elapsed();
                     shown
@@ -7070,8 +7244,10 @@ impl Output {
                 || self.looks.iter().any(|(have, _)| *have == id)
                 || self.themes.iter().any(|(have, _)| *have == id)
         };
-        // (A window showing the waiting screen never holds it: no NDI picture has that.)
+        // (A window showing the waiting screen never holds it: no NDI picture has that. A screen
+        // on planes may have its picture in no texture: its NDI picture is painted.)
         self.waiting.is_none()
+            && matches!(target.onto, Onto::Window(_))
             && (target.texture.width(), target.texture.height()) == NDI_SIZE
             && same_picture(target.id, of, own_way)
     }
@@ -7548,7 +7724,6 @@ impl Output {
     fn present_draw(&mut self, index: usize, draw: Draw<'_>) -> bool {
         let Some(target) = self.targets.get(index) else { return false };
         let (id, w, h) = (target.id, target.config.width, target.config.height);
-        let view = target.texture.create_view(&wgpu::TextureViewDescriptor::default());
         // Not asked for after a picture the GPU was too slow with: it waits for the next try,
         // and nothing is said of it, since nothing went wrong with it.
         if self.round.slow {
@@ -7557,9 +7732,20 @@ impl Output {
         }
         // A see-through screen is painted on clear, and shown solid as its alpha says.
         let see_through = self.see_through(id);
-        let painted = match draw {
-            Draw::Scene(scene) => self.paint(scene, &view, w, h, see_through.is_some(), For::Window(id)),
-            Draw::Blend(from, to, weights) => {
+        // A screen on planes is shown a picture painted on the processor, and a fade between
+        // two of them, with no texture at all, where that can be.
+        #[cfg(target_os = "linux")]
+        let on_planes = self.present_on_planes(index, &draw, see_through.is_some());
+        #[cfg(not(target_os = "linux"))]
+        let on_planes: Option<Result<(), sp_render::PaintError>> = None;
+        let shown_already = on_planes.is_some();
+        let view = self.targets[index].texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let painted = match (on_planes, draw) {
+            (Some(shown), _) => shown,
+            (None, Draw::Scene(scene) | Draw::Laid(scene)) => {
+                self.paint(scene, &view, w, h, see_through.is_some(), For::Window(id))
+            }
+            (None, Draw::Blend(from, to, weights)) => {
                 let blending = Instant::now();
                 let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &self.targets[index].texture);
                 self.held.since(Part::Paint, For::Window(id), blending);
@@ -7569,7 +7755,7 @@ impl Output {
                     Err(sp_render::PaintError::Failed("the fade's pictures are not this window's size".to_owned()))
                 }
             }
-            Draw::Over(from, to, weights) => {
+            (None, Draw::Over(from, to, weights, _)) => {
                 let texture = self.targets[index].texture.clone();
                 self.paint_over_video(from, to, weights, &texture, For::Window(id))
             }
@@ -7593,6 +7779,15 @@ impl Output {
         if let Some(more) = target.trouble.over() {
             crate::applog::event("output", &format!("The output draws again, after {more} more frames not drawn"));
         }
+        #[cfg(target_os = "linux")]
+        if let Onto::Planes(planes) = &mut target.onto {
+            planes.in_texture = !shown_already;
+        }
+        if shown_already {
+            // (It has no keys, and the phone pages were given its pixels: `present_on_planes`.)
+            round.presented = true;
+            return true;
+        }
         if show_in_window(device, queue, target, &view, see_through.map(solid_fill), held, until) {
             round.presented = true;
         }
@@ -7615,16 +7810,11 @@ impl Output {
         if self.preview_targets.len() < 2 {
             return;
         }
-        let id = self.targets[index].id;
-        if self.is_stage(id) || self.window_fill(id).is_some() {
+        if !self.previewed(index) {
             return;
         }
-        let looking = self.preview_audience();
-        let first_audience = self.targets.iter().map(|target| target.id).find(|id| !self.is_stage(*id));
-        let previewed = if looking.is_nil() { first_audience == Some(id) } else { looking == id };
-        if !previewed {
-            return;
-        }
+        // (The phone pages read the texture again, where they were last given pixels.)
+        self.live_preview.set_pixels(None);
         let back = 1 - self.live_preview.newest().0.min(1);
         let Some(into) = self.preview_targets.get(back).cloned() else { return };
         let copying = Instant::now();
@@ -7643,6 +7833,18 @@ impl Output {
         self.preview_state.painted();
         // (No window shows it: only the phone pages are told.)
         self.live_preview.painted(back, false, false);
+    }
+
+    /// Whether the window at `index` is the audience screen the live preview is of in a
+    /// screens-only copy: the one looked at, or the first.
+    fn previewed(&self, index: usize) -> bool {
+        let id = self.targets[index].id;
+        if self.is_stage(id) || self.window_fill(id).is_some() {
+            return false;
+        }
+        let looking = self.preview_audience();
+        let first_audience = self.targets.iter().map(|target| target.id).find(|id| !self.is_stage(*id));
+        if looking.is_nil() { first_audience == Some(id) } else { looking == id }
     }
 
     /// A screen's window was uncovered (`OutputMsg::Uncovered`): a picture it was given while it
@@ -7931,20 +8133,27 @@ fn show_in_window_timed(
     until: Option<Instant>,
 ) -> bool {
     let window = For::Window(target.id);
+    #[cfg(target_os = "linux")]
+    if matches!(target.onto, Onto::Planes(_)) {
+        return planes::show_texture(device, queue, target, picture, solid, held);
+    }
+    let Some(InWindow { next: asked, blitter, close_mark }) = target.onto.window() else {
+        return false;
+    };
     // A window whose surface isn't set up is set up first, or skipped this frame. One resized
     // while its next picture was still to come is set up once that has come: the picture is
     // of the old size, and is let go.
     if !target.configured {
-        if target.next.waiting() {
+        if asked.waiting() {
             let acquiring = Instant::now();
-            let came = target.next.take(next_picture::wait_for(true, until, acquiring));
+            let came = asked.take(next_picture::wait_for(true, until, acquiring));
             held.since(Part::Acquire, window, acquiring);
             if matches!(came, Next::NotYet) {
                 return false;
             }
         }
         let setting_up = Instant::now();
-        target.configured = configure(device, target.next.surface(), &target.config);
+        target.configured = configure(device, asked.surface(), &target.config);
         let pausing = held.since(Part::Setup, window, setting_up);
         if !target.configured {
             std::thread::sleep(Duration::from_millis(8));
@@ -7967,7 +8176,7 @@ fn show_in_window_timed(
         // back for the moment) is looked for again, briefly, at the next drawing, and the
         // window keeps the picture it shows meanwhile.
         let acquiring = Instant::now();
-        let came = target.next.take(next_picture::wait_for(target.next.waiting(), until, acquiring));
+        let came = asked.take(next_picture::wait_for(asked.waiting(), until, acquiring));
         let after = held.since(Part::Acquire, window, acquiring);
         let next = match came {
             Next::Came(next) => {
@@ -8027,14 +8236,14 @@ fn show_in_window_timed(
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
                 match (solid, &target.pass) {
                     (Some(_), Some(pass)) => pass.draw(device, &mut encoder, picture, &surface_view),
-                    _ => target.blitter.copy(device, &mut encoder, picture, &surface_view),
+                    _ => blitter.copy(device, &mut encoder, picture, &surface_view),
                 }
                 // The X over it, in this window's picture only: never in the texture the
                 // picture came from, which keys, stage screens and fades are made from.
                 if let Some(drawn) = target.close {
                     let size = (target.config.width, target.config.height);
                     let square = crate::close_button::square(size.0, drawn.scale);
-                    target.close_mark.draw(queue, &mut encoder, &surface_view, size, square, &drawn.look());
+                    close_mark.draw(queue, &mut encoder, &surface_view, size, square, &drawn.look());
                 }
                 queue.submit([encoder.finish()]);
                 let presenting = held.since(Part::Blit, window, after);
@@ -8052,7 +8261,7 @@ fn show_in_window_timed(
                 return true;
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost if attempt == 0 => {
-                target.configured = configure(device, target.next.surface(), &target.config);
+                target.configured = configure(device, asked.surface(), &target.config);
                 held.since(Part::Setup, window, after);
                 if !target.configured {
                     return false;
@@ -8119,6 +8328,25 @@ static CAPTURE_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 fn capture_wanted() -> bool {
     crate::testing_aids::capture_set("SOFTPRESENTER_CAPTURE_OUTPUT")
         && !CAPTURE_DONE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod scaled_down_tests {
+    use super::scaled_down;
+
+    #[test]
+    fn a_picture_made_smaller_is_the_mean_of_each_block_and_keeps_its_edges() {
+        // Four by two, left half black and right half white: two by one keeps the halves.
+        let (black, white) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+        let picture: Vec<u8> = [black, black, white, white, black, black, white, white].concat();
+        assert_eq!(scaled_down(&picture, (4, 2), (2, 1)), Some([black, white].concat()));
+        // One pixel for the whole: the mean.
+        assert_eq!(scaled_down(&picture, (4, 2), (1, 1)), Some(vec![127, 127, 127, 255]));
+        // Never larger than asked, never read past the picture, and a wrong size is refused.
+        assert_eq!(scaled_down(&picture, (4, 2), (3, 2)).map(|small| small.len()), Some(3 * 2 * 4));
+        assert_eq!(scaled_down(&picture, (4, 3), (2, 1)), None);
+        assert_eq!(scaled_down(&picture, (4, 2), (0, 1)), None);
+    }
 }
 
 #[cfg(test)]

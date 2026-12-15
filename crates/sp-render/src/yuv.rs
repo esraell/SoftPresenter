@@ -73,6 +73,15 @@ impl YuvColours {
         ]
     }
 
+    /// `rows` in whole numbers, for turning pictures into colours on the processor
+    /// ([`Whole::rgb`]).
+    pub fn whole(self) -> Whole {
+        let rows = self.rows();
+        let weight = |value: f32| (value * Whole::ONE as f32).round() as i32;
+        // (The last of each row is for bytes too, and carries the half that rounds.)
+        Whole(rows.map(|[y, cb, cr, one]| [weight(y), weight(cb), weight(cr), weight(one * 255.0) + Whole::ONE / 2]))
+    }
+
     /// The red, green and blue bytes of one pixel's brightness and colour bytes, worked out on
     /// the processor the way the GPU does: for checking it.
     pub fn rgb(self, y: u8, cb: u8, cr: u8) -> [u8; 3] {
@@ -81,6 +90,29 @@ impl YuvColours {
             let value: f32 = row.iter().zip(read).map(|(weight, part)| weight * part).sum();
             (value.clamp(0.0, 1.0) * 255.0).round() as u8
         })
+    }
+}
+
+/// [`YuvColours::rows`] in whole numbers (of [`Whole::ONE`] to one), for bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct Whole([[i32; 4]; 3]);
+
+impl Whole {
+    const ONE: i32 = 1 << 13;
+
+    /// What a square of four pixels' colour bytes add to each of its pixels' red, green and
+    /// blue, whatever their brightness.
+    #[inline]
+    pub fn of_colour(&self, cb: u8, cr: u8) -> [i32; 3] {
+        self.0.map(|[_, from_cb, from_cr, one]| from_cb * i32::from(cb) + from_cr * i32::from(cr) + one)
+    }
+
+    /// A pixel's red, green and blue bytes, from its brightness and its square's colour
+    /// ([`Whole::of_colour`]): within one of 255 of [`YuvColours::rgb`].
+    #[inline]
+    pub fn rgb(&self, y: u8, colour: [i32; 3]) -> [u8; 3] {
+        let bright = self.0[0][0] * i32::from(y);
+        colour.map(|part| ((bright + part) >> 13).clamp(0, 255) as u8)
     }
 }
 
@@ -115,7 +147,7 @@ impl YuvPlanes<'_> {
     }
 
     /// True when all planes have the bytes their sizes need.
-    fn hold(&self) -> bool {
+    pub(crate) fn hold(&self) -> bool {
         let (cw, ch) = Self::chroma_size(self.width, self.height);
         let holds_chroma = |size, len| plane_holds(cw, ch, size, len, self.chroma_row);
         plane_holds(self.width, self.height, 1, self.luma.len(), self.luma_row)
@@ -422,6 +454,24 @@ mod tests {
             for (ours, theirs) in ours.into_iter().zip(ffmpeg) {
                 let theirs = theirs as f32 / 65536.0;
                 assert!((ours - theirs).abs() < 0.001, "{matrix:?}: {ours} against FFmpeg's {theirs}");
+            }
+        }
+    }
+
+    #[test]
+    fn whole_numbers_give_the_colours_the_fractions_do() {
+        for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709, YuvMatrix::Fcc, YuvMatrix::Smpte240, YuvMatrix::Bt2020] {
+            for full_range in [false, true] {
+                let colours = YuvColours { matrix, full_range };
+                let whole = colours.whole();
+                for y in (0..=255u8).step_by(5) {
+                    for cb in (0..=255u8).step_by(15) {
+                        for cr in (0..=255u8).step_by(15) {
+                            let (quick, exact) = (whole.rgb(y, whole.of_colour(cb, cr)), colours.rgb(y, cb, cr));
+                            assert!(near(quick, exact, 1), "{colours:?} {y} {cb} {cr}: {quick:?} for {exact:?}");
+                        }
+                    }
+                }
             }
         }
     }

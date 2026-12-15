@@ -24,8 +24,8 @@ use sp_engine::{Command, Layer, SlideRef};
 // library doesn't offer it there yet.
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
-use winit::event_loop::ActiveEventLoop;
 
+use crate::host::Host;
 use crate::private_folder;
 
 /// Changes when requests or replies change shape, so an older command line is told so. 2: a
@@ -2136,7 +2136,7 @@ pub(crate) fn append_ndi_input_status(reply: &mut Reply, ndi: &crate::ndi_in::In
 impl crate::App {
     /// Carries out one command from outside the window, as the window's own controls do, and
     /// says what happened.
-    pub(crate) fn control(&mut self, el: &ActiveEventLoop, args: &[String]) -> Reply {
+    pub(crate) fn control(&mut self, el: &dyn Host, args: &[String]) -> Reply {
         self.refresh_playlist_song_titles();
         let held_before = self.held_songs.clone();
         self.last_job = None;
@@ -4776,7 +4776,7 @@ impl crate::App {
     /// Undoes (or redoes) the last change to a song, whatever view the window shows, and says
     /// what changed. In a song's Edit view it takes the step Cmd-Z would there, as the editor
     /// keeps its own order of steps (typing in a box, then the song's slides).
-    fn ctl_undo(&mut self, el: &ActiveEventLoop, redo: bool) -> Result<Reply, String> {
+    fn ctl_undo(&mut self, el: &dyn Host, redo: bool) -> Result<Reply, String> {
         let word = if redo { "redo" } else { "undo" };
         let in_editor = self.running.as_ref().is_some_and(|r| {
             let state = &r.home_state;
@@ -4811,7 +4811,7 @@ impl crate::App {
         ))
     }
 
-    fn ctl_menu(&mut self, el: &ActiveEventLoop, args: &[String]) -> Result<Reply, String> {
+    fn ctl_menu(&mut self, el: &dyn Host, args: &[String]) -> Result<Reply, String> {
         let items = crate::menubar::labelled_items();
         if args.len() < 2 {
             let lines: Vec<String> =

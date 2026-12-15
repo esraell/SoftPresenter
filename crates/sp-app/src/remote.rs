@@ -1276,7 +1276,7 @@ fn unreachable_bridge() -> Bridge {
 
 /// The server's way to the app through its event loop's waker: each request wakes the loop
 /// with it.
-fn bridge_through(waker: Option<winit::event_loop::EventLoopProxy<crate::AppEvent>>) -> Bridge {
+fn bridge_through(waker: Option<crate::host::LoopWaker>) -> Bridge {
     let proxy = waker.map(Mutex::new);
     Bridge::new(move |asked| {
         proxy
@@ -1830,6 +1830,13 @@ impl crate::App {
                 return None;
             }
             let texture = textures.get(front)?;
+            // A screen shown with no texture (on a display's planes) gives its picture as it
+            // was painted: made as small as the preview's textures here, when a page asks.
+            if let Some((pixels, w, h)) = read_from.pixels() {
+                let (width, height) = (texture.width(), texture.height());
+                let pixels = crate::output::scaled_down(pixels.bytes(), (w, h), (width, height))?;
+                return Some(server::Rgba { width, height, pixels });
+            }
             let pixels = sp_render::read_pixels_gently(&device, &queue, texture, PREVIEW_READ_WITHIN).ok()?;
             Some(server::Rgba { width: texture.width(), height: texture.height(), pixels })
         })));
@@ -1842,7 +1849,7 @@ impl crate::App {
     }
 
     /// Something the server asked of the main thread.
-    pub(crate) fn remote_event(&mut self, el: &winit::event_loop::ActiveEventLoop, asked: ToApp) {
+    pub(crate) fn remote_event(&mut self, el: &dyn crate::host::Host, asked: ToApp) {
         match asked {
             ToApp::Command { caller, args, reply } => {
                 // The policy was checked by the server; checked again here, where it counts, and

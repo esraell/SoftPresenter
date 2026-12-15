@@ -1186,11 +1186,20 @@ mod tests {
             assert!(body.contains(also), "{signature} no longer has {also}");
         };
         // A clock's time (and the loop's first pass), an event, and a window's event.
-        stirs("fn new_events(", "StartCause::ResumeTimeReached");
-        stirs("fn user_event(", "event.name()");
-        stirs("fn window_event(", "reports::ui::window_event");
+        stirs("fn woke(", "StartCause::ResumeTimeReached");
+        stirs("fn event(", "event.name()");
+        stirs("fn window_told(", "reports::ui::window_event");
         // A request to redraw the window, seen by the pass that follows.
-        stirs("fn about_to_wait(", "repaints::redraw_asked()");
+        stirs("fn pass(", "repaints::redraw_asked()");
+        // The window library's loop still hands each of those on (`host`).
+        for (handler, hands_on) in [
+            ("fn new_events(", "self.woke(cause)"),
+            ("fn user_event(", "self.event(el, event)"),
+            ("fn window_event(", "self.window_told(el, id, event)"),
+            ("fn about_to_wait(", "self.pass(el)"),
+        ] {
+            assert!(body_of(main, handler).contains(hands_on), "{handler} no longer calls {hands_on}");
+        }
         for signature in ["pub fn request_redraw(&self)", "pub fn request_redraw_for("] {
             let body = body_of(repaints, signature);
             assert!(body.contains("REDRAW_ASKED.store(true"), "{signature} no longer notes the request");

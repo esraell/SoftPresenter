@@ -20,6 +20,7 @@ sp-bible = { path = "crates/sp-bible" }
 sp-video = { path = "crates/sp-video" }
 sp-winapi = { path = "crates/sp-winapi" }
 sp-wayland = { path = "crates/sp-wayland" }
+sp-kms = { path = "crates/sp-kms" }
 # Fetching Bibles: a small blocking HTTPS client, and the checksum each download is checked against.
 ureq = "3"
 sha2 = "0.10"

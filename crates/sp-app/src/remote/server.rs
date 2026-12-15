@@ -1722,11 +1722,9 @@ fn join_html(shared: &Shared, code: Option<&str>) -> String {
         )
     });
     let (what, field, note) = match code {
-        Some(code) => (
-            joining,
-            format!("<input type=\"hidden\" name=\"code\" value=\"{}\">\n", escaped(code)),
-            String::new(),
-        ),
+        Some(code) => {
+            (joining, format!("<input type=\"hidden\" name=\"code\" value=\"{}\">\n", escaped(code)), String::new())
+        }
         None => (
             typed,
             "<input class=\"field\" id=\"code\" name=\"code\" type=\"text\" inputmode=\"text\" \

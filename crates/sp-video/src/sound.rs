@@ -78,7 +78,7 @@ const QUIET_CHUNKS: u32 = CHUNKS_A_SECOND;
 
 /// Makes one input's samples stereo at [`RATE`]: one channel goes to both sides, the first two
 /// of several are kept, and another rate is brought to the mix's by drawing a straight line
-/// between each two samples (as the sound output itself does for the speakers).
+/// between each two samples.
 #[derive(Debug)]
 struct Conform {
     rate: u32,
@@ -615,7 +615,7 @@ impl Output {
         Ok(Output { _stream: stream, mixer, rate })
     }
 
-    /// Where to play: connect a `rodio::Sink` here.
+    /// Where to add a source made at this output's rate.
     pub fn mixer(&self) -> &rodio::mixer::Mixer {
         &self.mixer
     }
@@ -908,19 +908,26 @@ mod tests {
 
     #[test]
     fn two_inputs_are_added_together_each_at_its_own_loudness() {
-        let mut mix = Mix::new();
-        mix.begin(ms(0));
-        let (video, music) = (gain(1.0), gain(0.5));
-        mix.feed(1, &video, RATE, 2, &[0.25; 1920], ms(20));
-        mix.feed(2, &music, RATE, 1, &[0.5; 960], ms(20));
-        let (left, right) = blocks(&mut mix, ms(40));
-        assert!(left[BLOCK..].iter().chain(&right[BLOCK..]).all(|sample| *sample == 0.5));
-        // An input that goes takes its sound with it.
-        mix.feed(1, &video, RATE, 2, &[0.25; 1920], ms(40));
-        mix.feed(2, &music, RATE, 1, &[0.5; 960], ms(40));
-        mix.forget(1);
-        let (left, _) = blocks(&mut mix, ms(60));
-        assert!(left.iter().all(|sample| *sample == 0.25));
+        for rate in [RATE, 44_100] {
+            let mut mix = Mix::new();
+            mix.begin(ms(0));
+            let (video, music) = (gain(1.0), gain(0.5));
+            let frames = rate as usize / 50;
+            // Conversion of the 44.1 kHz feeds needs the next frame for interpolation.
+            let first = frames + usize::from(rate != RATE);
+            let video_samples = vec![0.25; first * 2];
+            let music_samples = vec![0.5; first];
+            mix.feed(1, &video, rate, 2, &video_samples, ms(20));
+            mix.feed(2, &music, rate, 1, &music_samples, ms(20));
+            let (left, right) = blocks(&mut mix, ms(40));
+            assert!(left[BLOCK..].iter().chain(&right[BLOCK..]).all(|sample| *sample == 0.5));
+            // An input that goes takes its sound with it.
+            mix.feed(1, &video, rate, 2, &video_samples[..frames * 2], ms(40));
+            mix.feed(2, &music, rate, 1, &music_samples[..frames], ms(40));
+            mix.forget(1);
+            let (left, _) = blocks(&mut mix, ms(60));
+            assert!(left.iter().all(|sample| *sample == 0.25));
+        }
     }
 
     #[test]
