@@ -4108,3 +4108,6 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
 @media (max-width: 720px) {
   body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) .program > .monitor, body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .readout { display: none !important; }
 }
+
+/* A real iPhone takes two quick taps on a key (Next, Next) as double-tap-to-zoom; pinch zoom stays. */
+html { touch-action: manipulation; }
