@@ -1202,17 +1202,41 @@ struct SoundSource {
     right: Option<f32>,
     /// Decoded frames played, for the sync trace.
     frames_played: u64,
+    /// For the sync trace: when a sample was last asked for, and the last whole second of
+    /// sound it has said a line for.
+    traced: (Option<Instant>, u64),
 }
 
 impl SoundSource {
     fn new(sound: Arc<Sound>) -> Self {
-        Self { sound, taken: VecDeque::new(), started: false, right: None, frames_played: 0 }
+        Self { sound, taken: VecDeque::new(), started: false, right: None, frames_played: 0, traced: (None, 0) }
     }
 
     fn played_seconds(&self) -> f64 {
         self.frames_played as f64 / f64::from(self.sound.rate)
     }
+
+    /// The sync trace's line for the sound, once a second: how much sound has been played and
+    /// what the clock says, both as the output starts taking a block of samples (a sample asked
+    /// for after a pause). The output takes its samples a block at a time, tens of
+    /// milliseconds of them at once, so a line said part way through a block compared the
+    /// clock at the block's start with a count from later in it: where a second's samples are
+    /// not a whole number of blocks, that difference slid from line to line and stepped back
+    /// by a block's length every minute or two, with the sound itself steady.
+    fn trace_block_start(&mut self) {
+        let now = Instant::now();
+        let starts = self.traced.0.replace(now).is_none_or(|last| now.duration_since(last) > BLOCK_PAUSE);
+        let second = self.frames_played / u64::from(self.sound.rate.max(1));
+        if starts && second > self.traced.1 {
+            self.traced.1 = second;
+            let clock = self.sound.clock.elapsed().unwrap_or(0.0);
+            trace(format!("sync sound {:.3}s clock {clock:.3}s", self.played_seconds()));
+        }
+    }
 }
+
+/// A wait this long between two samples asked for is the sound output between two blocks.
+const BLOCK_PAUSE: Duration = Duration::from_millis(1);
 
 /// Testing aid: SOFTPRESENTER_TRACE_SYNC prints, once a second, how far the sound and the
 /// pictures have got against the clock, to check they keep in step.
@@ -1285,11 +1309,10 @@ impl Iterator for SoundSource {
                 }
                 let volume = f32::from_bits(self.sound.volume.load(Ordering::Relaxed));
                 self.right = Some(self.taken.pop_front().unwrap_or(0.0) * volume);
-                self.frames_played += 1;
-                if tracing() && self.frames_played.is_multiple_of(u64::from(self.sound.rate)) {
-                    let clock = self.sound.clock.elapsed().unwrap_or(0.0);
-                    trace(format!("sync sound {:.3}s clock {clock:.3}s", self.played_seconds()));
+                if tracing() {
+                    self.trace_block_start();
                 }
+                self.frames_played += 1;
                 Some(sample * volume)
             }
             None => {
