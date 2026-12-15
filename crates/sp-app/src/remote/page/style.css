@@ -3996,3 +3996,64 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2.ph-app .ph-svc [data-a="phBible"], body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="phEdit"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
   body.ph2.ph-app [data-a="phSettings"], body.ph2.ph-app .ph-view .ph-edkey, body.ph2.ph-app #left .sh-panel .sect-h .iconbtn { display: none !important; }
 }
+
+/* PROPOSED, 15 December: the roles. A role only hides. See main.js (ROLE, phRoomDraw). */
+.ph-roomkey, .ph-roomband { display: none; }
+/* Buttons: runs the show and keeps nothing, so nothing that makes, edits, removes or sets is on its page */
+body.role-buttons .ph-svc [data-a="phImport"], body.role-buttons .ph-svc [data-a="phEdit"], body.role-buttons .ph-svc [data-a="menu:addItem"], body.role-buttons [data-a="phSettings"],
+body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h .iconbtn, body.role-buttons [data-a="phBAdd"] { display: none !important; }
+@media (max-width: 720px) {
+  /* Room: songs and passages already there, Next, Back, Clear */
+  body.ph2.role-room .top-right > :not(.ph-roomkey) { display: none !important; }
+  body.ph2.role-room .ph-roomkey { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 2px; min-height: 44px; max-width: 56vw; padding: 0 14px; border: 0; border-radius: 12px; background: var(--key); color: var(--ink); }
+  body.ph2.role-room .ph-roomkey span { font: 700 15px/1.1 var(--font); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2.role-room .ph-roomkey i { font: 700 10px/1 var(--mono, monospace); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); font-style: normal; }
+  body.ph2.role-room .ph-svc, body.ph2.role-room .ph-view .ph-edkey, body.ph2.role-room [data-a="phBAdd"], body.ph2.role-room #left .sh-panel .sect-h .iconbtn,
+  body.ph2.role-room #left .sh-src.lib:not(:has([data-a="src:lib,all"])), body.ph2.role-room #left .sh-src.cat, body.ph2.role-room #left .sect-h:has(+ .sh-src.cat) { display: none !important; }
+  body.ph2.role-room .ph-nav { grid-template-columns: repeat(3, 1fr); }
+  body.ph2.role-room:not([data-room=""]) .ph-roomband { display: grid; gap: 4px; position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(156px + env(safe-area-inset-bottom)); margin: 0; padding: 14px 16px; border-radius: 14px; background: #3a2a12; box-shadow: inset 0 0 0 1px #8a6a2a; color: #ffe2a8; }
+  body.ph2.role-room .ph-roomband b { font: 700 16px/1.25 var(--font); } body.ph2.role-room .ph-roomband span { font: 400 14px/1.4 var(--font); color: #e8cf9c; }
+  /* without the room the keys do nothing, and look it; the page can still be read */
+  body.ph2.role-room[data-room="taken"] .mobilebar .tbtn, body.ph2.role-room[data-room="desk"] .mobilebar .tbtn, body.ph2.role-room[data-room="taken"] .phr-next, body.ph2.role-room[data-room="desk"] .phr-next,
+  body.ph2.role-room[data-room="taken"] #slides .slide, body.ph2.role-room[data-room="desk"] #slides .slide, body.ph2.role-room[data-room="taken"] .ph-b-v, body.ph2.role-room[data-room="desk"] .ph-b-v { pointer-events: none; opacity: .4; }
+  body.ph2.role-room[data-room="taken"] .ph-roomkey { opacity: .5; pointer-events: none; }
+  body.ph2 #sheet .ph-hand { display: grid; justify-items: center; gap: 14px; padding: 6px 0; } body.ph2 #sheet .ph-qr { width: min(240px, 64vw); height: auto; border-radius: 12px; padding: 12px; background: #fff; box-sizing: content-box; }
+  body.ph2 #sheet .ph-room-cards { display: grid; grid-template-columns: 1fr; gap: 8px; } body.ph2 #sheet .ph-room-cards .ui-card { min-height: 72px; text-align: left; padding: 14px 16px; }
+  body.ph2 #sheet .ph-room-cards .ui-card b { font-size: 17px; } body.ph2 #sheet .ph-room-cards .ui-card span { font-size: 14px; text-align: left; }
+}
+@media (max-width: 720px) { body.ph2[data-ph="slides"] #slides .sh-arr { display: none !important; } }      /* a library's song too: the arrangement strip is not on the phone */
+
+@media (max-width: 720px) {
+  body.ph2.role-room:not([data-room=""]) .ph-roomband { box-shadow: inset 0 0 0 1px #8a6a2a, 0 -10px 30px rgba(0,0,0,.6); }
+  body.ph2.role-room:not([data-room=""]) .mobilebar .tbtn, body.ph2.role-room:not([data-room=""]) .phr-next, body.ph2.role-room:not([data-room=""]) #slides .slide, body.ph2.role-room:not([data-room=""]) .ph-b-v { pointer-events: none; opacity: .4; }
+  body.ph2.role-room[data-room="left"] .ph-roomkey { opacity: .5; pointer-events: none; }
+  body.ph2.role-room[data-ph="bible"] .ph-back.ph-back-svc { display: none !important; }
+  body.ph2.role-room:not([data-room=""]) .ph-remote, body.ph2.role-room:not([data-room=""]) .left, body.ph2.role-room:not([data-room=""]) .center, body.ph2.role-room:not([data-room=""]) .ph-bible { padding-bottom: 110px; }
+}
+
+@media (max-width: 720px) {
+  /* a long room name gives way to the back key and Find; the name key never pushes them */
+  body.ph2.role-room .top-right { min-width: 0; flex: 0 1 auto; } body.ph2.role-room .ph-roomkey { min-width: 64px; max-width: min(46vw, calc(100vw - 230px)); }
+  body.ph2.role-room .ph-roomkey span { display: block; }
+}
+/* The phone without the app (15 December): the notice sits above the bar where it covers nothing that is read first, its words wrap, and the
+   phone's own places go grey as the computer's do. The check "without the app the page says so" failed at 390 px before this. */
+@media (max-width: 720px) {
+  body.ph2 #rmAway { top: auto; bottom: calc(156px + env(safe-area-inset-bottom)); left: 10px; right: 10px; width: auto; flex-wrap: nowrap; align-items: flex-start; padding: 12px 14px; font-size: 15px; line-height: 1.3; box-shadow: 0 -10px 30px rgba(0,0,0,.6); }
+  body.ph2 #rmAway button { min-height: 44px; margin-left: auto; }
+  body.ph2.rm-away .top .out, body.ph2.rm-away #phRemote, body.ph2.rm-away #phLive, body.ph2.rm-away #phSvc, body.ph2.rm-away .ph-view, body.ph2.rm-away .top .findwrap, body.ph2.rm-away .top .pv-mini { filter: grayscale(1) !important; opacity: .45 !important; }
+}
+@media (max-width: 720px) { body.ph2 #rmAway > * { white-space: normal; overflow: visible; text-overflow: clip; min-width: 0; } body.ph2 #rmAway i { margin-top: 6px; } body.ph2 #rmAway span { flex: 1; } }
+@media (max-width: 720px) { /* a filter on a parent would take the Screen page's small preview out of the top row (it is fixed there), so on the phone the preview's own parts go grey */
+  body.ph2.rm-away .program, body.ph2.rm-away .layers, body.ph2.rm-away .transport, body.ph2.rm-away .tabbody, body.ph2.rm-away .tabs { filter: none; opacity: 1; }
+  body.ph2.rm-away .program > *, body.ph2.rm-away #pgFoot > *, body.ph2.rm-away .layers > *, body.ph2.rm-away .tabbody > * { filter: grayscale(1); opacity: .45; } }
+@media (max-width: 720px) { body.ph2 .mobilebar .tbtn.clr { white-space: normal; line-height: 1.1; text-wrap: balance; padding-left: 6px; padding-right: 6px; } }      /* German's "Alles ausblenden" takes two lines and keeps its size */
+
+.ph-empty { display: none; }
+@media (max-width: 720px) {
+  body.ph2[data-ph="live"] .ph-empty { display: block; margin: 28px 8px; text-align: center; font: 500 16px/1.4 var(--font); color: var(--dim); }
+  /* the real page's Next pad has no words of the next slide (the app does not say them yet): its word sits in the middle, large, and the small label goes */
+  body.ph2 .phr-next:has(.phr-words:empty) { display: grid; place-items: center; } body.ph2 .phr-next:has(.phr-words:empty) > .cap, body.ph2 .phr-next:has(.phr-words:empty) > .phr-words { display: none; }
+  body.ph2 .phr-next:has(.phr-words:empty) { grid-template-rows: 1fr; } body.ph2 .phr-next:has(.phr-words:empty) > .phr-go { justify-self: center; align-self: center; font-size: 34px; }
+}
+@media (max-width: 720px) { body.ph2.ph-app[data-ph="slides"] #slides .sh-slottile { display: none !important; } }      /* a placeholder is filled at the computer for now */

@@ -5748,6 +5748,7 @@ const REMOTE_WORDS = {
    "Add a song": "Lied hinzufügen",
    "Add a track to this playlist": "Füge dieser Liste einen Track hinzu",
    "Add a video input": "Videoeingang hinzufügen",
+   "Add Media": "+ Medien",
    "Add pictures or videos": "Bilder oder Videos hinzufügen",
    "Add pictures or videos from this computer": "Bilder oder Videos von diesem Computer hinzufügen",
    "Add pictures or videos to show behind the words": "Füge Bilder oder Videos hinzu, die hinter dem Text gezeigt werden",
@@ -5757,6 +5758,7 @@ const REMOTE_WORDS = {
    "Add to playlist": "Zum Ablauf hinzufügen",
    "Add to Playlist": "Zu einem Ablauf hinzufügen",
    "Add tracks": "Tracks hinzufügen",
+   "Add Video Input": "+ Videoeingang",
    "Adding music is done at the computer for now.": "Musik wird vorerst am Computer hinzugefügt.",
    "Adding pictures and videos from here comes with the next step. Add them at the computer for now.": "Bilder und Videos von hier aus hinzufügen kommt mit dem nächsten Schritt. Füge sie vorerst am Computer hinzu.",
    "Advanced": {
@@ -5769,6 +5771,9 @@ const REMOTE_WORDS = {
     "else": "Mehr"
    },
    "All Media": "Alle Medien",
+   "All slides": "Alle Folien",
+   "All Songs": "Alle Lieder",
+   "Also on screen:": "Außerdem live:",
    "An empty place": "Ein Platzhalter",
    "Announce": "Ankündigungen",
    "Another…": "Anderer …",
@@ -5784,6 +5789,8 @@ const REMOTE_WORDS = {
    "Audio playlist": "Audioliste",
    "Author": "Autor",
    "Back 15 seconds": "15 Sekunden zurück",
+   "Back to Screen": "Zurück zum Bildschirm",
+   "Back to Service": "Zurück zum Ablauf",
    "Back to where the video starts": "Zurück an den Beginn des Videos",
    "Bible": "Bibel",
    "Bible, too (Bold while editing a slide)": "Auch Bibel (beim Bearbeiten einer Folie: Fett)",
@@ -5824,6 +5831,7 @@ const REMOTE_WORDS = {
    },
    "Clear All": "Alles ausblenden",
    "Clear everything": "Alles ausblenden",
+   "Clear from the screen": "Vom Bildschirm nehmen",
    "Clear it": "Ausblenden",
    "Clear the slide, media, props, audio or messages: the layer keys under the preview": "Folie, Medien, Grafiken, Audio oder Nachrichten ausblenden: die Ebenentasten unter der Vorschau",
    "Clearing": "Ausblenden",
@@ -5958,7 +5966,9 @@ const REMOTE_WORDS = {
    "Layout": "Layout",
    "Length": "Dauer",
    "Library": "Bibliothek",
+   "List": "Liste",
    "Longest": "Längste",
+   "Look a passage up, then Add to playlist": "Such eine Stelle, dann „Zum Ablauf hinzufügen“",
    "Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.": "Das Nachschlagen in der Bibel kommt mit dem nächsten Schritt auf die Fernsteuerungsseite. Nutze vorerst die Bibel-Ansicht am Computer.",
    "Loop": {
     "in": [
@@ -5998,7 +6008,6 @@ const REMOTE_WORDS = {
    "Mute": "Stummschalten",
    "New": "Neuer Timer",
    "New library": "Neue Bibliothek",
-   "New Media Playlist": "Neue Medienliste",
    "New Media Playlist…": "Neue Medienliste…",
    "New playlist": "Neuer Ablauf",
    "New Presentation: from words, blank slides or files": "Neue Präsentation: aus Text, leeren Folien oder Dateien",
@@ -6007,15 +6016,18 @@ const REMOTE_WORDS = {
    "Next at the end of a song goes on to the next song": "„Weiter“ am Ende eines Lieds geht zum nächsten Lied",
    "Next slide": "Nächste Folie",
    "Next track": "Nächster Track",
+   "No macros yet": "Noch keine Makros",
    "No media is on screen": "Keine Medien auf den Bildschirmen",
+   "No props yet": "Noch keine Grafiken",
    "No song is open": "Kein Lied geöffnet",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Hier sind noch keine Lieder. Erstelle eins, importiere welche oder ziehe Lieder auf den Namen dieser Bibliothek.",
+   "No timers yet": "Noch keine Timer",
    "No tracks yet. Add music files from this computer.": "Noch keine Tracks. Füge Musikdateien von diesem Computer hinzu.",
-   "Not connected to SoftPresenter.": "Keine Verbindung zu SoftPresenter.",
    "Not connected to SoftPresenter. Trying again…": "Keine Verbindung zu SoftPresenter. Neuer Versuch …",
    "Notes": "Notizen",
    "Nothing": "Nichts",
    "Nothing found": "Nichts gefunden",
+   "Nothing on screen": "Nichts live",
    "Nothing showing": "Nichts aktiv",
    "Nothing to play": "Nichts zum abspielen",
    "Nothing to redo": "Nichts zu wiederholen",
@@ -6079,9 +6091,11 @@ const REMOTE_WORDS = {
    "Ready": "Bereit",
    "Reconnecting…": "Verbindung wird wiederhergestellt …",
    "Redo": "Wiederholen",
+   "Remote": "Fernbedienung",
    "Remote Control": "Fernsteuerung",
    "Remove from Playlist": "Aus dem Ablauf entfernen",
    "Rename": "Umbenennen",
+   "Reorder or Remove…": "Umordnen oder entfernen…",
    "Reset": "Zurücksetzen",
    "Reveal": "Aufdecken",
    "Running the slides": "Folien steuern",
@@ -6089,6 +6103,7 @@ const REMOTE_WORDS = {
    "Save": "Sichern",
    "Saved": "Gespeicherte",
    "Scaling": "Skalierung",
+   "Screen": "Bildschirm",
    "Screens": "Bildschirme",
    "Service": "Ablauf",
    "Service (⌥S)": "Ablauf (⌥S)",
@@ -6109,6 +6124,7 @@ const REMOTE_WORDS = {
    "Size": "Größe",
    "Slide": "Folie",
    "Slide size": "Foliengröße",
+   "Slides": "Folien",
    "Slides go on with": "Übergang für Folien",
    "Slides…": "Folien…",
    "Small": "Klein",
@@ -6153,6 +6169,7 @@ const REMOTE_WORDS = {
    "then 1–9": "dann 1 … 9",
    "Then clears": "Wird dann ausgeblendet",
    "This device is remembered once it signs in, until it is forgotten in Settings › Phone remote on the computer.": "Dieses Gerät wird nach der Anmeldung gemerkt, bis es am Computer unter Einstellungen › Fernbedienung vergessen wird.",
+   "This Device…": "Dieses Gerät…",
    "This input’s sound, on or off": "Ton dieses Eingangs ein- oder ausschalten",
    "This library has no songs yet.": "Diese Bibliothek hat noch keine Lieder.",
    "This list": "Diese Liste (unten: „Tasten an Schaltflächen anzeigen“)",
@@ -6202,6 +6219,7 @@ const REMOTE_WORDS = {
    "Zoom In": "Hineinzoomen",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Ob ein Handy, iPad oder Mac seinen Bildschirm zeigen darf, entscheidest du am Computer, nicht über die Fernsteuerung.",
    "There is no track to play. Add music at the computer.": "Es gibt keinen Track zum Abspielen. Füge am Computer Musik hinzu.",
+   "Not connected to SoftPresenter.": "Keine Verbindung zu SoftPresenter.",
    "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Finde ein Lied, eine Textzeile oder einen Bibelvers. Drück /, um zu tippen.",
    "Open this item. Its slides show in the middle; nothing changes on screen.": "Diesen Eintrag öffnen. Seine Folien erscheinen in der Mitte; auf den Bildschirmen ändert sich nichts.",
    "More to do with this.": "Weitere Aktionen dazu.",
@@ -6225,14 +6243,17 @@ const REMOTE_WORDS = {
    "Show or hide the playlist.": "Den Ablauf anzeigen oder verbergen.",
    "Go back to the slide before.": "Zurück zur vorherigen Folie.",
    "Go on to the next slide.": "Weiter zur nächsten Folie.",
-   "Add Media": "+ Medien",
-   "Add Video Input": "+ Videoeingang",
-   "All Songs": "Alle Lieder",
    "At the End": "Am Ende",
    "Band": "Balken",
    "What the audience sees": "Was das Publikum sieht",
    "1 item": "1 Eintrag",
    "1 song": "1 Lied",
+   "No slide on screen": "Keine Folie live",
+   "words hidden": "Text ausgeblendet",
+   "more of this slide": "mehr von dieser Folie",
+   "The end of this item": "Ende dieses Eintrags",
+   "The end of the service": "Ende des Ablaufs",
+   "New Media Playlist": "Neue Medienliste",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -6426,6 +6447,7 @@ const REMOTE_WORDS = {
    "Add a song": "Añadir una canción",
    "Add a track to this playlist": "Añade una pista a esta lista",
    "Add a video input": "Añadir una entrada de vídeo",
+   "Add Media": "+ Multimedia",
    "Add pictures or videos": "Añadir imágenes o vídeos",
    "Add pictures or videos from this computer": "Añade imágenes o vídeos de este ordenador",
    "Add pictures or videos to show behind the words": "Añade imágenes o vídeos para mostrarlos detrás de la letra",
@@ -6435,6 +6457,7 @@ const REMOTE_WORDS = {
    "Add to playlist": "Añadir a la lista",
    "Add to Playlist": "Añadir a una lista",
    "Add tracks": "Añadir pistas",
+   "Add Video Input": "Añadir entrada",
    "Adding music is done at the computer for now.": "Por ahora, la música se añade en el ordenador.",
    "Adding pictures and videos from here comes with the next step. Add them at the computer for now.": "Añadir imágenes y vídeos desde aquí llegará en el próximo paso. Por ahora, añádelos en el ordenador.",
    "Advanced": {
@@ -6447,6 +6470,9 @@ const REMOTE_WORDS = {
     "else": "Más"
    },
    "All Media": "Todo",
+   "All slides": "Todas las diapositivas",
+   "All Songs": "Todas las canciones",
+   "Also on screen:": "También en pantalla:",
    "An empty place": "Un hueco",
    "Announce": "Anuncios",
    "Another…": "Otra…",
@@ -6462,6 +6488,8 @@ const REMOTE_WORDS = {
    "Audio playlist": "lista de audio",
    "Author": "Autor",
    "Back 15 seconds": "Retroceder 15 segundos",
+   "Back to Screen": "Volver a Pantalla",
+   "Back to Service": "Volver al culto",
    "Back to where the video starts": "Volver a donde empieza el vídeo",
    "Bible": "Biblia",
    "Bible, too (Bold while editing a slide)": "También Biblia (Negrita al editar una diapositiva)",
@@ -6502,6 +6530,7 @@ const REMOTE_WORDS = {
    },
    "Clear All": "Borrar todo",
    "Clear everything": "Borrar todo",
+   "Clear from the screen": "Quitar de la pantalla",
    "Clear it": "Quitarlo",
    "Clear the slide, media, props, audio or messages: the layer keys under the preview": "Quitar la diapositiva, lo multimedia, los gráficos, el audio o los mensajes: las teclas de capa bajo la vista previa",
    "Clearing": "Borrar",
@@ -6636,7 +6665,9 @@ const REMOTE_WORDS = {
    "Layout": "Diseño",
    "Length": "Duración",
    "Library": "Biblioteca",
+   "List": "Lista",
    "Longest": "Más largas",
+   "Look a passage up, then Add to playlist": "Busca un pasaje y luego pulsa Añadir a la lista",
    "Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.": "Buscar en la Biblia llegará a esta página en el próximo paso. Por ahora, usa la página de la Biblia en el ordenador.",
    "Loop": {
     "in": [
@@ -6676,7 +6707,6 @@ const REMOTE_WORDS = {
    "Mute": "Silenciar",
    "New": "Temporizador nuevo",
    "New library": "Biblioteca nueva",
-   "New Media Playlist": "Lista multimedia nueva",
    "New Media Playlist…": "Lista multimedia nueva…",
    "New playlist": "Lista nueva",
    "New Presentation: from words, blank slides or files": "Presentación nueva: a partir de un texto, de diapositivas en blanco o de archivos",
@@ -6685,15 +6715,18 @@ const REMOTE_WORDS = {
    "Next at the end of a song goes on to the next song": "Al final de una canción, Siguiente pasa a la siguiente canción",
    "Next slide": "Diapositiva siguiente",
    "Next track": "Pista siguiente",
+   "No macros yet": "Aún no hay macros",
    "No media is on screen": "No hay ningún medio en pantalla",
+   "No props yet": "Aún no hay gráficos",
    "No song is open": "No hay ninguna canción abierta",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Aún no hay canciones aquí. Crea una, importa algunas o arrastra canciones sobre el nombre de esta biblioteca.",
+   "No timers yet": "Aún no hay temporizadores",
    "No tracks yet. Add music files from this computer.": "Aún no hay pistas. Añade archivos de música de este ordenador.",
-   "Not connected to SoftPresenter.": "No hay conexión con SoftPresenter.",
    "Not connected to SoftPresenter. Trying again…": "No hay conexión con SoftPresenter. Reintentando…",
    "Notes": "Notas",
    "Nothing": "Nada",
    "Nothing found": "No se encontró nada",
+   "Nothing on screen": "Nada en pantalla",
    "Nothing showing": "No se muestra nada",
    "Nothing to play": "Nada que reproducir",
    "Nothing to redo": "Nada que rehacer",
@@ -6757,9 +6790,11 @@ const REMOTE_WORDS = {
    "Ready": "Listo",
    "Reconnecting…": "Reconectando…",
    "Redo": "Rehacer",
+   "Remote": "Control",
    "Remote Control": "Control remoto",
    "Remove from Playlist": "Quitar de la lista",
    "Rename": "Renombrar",
+   "Reorder or Remove…": "Reordenar o quitar…",
    "Reset": "Reiniciar",
    "Reveal": "Revelar",
    "Running the slides": "Las diapositivas",
@@ -6767,6 +6802,7 @@ const REMOTE_WORDS = {
    "Save": "Guardar",
    "Saved": "Guardados",
    "Scaling": "Tamaño",
+   "Screen": "Pantalla",
    "Screens": "Pantallas",
    "Service": "Culto",
    "Service (⌥S)": "Culto (⌥S)",
@@ -6787,6 +6823,7 @@ const REMOTE_WORDS = {
    "Size": "Tamaño",
    "Slide": "Diapositiva",
    "Slide size": "Tamaño de las diapositivas",
+   "Slides": "Diapositivas",
    "Slides go on with": "Transición de diapositivas",
    "Slides…": "Diapositivas…",
    "Small": "Pequeño",
@@ -6831,6 +6868,7 @@ const REMOTE_WORDS = {
    "then 1–9": "luego 1 … 9",
    "Then clears": "Luego se quita",
    "This device is remembered once it signs in, until it is forgotten in Settings › Phone remote on the computer.": "Este dispositivo se recuerda en cuanto inicia sesión, hasta que lo olvides en Ajustes › Mando del móvil en el ordenador.",
+   "This Device…": "Este dispositivo…",
    "This input’s sound, on or off": "Activa o desactiva el sonido de esta entrada",
    "This library has no songs yet.": "Esta biblioteca aún no tiene canciones.",
    "This list": "Esta lista (al pie tiene Teclas en los botones)",
@@ -6880,6 +6918,7 @@ const REMOTE_WORDS = {
    "Zoom In": "Acercar",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Dejar que un teléfono, iPad o Mac muestre su pantalla se decide en el ordenador, no desde la página remota.",
    "There is no track to play. Add music at the computer.": "No hay ninguna pista para reproducir. Añade música en el ordenador.",
+   "Not connected to SoftPresenter.": "No hay conexión con SoftPresenter.",
    "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Busca una canción, una línea de su letra o un versículo. Pulsa / para empezar a escribir.",
    "Open this item. Its slides show in the middle; nothing changes on screen.": "Abrir este elemento. Sus diapositivas aparecen en el centro; en pantalla no cambia nada.",
    "More to do with this.": "Más acciones para esto.",
@@ -6903,14 +6942,17 @@ const REMOTE_WORDS = {
    "Show or hide the playlist.": "Muestra u oculta la lista.",
    "Go back to the slide before.": "Vuelve a la diapositiva anterior.",
    "Go on to the next slide.": "Pasa a la siguiente diapositiva.",
-   "Add Media": "+ Multimedia",
-   "Add Video Input": "Añadir entrada",
-   "All Songs": "Todas las canciones",
    "At the End": "Al terminar",
    "Band": "Franja",
    "What the audience sees": "Lo que ve el público",
    "1 item": "1 elemento",
    "1 song": "1 canción",
+   "No slide on screen": "Ninguna diapositiva en pantalla",
+   "words hidden": "texto oculto",
+   "more of this slide": "más de esta diapositiva",
+   "The end of this item": "Fin de este elemento",
+   "The end of the service": "Fin del culto",
+   "New Media Playlist": "Lista multimedia nueva",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7104,6 +7146,7 @@ const REMOTE_WORDS = {
    "Add a song": "Добавить песню",
    "Add a track to this playlist": "Добавьте трек в этот список",
    "Add a video input": "Добавить видеовход",
+   "Add Media": "Добавить медиа",
    "Add pictures or videos": "Добавить картинки или видео",
    "Add pictures or videos from this computer": "Добавить картинки или видео с этого компьютера",
    "Add pictures or videos to show behind the words": "Добавьте картинки или видео, чтобы показывать их за словами",
@@ -7113,6 +7156,7 @@ const REMOTE_WORDS = {
    "Add to playlist": "Добавить в список",
    "Add to Playlist": "Добавить в список",
    "Add tracks": "Добавить треки",
+   "Add Video Input": "Добавить вход",
    "Adding music is done at the computer for now.": "Музыка пока добавляется за компьютером.",
    "Adding pictures and videos from here comes with the next step. Add them at the computer for now.": "Добавлять картинки и видео отсюда можно будет на следующем этапе. Пока добавляйте их за компьютером.",
    "Advanced": {
@@ -7125,6 +7169,9 @@ const REMOTE_WORDS = {
     "else": "Другие"
    },
    "All Media": "Все медиа",
+   "All slides": "Все слайды",
+   "All Songs": "Все песни",
+   "Also on screen:": "Также на экране:",
    "An empty place": "Пустое место",
    "Announce": "Объявления",
    "Another…": "Другой…",
@@ -7140,6 +7187,8 @@ const REMOTE_WORDS = {
    "Audio playlist": "Аудиосписок",
    "Author": "Автор",
    "Back 15 seconds": "Назад на 15 секунд",
+   "Back to Screen": "Назад к экрану",
+   "Back to Service": "Назад к служению",
    "Back to where the video starts": "Вернуться туда, где видео начинается",
    "Bible": "Библия",
    "Bible, too (Bold while editing a slide)": "Тоже Библия (при правке слайда — жирный)",
@@ -7180,6 +7229,7 @@ const REMOTE_WORDS = {
    },
    "Clear All": "Очистить всё",
    "Clear everything": "Очистить всё",
+   "Clear from the screen": "Убрать с экрана",
    "Clear it": "Убрать",
    "Clear the slide, media, props, audio or messages: the layer keys under the preview": "Убрать слайд, медиа, накладки, аудио или сообщения: кнопки слоёв под предпросмотром",
    "Clearing": "Очистка",
@@ -7314,7 +7364,9 @@ const REMOTE_WORDS = {
    "Layout": "Макет",
    "Length": "Длительность",
    "Library": "Библиотека",
+   "List": "Список",
    "Longest": "Самые длинные",
+   "Look a passage up, then Add to playlist": "Найдите отрывок, затем нажмите «Добавить в список»",
    "Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.": "Поиск по Библии появится на странице пульта на следующем этапе. Пока пользуйтесь страницей Библии на компьютере.",
    "Loop": {
     "in": [
@@ -7354,7 +7406,6 @@ const REMOTE_WORDS = {
    "Mute": "Выключить звук",
    "New": "Новый таймер",
    "New library": "Новая библиотека",
-   "New Media Playlist": "Новый медиасписок",
    "New Media Playlist…": "Новый медиасписок…",
    "New playlist": "Новый список",
    "New Presentation: from words, blank slides or files": "Новая презентация: из текста, пустых слайдов или файлов",
@@ -7363,15 +7414,18 @@ const REMOTE_WORDS = {
    "Next at the end of a song goes on to the next song": "«Далее» в конце песни переходит к следующей песне",
    "Next slide": "Следующий слайд",
    "Next track": "Следующий трек",
+   "No macros yet": "Макросов пока нет",
    "No media is on screen": "На экране нет медиа",
+   "No props yet": "Накладок пока нет",
    "No song is open": "Песня не открыта",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Здесь пока нет песен. Создайте песню, импортируйте или перетащите песни на название этой библиотеки.",
+   "No timers yet": "Таймеров пока нет",
    "No tracks yet. Add music files from this computer.": "Треков пока нет. Добавьте музыкальные файлы с этого компьютера.",
-   "Not connected to SoftPresenter.": "Нет связи с SoftPresenter.",
    "Not connected to SoftPresenter. Trying again…": "Нет связи с SoftPresenter. Пробуем снова…",
    "Notes": "Заметки",
    "Nothing": "Ничего",
    "Nothing found": "Ничего не найдено",
+   "Nothing on screen": "Ничего нет на экране",
    "Nothing showing": "Ничего не показано",
    "Nothing to play": "НЕЧЕГО ИГРАТЬ",
    "Nothing to redo": "Нечего повторять",
@@ -7435,9 +7489,11 @@ const REMOTE_WORDS = {
    "Ready": "Готово",
    "Reconnecting…": "Переподключение…",
    "Redo": "Повторить",
+   "Remote": "Пульт",
    "Remote Control": "Удалённое управление",
    "Remove from Playlist": "Убрать из списка",
    "Rename": "Переименовать",
+   "Reorder or Remove…": "Переставить или убрать…",
    "Reset": "Сбросить",
    "Reveal": "Открытие",
    "Running the slides": "Показ слайдов",
@@ -7445,6 +7501,7 @@ const REMOTE_WORDS = {
    "Save": "Сохранить",
    "Saved": "Сохранённые",
    "Scaling": "Масштаб",
+   "Screen": "Экран",
    "Screens": "Экраны",
    "Service": "Служение",
    "Service (⌥S)": "Служение (⌥S)",
@@ -7465,6 +7522,7 @@ const REMOTE_WORDS = {
    "Size": "Размер",
    "Slide": "Слайд",
    "Slide size": "Размер слайдов",
+   "Slides": "Слайды",
    "Slides go on with": "Переход для слайдов",
    "Slides…": "Слайды…",
    "Small": "Маленький",
@@ -7509,6 +7567,7 @@ const REMOTE_WORDS = {
    "then 1–9": "затем 1 … 9",
    "Then clears": "Затем уйдёт с экрана",
    "This device is remembered once it signs in, until it is forgotten in Settings › Phone remote on the computer.": "Это устройство запоминается после входа, пока его не забудут на компьютере: Настройки › Пульт на телефоне.",
+   "This Device…": "Это устройство…",
    "This input’s sound, on or off": "Включить или выключить звук этого входа",
    "This library has no songs yet.": "В этой библиотеке пока нет песен.",
    "This list": "Этот список (внизу — «Клавиши на кнопках»)",
@@ -7558,6 +7617,7 @@ const REMOTE_WORDS = {
    "Zoom In": "Приближение",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Разрешить телефону, iPad или Mac показывать свой экран можно только за компьютером, а не со страницы пульта.",
    "There is no track to play. Add music at the computer.": "Нет трека для воспроизведения. Добавьте музыку за компьютером.",
+   "Not connected to SoftPresenter.": "Нет связи с SoftPresenter.",
    "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Найдите песню, строку её текста или стих Библии. Нажмите /, чтобы начать ввод.",
    "Open this item. Its slides show in the middle; nothing changes on screen.": "Открыть этот пункт. Его слайды появятся посередине; на экране ничего не изменится.",
    "More to do with this.": "Другие действия с этим.",
@@ -7581,14 +7641,17 @@ const REMOTE_WORDS = {
    "Show or hide the playlist.": "Показать или скрыть список.",
    "Go back to the slide before.": "Вернуться к предыдущему слайду.",
    "Go on to the next slide.": "Перейти к следующему слайду.",
-   "Add Media": "Добавить медиа",
-   "Add Video Input": "Добавить вход",
-   "All Songs": "Все песни",
    "At the End": "В конце",
    "Band": "Полоса",
    "What the audience sees": "Что видит зал",
    "1 item": "1 пункт",
    "1 song": "1 песня",
+   "No slide on screen": "На экране нет слайда",
+   "words hidden": "текст скрыт",
+   "more of this slide": "продолжение слайда",
+   "The end of this item": "Конец этого пункта",
+   "The end of the service": "Конец служения",
+   "New Media Playlist": "Новый медиасписок",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -7782,6 +7845,7 @@ const REMOTE_WORDS = {
    "Add a song": "Додати пісню",
    "Add a track to this playlist": "Додайте трек до цього списку",
    "Add a video input": "Додати відеовхід",
+   "Add Media": "Додати медіа",
    "Add pictures or videos": "Додати зображення або відео",
    "Add pictures or videos from this computer": "Додати зображення або відео з цього компʼютера",
    "Add pictures or videos to show behind the words": "Додайте зображення або відео, щоб показувати їх за словами",
@@ -7791,6 +7855,7 @@ const REMOTE_WORDS = {
    "Add to playlist": "Додати до списку",
    "Add to Playlist": "Додати до списку",
    "Add tracks": "Додати треки",
+   "Add Video Input": "Додати вхід",
    "Adding music is done at the computer for now.": "Додавати музику поки що можна за компʼютером.",
    "Adding pictures and videos from here comes with the next step. Add them at the computer for now.": "Додавати зображення й відео звідси можна буде на наступному етапі. Поки що додавайте їх за компʼютером.",
    "Advanced": {
@@ -7803,6 +7868,9 @@ const REMOTE_WORDS = {
     "else": "Більше"
    },
    "All Media": "Усі медіа",
+   "All slides": "Усі слайди",
+   "All Songs": "Усі пісні",
+   "Also on screen:": "Також на екрані:",
    "An empty place": "Порожнє місце",
    "Announce": "Оголошення",
    "Another…": "Інший…",
@@ -7818,6 +7886,8 @@ const REMOTE_WORDS = {
    "Audio playlist": "аудіосписок",
    "Author": "Автор",
    "Back 15 seconds": "Назад на 15 секунд",
+   "Back to Screen": "Назад до екрана",
+   "Back to Service": "Назад до служіння",
    "Back to where the video starts": "Повернутися туди, де відео починається",
    "Bible": "Біблія",
    "Bible, too (Bold while editing a slide)": "Також Біблія (жирний шрифт під час редагування слайда)",
@@ -7858,6 +7928,7 @@ const REMOTE_WORDS = {
    },
    "Clear All": "Очистити все",
    "Clear everything": "Очистити все",
+   "Clear from the screen": "Прибрати з екрана",
    "Clear it": "Прибрати",
    "Clear the slide, media, props, audio or messages: the layer keys under the preview": "Прибрати слайд, медіа, накладки, аудіо чи повідомлення: клавіші шарів під попереднім переглядом",
    "Clearing": "Очищення",
@@ -7992,7 +8063,9 @@ const REMOTE_WORDS = {
    "Layout": "Макет",
    "Length": "Тривалість",
    "Library": "Бібліотека",
+   "List": "Список",
    "Longest": "Найдовші",
+   "Look a passage up, then Add to playlist": "Знайдіть уривок, потім натисніть «Додати до списку»",
    "Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.": "Пошук у Біблії зʼявиться на сторінці пульта на наступному етапі. Поки що користуйтеся сторінкою Біблії на компʼютері.",
    "Loop": {
     "in": [
@@ -8032,7 +8105,6 @@ const REMOTE_WORDS = {
    "Mute": "Вимкнути звук",
    "New": "Новий таймер",
    "New library": "Нова бібліотека",
-   "New Media Playlist": "Новий медіасписок",
    "New Media Playlist…": "Новий медіасписок…",
    "New playlist": "Новий список",
    "New Presentation: from words, blank slides or files": "Нова презентація: з тексту, порожніх слайдів або файлів",
@@ -8041,15 +8113,18 @@ const REMOTE_WORDS = {
    "Next at the end of a song goes on to the next song": "«Далі» в кінці пісні переходить до наступної пісні",
    "Next slide": "Наступний слайд",
    "Next track": "Наступний трек",
+   "No macros yet": "Макросів ще немає",
    "No media is on screen": "На екрані немає медіа",
+   "No props yet": "Накладок ще немає",
    "No song is open": "Жодну пісню не відкрито",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Тут ще немає пісень. Створіть пісню, імпортуйте кілька або перетягніть пісні на назву цієї бібліотеки.",
+   "No timers yet": "Таймерів ще немає",
    "No tracks yet. Add music files from this computer.": "Треків ще немає. Додайте музичні файли з цього компʼютера.",
-   "Not connected to SoftPresenter.": "Немає звʼязку з SoftPresenter.",
    "Not connected to SoftPresenter. Trying again…": "Немає звʼязку з SoftPresenter. Пробуємо знову…",
    "Notes": "Нотатки",
    "Nothing": "Нічого",
    "Nothing found": "Нічого не знайдено",
+   "Nothing on screen": "На екрані нічого немає",
    "Nothing showing": "Нічого не показується",
    "Nothing to play": "НЕМАЄ ЩО ГРАТИ",
    "Nothing to redo": "Нічого повторювати",
@@ -8113,9 +8188,11 @@ const REMOTE_WORDS = {
    "Ready": "Готово",
    "Reconnecting…": "Перепідключення…",
    "Redo": "Повторити",
+   "Remote": "Пульт",
    "Remote Control": "Дистанційне керування",
    "Remove from Playlist": "Вилучити зі списку",
    "Rename": "Перейменувати",
+   "Reorder or Remove…": "Переставити або прибрати…",
    "Reset": "Скинути",
    "Reveal": "Відкриття",
    "Running the slides": "Ведення слайдів",
@@ -8123,6 +8200,7 @@ const REMOTE_WORDS = {
    "Save": "Зберегти",
    "Saved": "Збережені",
    "Scaling": "Масштаб",
+   "Screen": "Екран",
    "Screens": "Екрани",
    "Service": "Служіння",
    "Service (⌥S)": "Служіння (⌥S)",
@@ -8143,6 +8221,7 @@ const REMOTE_WORDS = {
    "Size": "Розмір",
    "Slide": "Слайд",
    "Slide size": "Розмір слайдів",
+   "Slides": "Слайди",
    "Slides go on with": "Перехід для слайдів",
    "Slides…": "Слайди…",
    "Small": "Малий",
@@ -8187,6 +8266,7 @@ const REMOTE_WORDS = {
    "then 1–9": "потім 1 … 9",
    "Then clears": "Потім зникне з екрана",
    "This device is remembered once it signs in, until it is forgotten in Settings › Phone remote on the computer.": "Цей пристрій запамʼятовується після входу, доки його не забудуть на компʼютері: Налаштування › Пульт на телефоні.",
+   "This Device…": "Цей пристрій…",
    "This input’s sound, on or off": "Увімкнути чи вимкнути звук цього входу",
    "This library has no songs yet.": "У цій бібліотеці поки що немає пісень.",
    "This list": "Цей перелік (унизу є «Клавіші на кнопках»)",
@@ -8236,6 +8316,7 @@ const REMOTE_WORDS = {
    "Zoom In": "Наближення",
    "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.": "Дозволити телефону, iPad чи Mac показувати свій екран можна лише за компʼютером, не зі сторінки пульта.",
    "There is no track to play. Add music at the computer.": "Немає треку для відтворення. Додайте музику за компʼютером.",
+   "Not connected to SoftPresenter.": "Немає звʼязку з SoftPresenter.",
    "Find a song, a line of its words, or a Bible verse. Press / to start typing.": "Знайдіть пісню, рядок її тексту або вірш Біблії. Натисніть /, щоб почати введення.",
    "Open this item. Its slides show in the middle; nothing changes on screen.": "Відкрити цей пункт. Його слайди зʼявляться посередині; на екрані нічого не зміниться.",
    "More to do with this.": "Інші дії з цим.",
@@ -8259,14 +8340,17 @@ const REMOTE_WORDS = {
    "Show or hide the playlist.": "Показати або сховати список.",
    "Go back to the slide before.": "Повернутися до попереднього слайда.",
    "Go on to the next slide.": "Перейти до наступного слайда.",
-   "Add Media": "Додати медіа",
-   "Add Video Input": "Додати вхід",
-   "All Songs": "Усі пісні",
    "At the End": "Наприкінці",
    "Band": "Смуга",
    "What the audience sees": "Що бачить зал",
    "1 item": "1 пункт",
    "1 song": "1 пісня",
+   "No slide on screen": "На екрані немає слайда",
+   "words hidden": "текст приховано",
+   "more of this slide": "продовження слайда",
+   "The end of this item": "Кінець цього пункту",
+   "The end of the service": "Кінець служіння",
+   "New Media Playlist": "Новий медіасписок",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -9094,19 +9178,54 @@ A.nav = () => document.body.classList.toggle('nav-open');
 // Remote is the clicker: what is on screen, what Next shows, and Next under the thumb. Service is everything that can go on
 // (the items, an item's slides, the media, Find, and adding to it). Screen is what is on now and the extras. ?phonenav=four is the four places before.
 const PH3 = !/[?&]phonenav=four/.test(location.search) && !/[?&]phone=old/.test(location.search);
-const PH_TABS = PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
-const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
+// PROPOSED, 15 December (the owner: "lets work on the room role and other roles"). The app has three roles (remote/policy.rs):
+// Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that scanned a
+// room's code: songs and Bible passages already there, Next, Back, Clear). The sample takes the role from ?role=room|buttons;
+// the real page must be told it by the app. A role only ever hides: what a role may not send is not on its page.
+const ROLE = (/[?&]role=(room|buttons)\b/.exec(location.search) || [])[1] || 'control', ROOM = ROLE === 'room';
+const ROOM_NAME = decodeURIComponent((/[?&]room=([^&]+)/.exec(location.search) || [])[1] || 'Youth Room');
+const PH_TABS = ROOM ? [['remote', 'Remote'], ['playlist', 'Songs'], ['bible', 'Bible']] : PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
+const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : ROOM && t === 'bible' ? 'bible' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
 const PH_HOME = PH3 ? 'remote' : 'slides';
 const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
-A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
+A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (ROOM && (t === 'live' || t === 'media')) return; if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
 // PROPOSED, 15 December (the owner, asked what the phone still lacked to run a Room box by itself: "ok add those fix them").
 // Reordering and removing a service's items, editing a slide's words, and the Bible, each as a phone page of its own. None of
 // it is offered on the remote page until the app takes these from a page: there each key says so at once.
 const phAtComputer = why => typeof REMOTE !== 'undefined' && REMOTE.on ? (refuse(why || 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.'), true) : false;
+// The Room phone. Its top row names the room where the screen switches are for the others (it may not switch screens); the
+// name is a key: Hand Over to Another Phone (this phone shows a code the next one scans, so a song need not be cleared to change
+// hands) and Leave This Room. Two states take the keys away and say why: another phone took the room; the main desk has it.
+//   ?role=room&roomstate=taken|desk shows each.
+function phRoomDraw() {
+  if (!ROOM) return; document.body.classList.add('role-room');
+  let k = $('phRoomKey'); if (!k) { k = document.createElement('button'); k.id = 'phRoomKey'; k.className = 'ph-roomkey'; k.dataset.a = 'phRoom'; document.querySelector('.top-right').append(k); }
+  put(k, html`<span class="rm-content">${ROOM_NAME}</span><i>Room</i>`);
+  const st = state.roomState || (/[?&]roomstate=(taken|desk|left)/.exec(location.search) || [])[1] || ''; document.body.dataset.room = st;
+  let band = $('phRoomBand'); if (!band) { band = document.createElement('div'); band.id = 'phRoomBand'; band.className = 'ph-roomband'; band.setAttribute('role', 'status'); document.querySelector('.main').prepend(band); }
+  put(band, st === 'taken' ? html`<b>Another phone has this room now</b><span>To take it back, scan the code on the room’s screen when nothing is showing, or ask for a hand-over.</span>`
+    : st === 'desk' ? html`<b>The main desk has this room</b><span>You can watch. The keys come back when the desk lets go.</span>`
+    : st === 'left' ? html`<b>You left this room</b><span>To come back, scan the code on the room’s screen when nothing is showing.</span>` : '');
+}
+A.phRoom = () => openSheet({ title: ROOM_NAME, body: html`<div class="ui-cards ph-room-cards">
+    <button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>Shows a code for the next phone to scan. Yours stops when theirs starts</span></button>
+    <button class="ui-card" data-a="phRoomLeave"><b>Leave This Room</b><span>This phone forgets the room. What is on the screen stays</span></button></div>`, buttons: [{ t: 'Close' }] });
+// a stand-in for the code: the app draws the real one (a one-time join code, dead once it is used)
+const phRoomCode = () => { let seed = 7; const bit = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) & 0x10000; const n = 21, eye = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex && x < ex + 7 && y >= ey && y < ey + 7 && (x === ex || x === ex + 6 || y === ey || y === ey + 6 || (x > ex + 1 && x < ex + 5 && y > ey + 1 && y < ey + 5)));
+  const near = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex - 1 && x < ex + 8 && y >= ey - 1 && y < ey + 8);
+  return html`<svg class="ph-qr" viewBox="0 0 ${n} ${n}" role="img" aria-label="A code to scan (a sample)"><rect width="${n}" height="${n}" fill="#fff"/>${Array.from({ length: n * n }, (_, i) => { const x = i % n, y = (i / n) | 0, on = near(x, y) ? eye(x, y) : !!bit(); return on ? html`<rect x="${x}" y="${y}" width="1" height="1" fill="#000"/>` : ''; })}</svg>`; };
+A.phRoomHand = () => openSheet({ title: 'Hand Over', body: html`<div class="ph-hand">${phRoomCode()}<p class="ui-p">The next phone scans this with its camera. The code works once. Your phone keeps the room until theirs has it.</p></div>`, buttons: [{ t: 'Cancel' }] });
+// Leaving with something showing would lock the room: its code shows only on a clear screen. So the phone clears first, or hands over.
+const phRoomShowing = () => anythingOn();
+A.phRoomLeave = () => { const go = () => { state.roomState = 'left'; phRoomDraw(); };
+  if (!phRoomShowing()) { closeSheet(); return go(); }
+  openSheet({ title: 'Something is on the screen', body: html`<p class="ui-p">The room’s code shows only when the screen is clear. If you leave now, nobody can take the room until someone clears it.</p>
+    <div class="ui-cards ph-room-cards"><button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>What is on the screen stays</span></button></div>`,
+    buttons: [{ t: 'Cancel' }, { t: 'Clear All and Leave', primary: true, f: () => { A.clear(['all']); go(); } }] }); };
 // Settings on the phone: the sections as a list (reached from Screen), each opening as a page, with a way back in the top row.
 // The pages are the computer's own, laid out for a narrow screen.
 function phSetBackKey() { const b = document.querySelector('.ph-back-svc button'); if (!b) return; const set = document.body.classList.contains('ph-set'), page = set && state.phTab === 'slides';
-  b.dataset.a = set ? 'phSetBack' : 'phTab:playlist'; const nm = !set ? 'Service' : page ? 'Settings' : 'Screen'; b.setAttribute('aria-label', 'Back to ' + nm); put(b, html`${I.prev}<b>${nm}</b>`); b.dataset.drawn = '1'; }
+  b.dataset.a = set ? 'phSetBack' : 'phTab:playlist'; const nm = !set ? (ROOM ? 'Songs' : 'Service') : page ? 'Settings' : 'Screen'; b.setAttribute('aria-label', 'Back to ' + nm); put(b, html`${I.prev}<b>${nm}</b>`); b.dataset.drawn = '1'; }
 function phSetLeave() { document.body.classList.remove('ph-set'); if (state.mode === 'settings') { state.mode = 'show'; render(); } phSetBackKey(); }
 A.phSettings = () => { if (phAtComputer()) return; state.mode = 'settings'; document.body.classList.add('ph-set'); render(); phGo('playlist'); phSetBackKey(); };
 // Only what a phone can sensibly set is listed there. The rest is the computer's business (its keyboard, its terminal, its
@@ -9247,6 +9366,7 @@ function phFree() { const first = [document.querySelector('.top-mid .findwrap'),
 addEventListener('resize', phFree);
 function phRemoteDraw() {
   phFree();
+  phRoomDraw(); document.body.classList.toggle('role-buttons', ROLE === 'buttons');
   document.body.classList.toggle('ph-app', typeof REMOTE !== 'undefined' && !!REMOTE.on);      // on the remote page what the app cannot take from a page yet is not shown at all
   if (document.body.classList.contains('ph-set')) phSetMark();
   if (state.phTab === 'bible' && $('phBible') && !$('phBible').contains(document.activeElement)) phBibleDraw();
@@ -9257,34 +9377,39 @@ function phRemoteDraw() {
   if (!$('phSvc')) { const more = document.createElement('div'); more.id = 'phSvc'; more.className = 'ph-svc'; $('left').append(more); }      // the list is drawn again with the service, and this goes with it
   put('phSvc', html`<button class="ph-row-key" data-a="phTab:media"><span>Media</span>${I.next}</button><button class="ph-row-key" data-a="phBible"><span>Bible</span>${I.next}</button><button class="ph-row-key" data-a="menu:addItem"><span>Add to the Service…</span></button><button class="ph-row-key" data-a="phImport"><span>Import…</span>${I.next}</button>${state.src.type === 'pl' ? html`<button class="ph-row-key" data-a="phEdit"><span>Reorder or Remove…</span></button>` : ''}`);
   phEditDraw();
-  { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>Service</b>`); } }
+  { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>${ROOM ? 'Songs' : 'Service'}</b>`); if (ROOM) b.setAttribute('aria-label', 'Back to Songs'); } }
   // Drawn from what the page knows, never from the order of the list: the slide on screen, and what Next will put on as step() has it.
   const on = state.on, nx = nextPeek();
   const line = ((document.querySelector('#pgFoot .readout .l1') || {}).textContent || '').trim(), other = !on && line && !/^(Nothing|Backdrop)/.test(line) && (state.mediaOn || state.ann) ? line : '';
-  const also = [state.message ? 'a message' : '', (state.propsOn || []).length ? ((state.propsOn.length === 1 ? 'a prop' : state.propsOn.length + ' props')) : ''].filter(Boolean).join(' and ');
+  const also = [state.message ? 'Messages' : '', (state.propsOn || []).length ? 'Props' : ''].filter(Boolean);      // the parts' own names, which every language already has
   const a = on ? { lbl: on.group || '', title: on.title || '', words: on.hidden ? '' : slideWords(on.slide), hidden: !!on.hidden } : null;
   const openName = (decks().find(x => x.key === state.openItem) || {}).title || '';
   const sig = JSON.stringify([a, nx, other, also, openName, typeof REMOTE === 'object' && REMOTE.on]);
   if (box.dataset.sig === sig) return; box.dataset.sig = sig;
   const end = nx && nx.end, far = nx && !nx.end && a && nx.title && nx.title !== a.title;
   put('phRemote', html`<button class="phr-item" data-a="phTab:slides"><b class="rm-content">${(a && a.title) || (nx && nx.title) || openName || 'Service'}</b><span>All slides ${I.next}</span></button>
-    <div class="phr-now ${a || other ? 'on' : ''}"><span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.hidden ? ' · words hidden' : ''}` : other ? 'On screen' : also ? 'No slide on screen' : 'Nothing on screen'}</span><div class="phr-words rm-content">${a ? a.words : other}</div>${also ? html`<span class="phr-also">Also on screen: ${also}</span>` : ''}</div>
-    <button class="phr-next" data-a="step:1" ${{ disabled: !!end }}><span class="cap">${nx && !end ? html`Next${nx.build ? ' · more of this slide' : html` · <span class="rm-content">${far ? nx.title + ' · ' : ''}${nx.group}</span>`}` : 'Next'}</span><span class="phr-words rm-content">${end ? (nx.item ? 'The end of this item' : 'The end of the service') : nx ? nx.words : ''}</span><span class="phr-go">Next ${I.next}</span></button>`);
+    <div class="phr-now ${a || other ? 'on' : ''}"><span class="cap">${a ? html`On screen${a.lbl ? html` · <span class="rm-content">${a.lbl}</span>` : ''}${a.hidden ? html` · <span>words hidden</span>` : ''}` : other ? 'On screen' : also.length ? 'No slide on screen' : 'Nothing on screen'}</span><div class="phr-words rm-content">${a ? a.words : other}</div>${also.length ? html`<span class="phr-also"><span>Also on screen:</span> ${also.map((w, i) => html`${i ? ' · ' : ''}<span>${w}</span>`)}</span>` : ''}</div>
+    <button class="phr-next" data-a="step:1" ${{ disabled: !!end }}><span class="cap">${nx && !end ? html`<span>Next</span>${nx.build ? html` · <span>more of this slide</span>` : html` · <span class="rm-content">${far ? nx.title + ' · ' : ''}${nx.group}</span>`}` : 'Next'}</span><span class="phr-words rm-content">${end ? (nx.item ? 'The end of this item' : 'The end of the service') : nx ? nx.words : ''}</span><span class="phr-go">Next ${I.next}</span></button>`);
 }
 // PROPOSED, 15 December: the phone's Live page as one list. Each thing that can be on screen is a row once, with a lamp and,
 // while it is on, a Clear key; a row with an arrow opens its part (timers, messages…) with the whole page, and Live goes back.
 // ?phonelive=tabs is the six layer keys over the tabs, as before.
 const PH_ROWS = [['slide', 'Slide'], ['media', 'Media'], ['announcements', 'Announce'], ['messages', 'Messages', 'Messages'], ['props', 'Props', 'Props'], ['audio', 'Audio', 'Audio'], [null, 'Timers', 'Timers'], [null, 'Macros', 'Macros'], [null, 'Stage', 'Stage'], [null, 'Translation', 'VoxLive']];
+// On the remote page the parts the app does not send yet are not listed (they would open on words that send you to the computer).
+const PH_APP_LATER = ['Stage', 'VoxLive'];
+// A part with nothing in it says so on the phone, where its page would otherwise be blank.
+if (typeof TAB === 'object') for (const [tab, list, words] of [['Props', () => DOC.props, 'No props yet'], ['Macros', () => DOC.macros, 'No macros yet'], ['Timers', () => DOC.timers, 'No timers yet']]) {
+  const orig = TAB[tab]; if (orig) TAB[tab] = () => (list() || []).length ? orig() : [orig(), html`<p class="ph-empty">${words}</p>`]; }
 function phLiveDraw() {
   if (!document.body.classList.contains('ph-list')) return;
   let box = $('phLive'); if (!box) { box = document.createElement('div'); box.id = 'phLive'; box.className = 'ph-live'; $('layers').before(box); }
   document.body.classList.toggle('ph-sec', !!state.phSec);
-  if (state.phSec) return put('phLive', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Live">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
+  if (state.phSec) return put('phLive', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Timers: DOC.timers.some(t => t.run), Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };
   // two kinds of thing, two looks: what only comes off the screen is a row of three keys (lit while it is on; a tap clears it),
   // and what opens is a list of rows with an arrow
   put('phLive', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
-    PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady())).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
+    PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
     return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
     html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
     typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '');
@@ -9705,7 +9830,7 @@ function renderFind() {
   let n = 0;
   for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, `Song · ${s.slides[k].group}`, slideWords(s.slides[k]).split('\n')[0])); n++; }
   if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
-  rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
+  if (!ROOM) rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
   if (!ref && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }
   // The list has a line at its foot saying what the keys do. After a drop the box rests: it has given the keyboard back to
   // the show (Space, the arrows, Return and letters run the slides), so the list says so and steps back: its rows dim, the
