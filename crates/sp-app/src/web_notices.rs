@@ -153,6 +153,76 @@ mod tests {
     }
 
     #[test]
+    fn web_refusals_and_limits_match_approved_wording() {
+        let approved = [
+            (
+                Language::English,
+                [
+                    "Web pages from the internet can't be shown: SoftPresenter couldn't start the filter that keeps them away from this computer and its network. Opening SoftPresenter again may fix it.",
+                    "Web pages on slides need the Microsoft Edge WebView2 Runtime on this computer.",
+                    "Web pages on slides need Microsoft Edge WebView2 Runtime version 131 or newer.",
+                    "Web pages on slides are unavailable because WebView2 couldn't start.",
+                    "The page can't open files, print, or use the camera or microphone.",
+                ],
+            ),
+            (
+                Language::Spanish,
+                [
+                    "No se pueden mostrar páginas web de internet: SoftPresenter no pudo iniciar el filtro que las mantiene apartadas de este ordenador y de su red. Puede que se arregle al abrir SoftPresenter de nuevo.",
+                    "Las páginas web en las diapositivas necesitan Microsoft Edge WebView2 Runtime en este ordenador.",
+                    "Las páginas web en las diapositivas necesitan Microsoft Edge WebView2 Runtime, versión 131 o posterior.",
+                    "Las páginas web en las diapositivas no están disponibles porque WebView2 no pudo iniciarse.",
+                    "La página no puede abrir archivos, imprimir ni usar la cámara o el micrófono.",
+                ],
+            ),
+            (
+                Language::Russian,
+                [
+                    "Веб-страницы из интернета показать нельзя: SoftPresenter не смог запустить фильтр, который не пускает их к этому компьютеру и его сети. Возможно, поможет открыть SoftPresenter заново.",
+                    "Для веб-страниц на слайдах на этом компьютере нужен Microsoft Edge WebView2 Runtime.",
+                    "Для веб-страниц на слайдах нужен Microsoft Edge WebView2 Runtime версии 131 или новее.",
+                    "Веб-страницы на слайдах недоступны: WebView2 не удалось запустить.",
+                    "Страница не может открывать файлы, печатать и использовать камеру или микрофон.",
+                ],
+            ),
+            (
+                Language::Ukrainian,
+                [
+                    "Вебсторінки з інтернету показати не можна: SoftPresenter не зміг запустити фільтр, який не пускає їх до цього комп’ютера та його мережі. Можливо, допоможе відкрити SoftPresenter знову.",
+                    "Для вебсторінок на слайдах на цьому комп’ютері потрібен Microsoft Edge WebView2 Runtime.",
+                    "Для вебсторінок на слайдах потрібен Microsoft Edge WebView2 Runtime версії 131 або новішої.",
+                    "Вебсторінки на слайдах недоступні: WebView2 не вдалося запустити.",
+                    "Сторінка не може відкривати файли, друкувати й використовувати камеру чи мікрофон.",
+                ],
+            ),
+            (
+                Language::German,
+                [
+                    "Webseiten aus dem Internet können nicht gezeigt werden: SoftPresenter konnte den Filter nicht starten, der sie von diesem Computer und seinem Netzwerk fernhält. SoftPresenter neu zu öffnen kann helfen.",
+                    "Webseiten auf Folien brauchen die Microsoft Edge WebView2 Runtime auf diesem Computer.",
+                    "Webseiten auf Folien brauchen die Microsoft Edge WebView2 Runtime in Version 131 oder neuer.",
+                    "Webseiten auf Folien sind nicht verfügbar, weil WebView2 nicht starten konnte.",
+                    "Die Seite kann keine Dateien öffnen, nicht drucken und weder Kamera noch Mikrofon verwenden.",
+                ],
+            ),
+        ];
+        for (language, expected) in approved {
+            with_language(language, || {
+                let actual = [
+                    ("notices.web.unguarded", wording(Refusal::Unguarded)),
+                    ("notices.web.unavailable", wording(Refusal::RuntimeUnavailable)),
+                    ("notices.web.update", wording(Refusal::RuntimeUpdate)),
+                    ("notices.web.start_failed", wording(Refusal::StartFailed)),
+                    ("inspector.web.limits", crate::inspector::web_limits_line()),
+                ];
+                for ((key, actual), expected) in actual.into_iter().zip(expected) {
+                    assert_eq!(actual, expected, "{language:?} {key}");
+                }
+            });
+        }
+    }
+
+    #[test]
     fn web_refusals_and_limits_have_words_in_every_language() {
         let english_limits = with_language(Language::English, crate::inspector::web_limits_line);
         for language in Language::ALL {
