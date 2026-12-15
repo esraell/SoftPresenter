@@ -44,12 +44,22 @@ const NETWORK_AGAIN: Duration = Duration::from_secs(5);
 /// waiting screen whose own picture were the fault must not be what brings the third.
 const DROPS_MOST: u32 = 1;
 
-/// Whether a phone's browser warns about the page at the address to join: it does for https,
-/// which Remote Control serves with a certificate made on this computer that no phone knows.
-/// The Ready screen then has the line that says to go on. When phones come to trust the
-/// address, this is the place that says so.
+/// Whether a phone's browser warns about the page at the address to join: it does for https to
+/// an address in figures or a `.local` name, which Remote Control serves with a certificate made
+/// on this computer that no phone knows. The Ready screen then has the line that says to go on.
+/// Any other name is the box's public name, which the join address holds only while a
+/// certificate a phone trusts is held for it ([`crate::remote::Remote::uses_public_name`]), so
+/// no warning comes.
 fn browser_warns(address: &str) -> bool {
-    address.starts_with("https://")
+    let Some(rest) = address.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.starts_with('[') {
+        return true;
+    }
+    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
+    host.parse::<std::net::IpAddr>().is_ok() || host.ends_with(".local")
 }
 
 /// A room's name as it is kept: without control characters or space around it. `Err` for one of
@@ -392,6 +402,17 @@ mod tests {
 
     fn open(address: &str) -> RoomDoor {
         RoomDoor::Open(address.to_owned())
+    }
+
+    #[test]
+    fn the_warning_line_is_for_addresses_phones_dont_trust_not_the_boxs_public_name() {
+        assert!(browser_warns("https://192.168.1.50:4316/join/K7M2-Q9XW"));
+        assert!(browser_warns("https://192.168.1.50/join/K7M2-Q9XW"));
+        assert!(browser_warns("https://[fe80::1]:4316/join/K7M2-Q9XW"));
+        assert!(browser_warns("https://church-mac.local:4316/join/K7M2-Q9XW"));
+        assert!(!browser_warns("https://xu3bkf.r.softpresenter.com/join/K7M2-Q9XW"));
+        assert!(!browser_warns("https://xu3bkf.roomsp.app:4316/join/K7M2-Q9XW"));
+        assert!(!browser_warns("http://192.168.1.50/join/K7M2-Q9XW"));
     }
 
     fn shown(door: &RoomDoor, attach: Option<&str>) -> WaitingWords {
