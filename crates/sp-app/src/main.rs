@@ -14061,11 +14061,13 @@ impl App {
             // screens' last picture of it. The canvas is redrawn after this frame if a read
             // has just invalidated it.
             let faded = running.preview_changed.elapsed().as_secs_f32() >= running.home_state.dissolve_seconds() + 0.25;
-            let waited = wait.is_none_or(|seconds| started.elapsed().as_secs_f32() >= seconds)
-                && !self.bin_pictures.any_coming()
-                && !thumbs.pictures_pending()
-                && (running.home_state.editing.is_none() || running.canvas_for.is_some())
-                && faded;
+            let waited = home_capture_ready(
+                wait.is_none_or(|seconds| started.elapsed().as_secs_f32() >= seconds),
+                self.bin_pictures.any_coming(),
+                || thumbs.pictures_pending(),
+                running.home_state.editing.is_none() || running.canvas_for.is_some(),
+                faded,
+            );
             if running.frames == GO_LIVE_AT {
                 commands.push(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 2 }));
                 // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA=N puts the media bin's Nth item on
@@ -16120,6 +16122,16 @@ impl App {
         self.left = true;
         el.exit();
     }
+}
+
+fn home_capture_ready(
+    delay_elapsed: bool,
+    media_pending: bool,
+    slide_pictures_pending: impl FnOnce() -> bool,
+    canvas_ready: bool,
+    faded: bool,
+) -> bool {
+    delay_elapsed && !media_pending && !slide_pictures_pending() && canvas_ready && faded
 }
 
 /// Invalidates the canvas and asks for a frame if any window drawing was waiting for the arriving

@@ -805,6 +805,47 @@ mod tests {
     }
 
     #[test]
+    fn home_capture_waits_for_pending_slide_pictures() {
+        let mut pictures = SlidePictures::new();
+        let ready =
+            |pictures: &SlidePictures<()>| crate::home_capture_ready(true, false, || pictures.pending(), true, true);
+        assert!(ready(&pictures));
+
+        pictures.preview_pending.insert("preview.mp4".to_owned());
+        assert!(!ready(&pictures), "the preview is waiting for a picture");
+        pictures.preview_pending.clear();
+
+        pictures.canvas_pending.insert("canvas.mp4".to_owned());
+        assert!(!ready(&pictures), "the canvas is waiting for a picture");
+        pictures.canvas_pending.clear();
+
+        let slide = Uuid::new_v4();
+        pictures.cache.insert(
+            slide,
+            Thumb {
+                id: egui::TextureId::User(1),
+                of: slide,
+                size: (THUMB_W, THUMB_H),
+                overflow: false,
+                media: None,
+                last_used: 0,
+                pages: Vec::new(),
+                pending_pictures: HashSet::from(["thumbnail.mp4".to_owned()]),
+                timer: false,
+                failed: None,
+                _texture: (),
+            },
+        );
+        assert!(!ready(&pictures), "a thumbnail is waiting for a picture");
+        pictures.cache.clear();
+
+        pictures.deferred = true;
+        assert!(!ready(&pictures), "a thumbnail was deferred to another frame");
+        pictures.deferred = false;
+        assert!(ready(&pictures));
+    }
+
+    #[test]
     fn preview_loads_its_video_still_off_thread_and_redraws_with_it() {
         use std::sync::{Mutex, mpsc};
         use std::thread::{self, ThreadId};

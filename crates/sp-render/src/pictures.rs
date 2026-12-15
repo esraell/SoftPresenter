@@ -727,6 +727,48 @@ mod tests {
     }
 
     #[test]
+    fn a_still_read_starting_during_playback_does_not_keep_the_video_frame() {
+        let _screen = SCREEN_TEST.lock().unwrap();
+        let within = Duration::from_secs(5);
+        const BLOCKER: &str = "live-guard-blocker";
+        const FILE: &str = "wide-live-guard.mp4";
+        set_picture_loader(wide_picture);
+        let (wake, loaded) = channel();
+        std::thread::spawn(move || {
+            draw_kept_only(move || {
+                let _ = wake.send(());
+            })
+        })
+        .join()
+        .unwrap();
+
+        let queue = |file: &str| {
+            let slide = sp_model::Slide::new(vec![sp_model::Object::image(file.to_owned(), "Video".to_owned(), 16, 9)]);
+            read_ahead(&slide);
+        };
+        let (blocking, unblock) = hold_read(BLOCKER);
+        queue(BLOCKER);
+        blocking.recv_timeout(within).expect("the screens' reader is busy");
+
+        let (reading, finish) = hold_read(FILE);
+        queue(FILE);
+        show_picture(FILE, square(2).unwrap());
+        unblock.send(()).unwrap();
+        reading.recv_timeout(within).expect("the reader must load the still while the video frame is cached");
+
+        // Stopping playback clears the frame but leaves the screens' still read outstanding.
+        forget_picture(FILE);
+        assert!(coming(FILE));
+        finish.send(()).unwrap();
+        loaded.recv_timeout(within).expect("the blocking read finished");
+        loaded.recv_timeout(within).expect("the still read finished");
+        let kept = KEPT.get().unwrap().lock().unwrap();
+        let width = |name: &str| kept.pictures.get(name).and_then(|(picture, _)| picture.as_ref()).map(Picture::width);
+        assert_eq!(width(FILE), Some(1280));
+        assert_eq!(width(&small_name(FILE)), Some(SMALL_SIDE));
+    }
+
+    #[test]
     fn the_pictures_used_longest_ago_are_let_go_past_the_limit() {
         // Room for two 10×10 pictures (400 bytes each).
         let mut kept = Kept::new(800);
