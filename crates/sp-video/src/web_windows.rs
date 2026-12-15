@@ -278,8 +278,15 @@ enum Runtime {
     Unavailable(&'static str),
     Checked(Checked),
     Running(Rc<Engine>),
+    /// The app is quitting: its pages are gone, and WebView2 is closing since then.
+    Closing(Rc<Engine>, Instant),
     Closed,
 }
+
+/// How long a quit waits for WebView2's browsers to close. They end with the app anyway, and a
+/// busy computer can take many seconds over it (9 s on a PC under full load), so the quit
+/// doesn't wait for a slow one.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 thread_local! {
     static RUNTIME: RefCell<Runtime> = const { RefCell::new(Runtime::Unprepared) };
@@ -450,6 +457,11 @@ impl Engine {
         started
     }
 
+    /// True once no controller is still arriving and every browser's process has ended.
+    fn gone(&self) -> bool {
+        self.pending.get() == 0 && !self.processes.borrow().iter().any(|(_, process)| process.running())
+    }
+
     fn remember_process(&self, view: &ICoreWebView2) {
         let mut id = 0;
         // SAFETY: live WebView2 on its STA and a valid out pointer.
@@ -468,23 +480,58 @@ impl Engine {
     }
 }
 
-pub(super) fn shutdown() {
-    let Runtime::Running(engine) = RUNTIME.with(|runtime| runtime.replace(Runtime::Closed)) else { return };
-    engine.closing.set(true);
-    // A controller may still be arriving after its page was dropped. Let its completion
-    // close it, then wait for the browser's process to release its hold on the data folder.
-    let began = Instant::now();
-    while engine.pending.get() != 0 || engine.processes.borrow().iter().any(|(_, process)| process.running()) {
-        if began.elapsed() >= Duration::from_secs(8) {
-            log("WebView2's browser didn't finish closing before SoftPresenter quit.");
-            break;
+/// Starts closing WebView2 once the app's pages are gone, and waits for nothing: the window's
+/// thread goes on turning the event loop, where WebView2's last callbacks come (a controller
+/// still arriving after its page was dropped is closed as it comes). [`closed`] says when it
+/// is done. Waiting here held the window's thread for up to 9 s on a busy PC.
+pub(super) fn close() {
+    let state = match RUNTIME.with(|runtime| runtime.replace(Runtime::Closed)) {
+        Runtime::Running(engine) => {
+            engine.closing.set(true);
+            // The browser outside pages share is let go as the local pages' own browsers were.
+            engine.outside.replace(None);
+            Runtime::Closing(engine, Instant::now())
         }
-        pump(0.01);
+        closing @ Runtime::Closing(..) => closing,
+        _ => Runtime::Closed,
+    };
+    RUNTIME.with(|runtime| runtime.replace(state));
+}
+
+/// True once WebView2 has closed: no controller is still arriving and every browser's process
+/// has ended, or [`CLOSE_WAIT`] has passed since [`close`]. Its last things are done then: the
+/// local pages' browsers' folders are deleted (if one still holds its folder, they are at the
+/// next start). Asked as the event loop turns; true too when nothing was closing.
+pub(super) fn closed() -> bool {
+    let waiting = RUNTIME.with(|runtime| match &*runtime.borrow() {
+        Runtime::Closing(engine, since) => Some(!engine.gone() && since.elapsed() < CLOSE_WAIT),
+        _ => None,
+    });
+    match waiting {
+        None => return true,
+        Some(true) => return false,
+        Some(false) => {}
+    }
+    let Runtime::Closing(engine, _) = RUNTIME.with(|runtime| runtime.replace(Runtime::Closed)) else { return true };
+    let gone = engine.gone();
+    if !gone {
+        log("WebView2's browser was still closing when SoftPresenter quit; it ends on its own.");
     }
     if let Some(queue) = &engine.queue {
         let _ = queue.ShutdownQueueAsync();
     }
-    let _ = std::fs::remove_dir_all(engine.data.join(LOCAL_FOLDER));
+    if gone {
+        let _ = std::fs::remove_dir_all(engine.data.join(LOCAL_FOLDER));
+    }
+    true
+}
+
+/// For a quit with no turn of the event loop left (Windows ending the session): waits here
+/// for [`closed`], which is at most [`CLOSE_WAIT`] from [`close`].
+pub(super) fn wait_closed() {
+    while !closed() {
+        pump(0.01);
+    }
 }
 
 /// Processes STA callbacks in standalone checks and while the app is finishing its quit.

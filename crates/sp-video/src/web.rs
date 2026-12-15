@@ -752,10 +752,26 @@ pub fn prepare_windows(data: Option<std::path::PathBuf>, quiet: bool, logger: fn
     backend::prepare(data, quiet, logger);
 }
 
-/// Closes the WebView2 environment after all of the application's pages were dropped.
+/// Starts closing WebView2 once all of the application's pages were dropped, and waits for
+/// nothing: [`windows_closed`] says when it is done.
+#[cfg(windows)]
+pub fn close_windows() {
+    backend::close();
+}
+
+/// True once WebView2 has closed, or has had a moment to (its browsers end with the app
+/// anyway). Asked as the event loop turns: WebView2's last callbacks come there.
+#[cfg(windows)]
+pub fn windows_closed() -> bool {
+    backend::closed()
+}
+
+/// Closes WebView2 and waits here until it has, a moment at most: for a quit with no turn of
+/// the event loop left, and for the checks.
 #[cfg(windows)]
 pub fn shutdown_windows() {
-    backend::shutdown();
+    backend::close();
+    backend::wait_closed();
 }
 
 /// Services GTK from winit and returns the next time GTK needs to be polled.

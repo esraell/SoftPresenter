@@ -1123,8 +1123,13 @@ fn main() {
 
     // Late arrivals count too.
     pump_for(2.0, None);
+    // Closing WebView2 waits a moment at most, as the app's quit does.
     #[cfg(windows)]
-    sp_video::web::shutdown_windows();
+    {
+        let closing = Instant::now();
+        sp_video::web::shutdown_windows();
+        log("scene", &format!("WebView2 closed in {} ms", closing.elapsed().as_millis()));
+    }
 
     println!();
     if !columns.is_empty() {

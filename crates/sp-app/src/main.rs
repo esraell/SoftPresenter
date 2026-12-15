@@ -15835,11 +15835,12 @@ impl App {
         // Every video player is let go now, so its FFmpeg has ended by the time the app goes
         // (`quit` waits for them, briefly).
         self.slide_videos.clear();
+        // WebView2 closes its browsers as the event loop turns (`quit` waits for them a moment).
         #[cfg(windows)]
         {
             self.web_pages.clear();
             self.voxlive_preview = None;
-            sp_video::web::shutdown_windows();
+            sp_video::web::close_windows();
         }
         self.quitting = Some(Instant::now());
         // The last anonymous report, if reports are on, goes from its own thread while the
@@ -15882,6 +15883,9 @@ impl App {
         self.mirror.quit();
         self.remote.stop_announcing();
         wait_for_videos_let_go();
+        // No turn of the event loop is left: WebView2's browsers get their moment here.
+        #[cfg(windows)]
+        sp_video::web::shutdown_windows();
         if let Ok(mut listening) = self._control.lock() {
             listening.take();
         }
@@ -15997,6 +16001,12 @@ impl App {
         self.mirror.quit();
         // Remote Control's announcement is taken back (lists drop the computer at once).
         self.remote.stop_announcing();
+        // WebView2's browsers are given a moment to close, here in the event loop too, where
+        // their last callbacks come: a busy computer can take seconds, and they end with the app.
+        #[cfg(windows)]
+        if !sp_video::web::windows_closed() {
+            return;
+        }
         // The last anonymous report is given two seconds from when the quit began, here in the
         // event loop too (most often they have passed, or it has gone, while the saves were made).
         if !reports::quit_done() {
