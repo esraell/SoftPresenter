@@ -2732,7 +2732,7 @@ const UI_LANGS = ['en', 'de', 'es', 'ru', 'uk'];
 // What is content: langtool's list (less the keys: a key's name is a word of the page's, "Space" is Espacio, Shift is
 // Mayús), and the remote page's own (a message's words, a header's name, a group's name on a
 // slide, the running timer's name and time). The harvest of the page's words reads this same line.
-const UI_CONTENT = '.thumb, #canvas, .canvas, .ob, .sl-words, .tt, .clip:not(.sh-addtile) .nm, .grp-h b, .verse, .vt, input, textarea, select option[value=""] ~ option, .st-key, .readout .txtline, #found .t, .ed-songs .t, .plbtn > span, .sh-src .t:not(.sh-allnm), .mono.num, .item .num, script, style, svg, .cat-words, .bi-hit, .lv-name, .lv-tname, .lv-track .t, [data-c="audioPl"] option, .card .t b, .card .t span, .sh-hrow .hn, .sh-head, .strip .lbl:not(.say), #found .fd-row b, #found .fd-row em, #runTimer, #remotetest, #selftest, .rm-content, .bb-name b, .bb-short, .bb-lang b, .sh-easy .w, .sh-trow .w, .vd-file b';
+const UI_CONTENT = '.thumb, #canvas, .canvas, .ob, .sl-words, .tt, .clip:not(.sh-addtile) .nm, .grp-h b, .verse, .vt, input, textarea, select option[value=""] ~ option, .st-key, .readout .txtline, #found .t, .ed-songs .t, .plbtn > span, .sh-src .t:not(.sh-allnm), .mono.num, .item .num, script, style, svg, .cat-words, .bi-hit, .lv-name, .lv-tname, .lv-track .t, [data-c="audioPl"] option, .card .t b, .card .t span, .sh-hrow .hn, .sh-head, .strip .lbl:not(.say), #found .fd-row b, #found .fd-row em, #runTimer, #remotetest, #selftest, .ph-words, .rm-content, .bb-name b, .bb-short, .bb-lang b, .sh-easy .w, .sh-trow .w, .vd-file b';
 const UI_ATTRS = ['title', 'placeholder', 'aria-label'];
 
 const UI = (() => {

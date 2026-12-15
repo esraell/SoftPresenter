@@ -2730,7 +2730,7 @@ body.dash .tabbody .lv-track.on .lv-tplay .n { color: var(--ok); filter: drop-sh
 body.dash .tabbody > .lv-h:first-child { min-height: 36px; box-sizing: border-box; }
 body.dash .tabbody > .lv-h:not(:first-child) { min-height: 28px; margin-top: 4px; }
 /* a note under the cards is plain small text, not capitals */
-body.dash .tabbody > .ui-p.sub { font: 400 12px/1.4 var(--sans, inherit); letter-spacing: 0; text-transform: none; color: var(--faint); padding: 2px 2px 0; }
+body.dash .tabbody > .ui-p.sub { font: 400 12px/1.4 var(--font); letter-spacing: 0; text-transform: none; color: var(--faint); padding: 2px 2px 0; }
 /* a macro's colour is a lamp like every other card's: the same size, place and glow, lit in the macro's own colour */
 body.dash .tabbody .lv-macro b::before { content: none; }
 body.dash .tabbody .lv-macro-h::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 28%, transparent), 0 0 7px 1px color-mix(in srgb, var(--c) 55%, transparent); }
@@ -3287,4 +3287,712 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 @media (max-width: 720px) {
   body:not(.phonevid-full) .program .vd-pre .vd-line { display: none; }
   body.rm-page:not(.phonevid-full) .program .vd-pre .vd-row:has(> input[data-i="soundLevel"]) { display: none; }
+}
+
+/* ═════════ PROPOSED, 15 December: the phone has four places (Slides, Playlist, Media, Live) and keys a finger can hit ═════════
+   body.ph2 is on unless ?phone=old. Clear All, Prev and Next keep their place in every one of the four. */
+.ph-nav { display: none; }
+@media (max-width: 720px) {
+  body.ph2 .mobilebar { grid-template-rows: 50px 58px; row-gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  body.ph2 .ph-nav { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 3px; border-radius: 12px; background: var(--well, rgba(0,0,0,.28)); box-shadow: inset 0 0 0 1px var(--line); }
+  body.ph2 .ph-nav button { border: 0; border-radius: 9px; background: none; color: var(--dim); font: 600 14px/1 var(--font); letter-spacing: .01em; }
+  body.ph2 .ph-nav button.on { background: var(--key); color: var(--ink); box-shadow: 0 1px 0 var(--key-edge), 0 0 0 1px var(--line); }
+  body.ph2 .main { padding-bottom: calc(144px + env(safe-area-inset-bottom)); }
+  body.ph2 .toast { bottom: 150px; }
+  body.ph2 .navtoggle { display: none; }
+
+  /* which of the four shows */
+  body.ph2[data-ph="playlist"] .right, body.ph2[data-ph="playlist"] .center, body.ph2[data-ph="live"] .center, body.ph2[data-ph="media"] .slides { display: none !important; }
+  body.ph2:not([data-ph="playlist"]) .left { display: none; }
+  body.ph2[data-ph="playlist"] .left { position: static; transform: none; width: auto; box-shadow: none; z-index: auto; min-height: 0; }
+  body.ph2[data-ph="playlist"] .main { grid-template-rows: minmax(0, 1fr); }
+  body.ph2[data-ph="media"] .media { display: block !important; min-height: 0; overflow-y: auto; border-radius: var(--r-mod); }
+  body.ph2[data-ph="media"] .media .media-grip { display: none; }
+  body.ph2[data-ph="media"] .center { grid-template-rows: minmax(0, 1fr); }
+  body.ph2[data-ph="live"] .main { grid-template-rows: minmax(0, 1fr); }
+  body.ph2[data-ph="live"] .right { display: flex; flex-direction: column; overflow-y: auto; min-height: 0; }
+  body.ph2[data-ph="live"] .layers { display: grid !important; grid-template-columns: repeat(3, 1fr); padding: 12px 0 0; }
+  body.ph2[data-ph="live"] .layers .clearall { display: none; }      /* Clear All is in the bar under it */
+  body.ph2[data-ph="live"] .tabs { display: flex !important; }
+  body.ph2[data-ph="live"] .tabbody { display: flex !important; overflow: visible; padding-left: 0; padding-right: 0; }
+  /* what is on screen: one slim line, a small picture and what it is. A tap on the picture makes it wide, another makes it small again.
+     (?phonepreview=big is the picture across the whole width, with its words under it, as it was) */
+  body.ph2:not(.ph-big) .program { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; column-gap: 12px; row-gap: 8px; margin: 0; padding: 8px; }
+  body.ph2:not(.ph-big) #pgFoot { display: contents; }
+  body.ph2:not(.ph-big) .program > .monitor { grid-column: 1; cursor: pointer; }      /* the pointer is what makes a phone send the tap */
+  body.ph2:not(.ph-big) #pgFoot > .readout { grid-column: 2; min-width: 0; height: auto; min-height: 0; padding: 0; gap: 10px; align-items: baseline; }
+  body.ph2:not(.ph-big) #pgFoot > .readout .big { font-size: 20px; }
+  body.ph2:not(.ph-big) #pgFoot > .readout .l2, body.ph2:not(.ph-big) #pgFoot > .readout .l3 { display: none; }
+  body.ph2:not(.ph-big) #pgFoot > .readout .l1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  body.ph2:not(.ph-big) #pgFoot > :not(.readout) { grid-column: 1 / -1; margin-top: 0; }
+  body.ph2.ph-wide:not(.ph-big) .program { grid-template-columns: minmax(0, 1fr); }
+  body.ph2.ph-wide:not(.ph-big) #pgFoot > .readout { grid-column: 1; }
+  /* an open video handle never takes the whole phone: what is on screen scrolls inside its own share */
+  body.ph2[data-ph="slides"] .right, body.ph2[data-ph="media"] .right { max-height: calc((100dvh - 214px) * .62); overflow-y: auto; border-radius: 13px; }
+  /* the top, one row: Audience and Stage on or off (the lamp and the green say which), then Find, which opens across the row when tapped.
+     The Audience / Stage switch over the picture is left out, so the two words stand on the phone once. */
+  body.ph2 { grid-template-rows: 60px minmax(0, 1fr) 0; }
+  body.ph2 .top { gap: 8px; padding: 0 10px; }
+  body.ph2 .brand { display: none; }
+  body.ph2 .top .top-right { order: 1; flex: none; display: flex; gap: 8px; min-width: 0; }
+  body.ph2 .top .top-mid { order: 2; flex: 1 1 0; min-width: 0; justify-content: flex-end; gap: 8px; }
+  body.ph2.dash .out, body.ph2.dash .out:hover, body.ph2.dash .out:active { height: 44px; padding: 0 14px; gap: 9px; border-radius: 12px; font-size: 12px; filter: none; }      /* a phone keeps :hover after a tap: the key must not change size by it */
+  body.ph2 .out b { display: none !important; }
+  body.ph2 .top-mid .findwrap { display: flex !important; flex: 0 0 44px; margin-left: auto; min-width: 0; width: auto; height: 44px; position: relative; }
+  /* at rest Find is a key with a magnifying glass (the owner, 15 December: an icon here, to save room); tapped, it is the field */
+  body.ph2 .findwrap::before { content: ''; position: absolute; left: 13px; top: 12px; width: 13px; height: 13px; border: 2px solid var(--dim); border-radius: 50%; box-sizing: border-box; pointer-events: none; }
+  body.ph2 .findwrap::after { content: ''; position: absolute; left: 24px; top: 22px; width: 2px; height: 9px; background: var(--dim); border-radius: 1px; transform: rotate(-45deg); transform-origin: top center; pointer-events: none; }
+  body.ph2 .find:not(:focus):placeholder-shown { padding: 0; color: transparent; background: var(--key); box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.08); cursor: pointer; }
+  body.ph2 .find:not(:focus):placeholder-shown::placeholder { color: transparent; }
+  body.ph2 .top:has(.find:focus) .find, body.ph2 .top:has(.find:not(:placeholder-shown)) .find { padding-left: 38px; }
+  body.ph2 .top:has(.find:focus) .findwrap, body.ph2 .top:has(.find:not(:placeholder-shown)) .findwrap { flex: 1 1 auto; }
+  body.ph2 .top:has(.find:focus) .top-right, body.ph2 .top:has(.find:not(:placeholder-shown)) .top-right { display: none; }
+  body.ph2 .find { -webkit-appearance: none; appearance: none; min-width: 0; width: 100%; height: 44px; margin: 0; padding: 0 14px; border-radius: 12px; font-size: 16px; box-shadow: inset 0 0 0 1px var(--line); }      /* 16 px: a phone does not zoom the page when the box is tapped */
+  body.ph2 .find-k, body.ph2 .fd-foot { display: none; }      /* the keys named there are a keyboard's */
+  body.ph2 .found { overflow-y: auto; }
+  body.ph2 .found { position: fixed; left: 10px; right: 10px; top: 62px; width: auto; max-height: calc(100dvh - 230px); }
+  body.ph2:not(.ph-big) #pgHead { display: none; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+  /* no video: no room kept for its controls */
+  body.ph2 .program .pg-ctx:not(:has(*)), body.ph2 .program .vd-room:not(:has(*)) { display: none; }
+  /* Media: every tile shows, the list scrolls, and the strip can't be hidden from here */
+  body.ph2[data-ph="media"] .bin.rows { height: auto; overflow: visible; }
+  body.ph2[data-ph="media"] .sh-mhide { display: none; }
+  body.ph2[data-ph="media"] .bin.rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  body.ph2[data-ph="media"] .bin.rows > .clip { width: auto !important; min-width: 0; }
+  body.ph2[data-ph="media"] .bin.rows > .clip .thumb, body.ph2[data-ph="media"] .bin.rows > .clip > :first-child { width: 100% !important; height: auto; aspect-ratio: 16 / 9; }
+  body.ph2[data-ph="media"] .mh-key { min-height: 44px; }
+  body.ph2 #left .plbtn, body.ph2 #left .sh-add, body.ph2 #left .search, body.ph2 #left .sh-hrow { min-height: 48px; }
+  /* a finger needs about 44 px: small keys keep their look and get a wider place to hit */
+  body.ph2 .conn, body.ph2 .sh-rowmore, body.ph2 .sh-clipmore, body.ph2 .lv-more, body.ph2 .strip .more, body.ph2 .sh-dots, body.ph2 #left .iconbtn, body.ph2 .tabbody .iconbtn, body.ph2 .pg-h .seg button { position: relative; }
+  body.ph2 .conn::after, body.ph2 .sh-rowmore::after, body.ph2 .sh-clipmore::after, body.ph2 .lv-more::after, body.ph2 .strip .more::after, body.ph2 .sh-dots::after, body.ph2 #left .iconbtn::after, body.ph2 .tabbody .iconbtn::after, body.ph2 .pg-h .seg button::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+  body.ph2 #left .rowbtn { min-height: 48px; }
+  body.ph2 .program .vk, body.ph2 .program .vd-pre button, body.ph2 .program .vd-handle { min-height: 44px; }
+  body.ph2 .program .vk { min-width: 44px; }
+  body.ph2 .program input[type=range] { height: 44px; }
+  body.ph2 .tabs button { min-height: 44px; }
+  body.ph2 .layers .layer { min-height: 52px; }
+  body.ph2 .tabbody .btn, body.ph2 .tabbody .field, body.ph2 .tabbody input { min-height: 44px; }
+  body.ph2 .tabbody input, body.ph2 #left input { font-size: 16px; }
+}
+
+/* PROPOSED, 15 December: on the phone the slides are a list. One slide is one row across: a small picture, its group, and its words
+   large enough to read. The row is what is tapped. (?phoneslides=grid is the pictures two across, as it was.) */
+.ph-words { display: none; }
+@media (max-width: 720px) {
+  body.ph2:not(.ph-grid) .slides .grid { grid-template-columns: minmax(0, 1fr) !important; gap: 8px; }
+  body.ph2:not(.ph-grid) .slides .slide { display: grid; grid-template-columns: 84px minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; align-items: center; width: 100%; min-height: 64px; padding: 8px; border-radius: 12px; background: var(--key); text-align: left; box-shadow: inset 0 0 0 1px var(--line); }
+  body.ph2:not(.ph-grid) .slides .slide > .thumb { grid-column: 1; grid-row: 1 / 3; width: 84px; border-radius: 6px; box-shadow: none !important; outline: 0 !important; }
+  body.ph2:not(.ph-grid) .slides .slide > .strip { grid-column: 2; grid-row: 1; min-width: 0; padding: 0; margin: 0; }
+  body.ph2:not(.ph-grid) .slides .slide > .ph-words { grid-column: 2; grid-row: 2; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: pre-line; font: 500 15px/1.3 var(--font); color: var(--ink); text-transform: none; letter-spacing: 0; }
+  body.ph2:not(.ph-grid) .slides .slide > .ph-words:empty { display: none; }
+  body.ph2:not(.ph-grid) .slides .slide:has(> .ph-words:empty) > .strip, body.ph2:not(.ph-grid) .slides .slide:not(:has(> .ph-words)) > .strip { grid-row: 1 / 3; }
+  body.ph2:not(.ph-grid) .slides .slide.live { box-shadow: inset 0 0 0 2px var(--hot); background: color-mix(in srgb, var(--hot) 10%, var(--key)); }
+}
+
+/* the phone's choice between the list and the pictures, over the slides */
+.ph-view { display: none; }
+@media (max-width: 720px) {
+  body.ph2[data-ph="slides"] .ph-view { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 10px 14px 0; padding: 3px; border-radius: 12px; background: rgba(0,0,0,.28); box-shadow: inset 0 0 0 1px var(--line); }
+  body.ph2 .ph-view button { height: 44px; border: 0; border-radius: 9px; background: none; color: var(--dim); font: 600 14px/1 var(--font); }
+  body.ph2 .ph-view button.on { background: var(--key); color: var(--ink); box-shadow: 0 1px 0 var(--key-edge), 0 0 0 1px var(--line); }
+  body.ph2[data-ph="slides"] .center { grid-template-rows: auto minmax(0, 1fr); }
+}
+
+/* PROPOSED, 15 December: on the phone an open video handle has the page. The slides (or the media) step aside until Hide,
+   so no row of its keys is cut or squeezed; each row's name stands over its keys. Prev, Clear All and Next stay. */
+@media (max-width: 720px) {
+  body.ph2:not(.ph-big):has(#pgFoot > .vd-handle.open) .center { display: none !important; }
+  body.ph2:not(.ph-big):has(#pgFoot > .vd-handle.open) .main { grid-template-rows: minmax(0, 1fr); }
+  body.ph2[data-ph="slides"]:has(#pgFoot > .vd-handle.open) .right, body.ph2[data-ph="media"]:has(#pgFoot > .vd-handle.open) .right { max-height: none; }
+  body.ph2:not(.ph-big) .program { row-gap: 10px; }
+  body.ph2:not(.ph-big) #pgFoot > .vd-pre { padding: 12px; row-gap: 14px; }
+  body.ph2:not(.ph-big) #pgFoot > .vd-pre .vd-row { flex-wrap: wrap; row-gap: 6px; height: auto; }
+  body.ph2:not(.ph-big) #pgFoot > .vd-pre .vd-row > .cap:first-child { flex: 0 0 100%; }
+  body.ph2:not(.ph-big) #pgFoot > .vd-pre .vd-row > .vd-seg { flex: 1 1 100%; }
+  body.ph2:not(.ph-big) #pgFoot > .vd-pre .vd-file { flex-wrap: nowrap; }
+  body.ph2:not(.ph-big) #pgFoot > .vd-pre .vd-file > .cap:first-child { flex: none; }
+}
+
+/* The owner, 15 December: no grey panel behind the phone's slides, so the slides have the width. */
+@media (max-width: 720px) {
+  body.ph2[data-ph="slides"] .center { background: none; box-shadow: none; border: 0; border-radius: 0; }
+  body.ph2[data-ph="slides"] .slides, body.ph2[data-ph="slides"] .rundown { padding-left: 0; padding-right: 0; }
+  body.ph2[data-ph="slides"] .ph-view { margin: 0 0 4px; }
+  body.ph2[data-ph="slides"] .slides .sh-head, body.ph2[data-ph="slides"] .slides .grp-h { padding-left: 4px; padding-right: 4px; background: var(--chassis); }
+}
+
+/* PROPOSED, 15 December (the owner: "yes do the changes you suggested"): the phone's Slides page gives its rows to the slides.
+   - List / Pictures is a small key in the corner of the song's line, not a row of its own.
+   - What is on screen is not repeated over the list (the slide on screen is outlined in it); a video on screen keeps its play line
+     and its handle there. ?phonestrip=on brings the line back. Media and Live keep it.
+   - The slide Next goes to says so. */
+@media (max-width: 720px) {
+  body.ph2[data-ph="slides"] .center { position: relative; grid-template-rows: minmax(0, 1fr); }
+  body.ph2[data-ph="slides"] .ph-view { position: absolute; top: 4px; right: 0; z-index: 5; margin: 0; width: 132px; padding: 2px; border-radius: 10px; background: var(--chassis); }
+  body.ph2[data-ph="slides"] .ph-view button { height: 40px; font-size: 12px; border-radius: 8px; position: relative; }
+  body.ph2[data-ph="slides"] .ph-view button::after { content: ''; position: absolute; inset: -2px 0; }
+  body.ph2[data-ph="slides"] .slides .sh-head, body.ph2[data-ph="slides"] .slides .grp-h { padding-right: 140px; min-height: 52px; }
+  body.ph2[data-ph="slides"]:not(.ph-strip):not(.ph-big) .program > .monitor, body.ph2[data-ph="slides"]:not(.ph-strip):not(.ph-big) #pgFoot > .readout { display: none; }
+  body.ph2[data-ph="slides"]:not(.ph-strip):not(.ph-big) .program:not(:has(.lv-vid)) { display: none; }
+  body.ph2[data-ph="slides"]:not(.ph-strip):not(.ph-big) .right:not(:has(.lv-vid)) { display: none; }
+  body.ph2[data-ph="slides"]:not(.ph-strip):not(.ph-big) .main:not(:has(.lv-vid)) { grid-template-rows: minmax(0, 1fr); }
+  body.ph2[data-ph="slides"] .slides .grp-h > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2[data-ph="slides"] .slides .grp-h > .sp, body.ph2[data-ph="slides"] .slides .grp-h::after { display: none; }
+  body.ph2 .slides .slide.ph-next:not(.live) { box-shadow: inset 0 0 0 1px var(--dim); }
+  body.ph2 .slides .slide.ph-next:not(.live) > .strip::after { content: 'Next'; margin-left: auto; padding: 2px 7px; border-radius: 6px; background: var(--ink); color: var(--chassis); font: 700 10px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+  body.ph2.ph-grid .slides .slide.ph-next:not(.live) { box-shadow: none; } body.ph2.ph-grid .slides .slide.ph-next:not(.live) > .thumb { outline: 1px solid var(--dim); outline-offset: 2px; }
+}
+
+/* The owner, 15 December: the top keys sit on the right, where the thumb of the hand holding the phone is.
+   The light is alone on the left; then Find, Audience and Stage against the right edge. */
+@media (max-width: 720px) {
+  body.ph2 .top .top-mid { order: 1; }
+  body.ph2 .top .top-right { order: 2; }
+  body.ph2 .top-mid > :not(.findwrap) { order: -1; }
+  body.ph2 .top-mid .findwrap { order: 2; margin-left: auto; }
+}
+
+/* The owner, 15 December: no light in the phone's top row. A lost connection is said in words by the band under the row. */
+@media (max-width: 720px) { body.ph2 .top-mid .conn { display: none !important; } }
+
+/* The owner, 15 December: the marks around the phone's slides ("Placeholder", "Next" and so on) crowd it more than they help.
+   A slide row is its number, its group and its words; an item's line is its name. The kind pills, the Bible version key,
+   the "…" menus and the Next mark are not on the phone. */
+@media (max-width: 720px) {
+  body.ph2[data-ph="slides"] .slides .grp-h > .pill, body.ph2[data-ph="slides"] .slides .grp-h > .iconbtn,
+  body.ph2[data-ph="slides"] .slides .strip > .edit, body.ph2[data-ph="slides"] .slides .strip > .sh-b { display: none !important; }
+  body.ph2 .slides .slide.ph-next:not(.live) { box-shadow: none; }
+  body.ph2 .slides .slide.ph-next:not(.live) > .strip::after { content: none; }
+  body.ph2.ph-grid .slides .slide.ph-next:not(.live) > .thumb { outline: 0; }
+}
+
+/* PROPOSED, 15 December (the owner: "now fix all other tabs for mobile"): Playlist, Media and Live by the Slides page's rules:
+   no grey panel, nothing repeated, and only what is used to run a service from a phone. */
+@media (max-width: 720px) {
+  /* Playlist: the service's name, then its items as plain rows. Importing, adding, the row menus and the kind marks are not on the phone. */
+  body.ph2[data-ph="playlist"] .left { background: none; box-shadow: none; border: 0; border-radius: 0; padding: 0; }
+  body.ph2[data-ph="playlist"] .left .sect { padding-left: 0; padding-right: 0; }
+  body.ph2[data-ph="playlist"] .left .sect-h, body.ph2[data-ph="playlist"] .left .sh-foot,
+  body.ph2[data-ph="playlist"] .left .sh-rowmore, body.ph2[data-ph="playlist"] .left .rowbtn > .ico { display: none !important; }
+  body.ph2[data-ph="playlist"] .left .plbtn { width: 100%; min-height: 52px; }
+  body.ph2[data-ph="playlist"] .left .item { margin-bottom: 6px; }
+  body.ph2[data-ph="playlist"] .left .rowbtn { width: 100%; min-height: 56px; padding: 0 14px; border-radius: 12px; background: var(--key); }
+  body.ph2[data-ph="playlist"] .left .rowbtn .t { font-size: 16px; }
+  body.ph2[data-ph="playlist"] .left .item.live .rowbtn { box-shadow: inset 0 0 0 2px var(--hot); }
+  body.ph2[data-ph="playlist"] .left .sh-hrow { width: 100%; padding: 0 4px; }
+  /* Media: the tiles on the page, two across. Transitions, View, adding and the tile menus are not on the phone.
+     What is on screen is not repeated over them (the tile is outlined); a video keeps its play line and handle. */
+  body.ph2[data-ph="media"] .center { background: none; box-shadow: none; border: 0; border-radius: 0; }
+  body.ph2[data-ph="media"] .media { padding-left: 0; padding-right: 0; background: none; box-shadow: none; border: 0; border-radius: 0; }
+  body.ph2[data-ph="media"] .media-h > :not([data-a="menu:mediaSrc"]),
+  body.ph2[data-ph="media"] .bin .sh-addtile, body.ph2[data-ph="media"] .bin .sh-clipmore { display: none !important; }
+  body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { flex: 1 1 auto; width: 100%; }
+  body.ph2[data-ph="media"] .bin.rows { width: 100%; }
+  body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big) .program > .monitor, body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big) #pgFoot > .readout { display: none; }
+  body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big) .program:not(:has(.lv-vid)) { display: none; }
+  body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big) .right:not(:has(.lv-vid)) { display: none; }
+  body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big) .main:not(:has(.lv-vid)) { grid-template-rows: minmax(0, 1fr); }
+  /* Live: its seven tabs are one row that slides sideways, so the tab's own keys have the room; the line that repeats the tab's name
+     (with Add and Edit Layouts) is not on the phone, nor are the row menus. */
+  body.ph2[data-ph="live"] .tabs { display: flex !important; flex-wrap: nowrap !important; overflow-x: auto; gap: 6px; scrollbar-width: none; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity; }
+  body.ph2[data-ph="live"] .tabs::-webkit-scrollbar { display: none; }
+  body.ph2[data-ph="live"] .tabs > button { flex: 0 0 auto !important; min-width: 84px; padding: 0 14px; scroll-snap-align: start; }
+  body.ph2[data-ph="live"] .tabbody > .lv-h, body.ph2[data-ph="live"] .tabbody .lv-more { display: none !important; }
+}
+
+/* The owner, 15 December: "some slides are being cut ... the buttons and whatnot should look good". */
+@media (max-width: 720px) {
+  /* a slide row shows all of the slide's words, not two lines of them */
+  body.ph2:not(.ph-grid) .slides .slide > .ph-words { display: block; -webkit-line-clamp: none; overflow: visible; }
+  body.ph2:not(.ph-grid) .slides .slide { align-items: start; }
+  body.ph2[data-ph="slides"] .slides .sh-stack ~ .strip .lbl, body.ph2[data-ph="slides"] .slides .slide .strip .lbl { white-space: normal; }
+  /* every list ends clear of the bar */
+  body.ph2 .slides, body.ph2[data-ph="playlist"] .left, body.ph2[data-ph="media"] .media, body.ph2[data-ph="live"] .tabbody { padding-bottom: 20px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  /* Playlist: the service's name is a key like the others */
+  body.ph2[data-ph="playlist"] .left .plbtn { padding: 0 14px; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); margin-bottom: 12px; }
+  body.ph2[data-ph="playlist"] .left .sh-hrow { min-height: 40px; margin-top: 6px; }
+  body.ph2[data-ph="playlist"] .left .rowbtn .num { background: none; min-width: 26px; }
+  /* Media: each tile is a key, its name in plain letters under the picture */
+  body.ph2[data-ph="media"] .media-h { margin-bottom: 10px; }
+  body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { min-height: 48px; justify-content: space-between; padding: 0 16px; border-radius: 12px; }
+  body.ph2[data-ph="media"] .bin.rows { gap: 10px; align-content: start; }
+  body.ph2[data-ph="media"] .bin.rows .clip { width: auto; padding: 6px 6px 8px; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); }
+  body.ph2[data-ph="media"] .bin.rows .clip .pic { border-radius: 8px; overflow: hidden; outline: 0; box-shadow: none; }
+  body.ph2[data-ph="media"] .bin.rows .clip .nm { font: 600 14px/1.2 var(--font); text-transform: none; letter-spacing: 0; color: var(--ink); margin: 8px 4px 0; }
+  body.ph2[data-ph="media"] .bin.rows .clip.on { box-shadow: inset 0 0 0 2px var(--hot); background: color-mix(in srgb, var(--hot) 16%, var(--key)); }
+  body.ph2[data-ph="media"] .bin.rows .clip.on .nm { color: var(--hot); }
+  /* Live: the page scrolls as one, so a tab's keys are never squeezed under the layer keys */
+  body.ph2[data-ph="live"] .right { overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 20px; }
+  body.ph2[data-ph="live"] .tabbody { overflow: visible; flex: none; height: auto; max-height: none; padding-bottom: 0; }
+  body.ph2[data-ph="live"] .layers { gap: 8px; }
+  body.ph2[data-ph="live"] .tabs { padding: 12px 0 8px; margin: 0; }
+  body.ph2[data-ph="live"] .tabs > button { min-height: 46px; border-radius: 12px; font-size: 12px; }
+}
+
+/* PROPOSED, 15 December (the owner: "dont like how the video controls showup when i play video"): on the phone a playing video
+   is one row docked over the bar, the same on every page, under the thumb: play, the line, the time left, Sound, and a key that
+   opens the rest. Nothing above it moves when a video starts. Opened, the controls have the page as before, until Hide. */
+@media (max-width: 720px) {
+  body.ph2:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) .main { padding-bottom: calc(144px + 64px + env(safe-area-inset-bottom)); }
+  body.ph2:not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .pg-ctx:has(.lv-vid) { position: fixed; z-index: 30; left: 10px; right: 10px; bottom: calc(148px + env(safe-area-inset-bottom)); height: 56px; margin: 0; padding: 0 58px 0 6px; display: flex; align-items: center; border-radius: 14px; background: #000; box-shadow: 0 0 0 1px var(--line), 0 -6px 18px rgba(0,0,0,.5); }
+  body.ph2:not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .pg-ctx .lv-vid { flex: 1 1 auto; min-width: 0; height: 44px; margin: 0; padding: 0; background: none; box-shadow: none; }
+  body.ph2:not(.ph-big):has(.lv-vid) #pgFoot > .vd-handle:not(.open) { position: fixed; z-index: 31; right: 16px; bottom: calc(154px + env(safe-area-inset-bottom)); width: 44px; min-width: 0; height: 44px; margin: 0; padding: 0; display: grid; place-items: center; border-radius: 10px; }
+  body.ph2:not(.ph-big):has(.lv-vid) #pgFoot > .vd-handle:not(.open) > :not(.sc-chev) { display: none; }
+  body.ph2:not(.ph-big):has(.lv-vid) #pgFoot > .vd-handle:not(.open) > .sc-chev { transform: rotate(180deg); }
+  /* with the row docked, Slides and Media have nothing over them, as when no video plays */
+  body.ph2[data-ph="slides"]:not(.ph-strip):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .right,
+  body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .right { display: block !important; height: 0; min-height: 0; max-height: none; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
+  body.ph2[data-ph="slides"]:not(.ph-strip):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .program,
+  body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .program { display: block !important; height: 0; min-height: 0; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
+  body.ph2[data-ph="slides"]:not(.ph-strip):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .main,
+  body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .main { grid-template-rows: 0 minmax(0, 1fr); row-gap: 0; }
+}
+
+/* The docked video row is on the Playlist page too. */
+@media (max-width: 720px) {
+  body.ph2[data-ph="playlist"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) .right,
+  body.ph2[data-ph="playlist"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) .program { display: block !important; position: static; width: auto; height: 0; min-height: 0; max-height: none; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
+  body.ph2[data-ph="playlist"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) .program > :not(#pgFoot), body.ph2[data-ph="playlist"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .readout { display: none; }
+}
+/* The owner, 15 December: the Live tabs not in one sliding row; as in the desktop app, four and three. */
+@media (max-width: 720px) {
+  body.ph2[data-ph="live"] .tabs { flex-wrap: wrap !important; overflow: visible; gap: 8px; }
+  body.ph2[data-ph="live"] .tabs > button { flex: 1 0 22% !important; min-width: 0; padding: 0 6px; min-height: 48px; }
+}
+@media (max-width: 720px) {
+  /* opened from the Playlist page, the video's controls have the page there too */
+  body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .left { display: none !important; }
+  body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .right { display: block !important; position: static; width: auto; max-height: none; }
+  body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .program > .monitor, body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) #pgFoot > .readout { display: none; }
+}
+@media (max-width: 720px) {
+  /* opened on the Live page, the video's controls have the page: the layer keys and tabs step aside until Hide */
+  body.ph2[data-ph="live"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .layers, body.ph2[data-ph="live"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .tabs,
+  body.ph2[data-ph="live"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .tabbody { display: none !important; }
+}
+
+/* PROPOSED, 15 December: the phone's Live page as one list (see main.js, phLiveDraw). */
+.ph-live { display: none; }
+@media (max-width: 720px) {
+  body.ph2.ph-list[data-ph="live"] .layers, body.ph2.ph-list[data-ph="live"] .tabs { display: none !important; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-sec) .tabbody { display: none !important; }
+  body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) .ph-live { display: grid; gap: 6px; padding-top: 12px; }
+  body.ph2.ph-list.ph-sec[data-ph="live"] .program { display: none; }
+  body.ph2 .ph-row { display: flex; align-items: stretch; gap: 6px; min-height: 52px; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); overflow: hidden; }
+  body.ph2 .ph-row.on { background: color-mix(in srgb, var(--hot) 20%, var(--key)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hot) 55%, transparent); }
+  body.ph2 .ph-row .ph-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0 14px; border: 0; background: none; color: var(--dim); font: 600 16px/1 var(--font); text-align: left; }
+  body.ph2 .ph-row.on .ph-open { color: var(--ink); }
+  body.ph2 .ph-row .led { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #0a0a0a; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+  body.ph2 .ph-row.on .led { background: var(--hot); box-shadow: 0 0 8px var(--hot); }
+  body.ph2 .ph-row .ph-clr { flex: none; align-self: center; height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--hot); color: #fff; font: 700 14px/1 var(--font); }
+  body.ph2 .ph-row .ph-go { flex: none; width: 48px; border: 0; background: none; color: var(--dim); display: grid; place-items: center; }
+  body.ph2 .ph-row > .ph-clr:last-child { margin-right: 6px; }
+  body.ph2 .ph-back { display: flex; align-items: center; gap: 12px; }
+  body.ph2 .ph-back button { height: 48px; padding: 0 16px 0 10px; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); color: var(--ink); font: 600 15px/1 var(--font); }
+  body.ph2 .ph-back b { font: 700 18px/1 var(--font); color: var(--ink); }
+  body.ph2.ph-list.ph-sec[data-ph="live"] .tabbody { padding-top: 10px; }
+}
+
+/* The owner, 15 December: "the messages and slide buttons are kinda the same, even though they have different functions".
+   What only clears is a row of three keys, as the layer keys are; what opens is the list under it. */
+@media (max-width: 720px) {
+  body.ph2 .ph-live .ph-cap { margin: 6px 4px 0; }
+  body.ph2 .ph-live .ph-layers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 6px; }
+  body.ph2 .ph-live .ph-layers .layer { min-height: 52px; width: auto; }
+  body.ph2 .ph-row .led { background: var(--dim); opacity: .35; box-shadow: none; }
+  body.ph2 .ph-row.on .led { opacity: 1; }
+}
+
+/* PROPOSED, 15 December (the owner: "now lets work on the tab views of the macros and other buttons"): on the phone an opened part of
+   Live is rows a thumb can hit: the row as wide as the page, its name at 16 px, and its key (Show, Run, play) at 48 px on the right. */
+@media (max-width: 720px) {
+  body.ph2[data-ph="live"] .tabbody { padding-left: 0; padding-right: 0; display: grid; gap: 8px; align-content: start; }
+  body.ph2 .ph-back { margin-bottom: 2px; } body.ph2 .ph-back b { font-size: 20px; }
+  /* one look for every row: timers, saved messages, props, macros, translations */
+  body.ph2[data-ph="live"] .tabbody .tm-card, body.ph2[data-ph="live"] .tabbody .lv-macro-h { min-height: 64px; padding: 8px 8px 8px 14px; gap: 12px; border-radius: 14px; margin: 0; }
+  body.ph2[data-ph="live"] .tabbody .lv-macro { border-radius: 14px; margin: 0; }
+  body.ph2[data-ph="live"] .tabbody .tm-card .t b, body.ph2[data-ph="live"] .tabbody .lv-macro-h .t b { font-size: 16px; line-height: 1.25; }
+  body.ph2[data-ph="live"] .tabbody .tm-card .t span, body.ph2[data-ph="live"] .tabbody .lv-macro-h .t span { font-size: 13px; line-height: 1.3; }
+  body.ph2[data-ph="live"] .tabbody .tm-card > .btn, body.ph2[data-ph="live"] .tabbody .lv-run { min-width: 84px; height: 48px; border-radius: 12px; font-size: 15px; font-weight: 600; justify-content: center; }
+  body.ph2[data-ph="live"] .tabbody .tm-card > .iconbtn { width: 48px; height: 48px; border-radius: 12px; }
+  body.ph2[data-ph="live"] .tabbody .tm-card > .iconbtn::after { content: none; }
+  body.ph2[data-ph="live"] .tabbody .tm-card .time { font-size: 20px; padding: 8px 10px; border-radius: 10px; }
+  body.ph2[data-ph="live"] .tabbody .lv-pthumb { width: 72px; height: auto; border-radius: 6px; }
+  /* Messages: the quick message */
+  body.ph2[data-ph="live"] .tabbody .lv-smsg { padding: 12px; border-radius: 14px; display: grid; gap: 10px; margin: 0; }
+  body.ph2[data-ph="live"] .tabbody .lv-smsg .lv-to { height: 44px; }
+  body.ph2[data-ph="live"] .tabbody .lv-smsg .lv-to button { height: 44px; font-size: 12px; }
+  body.ph2[data-ph="live"] .tabbody .lv-smsg .field { height: 52px; font-size: 16px; border-radius: 12px; }
+  body.ph2[data-ph="live"] .tabbody .lv-smsg-k .btn { height: 48px; border-radius: 12px; font-size: 15px; font-weight: 600; }
+  /* Audio */
+  body.ph2[data-ph="live"] .tabbody .lv-audio { padding: 14px; border-radius: 14px; margin: 0; }
+  body.ph2[data-ph="live"] .tabbody .lv-tname { font-size: 20px; }
+  body.ph2[data-ph="live"] .tabbody .lv-keys { gap: 10px; min-height: 56px; }
+  body.ph2[data-ph="live"] .tabbody .lv-keys .vk { width: 52px; height: 48px; border-radius: 12px; }
+  body.ph2[data-ph="live"] .tabbody .lv-keys .vk.wide { width: 60px; font-size: 13px; }
+  body.ph2[data-ph="live"] .tabbody .lv-keys .vk.big { width: 72px; height: 56px; }
+  body.ph2[data-ph="live"] .tabbody .lv-keys .vk::after, body.ph2[data-ph="live"] .tabbody .lv-vol .iconbtn::after { content: none; }
+  body.ph2[data-ph="live"] .tabbody .lv-vol .iconbtn { width: 44px; height: 44px; }
+  body.ph2[data-ph="live"] .tabbody .lv-opts .btn { height: 44px; padding: 0 14px; font-size: 14px; }
+  body.ph2[data-ph="live"] .tabbody .lv-track { border-radius: 12px; margin: 0; }
+  body.ph2[data-ph="live"] .tabbody .lv-track .lv-tplay { min-height: 52px; padding: 0 14px; font-size: 16px; }
+  body.ph2[data-ph="live"] .tabbody .lv-track .t { font-size: 16px; }
+  /* Stage: the layouts two across, their names at a size to read */
+  body.ph2[data-ph="live"] .tabbody .lv-lay { border-radius: 14px; padding: 8px; }
+  body.ph2[data-ph="live"] .tabbody .lv-lay .nm, body.ph2[data-ph="live"] .tabbody .lv-lay > span { font-size: 15px; }
+  body.ph2[data-ph="live"] .tabbody .sub, body.ph2[data-ph="live"] .tabbody > p { font-size: 14px; padding: 0 4px; }
+}
+@media (max-width: 720px) {
+  body.ph2[data-ph="live"] .tabbody { margin-left: 0; margin-right: 0; min-width: 0; }
+  body.ph2[data-ph="live"] .tabbody > * { min-width: 0; }
+  body.ph2[data-ph="live"] .tabbody > .card { min-height: 64px; padding: 8px 8px 8px 14px; gap: 12px; border-radius: 14px; margin: 0; }
+  body.ph2[data-ph="live"] .tabbody > .card .t b { font-size: 16px; line-height: 1.25; } body.ph2[data-ph="live"] .tabbody > .card .t span { font-size: 13px; line-height: 1.3; }
+  body.ph2[data-ph="live"] .tabbody > .card > .btn { min-width: 84px; height: 48px; border-radius: 12px; font-size: 15px; font-weight: 600; justify-content: center; }
+  /* a timer: its name over its time, so neither is cut */
+  body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time) { display: grid; grid-template-columns: minmax(0, 1fr) 48px 48px; column-gap: 8px; row-gap: 2px; align-items: center; padding: 10px 8px 10px 14px; }
+  body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time) > .t { grid-column: 1; grid-row: 1; }
+  body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time) > .time { grid-column: 1; grid-row: 2; justify-self: start; font-size: 26px; padding: 0; background: none; box-shadow: none; }
+  body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time) > .iconbtn { grid-row: 1 / 3; }
+  /* Audio stays inside its card */
+  body.ph2[data-ph="live"] .tabbody .lv-audio { min-width: 0; overflow: hidden; }
+  body.ph2[data-ph="live"] .tabbody .lv-seek, body.ph2[data-ph="live"] .tabbody .lv-vol, body.ph2[data-ph="live"] .tabbody .lv-keys { min-width: 0; max-width: 100%; }
+  body.ph2[data-ph="live"] .tabbody .lv-seek input, body.ph2[data-ph="live"] .tabbody .lv-vol input { min-width: 0; flex: 1 1 0; width: auto; }
+  body.ph2[data-ph="live"] .tabbody .lv-keys { gap: 6px; justify-content: space-between; }
+  body.ph2[data-ph="live"] .tabbody .lv-keys .vk, body.ph2[data-ph="live"] .tabbody .lv-keys .vk.wide { width: auto; flex: 1 1 0; min-width: 0; }
+  body.ph2[data-ph="live"] .tabbody .lv-keys .vk.big { flex: 1.4 1 0; }
+}
+@media (max-width: 720px) {
+  body.ph2[data-ph="live"] .tabbody { margin-left: 0 !important; margin-right: 0 !important; }
+  body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time) { grid-template-columns: 6px minmax(0, 1fr) 48px 48px; column-gap: 10px; }
+  body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time)::before { grid-column: 1; grid-row: 1 / 3; }
+  body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time) > .t, body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time) > .time { grid-column: 2; }
+}
+
+/* The owner, 15 December: the way back out of an opened part of Live is in the top row's free left end, level with Find, Audience
+   and Stage: one key, an arrow and the part's name. Nothing of it sits over the part's own rows. */
+@media (max-width: 720px) {
+  body.ph2 .ph-back { position: fixed; z-index: 40; top: calc(8px + env(safe-area-inset-top)); left: 10px; margin: 0; max-width: var(--ph-free, calc(100vw - 280px)); }
+  body.ph2 .ph-back button { height: 44px; max-width: 100%; padding: 0 12px 0 8px; gap: 4px; }
+  body.ph2 .ph-back button b { font: 700 15px/1 var(--font); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2:has(.findwrap:focus-within) .ph-back, body.ph2:not([data-ph="live"]) .ph-back, body.ph2:has(#pgFoot > .vd-handle.open) .ph-back { display: none; }
+  body.ph2.ph-list.ph-sec[data-ph="live"] .ph-live { padding: 0; min-height: 0; }
+  body.ph2.ph-list.ph-sec[data-ph="live"] .tabbody { padding-top: 4px; }
+}
+
+/* PROPOSED, 15 December (the owner: "what if we put the preview screen up inline with the search and audience buttons, also do we
+   need search in that view?"): on the phone's Live page the preview is in the top row's left end, with what is on screen beside it,
+   and Find is not in that row (it finds songs and verses; it stays on Slides, Playlist and Media). The strip's own row is gone.
+   A tap on the preview still makes it wide, in its own row, until it is tapped again. */
+@media (max-width: 720px) {
+  body.ph2[data-ph="live"] .top-mid .findwrap { display: none !important; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .program { display: block; height: 0; min-height: 0; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .program > .monitor { position: fixed; z-index: 40; left: 10px; top: calc(8px + env(safe-area-inset-top)); width: 78px; height: 44px; margin: 0; border-radius: 8px; overflow: hidden; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .readout { position: fixed; z-index: 40; left: 96px; top: calc(8px + env(safe-area-inset-top)); width: max(0px, calc(var(--ph-free, calc(100vw - 206px)) - 86px)); height: 44px; margin: 0; padding: 0; display: grid; align-content: center; gap: 3px; background: none; box-shadow: none; overflow: hidden; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .big { font-size: 15px; line-height: 1; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .big small { font-size: 11px; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .txtline { min-width: 0; font-size: 11px; line-height: 1.1; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .l1 { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .ph-live { padding-top: 4px; }
+}
+@media (max-width: 720px) {
+  body.ph2.ph-list.ph-sec[data-ph="live"]:not(.ph-big) .program > .monitor, body.ph2.ph-list.ph-sec[data-ph="live"]:not(.ph-big) #pgFoot > .readout { display: none !important; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .big { height: auto; min-height: 0; margin: 0; padding: 0; line-height: 1.15; display: block; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .txtline { display: block; margin: 0; padding: 0; height: auto; }
+}
+
+/* PROPOSED, 15 December: the phone as three places, Remote first (see main.js, PH3 and phRemoteDraw). */
+.ph-remote, .ph-svc, .ph-back-svc { display: none; }
+@media (max-width: 720px) {
+  body.ph2.ph-three[data-ph="remote"] .left, body.ph2.ph-three[data-ph="remote"] .center { display: none !important; }
+  body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .right { display: block !important; height: 0; min-height: 0; max-height: none; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
+  body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .right > :not(.program), body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .program > .monitor, body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .readout { display: none !important; }
+  body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .program { display: block !important; height: 0; min-height: 0; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
+  body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .main { display: flex; flex-direction: column; }
+  body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .ph-remote { display: grid; flex: 1 1 auto; min-height: 0; grid-template-rows: auto minmax(0, 1fr) minmax(0, 1.15fr); gap: 10px; }
+  body.ph2 .phr-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 48px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); color: var(--ink); text-align: left; }
+  body.ph2 .phr-item b { font: 700 17px/1.2 var(--font); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2 .phr-item span { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font: 500 13px/1 var(--font); }
+  body.ph2 .phr-now { min-height: 0; overflow: hidden; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; padding: 14px 16px; border-radius: 16px; background: #000; box-shadow: inset 0 0 0 1px var(--line); }
+  body.ph2 .phr-now.on { box-shadow: inset 0 0 0 2px var(--hot); }
+  body.ph2 .phr-now.on .cap { color: var(--hot); }
+  body.ph2 .phr-words { white-space: pre-line; overflow: hidden; font: 600 20px/1.3 var(--font); color: var(--ink); text-align: left; }
+  body.ph2 .phr-next { min-height: 0; overflow: hidden; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px; padding: 14px 16px; border: 0; border-radius: 16px; background: #f1f1ec; color: #111; text-align: left; box-shadow: 0 4px 0 #b9b9b2; }
+  body.ph2 .phr-next:active { transform: translateY(2px); box-shadow: 0 2px 0 #b9b9b2; }
+  body.ph2 .phr-next .cap { color: #55554f; }
+  body.ph2 .phr-next .phr-words { color: #222; font-weight: 500; font-size: 17px; }
+  body.ph2 .phr-next .phr-go { justify-self: end; display: inline-flex; align-items: center; gap: 8px; font: 800 26px/1 var(--font); color: #111; }
+  body.ph2 .phr-next:disabled { opacity: .45; }
+  /* Service: the items, then Media, Add and Import; an item's slides and the media are a step in, with the way back in the top row */
+  body.ph2.ph-three[data-ph="playlist"] .ph-svc { display: grid; gap: 6px; margin-top: 14px; }
+  body.ph2 .ph-row-key { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 0 14px; border: 0; border-radius: 12px; background: none; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font: 600 16px/1 var(--font); text-align: left; }
+  body.ph2.ph-three:is([data-ph="slides"], [data-ph="media"]):not(:has(.findwrap:focus-within)):not(:has(#pgFoot > .vd-handle.open)) .ph-back.ph-back-svc { display: block; }
+}
+@media (max-width: 720px) {
+  body.ph2.ph-three .ph-nav { grid-template-columns: repeat(3, 1fr); }
+}
+@media (max-width: 720px) { body.ph2:not(:is([data-ph="slides"], [data-ph="media"])) .ph-back.ph-back-svc, body.ph2:not(.ph-three) .ph-back.ph-back-svc { display: none !important; } }
+
+/* PROPOSED, 15 December: importing songs on the phone (see main.js, phImportDraw). */
+.ph-import { display: none; }
+@media (max-width: 720px) {
+  body.ph2[data-ph="import"] .left, body.ph2[data-ph="import"] .center, body.ph2[data-ph="import"] .right { display: none !important; }
+  body.ph2[data-ph="import"] .main { display: flex; flex-direction: column; }
+  body.ph2[data-ph="import"] .ph-import { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 20px; }
+  body.ph2 .ph-import h2 { margin: 4px 4px 6px; font: 700 22px/1.2 var(--font); color: var(--ink); }
+  body.ph2 .ph-import .ui-p { margin: 0 4px 4px; font-size: 14px; line-height: 1.4; color: var(--dim); }
+  body.ph2 .ph-imp-src, body.ph2 .ph-imp-row { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 72px; padding: 12px 16px; border: 0; border-radius: 14px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); color: var(--ink); text-align: left; }
+  body.ph2 .ph-imp-src { flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; }
+  body.ph2 .ph-imp-src b, body.ph2 .ph-imp-row b { font: 700 17px/1.25 var(--font); display: block; }
+  body.ph2 .ph-imp-src span, body.ph2 .ph-imp-row .t > span { font: 400 14px/1.35 var(--font); color: var(--dim); display: block; }
+  body.ph2 .ph-imp-src:disabled, body.ph2 .ph-imp-row:disabled { opacity: .55; box-shadow: none; }
+  body.ph2 .ph-imp-list { display: grid; gap: 6px; }
+  body.ph2 .ph-imp-row { min-height: 64px; }
+  body.ph2 .ph-imp-row .t { min-width: 0; flex: 1 1 auto; }
+  body.ph2 .ph-tick { flex: none; width: 26px; height: 26px; border-radius: 8px; box-shadow: inset 0 0 0 2px var(--dim); position: relative; }
+  body.ph2 .ph-imp-row.on .ph-tick { background: #2fd26a; box-shadow: none; }
+  body.ph2 .ph-imp-row.on .ph-tick::after { content: ''; position: absolute; left: 9px; top: 4px; width: 6px; height: 12px; border: solid #062; border-width: 0 3px 3px 0; transform: rotate(45deg); }
+  body.ph2 .ph-imp-also { margin-top: 10px; background: none; box-shadow: inset 0 0 0 1px var(--line); }
+  body.ph2 .ph-imp-foot { display: grid; grid-template-columns: 1fr 2fr; gap: 8px; margin-top: 10px; }
+  body.ph2 .ph-imp-foot .btn { height: 52px; border-radius: 12px; font-size: 16px; font-weight: 700; justify-content: center; }
+  body.ph2 .ph-imp-text { flex: 1 1 auto; min-height: 180px; padding: 12px 14px; border: 0; border-radius: 14px; background: #000; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font: 400 16px/1.4 var(--font); resize: none; -webkit-appearance: none; }
+  body.ph2.ph-three[data-ph="import"]:not(:has(.findwrap:focus-within)) .ph-back.ph-back-svc { display: block !important; }
+  /* importing is not running the service: the bar keeps its places, and Prev, Clear All and Next stay */
+}
+@media (max-width: 720px) { body.ph2 .ph-imp-src span span { display: inline; } }
+
+@media (max-width: 720px) {
+  body.ph2 .ph-imp-item { display: grid; gap: 4px; }
+  body.ph2 .ph-imp-as { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; margin-left: 40px; border-radius: 12px; background: rgba(0,0,0,.35); box-shadow: inset 0 0 0 1px var(--line); }
+  body.ph2 .ph-imp-as button { height: 44px; border: 0; border-radius: 9px; background: none; color: var(--dim); font: 600 14px/1 var(--font); }
+  body.ph2 .ph-imp-as button.on { background: var(--key); color: var(--ink); }
+  body.ph2 .ph-imp-as button:disabled { opacity: .4; }
+}
+
+@media (max-width: 720px) {
+  body.ph2 .ph-device { margin-top: 12px; }
+  /* words that tell a mouse what to do are not on the phone */
+  body.ph2[data-ph="live"] .tabbody > .ui-p.sub { display: none; }
+}
+
+@media (max-width: 720px) { body.ph2 .phr-also { display: block; margin-top: 8px; font: 500 13px/1.3 var(--font); color: var(--dim); } }
+
+@media (max-width: 720px) {
+  body.ph2 .ph-view button { min-height: 44px; }
+  body.ph2.ph-list[data-ph="live"] #pgFoot > .readout { min-width: 44px; }
+  /* long words (other languages): the audio keys wrap inside the screen, never past its edge */
+  body.ph2[data-ph="live"] .tabbody .au-keys, body.ph2[data-ph="live"] .tabbody .audio-keys { flex-wrap: wrap; }
+  body.ph2[data-ph="live"] .tabbody [data-a^="audio:"] { min-width: 0; flex: 1 1 44px; }
+}
+@media (max-width: 720px) {
+  body.ph2[data-ph="live"] .tabbody .lv-opts { flex-wrap: wrap; }
+  body.ph2[data-ph="live"] .tabbody .lv-opts .btn { flex: 1 1 auto; min-width: 44px; justify-content: center; }
+  body.ph2[data-ph="live"] .tabbody :has(> [data-a="audio:next"]) { flex-wrap: wrap; max-width: 100%; }
+}
+
+/* PROPOSED, 15 December (the owner: "the way the service tab displays the playslists and libirry, that needs to be fixed").
+   The chooser on the phone was one run of look-alike rows with the headings hidden, a "…" key hanging off the end of some
+   rows (so the rows had different widths), and two keys that only work at the computer. Now it is a page of its own under the
+   name key: "Playlists" and "Song libraries" as headed groups, every row a full-width key with its count, the open one
+   outlined with a tick, and a worded "New" key in each heading. The row menus and the computer-only keys are not on the phone. */
+@media (max-width: 720px) {
+  body.ph2 #left .sh-panel { gap: 6px; padding: 4px 0 16px; }
+  body.ph2 #left .sh-panel .sect-h { display: flex !important; align-items: center; min-height: 44px; padding: 10px 4px 2px; margin: 0; border: 0; }
+  body.ph2 #left .sh-panel .sect-h.sh-second { margin-top: 12px; padding-top: 10px; border-top: 0; }
+  body.ph2 #left .sh-panel .sect-h .cap { display: block !important; flex: 1; font: 700 12px/1 var(--mono, monospace); letter-spacing: .1em; color: var(--dim); }
+  body.ph2 #left .sh-panel .sect-h .iconbtn { display: inline-flex !important; width: auto; height: 44px; padding: 0 14px; gap: 6px; border-radius: 12px; background: var(--key); color: var(--ink); opacity: 1; }
+  body.ph2 #left .sh-panel .sect-h .iconbtn::after { content: 'New'; font: 600 14px/1 var(--font); }
+  body.ph2 #left .sh-src { display: block; }
+  body.ph2 #left .sh-src .rowbtn { display: flex; width: 100%; height: auto; min-height: 56px; padding: 0 16px; gap: 12px; border-radius: 14px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); }
+  body.ph2 #left .sh-src .t { font: 600 17px/1.25 var(--font); }
+  body.ph2 #left .sh-src .meta { font-size: 14px; color: var(--dim); }
+  body.ph2 #left .sh-src.on .rowbtn { background: var(--key); box-shadow: inset 0 0 0 2px var(--ink); }
+  body.ph2 #left .sh-src .sh-open { display: grid; color: var(--ink); }
+  body.ph2 #left .sh-dots, body.ph2 #left .sh-get, body.ph2 #left .sect-h:has(+ .sh-get) { display: none !important; }
+  body.ph2 #left:has(.sh-panel:not(.closed)) .ph-svc { display: none; }
+  /* a library open: its songs are rows like the service's items, and the keys that belong to a service are not offered */
+  body.ph2 #left .item .rowbtn .ico { display: none; }
+  body.ph2 #left:has(.item .rowbtn[data-a^="openSong"]) .ph-svc [data-a="menu:addItem"] { display: none; }
+}
+
+/* PROPOSED, 15 December (the owner: "when clicking add to servic, theres a dropdown, thatas a dropdown for desktop not mobile").
+   On the phone every menu is a sheet that comes up from the bottom, over the page and above the bar: full width, rows a
+   thumb can hit, its own Back row for a menu inside a menu. Prev, Clear All and Next stay where they are, in reach. */
+@media (max-width: 720px) {
+  body.ph2 #menu { position: fixed; left: 8px !important; right: 8px; top: auto !important; bottom: calc(156px + env(safe-area-inset-bottom)); width: auto; max-width: none; max-height: calc(100dvh - 240px - env(safe-area-inset-bottom) - env(safe-area-inset-top)); overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 8px; border-radius: 18px; background: #26262a; box-shadow: 0 0 0 1px rgba(255,255,255,.1), 0 -12px 40px rgba(0,0,0,.6), 0 0 0 100vmax rgba(0,0,0,.5); z-index: 80; }
+  body.ph2 #menu .ui-mi { width: 100%; min-height: 52px; height: auto; padding: 8px 14px; gap: 10px; border-radius: 12px; font: 500 17px/1.25 var(--font); white-space: normal; text-align: left; }
+  body.ph2 #menu .ui-mi .t { flex: 1; min-width: 0; }
+  body.ph2 #menu .ui-mi .ck:empty { display: none; }
+  body.ph2 #menu .ui-mi kbd { display: none; }
+  body.ph2 #menu .ui-mi.back { color: var(--dim); font-weight: 600; }
+  body.ph2 #menu .ui-mh { display: block; padding: 10px 14px 6px; font: 700 12px/1 var(--mono, monospace); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+  body.ph2 #menu .ui-sep { margin: 6px 10px; }
+  body.ph2:has(#menu:not([hidden])) .mobilebar { z-index: 90; }
+  /* the chooser's New keys: a word beside the plus */
+  body.ph2 #left .sh-panel .sect-h .iconbtn { flex-direction: row-reverse; min-width: 84px; justify-content: center; }
+}
+/* The windows a menu row opens (choose a song, name a header) are phone-sized too: a sheet from the bottom, rows and keys a
+   thumb can hit, fields in 16 px so the phone does not zoom. */
+@media (max-width: 720px) {
+  body.ph2 #left .sh-panel .sect-h .iconbtn { display: grid !important; grid-auto-flow: column; align-items: center; gap: 6px; direction: rtl; }
+  body.ph2 #left .sh-panel .sect-h .iconbtn::after { direction: ltr; }
+  body.ph2 #sheet { align-items: flex-end; place-items: end stretch; padding: 0; }
+  body.ph2 #sheet .ui-sheet { width: 100%; max-width: none; margin: 0; border-radius: 20px 20px 0 0; max-height: calc(100dvh - 40px - env(safe-area-inset-top)); padding-bottom: env(safe-area-inset-bottom); }
+  body.ph2 #sheet .ui-sh { min-height: 56px; padding: 6px 8px 6px 18px; } body.ph2 #sheet .ui-sh b { font: 700 18px/1.2 var(--font); }
+  body.ph2 #sheet .ui-sh .iconbtn { width: 44px; height: 44px; }
+  body.ph2 #sheet .ui-list { gap: 4px; display: grid; }
+  body.ph2 #sheet .ui-list .rowbtn { min-height: 56px; height: auto; padding: 6px 12px; gap: 10px; border-radius: 12px; flex-wrap: wrap; }
+  body.ph2 #sheet .ui-list .rowbtn .t { font: 600 16px/1.25 var(--font); white-space: normal; flex: 1 1 60%; }
+  body.ph2 #sheet .ui-list .rowbtn .meta { font-size: 12px; color: var(--dim); }
+  body.ph2 #sheet .field, body.ph2 #sheet input:not([type=checkbox]):not([type=radio]):not([type=range]), body.ph2 #sheet select, body.ph2 #sheet textarea { min-height: 48px; font-size: 16px; }
+  body.ph2 #sheet .ui-sf { gap: 8px; padding: 10px 14px 14px; } body.ph2 #sheet .ui-sf .btn { min-height: 48px; padding: 0 20px; font-size: 16px; border-radius: 12px; flex: 1 1 auto; justify-content: center; }
+  body.ph2 #sheet .ui-sf > span:empty { display: none; }
+}
+@media (max-width: 720px) {
+  body.ph2 #left .sh-panel .sect-h .iconbtn { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; direction: ltr; white-space: nowrap; width: auto !important; min-width: 88px; }
+  body.ph2 #left .sh-panel .sect-h .iconbtn > svg { flex: none; order: 0; }
+  body.ph2 #left .sh-panel .sect-h .iconbtn::after { order: 1; display: inline-block; }
+}
+@media (max-width: 720px) { body.ph2 #left .sh-panel .sect-h .iconbtn::after { position: static !important; inset: auto !important; width: auto; height: auto; transform: none; } body.ph2 #left .sh-panel .sect-h .iconbtn { position: relative; justify-content: center; gap: 7px; } }
+
+/* PROPOSED, 15 December: the phone's own pages for what it lacked (the owner: "ok add those fix them"): Reorder or Remove on
+   Service, Edit on the slides page, and the Bible. See main.js (phEditDraw, phSlideEdit, phBibleDraw). */
+.ph-bible, .ph-edit { display: none; }
+@media (max-width: 720px) {
+  /* Reorder or Remove */
+  body.ph2.ph-editing #left > .sect.items, body.ph2.ph-editing #left .ph-svc { display: none !important; }
+  body.ph2.ph-editing .ph-edit { display: grid; gap: 6px; padding-bottom: 20px; }
+  body.ph2 .ph-ed-h { display: flex; align-items: center; gap: 8px; min-height: 56px; position: sticky; top: 0; z-index: 2; background: var(--bg, #0c0c0d); padding: 4px 0; }
+  body.ph2 .ph-ed-h b { flex: 1; min-width: 0; font: 700 20px/1.2 var(--font); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 4px; }
+  body.ph2 .ph-ed-h .btn { height: 44px; padding: 0 18px; border-radius: 12px; font-size: 15px; font-weight: 700; }
+  body.ph2 .ph-ed-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px 44px auto; align-items: center; gap: 6px; min-height: 60px; padding: 8px 8px 8px 16px; border-radius: 14px; background: var(--key); }
+  body.ph2 .ph-ed-row .t { font: 600 16px/1.25 var(--font); color: var(--ink); overflow-wrap: anywhere; }
+  body.ph2 .ph-ed-row.head { background: none; box-shadow: inset 0 0 0 1px var(--line); } body.ph2 .ph-ed-row.head .t { font: 700 12px/1.2 var(--mono, monospace); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+  body.ph2 .ph-ed-row button { height: 44px; min-width: 44px; border: 0; border-radius: 10px; background: rgba(255,255,255,.08); color: var(--ink); display: grid; place-items: center; font: 600 14px/1 var(--font); }
+  body.ph2 .ph-ed-row button.dn svg { transform: rotate(180deg); }
+  body.ph2 .ph-ed-row button.rm { padding: 0 12px; color: #ff8a6a; }
+  body.ph2 .ph-ed-row button:disabled { opacity: .3; }
+  /* Edit on the slides page */
+  body.ph2 .ph-view .ph-edkey { margin-left: 6px; }
+  body.ph2 .ph-view .ph-edkey.on { background: var(--ink); color: #111; }
+  body.ph2.ph-words-edit[data-ph="slides"] #slides .slide { box-shadow: inset 0 0 0 1px var(--line); border-style: dashed; }
+  body.ph2 #sheet .ph-words-box { min-height: 180px; padding: 12px 14px; line-height: 1.4; resize: none; width: 100%; }
+  /* the Bible */
+  body.ph2[data-ph="bible"] .left, body.ph2[data-ph="bible"] .center, body.ph2[data-ph="bible"] .right { display: none !important; }
+  body.ph2[data-ph="bible"] .main { display: flex; flex-direction: column; }
+  body.ph2[data-ph="bible"] .ph-bible { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 20px; }
+  body.ph2.ph-three[data-ph="bible"]:not(:has(.findwrap:focus-within)) .ph-back.ph-back-svc { display: block !important; }
+  body.ph2[data-ph="bible"] .top-mid .findwrap { display: none; }
+  body.ph2 .ph-b-find { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  body.ph2 .ph-b-find .field { height: 52px; padding: 0 16px; border-radius: 14px; font-size: 17px; }
+  body.ph2 .ph-b-find .btn { height: 52px; padding: 0 22px; border-radius: 14px; font-size: 16px; font-weight: 700; }
+  body.ph2 .ph-b-head { display: grid; grid-template-columns: minmax(0, 1fr) 52px 52px; gap: 6px; }
+  body.ph2 .ph-b-up { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 16px; border: 0; border-radius: 14px; background: var(--key); color: var(--ink); text-align: left; }
+  body.ph2 .ph-b-up b { flex: 1; min-width: 0; font: 700 18px/1.2 var(--font); } body.ph2 .ph-b-up span { font: 500 14px/1 var(--font); color: var(--dim); }
+  body.ph2 .ph-b-turn { height: 52px; border: 0; border-radius: 14px; background: var(--key); color: var(--ink); display: grid; place-items: center; } body.ph2 .ph-b-turn:disabled { opacity: .3; }
+  body.ph2 .ph-b-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 14px; background: rgba(0,0,0,.4); box-shadow: inset 0 0 0 1px var(--line); }
+  body.ph2 .ph-b-seg button { height: 44px; border: 0; border-radius: 11px; background: none; color: var(--dim); font: 600 15px/1 var(--font); } body.ph2 .ph-b-seg button.on { background: var(--key); color: var(--ink); }
+  body.ph2 .ph-b-books { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  body.ph2 .ph-b-books button { min-height: 48px; padding: 6px 14px; border: 0; border-radius: 12px; background: var(--key); color: var(--ink); font: 600 16px/1.2 var(--font); text-align: left; }
+  body.ph2 .ph-b-chaps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  body.ph2 .ph-b-chaps button { height: 52px; border: 0; border-radius: 12px; background: var(--key); color: var(--ink); font: 600 17px/1 var(--mono, monospace); } body.ph2 .ph-b-chaps button.none { opacity: .35; }
+  body.ph2 .ph-b-books button.on, body.ph2 .ph-b-chaps button.on { box-shadow: inset 0 0 0 2px var(--ink); }
+  body.ph2 .ph-b-vs { display: grid; gap: 6px; }
+  body.ph2 .ph-b-v { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 8px; align-items: start; min-height: 52px; padding: 12px 14px 12px 10px; border: 0; border-radius: 14px; background: var(--key); color: var(--ink); text-align: left; }
+  body.ph2 .ph-b-v i { font: 700 13px/1.45 var(--mono, monospace); color: var(--dim); text-align: right; font-style: normal; }
+  body.ph2 .ph-b-v span { font: 500 16px/1.4 var(--font); }
+  body.ph2 .ph-b-v.live { background: rgba(255, 75, 20, .22); box-shadow: inset 0 0 0 2px var(--hot); } body.ph2 .ph-b-v.live i { color: var(--hot); }
+  body.ph2 .ph-b-range { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+}
+@media (max-width: 720px) {
+  body.ph2 .ph-ed-row button span { font: 700 20px/1 var(--font); }
+  body.ph2 .ph-view { display: flex !important; flex-wrap: nowrap; width: auto; }
+  body.ph2 .ph-view button { flex: 0 0 auto; padding: 0 12px; }
+  body.ph2 .ph-view .ph-edkey { margin-left: 4px; }
+  body.ph2 #sheet .ui-sf { flex-wrap: wrap; } body.ph2 #sheet .ui-sf .sub { flex: 1 1 100%; font: 400 14px/1.35 var(--font); letter-spacing: 0; text-transform: none; color: var(--dim); }
+  body.ph2 #sheet select.field { height: 48px; padding: 0 12px; }
+}
+@media (max-width: 720px) {
+  body.ph2:not([data-ph="slides"]) .ph-view { display: none !important; }
+  body.ph2[data-ph="slides"] .ph-view { width: auto; }
+  body.ph2[data-ph="slides"] .ph-view button { padding: 0 11px; }
+  /* a prop is drawn in the editor, which the phone does not have */
+  body.ph2[data-ph="live"] .tabbody .tm-row:has(> [data-a^="propEdit"]) { display: none; }
+}
+/* Settings on the phone (PROPOSED, 15 December). */
+@media (max-width: 720px) {
+  body.ph2.ph-set .ph-svc, body.ph2.ph-set .ph-view, body.ph2.ph-set .ph-edit, body.ph2.ph-set .top-mid .findwrap { display: none !important; }
+  body.ph2.ph-set.ph-three:not(:has(.findwrap:focus-within)) .ph-back.ph-back-svc { display: block !important; }
+  body.ph2.ph-set[data-ph="playlist"] .left .st-navg { display: grid; gap: 6px; margin-bottom: 14px; }
+  body.ph2.ph-set[data-ph="playlist"] .left .st-navg > .cap { display: block; padding: 8px 4px 2px; font: 700 12px/1 var(--mono, monospace); letter-spacing: .1em; color: var(--dim); }
+  body.ph2.ph-set[data-ph="playlist"] .left .rowbtn .t { font: 600 17px/1.25 var(--font); }
+  body.ph2.ph-set[data-ph="playlist"] .left .sh-add { display: none; }
+  body.ph2.ph-set[data-ph="slides"] .right { display: none !important; }
+}
+/* Settings pages on the phone: one column the width of the screen; a line's name over its control; every key, field and
+   switch a thumb can hit; rows of choices wrap. */
+@media (max-width: 720px) {
+  body.ph2.ph-set .left .ph-not { display: none !important; }
+  body.ph2.ph-set[data-ph="slides"] #slides.settings { padding: 0 2px 28px; }
+  body.ph2.ph-set #slides.settings .reader-h { padding: 4px 2px 10px; position: static; }
+  body.ph2.ph-set #slides.settings .st-card { max-width: none; padding: 14px; margin-bottom: 10px; border-radius: 16px; }
+  body.ph2.ph-set #slides.settings .st-ch { flex-wrap: wrap; gap: 4px 10px; } body.ph2.ph-set #slides.settings .st-ch b { font-size: 17px; flex: 1 1 100%; }
+  body.ph2.ph-set #slides.settings .st-ch .sub, body.ph2.ph-set #slides.settings .st-ch .cap { flex: 1 1 100%; font: 400 14px/1.35 var(--font); letter-spacing: 0; text-transform: none; color: var(--dim); white-space: normal; }
+  body.ph2.ph-set #slides.settings .st-ch .sp { display: none; }
+  body.ph2.ph-set #slides.settings .sline { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-width: none; padding: 14px 0; }
+  body.ph2.ph-set #slides.settings .sline > div:first-child b { font-size: 16px; } body.ph2.ph-set #slides.settings .sline > div:first-child span { font-size: 14px; line-height: 1.4; }
+  body.ph2.ph-set #slides.settings .sline .ctl { flex-wrap: wrap; justify-content: flex-start; flex: 1 1 auto; min-width: 0; gap: 8px; }
+  body.ph2.ph-set #slides.settings .sline .ctl > * { margin-right: 0; max-width: 100%; }
+  body.ph2.ph-set #slides.settings .btn, body.ph2.ph-set #slides.settings .sel, body.ph2.ph-set #slides.settings select, body.ph2.ph-set #slides.settings .field, body.ph2.ph-set #slides.settings input:not([type=checkbox]):not([type=radio]):not([type=range]) { min-height: 44px; height: auto; font-size: 16px; padding-left: 14px; padding-right: 14px; border-radius: 12px; max-width: 100%; white-space: normal; }
+  body.ph2.ph-set #slides.settings .seg { display: flex; flex-wrap: wrap; max-width: 100%; height: auto; } body.ph2.ph-set #slides.settings .seg button { min-height: 44px; padding: 0 14px; font-size: 14px; flex: 1 1 auto; white-space: nowrap; }
+  body.ph2.ph-set #slides.settings .ui-sw { min-width: 64px; min-height: 44px; align-content: center; font-size: 14px; }
+  body.ph2.ph-set #slides.settings input[type=range] { width: 100%; min-height: 44px; }
+  body.ph2.ph-set #slides.settings .st-picks { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } body.ph2.ph-set #slides.settings .st-pick { min-height: 72px; font-size: 15px; }
+  body.ph2.ph-set #slides.settings .sc-check { flex-wrap: wrap; } body.ph2.ph-set #slides.settings .sc-check .sub { white-space: normal; }
+  body.ph2.ph-set #slides.settings .sc1-grid { grid-template-columns: minmax(0, 1fr); }
+  body.ph2.ph-set #slides.settings .sc1-allsw { flex-wrap: wrap; gap: 10px; }
+  body.ph2.ph-set #slides.settings * { overflow-wrap: anywhere; }
+}
+@media (max-width: 720px) {
+  /* All audience / All stage / Details: each a line of its own, the name on the left and its switch on the right */
+  body.ph2.ph-set #slides.settings .sc1-allsw { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; }
+  body.ph2.ph-set #slides.settings .sc1-allsw .sp { display: none; } body.ph2.ph-set #slides.settings .sc1-allsw .sub { font: 600 15px/1.3 var(--font); letter-spacing: 0; text-transform: none; color: var(--ink); white-space: normal; }
+  body.ph2.ph-set #slides.settings .sline:has(.st-range) .ctl, body.ph2.ph-set #slides.settings :has(> .st-range) { display: grid !important; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; width: 100%; min-width: 0; }
+  body.ph2.ph-set #slides.settings :has(> .st-range) > .sel, body.ph2.ph-set #slides.settings :has(> .st-range) > .st-range { grid-column: 1 / -1; width: 100%; min-width: 0; }
+  body.ph2.ph-set #slides.settings [data-a="bdChoose"] { min-height: 44px; }
+}
+@media (max-width: 720px) {
+  /* a sound strip: its name, then where it goes, then its level with Mute and Test, each on a line */
+  body.ph2.ph-set #slides.settings .st-strip { display: grid !important; grid-template-columns: minmax(0, 1fr) 44px auto; gap: 8px; align-items: center; width: 100%; min-width: 0; padding: 12px 0; }
+  body.ph2.ph-set #slides.settings .st-strip > * { min-width: 0; max-width: 100%; }
+  body.ph2.ph-set #slides.settings .st-strip > .src, body.ph2.ph-set #slides.settings .st-strip > .to, body.ph2.ph-set #slides.settings .st-strip > .sel { grid-column: 1 / -1; width: 100%; }
+  body.ph2.ph-set #slides.settings .st-strip > .to { display: grid; gap: 6px; } body.ph2.ph-set #slides.settings .st-strip .sel { width: 100%; }
+  body.ph2.ph-set #slides.settings .st-strip > .st-range { grid-column: 1 / 3; width: 100%; }
+  body.ph2.ph-set #slides.settings .st-strip > .st-pct { grid-column: 3; text-align: right; margin: 0; }
+  body.ph2.ph-set #slides.settings .st-strip > .iconbtn { grid-column: 2; width: 44px; height: 44px; justify-self: end; }
+  body.ph2.ph-set #slides.settings .st-strip > .btn { grid-column: 3; }
+}
+@media (max-width: 720px) {
+  body.ph2.ph-set #slides.settings .st-strip.head { display: none !important; }
+  body.ph2.ph-set #slides.settings .st-strip .sel { min-height: 44px; }
+  body.ph2.ph-set #slides.settings .st-strip > .btn, body.ph2.ph-set #slides.settings .st-out .btn { white-space: nowrap; min-width: 64px; }
+  body.ph2.ph-set #slides.settings .st-outs { display: grid; gap: 6px; grid-auto-rows: auto; align-content: start; }
+  body.ph2.ph-set #slides.settings .st-out { height: auto; min-height: 60px; align-items: center; flex-wrap: wrap; row-gap: 6px; }
+}
+@media (max-width: 720px) {
+  body.ph2.ph-set #slides.settings .st-out.main { min-height: 60px !important; height: auto !important; grid-row: auto !important; grid-column: auto !important; align-content: center; }
+  body.ph2.ph-set #slides.settings select.sel, body.ph2 #sheet select { -webkit-appearance: none; appearance: none; height: 44px; min-height: 44px; padding: 0 34px 0 14px; border-radius: 12px; background: var(--key) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23aaa' stroke-width='2'%3E%3Cpath d='M1 1.500l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 12px center; color: var(--ink); font-size: 16px; border: 0; }
+}
+@media (max-width: 720px) { body.ph2[data-ph="slides"] .ph-view button { min-width: 46px; } }
+
+.ph-word { display: none; }
+@media (max-width: 720px) {
+  body.ph2 #left .sh-panel .sect-h .iconbtn::after { content: none !important; }
+  body.ph2 #left .sh-panel .sect-h .iconbtn .ph-word { display: inline; font: 600 14px/1 var(--font); }
+  /* The remote page (15 December): what the app cannot yet take from a page is not shown, so nothing there ends in
+     "done at the computer". Each comes back when the app has its command. */
+  body.ph2.ph-app .ph-svc [data-a="phBible"], body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="phEdit"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
+  body.ph2.ph-app [data-a="phSettings"], body.ph2.ph-app .ph-view .ph-edkey, body.ph2.ph-app #left .sh-panel .sect-h .iconbtn { display: none !important; }
 }
