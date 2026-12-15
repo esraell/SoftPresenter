@@ -370,6 +370,9 @@ pub struct Shared {
     /// The room phone (by its id) and when it was last here: it joined, or a request of its
     /// came. Not kept across a start: a box started anew holds for nobody until its phone is back.
     room_last: Mutex<Option<(String, Instant)>>,
+    /// Whether a phone that joins holds the room, so that no code is drawn after its join: so
+    /// it is on a box that runs its screens only.
+    room_held_by_its_phone: std::sync::atomic::AtomicBool,
     hashing: Semaphore,
     drawing: Semaphore,
     thumbs: Mutex<ThumbCache>,
@@ -417,6 +420,7 @@ impl Shared {
             guard: Mutex::new(auth::Guard::default()),
             room_guard: Mutex::new(auth::RoomGuard::default()),
             room_last: Mutex::new(None),
+            room_held_by_its_phone: std::sync::atomic::AtomicBool::new(crate::screens_only::on()),
             hashing: Semaphore::new(1),
             drawing: Semaphore::new(MOST_DRAWING),
             thumbs: Mutex::new(ThumbCache::default()),
@@ -679,7 +683,8 @@ impl Shared {
         // A box that runs its screens only is held by the phone that joined: no code is drawn
         // while it is (the app draws the next one when the hold ends), so nobody takes the
         // room over with a code seen on the TV before.
-        let fresh = if wiped || crate::screens_only::on() {
+        let held = self.room_held_by_its_phone.load(std::sync::atomic::Ordering::Relaxed);
+        let fresh = if wiped || held {
             None
         } else {
             self.store.lock().ok().map(|store| store.wiped()).and_then(|at| auth::RoomCode::draw(at).ok())
