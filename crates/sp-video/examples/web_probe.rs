@@ -756,6 +756,12 @@ fn main() {
         arguments.remove(at);
         if at < arguments.len() { arguments.remove(at) } else { String::new() }
     });
+    // `--dialog NAME` asks only that one of the dialogs scene's calls (`alert`, `print`…), to tell
+    // which one holds the main thread.
+    let only_dialog = arguments.iter().position(|argument| argument == "--dialog").map(|at| {
+        arguments.remove(at);
+        if at < arguments.len() { arguments.remove(at) } else { String::new() }
+    });
     let wants = |scene: &str| arguments.is_empty() || arguments.iter().any(|argument| argument == scene);
     let Some(data) = std::env::var_os("SOFTPRESENTER_DATA").filter(|data| !data.is_empty()) else {
         eprintln!("Set SOFTPRESENTER_DATA to an empty folder of this probe's own.");
@@ -1015,8 +1021,9 @@ fn main() {
             let began = ms();
             ask(
                 &page,
-                r#"(function(){ window.__notes = window.__notes || [];
-                  const time = (name, f) => { const at = Date.now(); try { f(); } catch (e) { window.__notes.push(name+' threw'); } window.__notes.push(name+' returned after '+(Date.now()-at)+' ms'); };
+                &r#"(function(){ window.__notes = window.__notes || [];
+                  const only = ONLY;
+                  const time = (name, f) => { if (only && name !== only) return; const at = Date.now(); try { f(); } catch (e) { window.__notes.push(name+' threw'); } window.__notes.push(name+' returned after '+(Date.now()-at)+' ms'); };
                   time('alert', () => alert('x'));
                   time('confirm', () => window.__notes.push('confirm gave '+confirm('x')));
                   time('prompt', () => window.__notes.push('prompt gave '+prompt('x')));
@@ -1026,18 +1033,24 @@ fn main() {
                   time('notification', () => { if (window.Notification) { Notification.requestPermission(); new Notification('x'); } });
                   time('camera', () => { if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia({video:true}).catch(() => {}); });
                   time('location', () => { if (navigator.geolocation) navigator.geolocation.getCurrentPosition(() => {}, () => {}); });
-                  return 'asked'; })()"#,
+                  return 'asked'; })()"#
+                    .replace("ONLY", &format!("{:?}", only_dialog.as_deref().unwrap_or_default())),
             );
             pump_for(3.0, Some(&page));
             let before_print = notes(&page);
             // Printing last: on Windows only the page's own call is known to wait.
+            let print = only_dialog.as_deref().is_none_or(|only| only == "print");
             ask(
                 &page,
-                "setTimeout(() => { const at = Date.now(); window.print(); window.__notes.push('print returned after '+(Date.now()-at)+' ms'); }, 10); 'asked'",
+                if print {
+                    "setTimeout(() => { const at = Date.now(); window.print(); window.__notes.push('print returned after '+(Date.now()-at)+' ms'); }, 10); 'asked'"
+                } else {
+                    "'skipped'"
+                },
             );
             pump_for(4.0, Some(&page));
             let after_print = notes(&page);
-            let answer = (!before_print.is_empty()).then(|| {
+            let answer = (!before_print.is_empty() || only_dialog.is_some()).then(|| {
                 let printed = after_print.iter().find(|note| note.starts_with("print")).cloned();
                 format!("{}; {}", before_print.join(", "), printed.unwrap_or_else(|| "print didn't return".to_owned()))
             });
