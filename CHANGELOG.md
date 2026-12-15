@@ -5,11 +5,32 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-The phone pages' live preview keeps up on a computer that draws without a graphics driver.
+Cameras and capture cards come in as video inputs, web boxes come to Windows and Linux, videos take less of the processor, and the Remote Control page takes the new look, with a view of its own on a phone.
+
+### New
+
+- **Cameras and capture cards as video inputs.** Add Video Input lists the cameras and capture cards on this computer beside the NDI sources, on the Mac and Windows, and one you add plays behind the words like a video. A camera opens only while something shows it, and Notices says plainly when one can't open. Its sound isn't brought in yet.
+- **Web boxes on Windows and Linux.** A web page box on a slide now shows its page on Windows, with Microsoft's WebView2 (part of Windows 11), and on Linux, with the system's WebKitGTK. Its sound plays on this computer's speakers, as on the Mac.
+- **AI assistants set screens up.** With your yes each time, an AI assistant can rename a screen, set an NDI or DeckLink output's frame rate and format, and switch a screen off; it can read each NDI output's and source's frame rate, size, receivers and dropped pictures.
+- **The new Remote Control page.** The page takes the main window's new look, with a Messages card for the screens and the stage and the video controls under the preview. On a phone it has a view of its own: Remote, Service and Screen over Prev, Clear All and Next. The phone view is a first version.
+
+### Better
+
+- **4K videos take far less of the processor on Windows.** The graphics chip shrinks them to the screen's size. On a test PC with Intel graphics, an H.264 4K video went from about one and a half processor cores to under half of one.
+- **Videos in slide boxes and on Announcements take less of the processor.** Their colours are worked out on the graphics chip, as for the video behind the words. On the same PC, a video in a box went from about one core to under half of one.
+- **Videos on Linux go straight to the graphics chip.** FFmpeg hands each picture over as it decodes it, without the processor rearranging it first.
+- **Web page notices.** When web pages can't be shown, Notices says why once, in the app's language, on Windows and Linux, and a web box's settings say what a page can't do.
+- **Key glow and shadows.** A lit key's glow and a layer key's shadow fade the way the design draws them.
+- **`sp status` shows the stage message.** While a message is on the stage screen, `status` names it, and `messages --json` says which message is the quick one.
 
 ### Fixed
 
+- **Escape takes the slide off in the Like SoftProjector key layout.** It used to hide only the words, leaving the slide up. F4 still brings it back, and Hide the Words can still be put on any key in Settings › Keys.
+- **Outside web pages kept off this computer.** A web page from the internet in a web box can no longer send requests to this computer or the local network (OBS, Companion or Home Assistant, say). Pages the app opens on this computer still work.
+- **Video slides on Windows.** Going to a slide with a video no longer holds the window for about half a second.
+- **Quitting on slow graphics.** On a computer without a graphics driver, Quit answers at once while a screen's window is still being set up.
 - **Phone preview on slow graphics.** On a computer without a graphics driver, the phone pages' live preview no longer stays on the previous picture.
+- **`sp audio play` says what happened.** When another track or Stop comes while a track is still opening, the reply says so instead of "Playing".
 
 ## 0.9.0-dev.35 — 13 December 2026 (development build)
 
