@@ -431,13 +431,14 @@ command or sub-command not listed is refused.
   `playlist` (bare, `go`, `open`, `list`, an item's number: `open` puts a playlist in front in
   the window, as the page does before showing one of its items); `bible REFERENCE`, `bible text …`, `bible
   search …`; `next`, `previous`, `prev`, `back` (bare, `--aim`, `--rev`), `first`, `last`,
-  `go …`, `select …`; and `["clear", "slide"]` (or `slides`): the slide taken off the screens.
+  `go …`, `select …`; and `clear` (bare, which is `clear all`, or `all`): everything taken off
+  the screens, or `["clear", "slide"]` (or `slides`): only the slide.
   So a room phone shows a library song or one of its slides, a Bible passage, or an item of a
   playlist that already exists (of any kind: an item may be a video), and steps through them.
 - **Refused**, with "A phone joined to the room can show songs and Bible passages, but can't use
   “WORDS”." (in the app's language), or as for any page where Control refuses: messages,
   announcements, props, timers, macros, audio, media, looks and themes, the stage, screens,
-  VoxLive, Canva, hotkeys, `clear` alone or `clear all` (send `["clear", "slide"]`), any words
+  VoxLive, Canva, hotkeys, clearing one other layer by itself (`clear media` and the like), any words
   typed onto the screens, and every command that makes, edits, deletes or sets anything.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
   role limits what it may **send**, not what it is shown.

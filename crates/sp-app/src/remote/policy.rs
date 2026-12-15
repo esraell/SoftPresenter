@@ -18,7 +18,7 @@
 //!
 //! A room phone (the Room role, let in by scanning the room's one-time code) may send less
 //! again: of what Buttons may send, only what shows a song or a Bible passage already there,
-//! steps through what is shown, takes the slide off, and the reads those need. Control's and
+//! steps through what is shown, takes everything off the screens, and the reads those need. Control's and
 //! Buttons' refusals are asked first, so Room can never be let do more than either.
 //!
 //! A refusal is said in the window's language, as everything the app says to the page is.
@@ -38,7 +38,7 @@ pub enum Role {
     /// deletes, renames, moves, edits or sets something kept ([`BUTTONS_OPEN`]).
     Buttons,
     /// A room phone: shows the songs and Bible passages already there, steps through them and
-    /// takes the slide off; nothing typed onto the screens, nothing else shown, nothing kept
+    /// takes everything off the screens; nothing typed onto them, nothing else shown, nothing kept
     /// ([`ROOM_OPEN`]).
     Room,
 }
@@ -327,7 +327,8 @@ pub const BUTTONS_CLOSED: &[&str] = &["screen", "undo", "redo"];
 /// what is shown, showing a library song or one of its slides (`go`, `select`), a Bible passage
 /// (`bible REFERENCE --show`, the options Buttons may give, only `--show`) or an item of a
 /// playlist already made (`playlist go`, and Next and Previous through it, whatever the item
-/// is), stepping through what is shown, and taking the slide off. Default deny at both words,
+/// is), stepping through what is shown, and taking everything off the screens (`clear`, which is
+/// `clear all`, or only the slide). Default deny at both words,
 /// as for Buttons: everything else is refused ([`ROOM_CLOSED`] lists the rest of [`OPEN`]).
 pub const ROOM_OPEN: &[(&str, &[&str])] = &[
     // What is going on, and finding a song or a passage.
@@ -351,9 +352,9 @@ pub const ROOM_OPEN: &[(&str, &[&str])] = &[
     ("last", &[""]),
     ("go", &["*"]),
     ("select", &["*"]),
-    // The slide only: `clear` alone is `clear all`, which takes off media, props, messages and
-    // the sound too, none of which a room phone may show.
-    ("clear", &["slide", "slides"]),
+    // Taking everything off (`clear` alone is `clear all`: the slide, media, props, messages,
+    // announcements and the sound; the owner's word, 15 Dec 2026), or only the slide.
+    ("clear", &["", "all", "slide", "slides"]),
 ];
 
 /// The commands open to Buttons of which no shape is open to Room: messages, announcements,
@@ -1686,6 +1687,9 @@ mod tests {
         "go 3",
         "go --aim 2 1",
         "select Amazing",
+        "clear",
+        "clear all",
+        "CLEAR ALL",
         "clear slide",
         "clear slides",
         "CLEAR Slide",
@@ -1695,9 +1699,7 @@ mod tests {
     /// announcements, timers, macros, the sound, media, looks, stage screens, screens, VoxLive,
     /// Canva, hot keys, any words typed onto the screens, and every shape that keeps something.
     const ROOM_REFUSED: &[&str] = &[
-        // `clear` alone is `clear all`: media, props, messages and the sound too.
-        "clear",
-        "clear all",
+        // Everything at once or the slide only; not one other layer by itself.
         "clear media",
         "clear props",
         "clear messages",
@@ -1796,9 +1798,9 @@ mod tests {
             )
         );
         assert_eq!(
-            english("clear all").as_deref(),
+            english("clear media").as_deref(),
             Some(
-                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}clear all\u{201d}."
+                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}clear media\u{201d}."
             )
         );
         // What Buttons refuses by its later words, Room refuses as far: `--add` keeps the passage.
