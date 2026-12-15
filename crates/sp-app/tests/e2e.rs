@@ -4491,25 +4491,39 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
         say_skipped(name, "this computer's FFmpeg can't make a test video");
         return;
     }
+    if let Err(slept) = even_ndi_video_attempt(&run, &video) {
+        say(&format!("{name}: a 5 ms sleep took {slept:.0?}; retrying with a fresh quiet copy"));
+        let retry = run.beside();
+        if let Err(slept_again) = even_ndi_video_attempt(&retry, &video) {
+            let why = format!(
+                "the scheduler missed a 59.94 fps turn in both tries (5 ms sleeps took up to {slept:.0?} and {slept_again:.0?})"
+            );
+            say_skipped(name, &why);
+        }
+    }
+}
+
+fn even_ndi_video_attempt(run: &Run, video: &Path) -> Result<(), Duration> {
     // A stand-in for NDI that somebody is always watching, which says how its pictures went out
     // every two seconds.
     let copy = run.start(&[("SOFTPRESENTER_PRETEND_NDI", "2")]);
     if draws_in_software(&copy) {
-        say_skipped(name, "this computer draws in software, too slowly to time pictures by");
-        copy.quit().assert_clean(&run);
-        return;
+        say_skipped(run.name, "this computer draws in software, too slowly to time pictures by");
+        copy.quit().assert_clean(run);
+        return Ok(());
     }
     copy.ok(&["media", "add", &video.to_string_lossy()]);
     copy.ok(&["screen", "add", "audience", "Stream", "on", "ndi", "Even video"]);
     copy.ok(&["screen", "set", "Stream", "rate=59.94"]);
     // How busy this computer is meanwhile: the longest a sleep of 5 ms takes here.
+    const PROBE_SLEEP: Duration = Duration::from_millis(5);
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let theirs = done.clone();
     let busy = std::thread::spawn(move || {
         let mut longest = Duration::ZERO;
         while !theirs.load(Ordering::Relaxed) {
             let began = Instant::now();
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(PROBE_SLEEP);
             longest = longest.max(began.elapsed());
         }
         longest
@@ -4519,7 +4533,7 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
     done.store(true, Ordering::Relaxed);
     let slept = busy.join().unwrap_or_default();
     let quitted = copy.quit();
-    quitted.assert_clean(&run);
+    quitted.assert_clean(run);
     // The lines of the spells the video played right through: some sixty new pictures each.
     // (Its first moments, while the pictures' pace is being found, are in the line before.)
     let figure = |line: &str, before: &str| -> Option<u32> {
@@ -4554,10 +4568,13 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
     ));
     let timing = || source_lines.join("\n");
     assert!(lines.len() >= 3, "the video played for too few of the source's lines\n{}{}", timing(), run.context());
-    if slept > Duration::from_millis(30) && (late > 3 || again * 10 < sent * 9 || skipped > 3) {
-        let why = format!("this computer was too busy to time pictures by (a sleep of 5 ms took {slept:.0?})");
-        say_skipped(name, &why);
-        return;
+    // The source must wake within one of its own turns to send the repeat in between new
+    // pictures. If an independent sleep overshot by a whole turn, retry a failing sample on
+    // a machine that may now be able to wake on time.
+    if slept.saturating_sub(PROBE_SLEEP) >= sp_ndi::Rate::R59_94.frame()
+        && (late > 3 || again * 10 < sent * 9 || skipped > 3)
+    {
+        return Err(slept);
     }
     assert!(
         late <= 3,
@@ -4567,6 +4584,7 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
     );
     assert!(again * 10 >= sent * 9, "{again} sent again between {sent} new pictures\n{}{}", timing(), run.context());
     assert!(skipped <= 3, "{skipped} of {sent} pictures were passed over\n{}{}", timing(), run.context());
+    Ok(())
 }
 
 /// Slides changed over a playing video dissolve from textures of the two slides laid over the
