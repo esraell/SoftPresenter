@@ -1039,6 +1039,18 @@ fn shared_box_planes_match_rows_in_two_painters() {
         assert_eq!(actual.len(), expected.len());
         assert!(actual.iter().zip(&expected).all(|(a, b)| a.abs_diff(*b) <= 1));
     }
+
+    // A painter that paints on the processor, as a Raspberry Pi's does: the frame's pixels are
+    // only in its texture, so the scene is left to the GPU's renderer, which draws the box as
+    // the others do, instead of being painted with the box clear.
+    let mut on_processor = Painter::new(device).expect("processor painter");
+    on_processor.paint_on_processor(true);
+    let into = sp_render::target_texture_for(device, w, h, true);
+    let view = into.create_view(&wgpu::TextureViewDescriptor::default());
+    on_processor.paint(device, queue, &shared, &view, w, h).expect("paint");
+    let actual = read_pixels(device, queue, &into).expect("read back");
+    assert!(actual.iter().zip(&expected).all(|(a, b)| a.abs_diff(*b) <= 1), "the box is drawn from the frame");
+    assert_eq!(on_processor.take_left_to_gpu(), Some(sp_render::NotDrawn::OnGpu));
 }
 
 #[test]

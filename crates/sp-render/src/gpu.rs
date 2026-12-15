@@ -250,6 +250,25 @@ fn frame_textures<'a>(scene: &'a Scene, device: &wgpu::Device) -> Vec<(&'a Image
         .collect()
 }
 
+/// The names of the video frames `scene` draws whose pixels are only in a texture, on any
+/// device ([`Painter::picture_from_planes`]).
+fn frames_in(scene: &Scene) -> Vec<u64> {
+    let Some(Ok(textures)) = FRAME_TEXTURES.get().map(crate::pictures::timed_lock) else { return Vec::new() };
+    if textures.is_empty() {
+        return Vec::new();
+    }
+    scene
+        .encoding()
+        .resources
+        .patches
+        .iter()
+        .filter_map(|patch| match patch {
+            Patch::Image { image, .. } if textures.contains_key(&image.data.id()) => Some(image.data.id()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// True for graphics that cannot run the renderer's early stages, so that a painter runs them
 /// on the processor instead and leaves the graphics only the last one, which fills in the
 /// pixels:
@@ -422,7 +441,7 @@ impl Painter {
 
     fn prepare_for(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool, ahead: bool) -> bool {
         let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) else { return true };
-        let moving = self.moving_now();
+        let moving = self.moving_now(scene);
         let key = crate::worker::key_of(scene, w, h, see_through, &moving);
         worker.ask(key, (w, h, see_through), ahead, || (scene.clone(), moving))
     }
@@ -441,16 +460,18 @@ impl Painter {
         (on.from_worker, painted, took)
     }
 
-    /// The moving pictures made here, as the processor's painter is told of them.
-    fn moving_now(&self) -> Vec<crate::cpu::Moving> {
-        self.moving
-            .iter()
-            .map(|kept| crate::cpu::Moving {
-                id: kept.image.data.id(),
-                version: kept.version,
-                pixels: kept.pixels.clone(),
-            })
-            .collect()
+    /// The moving pictures made here, and the video frames `scene` draws whose pixels are only
+    /// in a texture ([`Painter::picture_from_planes`]), as the processor's painter is told of
+    /// them: it can't paint a frame's, so a scene drawn with one is left to the GPU's renderer
+    /// rather than painted with the frame clear.
+    fn moving_now(&self, scene: &Scene) -> Vec<crate::cpu::Moving> {
+        let made_here = self.moving.iter().map(|kept| crate::cpu::Moving {
+            id: kept.image.data.id(),
+            version: kept.version,
+            pixels: kept.pixels.clone(),
+        });
+        let frames = frames_in(scene).into_iter().map(|id| crate::cpu::Moving { id, version: 0, pixels: None });
+        made_here.chain(frames).collect()
     }
 
     /// A moving picture's pixels have changed: `pixels` are the new ones as the processor's
@@ -978,7 +999,7 @@ impl Painter {
             return None;
         }
         // The pictures whose pixels are in textures: the moving pictures made here.
-        let moving = self.moving_now();
+        let moving = self.moving_now(scene);
         let on = self.processor.as_mut()?;
         // Painted ahead, if it was asked for: known by the scene's content.
         let key = on.worker.as_ref().map(|_| crate::worker::key_of(scene, w, h, see_through, &moving));
