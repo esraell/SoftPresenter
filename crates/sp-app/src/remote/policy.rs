@@ -16,6 +16,11 @@
 //! edits or sets anything kept. Control's refusal is asked first, so Buttons can never be let
 //! do more than Control.
 //!
+//! A room phone (the Room role, let in by scanning the room's one-time code) may send less
+//! again: of what Buttons may send, only what shows a song or a Bible passage already there,
+//! steps through what is shown, takes the slide off, and the reads those need. Control's and
+//! Buttons' refusals are asked first, so Room can never be let do more than either.
+//!
 //! A refusal is said in the window's language, as everything the app says to the page is.
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +37,10 @@ pub enum Role {
     /// Runs the show and keeps nothing: what Control may do, less every shape that makes,
     /// deletes, renames, moves, edits or sets something kept ([`BUTTONS_OPEN`]).
     Buttons,
+    /// A room phone: shows the songs and Bible passages already there, steps through them and
+    /// takes the slide off; nothing typed onto the screens, nothing else shown, nothing kept
+    /// ([`ROOM_OPEN`]).
+    Room,
 }
 
 impl Role {
@@ -39,6 +48,7 @@ impl Role {
         match self {
             Role::Control => "control",
             Role::Buttons => "buttons",
+            Role::Room => "room",
         }
     }
 }
@@ -312,6 +322,92 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
 /// and deleted, and undo and redo change songs back and again.
 pub const BUTTONS_CLOSED: &[&str] = &["screen", "undo", "redo"];
 
+/// The commands open to a room phone (Room), as [`BUTTONS_OPEN`] lists them, each word of it
+/// open to Buttons too (a test checks): the reads it needs to find a song or a passage and see
+/// what is shown, showing a library song or one of its slides (`go`, `select`), a Bible passage
+/// (`bible REFERENCE --show`, the options Buttons may give, only `--show`) or an item of a
+/// playlist already made (`playlist go`, and Next and Previous through it, whatever the item
+/// is), stepping through what is shown, and taking the slide off. Default deny at both words,
+/// as for Buttons: everything else is refused ([`ROOM_CLOSED`] lists the rest of [`OPEN`]).
+pub const ROOM_OPEN: &[(&str, &[&str])] = &[
+    // What is going on, and finding a song or a passage.
+    ("status", &["*"]),
+    ("songs", &[""]),
+    ("search", &["*"]),
+    ("slides", &["*"]),
+    ("playlists", &["", "--rev"]),
+    // The playlist in front's items, or a playlist's by its number, and an item shown.
+    ("playlist", &["", "go", "list", "#"]),
+    // `bible REFERENCE` looks a passage up, with `--show` puts it on screen.
+    ("bible", &["REFERENCE", "text", "search"]),
+    // Running what is shown.
+    ("next", &["", "--aim", "--rev"]),
+    ("previous", &["", "--aim", "--rev"]),
+    ("prev", &["", "--aim", "--rev"]),
+    ("back", &["", "--aim", "--rev"]),
+    ("first", &[""]),
+    ("last", &[""]),
+    ("go", &["*"]),
+    ("select", &["*"]),
+    // The slide only: `clear` alone is `clear all`, which takes off media, props, messages and
+    // the sound too, none of which a room phone may show.
+    ("clear", &["slide", "slides"]),
+];
+
+/// The commands open to Buttons of which no shape is open to Room: messages, announcements,
+/// props, timers, macros, the sound, media, looks and themes, stage screens, screens, VoxLive,
+/// Canva, hot keys and groups, the window's views and switches, the libraries and catalog, the
+/// lists Room doesn't need, and everything Buttons is refused. Every word in [`OPEN`] is here or
+/// in [`ROOM_OPEN`].
+pub const ROOM_CLOSED: &[&str] = &[
+    "help",
+    "slide",
+    "libraries",
+    "library",
+    "media",
+    "media-playlist",
+    "voxlive",
+    "canva",
+    "themes",
+    "screens",
+    "timers",
+    "messages",
+    "props",
+    "macros",
+    "audio",
+    "audience",
+    "stage",
+    "identify",
+    "view",
+    "message",
+    "prop",
+    "timer",
+    "macro",
+    "announce",
+    "song",
+    "job",
+    "group",
+    "hotkey",
+    "continuous",
+    "video",
+    "test",
+    "bibles",
+    "screen",
+    "settings",
+    "groups",
+    "displays",
+    "decklink",
+    "theme",
+    "version",
+    "undo",
+    "redo",
+    "menu",
+    "notices",
+    "catalog",
+    "songbooks",
+    "songbook",
+];
+
 /// `bible`'s own sub-commands (`ctl_bible_more`, which a test reads): any other word after
 /// `bible` begins a passage to look up.
 const BIBLE_SUBCOMMANDS: &[&str] =
@@ -324,6 +420,13 @@ pub fn refusal(role: Role, args: &[String]) -> Option<String> {
         Role::Control => control_refusal(&args),
         // Never more than Control: its refusal first, then what would keep anything.
         Role::Buttons => control_refusal(&args).or_else(|| buttons_refusal(&args)),
+        // Never more than Buttons: Control's refusal, then Buttons', then Room's own, all said
+        // in Room's words but Control's (which say why no page may).
+        Role::Room => control_refusal(&args).or_else(|| {
+            buttons_refuses(&args)
+                .or_else(|| room_refuses(&args))
+                .map(|words| room_refused(&args[..words.min(args.len())].join(" ")))
+        }),
     }
 }
 
@@ -334,6 +437,39 @@ pub fn refusal_on_screen(role: Role, args: &[String], ndi_on_screen: bool) -> Op
     let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
     let mutes = word(0) == "video" && word(1) == "mute";
     (role == Role::Buttons && ndi_on_screen && mutes).then(|| buttons_refused(&args[..2].join(" ")))
+}
+
+/// What a room phone is told when a command is refused it, named by its words.
+fn room_refused(command: &str) -> String {
+    tf(
+        "remote.refused.room",
+        "A phone joined to the room can show songs and Bible passages, but can't use {command}.",
+        &[("command", &quoted(command))],
+    )
+}
+
+/// Of what Control and Buttons let by, what a room phone may not send: how many of its words
+/// name the refused command, or `None` when it may.
+fn room_refuses(args: &[String]) -> Option<usize> {
+    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    let (first, second) = (word(0), word(1));
+    if ROOM_CLOSED.contains(&first.as_str()) {
+        return Some(1);
+    }
+    let Some((_, open)) = ROOM_OPEN.iter().find(|(word, _)| *word == first) else { return Some(1) };
+    (!listed(open, &second)).then_some(2)
+}
+
+/// Whether a command's second word is one of the words a role's list opens for it (`"*"` any,
+/// `"#"` a number, `"REFERENCE"` a passage to look up, `""` none).
+fn listed(open: &[&str], second: &str) -> bool {
+    let number = !second.is_empty() && second.chars().all(|c| c.is_ascii_digit());
+    open.iter().any(|allowed| match *allowed {
+        "*" => true,
+        "#" => number,
+        "REFERENCE" => !BIBLE_SUBCOMMANDS.contains(&second),
+        word => word == second,
+    })
 }
 
 /// What a device paired to run the show is told when a command is refused it, named by its words
@@ -349,34 +485,30 @@ fn buttons_refused(command: &str) -> String {
 /// Of what Control lets by, what a device paired to run the show may not send: `None` when it
 /// may. The refusal names the command by its words, up to the one that makes it keep something.
 fn buttons_refusal(args: &[String]) -> Option<String> {
+    buttons_refuses(args).map(|words| buttons_refused(&args[..words.min(args.len())].join(" ")))
+}
+
+/// What `buttons_refusal` refuses, as how many of the command's words name it (up to the one
+/// that makes it keep something); `None` when Buttons may send it.
+fn buttons_refuses(args: &[String]) -> Option<usize> {
     let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
     let (first, second) = (word(0), word(1));
-    let refuse = |words: usize| Some(buttons_refused(&args[..words.min(args.len())].join(" ")));
     if BUTTONS_CLOSED.contains(&first.as_str()) {
-        return refuse(1);
+        return Some(1);
     }
-    let Some((_, open)) = BUTTONS_OPEN.iter().find(|(word, _)| *word == first) else { return refuse(1) };
-    let number = !second.is_empty() && second.chars().all(|c| c.is_ascii_digit());
-    let listed = open.iter().any(|allowed| match *allowed {
-        "*" => true,
-        "#" => number,
-        "REFERENCE" => !BIBLE_SUBCOMMANDS.contains(&second.as_str()),
-        word => word == second,
-    });
-    if !listed {
-        return refuse(2);
+    let Some((_, open)) = BUTTONS_OPEN.iter().find(|(word, _)| *word == first) else { return Some(1) };
+    if !listed(open, &second) {
+        return Some(2);
     }
     match (first.as_str(), second.as_str()) {
         // `--add [to PLAYLIST]` keeps the passage in a playlist: of the options, only `--show`.
-        ("bible", _) => {
-            args.iter().skip(1).position(|w| w.starts_with("--") && w != "--show").and_then(|at| refuse(at + 2))
-        }
+        ("bible", _) => args.iter().skip(1).position(|w| w.starts_with("--") && w != "--show").map(|at| at + 2),
         // `message show --text WORDS` keeps the words, as the message "Quick message".
-        ("message", "show") => args.iter().skip(2).position(|w| w.starts_with("--")).and_then(|at| refuse(at + 3)),
+        ("message", "show") => args.iter().skip(2).position(|w| w.starts_with("--")).map(|at| at + 3),
         // `song info SONG key=value…` sets the song's details; the song alone reads them.
-        ("song", "info") if args.len() > 3 => refuse(4),
+        ("song", "info") if args.len() > 3 => Some(4),
         // `voxlive look N setting=value…` saves the settings to VoxLive; the screen alone reads them.
-        ("voxlive", "look") => args.iter().skip(2).position(|w| w.contains('=')).and_then(|at| refuse(at + 3)),
+        ("voxlive", "look") => args.iter().skip(2).position(|w| w.contains('=')).map(|at| at + 3),
         _ => None,
     }
 }
@@ -866,10 +998,8 @@ mod tests {
         assert_eq!(refusal(Role::Control, &args), None);
     }
 
-    /// Every command `control.rs` dispatches is either open or closed to the page, so a new
-    /// one is refused until it is looked at here.
-    #[test]
-    fn every_command_the_app_knows_is_open_or_closed() {
+    /// Every command `control.rs` dispatches, by its first word, read from its source.
+    fn commands_the_app_knows() -> Vec<String> {
         let source = include_str!("../control.rs");
         let from = source.find("let result = match word.as_str() {").expect("the command match");
         let to = from + source[from..].find("other => Err(").expect("the end of the match");
@@ -889,7 +1019,14 @@ mod tests {
             }
         }
         assert!(known.len() > 40, "found only {known:?}");
-        for word in known {
+        known
+    }
+
+    /// Every command `control.rs` dispatches is either open or closed to the page, so a new
+    /// one is refused until it is looked at here.
+    #[test]
+    fn every_command_the_app_knows_is_open_or_closed() {
+        for word in commands_the_app_knows() {
             assert!(
                 OPEN.contains(&word.as_str()) || CLOSED.contains(&word.as_str()),
                 "{word} is neither open nor closed to the remote page"
@@ -1507,10 +1644,237 @@ mod tests {
         assert!(unpinned.is_empty(), "look at these for Buttons, then pin them:\n{}", unpinned.join("\n"));
     }
 
+    fn room(line: &str) -> Option<String> {
+        refusal(Role::Room, &words(line))
+    }
+
+    /// What a room phone sends: a library song or one of its slides shown, a Bible passage
+    /// shown, an item of a playlist already made shown, stepping through what is shown, the
+    /// slide taken off, and the reads it needs to find them.
+    const ROOM_RUN: &[&str] = &[
+        "status",
+        "songs",
+        "search grace",
+        "search 105",
+        "slides",
+        "slides Amazing",
+        "slides item 3",
+        "playlists",
+        "playlists --rev",
+        "playlist",
+        "playlist 2",
+        "playlist list",
+        "playlist go 3",
+        "playlist go 3 2",
+        "playlist go 2 1 in Sunday",
+        "bible John 3:16",
+        "bible John 3:16 --show",
+        "bible text John 3:16",
+        "bible search grace",
+        "next",
+        "next --aim 3 --rev r",
+        "previous",
+        "prev",
+        "back",
+        "first",
+        "last",
+        "go \"River Song\" 2",
+        "go 3",
+        "go --aim 2 1",
+        "select Amazing",
+        "clear slide",
+        "clear slides",
+        "CLEAR Slide",
+    ];
+
+    /// What a room phone may not send, though Buttons (or Control) may: messages, props,
+    /// announcements, timers, macros, the sound, media, looks, stage screens, screens, VoxLive,
+    /// Canva, hot keys, any words typed onto the screens, and every shape that keeps something.
+    const ROOM_REFUSED: &[&str] = &[
+        // `clear` alone is `clear all`: media, props, messages and the sound too.
+        "clear",
+        "clear all",
+        "clear media",
+        "clear props",
+        "clear messages",
+        "clear audio",
+        "clear announcements",
+        "message show Parking",
+        "message hide",
+        "message show --text Parking is full",
+        "stage message hello",
+        "prop show Logo",
+        "announce stop",
+        "announce media Bars.mp4",
+        "timer start Sermon",
+        "macro run Opening",
+        "macros",
+        "audio play",
+        "audio volume 50",
+        "media show 2",
+        "media next",
+        "media-playlist play Walk-in",
+        "video pause",
+        "version use Offering",
+        "theme templates Main",
+        "stage on",
+        "stage layout Stage Lyrics",
+        "screens",
+        "voxlive show 1",
+        "voxlive",
+        "canva",
+        "hotkey A",
+        "group chorus",
+        "audience off",
+        "identify on",
+        "test bars",
+        "continuous on",
+        "view bible",
+        "playlist open 1",
+        "library open all",
+        "library 2",
+        "libraries",
+        "bible history",
+        "bible John 3:16 --add",
+        "bible John 3:16 --show --add to Sunday",
+        "bible rows KJV",
+        "bible options verses=off",
+        "song info Amazing",
+        "song text Amazing",
+        "song delete X --yes",
+        "song new X",
+        "slide item 2 1",
+        "slide text Amazing 1 Hello",
+        "playlist add X",
+        "playlist new Y",
+        "playlist remove 2",
+        "playlist Sunday",
+        "settings",
+        "settings set continuous=on",
+        "notices",
+        "notices clear",
+        "help",
+        "menu",
+        "catalog search grace",
+        "undo",
+        "screen set S output=window",
+        "job 3",
+    ];
+
+    #[test]
+    fn a_room_phone_shows_songs_and_passages_and_steps_through_them() {
+        for line in ROOM_RUN {
+            assert_eq!(room(line), None, "{line} should be open to Room");
+            assert_eq!(buttons(line), None, "{line} is open to Room, so to Buttons");
+        }
+    }
+
+    #[test]
+    fn a_room_phone_types_nothing_onto_the_screens_and_keeps_nothing() {
+        use crate::i18n::{Language, english_of, with_language};
+        for line in ROOM_REFUSED {
+            let refused = with_language(Language::English, || room(line)).unwrap_or_default();
+            assert!(!refused.is_empty(), "{line} should be refused to Room");
+            // Said in Room's words, unless no page may send it at all.
+            if refusal(Role::Control, &words(line)).is_none() {
+                assert!(
+                    refused.starts_with(
+                        "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}"
+                    ) && refused.ends_with("\u{201d}."),
+                    "{line}: {refused:?}"
+                );
+            }
+        }
+        let english = |line| with_language(Language::English, || room(line));
+        assert_eq!(
+            english("message show Parking").as_deref(),
+            Some(
+                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}message\u{201d}."
+            )
+        );
+        assert_eq!(
+            english("clear all").as_deref(),
+            Some(
+                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}clear all\u{201d}."
+            )
+        );
+        // What Buttons refuses by its later words, Room refuses as far: `--add` keeps the passage.
+        assert_eq!(
+            english("bible John 3:16 --add").as_deref(),
+            Some(
+                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}bible John 3:16 \
+                 --add\u{201d}."
+            )
+        );
+        // What no page may send is said as for any page.
+        assert_eq!(
+            english("remote status"),
+            with_language(Language::English, || refusal(Role::Control, &words("remote status")))
+        );
+        // Said in the window's language, and given back in English for the log.
+        for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
+            let said = with_language(language, || room("macro run Opening")).unwrap();
+            assert_ne!(said, english("macro run Opening").unwrap(), "{language:?}");
+        }
+        let spanish = with_language(Language::Spanish, || room("macro run Opening")).unwrap();
+        assert_eq!(english_of(&spanish), english("macro run Opening").unwrap());
+    }
+
+    /// Room is never let do more than Buttons, nor Buttons more than Control: each word open to
+    /// Room is open to Buttons, and whatever either refuses, Room refuses (what Control refuses,
+    /// in Control's own words).
+    #[test]
+    fn room_is_never_more_than_buttons() {
+        for (word, open) in ROOM_OPEN {
+            let Some((_, buttons_open)) = BUTTONS_OPEN.iter().find(|(have, _)| have == word) else {
+                panic!("{word} is open to Room but not to Buttons");
+            };
+            for second in *open {
+                assert!(buttons_open.contains(second), "{word} {second:?} is open to Room but not to Buttons");
+            }
+        }
+        let lists =
+            [RUNNING_THE_SHOW, FILES_KEYS_THE_MENU_AND_WAITS, BUTTONS_RUN, BUTTONS_KEEP, ROOM_RUN, ROOM_REFUSED];
+        let (mut by_control, mut by_buttons) = (0, 0);
+        for line in lists.into_iter().flatten() {
+            if let Some(control) = refusal(Role::Control, &words(line)) {
+                assert_eq!(room(line), Some(control), "{line} is refused to Control, so to Room in its words");
+                by_control += 1;
+            } else if buttons(line).is_some() {
+                assert!(room(line).is_some(), "{line} is refused to Buttons, so to Room");
+                by_buttons += 1;
+            }
+        }
+        assert!(by_control > 70 && by_buttons > 50, "only {by_control} and {by_buttons} lines refused");
+    }
+
+    /// Every command the app knows is open to Room or refused it, and every command open to
+    /// Control is listed for Room one way or the other, so a new one is looked at for Room too.
+    #[test]
+    fn every_command_the_app_knows_is_open_to_room_or_refused() {
+        for word in commands_the_app_knows() {
+            let open = ROOM_OPEN.iter().any(|(have, _)| *have == word);
+            assert!(open || room(&word).is_some(), "{word} is neither open nor refused to Room");
+        }
+        for word in OPEN {
+            let open = ROOM_OPEN.iter().any(|(have, _)| have == word);
+            let closed = ROOM_CLOSED.contains(word);
+            assert!(open || closed, "{word} is neither open nor closed to Room");
+            assert!(!(open && closed), "{word} is both open and closed to Room");
+        }
+        for word in ROOM_CLOSED {
+            assert!(OPEN.contains(word), "{word} is closed to Room but isn't open to Control");
+        }
+        // A word a command doesn't know yet stays closed, as for Buttons.
+        for line in ["clear frobnicate", "next frobnicate", "playlist frobnicate", "bible install x", "first now"] {
+            assert!(room(line).is_some(), "{line} should be refused to Room");
+        }
+    }
+
     #[test]
     fn a_role_is_kept_by_its_word() {
         assert_eq!(Role::default(), Role::Control);
-        for (role, word) in [(Role::Control, "control"), (Role::Buttons, "buttons")] {
+        for (role, word) in [(Role::Control, "control"), (Role::Buttons, "buttons"), (Role::Room, "room")] {
             assert_eq!(role.word(), word);
             assert_eq!(serde_json::to_string(&role).unwrap(), format!("\"{word}\""));
             assert_eq!(serde_json::from_str::<Role>(&format!("\"{word}\"")).unwrap(), role);

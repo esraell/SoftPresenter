@@ -12,6 +12,11 @@
 //!   the role chosen when the pairing was opened, with the name it gave itself cleaned and cut.
 //!   A pairing opened before every device was last forgotten lets nobody in, whenever its code
 //!   is typed.
+//! - A room phone is let in by scanning the room's code: 128 random bits that work once, and
+//!   only while nothing is on the audience screens (the server asks the app). It is kept in a
+//!   list of its own (which a build from before rooms drops), as Room whatever the file says;
+//!   the last phone to scan takes the place of the one before, and one not used for twelve
+//!   hours is forgotten.
 //! - Forgetting a device forgets its token; a new password forgets every device.
 //! - Wrong passwords from an address are answered more and more slowly, then not at all for a
 //!   while; so are wrong passwords from everywhere together, past a limit a minute.
@@ -34,6 +39,9 @@ pub const LONGEST_PASSWORD: usize = 256;
 pub const MOST_DEVICES: usize = 50;
 /// A device not seen for this long is forgotten (it signs in again with the password).
 pub const FORGET_UNUSED_AFTER: u64 = 180 * 24 * 60 * 60;
+/// A room phone not seen for this long is forgotten (it scans the room's code again): a phone
+/// left behind after a service doesn't run the room's screens the next day.
+pub const ROOM_FORGET_UNUSED_AFTER: u64 = 12 * 60 * 60;
 
 /// What is kept in `remote/settings.json`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -65,6 +73,41 @@ pub struct Saved {
     /// kept without a role is Buttons ([`paired_devices`]).
     #[serde(default, deserialize_with = "paired_devices")]
     pub paired: Vec<Device>,
+    /// The room phone, let in by scanning the room's code: at most one, the last to scan, and
+    /// Room whatever the file says ([`room_devices`]). Kept apart so that a SoftPresenter from
+    /// before rooms, which knows no Room role, passes over it and drops it when it writes the
+    /// file, instead of failing to read the file at all. Left out of the file while empty.
+    #[serde(default, deserialize_with = "room_devices", skip_serializing_if = "Vec::is_empty")]
+    pub room: Vec<Device>,
+}
+
+/// The room phones as the file keeps them: Room every one, whatever role the file gives (a file
+/// put together by hand can't make a room phone more).
+fn room_devices<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Device>, D::Error> {
+    /// A [`Device`] as kept in `room`: its role, if the file gives one, is passed over.
+    #[derive(Deserialize)]
+    struct Kept {
+        id: String,
+        name: String,
+        token: String,
+        first_seen: u64,
+        last_seen: u64,
+        ip: String,
+    }
+    let kept = Vec::<Kept>::deserialize(deserializer)?;
+    // Every field by name, so a field added to `Device` is added here too or doesn't build.
+    Ok(kept
+        .into_iter()
+        .map(|Kept { id, name, token, first_seen, last_seen, ip }| Device {
+            id,
+            name,
+            token,
+            first_seen,
+            last_seen,
+            ip,
+            role: Role::Room,
+        })
+        .collect())
 }
 
 /// The paired devices as the file keeps them: a program kept with no role (a file put together
@@ -134,6 +177,26 @@ pub struct Device {
     pub role: Role,
 }
 
+impl Device {
+    /// Whether it hasn't been seen for long enough, `now`, to be forgotten: twelve hours for a
+    /// room phone, half a year for any other.
+    pub fn unused(&self, now: u64) -> bool {
+        let after = if self.role == Role::Room { ROOM_FORGET_UNUSED_AFTER } else { FORGET_UNUSED_AFTER };
+        now.saturating_sub(self.last_seen) >= after
+    }
+}
+
+/// Which list a new device goes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    /// A page signed in with the password: Control.
+    SignedIn,
+    /// A program paired, in the role its pairing was opened in.
+    Paired(Role),
+    /// The room phone, in place of the one before.
+    Room,
+}
+
 /// The settings and devices, kept in a folder only this user may enter.
 pub struct Store {
     folder: PathBuf,
@@ -162,27 +225,41 @@ impl Store {
         store
     }
 
-    /// Forgets the devices not seen for [`FORGET_UNUSED_AFTER`]; the ids of those that were
-    /// (their pages are for the caller to close).
+    /// Forgets the devices not seen for [`FORGET_UNUSED_AFTER`] (a room phone for
+    /// [`ROOM_FORGET_UNUSED_AFTER`]); the ids of those that were (their pages are for the
+    /// caller to close).
     pub fn forget_unused(&mut self, now: u64) -> Vec<String> {
-        let unused = |device: &Device| now.saturating_sub(device.last_seen) >= FORGET_UNUSED_AFTER;
-        let gone: Vec<String> = self.every_device().filter(|d| unused(d)).map(|d| d.id.clone()).collect();
+        let gone: Vec<String> = self.every_device().filter(|d| d.unused(now)).map(|d| d.id.clone()).collect();
         if !gone.is_empty() {
-            self.saved.devices.retain(|device| !unused(device));
-            self.saved.paired.retain(|device| !unused(device));
+            self.saved.devices.retain(|device| !device.unused(now));
+            self.saved.paired.retain(|device| !device.unused(now));
+            self.saved.room.retain(|device| !device.unused(now));
             let _ = self.save();
         }
         gone
     }
 
-    /// Every device remembered: the pages signed in with the password, then the programs paired.
+    /// Every device remembered: the pages signed in with the password, the programs paired, then
+    /// the room phone.
     fn every_device(&self) -> impl Iterator<Item = &Device> {
-        self.saved.devices.iter().chain(&self.saved.paired)
+        self.saved.devices.iter().chain(&self.saved.paired).chain(&self.saved.room)
     }
 
-    /// Whether a device is still remembered, by its id (it is let in no more once it isn't).
+    /// How many devices are remembered, in the three lists together.
+    fn count(&self) -> usize {
+        self.saved.devices.len() + self.saved.paired.len() + self.saved.room.len()
+    }
+
+    /// Whether a device is still remembered, by its id, and not unused for so long that it is to
+    /// be forgotten (it is let in no more once it isn't).
     pub fn remembers(&self, id: &str) -> bool {
-        self.every_device().any(|device| device.id == id)
+        let now = now_seconds();
+        self.every_device().any(|device| device.id == id && !device.unused(now))
+    }
+
+    /// The room phone, if one is remembered.
+    pub fn room_phone(&self) -> Option<&Device> {
+        self.saved.room.first()
     }
 
     pub fn folder(&self) -> &Path {
@@ -220,14 +297,16 @@ impl Store {
                 found = Some(device);
             }
         }
-        // One not seen for half a year is let in no more, whether or not it has been forgotten
-        // yet (that is done when someone signs in, and every ten minutes).
-        found.filter(|device| now_seconds().saturating_sub(device.last_seen) < FORGET_UNUSED_AFTER)
+        // One not seen for half a year (a room phone for twelve hours) is let in no more,
+        // whether or not it has been forgotten yet (that is done when someone signs in, and
+        // every ten minutes).
+        found.filter(|device| !device.unused(now_seconds()))
     }
 
     /// Notes that a device was seen now, from this address.
     pub fn seen(&mut self, id: &str, ip: IpAddr) {
-        if let Some(device) = self.saved.devices.iter_mut().chain(&mut self.saved.paired).find(|d| d.id == id) {
+        let mut every = self.saved.devices.iter_mut().chain(&mut self.saved.paired).chain(&mut self.saved.room);
+        if let Some(device) = every.find(|d| d.id == id) {
             device.last_seen = now_seconds();
             device.ip = ip.to_string();
             self.seen_unsaved = true;
@@ -241,7 +320,7 @@ impl Store {
         if self.saved.password.as_deref() != Some(verified) {
             return Err("The password changed a moment ago: sign in with the new one.".to_owned());
         }
-        self.keep(name, None, ip)
+        self.keep(name, List::SignedIn, ip)
     }
 
     /// How many times every device has been forgotten at once since the store was read, for a
@@ -260,23 +339,59 @@ impl Store {
         if pass.wiped != self.wiped {
             return Err(NotPaired::Wiped);
         }
-        self.keep(&program_name(name), Some(pass.role), ip).map_err(NotPaired::Failed)
+        self.keep(&program_name(name), List::Paired(pass.role), ip).map_err(NotPaired::Failed)
     }
 
-    /// Keeps a new device with a new token, once there is room for it in the two lists
-    /// together: a page signed in with the password (`paired` None) as Control, a program in
-    /// the role it was paired in. Nothing is kept if the file can't be written.
-    fn keep(&mut self, name: &str, paired: Option<Role>, ip: IpAddr) -> Result<(String, String), String> {
+    /// Remembers the phone that has just scanned the room's code, as Room, in place of the room
+    /// phone before (the last to scan is the one): its token, its id and the ids of the phones
+    /// it took the place of (their pages are for the caller to close). The code was the proof,
+    /// so no password is asked for; but a code drawn before every device was last forgotten lets
+    /// nobody in. Nothing changes if it can't be kept.
+    pub fn remember_room(&mut self, name: &str, pass: RoomPass, ip: IpAddr) -> Result<Joined, NotPaired> {
+        if pass.wiped != self.wiped {
+            return Err(NotPaired::Wiped);
+        }
+        let before: Vec<String> = self.saved.room.iter().map(|device| device.id.clone()).collect();
+        let (token, id) = self.keep(name, List::Room, ip).map_err(NotPaired::Failed)?;
+        Ok(Joined { token, id, replaced: before })
+    }
+
+    /// Forgets the room phone, if one is remembered: its id.
+    pub fn forget_room(&mut self) -> Option<String> {
+        let id = self.saved.room.first()?.id.clone();
+        self.forget(&id);
+        Some(id)
+    }
+
+    /// Keeps a new device with a new token, once there is room for it in the three lists
+    /// together: a page signed in with the password as Control, a program in the role it was
+    /// paired in, the room phone as Room in place of the one before. Nothing is kept, and
+    /// nothing taken out, if the file can't be written.
+    fn keep(&mut self, name: &str, list: List, ip: IpAddr) -> Result<(String, String), String> {
         // Devices not seen for half a year go now, so they don't take the places of the rest.
         self.forget_unused(now_seconds());
-        if self.saved.devices.len() + self.saved.paired.len() >= MOST_DEVICES {
+        // The room phone before gives its place to the new one.
+        let before = if list == List::Room { std::mem::take(&mut self.saved.room) } else { Vec::new() };
+        if self.count() >= MOST_DEVICES {
+            self.saved.room.extend(before);
             return Err(format!(
                 "{MOST_DEVICES} devices are remembered already. Forget one in Settings › Phone remote first."
             ));
         }
-        let token = random_word(32)?;
-        let id = random_word(9)?;
+        let made = random_word(32).and_then(|token| Ok((token, random_word(9)?)));
+        let (token, id) = match made {
+            Ok(made) => made,
+            Err(error) => {
+                self.saved.room.extend(before);
+                return Err(error);
+            }
+        };
         let now = now_seconds();
+        let role = match list {
+            List::SignedIn => Role::Control,
+            List::Paired(role) => role,
+            List::Room => Role::Room,
+        };
         let device = Device {
             id: id.clone(),
             name: name.to_owned(),
@@ -284,15 +399,20 @@ impl Store {
             first_seen: now,
             last_seen: now,
             ip: ip.to_string(),
-            role: paired.unwrap_or(Role::Control),
+            role,
         };
-        let list = if paired.is_some() { &mut self.saved.paired } else { &mut self.saved.devices };
-        list.push(device);
+        match list {
+            List::SignedIn => self.saved.devices.push(device),
+            List::Paired(_) => self.saved.paired.push(device),
+            List::Room => self.saved.room.push(device),
+        }
         if let Err(error) = self.save() {
             // Its token is never handed out, so a device kept only here could never come in;
             // and a pairing tried again would keep it twice.
             self.saved.devices.retain(|device| device.id != id);
             self.saved.paired.retain(|device| device.id != id);
+            self.saved.room.retain(|device| device.id != id);
+            self.saved.room.extend(before);
             return Err(error);
         }
         Ok((token, id))
@@ -300,22 +420,24 @@ impl Store {
 
     /// Forgets one device, by id; true if it was remembered.
     pub fn forget(&mut self, id: &str) -> bool {
-        let count = |saved: &Saved| saved.devices.len() + saved.paired.len();
-        let before = count(&self.saved);
+        let before = self.count();
         self.saved.devices.retain(|device| device.id != id);
         self.saved.paired.retain(|device| device.id != id);
-        let gone = count(&self.saved) != before;
+        self.saved.room.retain(|device| device.id != id);
+        let gone = self.count() != before;
         if gone {
             let _ = self.save();
         }
         gone
     }
 
-    /// Forgets every device, paired ones too, and every pairing opened before lets nobody in.
+    /// Forgets every device, paired ones and the room phone too, and every pairing opened (and
+    /// room code drawn) before lets nobody in.
     pub fn forget_all(&mut self) {
         self.wiped += 1;
         self.saved.devices.clear();
         self.saved.paired.clear();
+        self.saved.room.clear();
         let _ = self.save();
     }
 
@@ -338,6 +460,7 @@ impl Store {
         self.saved.password_short = false;
         self.saved.devices.clear();
         self.saved.paired.clear();
+        self.saved.room.clear();
         self.save()
     }
 }
@@ -618,6 +741,78 @@ impl std::fmt::Debug for Pairing {
             .field("wrong", &self.wrong)
             .field("spent", &self.spent)
             .finish_non_exhaustive()
+    }
+}
+
+/// The random bytes in a room's code: 128 bits, 22 characters of URL-safe base64.
+pub const ROOM_CODE_BYTES: usize = 16;
+
+/// The room's code, drawn at the computer (`sp remote room open`) for a phone to scan: it works
+/// once, then a new one is drawn; it works only while nothing is on the audience screens (the
+/// server asks the app as the phone joins). It doesn't run out, nor close after wrong codes
+/// (anyone on the network could close it so): a code of 128 random bits isn't guessed, and the
+/// guard slows down whoever tries. Never copied, nor printed with it.
+pub struct RoomCode {
+    code: String,
+    /// The store's [`Store::wiped`] when it was drawn.
+    wiped: u64,
+    spent: bool,
+}
+
+/// What the room's code gives: when it was drawn, as the store counts the times every device was
+/// forgotten. Made only by a room code.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RoomPass {
+    wiped: u64,
+}
+
+/// A room phone just kept: its token (for its cookie), its id, and the ids of the room phones it
+/// took the place of.
+#[derive(Debug)]
+pub struct Joined {
+    pub token: String,
+    pub id: String,
+    pub replaced: Vec<String>,
+}
+
+impl RoomCode {
+    /// Draws a room code from the system's random source, noting the store's [`Store::wiped`]
+    /// as it is now.
+    pub fn draw(wiped: u64) -> Result<RoomCode, String> {
+        Ok(RoomCode { code: random_word(ROOM_CODE_BYTES)?, wiped, spent: false })
+    }
+
+    /// The code, for the address the phone opens.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// Whether a phone has used it (and is being kept, or was).
+    pub fn spent(&self) -> bool {
+        self.spent
+    }
+
+    /// A code sent for the room: right only if it is the code itself, unspent, compared in time
+    /// that doesn't depend on where they differ. The right code spends it, so the same code at
+    /// the same moment is wrong for the second.
+    pub fn try_code(&mut self, typed: &str) -> Option<RoomPass> {
+        if self.spent || !same(typed.as_bytes(), self.code.as_bytes()) {
+            return None;
+        }
+        self.spent = true;
+        Some(RoomPass { wiped: self.wiped })
+    }
+
+    /// The phone that sent the right code wasn't let in (the screens were in use, there was no
+    /// room for another device, or the file couldn't be written): the code works again.
+    pub fn unspend(&mut self) {
+        self.spent = false;
+    }
+}
+
+impl std::fmt::Debug for RoomCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoomCode").field("wiped", &self.wiped).field("spent", &self.spent).finish_non_exhaustive()
     }
 }
 
@@ -1293,6 +1488,199 @@ mod tests {
         assert!(after.saved.paired.is_empty());
         assert!(after.device_of(&program).is_none());
         assert_eq!(after.device_of(&page).map(|d| d.role), Some(Role::Control));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    fn room_pass(store: &Store) -> RoomPass {
+        RoomCode::draw(store.wiped()).expect("drawn").try_code_of_itself()
+    }
+
+    impl RoomCode {
+        /// The code tried with itself: the pass a phone that scanned it would get.
+        fn try_code_of_itself(mut self) -> RoomPass {
+            let code = self.code.clone();
+            self.try_code(&code).expect("right")
+        }
+    }
+
+    #[test]
+    fn a_room_code_is_128_random_bits_and_works_once() {
+        let mut code = RoomCode::draw(0).expect("drawn");
+        let typed = code.code().to_owned();
+        assert_eq!(typed.len(), 22, "16 bytes of URL-safe base64");
+        assert!(typed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "{typed}");
+        assert_ne!(RoomCode::draw(0).expect("drawn").code(), typed, "drawn afresh");
+        // Nothing but the code itself: not with a space, not a part of it, not in other letters.
+        for wrong in [format!("{typed} "), typed[..21].to_owned(), typed.to_lowercase(), String::new()] {
+            if wrong != typed {
+                assert_eq!(code.try_code(&wrong), None, "{wrong:?}");
+            }
+        }
+        assert!(!code.spent(), "wrong codes don't spend it");
+        assert_eq!(code.try_code(&typed), Some(RoomPass { wiped: 0 }));
+        assert!(code.spent());
+        assert_eq!(code.try_code(&typed), None, "it works once");
+        // Given back when the phone wasn't let in, it works again, once.
+        code.unspend();
+        assert!(code.try_code(&typed).is_some());
+        assert_eq!(code.try_code(&typed), None);
+        // Its code is never printed with it.
+        assert!(!format!("{code:?}").contains(&typed));
+    }
+
+    #[test]
+    fn the_last_phone_to_scan_is_the_room_phone() {
+        let folder = folder("room-last");
+        let ip: IpAddr = "192.168.1.50".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+        let first = store.remember_room("Safari on an iPhone", room_pass(&store), ip).expect("joined");
+        assert!(first.replaced.is_empty());
+        assert_eq!(store.device_of(&first.token).map(|d| d.role), Some(Role::Room));
+        let second = store.remember_room("Chrome on Android", room_pass(&store), ip).expect("joined");
+        assert_eq!(second.replaced, std::slice::from_ref(&first.id));
+        assert!(store.device_of(&first.token).is_none(), "the first phone is let in no more");
+        assert!(!store.remembers(&first.id));
+        assert_eq!(store.room_phone().map(|d| d.id.as_str()), Some(second.id.as_str()));
+        assert_eq!(store.saved.room.len(), 1);
+        // The pages signed in with the password are left as they are.
+        assert_eq!(store.device_of(&page).map(|d| d.role), Some(Role::Control));
+        // Read again from the file, it is Room still, and only its token's hash is kept.
+        let again = Store::open(&folder);
+        assert_eq!(again.device_of(&second.token).map(|d| d.role), Some(Role::Room));
+        let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
+        assert!(!written.contains(&second.token));
+        // Released at the computer, it is forgotten.
+        assert_eq!(store.forget_room(), Some(second.id.clone()));
+        assert!(store.device_of(&second.token).is_none());
+        assert_eq!(store.forget_room(), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_room_phone_unused_for_twelve_hours_is_forgotten() {
+        let folder = folder("room-unused");
+        let ip: IpAddr = "192.168.1.51".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+        let joined = store.remember_room("Safari on an iPhone", room_pass(&store), ip).expect("joined");
+        let now = now_seconds();
+        // Eleven hours on, it is let in still, and a page signed in with the password too.
+        store.saved.room[0].last_seen = now - 11 * 60 * 60;
+        store.saved.devices[0].last_seen = now - ROOM_FORGET_UNUSED_AFTER - 1;
+        assert!(store.device_of(&joined.token).is_some());
+        assert!(store.remembers(&joined.id));
+        assert!(store.forget_unused(now).is_empty());
+        // Twelve hours on, it is let in no more, even before it is forgotten.
+        store.saved.room[0].last_seen = now - ROOM_FORGET_UNUSED_AFTER - 1;
+        assert!(store.device_of(&joined.token).is_none());
+        assert!(!store.remembers(&joined.id));
+        assert_eq!(store.forget_unused(now), vec![joined.id.clone()]);
+        assert!(store.saved.room.is_empty());
+        assert!(store.device_of(&page).is_some(), "half a year for a page");
+        // Seen, it is used: a phone running the room keeps its place.
+        let again = store.remember_room("Safari on an iPhone", room_pass(&store), ip).expect("joined");
+        store.saved.room[0].last_seen = now - ROOM_FORGET_UNUSED_AFTER - 1;
+        store.seen(&again.id, ip);
+        assert!(store.device_of(&again.token).is_some());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_room_phone_is_room_whatever_the_file_says_and_an_older_build_drops_it() {
+        let folder = folder("room-file");
+        let ip: IpAddr = "192.168.1.52".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+        let joined = store.remember_room("Safari on an iPhone", room_pass(&store), ip).expect("joined");
+        // A file put together by hand, giving the room phone Control: it is Room still.
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(folder.join("settings.json")).expect("written")).expect("JSON");
+        value["room"][0]["role"] = "control".into();
+        std::fs::write(folder.join("settings.json"), value.to_string()).expect("written");
+        assert_eq!(Store::open(&folder).device_of(&joined.token).map(|d| d.role), Some(Role::Room));
+        // A role no build knows there doesn't stop the file being read.
+        value["room"][0]["role"] = "someday".into();
+        std::fs::write(folder.join("settings.json"), value.to_string()).expect("written");
+        let read = Store::open(&folder);
+        assert_eq!(read.saved.password.as_deref(), Some(hash.as_str()), "the file was read");
+        assert_eq!(read.device_of(&joined.token).map(|d| d.role), Some(Role::Room));
+        // A build from before rooms reads the file (its fields as they were), and lets in only
+        // the page: in its `paired` list, a role it didn't know would have made the whole file
+        // unreadable, and Remote Control would have started again with no password.
+        #[derive(Deserialize)]
+        struct Before {
+            password: Option<String>,
+            devices: Vec<Device>,
+            #[serde(default, deserialize_with = "paired_devices")]
+            paired: Vec<Device>,
+        }
+        let before: Before = serde_json::from_value(value).expect("an older build reads it");
+        assert_eq!(before.password.as_deref(), Some(hash.as_str()));
+        assert!(before.paired.is_empty());
+        let hashes: Vec<&str> = before.devices.iter().map(|d| d.token.as_str()).collect();
+        assert_eq!(hashes, vec![token_hash(&page).as_str()]);
+        // No room phone, no `room` in the file.
+        let mut store = Store::open(&folder);
+        store.forget_room();
+        let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
+        assert!(!written.contains("\"room\""), "{written}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_room_code_drawn_before_every_device_was_forgotten_lets_nobody_in() {
+        let folder = folder("room-wiped");
+        let ip: IpAddr = "192.168.1.53".parse().unwrap();
+        let mut store = Store::open(&folder);
+        store.set_password(hash_password("a long password").expect("hashed")).expect("set");
+        let mut code = RoomCode::draw(store.wiped()).expect("drawn");
+        let typed = code.code().to_owned();
+        store.forget_all();
+        let pass = code.try_code(&typed).expect("right");
+        assert_eq!(store.remember_room("Safari on an iPhone", pass, ip).unwrap_err(), NotPaired::Wiped);
+        assert!(store.saved.room.is_empty());
+        // Forget All and a new password forget the room phone too.
+        let joined = store.remember_room("Safari on an iPhone", room_pass(&store), ip).expect("joined");
+        store.forget_all();
+        assert!(store.device_of(&joined.token).is_none());
+        let joined = store.remember_room("Safari on an iPhone", room_pass(&store), ip).expect("joined");
+        store.set_password(hash_password("another long password").expect("hashed")).expect("set");
+        assert!(store.device_of(&joined.token).is_none());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_room_phone_takes_a_place_and_the_one_before_keeps_it_if_the_new_one_cant_be_kept() {
+        let folder = folder("room-full");
+        let ip: IpAddr = "192.168.1.54".parse().unwrap();
+        let mut store = Store::open(&folder);
+        store.set_password(hash_password("a long password").expect("hashed")).expect("set");
+        let first = store.remember_room("Safari on an iPhone", room_pass(&store), ip).expect("joined");
+        // The room phone before gives its place, so a full list still takes the new one.
+        for at in 0..MOST_DEVICES - 1 {
+            store.saved.devices.push(a_device(&format!("page{at}"), ip, Role::Control));
+        }
+        let second = store.remember_room("Chrome on Android", room_pass(&store), ip).expect("joined");
+        assert_eq!(second.replaced, std::slice::from_ref(&first.id));
+        // A file that can't be written keeps nothing new, and the room phone before stays.
+        let in_the_way = folder.join(".settings.json.partial");
+        std::fs::create_dir(&in_the_way).expect("made");
+        assert!(matches!(store.remember_room("Firefox on Linux", room_pass(&store), ip), Err(NotPaired::Failed(_))));
+        assert_eq!(store.room_phone().map(|d| d.id.as_str()), Some(second.id.as_str()));
+        assert!(store.device_of(&second.token).is_some());
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        // With no place left (no room phone to give one), it is refused, and nothing changes.
+        store.forget_room();
+        store.saved.devices.push(a_device("page-last", ip, Role::Control));
+        assert!(matches!(store.remember_room("Firefox on Linux", room_pass(&store), ip), Err(NotPaired::Failed(_))));
+        assert!(store.saved.room.is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }
 

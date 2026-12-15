@@ -15,10 +15,11 @@
 //! 2. `Host` must be the address the connection came in on, with the port (or `localhost` on
 //!    this computer): a page from another site that got its name pointed here (DNS rebinding)
 //!    is refused.
-//! 3. A device token (the cookie given at sign-in, or the token a program was given when it
-//!    paired, which it sends as that cookie) for everything but the sign-in page, its script,
-//!    the style sheet and the pairing itself. A page's WebSocket runs in its device's role:
-//!    Control for one signed in with the password, the role chosen at the computer for a program.
+//! 3. A device token (the cookie given at sign-in or on joining the room, or the token a program
+//!    was given when it paired, which it sends as that cookie) for everything but the sign-in
+//!    page, its script, the style sheet, the pairing itself and the room's join page, its script
+//!    and the join. A page's WebSocket runs in its device's role: Control for one signed in with
+//!    the password, the role chosen at the computer for a program, Room for the room phone.
 //! 4. `Origin` must be this server's on the WebSocket and on every POST: a page elsewhere can't
 //!    use a signed-in browser's cookie (cross-site requests; the cookie is SameSite=Strict too).
 //!    The pairing alone also takes a POST with no `Origin`, as a program sends it: it carries no
@@ -101,6 +102,14 @@ pub const MOST_THUMBS_KEPT: usize = 4096;
 /// and no domain.
 pub const COOKIE: &str = "__Host-sp_device";
 
+/// A page sending commands is noted as seen at most this often (its device's `last_seen`, which
+/// tells when a room phone is unused).
+const SEEN_EVERY: Duration = Duration::from_secs(60);
+
+/// How long the app has to say whether anything is on the audience screens, as a phone joins
+/// the room; with no answer, it isn't let in.
+const SCREENS_ANSWER_WITHIN: Duration = Duration::from_secs(5);
+
 /// WebSocket close codes the page reads.
 pub mod close {
     /// Signed out: the device was forgotten, or the password changed. Sign in again.
@@ -113,6 +122,9 @@ pub mod close {
     pub const TOO_SLOW: u16 = 4008;
     /// Too many pages connected.
     pub const FULL: u16 = 1013;
+    /// Another phone joined the room (scanned its code), and this room phone is forgotten: the
+    /// last to scan runs the room. Scan the room's code again to take it back.
+    pub const TAKEN_OVER: u16 = 4409;
 }
 
 const LOGIN_HTML: &str = include_str!("page/login.html");
@@ -268,6 +280,10 @@ pub trait Backend: Send + Sync + 'static {
     fn refresh(&self) -> oneshot::Receiver<()>;
     /// A page connected or went: Settings and the status line show how many.
     fn pages_changed(&self);
+    /// Whether anything is on the audience screens now (a slide, media, props, a message or an
+    /// announcement), as the app's own layer keys show it: a phone may join the room only while
+    /// nothing is.
+    fn screens_in_use(&self) -> oneshot::Receiver<bool>;
     /// A line for the app's log.
     fn log(&self, line: &str);
 }
@@ -378,6 +394,9 @@ pub struct Shared {
     /// The pairing opened at the computer, if one is: a program that sends its code is
     /// remembered in the role chosen then.
     pairing: Mutex<Option<auth::Pairing>>,
+    /// The room's code drawn at the computer, if one is: a phone that opens its address while
+    /// nothing is on the audience screens is remembered as the room phone.
+    room: Mutex<Option<auth::RoomCode>>,
 }
 
 impl Shared {
@@ -409,6 +428,7 @@ impl Shared {
             local_name: Mutex::new(None),
             language: AtomicU8::new(0),
             pairing: Mutex::new(None),
+            room: Mutex::new(None),
         }))
     }
 
@@ -469,6 +489,7 @@ impl Shared {
     /// after it.
     pub fn sign_out_all(&self) {
         self.close_pairing();
+        self.close_room();
         self.kick_where(|_| true, close::SIGNED_OUT);
     }
 
@@ -514,10 +535,108 @@ impl Shared {
         self.guard.lock().map_or(0, |guard| guard.wrong_lately(Instant::now()))
     }
 
-    /// Whether a device is still remembered (a page signed in with the password, or a program
-    /// paired).
+    /// Whether a device is still remembered (a page signed in with the password, a program
+    /// paired, or the room phone).
     fn remembered(&self, device: &str) -> bool {
         self.store.lock().is_ok_and(|store| store.remembers(device))
+    }
+
+    /// Notes that a device was seen now, from `ip`; when devices were last seen is written at
+    /// most once a minute, on a thread for such work.
+    fn seen(&self, device: &str, ip: IpAddr) {
+        let due = self.store.lock().is_ok_and(|mut store| {
+            store.seen(device, ip);
+            store.seen_due()
+        });
+        if due {
+            let store = self.store.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Ok(mut store) = store.lock() {
+                    store.save_seen();
+                }
+            });
+        }
+    }
+
+    /// Draws a new room code, in place of any drawn before (which lets nobody in from now on):
+    /// the code, for the address a phone opens.
+    pub fn open_room(&self) -> Result<String, String> {
+        // The times every device has been forgotten, so far: the store is looked at and let go,
+        // then the code set, never both held at once.
+        let wiped = self.store.lock().map_err(|_| t("remote.busy", "Busy.").to_owned())?.wiped();
+        let room = auth::RoomCode::draw(wiped)?;
+        let code = room.code().to_owned();
+        *self.room.lock().map_err(|_| t("remote.busy", "Busy.").to_owned())? = Some(room);
+        Ok(code)
+    }
+
+    /// The room's code, while one is drawn and not being used this moment.
+    pub fn room_code(&self) -> Option<String> {
+        let room = self.room.lock().ok()?;
+        room.as_ref().filter(|room| !room.spent()).map(|room| room.code().to_owned())
+    }
+
+    /// Closes the room's code, if one is drawn: it lets nobody in any more.
+    pub fn close_room(&self) {
+        if let Ok(mut room) = self.room.lock() {
+            *room = None;
+        }
+    }
+
+    /// Takes the room's code out, to be given to the server started in this one's place
+    /// ([`Shared::keep_room`]) when Remote Control starts again at once (a new certificate).
+    pub fn take_room(&self) -> Option<auth::RoomCode> {
+        self.room.lock().ok()?.take()
+    }
+
+    /// Keeps the room's code taken from the server before ([`Shared::take_room`]).
+    pub fn keep_room(&self, room: auth::RoomCode) {
+        if let Ok(mut kept) = self.room.lock() {
+            *kept = Some(room);
+        }
+    }
+
+    /// A code sent for the room, from `ip`. It is tried with the code held, and the right one
+    /// spends it, so two phones sending it at the same moment can't both be right. Anything
+    /// else (a wrong code, a spent one, none drawn) is counted against the address by the guard,
+    /// as a wrong password is.
+    fn try_room(&self, typed: &str, ip: IpAddr, now: Instant) -> Option<auth::RoomPass> {
+        let pass = self.room.lock().ok().and_then(|mut room| room.as_mut()?.try_code(typed));
+        if pass.is_none() {
+            if let Ok(mut guard) = self.guard.lock() {
+                guard.wrong(ip, now);
+            }
+            self.backend.log(&format!("A wrong room code from {ip}."));
+            // Settings and the status line say when wrong codes keep coming, as wrong passwords.
+            self.backend.pages_changed();
+        }
+        pass
+    }
+
+    /// The phone that sent `code` wasn't let in: the code works again, if it is still the
+    /// room's code (none was drawn since).
+    fn unspend_room(&self, code: &str) {
+        if let Ok(mut room) = self.room.lock()
+            && let Some(open) = room.as_mut().filter(|open| open.code() == code)
+        {
+            open.unspend();
+        }
+    }
+
+    /// A phone joined with `code`: a new code is drawn in its place, if it is still the room's
+    /// code (the computer drew none since), so the address it opened works no more. With every
+    /// device forgotten meanwhile (`wiped`), or no new code to be had, the room's code closes.
+    fn spent_room(&self, code: &str, wiped: bool) {
+        let fresh = if wiped {
+            None
+        } else {
+            self.store.lock().ok().map(|store| store.wiped()).and_then(|at| auth::RoomCode::draw(at).ok())
+        };
+        if let Ok(mut room) = self.room.lock()
+            && room.as_ref().is_some_and(|open| open.code() == code)
+        {
+            *room = fresh;
+        }
     }
 
     /// Opens a pairing for a program (a button panel's module or plugin) to be remembered in
@@ -637,6 +756,12 @@ impl Running {
             let _ = stop.send(());
         }
         self.thread.take()
+    }
+
+    /// The scheme of the addresses it serves: it speaks only TLS ([`tls_config`]), so `https`.
+    /// The addresses made for others to open (the room's join address) take it from here.
+    pub fn scheme(&self) -> &'static str {
+        "https"
     }
 }
 
@@ -813,6 +938,9 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/login", any(login))
         .route("/api/logout", any(logout))
         .route("/api/pair", any(pair))
+        .route("/join/{code}", any(join_page))
+        .route("/join.js", any(join_script))
+        .route("/api/join", any(join))
         .route("/api/ws", any(socket))
         .route("/thumb/{slide}/{version}/{file}", any(thumb))
         .fallback(not_found)
@@ -855,22 +983,12 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
     }
     let host = host.to_ascii_lowercase();
     let ip = conn.peer.ip();
-    let mut save = false;
     let device = cookie(parts).and_then(|token| {
-        let mut store = shared.store.lock().ok()?;
-        let device = store.device_of(&token).map(|d| (d.id.clone(), d.name.clone(), d.role))?;
-        store.seen(&device.0, ip);
-        save = store.seen_due();
-        Some(device)
+        let store = shared.store.lock().ok()?;
+        store.device_of(&token).map(|d| (d.id.clone(), d.name.clone(), d.role))
     });
-    // When devices were last seen is written at most once a minute, on a thread for such work.
-    if save {
-        let store = shared.store.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Ok(mut store) = store.lock() {
-                store.save_seen();
-            }
-        });
+    if let Some((id, _, _)) = &device {
+        shared.seen(id, ip);
     }
     Ok(Gate { host, ip, device })
 }
@@ -1354,6 +1472,318 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     }
 }
 
+/// The script of the room's join page: it sends the code in the page to `POST /api/join` at
+/// once, and opens the remote page once the phone is let in; otherwise it shows why, in the words
+/// the server sends. Served from here, not from `page/`, so the page needs no script of its own
+/// in it (none could run: the policy lets in only this server's script files). Its words are
+/// all the server's.
+const JOIN_JS: &str = r#""use strict";
+(function () {
+  var form = document.getElementById("join");
+  var said = document.getElementById("said");
+  var go = document.getElementById("joinGo");
+  if (!form || !said || !go) { return; }
+  var field = form.elements.namedItem("code");
+  function join() {
+    go.disabled = true;
+    fetch("/api/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: field ? field.value : "" }),
+      credentials: "same-origin",
+      cache: "no-store"
+    }).then(function (answer) {
+      return answer.json().catch(function () { return {}; }).then(function (body) {
+        if (answer.ok && body.ok) { window.location.replace("/"); return; }
+        said.textContent = typeof body.text === "string" ? body.text : "";
+        go.disabled = false;
+      });
+    }).catch(function () { go.disabled = false; });
+  }
+  form.addEventListener("submit", function (event) { event.preventDefault(); join(); });
+  join();
+})();
+"#;
+
+/// Whether a word could be a room code: URL-safe base64, as the code is, and not too long. Only
+/// such a word is put in the join page (anything else could carry markup).
+fn code_shaped(word: &str) -> bool {
+    (1..=64).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Text made safe to put in a page's markup.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// What a phone is told when the code it sent doesn't let it in: wrong, used already, or none
+/// drawn (one answer for all, so it tells a guesser nothing).
+fn room_code_refused(shared: &Shared) -> &'static str {
+    shared.said(|| {
+        t("remote.room.wrong", "This code doesn't work. Ask whoever is running the screens for the room's code.")
+    })
+}
+
+/// What a phone is told when it sent the right code while something is on the audience screens.
+fn screens_in_use_said(shared: &Shared) -> &'static str {
+    shared.said(|| t("remote.room.in_use", "The screens are in use; ask whoever is running them."))
+}
+
+/// GET /join/{code}: the page the room's QR code opens. It spends nothing (a link preview or a
+/// browser fetching ahead can't use the code up): it is a small page, made here in the app's
+/// language, whose script sends the code to `POST /api/join` at once, from this server's own
+/// page, so the cookie it is given is this site's and goes with the next request. With scripts
+/// off, its button sends the same form. A device signed in already (with the password, paired,
+/// or the room phone) goes to the remote page, its code unspent and its cookie as it is.
+async fn join_page(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
+    let (parts, _) = request.into_parts();
+    let gate = match gate(&shared, &parts) {
+        Ok(gate) => gate,
+        Err(answer) => return *answer,
+    };
+    let host = gate.host.as_str();
+    if let Some(answer) = only_get(&parts, host) {
+        return answer;
+    }
+    if gate.device.is_some() {
+        return see_other(host, "/");
+    }
+    let code = parts.uri.path().strip_prefix("/join/").unwrap_or("");
+    if !code_shaped(code) {
+        return plain(StatusCode::NOT_FOUND, host, room_code_refused(&shared));
+    }
+    let language = shared.language().code();
+    let (title, joining, button) = shared.said(|| {
+        (
+            t("remote.room.title", "Join the room"),
+            t("remote.room.joining", "Joining the room's screens…"),
+            t("remote.room.join", "Join"),
+        )
+    });
+    let page = format!(
+        "<!doctype html>\n<html lang=\"{language}\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <meta name=\"referrer\" content=\"no-referrer\">\n<title>{title}</title>\n\
+         <link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body class=\"login\">\n<main class=\"lg-card\">\n\
+         <div class=\"lg-brand\"><span class=\"mark\"></span><b>SoftPresenter</b></div>\n\
+         <p class=\"lg-what\">{joining}</p>\n\
+         <form id=\"join\" class=\"lg-form\" method=\"post\" action=\"/api/join\">\n\
+         <input type=\"hidden\" name=\"code\" value=\"{code}\">\n\
+         <button class=\"btn primary lg-go\" type=\"submit\" id=\"joinGo\">{button}</button>\n\
+         <p id=\"said\" class=\"lg-said\" role=\"status\"></p>\n</form>\n</main>\n\
+         <script src=\"/join.js\"></script>\n</body>\n</html>\n",
+        language = escaped(language),
+        title = escaped(title),
+        joining = escaped(joining),
+        code = escaped(code),
+        button = escaped(button),
+    );
+    let response = Response::builder()
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(Body::from(page))
+        .unwrap_or_default();
+    finish(response, host)
+}
+
+/// GET /join.js: the join page's script, for anyone who can reach the server.
+async fn join_script(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
+    let (parts, _) = request.into_parts();
+    let gate = match gate(&shared, &parts) {
+        Ok(gate) => gate,
+        Err(answer) => return *answer,
+    };
+    if let Some(answer) = only_get(&parts, &gate.host) {
+        return answer;
+    }
+    let response = Response::builder()
+        .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+        .body(Body::from(JOIN_JS))
+        .unwrap_or_default();
+    finish(response, &gate.host)
+}
+
+#[derive(serde::Deserialize)]
+struct JoinBody {
+    code: String,
+}
+
+/// The code in a form's body (`code=…`), as the join page's button sends it with scripts off. A
+/// room code has nothing in it a form encodes, so the word is taken as it comes.
+fn form_code(body: &[u8]) -> Option<String> {
+    let body = std::str::from_utf8(body).ok()?;
+    body.split('&').find_map(|pair| pair.strip_prefix("code=")).map(str::to_owned)
+}
+
+/// Whether a request's body is a form, as a page's form without its script sends it.
+fn is_form(parts: &Parts) -> bool {
+    parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).is_some_and(|kind| {
+        kind.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")
+    })
+}
+
+/// POST /api/join `{"code": "…"}` (or the same as a form, from the join page with scripts off):
+/// the room's code spent, and the phone that sent it remembered as the room phone, given its
+/// token as a cookie as a sign-in is, in place of the room phone before (whose pages close with
+/// [`close::TAKEN_OVER`]). Only while nothing is on the audience screens, asked of the app now.
+/// No password is asked (Remote Control is on, so one is set). `Origin` must be this server's.
+/// A wrong, spent or missing code is counted by the guard that counts wrong passwords. A
+/// device signed in already spends nothing and keeps its cookie. JSON answers JSON; a form is
+/// sent on to `/`, or told why not in plain words.
+async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
+    let (parts, body) = request.into_parts();
+    let gate = match gate(&shared, &parts) {
+        Ok(gate) => gate,
+        Err(answer) => return *answer,
+    };
+    let host = gate.host.as_str();
+    if parts.method != Method::POST {
+        return plain(StatusCode::METHOD_NOT_ALLOWED, host, "Join with POST.");
+    }
+    if !origin_allowed(&parts, host) {
+        return plain(StatusCode::FORBIDDEN, host, "Not from this page.");
+    }
+    let form = is_form(&parts);
+    if !form && !is_json(&parts) {
+        return plain(StatusCode::UNSUPPORTED_MEDIA_TYPE, host, "Send JSON.");
+    }
+    let refuse = |status: StatusCode, text: &str| {
+        if form {
+            plain(status, host, text)
+        } else {
+            json(status, host, serde_json::json!({"ok": false, "text": text}))
+        }
+    };
+    let refuse_wait = |wait: Duration| {
+        let said = |seconds: u64| {
+            shared.said(|| {
+                tf(
+                    "remote.pair.wait",
+                    "Too many wrong tries. Try again in {n} s.",
+                    &[("n", &crate::i18n::count(seconds))],
+                )
+            })
+        };
+        if form {
+            let seconds = wait.as_secs().max(1);
+            let mut answer = plain(StatusCode::TOO_MANY_REQUESTS, host, &said(seconds));
+            if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+                answer.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            answer
+        } else {
+            wait_answer(host, wait, said)
+        }
+    };
+    // Signed in already: on to the remote page, nothing spent, its cookie as it is.
+    if gate.device.is_some() {
+        return if form { see_other(host, "/") } else { json(StatusCode::OK, host, serde_json::json!({"ok": true})) };
+    }
+    // An address that must wait isn't even read.
+    if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, Instant::now())) {
+        return refuse_wait(wait);
+    }
+    let Ok(body) = axum::body::to_bytes(body, MOST_LOGIN_BYTES).await else {
+        return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long.");
+    };
+    let code = if form {
+        form_code(&body)
+    } else {
+        serde_json::from_slice::<JoinBody>(&body).ok().map(|JoinBody { code }| code)
+    };
+    let Some(code) = code else {
+        return plain(StatusCode::BAD_REQUEST, host, "Send {\"code\": \"…\"}.");
+    };
+    // Looked at again now the body is in: several sent at once from one address all passed the
+    // first look before any was counted. Nothing waits between here and the code being tried.
+    let now = Instant::now();
+    if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, now)) {
+        return refuse_wait(wait);
+    }
+    let Some(pass) = shared.try_room(&code, gate.ip, now) else {
+        // Counted already: past the first few, the address now waits, as for a password.
+        if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, now)) {
+            return refuse_wait(wait);
+        }
+        return refuse(StatusCode::FORBIDDEN, room_code_refused(&shared));
+    };
+    // Only while nothing is on the audience screens, as the app has them now. No answer in time
+    // lets nobody in.
+    let in_use = tokio::time::timeout(SCREENS_ANSWER_WITHIN, shared.backend.screens_in_use()).await;
+    match in_use {
+        Ok(Ok(false)) => {}
+        Ok(Ok(true)) => {
+            shared.unspend_room(&code);
+            shared.backend.log(&format!("A phone from {} wasn't let into the room: the screens are in use.", gate.ip));
+            return refuse(StatusCode::CONFLICT, screens_in_use_said(&shared));
+        }
+        _ => {
+            shared.unspend_room(&code);
+            return refuse(StatusCode::SERVICE_UNAVAILABLE, shared.said(|| t("remote.busy", "Busy.")));
+        }
+    }
+    let agent = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let name = auth::device_name(agent);
+    let busy = shared.said(|| t("remote.busy", "Busy.")).to_owned();
+    let (keeping, ip, named) = (shared.clone(), gate.ip, name.clone());
+    // Kept off the runtime's own thread, as a sign-in is, and what it comes to is seen to there
+    // too: a phone that lets its connection go meanwhile can't leave the code spent or the room
+    // phone before still connected.
+    let joined = tokio::task::spawn_blocking(move || {
+        let kept = match keeping.store.lock() {
+            Ok(mut store) => store.remember_room(&named, pass, ip),
+            Err(_) => Err(auth::NotPaired::Failed(busy)),
+        };
+        match &kept {
+            Ok(joined) => {
+                keeping.spent_room(&code, false);
+                for before in &joined.replaced {
+                    keeping.kick_where(|page| page.device == *before, close::TAKEN_OVER);
+                }
+                keeping.backend.log(&format!("{named} ({}) joined the room from {ip}.", joined.id));
+                keeping.backend.pages_changed();
+            }
+            // Every device was forgotten since the code was drawn: it lets nobody in now.
+            Err(auth::NotPaired::Wiped) => {
+                keeping.spent_room(&code, true);
+                keeping.backend.log(&format!(
+                    "{named} wasn't let into the room from {ip}: every device was forgotten since its code was drawn."
+                ));
+            }
+            // Too many devices, or the file couldn't be written: the code works again.
+            Err(auth::NotPaired::Failed(_)) => keeping.unspend_room(&code),
+        }
+        kept
+    })
+    .await;
+    match joined {
+        Ok(Ok(joined)) => {
+            let mut answer =
+                if form { see_other(host, "/") } else { json(StatusCode::OK, host, serde_json::json!({"ok": true})) };
+            let cookie =
+                format!("{COOKIE}={}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000", joined.token);
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                answer.headers_mut().insert(header::SET_COOKIE, value);
+            }
+            answer
+        }
+        Ok(Err(auth::NotPaired::Wiped)) => refuse(StatusCode::FORBIDDEN, room_code_refused(&shared)),
+        Ok(Err(auth::NotPaired::Failed(problem))) => refuse(StatusCode::SERVICE_UNAVAILABLE, &problem),
+        // Whether it was kept can't be told, so the code stays spent: the operator draws another.
+        Err(_) => refuse(StatusCode::SERVICE_UNAVAILABLE, shared.said(|| t("remote.busy", "Busy."))),
+    }
+}
+
 /// POST /api/logout: this device is forgotten, and its pages close.
 async fn logout(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
     let (parts, _) = request.into_parts();
@@ -1734,6 +2164,8 @@ struct PageState {
     version: Option<u64>,
     bucket: Bucket,
     waiting: Arc<Semaphore>,
+    /// When its device was last noted as seen ([`SEEN_EVERY`]).
+    seen: Instant,
 }
 
 /// One page's connection: its messages in, the state's changes, replies and preview pictures
@@ -1758,6 +2190,8 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         version: None,
         bucket: Bucket::new(COMMANDS_A_SECOND, COMMANDS_A_SECOND * 2.0),
         waiting: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
+        // Seen as it connected (the WebSocket's own request).
+        seen: Instant::now(),
     };
     let started = Instant::now();
     let mut heard = Instant::now();
@@ -1770,7 +2204,11 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         tokio::select! {
             _ = kick.notify.notified() => {
                 let code = kick.code.load(Ordering::Acquire);
-                let reason = if code == close::SIGNED_OUT { "Signed out." } else { "Disconnected at the computer." };
+                let reason = match code {
+                    close::SIGNED_OUT => "Signed out.",
+                    close::TAKEN_OVER => "Another phone joined the room.",
+                    _ => "Disconnected at the computer.",
+                };
                 close_with(&mut socket, code, reason).await;
                 break;
             }
@@ -1959,6 +2397,12 @@ async fn take_message(
             if !shared.remembered(&caller.device) {
                 shared.sign_out(&caller.device);
                 return Some(refused(shared.said(|| t("remote.error.signed_out", "This device has been signed out."))));
+            }
+            // A device sending commands is in use: noted as seen, at most once a minute a page,
+            // so the room phone running the room is never forgotten as unused.
+            if state.seen.elapsed() >= SEEN_EVERY {
+                state.seen = Instant::now();
+                shared.seen(&caller.device, caller.ip);
             }
             if let Some(refusal) = shared.said(|| policy::refusal(caller.role, &args)) {
                 return Some(reply_message(&id, &Reply::failed(refusal)));
