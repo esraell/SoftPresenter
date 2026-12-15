@@ -36,9 +36,9 @@ pub(super) struct OnPlanes {
     solid: Option<wgpu::Texture>,
     /// Why pictures were painted into a texture and read back, each said in the log once.
     said: Vec<&'static str>,
-    /// The fade whose pictures the GPU was last handed (see `blend_on_planes`): the place of
-    /// the picture it goes to.
-    handed_over: usize,
+    /// The fade whose pictures the GPU was last handed (see `blend_on_planes`), by when it
+    /// began.
+    handed_over: Option<Instant>,
 }
 
 impl Output {
@@ -69,7 +69,7 @@ impl Output {
                 in_texture: false,
                 solid: None,
                 said: Vec::new(),
-                handed_over: 0,
+                handed_over: None,
             })),
             pass: None,
             // Made at the screen's size when a picture is first painted into it.
@@ -209,7 +209,7 @@ impl Output {
         // to the GPU, which is also when the GPU lets go of what was dropped: so it is handed
         // over here, once for each fade. Left to wait, every fade's pictures stayed in the
         // GPU's memory (1.1 GB after 30 fades on a Raspberry Pi 5).
-        let fade = Arc::as_ptr(&to_held).cast::<()>() as usize;
+        let fade = self.fading.map(|(began, _)| began);
         if planes.handed_over != fade {
             planes.handed_over = fade;
             self.queue.submit([]);
