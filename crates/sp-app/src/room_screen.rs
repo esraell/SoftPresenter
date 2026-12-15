@@ -729,10 +729,8 @@ mod tests {
             (Language::Russian, "ru", ["Малый зал", "Зал молодёжного служения, нижний этаж"]),
             (Language::German, "de", ["Jugendraum", "Gemeinschaftsraum im Untergeschoss (Süd)"]),
         ];
-        let (https, http) = (
-            open("https://192.168.11.50:4316/join/Zk3vQ0c1yT-8dPq_LwXa9g"),
-            open("http://192.168.11.50:4316/join/Zk3vQ0c1yT-8dPq_LwXa9g"),
-        );
+        let (https, http) =
+            (open("https://192.168.11.50:4316/join/K7M2-Q9XW"), open("http://192.168.11.50:4316/join/K7M2-Q9XW"));
         let states: [(&str, &RoomDoor, Option<&str>); 5] = [
             ("ready-warning", &https, None),
             ("ready", &http, None),
@@ -757,7 +755,7 @@ mod tests {
             }
         }
         // The design's own two pictures: a version 3 code (a 41-letter address) and no warning.
-        let like_the_mock = open("http://192.168.1.20:4316/join/abcdefghijk");
+        let like_the_mock = open("http://192.168.1.50:4316/join/K7M2-Q9XW");
         let words = shown(&like_the_mock, None);
         assert!(matches!(&words.state, WaitingState::Ready { code, .. } if code.modules() == 29));
         save("ready-1920x1080.png".to_owned(), &words, (1920, 1080));
