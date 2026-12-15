@@ -682,18 +682,21 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
         )
     };
     // The small capitals of the lamp's word and of a caption, in the fixed-width face.
-    let small_capitals = |spec: Words<'_>| Words {
-        size: 0.026,
-        floor: 0.02,
-        face: Face::Fixed,
-        weight: 600,
-        spacing: 0.06,
-        capitals: true,
-        lines: 1,
-        line_height: 1.15,
-        stand: Stand::CapitalsOn(grid.code_top),
-        ..spec
-    };
+    fn capitals_on<'a>(line: f64, spec: Words<'a>) -> Words<'a> {
+        Words {
+            size: 0.026,
+            floor: 0.02,
+            face: Face::Fixed,
+            weight: 600,
+            spacing: 0.06,
+            capitals: true,
+            lines: 1,
+            line_height: 1.15,
+            stand: Stand::CapitalsOn(line),
+            ..spec
+        }
+    }
+    let small_capitals = |spec| capitals_on(grid.code_top, spec);
     // The lamp and its word hang from the top line; the lamp is centred on the word's capitals.
     let (lamp_colour, word_colour) = match words.state {
         WaitingState::Ready { .. } => (GREEN, GREEN),
