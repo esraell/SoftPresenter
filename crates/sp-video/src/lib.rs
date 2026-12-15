@@ -33,6 +33,7 @@ mod ffmpeg;
 pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info, wait_for_players_let_go};
 
 mod room;
+pub use room::{Lender, LentRoom, lend_planes_from};
 
 mod pace;
 pub use pace::{PaceMinute, fps_words, take_pace_totals};
@@ -338,6 +339,9 @@ pub struct Planes<'a> {
     /// [`Planes::chroma_row`] bytes a row, `ceil(height / 2)` rows.
     pub chroma: &'a [u8],
     pub colours: Colours,
+    /// Which lent room the picture is in ([`LentRoom::number`]), when planes are read into
+    /// lent rooms ([`lend_planes_from`]) and one was free for it.
+    pub room: Option<usize>,
 }
 
 impl Planes<'_> {

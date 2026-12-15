@@ -2174,8 +2174,18 @@ struct Steady {
 /// laid over the video's newest picture (`Output::paint_over_video`).
 enum Draw<'a> {
     Scene(&'a vello::Scene),
+    /// The scene of a slide kept over a playing video (`Output::steady_scene`): painted as any
+    /// scene is, but a screen on a display's planes shows the kept slide over the video's own
+    /// plane instead.
+    Laid(&'a vello::Scene),
     Blend(&'a sp_render::CachedSide, &'a sp_render::CachedSide, sp_render::Weights),
-    Over(&'a sp_render::CachedSide, &'a sp_render::CachedSide, sp_render::Weights),
+    /// (With what lies under both slides, which only a screen on a display's planes asks.)
+    Over(
+        &'a sp_render::CachedSide,
+        &'a sp_render::CachedSide,
+        sp_render::Weights,
+        #[cfg_attr(not(target_os = "linux"), expect(dead_code))] &'a sp_render::UnderOf,
+    ),
 }
 
 impl Fade {
@@ -2195,7 +2205,7 @@ impl Fade {
     fn plain(&self, look: sp_model::Transition, amount: f32) -> Option<Draw<'_>> {
         if let Some(over) = &self.over {
             let weights = sp_render::blend_weights(look.kind, amount)?;
-            return Some(Draw::Over(&over.from, &over.to.side, weights));
+            return Some(Draw::Over(&over.from, &over.to.side, weights, &over.to.under));
         }
         self.blend(look, amount).map(|(from, to, weights)| Draw::Blend(from, to, weights))
     }
@@ -2204,7 +2214,8 @@ impl Fade {
     /// the video, whatever kind the fade was.
     fn over_ended(&self) -> Option<Draw<'_>> {
         let over = self.over.as_ref()?;
-        Some(Draw::Over(&over.from, &over.to.side, sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] }))
+        let whole = sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
+        Some(Draw::Over(&over.from, &over.to.side, whole, &over.to.under))
     }
 
     /// The picture `amount` of the way through the fade, as a scene to paint. (Two slides kept
@@ -2883,6 +2894,10 @@ struct Output {
     /// with (`copy_preview_from`), made the first time.
     preview_blitter: Option<wgpu::util::TextureBlitter>,
     previewed_at: Instant,
+    /// Where the playing video's newest picture is, for a screen that shows it on a display
+    /// plane of its own.
+    #[cfg(target_os = "linux")]
+    video_room: planes::VideoRoom,
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
     video_moved_at: Instant,
@@ -3472,6 +3487,8 @@ impl Output {
             preview_targets: Vec::new(),
             preview_blitter: None,
             previewed_at: Instant::now(),
+            #[cfg(target_os = "linux")]
+            video_room: planes::VideoRoom::default(),
             video_moved_at: Instant::now(),
             video_came_at: None,
             ndi_pictures: NdiPictures::default(),
@@ -4961,6 +4978,11 @@ impl Output {
         if !self.steady_wanted(id, frame) {
             return None;
         }
+        self.steady_kept(id, frame, w, h)
+    }
+
+    /// `steady_scene` for a screen and a moment it is wanted for.
+    fn steady_kept(&mut self, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<vello::Scene> {
         let picture = self.video_picture.clone()?;
         if let Some(at) = self.steady.iter().position(|steady| steady.id == id && steady.size == (w, h)) {
             if !self.steady[at].video.same_as(&picture) {
@@ -6082,7 +6104,7 @@ impl Output {
         let Some(target) = self.preview_targets.get(first + back).cloned() else { return false };
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let painted = match draw {
-            Draw::Scene(scene) => self.paint(scene, &view, w, h, false, For::Preview),
+            Draw::Scene(scene) | Draw::Laid(scene) => self.paint(scene, &view, w, h, false, For::Preview),
             Draw::Blend(from, to, weights) => {
                 let blending = Instant::now();
                 let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &target);
@@ -6093,7 +6115,7 @@ impl Output {
                     Err(sp_render::PaintError::Failed("the fade's pictures are not the preview's size".to_owned()))
                 }
             }
-            Draw::Over(from, to, weights) => self.paint_over_video(from, to, weights, &target, For::Preview),
+            Draw::Over(from, to, weights, _) => self.paint_over_video(from, to, weights, &target, For::Preview),
         };
         if let Err(e) = painted {
             self.preview_state.failed(&e);
@@ -6220,9 +6242,23 @@ impl Output {
             {
                 continue;
             }
-            let steady = if which == Which::All { None } else { self.steady_scene(id, &frame, w, h) };
-            let scene = steady.unwrap_or_else(|| self.scene_for(id, &frame, w, h));
             let fades = self.window_fades(index, new_picture);
+            // A screen that shows the video on a display plane of its own keeps the slide over
+            // it in a whole drawing too (a new slide that cuts in): painted whole, the picture
+            // would leave the plane for this one drawing and come back with the next.
+            #[cfg(target_os = "linux")]
+            let on_plane = which == Which::All && !fades && self.keeps_video_on_plane(index, &frame);
+            #[cfg(not(target_os = "linux"))]
+            let on_plane = false;
+            let steady = if on_plane {
+                self.steady_kept(id, &frame, w, h)
+            } else if which == Which::All {
+                None
+            } else {
+                self.steady_scene(id, &frame, w, h)
+            };
+            let laid = steady.is_some();
+            let scene = steady.unwrap_or_else(|| self.scene_for(id, &frame, w, h));
             // What the next fade starts from: the last whole picture, or for a fade cut short,
             // one of its two whole pictures.
             let target = &mut self.targets[index];
@@ -6257,7 +6293,8 @@ impl Output {
                 // A picture that could not be painted was never shown: the next fade starts
                 // from the one that was.
                 before => {
-                    let painted = self.present(index, &scene);
+                    let draw = if laid { Draw::Laid(&scene) } else { Draw::Scene(&scene) };
+                    let painted = self.present_draw(index, draw);
                     self.targets[index].shown = if painted { Some(scene) } else { before };
                 }
             }
@@ -6463,6 +6500,8 @@ impl Output {
     /// too slow, tells the operator's window when something is not showing what it should, and
     /// keeps a drawing in which nothing could be shown from being followed by the next at once.
     fn end_round(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.hand_over_for_planes();
         // Given up: the pictures that were waiting for another try are not coming for now.
         if self.round.end(Instant::now()) == Ended::GivenUp {
             self.targets.iter_mut().for_each(|target| target.state.given_up());
@@ -6566,7 +6605,11 @@ impl Output {
         // on the way. Only this thread's painter draws it (the screens, the live preview, NDI).
         #[cfg(target_os = "macos")]
         let Output { frame, painter, device, queue, video_texture, video_import, held, .. } = self;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        let (stays, small) = (self.video_stays_on_planes(), copies_preview().then(|| self.preview_size()));
+        #[cfg(target_os = "linux")]
+        let Output { frame, painter, device, queue, video_texture, held, video_room, .. } = self;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let Output { frame, painter, device, queue, video_texture, held, .. } = self;
         if let Some(frames) = frame.video.as_ref() {
             let fetching = Instant::now();
@@ -6603,6 +6646,15 @@ impl Output {
                 frames.next_with(|lending| {
                     let began = Instant::now();
                     as_planes = matches!(lending, sp_video::Lending::Planes(_));
+                    // A picture every screen shows from the display's own memory goes into no
+                    // texture.
+                    #[cfg(target_os = "linux")]
+                    if let Some(kept) = video_room.take(&lending, stays, video_texture.as_ref(), small) {
+                        return Some(kept);
+                    }
+                    #[cfg(target_os = "linux")]
+                    let shown = video_room.to_texture(lending, painter, device, queue, video_texture, &mut making);
+                    #[cfg(not(target_os = "linux"))]
                     let shown = into_texture(lending, painter, device, queue, video_texture, &mut making);
                     copying = began.elapsed();
                     shown
@@ -7310,7 +7362,9 @@ impl Output {
         let view = self.targets[index].texture.create_view(&wgpu::TextureViewDescriptor::default());
         let painted = match (on_planes, draw) {
             (Some(shown), _) => shown,
-            (None, Draw::Scene(scene)) => self.paint(scene, &view, w, h, see_through.is_some(), For::Window(id)),
+            (None, Draw::Scene(scene) | Draw::Laid(scene)) => {
+                self.paint(scene, &view, w, h, see_through.is_some(), For::Window(id))
+            }
             (None, Draw::Blend(from, to, weights)) => {
                 let blending = Instant::now();
                 let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &self.targets[index].texture);
@@ -7321,7 +7375,7 @@ impl Output {
                     Err(sp_render::PaintError::Failed("the fade's pictures are not this window's size".to_owned()))
                 }
             }
-            (None, Draw::Over(from, to, weights)) => {
+            (None, Draw::Over(from, to, weights, _)) => {
                 let texture = self.targets[index].texture.clone();
                 self.paint_over_video(from, to, weights, &texture, For::Window(id))
             }

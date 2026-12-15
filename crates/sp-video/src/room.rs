@@ -9,9 +9,40 @@
 //!
 //! What is kept is bounded: at most [`MOST`] rooms and [`MOST_BYTES`] bytes, of one size only
 //! (a video of another size lets the old size's rooms go).
+//!
+//! Where a display shows a video's pictures as they are decoded (on its own hardware planes,
+//! with no window system), the room is the display's own memory, lent by whoever drives it
+//! ([`lend_planes_from`]): FFmpeg's bytes are read straight into what the display shows.
 
 use std::ops::{Deref, DerefMut};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+/// Memory lent for a picture's two planes by a [`Lender`].
+pub trait LentRoom: Send {
+    fn bytes(&self) -> &[u8];
+    fn bytes_mut(&mut self) -> &mut [u8];
+    /// Which of the lender's rooms this is, for whoever shows the picture in it.
+    fn number(&self) -> usize;
+}
+
+/// Lends memory for pictures that come as planes, and takes it back.
+pub trait Lender: Send + Sync {
+    /// A room of at least `len` bytes that may be written now, if there is one. It must not
+    /// wait: with none, the picture is read into ordinary memory.
+    fn lend(&self, len: usize) -> Option<Box<dyn LentRoom>>;
+    /// A room whose picture nobody here holds any longer. (Whoever shows it may still: the
+    /// lender knows.)
+    fn take_back(&self, room: Box<dyn LentRoom>);
+}
+
+static LENDER: OnceLock<Arc<dyn Lender>> = OnceLock::new();
+
+/// From now on, pictures that come as planes ([`Lend::Planes`](crate::Lend::Planes)) are read
+/// into rooms lent by `lender`, and say which ([`Planes::room`](crate::Planes::room)). Set
+/// once for the process; a second call changes nothing.
+pub fn lend_planes_from(lender: Arc<dyn Lender>) {
+    let _ = LENDER.set(lender);
+}
 
 /// How many rooms are kept between videos: a player's three, and one for a second player
 /// that starts as the first ends.
@@ -47,39 +78,71 @@ impl Spare {
 
 static SPARE: Mutex<Spare> = Mutex::new(Spare { len: 0, rooms: Vec::new() });
 
-/// Room for one picture. Let go, it is kept for the next video (see the module's notes).
-pub(crate) struct Room(Vec<u8>);
+/// Room for one picture. Let go, it is kept for the next video, or goes back to its lender
+/// (see the module's notes).
+pub(crate) struct Room {
+    plain: Vec<u8>,
+    /// Lent memory in place of `plain`, and how much of it the picture takes.
+    lent: Option<(Box<dyn LentRoom>, usize)>,
+}
 
 impl Room {
     /// A room of `len` bytes: one kept from a video before, or a new one. What it holds is
     /// whatever was read into it last.
     pub(crate) fn of(len: usize) -> Room {
         let kept = SPARE.lock().unwrap_or_else(PoisonError::into_inner).take(len);
-        Room(kept.unwrap_or_else(|| vec![0u8; len]))
+        Room { plain: kept.unwrap_or_else(|| vec![0u8; len]), lent: None }
+    }
+
+    /// A room for a picture's planes: lent, where planes are read into lent rooms and one is
+    /// free, else as [`Room::of`].
+    pub(crate) fn for_planes(len: usize) -> Room {
+        let lent = LENDER.get().and_then(|lender| lender.lend(len)).filter(|room| room.bytes().len() >= len);
+        match lent {
+            Some(room) => Room { plain: Vec::new(), lent: Some((room, len)) },
+            None => Room::of(len),
+        }
+    }
+
+    /// Which of the lender's rooms this is, if it is lent.
+    pub(crate) fn lent(&self) -> Option<usize> {
+        self.lent.as_ref().map(|(room, _)| room.number())
     }
 
     /// The bytes themselves, for whoever keeps the picture: the room is not kept here then.
     pub(crate) fn into_bytes(mut self) -> Vec<u8> {
-        std::mem::take(&mut self.0)
+        match &self.lent {
+            Some(_) => self.to_vec(),
+            None => std::mem::take(&mut self.plain),
+        }
     }
 }
 
 impl Deref for Room {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.0
+        match &self.lent {
+            Some((room, len)) => &room.bytes()[..*len],
+            None => &self.plain,
+        }
     }
 }
 
 impl DerefMut for Room {
     fn deref_mut(&mut self) -> &mut [u8] {
-        &mut self.0
+        match &mut self.lent {
+            Some((room, len)) => &mut room.bytes_mut()[..*len],
+            None => &mut self.plain,
+        }
     }
 }
 
 impl Drop for Room {
     fn drop(&mut self) {
-        let room = std::mem::take(&mut self.0);
+        if let (Some((room, _)), Some(lender)) = (self.lent.take(), LENDER.get()) {
+            lender.take_back(room);
+        }
+        let room = std::mem::take(&mut self.plain);
         if !room.is_empty() {
             SPARE.lock().unwrap_or_else(PoisonError::into_inner).keep(room);
         }

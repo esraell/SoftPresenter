@@ -22,4 +22,4 @@ pub mod plan;
 mod linux;
 
 #[cfg(target_os = "linux")]
-pub use linux::{Card, Display, Pixels, Screen, Watch};
+pub use linux::{Card, Display, Encoding, Pixels, Room, Screen, Video, VideoBuffer, Watch};

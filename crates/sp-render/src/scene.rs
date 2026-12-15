@@ -136,6 +136,23 @@ pub struct UnderOf {
     theme_picture: Option<String>,
 }
 
+impl UnderOf {
+    /// How the media is fitted, when the lower part is the media alone on black: no Backdrop
+    /// picture, a black backdrop, and a theme colour that is black or that media which fills
+    /// the slide hides. (The media is then all that need be shown below the slide, as a video
+    /// on a display plane of its own is.) `None` for any other lower part.
+    pub fn media_alone(&self) -> Option<ImageFit> {
+        let (_, fit) = self.media?;
+        let hidden = matches!(fit, ImageFit::Fill | ImageFit::Stretch);
+        let alone = self.backdrop_picture.is_none()
+            && self.ndi.is_none()
+            && self.theme_picture.is_none()
+            && plain_black(self.backdrop)
+            && (hidden || plain_black(self.colour));
+        alone.then_some(fit)
+    }
+}
+
 /// What [`build_under`] draws these layers' lower part from.
 pub fn under_of(layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) -> UnderOf {
     let themed = themed_slide(layers, theme).is_some();

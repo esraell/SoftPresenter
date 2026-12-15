@@ -2715,7 +2715,12 @@ static SLIDES_ON_PROCESSOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new
 
 /// How the video behind the slide lends its pictures: as planes the GPU turns into colours,
 /// or, where slides are painted on the processor, as rows, which that painter draws from.
+/// Where a display shows a video's planes itself (`planes::VideoRooms`), always as planes.
 fn lend_behind() -> sp_video::Lend {
+    #[cfg(target_os = "linux")]
+    if planes::video_rooms().is_some() {
+        return sp_video::Lend::Planes;
+    }
     if SLIDES_ON_PROCESSOR.get().copied().unwrap_or(false) { sp_video::Lend::Rows } else { sp_video::Lend::Planes }
 }
 

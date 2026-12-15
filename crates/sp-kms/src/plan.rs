@@ -121,9 +121,341 @@ pub fn alphas(from_weight: f32, to_weight: f32, plus: [f32; 3]) -> Option<Alphas
     Some(Alphas { from: step(from), to: step(to_weight) })
 }
 
+/// The painter's own bytes with the fourth as each pixel's alpha, and the other order.
+pub const ABGR8888: u32 = fourcc(b"AB24");
+pub const ARGB8888: u32 = fourcc(b"AR24");
+/// A video's picture as FFmpeg writes it here: a plane of brightness, then one of the two
+/// colour values in turn, a pair for every four pixels.
+pub const NV12: u32 = fourcc(b"NV12");
+
+/// The format of the same bytes as `whole` with the fourth taken as each pixel's alpha.
+pub fn with_alpha(whole: WholeFormat) -> u32 {
+    if whole.swap { ARGB8888 } else { ABGR8888 }
+}
+
+/// How a video is fitted to the slide's place on a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Covers the place, cut where it is too wide or too tall.
+    Fill,
+    /// Whole inside the place.
+    Fit,
+    /// Pulled to the place's shape.
+    Stretch,
+}
+
+/// The part of a picture a plane shows, and where on the display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed {
+    /// Left, top, width and height in the picture, in 65536ths of a pixel.
+    pub source: [u32; 4],
+    /// Left, top, width and height on the display, in pixels.
+    pub onto: [u32; 4],
+}
+
+/// Where a video of a size is shown in `area` (left, top, width, height on the display): the
+/// same place the painter draws it (`sp_render`'s `draw_fitted`), with the display's edges
+/// on whole pixels. `None` for a video or a place with no size.
+pub fn place(video: (u32, u32), fit: Fit, area: [u32; 4]) -> Option<Placed> {
+    let [left, top, wide, tall] = area;
+    if video.0 == 0 || video.1 == 0 || wide == 0 || tall == 0 {
+        return None;
+    }
+    let (video_w, video_h, wide_f, tall_f) = (f64::from(video.0), f64::from(video.1), f64::from(wide), f64::from(tall));
+    let (scale_x, scale_y) = match fit {
+        Fit::Fill => {
+            let cover = (wide_f / video_w).max(tall_f / video_h);
+            (cover, cover)
+        }
+        Fit::Fit => {
+            let inside = (wide_f / video_w).min(tall_f / video_h);
+            (inside, inside)
+        }
+        Fit::Stretch => (wide_f / video_w, tall_f / video_h),
+    };
+    // One side at a time: (the part of the video, where it starts on the display, how long).
+    let side = |video: f64, scale: f64, from: u32, length: u32| {
+        let drawn = video * scale;
+        let fixed = |pixels: f64| (pixels * 65536.0).round() as u32;
+        if drawn >= f64::from(length) {
+            // It covers the place: the middle of it that fits is shown.
+            let part = f64::from(length) / scale;
+            ((fixed((video - part) / 2.0), fixed(part)), from, length)
+        } else {
+            let shown = (drawn.round() as u32).clamp(1, length);
+            ((0, fixed(video)), from + (length - shown) / 2, shown)
+        }
+    };
+    let ((source_x, source_w), x, w) = side(video_w, scale_x, left, wide);
+    let ((source_y, source_h), y, h) = side(video_h, scale_y, top, tall);
+    Some(Placed { source: [source_x, source_y, source_w, source_h], onto: [x, y, w, h] })
+}
+
+/// A step of a fade between two slides over a playing video, as one picture for the plane
+/// above the video: weights in 65536ths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mix {
+    /// The share of each slide's colour values (which are multiplied by its alpha already).
+    pub colour: [u32; 2],
+    /// The share of each slide's alpha.
+    pub alpha: [u32; 2],
+    /// Added to each colour value (a fade through white).
+    pub plus: u8,
+}
+
+/// What shows `from_weight * from + to_weight * to + plus` (as `sp_render`'s blend of two
+/// slides over the picture below works it out, each slide taking away the share of the video
+/// it covers) on a slide plane over a video plane: the mix of the two slides, and the video
+/// plane's alpha. `None` for weights that are no shares, or a colour added unevenly.
+///
+/// The app's sum leaves `from_weight * (1 - a_from) + to_weight * (1 - a_to)` of the video.
+/// The hardware leaves `video_alpha * (1 - a)` of it, `a` being the mixed slide's alpha. With
+/// `video_alpha = from_weight + to_weight` and `a` the two alphas mixed in the weights'
+/// proportion, the two are the same.
+pub fn over_video(from_weight: f32, to_weight: f32, plus: [f32; 3]) -> Option<(Mix, u16)> {
+    let share = |weight: f32| (0.0..=1.0).contains(&weight);
+    let both = from_weight + to_weight;
+    if !share(from_weight) || !share(to_weight) || both > 1.0 + 1e-4 || !share(plus[0]) || plus != [plus[0]; 3] {
+        return None;
+    }
+    let part = |share: f32| (share.clamp(0.0, 1.0) * 65536.0).round() as u32;
+    // (With nothing of either slide the video plane is clear too, and so is the mix.)
+    let alpha = if both > 0.0 {
+        let from = part(from_weight / both);
+        [from, 65536 - from]
+    } else {
+        [0, 0]
+    };
+    let mix = Mix { colour: [part(from_weight), part(to_weight)], alpha, plus: (plus[0] * 255.0).round() as u8 };
+    Some((mix, (both.clamp(0.0, 1.0) * f32::from(SOLID)).round() as u16))
+}
+
+/// The rows of a buffer a picture goes into: `w` pixels of four bytes in each of `h` rows
+/// that are `pitch` bytes apart, with red and blue changing places on the way in when the
+/// buffer's format asks for it (`swap`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rows {
+    pub w: usize,
+    pub h: usize,
+    pub pitch: usize,
+    pub swap: bool,
+}
+
+/// Mixes two slides (rows of four bytes a pixel, no padding: colour values multiplied by the
+/// alpha that follows them) into a buffer's rows. Nothing is written when anything is too
+/// small for the picture.
+pub fn mix_rows(from: &[u8], to: &[u8], into: &mut [u8], rows: Rows, mix: Mix) {
+    let Rows { w, h, pitch, swap } = rows;
+    let row = w * 4;
+    let fits = |picture: &[u8]| picture.len() >= row * h;
+    if row == 0 || pitch < row || !fits(from) || !fits(to) || into.len() < pitch * h.saturating_sub(1) + row {
+        return;
+    }
+    let (red, blue) = if swap { (2, 0) } else { (0, 2) };
+    let plus = u32::from(mix.plus) << 16;
+    let colour = |from: u8, to: u8| {
+        ((u32::from(from) * mix.colour[0] + u32::from(to) * mix.colour[1] + plus + 32768) >> 16).min(255) as u8
+    };
+    for ((from, to), into) in from.chunks_exact(row).zip(to.chunks_exact(row)).zip(into.chunks_mut(pitch)).take(h) {
+        let pixels = from.as_chunks::<4>().0.iter().zip(to.as_chunks::<4>().0).zip(into[..row].as_chunks_mut::<4>().0);
+        for ((from, to), into) in pixels {
+            into[red] = colour(from[0], to[0]);
+            into[1] = colour(from[1], to[1]);
+            into[blue] = colour(from[2], to[2]);
+            into[3] = ((u32::from(from[3]) * mix.alpha[0] + u32::from(to[3]) * mix.alpha[1] + 32768) >> 16) as u8;
+        }
+    }
+}
+
+/// How many displays show each of a set of buffers.
+pub struct Shown(Vec<std::sync::atomic::AtomicU32>);
+
+impl Shown {
+    /// A display shows the buffer from now on, or no longer does.
+    pub fn show(&self, buffer: usize, on: bool) {
+        use std::sync::atomic::Ordering::AcqRel;
+        if let Some(shown) = self.0.get(buffer) {
+            if on {
+                shown.fetch_add(1, AcqRel);
+            } else {
+                let _ = shown.try_update(AcqRel, std::sync::atomic::Ordering::Acquire, |count| count.checked_sub(1));
+            }
+        }
+    }
+
+    fn is(&self, buffer: usize) -> bool {
+        self.0.get(buffer).is_some_and(|shown| shown.load(std::sync::atomic::Ordering::Acquire) > 0)
+    }
+}
+
+/// Which of a set of buffers may be written: each is with whoever fills and holds it, or
+/// here, and one that is here is handed out only while no display shows it. A display may
+/// still show a buffer that has come back (the picture it holds is on the glass until the
+/// next one is), and writing into it then would show as a torn picture.
+pub struct Shelf<T> {
+    free: std::sync::Mutex<Vec<(usize, T)>>,
+    shown: std::sync::Arc<Shown>,
+}
+
+impl<T> Shelf<T> {
+    /// The buffers are numbered as they come.
+    pub fn new(buffers: Vec<T>) -> Shelf<T> {
+        let shown = Shown(buffers.iter().map(|_| std::sync::atomic::AtomicU32::new(0)).collect());
+        Shelf { free: std::sync::Mutex::new(buffers.into_iter().enumerate().collect()), shown: shown.into() }
+    }
+
+    /// For the displays, to say which buffers they show.
+    pub fn shown(&self) -> &std::sync::Arc<Shown> {
+        &self.shown
+    }
+
+    fn free(&self) -> std::sync::MutexGuard<'_, Vec<(usize, T)>> {
+        self.free.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A buffer no display shows; `None` when there is none now (nobody is made to wait for
+    /// one).
+    pub fn lend(&self) -> Option<T> {
+        let mut free = self.free();
+        let at = free.iter().position(|(buffer, _)| !self.shown.is(*buffer))?;
+        Some(free.swap_remove(at).1)
+    }
+
+    /// Takes back the buffer of a number.
+    pub fn give_back(&self, buffer: usize, room: T) {
+        self.free().push((buffer, room));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_is_placed_where_the_painter_draws_it() {
+        let whole = |w: u32, h: u32| [0, 0, w << 16, h << 16];
+        let screen = [0, 0, 1920, 1080];
+        // The screen's shape: the whole video on the whole screen, whichever way it is fitted.
+        for fit in [Fit::Fill, Fit::Fit, Fit::Stretch] {
+            assert_eq!(place((1280, 720), fit, screen), Some(Placed { source: whole(1280, 720), onto: screen }));
+        }
+        // An old 4:3 video: whole between two black bars, or its middle over the whole screen,
+        // or pulled wide.
+        assert_eq!(
+            place((1440, 1080), Fit::Fit, screen),
+            Some(Placed { source: whole(1440, 1080), onto: [240, 0, 1440, 1080] })
+        );
+        assert_eq!(
+            place((1440, 1080), Fit::Fill, screen),
+            Some(Placed { source: [0, 135 << 16, 1440 << 16, 810 << 16], onto: screen })
+        );
+        assert_eq!(place((1440, 1080), Fit::Stretch, screen), Some(Placed { source: whole(1440, 1080), onto: screen }));
+        // The slide's place on a screen of another shape starts lower down.
+        assert_eq!(
+            place((1920, 1080), Fit::Fill, [0, 60, 1920, 1080]),
+            Some(Placed { source: whole(1920, 1080), onto: [0, 60, 1920, 1080] })
+        );
+        assert_eq!(place((0, 1080), Fit::Fit, screen), None);
+        assert_eq!(place((1920, 1080), Fit::Fit, [0, 0, 0, 1080]), None);
+    }
+
+    /// What the app's blend of two slides over a video gives for one colour value (see
+    /// `over_video`), in 0..=1: colours multiplied by their alphas already.
+    fn app_sum(from: (f32, f32), to: (f32, f32), weights: (f32, f32), plus: f32, video: f32) -> f32 {
+        let below = weights.0 * (1.0 - from.1) + weights.1 * (1.0 - to.1);
+        from.0 * weights.0 + to.0 * weights.1 + plus + video * below.clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn two_slides_mixed_over_a_video_plane_show_what_the_apps_blend_does() {
+        // (colour multiplied by alpha, alpha) of a pixel of each slide: clear, solid white,
+        // half-clear grey, solid dark.
+        let pixels = [(0u8, 0u8), (255, 255), (64, 128), (20, 255)];
+        // Dissolve, fade, through black (both halves), and through white.
+        let steps: [(f32, f32, f32); 7] = [
+            (1.0, 0.0, 0.0),
+            (0.75, 0.25, 0.0),
+            (0.5, 0.5, 0.0),
+            (0.0625, 0.75, 0.0),
+            (0.4, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            (0.6, 0.0, 0.4),
+        ];
+        for (from_weight, to_weight, plus) in steps {
+            let (mix, video_alpha) = over_video(from_weight, to_weight, [plus; 3]).expect("a sum of shares");
+            for from in pixels {
+                for to in pixels {
+                    let mut mixed = [0u8; 4];
+                    mix_rows(
+                        &[from.0, from.0, from.0, from.1],
+                        &[to.0, to.0, to.0, to.1],
+                        &mut mixed,
+                        Rows { w: 1, h: 1, pitch: 4, swap: false },
+                        mix,
+                    );
+                    for video in [0.0f32, 0.5, 1.0] {
+                        // The hardware: the slide plane's colour, and what its alpha leaves
+                        // of the video plane at its own alpha over black.
+                        let unit = |byte: u8| f32::from(byte) / 255.0;
+                        let shown = unit(mixed[0])
+                            + video * (f32::from(video_alpha) / f32::from(SOLID)) * (1.0 - unit(mixed[3]));
+                        let wanted = app_sum(
+                            (unit(from.0), unit(from.1)),
+                            (unit(to.0), unit(to.1)),
+                            (from_weight, to_weight),
+                            plus,
+                            video,
+                        );
+                        assert!(
+                            (shown.min(1.0) - wanted.min(1.0)).abs() <= 1.5 / 255.0,
+                            "{from:?} to {to:?} at {from_weight} + {to_weight} + {plus} over {video}: {shown} for {wanted}"
+                        );
+                    }
+                }
+            }
+        }
+        // Weights that are no shares of two pictures, or a colour added unevenly: not shown so.
+        assert_eq!(over_video(0.8, 0.8, [0.0; 3]), None);
+        assert_eq!(over_video(-0.1, 0.5, [0.0; 3]), None);
+        assert_eq!(over_video(0.5, 0.0, [0.5, 0.0, 0.0]), None);
+    }
+
+    #[test]
+    fn mixed_rows_go_into_a_buffer_with_longer_rows_and_the_other_byte_order() {
+        let from = [10u8, 20, 30, 255, 0, 0, 0, 0];
+        let to = [0u8, 0, 0, 0, 40, 50, 60, 255];
+        let (mix, _) = over_video(1.0, 0.0, [0.0; 3]).expect("the first picture whole");
+        let mut into = [9u8; 12];
+        mix_rows(&from, &to, &mut into, Rows { w: 1, h: 2, pitch: 6, swap: true }, mix);
+        assert_eq!(into, [30, 20, 10, 255, 9, 9, 0, 0, 0, 0, 9, 9]);
+        // Too small a buffer is left alone.
+        let mut short = [9u8; 7];
+        mix_rows(&from, &to, &mut short, Rows { w: 1, h: 2, pitch: 6, swap: false }, mix);
+        assert_eq!(short, [9u8; 7]);
+    }
+
+    #[test]
+    fn a_buffer_a_display_shows_is_not_lent_and_nobody_waits_for_one() {
+        let shelf = Shelf::new(vec!['a', 'b']);
+        let (first, second) = (shelf.lend().expect("one is free"), shelf.lend().expect("the other is free"));
+        assert_eq!((first, second), ('a', 'b'));
+        assert!(shelf.lend().is_none(), "both are out: none, at once");
+        // The first goes on the display and comes back from the video: still on the glass.
+        shelf.shown().show(0, true);
+        shelf.give_back(0, first);
+        assert!(shelf.lend().is_none(), "the one on the display is not written into");
+        // The second comes back unshown: it is the one lent.
+        shelf.give_back(1, second);
+        assert_eq!(shelf.lend(), Some('b'));
+        // Two displays show the first; it is free when both have let it go, and letting go
+        // once too often changes nothing.
+        shelf.shown().show(0, true);
+        shelf.shown().show(0, false);
+        assert!(shelf.lend().is_none());
+        shelf.shown().show(0, false);
+        shelf.shown().show(0, false);
+        assert_eq!(shelf.lend(), Some('a'));
+    }
 
     fn mode(w: u32, h: u32, refresh: u32) -> ModeFacts {
         ModeFacts { w, h, refresh, preferred: false, interlaced: false }

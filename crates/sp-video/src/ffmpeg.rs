@@ -1287,10 +1287,19 @@ impl Slot {
         }
     }
 
-    /// Room for a picture of `len` bytes: a picture's that has been shown, or new.
-    fn room(&mut self, len: usize) -> Room {
-        self.lent = None;
-        self.spare.take().filter(|spare| spare.len() == len).unwrap_or_else(|| Room::of(len))
+    /// Room for a picture of `len` bytes: a picture's that has been shown, or new (`planes`:
+    /// for a picture that comes as planes, which may be read into lent memory).
+    fn room(&mut self, len: usize, planes: bool) -> Room {
+        // Lent memory that holds the picture last lent is the display's own, and the display
+        // may show it still: it is left as it is, and stays the picture to lend again.
+        let shown = self.lent.is_some() && self.spare.as_ref().is_some_and(|spare| spare.lent().is_some());
+        if !shown {
+            self.lent = None;
+            if let Some(spare) = self.spare.take().filter(|spare| spare.len() == len) {
+                return spare;
+            }
+        }
+        if planes { Room::for_planes(len) } else { Room::of(len) }
     }
 }
 
@@ -1318,7 +1327,7 @@ impl Frames {
             None => show(Lending::Rows(&crate::Lent::rgba(width, height, &decoded.bytes))),
             Some(colours) => {
                 let (luma, chroma) = decoded.bytes.split_at_checked(width as usize * height as usize)?;
-                show(Lending::Planes(&Planes { width, height, luma, chroma, colours }))
+                show(Lending::Planes(&Planes { width, height, luma, chroma, colours, room: decoded.bytes.lent() }))
             }
         };
         if let Ok(mut slot) = self.slot.lock() {
@@ -1621,7 +1630,8 @@ impl Direct {
         run.threads.push(std::thread::spawn(move || {
             let mut shown: u64 = 0;
             loop {
-                let mut bytes = slot.lock().map_or_else(|_| Room::of(frame_len), |mut slot| slot.room(frame_len));
+                let mut bytes =
+                    slot.lock().map_or_else(|_| Room::of(frame_len), |mut slot| slot.room(frame_len, planes.is_some()));
                 if out.read_exact(&mut bytes).is_err() {
                     if shown == 0 && !stop_v.load(Ordering::Relaxed) {
                         // FFmpeg has stopped, so what it said is all read in a moment.
@@ -2448,7 +2458,7 @@ mod tests {
         let frames = Frames { slot: Arc::default(), pace: Arc::default() };
         let put = |fill: u8, at: f64| {
             let mut slot = frames.slot.lock().unwrap();
-            let mut bytes = slot.room(8);
+            let mut bytes = slot.room(8, false);
             bytes.fill(fill);
             slot.put(Decoded { width: 2, height: 1, bytes, planes: None, at, due: Instant::now() });
         };
@@ -2472,7 +2482,7 @@ mod tests {
         assert_eq!(taken(), Some(vec![8; 8]));
         // Its room filled by the decoder (the video plays on): the old picture is gone, and
         // nothing stale is lent in place of the one being decoded.
-        let filling = frames.slot.lock().unwrap().room(8);
+        let filling = frames.slot.lock().unwrap().room(8, false);
         frames.lend_again();
         assert_eq!(taken(), None);
         drop(filling);

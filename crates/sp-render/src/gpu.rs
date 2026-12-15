@@ -99,13 +99,25 @@ impl Swizzle {
     }
 }
 
-/// A whole, solid picture as the processor's painter painted it: rows of four bytes a pixel
-/// (red, green, blue, then alpha, which is solid throughout), with no padding. Copies share
-/// the one allocation.
+/// A picture as the processor's painter painted it: rows of four bytes a pixel (red, green,
+/// blue, then alpha), with no padding. A whole picture is solid throughout; a slide's own
+/// part ([`Painter::over_pixels`]) is clear where what lies below it shows, each colour value
+/// multiplied by its alpha. Copies share the one allocation.
 #[derive(Clone)]
 pub struct Pixels(Arc<vello_cpu::Pixmap>);
 
 impl Pixels {
+    /// A picture from its bytes, for one put together outside the painter; `None` when they
+    /// are not a picture of this size.
+    pub fn from_bytes(bytes: &[u8], w: u16, h: u16) -> Option<Pixels> {
+        if bytes.len() != usize::from(w) * usize::from(h) * 4 {
+            return None;
+        }
+        let mut pixmap = vello_cpu::Pixmap::new(w, h);
+        pixmap.data_as_u8_slice_mut().copy_from_slice(bytes);
+        Some(Pixels(Arc::new(pixmap)))
+    }
+
     pub fn bytes(&self) -> &[u8] {
         self.0.data_as_u8_slice()
     }
@@ -670,6 +682,25 @@ impl Painter {
         if moving.picture.image.format != PixelOrder::Rgba.format() {
             return false;
         }
+        // A painter that paints on the processor turns the planes into colours there, draws the
+        // picture from those pixels, and sends them to the texture as `show_rows` does: nothing
+        // of it waits for the GPU's pass.
+        if self.processor.is_some() {
+            let (width, height) = (planes.width, planes.height);
+            if (moving.texture.width(), moving.texture.height()) != (width, height) {
+                return false;
+            }
+            let Some(pixels) = crate::cpu::pixmap_of_planes(planes) else { return false };
+            queue.write_texture(
+                moving.texture.as_image_copy(),
+                pixels.data_as_u8_slice(),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+            self.renderer.mark_override_image_dirty(&moving.picture.image);
+            self.moved(&moving.picture.image, Some(pixels));
+            return true;
+        }
         let to_colours = self.to_colours.get_or_insert_with(|| ToColours::new(device));
         if !to_colours.convert(device, queue, planes, &moving.texture) {
             return false;
@@ -976,9 +1007,17 @@ impl Painter {
     /// The pixels of a fade's side kept whole, when it was painted on the processor: what a
     /// screen shown on the display hardware's planes puts on a plane of its own.
     pub fn side_pixels(&self, side: &CachedSide) -> Option<Pixels> {
-        if side.is_split() {
-            return None;
-        }
+        if side.is_split() { None } else { self.kept_pixels(side) }
+    }
+
+    /// The pixels of the slide's own part of a side kept in two parts
+    /// ([`Painter::cache_split`]), when it was painted on the processor: what a screen shown
+    /// on the display hardware's planes puts on the plane above a video's.
+    pub fn over_pixels(&self, side: &CachedSide) -> Option<Pixels> {
+        if side.is_split() { self.kept_pixels(side) } else { None }
+    }
+
+    fn kept_pixels(&self, side: &CachedSide) -> Option<Pixels> {
         let id = side.picture.picture.image.data.id();
         let kept = self.moving.iter().find(|kept| kept.image.data.id() == id)?;
         Some(Pixels(kept.pixels.clone()?))

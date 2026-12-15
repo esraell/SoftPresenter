@@ -19,7 +19,7 @@
 
 use std::cell::Cell;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use sp_model::Uuid;
@@ -45,6 +45,59 @@ pub(crate) fn wanted(screens_only: bool, quiet: bool) -> bool {
 
 /// The displays connected to the card, as last found, and whether the app has yet to hear.
 type Found = Arc<Mutex<(Vec<sp_kms::Display>, bool)>>;
+
+/// How many of the card's buffers videos' pictures are read into: one being read into, one
+/// waiting to be shown, the one on the display, the one that was until the display says it
+/// has changed, and one to spare.
+const VIDEO_ROOMS: usize = 5;
+
+/// The card's memory for videos' pictures: FFmpeg's bytes are read straight into a buffer a
+/// display then shows as it is, on a plane below the slide's (`output/planes.rs`). Made once,
+/// when the first screen is put on a display, and used for every video until the app ends.
+pub(crate) struct VideoRooms {
+    shelf: sp_kms::plan::Shelf<Box<dyn sp_video::LentRoom>>,
+    buffers: Vec<sp_kms::VideoBuffer>,
+    /// How many bytes each holds.
+    len: usize,
+}
+
+static VIDEO: OnceLock<Option<VideoRooms>> = OnceLock::new();
+
+/// The card's memory for videos' pictures, once a screen is on a display and it could be made.
+pub(crate) fn video_rooms() -> Option<&'static VideoRooms> {
+    VIDEO.get()?.as_ref()
+}
+
+impl VideoRooms {
+    /// What a screen is told of the room of a number to show its picture: which buffer it is,
+    /// and where the screen says that it shows it.
+    pub(crate) fn shown(&self, number: usize) -> Option<(sp_kms::VideoBuffer, &Arc<sp_kms::plan::Shown>)> {
+        Some((*self.buffers.get(number)?, self.shelf.shown()))
+    }
+}
+
+struct VideoRoom(sp_kms::Room);
+
+impl sp_video::LentRoom for VideoRoom {
+    fn bytes(&self) -> &[u8] {
+        self.0.bytes()
+    }
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        self.0.bytes_mut()
+    }
+    fn number(&self) -> usize {
+        self.0.buffer().index()
+    }
+}
+
+impl sp_video::Lender for &'static VideoRooms {
+    fn lend(&self, len: usize) -> Option<Box<dyn sp_video::LentRoom>> {
+        if len > self.len { None } else { self.shelf.lend() }
+    }
+    fn take_back(&self, room: Box<dyn sp_video::LentRoom>) {
+        self.shelf.give_back(room.number(), room);
+    }
+}
 
 /// The graphics card's displays, and the screens shown on them.
 pub(crate) struct Planes {
@@ -83,6 +136,40 @@ impl Planes {
             trouble: applog::Lasting::default(),
             windowed: String::new(),
         })
+    }
+
+    /// Has videos' pictures read into the card's own memory from now on (see [`VideoRooms`]):
+    /// called when a screen is put on a display. The memory is of the first such display's
+    /// size, so a video up to that size fits; where the card can't give it, and for a larger
+    /// video, pictures are read into ordinary memory and painted, as before.
+    fn lend_video_rooms(&self, (w, h): (u32, u32)) {
+        VIDEO.get_or_init(|| match self.card.video_rooms((w, h), VIDEO_ROOMS) {
+            Ok(rooms) => {
+                let len = rooms.first().map_or(0, |room| room.bytes().len());
+                let buffers = rooms.iter().map(sp_kms::Room::buffer).collect();
+                let boxed: Vec<Box<dyn sp_video::LentRoom>> =
+                    rooms.into_iter().map(|room| Box::new(VideoRoom(room)) as Box<dyn sp_video::LentRoom>).collect();
+                applog::event(
+                    "screens",
+                    &format!(
+                        "Videos' pictures are read into the display's own memory from now on: {VIDEO_ROOMS} buffers \
+                             for pictures of up to {w} x {h}, {} MB in all",
+                        (len * VIDEO_ROOMS) >> 20
+                    ),
+                );
+                Some(VideoRooms { shelf: sp_kms::plan::Shelf::new(boxed), buffers, len })
+            }
+            Err(e) => {
+                applog::event(
+                    "screens",
+                    &format!("Videos' pictures are painted, not shown from the display's own memory ({e})."),
+                );
+                None
+            }
+        });
+        if let Some(rooms) = video_rooms() {
+            sp_video::lend_planes_from(Arc::new(rooms));
+        }
     }
 
     /// Whether the displays have changed since this was last asked.
@@ -150,6 +237,7 @@ impl Planes {
             }
             match sp_kms::Screen::open(&self.card, display) {
                 Ok(screen) => {
+                    self.lend_video_rooms((display.w, display.h));
                     media::note_screen(display.w, display.h);
                     applog::event(
                         "screens",

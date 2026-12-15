@@ -182,6 +182,29 @@ pub(crate) fn pixmap_of_rows(
     Some(Arc::new(Pixmap::from_parts_with_opacity(ready, w, h, clear)))
 }
 
+/// A video's picture in two planes as the processor's painter draws it: every pixel turned
+/// into red, green and blue as the GPU's pass turns it (`yuv.rs`). `None` for a picture larger
+/// than it can hold, or planes without their bytes.
+pub(crate) fn pixmap_of_planes(planes: &crate::YuvPlanes<'_>) -> Option<Arc<Pixmap>> {
+    let (Ok(w), Ok(h)) = (u16::try_from(planes.width), u16::try_from(planes.height)) else { return None };
+    if !planes.hold() {
+        return None;
+    }
+    let (wide, whole) = (usize::from(w), planes.colours.whole());
+    let mut ready: Vec<PremulRgba8> = Vec::with_capacity(wide * usize::from(h));
+    for (row, luma) in planes.luma.chunks(planes.luma_row).take(usize::from(h)).enumerate() {
+        let colours = planes.chroma[(row / 2) * planes.chroma_row..][..wide.div_ceil(2) * 2].as_chunks::<2>().0;
+        for (pair, &[cb, cr]) in luma[..wide].chunks(2).zip(colours) {
+            let colour = whole.of_colour(cb, cr);
+            ready.extend(pair.iter().map(|&y| {
+                let [r, g, b] = whole.rgb(y, colour);
+                PremulRgba8 { r, g, b, a: 255 }
+            }));
+        }
+    }
+    Some(Arc::new(Pixmap::from_parts_with_opacity(ready, w, h, false)))
+}
+
 /// One pixel as the processor's painter takes it: red first, and premultiplied.
 #[inline]
 fn ready_pixel(pixel: [u8; 4], blue_first: bool, straight: bool, clear: &mut bool) -> PremulRgba8 {

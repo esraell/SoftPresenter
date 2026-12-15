@@ -3313,10 +3313,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   and one plugged in or out is noticed at once. Where the slides are painted on the processor,
   as on a Raspberry Pi, a slide goes to the display with one copy and nothing on the GPU, and a
   dissolve or a fade through black between two slides is the display mixing two pictures at
-  each refresh. Anything the planes can't show that way (a see-through screen or a key, a fade
-  through white, two slides fading over a playing video, slides painted on the GPU) is painted
+  each refresh. A video behind a slide is read from FFmpeg straight into the display's own
+  memory (five buffers, made once and used for every video) and shown from there on a plane of
+  its own, scaled and turned into colours by the display hardware, with the slide's words on
+  the plane over it: a new picture of the video changes which buffer is shown and touches no
+  pixel, and a new slide or a dissolve between two slides changes only the upper plane. That
+  holds for a video up to the display's size, alone on black behind the slide, in BT.601,
+  BT.709 or BT.2020 colours. A phone page's preview of such a screen is a small still put
+  together from the video and the slide, twice a second at most. Anything the planes can't show
+  that way (a see-through screen or a key, a fade through white, the fade in which a video
+  starts or stops, a video over a picture or a colour, slides painted on the GPU) is painted
   as for a window and then handed to the display whole, so the picture is the same; the log
-  says which, once for each reason. A screen that is switched off stays black on its display,
+  says which, once for each reason, and when a video goes onto its plane and leaves it. A screen that is switched off stays black on its display,
   which keeps its signal. A screen set to a window, or with no display to fill, isn't shown, and
   the log says so.
   `SOFTPRESENTER_PLANES=off` goes back to windows. See
