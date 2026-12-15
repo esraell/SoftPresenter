@@ -12,8 +12,9 @@
 //! the side of a fade that starts from it).
 //!
 //! What is kept: every picture the drawing now waited for asked for, and every one asked for
-//! ahead (the next slide's), until the asker asks anew ([`Worker::anew`]), however many and
-//! however large they are: a drawing that waits for its pictures must find them all. Beyond
+//! ahead (the next slide's), until the asker has asked anew twice ([`Worker::anew`]) without
+//! asking for it, however many and however large they are: a drawing that waits for its
+//! pictures must find them all, also while the asker is part way through asking again. Beyond
 //! those, a few pictures used lately (`MOST_KEPT`, `MOST_KEPT_BYTES`), but none of a scene
 //! drawn with a moving picture: a playing video's next picture makes it another scene, and
 //! thirty of those a second would push out the pictures that are wanted again.
@@ -153,7 +154,8 @@ struct Job {
 }
 
 /// When a picture was last asked for: in which asking for a drawing waited for now, and in
-/// which asking ahead (0 for never). It is wanted while either is the asker's newest.
+/// which asking ahead (0 for never). A scene waiting to be painted is wanted while either is
+/// the asker's newest; a finished picture is kept one asking longer.
 #[derive(Clone, Copy, Default)]
 struct Asked {
     now: u64,
@@ -163,6 +165,15 @@ struct Asked {
 impl Asked {
     fn wanted(self, newest: Asked) -> bool {
         self.now == newest.now || self.ahead == newest.ahead
+    }
+
+    /// True for a finished picture asked for in the newest asking or the one before. The
+    /// thread may finish a picture while the asker is part way through asking anew: what it
+    /// asked for last time and has not yet come to this time must not be let go in between,
+    /// or it would be painted twice.
+    fn kept(self, newest: Asked) -> bool {
+        let lately = |asked: u64, newest: u64| asked != 0 && asked + 1 >= newest;
+        lately(self.now, newest.now) || lately(self.ahead, newest.ahead)
     }
 
     fn again(&mut self, ahead: bool, newest: Asked) {
@@ -271,7 +282,7 @@ impl Worker {
     /// picture is finished already (or it is known not to be paintable here), false when it is
     /// now being painted or waiting to be, in which case `wake` is called when it is finished.
     /// `scene` is only called for a scene not yet asked for. The picture is kept until the
-    /// asker asks anew without asking for it.
+    /// asker has asked anew twice without asking for it.
     pub(crate) fn ask(
         &self,
         key: Key,
@@ -342,14 +353,13 @@ fn keep(state: &mut State, key: Key, painted: Result<Arc<Painted>, NotDrawn>, mu
         asked = Asked { now: asked.now.max(before.asked.now), ahead: asked.ahead.max(before.asked.ahead) };
     }
     // A picture of what moves is for now only: once nobody asks for it, it goes.
-    state.kept.retain(|kept| kept.key != key && (!kept.key.moves || kept.asked.wanted(newest)));
+    state.kept.retain(|kept| kept.key != key && (!kept.key.moves || kept.asked.kept(newest)));
     state.kept.push(Kept { key, painted, used, asked });
     let bytes = |kept: &[Kept]| -> usize {
         kept.iter().map(|kept| kept.painted.as_ref().map_or(0, |painted| painted.bytes_held())).sum()
     };
     while state.kept.len() > MOST_KEPT || bytes(&state.kept) > MOST_KEPT_BYTES {
-        let spare =
-            (0..state.kept.len()).filter(|&at| !state.kept[at].asked.wanted(newest) && state.kept[at].key != key);
+        let spare = (0..state.kept.len()).filter(|&at| !state.kept[at].asked.kept(newest) && state.kept[at].key != key);
         let Some(oldest) = spare.min_by_key(|&at| state.kept[at].used) else { break };
         state.kept.swap_remove(oldest);
     }
@@ -524,10 +534,20 @@ mod tests {
         (worker, wakes)
     }
 
-    /// Everything one drawing asks for is kept until the asker asks anew, however many
-    /// pictures that is: a drawing that waits for its pictures finds them all (a fade's two
-    /// sides in every window and the preview). Once another drawing is asked for, only a few
-    /// are kept.
+    /// Waits until a scene's picture is finished. (After a round in which several were
+    /// finished between two looks, wakes for the earlier ones are still to be read, so one
+    /// wake does not say that this one is finished.)
+    fn until_finished(worker: &Worker, wakes: &mpsc::Receiver<()>, key: Key) {
+        while worker.finished(key).is_none() {
+            wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
+        }
+    }
+
+    /// Everything one drawing asks for is kept while the asker keeps asking for it, however
+    /// many pictures that is: a drawing that waits for its pictures finds them all (a fade's
+    /// two sides in every window and the preview), and each is painted once although the
+    /// thread finishes pictures while the asker is part way through asking again. Once other
+    /// drawings are asked for, only a few are kept.
     #[test]
     fn what_a_drawing_asks_for_is_kept_until_another_is_asked_for() {
         let (worker, wakes) = worker();
@@ -551,17 +571,25 @@ mod tests {
         let next_key = key_of(&next, 64, 48, false, &[]);
         worker.anew(true);
         assert!(!worker.ask(next_key, (64, 48, false), true, || (next.clone(), Vec::new())));
-        wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
+        until_finished(&worker, &wakes, next_key);
         assert!(keys.iter().all(|key| worker.finished(*key).is_some()));
-        // Another drawing: what the one before asked for is kept only as far as there is room,
-        // and the one asked for ahead still is.
+        // Another drawing, asked for twice: what the one before it asked for is kept only as
+        // far as there is room, and the one asked for ahead still is.
         let other = square(98, 10.0);
         let other_key = key_of(&other, 64, 48, false, &[]);
         worker.anew(false);
         assert!(!worker.ask(other_key, (64, 48, false), false, || (other.clone(), Vec::new())));
-        wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
-        assert_eq!(keys.iter().filter(|key| worker.finished(**key).is_some()).count(), MOST_KEPT - 2);
+        until_finished(&worker, &wakes, other_key);
+        assert!(keys.iter().all(|key| worker.finished(*key).is_some()), "kept one asking longer");
+        let another = square(97, 10.0);
+        let another_key = key_of(&another, 64, 48, false, &[]);
+        worker.anew(false);
+        assert!(worker.ask(other_key, (64, 48, false), false, || unreachable!("kept")));
+        assert!(!worker.ask(another_key, (64, 48, false), false, || (another.clone(), Vec::new())));
+        until_finished(&worker, &wakes, another_key);
+        assert_eq!(keys.iter().filter(|key| worker.finished(**key).is_some()).count(), MOST_KEPT - 3);
         assert!(worker.finished(next_key).is_some() && worker.finished(other_key).is_some());
+        assert!(worker.finished(another_key).is_some());
     }
 
     /// A playing video's pictures do not push out what is wanted again: the picture of a scene

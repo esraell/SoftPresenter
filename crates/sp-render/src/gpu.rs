@@ -338,14 +338,15 @@ impl Painter {
     /// the same things. A scene drawn with a moving picture is another once new pixels are
     /// sent to that picture.
     ///
-    /// The finished picture is kept until [`Painter::prepare_anew`] is called and it is not
-    /// asked for again after: call that before asking for the pictures of each drawing.
+    /// The finished picture is kept until [`Painter::prepare_anew`] has been called twice
+    /// without it being asked for again: call that before asking for the pictures of each
+    /// drawing.
     pub fn prepare(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool) -> bool {
         self.prepare_for(scene, w, h, see_through, false)
     }
 
     /// As [`Painter::prepare`], for a picture that is not waited for now (the next slide's):
-    /// kept until `prepare_anew(true)` is called and it is not asked for again after.
+    /// kept until `prepare_anew(true)` has been called twice without it being asked for again.
     pub fn prepare_ahead(&mut self, scene: &Scene, w: u32, h: u32, see_through: bool) -> bool {
         self.prepare_for(scene, w, h, see_through, true)
     }
