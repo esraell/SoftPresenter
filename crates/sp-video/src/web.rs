@@ -409,6 +409,30 @@ pub(crate) fn resource_allowed(address: &str, opening: Opening) -> bool {
         })
 }
 
+/// Said when a page from outside would load without the guard that keeps it off this
+/// computer's and the local network's addresses.
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) const UNGUARDED: &str =
+    "Web pages from the internet are unavailable because SoftPresenter couldn't keep them away from this computer and its network.";
+
+/// WebView2's browser switches. With a proxy, every connection goes through it: this
+/// computer's own names and addresses too (Chromium otherwise sends loopback, link-local and
+/// unspecified addresses straight; `<-loopback>` takes those rules away), WebRTC sends no UDP
+/// of its own (only connections through the proxy), and QUIC, which the proxy can't carry, is
+/// off.
+#[cfg(any(windows, test))]
+pub(crate) fn browser_arguments(proxy: Option<&str>) -> String {
+    // Composition has no window for native occlusion to track; IsVisible still rests a view.
+    let mut arguments = "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion".to_owned();
+    if let Some(proxy) = proxy {
+        arguments.push_str(&format!(
+            " --proxy-server={proxy} --proxy-bypass-list=<-loopback> \
+             --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic"
+        ));
+    }
+    arguments
+}
+
 /// A name the web block's probe gives an address, in a test copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TestHost {
@@ -745,6 +769,20 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn webview2_goes_through_the_proxy_with_nothing_left_out() {
+        assert_eq!(
+            browser_arguments(None),
+            "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion"
+        );
+        assert_eq!(
+            browser_arguments(Some("http://127.0.0.1:4321")),
+            "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion \
+             --proxy-server=http://127.0.0.1:4321 --proxy-bypass-list=<-loopback> \
+             --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic"
+        );
+    }
 
     #[test]
     fn the_probes_names_are_made_up_names_only() {

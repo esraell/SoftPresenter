@@ -1,13 +1,13 @@
 //! WebKitGTK draws into a GTK3 offscreen window. Its snapshots keep the alpha channel so
 //! captions can sit over a slide. Winit services GTK and WebKit on the app's main thread.
 //!
-//! What a page may reach is kept by its web context's proxy, once it has one: every connection
-//! the page makes goes through it, with no host left out, not even this computer's own. Until a
-//! page has one (or when it can't start), the page may never be Outside: a page opened outside
-//! loads nothing, and a page opened on this computer or the local network can't leave it. The
-//! navigation policy checks where the page and its frames go as well. No page opens a window:
-//! printing, choosing a file or a colour, dialogs, menus, full screen, notifications and
-//! permissions are all answered here.
+//! What a page may reach is kept by its own proxy (`web_proxy`): every connection the page's web
+//! context makes goes through it, with no host left out, not even this computer's own, and the
+//! proxy follows the page's privilege. When the proxy can't start or can't be set, the page may
+//! never be Outside: a page opened outside loads nothing, and a page opened on this computer or
+//! the local network can't leave it. The navigation policy checks where the page and its frames
+//! go as well. No page opens a window: printing, choosing a file or a colour, dialogs, menus,
+//! full screen, notifications and permissions are all answered here.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -25,7 +25,8 @@ use webkit2gtk::*;
 use webkit2gtk::SettingsExt as _;
 
 use crate::Frame;
-use crate::web::{GIVE_UP, Loading, Opening, WebFrames, cairo_frame, host, navigation_allowed};
+use crate::web::{GIVE_UP, Loading, Opening, UNGUARDED, WebFrames, cairo_frame, host, navigation_allowed};
+use crate::web_proxy::{Privilege, Proxy};
 
 pub(super) static RULE_FAILURE_LOGGER: OnceLock<fn(&str)> = OnceLock::new();
 
@@ -37,13 +38,11 @@ fn problem(message: &str) {
     }
 }
 
-/// Said when a page from outside would load without the guard that keeps it off this
-/// computer's and the local network's addresses.
-const UNGUARDED: &str =
-    "Web pages from the internet are unavailable because SoftPresenter couldn't keep them away from this computer and its network.";
 
 struct Guard {
     opening: Cell<Opening>,
+    /// What the page's proxy lets it reach: the page's opening, always.
+    privilege: Privilege,
     /// Whether the page's connections go through its proxy. Without it the page may never be
     /// Outside.
     proxied: bool,
@@ -53,15 +52,15 @@ struct Guard {
 impl Guard {
     fn goes(&self, uri: &str, main: bool) -> bool {
         let before = self.opening.get();
-        if !navigation_allowed(uri, main, &self.opening) {
-            return false;
-        }
-        if self.opening.get() == Opening::Outside && !self.proxied {
+        let mut allowed = navigation_allowed(uri, main, &self.opening);
+        if allowed && self.opening.get() == Opening::Outside && !self.proxied {
             // Nothing keeps an outside page off local addresses: it doesn't load.
             self.opening.set(before);
-            return false;
+            allowed = false;
         }
-        true
+        // The proxy takes the privilege the page has now before anything else goes out.
+        self.privilege.set(self.opening.get());
+        allowed
     }
 
     fn watch(self: &Rc<Self>, view: &WebView) {
@@ -198,6 +197,8 @@ pub(super) struct Page {
     asked: Rc<Cell<Option<Instant>>>,
     cancel: Cancellable,
     size: (u32, u32),
+    /// Dropped after the page, so the page never connects without it.
+    _proxy: Option<Proxy>,
 }
 
 impl Page {
@@ -205,16 +206,36 @@ impl Page {
         let url =
             url::Url::parse(address).map_err(|_| format!("The web address for {} couldn't be read.", host(address)))?;
         let opening = Opening::confirmed(address, url.host_str().unwrap_or_default());
-        let proxied = false;
-        if opening == Opening::Outside && !proxied {
+        let unguarded = || {
             problem(&format!("{UNGUARDED} ({})", host(address)));
-            return Err(UNGUARDED.to_owned());
+            Err(UNGUARDED.to_owned())
+        };
+        let privilege = Privilege::new(opening);
+        let proxy = Proxy::start(privilege.clone(), problem)
+            .map_err(|error| problem(&format!("A web page's proxy couldn't start: {error}")))
+            .ok();
+        if opening == Opening::Outside && proxy.is_none() {
+            return unguarded();
         }
         ::gtk::init().map_err(|error| format!("WebKitGTK couldn't start: {error}"))?;
         check_sandbox()?;
 
         let context = WebContext::new_ephemeral();
         context.set_sandbox_enabled(true);
+        let proxied = match (&proxy, context.website_data_manager()) {
+            (Some(proxy), Some(manager)) => {
+                // No host is left out, so this computer's own names and addresses go through it too.
+                manager.set_network_proxy_settings(
+                    NetworkProxyMode::Custom,
+                    Some(&mut NetworkProxySettings::new(Some(proxy.address().as_str()), &[])),
+                );
+                true
+            }
+            _ => false,
+        };
+        if opening == Opening::Outside && !proxied {
+            return unguarded();
+        }
         context.connect_download_started(|_, download| download.cancel());
         // Testing aid: SOFTPRESENTER_WEB_TEST_CERTIFICATE (test copies only) is the web block
         // probe's certificate, trusted for the probe's own made-up names and no others.
@@ -241,7 +262,8 @@ impl Page {
         settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
         let view = WebView::builder().web_context(&context).settings(&settings).build();
         view.set_background_color(&RGBA::new(0.0, 0.0, 0.0, 0.0));
-        let guard = Rc::new(Guard { opening: Cell::new(opening), proxied, loading: Cell::new(Loading::Loading) });
+        let guard =
+            Rc::new(Guard { opening: Cell::new(opening), privilege, proxied, loading: Cell::new(Loading::Loading) });
         guard.watch(&view);
 
         let window = ::gtk::OffscreenWindow::new();
@@ -251,7 +273,16 @@ impl Page {
         let cancel = Cancellable::new();
         view.load_uri(url.as_str());
 
-        Ok(Self { window, view, guard, frames, asked: Rc::new(Cell::new(None)), cancel, size: (width, height) })
+        Ok(Self {
+            window,
+            view,
+            guard,
+            frames,
+            asked: Rc::new(Cell::new(None)),
+            cancel,
+            size: (width, height),
+            _proxy: proxy.filter(|_| proxied),
+        })
     }
 
     pub fn set_shown(&self, shown: bool) {

@@ -1,5 +1,12 @@
 //! WebView2 renders into a detached Windows Composition visual. Windows Graphics Capture
 //! supplies its BGRA textures. All COM calls and D3D11 readbacks run on the app's STA.
+//!
+//! What a page may reach is kept by a proxy (`web_proxy`) every connection of its browser goes
+//! through, this computer's own names and addresses included. Outside pages share one browser
+//! whose proxy keeps them all outside. A page opened on this computer or the local network gets
+//! a browser of its own (its own process and user data folder, since the proxy is a switch of
+//! the browser's command line), whose proxy follows that page's privilege. When the proxy can't
+//! start, a page may never be outside. The navigation and request filters check as well.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, c_void};
@@ -37,11 +44,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Error, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Result, s, w};
 use windows_numerics::Vector2;
 
-use crate::web::{Loading, Opening, WebFrames, host, navigation_allowed, resource_allowed};
+use crate::web::{
+    Loading, Opening, UNGUARDED, WebFrames, browser_arguments, host, navigation_allowed, resource_allowed,
+};
+use crate::web_proxy::{Privilege, Proxy};
 
 const UNAVAILABLE: &str = "Web pages on slides need the Microsoft Edge WebView2 Runtime on this computer.";
 const UPDATE: &str = "Web pages on slides need Microsoft Edge WebView2 Runtime version 131 or newer.";
 const START_FAILED: &str = "Web pages on slides are unavailable because WebView2 couldn't start.";
+/// Under the data folder: the user data folders of the browsers of pages opened locally, one
+/// each, emptied when the app starts its first page and when it quits.
+const LOCAL_FOLDER: &str = "WebView2 local";
 // Includes the filters for every request source (including service workers), the
 // external URI scheme event, and the memory target for a resting view.
 const MIN_RUNTIME_MAJOR: u32 = 131;
@@ -265,8 +278,20 @@ fn engine() -> std::result::Result<Rc<Engine>, &'static str> {
     })
 }
 
-struct Engine {
+/// A WebView2 environment: its own browser process and user data folder, and the proxy every
+/// connection of its pages goes through.
+struct Browser {
     environment: RefCell<Option<Result<ICoreWebView2Environment>>>,
+    /// What the proxy lets the pages reach.
+    privilege: Privilege,
+    proxy: Option<Proxy>,
+}
+
+struct Engine {
+    /// The browser all outside pages share, once one has opened.
+    outside: RefCell<Option<Rc<Browser>>>,
+    data: PathBuf,
+    next_local: Cell<u64>,
     pending: Cell<usize>,
     closing: Cell<bool>,
     processes: RefCell<Vec<(u32, BrowserProcess)>>,
@@ -298,9 +323,13 @@ impl Engine {
         if !GraphicsCaptureSession::IsSupported()? {
             return Err(Error::new(E_FAIL, "Windows Graphics Capture isn't available"));
         }
-        let engine = Rc::new(Self {
-            environment: RefCell::new(None),
-            pending: Cell::new(1),
+        // Browsers of local pages from an earlier run aren't needed again.
+        let _ = std::fs::remove_dir_all(checked.data.join(LOCAL_FOLDER));
+        Ok(Rc::new(Self {
+            outside: RefCell::new(None),
+            data: checked.data,
+            next_local: Cell::new(0),
+            pending: Cell::new(0),
             closing: Cell::new(false),
             processes: RefCell::new(Vec::new()),
             next_profile: Cell::new(0),
@@ -311,23 +340,53 @@ impl Engine {
             _apartment: apartment,
             loader: checked.loader,
             quiet: checked.quiet,
-        });
-        let folder = checked.data.join("WebView2");
-        std::fs::create_dir_all(&folder).map_err(|error| Error::new(E_FAIL, error.to_string()))?;
+        }))
+    }
+
+    /// The browser for a page: outside pages share one, a page opened locally gets its own.
+    fn browser(self: &Rc<Self>, opening: Opening) -> std::result::Result<Rc<Browser>, &'static str> {
+        if opening == Opening::Outside
+            && let Some(browser) = self.outside.borrow().clone()
+        {
+            return Ok(browser);
+        }
+        let folder = if opening == Opening::Outside {
+            self.data.join("WebView2")
+        } else {
+            let index = self.next_local.get();
+            self.next_local.set(index + 1);
+            self.data.join(LOCAL_FOLDER).join(index.to_string())
+        };
+        let privilege = Privilege::new(opening);
+        let proxy = Proxy::start(privilege.clone(), log)
+            .map_err(|error| log(&format!("A web page's proxy couldn't start: {error}")))
+            .ok();
+        if opening == Opening::Outside && proxy.is_none() {
+            return Err(UNGUARDED);
+        }
+        let browser = Rc::new(Browser { environment: RefCell::new(None), privilege, proxy });
+        if let Err(error) = self.start_browser(&browser, &folder) {
+            log(&format!("WebView2 couldn't start a browser: {error}"));
+            return Err(START_FAILED);
+        }
+        if opening == Opening::Outside {
+            self.outside.replace(Some(browser.clone()));
+        }
+        Ok(browser)
+    }
+
+    fn start_browser(self: &Rc<Self>, browser: &Rc<Browser>, folder: &std::path::Path) -> Result<()> {
+        std::fs::create_dir_all(folder).map_err(|error| Error::new(E_FAIL, error.to_string()))?;
         let folder = std::path::absolute(folder).map_err(|error| Error::new(E_FAIL, error.to_string()))?;
         let folder = wide(folder.as_os_str());
         let options = CoreWebView2EnvironmentOptions::default();
-        // SAFETY: this options object has not yet been passed to WebView2. Composition has
-        // no window for native occlusion to track. IsVisible still controls resting views.
-        unsafe {
-            options.set_additional_browser_arguments(
-                "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion".into(),
-            );
-        }
+        let proxy = browser.proxy.as_ref().map(Proxy::address);
+        // SAFETY: this options object has not yet been passed to WebView2.
+        unsafe { options.set_additional_browser_arguments(browser_arguments(proxy.as_deref())) };
         let options: ICoreWebView2EnvironmentOptions = options.into();
-        let keep = engine.clone();
+        let (keep, engine) = (browser.clone(), self.clone());
         let done = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |status, environment| {
-            keep.pending.set(keep.pending.get() - 1);
+            engine.pending.set(engine.pending.get() - 1);
             let result = status.and_then(|()| environment.ok_or_else(|| Error::from_hresult(E_POINTER)));
             if let Err(error) = &result {
                 log(&format!("WebView2 couldn't create its browser environment: {error}"));
@@ -335,12 +394,16 @@ impl Engine {
             keep.environment.replace(Some(result));
             Ok(())
         }));
+        self.pending.set(self.pending.get() + 1);
         // SAFETY: the folder is a NUL-terminated absolute path; both COM objects are live
         // on this STA. WebView2 retains the completion handler until it calls it.
-        unsafe {
-            (engine.loader.create)(PCWSTR::null(), PCWSTR(folder.as_ptr()), options.as_raw(), done.as_raw()).ok()?;
+        let started = unsafe {
+            (self.loader.create)(PCWSTR::null(), PCWSTR(folder.as_ptr()), options.as_raw(), done.as_raw()).ok()
+        };
+        if started.is_err() {
+            self.pending.set(self.pending.get() - 1);
         }
-        Ok(engine)
+        started
     }
 
     fn remember_process(&self, view: &ICoreWebView2) {
@@ -377,6 +440,7 @@ pub(super) fn shutdown() {
     if let Some(queue) = &engine.queue {
         let _ = queue.ShutdownQueueAsync();
     }
+    let _ = std::fs::remove_dir_all(engine.data.join(LOCAL_FOLDER));
 }
 
 /// Processes STA callbacks in standalone checks and while the app is finishing its quit.
@@ -414,6 +478,12 @@ enum Recovery {
 
 struct Guard {
     opening: Cell<Opening>,
+    /// The page's own browser's privilege, which follows the page's (none for the browser
+    /// outside pages share: theirs never changes).
+    privilege: Option<Privilege>,
+    /// Whether the page's connections go through a proxy. Without one the page may never be
+    /// Outside.
+    proxied: bool,
     loading: Cell<Loading>,
     navigation: Cell<Option<u64>>,
     generation: Cell<u64>,
@@ -424,6 +494,21 @@ impl Guard {
     fn starting(&self) {
         self.loading.set(Loading::Loading);
         self.generation.set(self.generation.get().wrapping_add(1));
+    }
+
+    fn goes(&self, uri: &str, main: bool) -> bool {
+        let before = self.opening.get();
+        let mut allowed = navigation_allowed(uri, main, &self.opening);
+        if allowed && self.opening.get() == Opening::Outside && !self.proxied {
+            // Nothing keeps an outside page off local addresses: it doesn't load.
+            self.opening.set(before);
+            allowed = false;
+        }
+        // The proxy takes the privilege the page has now before anything else goes out.
+        if let Some(privilege) = &self.privilege {
+            privilege.set(self.opening.get());
+        }
+        allowed
     }
 
     fn install(self: &Rc<Self>, view: &ICoreWebView2, environment: &ICoreWebView2Environment) -> Result<()> {
@@ -450,7 +535,7 @@ impl Guard {
                         state.starting();
                     }
                     let mut uri = WebString::default();
-                    let go = args.Uri(&mut uri.0).is_ok() && navigation_allowed(&uri.text(), true, &state.opening);
+                    let go = args.Uri(&mut uri.0).is_ok() && state.goes(&uri.text(), true);
                     args.SetCancel(!go)
                 })),
                 &mut token,
@@ -462,7 +547,7 @@ impl Guard {
                 &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let mut uri = WebString::default();
-                    let go = args.Uri(&mut uri.0).is_ok() && navigation_allowed(&uri.text(), false, &state.opening);
+                    let go = args.Uri(&mut uri.0).is_ok() && state.goes(&uri.text(), false);
                     args.SetCancel(!go)
                 })),
                 &mut token,
@@ -515,6 +600,15 @@ impl Guard {
                 })),
                 &mut token,
             )?;
+            // A page asking for a client certificate gets none, and no dialog opens.
+            view.cast::<ICoreWebView2_5>()?.add_ClientCertificateRequested(
+                &ClientCertificateRequestedEventHandler::create(Box::new(|_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    args.SetCancel(true)?;
+                    args.SetHandled(true)
+                })),
+                &mut token,
+            )?;
             view.cast::<ICoreWebView2_18>()?.add_LaunchingExternalUriScheme(
                 &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
                     args.map_or(Ok(()), |args| args.SetCancel(true))
@@ -523,17 +617,30 @@ impl Guard {
             )?;
             // Register before the first Navigate. Match all source kinds, including
             // requests from shared and service workers.
-            let blocked =
-                environment.CreateWebResourceResponse(None, 403, w!("Forbidden"), w!("Cache-Control: no-store\r\n"))?;
             let state = self.clone();
+            let environment = environment.clone();
             view.add_WebResourceRequested(
                 &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let opening = state.opening.get();
                     let mut uri = WebString::default();
-                    let readable = args.Request().and_then(|request| request.Uri(&mut uri.0)).is_ok();
-                    if !readable || !resource_allowed(&uri.text(), opening) {
-                        args.SetResponse(&blocked)?;
+                    let request = args.Request();
+                    let readable = request.as_ref().is_ok_and(|request| request.Uri(&mut uri.0).is_ok());
+                    if readable && resource_allowed(&uri.text(), opening) {
+                        return Ok(());
+                    }
+                    // A refused request is answered here; WebView2 has no way to cancel one.
+                    let answered = environment
+                        .CreateWebResourceResponse(None, 403, w!("Forbidden"), w!("Cache-Control: no-store\r\n"))
+                        .and_then(|blocked| args.SetResponse(&blocked));
+                    if let Err(error) = answered {
+                        // It must not go where it asked: send it nowhere. The proxy still
+                        // refuses it if this fails too.
+                        let sent_nowhere = request.and_then(|request| request.SetUri(w!("about:blank")));
+                        log(&format!(
+                            "WebView2 couldn't refuse a web page's request ({error}); sent nowhere: {}",
+                            sent_nowhere.is_ok()
+                        ));
                     }
                     Ok(())
                 })),
@@ -661,6 +768,7 @@ impl View {
 struct PageState {
     view: RefCell<Option<View>>,
     engine: Rc<Engine>,
+    browser: Rc<Browser>,
     guard: Rc<Guard>,
     address: String,
     size: (u32, u32),
@@ -704,7 +812,7 @@ impl PageState {
         {
             return;
         }
-        let environment = self.engine.environment.borrow().clone();
+        let environment = self.browser.environment.borrow().clone();
         match environment {
             None => {}
             Some(Err(_)) => self.guard.loading.set(Loading::Failed),
@@ -780,19 +888,29 @@ impl Page {
             url::Url::parse(address).map_err(|_| format!("The web address for {} couldn't be read.", host(address)))?;
         let opening = Opening::confirmed(address, parsed.host_str().unwrap_or_default());
         let engine = engine()?;
-        if engine.environment.borrow().as_ref().is_some_and(Result::is_err) {
+        let browser = engine.browser(opening).map_err(|problem| {
+            if problem == UNGUARDED {
+                log(&format!("{UNGUARDED} ({})", host(address)));
+            }
+            problem.to_owned()
+        })?;
+        if browser.environment.borrow().as_ref().is_some_and(Result::is_err) {
             return Err(START_FAILED.to_owned());
         }
+        let own = opening != Opening::Outside;
         let state = Rc::new(PageState {
             view: RefCell::new(None),
             engine,
             guard: Rc::new(Guard {
                 opening: Cell::new(opening),
+                privilege: own.then(|| browser.privilege.clone()),
+                proxied: browser.proxy.is_some(),
                 loading: Cell::new(Loading::Loading),
                 navigation: Cell::new(None),
                 generation: Cell::new(0),
                 recovery: Cell::new(Recovery::None),
             }),
+            browser,
             address: address.to_owned(),
             size: (width, height),
             frames,
