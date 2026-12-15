@@ -336,7 +336,11 @@ impl State {
         if port == 0 {
             return Err(DestinationError::Port);
         }
-        let stand_in = self.environment.stand_ins.iter().find(|stand_in| stand_in.name.eq_ignore_ascii_case(host.trim_end_matches('.')));
+        let stand_in = self
+            .environment
+            .stand_ins
+            .iter()
+            .find(|stand_in| stand_in.name.eq_ignore_ascii_case(host.trim_end_matches('.')));
         let addresses = match (stand_in, host.parse::<IpAddr>()) {
             (Some(stand_in), _) => vec![SocketAddr::new(stand_in.address, port)],
             (None, Ok(ip)) => vec![SocketAddr::new(ip, port)],
@@ -1118,7 +1122,9 @@ mod tests {
         let mut stream = client(&proxy);
         send(
             &mut stream,
-            &format!("POST http://{authority}/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}GET /two HTTP/1.1\r\n\r\n"),
+            &format!(
+                "POST http://{authority}/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}GET /two HTTP/1.1\r\n\r\n"
+            ),
         );
         let mut upstream = BufReader::new(accept(&destination));
         header(&mut upstream);

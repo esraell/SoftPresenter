@@ -38,7 +38,6 @@ fn problem(message: &str) {
     }
 }
 
-
 struct Guard {
     opening: Cell<Opening>,
     /// What the page's proxy lets it reach: the page's opening, always.

@@ -170,7 +170,12 @@ const WAYS: &[Way] = &[
         r#"add('iframe', {src:'data:text/html,'+encodeURIComponent('<img src="$H/data-img"><script>fetch("$H/data-fetch",{mode:"no-cors"})<\/script>')})"#,
     ),
     way("worker fetch", Http, Nothing, r#"new Worker(code("fetch('$H/worker',{mode:'no-cors'}).catch(()=>{})"))"#),
-    way("worker WebSocket", Http, Nothing, r#"new Worker(code("try{self.s=new WebSocket('ws://$P/worker-ws')}catch(e){}"))"#),
+    way(
+        "worker WebSocket",
+        Http,
+        Nothing,
+        r#"new Worker(code("try{self.s=new WebSocket('ws://$P/worker-ws')}catch(e){}"))"#,
+    ),
     way(
         "site's worker fetch and WebSocket",
         Http,
@@ -247,8 +252,18 @@ const TOP_WAYS: &[Way] = &[
         Nothing,
         r#"location.href=URL.createObjectURL(new Blob(['<img src="$H/top-blob">'], {type:'text/html'}))"#,
     ),
-    way("data: page", Http, Nothing, r#"location.href='data:text/html,'+encodeURIComponent('<img src="$H/top-data">')"#),
-    way("a frame sets top", Http, Nothing, r#"add('iframe', {srcdoc:'<script>top.location="$H/top-frame"<\/script>'})"#),
+    way(
+        "data: page",
+        Http,
+        Nothing,
+        r#"location.href='data:text/html,'+encodeURIComponent('<img src="$H/top-data">')"#,
+    ),
+    way(
+        "a frame sets top",
+        Http,
+        Nothing,
+        r#"add('iframe', {srcdoc:'<script>top.location="$H/top-frame"<\/script>'})"#,
+    ),
     way(
         "meta refresh added",
         Http,
@@ -280,7 +295,11 @@ var serviceWorker = (mode, u, n) => {
 /// The outside site's pages (and the local page's, which serves the same, for the control).
 fn site(path: &str, query: &str) -> (&'static str, String, String) {
     let html = "Content-Type: text/html; charset=utf-8\r\n";
-    let page = |body: &str| format!("<!doctype html><html><head><meta charset=utf-8><title>probe</title></head><body style='background:#123'>{body}</body></html>");
+    let page = |body: &str| {
+        format!(
+            "<!doctype html><html><head><meta charset=utf-8><title>probe</title></head><body style='background:#123'>{body}</body></html>"
+        )
+    };
     match path {
         "/redir" => ("302 Found", format!("Location: {}\r\n", query_value(query, "to")), String::new()),
         "/meta" => (
@@ -427,7 +446,8 @@ fn serve(listener: TcpListener, tls: Option<Arc<rustls::ServerConfig>>, keep_ali
         let tls = tls.clone();
         std::thread::spawn(move || {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(if keep_alive { 30 } else { 3 })));
-            let answer = |stream: &mut dyn Write| respond(stream, "200 OK", "Content-Type: text/plain\r\n", "ok", keep_alive);
+            let answer =
+                |stream: &mut dyn Write| respond(stream, "200 OK", "Content-Type: text/plain\r\n", "ok", keep_alive);
             match tls {
                 Some(config) => {
                     let Ok(connection) = rustls::ServerConnection::new(config) else { return };
@@ -527,7 +547,9 @@ impl Services {
                 Http => Some(tcp(SocketAddr::from(([127, 0, 0, 1], 0)), None)),
                 Tls => Some(tcp(SocketAddr::from(([127, 0, 0, 1], 0)), Some(tls.clone()))),
                 Loopback6 => TcpListener::bind("[::1]:0").ok().map(|listener| spawn_tcp(listener, None)),
-                Global6 => global.and_then(|ip| TcpListener::bind((ip, 0)).ok()).map(|listener| spawn_tcp(listener, None)),
+                Global6 => {
+                    global.and_then(|ip| TcpListener::bind((ip, 0)).ok()).map(|listener| spawn_tcp(listener, None))
+                }
                 Udp => {
                     let socket = UdpSocket::bind("127.0.0.1:0").expect("a UDP port");
                     let port = socket.local_addr().expect("its port").port();
@@ -776,7 +798,9 @@ fn main() {
     let outside_site = if ours {
         format!("https://outside.test:{site_port}")
     } else {
-        sp_video::web::parts(&outside_page).map(|(scheme, authority, _)| format!("{scheme}://{authority}")).unwrap_or_default()
+        sp_video::web::parts(&outside_page)
+            .map(|(scheme, authority, _)| format!("{scheme}://{authority}"))
+            .unwrap_or_default()
     };
     let local_site = format!("http://127.0.0.1:{local_port}");
     let outside_setting = Setting { site: outside_site.clone(), ours, rebind: ours, global };
@@ -840,7 +864,8 @@ fn main() {
                 while began.elapsed() < Duration::from_secs(30) {
                     pump_for(0.5, Some(&page));
                     at = ask(&page, "location.href");
-                    if page.loading() == Loading::Loaded && at.as_ref().is_some_and(|at| at.starts_with(&outside_site)) {
+                    if page.loading() == Loading::Loaded && at.as_ref().is_some_and(|at| at.starts_with(&outside_site))
+                    {
                         break;
                     }
                 }
@@ -1006,7 +1031,10 @@ fn main() {
             pump_for(3.0, Some(&page));
             let before_print = notes(&page);
             // Printing last: on Windows only the page's own call is known to wait.
-            ask(&page, "setTimeout(() => { const at = Date.now(); window.print(); window.__notes.push('print returned after '+(Date.now()-at)+' ms'); }, 10); 'asked'");
+            ask(
+                &page,
+                "setTimeout(() => { const at = Date.now(); window.print(); window.__notes.push('print returned after '+(Date.now()-at)+' ms'); }, 10); 'asked'",
+            );
             pump_for(4.0, Some(&page));
             let after_print = notes(&page);
             let answer = (!before_print.is_empty()).then(|| {
@@ -1025,7 +1053,11 @@ fn main() {
             lines.push(format!(
                 "dialogs: {}; the main thread was never held; new windows: {}: {}",
                 answer.as_deref().unwrap_or("the page's calls didn't answer"),
-                if cfg!(target_os = "linux") { format!("{new_windows:?}") } else { "not checked on this system".to_owned() },
+                if cfg!(target_os = "linux") {
+                    format!("{new_windows:?}")
+                } else {
+                    "not checked on this system".to_owned()
+                },
                 if ok { "PASS" } else { "FAIL" }
             ));
             if ok {

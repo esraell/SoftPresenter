@@ -412,8 +412,7 @@ pub(crate) fn resource_allowed(address: &str, opening: Opening) -> bool {
 /// Said when a page from outside would load without the guard that keeps it off this
 /// computer's and the local network's addresses.
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) const UNGUARDED: &str =
-    "Web pages from the internet are unavailable because SoftPresenter couldn't keep them away from this computer and its network.";
+pub(crate) const UNGUARDED: &str = "Web pages from the internet are unavailable because SoftPresenter couldn't keep them away from this computer and its network.";
 
 /// WebView2's browser switches. With a proxy, every connection goes through it: this
 /// computer's own names and addresses too (Chromium otherwise sends loopback, link-local and
@@ -423,7 +422,8 @@ pub(crate) const UNGUARDED: &str =
 #[cfg(any(windows, test))]
 pub(crate) fn browser_arguments(proxy: Option<&str>) -> String {
     // Composition has no window for native occlusion to track; IsVisible still rests a view.
-    let mut arguments = "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion".to_owned();
+    let mut arguments =
+        "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion".to_owned();
     if let Some(proxy) = proxy {
         arguments.push_str(&format!(
             " --proxy-server={proxy} --proxy-bypass-list=<-loopback> \
@@ -791,10 +791,24 @@ mod tests {
             hosts.iter().map(|host| (host.name.as_str(), host.address.to_string(), host.outside)).collect();
         assert_eq!(
             said,
-            [("outside.test", "127.0.0.1".to_owned(), true), ("rebind.test", "127.0.0.1".to_owned(), false), ("v6.test", "::1".to_owned(), true)]
+            [
+                ("outside.test", "127.0.0.1".to_owned(), true),
+                ("rebind.test", "127.0.0.1".to_owned(), false),
+                ("v6.test", "::1".to_owned(), true)
+            ]
         );
         // An address, a local name, or something that isn't a name can never be made outside.
-        for refused in ["127.0.0.1=127.0.0.1!", "0x7f.1=127.0.0.1!", "[::1]=::1!", "localhost=127.0.0.1!", "printer.local=10.0.0.5!", "a b=1.2.3.4!", "=1.2.3.4!", "x.test=nowhere!", "x.test"] {
+        for refused in [
+            "127.0.0.1=127.0.0.1!",
+            "0x7f.1=127.0.0.1!",
+            "[::1]=::1!",
+            "localhost=127.0.0.1!",
+            "printer.local=10.0.0.5!",
+            "a b=1.2.3.4!",
+            "=1.2.3.4!",
+            "x.test=nowhere!",
+            "x.test",
+        ] {
             assert_eq!(parse_test_hosts(refused), [], "{refused}");
         }
         assert_eq!(parse_test_hosts(""), []);
