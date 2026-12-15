@@ -32,7 +32,7 @@ use crate::remote::RoomDoor;
 pub(crate) const NAME_MOST: usize = 40;
 
 /// How often a screens-only copy looks at what its waiting screen should say.
-const LOOK_AGAIN: Duration = Duration::from_secs(2);
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Whether a phone's browser warns about the page at the address to join: it does for https,
 /// which Remote Control serves with a certificate made on this computer that no phone knows.
@@ -151,6 +151,9 @@ pub(crate) fn wanted(
 pub(crate) struct Kept {
     sent: Option<WaitingWords>,
     last_modules: Option<usize>,
+    /// When the state was last looked at: it isn't again before [`LOOK_AGAIN`] has passed,
+    /// however often the app's loop turns (every frame, while a video plays).
+    looked: Option<Instant>,
 }
 
 impl crate::App {
@@ -162,7 +165,14 @@ impl crate::App {
         if !crate::screens_only::on() {
             return None;
         }
-        let again = Some(Instant::now() + LOOK_AGAIN);
+        let now = Instant::now();
+        if let Some(due) = self.room_screen.looked.map(|looked| looked + LOOK_AGAIN)
+            && now < due
+        {
+            return Some(due);
+        }
+        self.room_screen.looked = Some(now);
+        let again = Some(now + LOOK_AGAIN);
         let Some(running) = self.running.as_ref() else { return again };
         let Some(output) = running.output.as_ref() else { return again };
         // Testing aid: SOFTPRESENTER_ROOM_ATTACH=<six figures> has a screens-only test copy's
