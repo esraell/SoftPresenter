@@ -19,8 +19,8 @@
 //!   one to the GPU;
 //! - a fade's two pictures are kept on the GPU, or its kind adds to them (through white);
 //! - the display has no second plane, or the lower one's alpha can't be set;
-//! - a video's picture is not in the display's memory (it is larger than the display, has
-//!   clear parts, or no buffer was free), its colours are ones the plane does not know, or
+//! - a video's picture is not in the display's memory (it has clear parts, or no buffer was
+//!   free), its colours are ones the plane does not know, or
 //!   something other than black shows around or under it;
 //! - a video starts, stops or changes during a fade, or something else moves on the screen;
 //! - the screen is see-through, or another screen shows its key.
@@ -307,7 +307,7 @@ impl Output {
         let mut making = Duration::ZERO;
         let shown = frames.next_with(|lending| {
             let _ = video_room.take(&lending, false, None, None);
-            video_room.to_texture(lending, painter, device, queue, video_texture, &mut making)
+            video_room.show_in_texture(lending, painter, device, queue, video_texture, &mut making)
         });
         held.since(Part::VideoCopy, For::Nothing, copying);
         if let Some(Some(picture)) = shown {
@@ -615,7 +615,7 @@ impl VideoRoom {
     /// that paints on the processor reads every byte of the picture one at a time, which that
     /// memory is slow at (on a Raspberry Pi 5 a 1080p picture took over 150 ms so): the bytes
     /// are copied out whole first, which it is quick at (about 2 ms).
-    pub(super) fn to_texture(
+    pub(super) fn show_in_texture(
         &mut self,
         lending: sp_video::Lending<'_>,
         painter: &mut sp_render::Painter,

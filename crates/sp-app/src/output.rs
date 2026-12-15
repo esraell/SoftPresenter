@@ -6653,7 +6653,7 @@ impl Output {
                         return Some(kept);
                     }
                     #[cfg(target_os = "linux")]
-                    let shown = video_room.to_texture(lending, painter, device, queue, video_texture, &mut making);
+                    let shown = video_room.show_in_texture(lending, painter, device, queue, video_texture, &mut making);
                     #[cfg(not(target_os = "linux"))]
                     let shown = into_texture(lending, painter, device, queue, video_texture, &mut making);
                     copying = began.elapsed();

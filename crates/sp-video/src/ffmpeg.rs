@@ -26,8 +26,8 @@ use crate::room::Room;
 use crate::{Begin, Colours, Frame, Lending, Matrix, Planes};
 
 /// The largest picture asked of FFmpeg: the screens are 1080p.
-const MAX_W: u32 = 1920;
-const MAX_H: u32 = 1080;
+pub(crate) const MAX_W: u32 = 1920;
+pub(crate) const MAX_H: u32 = 1080;
 /// The sound is asked for as stereo at the output's rate, as 32-bit floats.
 const CHANNELS: u16 = 2;
 /// At most half a second of sound waits to be played; FFmpeg is held back beyond that.

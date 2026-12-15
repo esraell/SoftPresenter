@@ -139,10 +139,11 @@ impl Planes {
     }
 
     /// Has videos' pictures read into the card's own memory from now on (see [`VideoRooms`]):
-    /// called when a screen is put on a display. The memory is of the first such display's
-    /// size, so a video up to that size fits; where the card can't give it, and for a larger
-    /// video, pictures are read into ordinary memory and painted, as before.
-    fn lend_video_rooms(&self, (w, h): (u32, u32)) {
+    /// called when the first screen is put on a display. The memory is of the largest picture
+    /// a video is played as, whatever the display's size (the display scales it); where the
+    /// card can't give it, pictures are read into ordinary memory and painted, as before.
+    fn lend_video_rooms(&self) {
+        let (w, h) = sp_video::LARGEST_PICTURE;
         VIDEO.get_or_init(|| match self.card.video_rooms((w, h), VIDEO_ROOMS) {
             Ok(rooms) => {
                 let len = rooms.first().map_or(0, |room| room.bytes().len());
@@ -237,7 +238,7 @@ impl Planes {
             }
             match sp_kms::Screen::open(&self.card, display) {
                 Ok(screen) => {
-                    self.lend_video_rooms((display.w, display.h));
+                    self.lend_video_rooms();
                     media::note_screen(display.w, display.h);
                     applog::event(
                         "screens",

@@ -35,6 +35,9 @@ pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info,
 mod room;
 pub use room::{Lender, LentRoom, lend_planes_from};
 
+/// The largest picture FFmpeg is asked for: a larger video's pictures are made to fit within it.
+pub const LARGEST_PICTURE: (u32, u32) = (ffmpeg::MAX_W, ffmpeg::MAX_H);
+
 mod pace;
 pub use pace::{PaceMinute, fps_words, take_pace_totals};
 
