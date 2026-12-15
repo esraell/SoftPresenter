@@ -585,8 +585,11 @@ impl Shared {
 
     /// Takes the room's code out, to be given to the server started in this one's place
     /// ([`Shared::keep_room`]) when Remote Control starts again at once (a new certificate).
+    /// A code being used this moment, by a join the server switching off may cut short, is
+    /// given as a new code: the one in use can't let a second phone in, nor stay spent.
     pub fn take_room(&self) -> Option<auth::RoomCode> {
-        self.room.lock().ok()?.take()
+        let room = self.room.lock().ok()?.take()?;
+        if room.spent() { room.redrawn().ok() } else { Some(room) }
     }
 
     /// Keeps the room's code taken from the server before ([`Shared::take_room`]).
@@ -1618,6 +1621,29 @@ struct JoinBody {
     code: String,
 }
 
+/// The room's code spent by a join under way, made to work again if the join ends before the
+/// phone is kept: the screens in use, no answer from the app, or the phone gone meanwhile (its
+/// connection closed or past its time, which drops the request's handler where it waits).
+struct Spending {
+    shared: Arc<Shared>,
+    code: Option<String>,
+}
+
+impl Spending {
+    /// The phone is to be kept: from here the join sees to the code itself.
+    fn keep(mut self) -> String {
+        self.code.take().unwrap_or_default()
+    }
+}
+
+impl Drop for Spending {
+    fn drop(&mut self) {
+        if let Some(code) = self.code.take() {
+            self.shared.unspend_room(&code);
+        }
+    }
+}
+
 /// The code in a form's body (`code=…`), as the join page's button sends it with scripts off. A
 /// room code has nothing in it a form encodes, so the word is taken as it comes.
 fn form_code(body: &[u8]) -> Option<String> {
@@ -1717,21 +1743,23 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         }
         return refuse(StatusCode::FORBIDDEN, room_code_refused(&shared));
     };
+    let spending = Spending { shared: shared.clone(), code: Some(code) };
     // Only while nothing is on the audience screens, as the app has them now. No answer in time
-    // lets nobody in.
+    // lets nobody in. Whichever way the join ends here, the code works again.
     let in_use = tokio::time::timeout(SCREENS_ANSWER_WITHIN, shared.backend.screens_in_use()).await;
     match in_use {
         Ok(Ok(false)) => {}
         Ok(Ok(true)) => {
-            shared.unspend_room(&code);
+            drop(spending);
             shared.backend.log(&format!("A phone from {} wasn't let into the room: the screens are in use.", gate.ip));
             return refuse(StatusCode::CONFLICT, screens_in_use_said(&shared));
         }
         _ => {
-            shared.unspend_room(&code);
+            drop(spending);
             return refuse(StatusCode::SERVICE_UNAVAILABLE, shared.said(|| t("remote.busy", "Busy.")));
         }
     }
+    let code = spending.keep();
     let agent = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or("");
     let name = auth::device_name(agent);
     let busy = shared.said(|| t("remote.busy", "Busy.")).to_owned();

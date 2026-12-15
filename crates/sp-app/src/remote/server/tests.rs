@@ -24,6 +24,9 @@ struct Fake {
     versions_asked: Mutex<Vec<Option<Uuid>>>,
     /// Something is on the audience screens.
     screens_in_use: AtomicBool,
+    /// Whether the screens are asked about with no answer yet: the answers, held.
+    hold_screens: AtomicBool,
+    held_screens: Mutex<Vec<oneshot::Sender<bool>>>,
     /// What the server wrote in the app's log.
     logged: Mutex<Vec<String>>,
 }
@@ -77,7 +80,13 @@ impl Backend for FakeBackend {
 
     fn screens_in_use(&self) -> oneshot::Receiver<bool> {
         let (reply, answer) = oneshot::channel();
-        let _ = reply.send(self.0.screens_in_use.load(Ordering::Acquire));
+        if self.0.hold_screens.load(Ordering::Acquire) {
+            if let Ok(mut held) = self.0.held_screens.lock() {
+                held.push(reply);
+            }
+        } else {
+            let _ = reply.send(self.0.screens_in_use.load(Ordering::Acquire));
+        }
         answer
     }
 
@@ -1811,4 +1820,63 @@ fn a_new_password_or_forget_all_closes_the_rooms_code() {
     assert_eq!(answer.status, 403, "{}", answer.text());
     assert!(test.room().is_empty());
     assert_eq!(test.shared.room_code(), None, "it closed");
+}
+
+#[test]
+fn a_phone_gone_while_the_app_is_asked_leaves_the_code_working() {
+    let test = start_test("room-gone");
+    let code = test.shared.open_room().expect("drawn");
+    test.fake.hold_screens.store(true, Ordering::Release);
+    test.runtime.block_on(async {
+        // The phone's join, as a browser sends it (its connection kept open for more), given up
+        // on while the app is asked about the screens: the phone's connection closes.
+        let mut stream = test.tls().await.expect("connected");
+        let body = serde_json::json!({"code": code}).to_string();
+        let request = format!(
+            "POST /api/join HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            test.host(),
+            test.origin(),
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        stream.flush().await.expect("sent");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while test.fake.held_screens.lock().unwrap().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(test.fake.held_screens.lock().unwrap().len(), 1, "the app was asked");
+        assert_eq!(test.shared.room_code(), None, "the code is in use meanwhile");
+        drop(stream);
+        // The server sees the connection go, and the join with it: the code works again.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while test.shared.room_code().is_none() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "the code works again");
+    // The app's late answer changes nothing.
+    for answer in test.fake.held_screens.lock().unwrap().drain(..) {
+        let _ = answer.send(false);
+    }
+    assert!(test.room().is_empty());
+    test.fake.hold_screens.store(false, Ordering::Release);
+    test.joined_token(&code);
+}
+
+#[test]
+fn a_code_in_use_as_the_server_starts_again_is_given_as_a_new_one() {
+    let test = start_test("room-restart");
+    let code = test.shared.open_room().expect("drawn");
+    let mut room = test.shared.take_room().expect("drawn");
+    assert_eq!(room.code(), code, "not in use: the same code");
+    test.shared.keep_room(room);
+    // In use this moment, by a join the server switching off may cut short.
+    room = test.shared.take_room().expect("drawn");
+    let typed = room.code().to_owned();
+    assert!(room.try_code(&typed).is_some());
+    test.shared.keep_room(room);
+    let fresh = test.shared.take_room().expect("a new code");
+    assert_ne!(fresh.code(), code);
+    assert!(!fresh.spent());
 }

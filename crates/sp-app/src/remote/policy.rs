@@ -336,8 +336,10 @@ pub const ROOM_OPEN: &[(&str, &[&str])] = &[
     ("search", &["*"]),
     ("slides", &["*"]),
     ("playlists", &["", "--rev"]),
-    // The playlist in front's items, or a playlist's by its number, and an item shown.
-    ("playlist", &["", "go", "list", "#"]),
+    // The playlist in front's items, or a playlist's by its number, and an item shown; `open`
+    // puts a playlist in front in the window, as the remote page does before it shows one of
+    // its items (it changes nothing kept).
+    ("playlist", &["", "go", "open", "list", "#"]),
     // `bible REFERENCE` looks a passage up, with `--show` puts it on screen.
     ("bible", &["REFERENCE", "text", "search"]),
     // Running what is shown.
@@ -1667,6 +1669,8 @@ mod tests {
         "playlist go 3",
         "playlist go 3 2",
         "playlist go 2 1 in Sunday",
+        "playlist open 2 --rev r",
+        "playlist open Sunday",
         "bible John 3:16",
         "bible John 3:16 --show",
         "bible text John 3:16",
@@ -1730,7 +1734,6 @@ mod tests {
         "test bars",
         "continuous on",
         "view bible",
-        "playlist open 1",
         "library open all",
         "library 2",
         "libraries",

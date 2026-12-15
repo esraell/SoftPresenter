@@ -428,7 +428,8 @@ open to Buttons (a test checks), whatever Control or Buttons refuses Room refuse
 command or sub-command not listed is refused.
 
 - **Open:** `status`; `songs` (bare), `search …`, `slides …`; `playlists` (bare, or `--rev`),
-  `playlist` (bare, `go`, `list`, an item's number); `bible REFERENCE`, `bible text …`, `bible
+  `playlist` (bare, `go`, `open`, `list`, an item's number: `open` puts a playlist in front in
+  the window, as the page does before showing one of its items); `bible REFERENCE`, `bible text …`, `bible
   search …`; `next`, `previous`, `prev`, `back` (bare, `--aim`, `--rev`), `first`, `last`,
   `go …`, `select …`; and `["clear", "slide"]` (or `slides`): the slide taken off the screens.
   So a room phone shows a library song or one of its slides, a Bible passage, or an item of a

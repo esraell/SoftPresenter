@@ -808,6 +808,12 @@ impl RoomCode {
     pub fn unspend(&mut self) {
         self.spent = false;
     }
+
+    /// A new code in this one's place, drawn as it was (it lets nobody in if every device was
+    /// forgotten since this one was drawn).
+    pub fn redrawn(&self) -> Result<RoomCode, String> {
+        RoomCode::draw(self.wiped)
+    }
 }
 
 impl std::fmt::Debug for RoomCode {
