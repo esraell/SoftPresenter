@@ -532,14 +532,7 @@ impl RenderContext {
         // SoftPresenter: a heavy scene's scratch buffers can pass the default 128 MiB a stage may
         // use of one buffer (and 256 MiB a buffer may be), so ask for what the GPU offers, up to
         // 1 GiB. Nothing is allocated by asking.
-        let offered = adapter.limits();
-        let limits = Limits {
-            max_storage_buffer_binding_size: offered
-                .max_storage_buffer_binding_size
-                .clamp(128 << 20, 1 << 30),
-            max_buffer_size: offered.max_buffer_size.clamp(256 << 20, 1 << 30),
-            ..Limits::default()
-        };
+        let limits = limits_to_ask(&adapter.limits());
         let maybe_features = wgpu::Features::CLEAR_TEXTURE | wgpu::Features::PIPELINE_CACHE;
         #[cfg(feature = "wgpu-profiler")]
         let maybe_features = maybe_features | wgpu_profiler::GpuProfiler::ALL_WGPU_TIMER_FEATURES;
@@ -652,5 +645,78 @@ pub fn block_on_wgpu<F: Future>(device: &Device, fut: F) -> F::Output {
             }
             std::task::Poll::Ready(item) => break item,
         }
+    }
+}
+
+/// SoftPresenter: the limits a device is asked for, from what its adapter offers.
+///
+/// A heavy scene's scratch buffers can pass the default 128 MiB a stage may use of one buffer
+/// (and 256 MiB a buffer may be), so those two are asked for as the GPU offers them, up to
+/// 1 GiB. Nothing is allocated by asking.
+///
+/// Everything else is wgpu's default, lowered to what the adapter offers where it offers less:
+/// a device asked for more than its adapter has is refused, and a Raspberry Pi's GPU (V3D)
+/// offers textures of 4096 (the default is 8192), 4 colour attachments (8) and 15 inter-stage
+/// variables (16), so the app could not start there. An adapter that offers the defaults or
+/// more, as every other one the app has run on does, is asked exactly as before.
+fn limits_to_ask(offered: &Limits) -> Limits {
+    Limits {
+        max_storage_buffer_binding_size: offered
+            .max_storage_buffer_binding_size
+            .clamp(128 << 20, 1 << 30),
+        max_buffer_size: offered.max_buffer_size.clamp(256 << 20, 1 << 30),
+        ..Limits::default()
+    }
+    .or_worse_values_from(offered)
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::*;
+
+    /// An adapter that offers wgpu's defaults or more is asked as it always was: the defaults,
+    /// with the two buffer sizes as large as it offers them, up to 1 GiB.
+    #[test]
+    fn an_adapter_with_the_defaults_or_more_is_asked_as_before() {
+        let offered = Limits {
+            max_texture_dimension_2d: 16384,
+            max_storage_buffer_binding_size: 2 << 30,
+            max_buffer_size: 4 << 30,
+            ..Limits::default()
+        };
+        let asked = limits_to_ask(&offered);
+        let before = Limits {
+            max_storage_buffer_binding_size: 1 << 30,
+            max_buffer_size: 1 << 30,
+            ..Limits::default()
+        };
+        assert_eq!(asked, before);
+        // Nothing of the request is more than the adapter offers.
+        let mut over = Vec::new();
+        asked.check_limits_with_fail_fn(&offered, false, |name, _, _| over.push(name));
+        assert!(over.is_empty(), "{over:?}");
+    }
+
+    /// A Raspberry Pi's V3D offers less than the defaults in three places; the request is
+    /// lowered to it there, so the device is made.
+    #[test]
+    fn what_an_adapter_offers_less_of_is_asked_for_as_offered() {
+        let offered = Limits {
+            max_texture_dimension_1d: 4096,
+            max_texture_dimension_2d: 4096,
+            max_color_attachments: 4,
+            max_inter_stage_shader_variables: 15,
+            ..Limits::default()
+        };
+        let asked = limits_to_ask(&offered);
+        assert_eq!(asked.max_texture_dimension_2d, 4096);
+        assert_eq!(asked.max_texture_dimension_1d, 4096);
+        assert_eq!(asked.max_color_attachments, 4);
+        assert_eq!(asked.max_inter_stage_shader_variables, 15);
+        let mut over = Vec::new();
+        asked.check_limits_with_fail_fn(&offered, false, |name, _, _| over.push(name));
+        assert!(over.is_empty(), "{over:?}");
+        // What it offers as the defaults stays the default.
+        assert_eq!(asked.max_bind_groups, Limits::default().max_bind_groups);
     }
 }

@@ -134,7 +134,10 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   - `SIZE_CLASS_BITS` is 2, not 1: a buffer is at most a quarter larger than asked for, not a
     half, which matters for buffers of tens of megabytes.
 - **`src/util.rs`:** `RenderContext` asks the GPU for its largest storage buffer sizes (up to
-  1 GiB) in place of the default 128 MiB, so that a heavy frame's buffers are allowed. On
+  1 GiB) in place of the default 128 MiB, so that a heavy frame's buffers are allowed, and
+  for the rest of wgpu's default limits only as far as the GPU offers them (`limits_to_ask`):
+  a Raspberry Pi's V3D offers textures of 4096, 4 colour attachments and 15 inter-stage
+  variables, less than the defaults, and a device asked for more is refused. On
   Windows it also chooses the adapter itself, unless `WGPU_BACKEND`, `WGPU_ADAPTER_NAME` or
   `WGPU_POWER_PREF` is set, in the order `adapter_order` gives: a discrete GPU, then an
   integrated one, then the others, each through Vulkan or DirectX 12 before any through
