@@ -17449,6 +17449,7 @@ impl ApplicationHandler<AppEvent> for App {
         let find_at = self.tick_find_songs();
         self.count_song_report_use();
         let timelychurch_at = self.tick_timelychurch();
+        let keychain_at = self.tick_keychain_notices();
         let audio_at = self.tick_audio();
         let announce_at = self.tick_announcements();
         self.show_announcement_in_window();
@@ -17536,6 +17537,7 @@ impl ApplicationHandler<AppEvent> for App {
             (songbooks_at, "songbooks"),
             (find_at, "finding songs"),
             (timelychurch_at, "TimelyChurch"),
+            (keychain_at, "saved sign-ins"),
             (audio_at, "audio"),
             (announce_at, "announcements"),
             (cycle_at, "a media playlist"),

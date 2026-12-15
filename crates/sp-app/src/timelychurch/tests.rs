@@ -2506,6 +2506,7 @@ mod with_the_demo_church {
         // told that only the person can have it asked again.
         let unread = again.unread.clone().expect("the card is told");
         assert!(unread.denied && !unread.by_itself, "{unread:?}");
+        assert!(again.keychain.denied);
         assert!(unread.why.starts_with("macOS asked whether SoftPresenter may use"), "{unread:?}");
         let said = again.trouble.clone().unwrap_or_default();
         assert!(said.starts_with(&unread.why) && said.ends_with("Check Now, or at the next start."), "{said}");
@@ -2522,6 +2523,7 @@ mod with_the_demo_church {
         until(&mut again, |c| c.status != Status::Reading);
         assert_eq!(again.status, Status::Connected);
         assert_eq!(store::reads(&church.base), reads + 2);
+        assert!(!again.keychain.denied);
         let _ = std::fs::remove_dir_all(root);
     }
 

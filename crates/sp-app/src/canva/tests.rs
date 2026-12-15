@@ -250,6 +250,20 @@ fn places(dir: &Path, port: u16) -> Places {
     }
 }
 
+pub(crate) fn reading_for_keychain_test(dir: &Path, read: impl Fn() -> bool + Send + Sync + 'static) -> Client {
+    Client::opening(
+        places(dir, 0),
+        None,
+        Arc::new(move || {
+            if read() {
+                Err(crate::secrets::Unread::Denied("turned down".to_owned()))
+            } else {
+                Ok(Some(signed_in("REFRESH-SENTINEL")))
+            }
+        }),
+    )
+}
+
 /// A video as Canva sends one: large enough, with an MP4 header.
 fn mp4() -> Vec<u8> {
     let mut video = vec![0, 0, 0, 0x20];
@@ -837,7 +851,7 @@ fn a_held_sign_in_is_kept_at_quitting_and_a_late_read_never_replaces_a_newer_one
     client.unsaved = true;
     client.status = Status::Connected;
     // An older read of the store coming in late changes nothing.
-    let _ = client.tx.send(Event::SecretsRead(Ok(Some(signed_in("REFRESH-SENTINEL-older")))));
+    let _ = client.tx.send(Event::SecretsRead(client.read_generation, Ok(Some(signed_in("REFRESH-SENTINEL-older")))));
     client.tick();
     assert_eq!(client.secrets.as_ref().map(|s| s.refresh_token.as_str()), Some("REFRESH-SENTINEL-newest"));
     client.shut_down();

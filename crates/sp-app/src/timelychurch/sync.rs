@@ -231,6 +231,7 @@ pub struct Connection {
     pub trouble: Option<String>,
     /// The kept token couldn't be read, and hasn't been since: why, and what reads it again.
     pub unread: Option<super::view::Unread>,
+    pub(crate) keychain: crate::notices::keychain::ReadDenial,
     /// When the last check failed (it counts while connected with trouble), and what the
     /// notices have said of it (`tell_outage`).
     pub failed_at: Option<Instant>,
@@ -321,6 +322,7 @@ impl Connection {
             status: Status::NotConnected,
             trouble: None,
             unread: None,
+            keychain: Default::default(),
             failed_at: None,
             outage: Outage::asked_every(MOST_BACKOFF),
             next_check: None,
@@ -428,6 +430,14 @@ impl Connection {
     /// The kept token is being read just now.
     pub fn reading(&self) -> bool {
         self.reading
+    }
+
+    pub(crate) fn retry_denied_token(&mut self) -> bool {
+        if self.keychain.denied && self.status == Status::Reading && !self.reading {
+            self.read_token();
+            return self.reading;
+        }
+        false
     }
 
     /// What the notices say of checks that can't reach TimelyChurch (`notices::Outage`): once an
@@ -578,6 +588,7 @@ impl Connection {
         self.sending = false;
         self.next_check = None;
         self.reading = false;
+        self.keychain.record(false);
         self.read_again = None;
         self.read_failures = 0;
     }
@@ -778,6 +789,8 @@ impl Connection {
         match answer {
             Answer::TokenRead(_, read) => {
                 self.reading = false;
+                let was_denied = self.keychain.denied;
+                self.keychain.record(read.as_ref().is_err_and(|unread| unread.denied()));
                 match read {
                     Ok(Some(token)) => {
                         self.token = Some(token);
@@ -812,7 +825,7 @@ impl Connection {
                                 "the kept connection couldn't be read"
                             },
                         );
-                        let first = self.read_failures == 0;
+                        let first = self.read_failures == 0 || (was_denied && !denied);
                         self.read_failures = self.read_failures.saturating_add(1);
                         let by_itself = reads_again_by_itself(denied, self.read_failures, ASKS_EACH_TIME);
                         self.read_again = by_itself.then(|| Instant::now() + backoff(self.read_failures));

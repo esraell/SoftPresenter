@@ -469,6 +469,7 @@ pub struct Client {
     generation: u64,
     /// The kept key is still being read from the system's store.
     key_reading: bool,
+    pub(crate) keychain: crate::notices::keychain::ReadDenial,
     /// What reads it.
     read: Reader,
     wake: Wake,
@@ -505,6 +506,7 @@ impl Client {
             key: None,
             status: Status::NoKey,
             key_reading: false,
+            keychain: Default::default(),
             read,
             wake,
             unread_told: None,
@@ -563,6 +565,10 @@ impl Client {
         self.key_reading
     }
 
+    pub(crate) fn reading_key(&self) -> bool {
+        self.key_reading
+    }
+
     /// What the notices say of the connection, each time the app wakes. A key kept that
     /// couldn't be read is said once (`tell_unread`). A key refused is said
     /// at once, once while it stays refused. Trouble (VoxLive out of reach, or answering with a
@@ -592,6 +598,10 @@ impl Client {
     /// changed.
     fn tell_unread(&mut self, notices: &mut Notices) -> bool {
         match self.status {
+            Status::Unread if self.keychain.denied => self.unread_told.take().is_some_and(|text| {
+                notices.withdraw(&text);
+                true
+            }),
             Status::Unread if self.unread_told.is_none() => {
                 let text = unread_words().to_owned();
                 notices.trouble(text.clone());
@@ -668,6 +678,7 @@ impl Client {
         self.generation += 1;
         // A key given or forgotten meanwhile wins over the one still being read.
         self.key_reading = false;
+        self.keychain.record(false);
         self.busy = false;
         self.schema_asking = false;
         self.schema_next = self.schema.is_empty().then(Instant::now);
@@ -721,6 +732,7 @@ impl Client {
             }
             if let Answer::KeyRead(_, kept) = answer {
                 self.key_reading = false;
+                self.keychain.record(matches!(kept, store::Kept::Denied));
                 match kept {
                     store::Kept::Key(key) => {
                         self.key = Some(key);
@@ -728,7 +740,7 @@ impl Client {
                         self.next = Some(Instant::now());
                     }
                     store::Kept::Nothing => self.status = Status::NoKey,
-                    store::Kept::Unread => self.status = Status::Unread,
+                    store::Kept::Unread | store::Kept::Denied => self.status = Status::Unread,
                 }
                 continue;
             }
@@ -1101,12 +1113,17 @@ mod store {
         Nothing,
         /// One may be kept, but it couldn't be read.
         Unread,
+        Denied,
     }
 
     /// The key kept, if one is and it can be read. Why it couldn't be read goes in the log
     /// (never the key).
     pub fn load() -> Kept {
-        match secrets::read(SERVICE, ACCOUNT) {
+        classify(secrets::read(SERVICE, ACCOUNT))
+    }
+
+    pub(super) fn classify(read: Result<Option<String>, secrets::Unread>) -> Kept {
+        match read {
             Ok(key) => {
                 key.map(|key| key.trim().to_owned()).filter(|key| !key.is_empty()).map_or(Kept::Nothing, Kept::Key)
             }
@@ -1116,9 +1133,11 @@ mod store {
                 crate::applog::event("voxlive", &format!("no keyring is available: {why}"));
                 Kept::Nothing
             }
-            Err(secrets::Unread::Denied(why) | secrets::Unread::Failed(why)) => {
+            Err(unread) => {
+                let denied = unread.denied();
+                let why = unread.words();
                 crate::applog::event("voxlive", &format!("the key kept could not be read: {why}"));
-                Kept::Unread
+                if denied { Kept::Denied } else { Kept::Unread }
             }
         }
     }
@@ -1135,7 +1154,7 @@ mod store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1533,6 +1552,19 @@ mod tests {
         (client, reads)
     }
 
+    pub(crate) fn reading_for_keychain_test(read: impl Fn() -> bool + Send + Sync + 'static) -> Client {
+        Client::reading_with(
+            std::sync::Arc::new(move || {
+                store::classify(if read() {
+                    Err(crate::secrets::Unread::Denied("turned down".to_owned()))
+                } else {
+                    Ok(None)
+                })
+            }),
+            std::sync::Arc::new(|| {}),
+        )
+    }
+
     /// Ticks until the read under way (on a thread of its own) has been taken in.
     fn read_in(client: &mut Client) {
         let began = Instant::now();
@@ -1543,15 +1575,14 @@ mod tests {
         }
     }
 
-    /// Testers said no when macOS asked whether SoftPresenter may have the key it kept, and
-    /// VoxLive was only "not connected", with nothing said and nothing read again. It is said
-    /// once, apart from no key, and read again only when the operator asks, however long
-    /// something is on screen.
+    /// A failed store read is said once, apart from no key, and read again only when the
+    /// operator asks, however long something is on screen.
     #[test]
     fn a_key_that_couldnt_be_read_is_said_once_and_read_again_only_when_asked() {
         use std::sync::atomic::Ordering::SeqCst;
         let key = "vxk_test_0123456789abcdef".to_owned();
-        let (mut client, reads) = reading(vec![store::Kept::Unread, store::Kept::Unread, store::Kept::Key(key)]);
+        let failed = || store::classify(Err(crate::secrets::Unread::Failed("the store is locked".to_owned())));
+        let (mut client, reads) = reading(vec![failed(), failed(), store::Kept::Key(key)]);
         let mut notices = Notices::default();
         read_in(&mut client);
         assert_eq!(client.status, Status::Unread, "not the same as no key");

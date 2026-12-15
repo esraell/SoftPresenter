@@ -563,5 +563,10 @@
   "notices.undo.label.samples": "los fondos de muestra añadidos",
   "notices.undo.label.prop_picture": "un cambio de imagen en el gráfico {name}",
   "notices.undo.label.backdrop": "un cambio en el telón de fondo",
-  "notices.undo.label.deleted": "la eliminación de {name} ({kind})"
+  "notices.undo.label.deleted": "la eliminación de {name} ({kind})",
+  "notices.keychain.denied_one": "macOS no dejó que SoftPresenter leyera el inicio de sesión guardado de {name}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac.",
+  "notices.keychain.denied_many": "macOS no dejó que SoftPresenter leyera estos inicios de sesión guardados: {names}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac. Pregunta una vez por cada uno.",
+  "notices.keychain.try_again": "Reintentar",
+  "notices.keychain.not_on_output": "macOS mostraría la pregunta en una pantalla del público. Limpia las pantallas primero y luego pulsa Reintentar.",
+  "notices.keychain.try_again.hint": "Volver a leer el inicio de sesión guardado"
 }

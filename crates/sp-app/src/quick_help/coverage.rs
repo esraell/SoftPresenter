@@ -299,6 +299,11 @@ fn cases() -> Vec<(String, Drawn)> {
         let mut state = HomeState::default();
         case(&format!("Settings, {pane:?}"), settings(&show, &mut state, pane));
     }
+    let mut state = HomeState::default();
+    state.canva.open = true;
+    state.canva.status = crate::canva::Status::NotConnected;
+    state.canva.sign_in_denied = true;
+    case("Settings, Canva Sync sign-in read turned down", settings(&show, &mut state, Pane::Integrations));
     // Settings' window for a report or a request: the form, and See What's Sent in its place.
     let mut state = HomeState::default();
     state.report_request.open(None);

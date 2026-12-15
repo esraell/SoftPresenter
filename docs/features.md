@@ -40,16 +40,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   trouble, an amber one for a warning, a blue one for an update, a grey one for information, an
   amber "?" for a question), its whole text, its time and its buttons, questions first, then
   newest first. Closing it (the key, a click elsewhere, or Escape, which then clears nothing and
-  closes nothing else) marks everything seen. A warning today is wrong passwords coming again
-  and again to Remote Control; an update is Check for Updates
-  finding a newer version, or a development build's updater having one ready. A Remote Control
-  page is still sent three kinds: a warning goes to it as trouble and an update as information. Clear All keeps a question that waits for its answer; the list keeps
-  the last 40. Only trouble (a file that couldn't be read or saved, an output or a player that
-  stopped, VoxLive refusing its key or its key kept not read, VoxLive or TimelyChurch out of reach for two minutes,
-  TimelyChurch disconnecting the computer or refusing for now), questions, and what happened out of sight (added to another playlist, a file read,
-  a Bible installed, written files) earn an entry, and every one goes in the log too; what the
-  operator just did and can see is never said. The show keys (← → Space Enter) still run the
-  show while the list is open. `sp notices` lists it, `sp notices answer N ANSWER` answers a
+  closes nothing else) marks everything seen. Repeated wrong passwords for Remote Control raise
+  a warning. An update entry comes from Check for Updates finding a newer version or a development
+  build having one ready. A Remote Control page gets ordinary warnings as trouble and updates as
+  information. Clear All keeps questions that wait for an answer. The list keeps the last 40
+  other entries. Entries go in the log too. On a Mac, if the Keychain question is turned down,
+  one amber notice names the saved sign-ins that couldn't be read. Try Again asks for each in
+  order. If the display with the menu bar is set up as an output and something is on screen,
+  the notice asks you to clear the screens first. When a saved sign-in is read, including
+  through its Settings card, its name leaves the notice. The notice goes when all are read. The show keys (← → Space Enter)
+  still run the show while the list is open. `sp notices` lists it, `sp notices answer N ANSWER` answers a
   question as its button does, and `sp notices seen` and `sp notices clear` do what closing the
   list and Clear All do; a Remote Control page mirrors the button with the same commands.
 - **The system's windows for choosing files** (Add in the media bin and the Audio tab, the

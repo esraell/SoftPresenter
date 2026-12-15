@@ -727,7 +727,16 @@ fn canva_page(ui: &mut egui::Ui, view: &mut crate::canva::View) {
         S::Reading => {
             parts::note(ui, t("integrations.canva.reading", "Reading the sign-in kept on this computer…"));
         }
-        S::NotConnected | S::Refused(_) => canva_connect(ui, view, &mut request),
+        S::NotConnected | S::Refused(_) => {
+            if view.sign_in_denied {
+                let keys = [parts::Key::main(crate::notices::keychain::try_again()).enabled(!view.phase.busy())];
+                let hint = crate::notices::keychain::retry_hint();
+                if parts::keys_line(ui, "canva sign-in unread", hint, &keys).is_some() {
+                    request = Some(R::ReadSignIn);
+                }
+            }
+            canva_connect(ui, view, &mut request);
+        }
         S::Connected | S::Doubtful(_) => {
             if view.settings.old_script_warning {
                 old_script_warning(ui, view, &mut request);
@@ -3056,6 +3065,8 @@ mod tests {
         warned.canva.status = crate::canva::Status::Doubtful("Canva may have used up the sign-in.".to_owned());
         let mut syncing = canva_connected();
         syncing.canva.phase = crate::canva::Phase::Downloading { done: 64, total: Some(100) };
+        let mut denied = canva_signed_out();
+        denied.canva.sign_in_denied = true;
         let mut signing_in = canva_signed_out();
         signing_in.canva.phase = crate::canva::Phase::SigningIn;
         let mut trouble = timelychurch_connected();
@@ -3120,6 +3131,7 @@ mod tests {
             ("canva warned", warned),
             ("canva syncing", syncing),
             ("canva signed out", canva_signed_out()),
+            ("canva sign-in read turned down", denied),
             ("canva signing in", signing_in),
             ("timelychurch", timelychurch_connected()),
             ("timelychurch trouble", trouble),

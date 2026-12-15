@@ -815,7 +815,7 @@ message used by the typing field and `message show --text` and `false` for saved
 "audience_on", "stage_on", "identify"}`. `doing` is the screen's status in words.
 
 **`notices`** — the list under the app's status button, as the app keeps it (`notices.rs`):
-`[{"id", "kind": "info|trouble|ask", "text", "time" (seconds since 1970), "seen", "actions":
+`[{"id", "kind": "info|trouble|ask|keychain-denied", "text", "time" (seconds since 1970), "seen", "actions":
 [{"id", "label"}]}]`, questions first, then newest first. `text` and each action's `label` are
 the window's own words, in the language the app spoke when it said them (a notice said in
 Spanish stays in Spanish, in the window too, after a switch to English). A page's own button mirrors it with
@@ -826,6 +826,11 @@ of its own actions (`outside:reload`, `outside:keep`; any other is refused), `["
 passwords or pairing codes tried several times in the hour) are the page's to read but not to dismiss: from a
 page, `seen` leaves them unseen and `clear` keeps them until the operator has seen them in the
 app (closing the list there marks them seen).
+
+A `keychain-denied` entry is an amber warning in the app. Its `names` array lists the affected
+sign-ins in order: `VoxLive`, `TimelyChurch`, `Canva Sync`. The entry keeps its id and time as
+the list changes and disappears when the last sign-in is read. Try Again is available at the
+computer, where macOS asks for permission.
 
 **`versions`** — `{"versions": [{"id", "name"}], "on": {"id", "keep", "waiting"}}`.
 

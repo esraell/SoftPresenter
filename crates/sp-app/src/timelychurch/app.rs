@@ -85,7 +85,10 @@ impl crate::App {
                     // TimelyChurch's own words (cleaned, and said as its) or ours.
                     Said::Refused(words) => running.home_state.notices.trouble(words),
                     // The system's store for secrets couldn't be read: the connection is kept.
-                    Said::NotRead(words) => running.home_state.notices.trouble(words),
+                    Said::NotRead(words) if !self.timelychurch.keychain.denied => {
+                        running.home_state.notices.trouble(words)
+                    }
+                    Said::NotRead(_) => {}
                 }
             }
             // Checks that can't reach TimelyChurch: in the card at once, in the notices once an

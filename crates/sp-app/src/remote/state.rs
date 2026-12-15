@@ -682,7 +682,7 @@ impl crate::App {
     /// a question's answers (`["notices", "answer", ID, ACTION]` gives one).
     fn remote_notices(&self) -> Value {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return json!([]) };
-        serde_json::to_value(state.notices.to_vec()).unwrap_or_else(|_| json!([]))
+        Value::Array(state.notices.entries().map(crate::notices::Notice::remote_entry).collect())
     }
 
     /// The theme versions, and the one on.

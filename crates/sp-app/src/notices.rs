@@ -20,6 +20,8 @@
 //! The list is plain data ([`Notice`]: kind, text, time, seen, actions), so it can be sent as it
 //! is to a web page. Every entry and every refusal goes in the log as well.
 
+pub(crate) mod keychain;
+
 use crate::i18n::{t, tf};
 use crate::kit;
 use crate::outside::Waiting;
@@ -105,6 +107,8 @@ pub struct Notice {
     pub seen: bool,
     /// The buttons that answer it (a question's).
     pub actions: Vec<Action>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    names: Vec<keychain::SignIn>,
     /// What a question is about: the answer goes there.
     #[serde(skip)]
     pub about: Option<Waiting>,
@@ -112,6 +116,16 @@ pub struct Notice {
     /// again): a remote page can't mark it seen or clear it; only the operator, in the app.
     #[serde(skip)]
     pub secure: bool,
+}
+
+impl Notice {
+    pub(crate) fn remote_entry(&self) -> serde_json::Value {
+        let mut entry = serde_json::json!(self);
+        if !self.names.is_empty() {
+            entry["kind"] = serde_json::json!("keychain-denied");
+        }
+        entry
+    }
 }
 
 /// A refusal's cue: a small dark chip under the place of action, for [`CUE_FOR`] seconds.
@@ -183,6 +197,9 @@ impl Look {
 #[derive(Debug, Default)]
 pub struct Notices {
     list: Vec<Notice>,
+    keychain_asked: Option<u64>,
+    keychain_retrying: bool,
+    keychain_retries: std::collections::VecDeque<keychain::SignIn>,
     written_versions: HashMap<u64, Vec<crate::load::WrittenVersion>>,
     next: u64,
     /// The list was open when last drawn: closing it marks everything seen.
@@ -489,7 +506,6 @@ impl Notices {
     }
 
     /// The whole list as it is shown, to send as it is (to a web page, say).
-    #[cfg_attr(not(test), allow(dead_code))] // For the web page, which takes the list as it is.
     pub fn to_vec(&self) -> Vec<Notice> {
         self.entries().cloned().collect()
     }
@@ -553,7 +569,10 @@ impl Notices {
         // A warning counts with trouble there, as it did when it was said as trouble.
         crate::reports::stats::notice(matches!(kind, Kind::Trouble | Kind::Warning));
         self.next += 1;
-        self.list.insert(0, Notice { id: self.next, kind, text, time, seen: false, actions, about, secure: false });
+        self.list.insert(
+            0,
+            Notice { id: self.next, kind, text, time, seen: false, actions, names: Vec::new(), about, secure: false },
+        );
         let mut kept = 0;
         self.list.retain(|notice| {
             if notice.kind == Kind::Question {
@@ -878,10 +897,12 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
         }
         ui.add_space(4.0);
     });
-    if let Some((id, action)) = answered
-        && let Some(choice) = state.notices.answer(id, &action)
-    {
-        state.waiting_choice = Some(choice);
+    if let Some((id, action)) = answered {
+        if action == keychain::RETRY {
+            state.notices.keychain_asked = Some(id);
+        } else if let Some(choice) = state.notices.answer(id, &action) {
+            state.waiting_choice = Some(choice);
+        }
     }
 }
 
@@ -905,7 +926,14 @@ fn row(ui: &mut egui::Ui, notice: &Notice, line_above: bool, form: &crate::clock
         section.format.line_height = Some(13.0 * 1.45);
     }
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    let buttons = if notice.actions.is_empty() { 0.0 } else { 8.0 + BUTTON_HIGH };
+    let retry;
+    let actions = if notice.names.is_empty() {
+        notice.actions.as_slice()
+    } else {
+        retry = Action { id: keychain::RETRY.to_owned(), label: keychain::try_again().to_owned() };
+        std::slice::from_ref(&retry)
+    };
+    let buttons = if actions.is_empty() { 0.0 } else { 8.0 + BUTTON_HIGH };
     let high = 10.0 + galley.size().y.max(MARK) + buttons + 10.0;
     let (rect, _) = ui.allocate_exact_size(vec2(LIST_WIDE, high), Sense::hover());
     let painter = ui.painter();
@@ -925,14 +953,16 @@ fn row(ui: &mut egui::Ui, notice: &Notice, line_above: bool, form: &crate::clock
     let mut clicked = None;
     let mut x = text_at.x;
     let y = top + text_high.max(MARK) + 8.0;
-    for (place, action) in notice.actions.iter().enumerate() {
+    for (place, action) in actions.iter().enumerate() {
         let font = FontId::proportional(12.0);
         let wide = crate::studio::flat_button_width(ui, &[action.label.as_str()], &font, 10.0);
         let at = Rect::from_min_size(pos2(x, y), vec2(wide, BUTTON_HIGH));
         // The first answer is the main one (Reload): the ink, with dark words.
         let look = if place == 0 { crate::studio::Flat::Main } else { crate::studio::Flat::Plain };
         let id = list_id().with((notice.id, place));
-        if crate::studio::flat_button(ui, at, id, &action.label, font, look, true).clicked() {
+        let button = crate::studio::flat_button(ui, at, id, &action.label, font, look, true);
+        let button = if action.id == keychain::RETRY { button.hint(keychain::retry_hint()) } else { button };
+        if button.clicked() {
             clicked = Some(action.id.clone());
         }
         x += wide + 8.0;
