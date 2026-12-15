@@ -31,6 +31,7 @@ Cameras and capture cards come in as video inputs, web boxes come to Windows and
 - **Quitting on slow graphics.** On a computer without a graphics driver, Quit answers at once while a screen's window is still being set up.
 - **Phone preview on slow graphics.** On a computer without a graphics driver, the phone pages' live preview no longer stays on the previous picture.
 - **`sp audio play` says what happened.** When another track or Stop comes while a track is still opening, the reply says so instead of "Playing".
+- **`sp remote` lists the pages connected.** Each page connected to Remote Control is listed with the number `sp remote disconnect` takes.
 
 ## 0.9.0-dev.35 — 13 December 2026 (development build)
 
