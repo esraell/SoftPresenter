@@ -2407,6 +2407,21 @@ impl CaptureRoad {
     }
 }
 
+/// The pages of web page boxes that leave the screens, or come back on, as the frame changes
+/// from `was` to `now`: each lends its picture again (`sp_video::Frames::lend_again`). A box's
+/// picture is forgotten as it leaves, and a page that hasn't changed gives no new one, so
+/// without this a box came back on empty and stayed so until its page moved (the PC showed it:
+/// next and back, or a clear and the slide again). The operator's window, which takes the
+/// page's pictures once its box has left the screens, lost it the same way.
+fn pages_to_lend_again<'a>(
+    was: &'a [(String, sp_video::Frames)],
+    now: &'a [(String, sp_video::Frames)],
+) -> impl Iterator<Item = &'a sp_video::Frames> {
+    let left = was.iter().filter(|(file, _)| !now.iter().any(|(still, _)| still == file));
+    let came = now.iter().filter(|(file, _)| !was.iter().any(|(before, _)| before == file));
+    left.chain(came).filter(|(file, _)| sp_render::is_web_key(file)).map(|(_, frames)| frames)
+}
+
 /// A box's newest picture, shared by all painters. Planes go straight to the GPU, and rows
 /// from a video or web page are copied as they came. Fetching and copying are timed apart.
 fn box_picture(
@@ -3674,6 +3689,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                             sp_render::forget_picture(file);
                             output.held.since(Part::Locks, For::Nothing, forgetting);
                         }
+                    }
+                    for page in pages_to_lend_again(&output.frame.slide_video, &frame.slide_video) {
+                        page.lend_again();
                     }
                     // Another slide, its words hidden or shown again, another video or picture
                     // behind it: should the GPU be slow with it, it gets all its tries. The same
@@ -9770,6 +9788,21 @@ mod tests {
         let no_props = [(id, crate::screens::Look { voxlive: false, props: false, ..Default::default() })];
         let motion = ScreenMotion { looks: &no_props, ..motion };
         assert!(!motion.ndi_moves(id), "a screen that leaves props out doesn't follow the prop's page");
+    }
+
+    #[test]
+    fn a_page_whose_box_leaves_the_screens_or_comes_back_lends_its_picture_again() {
+        let page = |url: &str| (sp_render::web_key(url, 1920.0, 1080.0), sp_video::Frames::Web(Default::default()));
+        let (stays, leaves, comes) =
+            (page("https://a.example/"), page("https://b.example/"), page("https://c.example/"));
+        let video = ("Loop.mp4".to_owned(), sp_video::Frames::Web(Default::default()));
+        let was = [stays.clone(), leaves.clone(), video.clone()];
+        let now = [stays.clone(), comes.clone()];
+        let lent: Vec<_> = pages_to_lend_again(&was, &now).collect();
+        assert_eq!(lent.len(), 2, "the page that left and the one that came; not a video's");
+        assert!(lent[0].same(&leaves.1) && lent[1].same(&comes.1));
+        assert_eq!(pages_to_lend_again(&now, &now).count(), 0, "a page that stays on gives its pictures as they come");
+        assert_eq!(pages_to_lend_again(&[], &[video]).count(), 0);
     }
 
     #[test]
