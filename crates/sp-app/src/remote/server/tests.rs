@@ -1768,6 +1768,58 @@ fn a_room_phone_unused_for_twelve_hours_is_let_in_no_more() {
     assert!(test.room().is_empty());
 }
 
+/// On a box that runs its screens only, the phone that joined holds the room: no code is drawn
+/// in the spent one's place, so nobody joins with a code seen on the TV before, and the phone
+/// is known to be here from its join and from each request of its.
+#[test]
+fn a_join_on_a_box_its_phone_holds_draws_no_code() {
+    let test = start_test("room-held");
+    test.shared.room_held_by_its_phone.store(true, std::sync::atomic::Ordering::Relaxed);
+    let code = test.shared.open_room().expect("drawn");
+    let before = Instant::now();
+    let token = test.joined_token(&code);
+    assert_eq!(test.shared.room_code(), None, "no new code");
+    assert!(!test.shared.room_drawn(), "none at all");
+    assert_eq!(test.join(&code).status, 403, "the code scanned works no more");
+    let id = test.room()[0].id.clone();
+    let joined = test.shared.room_last(&id).expect("here, from its join");
+    assert!(joined >= before);
+    assert_eq!(test.shared.room_last("another"), None);
+    // A request of its says it is here still.
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(test.get("/", Some(&token)).status, 200);
+    assert!(test.shared.room_last(&id).expect("here") > joined);
+}
+
+/// Ten wrong room codes from everywhere: a new code is drawn, the old one works no more, and
+/// every join is refused for a while, the right code too.
+#[test]
+fn ten_wrong_room_codes_draw_a_new_code_and_refuse_every_join() {
+    let test = start_test("room-many-wrong");
+    let code = test.shared.open_room().expect("drawn");
+    let now = Instant::now();
+    // Each from an address of its own, as the server counts them (the guard of sign-ins,
+    // which would make one address wait, is not what is tested here).
+    for n in 1..auth::ROOM_WRONG_MOST as u8 {
+        assert!(test.shared.try_room("WRNG-WRNG", IpAddr::from([10, 0, 0, n]), now).is_none());
+        assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "the code stays after {n}");
+    }
+    assert!(test.shared.try_room("WRNG-WRNG", IpAddr::from([10, 0, 0, 200]), now).is_none());
+    let fresh = test.shared.room_code().expect("a new code");
+    assert_ne!(fresh, code);
+    let elsewhere = IpAddr::from([10, 0, 1, 1]);
+    assert_eq!(test.shared.room_wait(elsewhere, now), Some(auth::ROOM_REFUSED_FOR));
+    assert_eq!(test.shared.room_wait(elsewhere, now + auth::ROOM_REFUSED_FOR), None);
+    // Over the wire the right new code is refused meanwhile, and nothing is spent.
+    let answer = test.join(&fresh);
+    assert_eq!(answer.status, 429, "{}", answer.text());
+    assert_eq!(test.shared.room_code().as_deref(), Some(fresh.as_str()));
+    // Neither a code nor a guess is in the log.
+    let logged = test.fake.logged.lock().unwrap().clone();
+    assert!(logged.iter().any(|line| line.starts_with("Too many wrong room codes")), "{logged:?}");
+    assert!(!logged.iter().any(|line| line.contains("WRNG") || line.contains(&code) || line.contains(&fresh)));
+}
+
 #[test]
 fn wrong_room_codes_are_counted_by_the_guard() {
     let test = start_test("room-wrong");

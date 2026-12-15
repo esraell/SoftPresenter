@@ -354,10 +354,17 @@ it, with no password typed. The app makes the address for the QR code; the QR co
 any page that shows it, are made elsewhere.
 
 **At the computer.** `sp remote room open` ([cli.md](cli.md#remote-control)) draws the room's
-**code** (128 random bits from the system's random source, as URL-safe base64 without padding:
-22 characters) and says the address a phone opens:
+**code** (8 characters from the system's random source, out of `23456789ABCDEFGHJKMNPQRSTUVWXYZ`,
+which has no two characters read as each other: about 40 bits, written `K7M2-Q9XW`) and says the
+address a phone opens:
 
-    https://192.168.1.20:4316/join/kP3x…
+    https://192.168.1.20:4316/join/K7M2-Q9XW
+
+The code is short so that it can be typed from a TV. It is taken in any case, with or without
+its hyphen. What makes so short a code safe is the limit on wrong ones: after 10 wrong room
+codes from everywhere together, a new code is drawn and every room join is refused for 30
+seconds; an address that sends 10 wrong ones within a minute is refused for 5 minutes. Neither
+a code nor a wrong guess is ever written to the log.
 
 made in one place (`Remote::room_join_url` in `crates/sp-app/src/remote.rs`) from what the server
 listens on: its scheme (`https`), the computer's address on the network as figures (the one it
@@ -1027,7 +1034,7 @@ nothing).
 | Guessing a pairing code | Six random figures, open only once the operator opens it, for 2 minutes, once; five wrong codes from anywhere close it; wrong codes count with wrong passwords in the guard's waits, and an address that must wait isn't checked; a code opened before a new password or Forget All lets nobody in after |
 | A paired program, or anyone at its buttons, doing more than run the show | The Buttons role: of what Control may send, only what reads or changes what is on the screens, what plays or whether something is shown, by an allowlist where anything new is closed (a macro it runs does the steps the operator gave it); the role is chosen at the computer, never by the program |
 | The room's code seen by people it isn't for: on a livestream (a camera may show the QR code on the wall), in a photo | The QR code is the room's only secret, and it lets in only a device that can reach the computer: only local-network addresses are answered, so a viewer of the stream can't use it. It works once (a new code is drawn as a phone joins), only while nothing is on the audience screens, for one room phone, which can only show songs, passages and playlist items. A link preview or a browser fetching ahead can't spend it: only the join page's own POST does |
-| Guessing the room's code | 128 random bits; wrong codes count with wrong passwords in the guard's waits, an address that must wait isn't checked, and the codes are compared in constant time; a code drawn before a new password or Forget All lets nobody in after |
+| Guessing the room's code | About 40 random bits, with at most 10 wrong codes for each code drawn: the tenth from everywhere together draws a new code and refuses every room join for 30 s, and 10 a minute from one address refuse it for 5 minutes. Wrong codes also count with wrong passwords in the guard's waits, an address that must wait isn't checked, and the codes are compared in constant time; a code drawn before a new password or Forget All lets nobody in after |
 | A room phone doing more than show songs and passages | The Room role, an allowlist narrower than Buttons where anything new is closed; the role is the room list's, never chosen by the phone. Not seen for 12 hours, it is let in no more |
 | Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket and every POST; sign-in needs JSON |
 | DNS rebinding | `Host` must be the address the connection came in on |

@@ -1281,7 +1281,12 @@ fn room_status_reply(open: bool, phone: Option<(auth::Device, bool)>, held: Opti
         RoomHold::Connected => serde_json::json!({"connected": true}),
         RoomHold::Away(away) => serde_json::json!({"connected": false, "away_seconds": away.as_secs()}),
     });
-    Reply::with(lines.join("\n"), serde_json::json!({"open": open, "phone": phone, "held": held}))
+    let mut data = serde_json::json!({"open": open, "phone": phone});
+    // Said only of a room that is held (a copy with a window of its own never is).
+    if let Some(held) = held {
+        data["held"] = held;
+    }
+    Reply::with(lines.join("\n"), data)
 }
 
 /// How `sp remote room` is said.

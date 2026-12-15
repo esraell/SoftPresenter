@@ -3365,14 +3365,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   [cli.md](cli.md#the-screens-only-for-a-box-behind-the-tvs).
 - **A room's TV says how to run it while nothing is on it.** In a screens-only copy, an audience
   screen with nothing on it shows a waiting screen in place of black: the room's name (`sp
-  settings set room_name=…`, at most 40 letters; the computer's name until one is set), and on
-  the light right half the room's code as a QR code with "Scan to run this screen" under it. A
-  phone on the church's network that scans it joins the room. Under the name it says that the
-  phone must be on the church Wi-Fi, and that a phone which says the page is not private should
-  go on. A slide, a video or anything else put on the screens takes its place, and it is back
-  when they are cleared; a new code is on it as soon as a phone has joined with the one before.
-  With Remote Control off, listening on this computer only, or no room code drawn (`sp remote
-  room open`), it says "Phone control is off"; with no address on a network, "No network". It is
+  settings set room_name=…`, at most 40 letters; the computer's name until one is set) on a
+  dark panel, with a lamp and one word for its state, and on a light card beside it the room's
+  code as a QR code with "Scan to run this screen" and the address under it, to type on a
+  laptop. A phone on the church's network that scans it joins the room. Under the name it says
+  that the phone must be on the church Wi-Fi, and that a phone which says the page is not
+  private should go on. A slide, a video or anything else put on the screens takes its place.
+  The phone that joined holds the room: while its page is connected, and for 10 minutes after,
+  cleared screens are black and no code is drawn; when it signs out, is released or forgotten,
+  or has been away that long, a new code is on the screen. With Remote Control off or listening
+  on this computer only, it says "Phone control is off"; with no address on a network, "No
+  network". It is
   laid out for the screen's own size (wide, 4:3, or standing on its side), in the app's language,
   and is drawn by the screens' own painter, so it looks the same on a Raspberry Pi. Stage
   screens, see-through screens and a screen switched off never show it, and neither does any
