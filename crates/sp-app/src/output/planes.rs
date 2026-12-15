@@ -12,9 +12,10 @@
 //! shows and touches no pixel. Two slides fading over the video are mixed on the processor
 //! into the upper plane's buffer at each step.
 //!
-//! Anything the planes can't show so is shown the way a window is: painted into the screen's
-//! texture, which is then read back and shown whole on one plane, so the picture is always the
-//! one a window would show. The log says why, once for each reason:
+//! Anything the planes can't show so is painted whole and shown on one plane, so the picture
+//! is always the one a window would show: a slide over a video by the processor's painter,
+//! with the video's newest picture, as any other slide is; anything else into the screen's
+//! texture, which is then read back. The log says why, once for each reason:
 //! - the slides are painted on the GPU on this computer, or the processor's painter left this
 //!   one to the GPU;
 //! - a fade's two pictures are kept on the GPU, or its kind adds to them (through white);
@@ -44,7 +45,7 @@ pub(super) struct OnPlanes {
     pub(super) in_texture: bool,
     /// What a see-through picture or a key is made solid in before it is read back.
     solid: Option<wgpu::Texture>,
-    /// Why pictures were painted into a texture and read back, each said in the log once.
+    /// Why pictures were painted and not shown by the planes as they are, each said in the log once.
     said: Vec<&'static str>,
     /// The screen's last picture was a video's on the lower plane, with the slide over it.
     video_on_plane: bool,
@@ -126,13 +127,27 @@ impl Output {
         let (id, w, h) = (target.id, target.config.width, target.config.height);
         let has_keys =
             (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
+        // Whether a slide kept over a video went onto the planes with the video on its own.
+        let mut laid = false;
         let shown = if see_through {
             Err("the screen is see-through")
         } else if has_keys {
             Err("another screen shows its key")
         } else {
-            match draw {
-                Draw::Scene(scene) => {
+            // A slide kept over a video that can't go onto the video's plane is painted as any
+            // scene is: on the processor, with the video's newest picture, and shown with one copy.
+            let over_video = match draw {
+                Draw::Laid(_) => Some(self.laid_on_planes(index)),
+                _ => None,
+            };
+            if let Some(Err(why)) = &over_video {
+                self.video_into_texture();
+                self.say_painted(index, why);
+            }
+            laid = matches!(over_video, Some(Ok(_)));
+            match (draw, over_video) {
+                (Draw::Laid(_), Some(Ok(shown))) => Ok(shown),
+                (Draw::Scene(scene) | Draw::Laid(scene), _) => {
                     let painting = Instant::now();
                     let pixels = self.painter.paint_pixels(scene, w, h);
                     self.held.since(Part::Paint, For::Window(id), painting);
@@ -143,14 +158,13 @@ impl Output {
                         None => Err("slides are painted on the GPU on this computer"),
                     }
                 }
-                Draw::Laid(_) => self.laid_on_planes(index),
-                Draw::Blend(from, to, weights) => self.blend_on_planes(index, from, to, *weights),
-                Draw::Over(from, to, weights, under) => self.over_on_planes(index, from, to, *weights, under),
+                (Draw::Blend(from, to, weights), _) => self.blend_on_planes(index, from, to, *weights),
+                (Draw::Over(from, to, weights, under), _) => self.over_on_planes(index, from, to, *weights, under),
             }
         };
         let target = &mut self.targets[index];
         if let Onto::Planes(planes) = &mut target.onto {
-            let on_plane = shown.is_ok() && matches!(draw, Draw::Laid(_) | Draw::Over(..));
+            let on_plane = shown.is_ok() && (laid || matches!(draw, Draw::Over(..)));
             // The log says when a video goes onto its plane and when it leaves, not each picture.
             if on_plane && !planes.video_on_plane {
                 let words = "the video is shown from the display's own memory, on a plane under the slide's";
@@ -184,21 +198,27 @@ impl Output {
                 if (target.texture.width(), target.texture.height()) != (w, h) {
                     target.texture = target_texture(&self.device, w, h);
                 }
-                if let Onto::Planes(planes) = &mut target.onto
-                    && !planes.said.contains(&why)
-                {
-                    planes.said.push(why);
-                    crate::applog::event(
-                        "output",
-                        &format!(
-                            "\"{}\": a picture is painted into a texture and read back for the display's planes, \
-                             because {why}",
-                            target.name
-                        ),
-                    );
-                }
+                self.say_painted(index, why);
                 None
             }
+        }
+    }
+
+    /// Says in the log, once for each reason, why a screen's picture did not go onto the
+    /// planes as it is and was painted.
+    fn say_painted(&mut self, index: usize, why: &'static str) {
+        let target = &mut self.targets[index];
+        if let Onto::Planes(planes) = &mut target.onto
+            && !planes.said.contains(&why)
+        {
+            planes.said.push(why);
+            crate::applog::event(
+                "output",
+                &format!(
+                    "\"{}\": a picture is painted, not shown by the display's planes as it is, because {why}",
+                    target.name
+                ),
+            );
         }
     }
 
