@@ -45,7 +45,7 @@ pub use scene::{
 pub use see_through::{Solid, SolidPass, see_through_transition};
 pub use vello;
 pub use waiting::{
-    WAITING_MODULES, Waiting, WaitingCode, WaitingGrid, WaitingLaid, WaitingPart, WaitingState, WaitingText,
+    WAITING_MODULES, Waiting, WaitingCode, WaitingFaces, WaitingGrid, WaitingLaid, WaitingPart, WaitingState, WaitingText,
     WaitingWords, waiting_grid, waiting_laid,
 };
 

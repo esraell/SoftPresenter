@@ -456,6 +456,24 @@ impl Fonts {
         Fonts::with(bundled_only(), true)
     }
 
+    /// The bundled fonts and the fonts of these files besides, none of the computer's, with
+    /// the family name each file's fonts go by. The files are the program's own data, so
+    /// nothing is read from a disk and nothing can change under them; a variable font's
+    /// weights are all had from its one file. For the room's waiting screen, which is written
+    /// in the app's own faces.
+    pub fn bundled_with(files: &[&'static [u8]]) -> (Fonts, Vec<String>) {
+        let mut collection = bundled_only();
+        let names = files
+            .iter()
+            .map(|data| {
+                let added = collection.register_fonts(Blob::new(Arc::new(*data)), None);
+                let family = added.first().map(|(family, _)| *family);
+                family.and_then(|family| collection.family_name(family).map(str::to_owned)).unwrap_or_default()
+            })
+            .collect();
+        (Fonts::with(collection, true), names)
+    }
+
     fn with(collection: Collection, found: bool) -> Fonts {
         let mut source_cache = SourceCache::default();
         let loader: Arc<SourceLoader> = Arc::new(font_file);

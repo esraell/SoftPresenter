@@ -9,5 +9,9 @@
   "room.tv.code": "Código",
   "room.tv.expiry": "El código vale 2 minutos.",
   "room.tv.no_network": "Sin red",
-  "room.tv.no_network_line": "Revisa la conexión de red de la caja que está detrás de esta pantalla."
+  "room.tv.no_network_line": "Revisa la conexión de red de la caja que está detrás de esta pantalla.",
+  "room.tv.lamp_ready": "Listo",
+  "room.tv.lamp_connecting": "Conectando",
+  "room.tv.lamp_off": "Apagado",
+  "room.tv.lamp_no_network": "Sin red"
 }

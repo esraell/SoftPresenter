@@ -25,7 +25,11 @@ use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use sp_render::{WAITING_MODULES, Waiting, WaitingCode, WaitingState, WaitingWords};
+use sp_render::{WAITING_MODULES, Waiting, WaitingCode, WaitingFaces, WaitingState, WaitingWords};
+
+/// The faces the waiting screen is written in: the interface's own two, the same data.
+pub(crate) const FACES: WaitingFaces =
+    WaitingFaces { sans: crate::studio::INTER, fixed: crate::studio::JETBRAINS_MONO };
 
 use crate::i18n::t;
 use crate::remote::RoomDoor;
@@ -152,6 +156,7 @@ fn wanted_with(
             Some(code) => WaitingState::Ready {
                 code,
                 what_to_do: t("room.tv.scan", "Scan to run this screen").to_owned(),
+                address: address.clone(),
                 wifi: t("room.tv.wifi", "Your phone must be on the church Wi-Fi.").to_owned(),
                 warning: browser_warns(address).then(|| {
                     t(
@@ -171,7 +176,13 @@ fn wanted_with(
         WaitingState::Ready { code, .. } => code.modules(),
         _ => last_modules,
     };
-    Wanted::Show(WaitingWords { name: name.to_owned(), state, last_modules })
+    let lamp = match (&state, door) {
+        (WaitingState::Ready { .. }, _) => t("room.tv.lamp_ready", "Ready"),
+        (WaitingState::Attaching { .. }, _) => t("room.tv.lamp_connecting", "Connecting"),
+        (WaitingState::Notice { .. }, RoomDoor::NoAddress) => t("room.tv.lamp_no_network", "No network"),
+        (WaitingState::Notice { .. }, _) => t("room.tv.lamp_off", "Off"),
+    };
+    Wanted::Show(WaitingWords { name: name.to_owned(), lamp: lamp.to_owned(), state, last_modules })
 }
 
 /// All the waiting screen is made from. While it is the same, nothing is made again.
@@ -329,7 +340,7 @@ impl crate::App {
                 language: crate::i18n::current(),
             },
             send: |words: &WaitingWords| {
-                output.send(crate::output::OutputMsg::Waiting(Some(Arc::new(Waiting::new(words.clone())))))
+                output.send(crate::output::OutputMsg::Waiting(Some(Arc::new(Waiting::new(words.clone(), FACES)))))
             },
         };
         self.room_screen.look(screens_only, Instant::now(), output.waiting_dropped(), look)
@@ -519,7 +530,7 @@ mod tests {
         // Ready: the code, what to do, and with https the line about the browser's warning.
         let ready = shown(&open("https://192.168.1.20:4316/join/AAAAAAAAAAAAAAAAAAAAAA"), None);
         assert_eq!(ready.name, "Fellowship Hall");
-        let WaitingState::Ready { code, what_to_do, wifi, warning } = ready.state else { panic!("ready") };
+        let WaitingState::Ready { code, what_to_do, wifi, warning, .. } = ready.state else { panic!("ready") };
         assert_eq!(code.modules(), 33, "an address with a room code is a version 4 code at level M");
         assert_eq!(what_to_do, "Scan to run this screen");
         assert_eq!(wifi, "Your phone must be on the church Wi-Fi.");
@@ -551,7 +562,7 @@ mod tests {
         assert_ne!(one, other);
         // And the picture drawn differs.
         let drawn = |words: &WaitingWords| {
-            let scene = Waiting::new(words.clone()).scene(960, 540);
+            let scene = Waiting::new(words.clone(), FACES).scene(960, 540);
             sp_render::ProcessorPainter::new().paint(&scene, 960, 540, false, &[]).expect("painted").to_vec()
         };
         assert_eq!(drawn(&first), drawn(&again));
@@ -619,7 +630,7 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("the folder");
         let mut painter = sp_render::ProcessorPainter::new();
         let mut save = |file: String, words: &WaitingWords, (w, h): (u32, u32)| {
-            let scene = Waiting::new(words.clone()).scene(w, h);
+            let scene = Waiting::new(words.clone(), FACES).scene(w, h);
             let pixels = painter.paint(&scene, w, h, false, &[]).expect("painted").to_vec();
             let out = std::io::BufWriter::new(std::fs::File::create(folder.join(&file)).expect("a file"));
             let mut png = png::Encoder::new(out, w, h);

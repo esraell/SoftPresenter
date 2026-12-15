@@ -9,5 +9,9 @@
   "room.tv.code": "Code",
   "room.tv.expiry": "Der Code gilt 2 Minuten.",
   "room.tv.no_network": "Kein Netzwerk",
-  "room.tv.no_network_line": "Netzwerkverbindung am Gerät hinter diesem Bildschirm prüfen."
+  "room.tv.no_network_line": "Netzwerkverbindung am Gerät hinter diesem Bildschirm prüfen.",
+  "room.tv.lamp_ready": "Bereit",
+  "room.tv.lamp_connecting": "Verbinden",
+  "room.tv.lamp_off": "Aus",
+  "room.tv.lamp_no_network": "Kein Netz"
 }

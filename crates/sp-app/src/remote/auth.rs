@@ -744,8 +744,44 @@ impl std::fmt::Debug for Pairing {
     }
 }
 
-/// The random bytes in a room's code: 128 bits, 22 characters of URL-safe base64.
-pub const ROOM_CODE_BYTES: usize = 16;
+/// The letters and figures a room's code is drawn from: none that is read as another (no 0 or
+/// O, no 1, I or L).
+pub const ROOM_CODE_ALPHABET: &[u8; 31] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+
+/// How many of them a room's code has (about 40 bits): short enough to type from the TV.
+pub const ROOM_CODE_LETTERS: usize = 8;
+
+/// A room code as it is shown and compared, from one as it was typed or scanned: in capitals,
+/// without spaces, with its one hyphen in the middle ("k7m2q9xw" and "K7M2-Q9XW" are the same
+/// code). Anything that isn't such a code comes back as it was, less its hyphens and spaces.
+pub fn room_code_typed(typed: &str) -> String {
+    let bare: String =
+        typed.chars().filter(|c| *c != '-' && !c.is_whitespace()).map(|c| c.to_ascii_uppercase()).collect();
+    if bare.len() == ROOM_CODE_LETTERS && bare.is_ascii() {
+        format!("{}-{}", &bare[..ROOM_CODE_LETTERS / 2], &bare[ROOM_CODE_LETTERS / 2..])
+    } else {
+        bare
+    }
+}
+
+/// A new room code as it is shown ("K7M2-Q9XW"), each letter as likely as any other.
+fn room_code() -> Result<String, String> {
+    let random = ring::rand::SystemRandom::new();
+    let mut letters = String::with_capacity(ROOM_CODE_LETTERS);
+    // Bytes of 248 and over are drawn again (248 is 8 times 31), so no letter is likelier.
+    for _ in 0..1000 {
+        let mut bytes = [0u8; 16];
+        ring::rand::SecureRandom::fill(&random, &mut bytes)
+            .map_err(|_| t("remote.no_random", "The system's random source didn't answer.").to_owned())?;
+        for byte in bytes.into_iter().filter(|byte| *byte < 248) {
+            letters.push(ROOM_CODE_ALPHABET[usize::from(byte) % ROOM_CODE_ALPHABET.len()] as char);
+            if letters.len() == ROOM_CODE_LETTERS {
+                return Ok(room_code_typed(&letters));
+            }
+        }
+    }
+    Err(t("remote.no_random", "The system's random source didn't answer.").to_owned())
+}
 
 /// The room's code, drawn at the computer (`sp remote room open`) for a phone to scan: it works
 /// once, then a new one is drawn; it works only while nothing is on the audience screens (the
@@ -779,7 +815,7 @@ impl RoomCode {
     /// Draws a room code from the system's random source, noting the store's [`Store::wiped`]
     /// as it is now.
     pub fn draw(wiped: u64) -> Result<RoomCode, String> {
-        Ok(RoomCode { code: random_word(ROOM_CODE_BYTES)?, wiped, spent: false })
+        Ok(RoomCode { code: room_code()?, wiped, spent: false })
     }
 
     /// The code, for the address the phone opens.
@@ -796,7 +832,7 @@ impl RoomCode {
     /// that doesn't depend on where they differ. The right code spends it, so the same code at
     /// the same moment is wrong for the second.
     pub fn try_code(&mut self, typed: &str) -> Option<RoomPass> {
-        if self.spent || !same(typed.as_bytes(), self.code.as_bytes()) {
+        if self.spent || !same(room_code_typed(typed).as_bytes(), self.code.as_bytes()) {
             return None;
         }
         self.spent = true;
