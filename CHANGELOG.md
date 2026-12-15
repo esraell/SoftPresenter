@@ -5,6 +5,10 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.9.0-dev.36 — 15 December 2026 (development build)
+
 Cameras and capture cards come in as video inputs, web boxes come to Windows and Linux, videos take less of the processor, and the Remote Control page takes the new look, with a view of its own on a phone.
 
 ### New

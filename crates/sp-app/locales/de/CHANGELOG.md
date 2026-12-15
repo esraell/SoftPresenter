@@ -4,6 +4,38 @@ Aus CHANGELOG.md übersetzt, Version für Version. Noch nicht von einem Muttersp
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native German speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in German when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.36 — 15 December 2026 (development build)
+
+Kameras und Capture-Karten kommen als Videoeingänge dazu, Webseiten auf Folien gibt es jetzt auch unter Windows und Linux, Videos brauchen weniger Prozessor, und die Fernsteuerungsseite hat das neue Aussehen, mit einer eigenen Ansicht auf dem Handy.
+
+### New
+
+- **Kameras und Capture-Karten als Videoeingänge.** „+ Videoeingang“ zeigt die Kameras und Capture-Karten dieses Computers neben den NDI-Quellen, auf dem Mac und unter Windows, und eine hinzugefügte läuft wie ein Video hinter dem Text. Eine Kamera wird nur geöffnet, solange etwas sie zeigt, und die Meldungen sagen klar, wenn sie sich nicht öffnen lässt. Ihr Ton wird noch nicht übernommen.
+- **Webseiten auf Folien unter Windows und Linux.** Eine Webseite auf einer Folie wird jetzt auch unter Windows gezeigt, mit Microsofts WebView2 (Teil von Windows 11), und unter Linux, mit dem WebKitGTK des Systems. Ihr Ton kommt aus den Lautsprechern dieses Computers, wie auf dem Mac.
+- **KI-Assistenten richten Bildschirme ein.** Mit deinem Ja bei jedem Schritt kann ein KI-Assistent einen Bildschirm umbenennen, Bildrate und Format eines NDI- oder DeckLink-Ausgangs einstellen und einen Bildschirm ausschalten; er kann außerdem Bildrate, Größe, Empfänger und verlorene Bilder jedes NDI-Ausgangs und jeder NDI-Quelle lesen.
+- **Die neue Fernsteuerungsseite.** Die Seite hat das neue Aussehen des Hauptfensters, mit einer Nachrichten-Karte für die Bildschirme und die Bühne und den Videosteuerungen unter der Vorschau. Auf dem Handy hat sie eine eigene Ansicht: Fernbedienung, Ablauf und Bildschirm über Zurück, Alles ausblenden und Weiter. Die Handy-Ansicht ist eine erste Version.
+
+### Better
+
+- **4K-Videos brauchen unter Windows viel weniger Prozessor.** Der Grafikchip verkleinert sie auf die Größe des Bildschirms. Auf einem Test-PC mit Intel-Grafik brauchte ein H.264-Video in 4K vorher etwa anderthalb Prozessorkerne, jetzt weniger als einen halben.
+- **Videos in Folienfeldern und bei den Ankündigungen brauchen weniger Prozessor.** Ihre Farben berechnet der Grafikchip, wie beim Video hinter dem Text. Auf demselben PC brauchte ein Video in einem Feld vorher etwa einen Kern, jetzt weniger als einen halben.
+- **Unter Linux gehen Videos direkt zum Grafikchip.** FFmpeg gibt jedes Bild so weiter, wie es dekodiert wird, ohne dass der Prozessor es vorher umordnet.
+- **Meldungen zu Webseiten.** Wenn Webseiten nicht gezeigt werden können, sagen die Meldungen einmal, warum, in der Sprache der App, unter Windows und Linux, und die Einstellungen einer Webseite auf einer Folie sagen, was die Seite nicht kann.
+- **Leuchten und Schatten der Tasten.** Das Leuchten einer aktiven Taste und der Schatten einer Ebenentaste laufen so weich aus, wie das Design sie zeichnet.
+- **Falsche Passwörter bleiben in den Hinweisen.** Falsche Passwörter für die Fernsteuerung erscheinen nicht mehr rot in der oberen Leiste des Hauptfensters; die Hinweise sagen es wie bisher.
+- **`sp status` zeigt die Bühnennachricht.** Solange eine Nachricht auf dem Bühnenbildschirm steht, nennt `status` sie, und `messages --json` sagt, welche Nachricht die schnelle ist.
+
+### Fixed
+
+- **Escape nimmt im Tastenlayout „Wie SoftProjector“ die Folie weg.** Bisher hat es nur den Text ausgeblendet und die Folie stehen lassen. F4 bringt sie weiterhin zurück, und „Text verbergen“ lässt sich weiterhin in Einstellungen › Tasten auf jede Taste legen.
+- **Webseiten von außen bleiben von diesem Computer fern.** Eine Seite aus dem Internet auf einer Folie kann keine Anfragen mehr an diesen Computer oder das lokale Netzwerk schicken (etwa an OBS, Companion oder Home Assistant). Seiten, die die App auf diesem Computer öffnet, funktionieren weiter.
+- **Folien mit Video unter Windows.** Der Wechsel zu einer Folie mit Video hält das Fenster nicht mehr etwa eine halbe Sekunde an.
+- **Beenden bei langsamer Grafik.** Auf einem Computer ohne Grafiktreiber antwortet Beenden sofort, auch wenn das Fenster eines Bildschirms noch eingerichtet wird.
+- **Handy-Vorschau bei langsamer Grafik.** Auf einem Computer ohne Grafiktreiber bleibt die Live-Vorschau auf den Handy-Seiten nicht mehr beim vorigen Bild stehen.
+- **`sp audio play` sagt, was passiert ist.** Kommt ein anderer Titel oder Stopp, während ein Titel noch geöffnet wird, sagt die Antwort das statt „Playing“.
+- **Präsentationen ohne Folien.** Eine ohne Folien gespeicherte Präsentation öffnet sich leer, statt bei jedem Start als nicht lesbar markiert zu werden.
+- **`sp remote` listet die verbundenen Seiten.** Jede mit der Fernsteuerung verbundene Seite steht mit der Nummer da, die `sp remote disconnect` braucht.
+
 ## 0.9.0-dev.35 — 13 December 2026 (development build)
 
 Das Hauptfenster hat ein neues Aussehen und eigene Schriften, unter der Vorschau gibt es Tasten für das laufende Video und NDI-Videoeingänge lassen sich in die Mediathek aufnehmen.
