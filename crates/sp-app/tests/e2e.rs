@@ -2275,6 +2275,77 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
     copy.quit().assert_clean(&run);
 }
 
+/// A refused `video` command says why in its own answer, and leaves nothing for the next one,
+/// from `sp` and from a remote page: End Here on a video paused at its start point (the phone
+/// page's End here) is refused with its words, and the next answer says nothing of them; so with
+/// a start point past the end. (A phone test saw `sp` print nothing and the words come with the
+/// next answer: that was `sp`'s error stream arriving after its output over ssh. This holds the
+/// app to answering each refusal on its own connection.)
+#[test]
+fn a_refused_video_command_says_why_at_once_and_leaves_nothing_for_the_next() {
+    let name = "a_refused_video_command_says_why_at_once_and_leaves_nothing_for_the_next";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Short.mkv", 4) else { return };
+    const WHY: &str = "The point must be inside the video and leave time between its start and end.";
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let (page, _buttons, mut editing) = two_programs_paired(&run, &copy);
+    copy.ok(&["media", "show", "Short"]);
+    copy.ok(&["video", "pause"]);
+    let began = Instant::now();
+    while copy.ok(&["video", "status"]).data["ends_at"].as_f64() != Some(4.0) {
+        assert!(began.elapsed() < Duration::from_secs(30), "length never arrived{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    copy.ok(&["video", "seek", "0"]);
+    let began = Instant::now();
+    loop {
+        let status = copy.ok(&["video", "status"]).data;
+        if status["position"].as_f64() == Some(0.0) && status["playing"] == false {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30), "never paused at its start: {status}{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // From `sp`, with --json as a script reads it.
+    let refused = copy.sp(&["video", "ends-at", "here"]);
+    assert!(!refused.ok, "End Here at the start point was done: {:?}{}", refused.text, run.context());
+    assert_eq!(refused.text, WHY, "End Here's refusal{}", run.context());
+    let status = copy.ok(&["status"]).text;
+    assert!(!status.contains(WHY), "the refusal came again with status: {status:?}{}", run.context());
+    let refused = copy.sp(&["video", "starts-at", "999"]);
+    assert!(!refused.ok, "a start point past the end was done: {:?}{}", refused.text, run.context());
+    assert_eq!(refused.text, WHY, "the start point's refusal{}", run.context());
+    let said = copy.ok(&["video", "end", "stop"]).text;
+    assert_eq!(said, "At the end: stop. The video stays on its last picture.", "{}", run.context());
+
+    // As a person types it, without --json: the refusal on the error stream, at once.
+    let mut command = run.program();
+    command.args(["video", "ends-at", "here"]);
+    let (status, stdout, stderr, _) = run_to_end(command, None, COMMAND_WITHIN);
+    assert_eq!(status.and_then(|status| status.code()), Some(1), "{stdout:?} {stderr:?}{}", run.context());
+    assert_eq!(stderr.trim(), WHY, "what sp printed on its error stream (its output: {stdout:?}){}", run.context());
+    assert_eq!(stdout, "", "sp's output, besides the refusal{}", run.context());
+    let status = copy.ok(&["status"]).text;
+    assert!(!status.contains(WHY), "the refusal came again with status: {status:?}{}", run.context());
+
+    // From a remote page: End here refused in its own reply, and nothing the page is sent up to
+    // its next command's reply says it again.
+    let refused = page.command(&mut editing, 1, &["video", "ends-at", "here"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["text"], WHY, "{refused}");
+    page.send(&mut editing, serde_json::json!({"type": "command", "id": 2, "args": ["video", "end", "stop"]}));
+    let reply = (0..500).find_map(|_| {
+        let message = page.receive(&mut editing).unwrap_or_else(|code| panic!("closed ({code:?}){}", run.context()));
+        assert!(!message.to_string().contains(WHY), "the page was told the refusal again: {message}");
+        (message["type"] == "reply" && message["id"] == 2).then(|| message["reply"].clone())
+    });
+    let reply = reply.unwrap_or_else(|| panic!("no reply to the page's video end stop{}", run.context()));
+    assert_eq!(reply["ok"], true, "{reply}");
+    copy.quit().assert_clean(&run);
+}
+
 /// How long the window's thread was busy, for each `[stall]` line of the log that says it was.
 fn stalls(log: &str) -> Vec<(f64, &str)> {
     log.lines()
