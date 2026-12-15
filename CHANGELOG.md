@@ -21,6 +21,7 @@ Cameras and capture cards come in as video inputs, web boxes come to Windows and
 - **Videos on Linux go straight to the graphics chip.** FFmpeg hands each picture over as it decodes it, without the processor rearranging it first.
 - **Web page notices.** When web pages can't be shown, Notices says why once, in the app's language, on Windows and Linux, and a web box's settings say what a page can't do.
 - **Key glow and shadows.** A lit key's glow and a layer key's shadow fade the way the design draws them.
+- **Wrong passwords stay in Notices.** Wrong Remote Control passwords no longer show in red in the main window's top bar; Notices says so, as before.
 - **`sp status` shows the stage message.** While a message is on the stage screen, `status` names it, and `messages --json` says which message is the quick one.
 
 ### Fixed
