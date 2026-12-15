@@ -3,7 +3,7 @@
 //! scene the screens' own painter draws; this says which of its screens is shown and in what
 //! words, and keeps the screens' thread told.
 //!
-//! - **Only a screens-only copy** is ever sent one ([`wanted`]): on a desk's computer an empty
+//! - **Only a screens-only copy** is ever sent one ([`Kept::look`]): on a desk's computer an empty
 //!   screen stays black, whatever Remote Control does. The screens' thread shows it only on an
 //!   audience screen, and only while nothing is on the screens (`output::ScreenLayers`).
 //! - **Ready**: Remote Control listens on the network and a room code is drawn (`sp remote room
@@ -16,10 +16,12 @@
 //! - **Attaching** to a main computer isn't built yet: its screen is drawn only for a testing
 //!   aid's six figures.
 //!
-//! A room code works once and the next one is drawn as a phone joins, so the screen is looked
-//! at again whenever the loop turns (a page connecting wakes it) and every couple of seconds
-//! besides: nothing else says that the network gave the computer an address, or another one.
+//! A room code works once and the next one is drawn as a phone joins, and nothing says that the
+//! network gave the computer an address, or another one. So the state is looked at every second
+//! ([`Kept::look`]): a look reads what Remote Control already knows, and the address on the
+//! network every five seconds. While all of that is as it was, nothing is made or sent.
 
+use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -33,6 +35,14 @@ pub(crate) const NAME_MOST: usize = 40;
 
 /// How often a screens-only copy looks at what its waiting screen should say.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// How often it looks for the computer's address on the network, which opens a socket.
+const NETWORK_AGAIN: Duration = Duration::from_secs(5);
+
+/// How many times a waiting screen the screens' thread dropped is sent again: once. The thread
+/// stops drawing for good at its third panic with nothing on screen within a minute, so a
+/// waiting screen whose own picture were the fault must not be what brings the third.
+const DROPS_MOST: u32 = 1;
 
 /// Whether a phone's browser warns about the page at the address to join: it does for https,
 /// which Remote Control serves with a certificate made on this computer that no phone knows.
@@ -98,12 +108,25 @@ pub(crate) enum Wanted {
 /// What the waiting screen is to be, in the language the app speaks now: in a copy that runs
 /// its screens only (`screens_only`), from where Remote Control stands (`door`), the six
 /// figures of an attaching (`attach`), the room's name and the modules of the code last shown.
+#[cfg(test)]
 pub(crate) fn wanted(
     screens_only: bool,
     door: &RoomDoor,
     attach: Option<&str>,
     name: &str,
     last_modules: usize,
+) -> Wanted {
+    wanted_with(screens_only, door, attach, name, last_modules, code_of)
+}
+
+/// As `wanted`, with the code of an address made by `code_of` ([`Kept`] keeps the last one).
+fn wanted_with(
+    screens_only: bool,
+    door: &RoomDoor,
+    attach: Option<&str>,
+    name: &str,
+    last_modules: usize,
+    code_of: impl FnOnce(&str) -> Option<WaitingCode>,
 ) -> Wanted {
     if !screens_only {
         return Wanted::Nothing;
@@ -142,57 +165,174 @@ pub(crate) fn wanted(
             None => off(),
         },
     };
+    // A code shown says itself how many modules it has: `last_modules` is for the screens
+    // without one.
+    let last_modules = match &state {
+        WaitingState::Ready { code, .. } => code.modules(),
+        _ => last_modules,
+    };
     Wanted::Show(WaitingWords { name: name.to_owned(), state, last_modules })
 }
 
-/// What the app keeps of its waiting screen: the words the screens' thread was last sent, and
-/// how many modules across the code last shown was.
+/// All the waiting screen is made from. While it is the same, nothing is made again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub(crate) door: RoomDoor,
+    /// The testing aid's figures (`SOFTPRESENTER_ROOM_ATTACH`).
+    pub(crate) attach: Option<String>,
+    pub(crate) name: String,
+    pub(crate) language: crate::i18n::Language,
+}
+
+/// What the app keeps of its waiting screen.
 #[derive(Default)]
 pub(crate) struct Kept {
+    /// The words the screens' thread was last sent.
     sent: Option<WaitingWords>,
+    /// What they were made from: while a look sees the same, it makes and sends nothing.
+    seen: Option<Seen>,
+    /// How many modules across the code last shown was.
     last_modules: Option<usize>,
+    /// The last address a code was made for, and its code: a code is worked out once.
+    code: Option<(String, Option<WaitingCode>)>,
     /// When the state was last looked at: it isn't again before [`LOOK_AGAIN`] has passed,
     /// however often the app's loop turns (every frame, while a video plays).
     looked: Option<Instant>,
+    /// The computer's address on the network, and when it was looked for (which opens a
+    /// socket): again after [`NETWORK_AGAIN`].
+    network: Option<(Instant, Option<IpAddr>)>,
+    /// How many times the screens' thread had dropped the waiting screen at the last look
+    /// (`Output::waiting_dropped`).
+    dropped: u32,
 }
 
-impl crate::App {
-    /// Keeps a screens-only copy's waiting screen as [`wanted`] says, telling the screens'
-    /// thread when it changes (a new room code, another language or name, Remote Control
-    /// switched, the network come or gone), and says when to look again. Nothing, ever, in a
-    /// copy with a window of its own.
-    pub(crate) fn sync_room_screen(&mut self) -> Option<Instant> {
-        if !crate::screens_only::on() {
+/// What a look at the waiting screen has to hand: each is asked only when it is needed.
+pub(crate) struct Look<Lan, See, Send> {
+    /// The computer's address on the network (`remote::lan_address`).
+    pub(crate) lan: Lan,
+    /// All the screen is made from, given that address.
+    pub(crate) see: See,
+    /// Sends the screens' thread a new waiting screen, and says whether it went.
+    pub(crate) send: Send,
+}
+
+impl Kept {
+    /// Keeps a waiting screen as [`wanted`] says, sending the screens' thread a new one when
+    /// what it is made from has changed (a new room code, another language or name, Remote
+    /// Control switched, the network come or gone), and says when to look again.
+    ///
+    /// Nothing, ever, in a copy with a window of its own (`screens_only` false): nothing is
+    /// asked, nothing is sent, and its loop is never woken for this.
+    ///
+    /// `dropped` is how many times the screens' thread has dropped the waiting screen because
+    /// it panicked with nothing else on screen: it is sent again the first time
+    /// ([`DROPS_MOST`]), so that a fault somewhere else doesn't leave the TV black for good;
+    /// after that it is left off, in case its own picture is the fault, and slides go on being
+    /// shown.
+    pub(crate) fn look<Lan, See, Send>(
+        &mut self,
+        screens_only: bool,
+        now: Instant,
+        dropped: u32,
+        look: Look<Lan, See, Send>,
+    ) -> Option<Instant>
+    where
+        Lan: FnOnce() -> Option<IpAddr>,
+        See: FnOnce(Option<IpAddr>) -> Seen,
+        Send: FnOnce(&WaitingWords) -> bool,
+    {
+        if !screens_only {
             return None;
         }
-        let now = Instant::now();
-        if let Some(due) = self.room_screen.looked.map(|looked| looked + LOOK_AGAIN)
+        if let Some(due) = self.looked.map(|looked| looked + LOOK_AGAIN)
             && now < due
         {
             return Some(due);
         }
-        self.room_screen.looked = Some(now);
+        self.looked = Some(now);
         let again = Some(now + LOOK_AGAIN);
-        let Some(running) = self.running.as_ref() else { return again };
-        let Some(output) = running.output.as_ref() else { return again };
-        // Testing aid: SOFTPRESENTER_ROOM_ATTACH=<six figures> has a screens-only test copy's
-        // waiting screen show them as the code to type at a main computer, which nothing else
-        // shows until attaching is built.
-        let attach = crate::testing_aids::var("SOFTPRESENTER_ROOM_ATTACH");
-        let name = name_shown(&running.home_state.room_name);
-        let last_modules = self.room_screen.last_modules.unwrap_or(WAITING_MODULES);
-        let door = self.remote.room_door();
-        let Wanted::Show(words) = wanted(true, &door, attach.as_deref(), &name, last_modules) else { return again };
-        if self.room_screen.sent.as_ref() != Some(&words) {
-            if let WaitingState::Ready { code, .. } = &words.state {
-                self.room_screen.last_modules = Some(code.modules());
-            }
-            crate::applog::event("room", &format!("The waiting screen: {}.", state_said(&words.state)));
-            if output.send(crate::output::OutputMsg::Waiting(Some(Arc::new(Waiting::new(words.clone()))))) {
-                self.room_screen.sent = Some(words);
+        if dropped != self.dropped {
+            self.dropped = dropped;
+            if dropped <= DROPS_MOST {
+                (self.sent, self.seen) = (None, None);
+            } else {
+                crate::applog::problem(
+                    "room",
+                    "The waiting screen is left off: the screens could not draw with it on, more than once.",
+                );
             }
         }
+        if self.dropped > DROPS_MOST {
+            return again;
+        }
+        let lan = match self.network {
+            Some((at, lan)) if now < at + NETWORK_AGAIN => lan,
+            _ => {
+                let lan = (look.lan)();
+                self.network = Some((now, lan));
+                lan
+            }
+        };
+        let seen = (look.see)(lan);
+        if self.seen.as_ref() == Some(&seen) {
+            return again;
+        }
+        let code = &mut self.code;
+        let code_of = |address: &str| {
+            if code.as_ref().is_none_or(|(have, _)| have != address) {
+                *code = Some((address.to_owned(), code_of(address)));
+            }
+            code.as_ref().and_then(|(_, code)| code.clone())
+        };
+        let last_modules = self.last_modules.unwrap_or(WAITING_MODULES);
+        let wanted = crate::i18n::with_language(seen.language, || {
+            wanted_with(screens_only, &seen.door, seen.attach.as_deref(), &seen.name, last_modules, code_of)
+        });
+        match wanted {
+            Wanted::Nothing => return None,
+            // Looked at again next time: what was seen is not kept.
+            Wanted::Keep => return again,
+            Wanted::Show(words) if self.sent.as_ref() == Some(&words) => {}
+            Wanted::Show(words) => {
+                crate::applog::event("room", &format!("The waiting screen: {}.", state_said(&words.state)));
+                if !(look.send)(&words) {
+                    return again;
+                }
+                self.last_modules = Some(words.last_modules);
+                self.sent = Some(words);
+            }
+        }
+        self.seen = Some(seen);
         again
+    }
+}
+
+impl crate::App {
+    /// Keeps a screens-only copy's waiting screen ([`Kept::look`]), and says when to look
+    /// again. Nothing, ever, in a copy with a window of its own.
+    pub(crate) fn sync_room_screen(&mut self) -> Option<Instant> {
+        let screens_only = crate::screens_only::on();
+        // (Not started yet, or closing: looked at again, in a screens-only copy.)
+        let later = || screens_only.then(|| Instant::now() + LOOK_AGAIN);
+        let Some(running) = self.running.as_ref() else { return later() };
+        let Some(output) = running.output.as_ref() else { return later() };
+        let remote = &self.remote;
+        let look = Look {
+            lan: crate::remote::lan_address,
+            see: |lan| Seen {
+                door: remote.room_door(lan),
+                // Testing aid: SOFTPRESENTER_ROOM_ATTACH=<six figures> has a screens-only test
+                // copy's waiting screen show them as the code to type at a main computer, which
+                // nothing else shows until attaching is built.
+                attach: crate::testing_aids::var("SOFTPRESENTER_ROOM_ATTACH"),
+                name: name_shown(&running.home_state.room_name),
+                language: crate::i18n::current(),
+            },
+            send: |words: &WaitingWords| {
+                output.send(crate::output::OutputMsg::Waiting(Some(Arc::new(Waiting::new(words.clone())))))
+            },
+        };
+        self.room_screen.look(screens_only, Instant::now(), output.waiting_dropped(), look)
     }
 }
 
@@ -236,6 +376,129 @@ mod tests {
             assert_eq!(wanted(false, &door, Some("482917"), "Hall", WAITING_MODULES), Wanted::Nothing, "{door:?}");
             assert_ne!(wanted(true, &door, Some("482917"), "Hall", WAITING_MODULES), Wanted::Nothing, "{door:?}");
         }
+    }
+
+    const ADDRESS: &str = "https://192.168.1.20:4316/join/AAAAAAAAAAAAAAAAAAAAAA";
+
+    fn seen(door: RoomDoor) -> Seen {
+        Seen { door, attach: None, name: "Hall".to_owned(), language: Language::English }
+    }
+
+    /// One look, counting what it asked for: the address on the network, what there is to
+    /// see, and the screens sent (`went` says whether the screens' thread took it).
+    #[derive(Default)]
+    struct Counted {
+        lan: std::cell::Cell<u32>,
+        saw: std::cell::Cell<u32>,
+        sent: std::cell::RefCell<Vec<WaitingWords>>,
+    }
+
+    impl Counted {
+        fn look(&self, kept: &mut Kept, screens_only: bool, now: Instant, dropped: u32, see: &Seen) -> Option<Instant> {
+            let look = Look {
+                lan: || {
+                    self.lan.set(self.lan.get() + 1);
+                    Some(IpAddr::from([192, 168, 1, 20]))
+                },
+                see: |_| {
+                    self.saw.set(self.saw.get() + 1);
+                    see.clone()
+                },
+                send: |words: &WaitingWords| {
+                    self.sent.borrow_mut().push(words.clone());
+                    true
+                },
+            };
+            kept.look(screens_only, now, dropped, look)
+        }
+
+        fn counts(&self) -> (u32, u32, usize) {
+            (self.lan.get(), self.saw.get(), self.sent.borrow().len())
+        }
+    }
+
+    /// The live-safety rule where the app keeps it: in a copy with a window of its own a look
+    /// asks nothing, sends nothing and never asks to be woken, with a room code drawn and all.
+    /// (The app hands `look` whether it is screens-only; nothing else decides.)
+    #[test]
+    fn a_copy_with_a_window_of_its_own_never_looks_and_is_never_sent_a_waiting_screen() {
+        let (mut kept, counted, start) = (Kept::default(), Counted::default(), Instant::now());
+        for (second, door) in
+            [RoomDoor::Off, RoomDoor::Closed, RoomDoor::NoAddress, open(ADDRESS)].into_iter().enumerate()
+        {
+            let now = start + Duration::from_secs(10 * second as u64);
+            assert_eq!(counted.look(&mut kept, false, now, 0, &seen(door)), None);
+        }
+        assert_eq!(counted.counts(), (0, 0, 0));
+        // The same looks in a screens-only copy: each is sent.
+        for (second, door) in [RoomDoor::Off, RoomDoor::NoAddress, open(ADDRESS)].into_iter().enumerate() {
+            let now = start + Duration::from_secs(10 * second as u64);
+            assert_eq!(counted.look(&mut kept, true, now, 0, &seen(door)), Some(now + LOOK_AGAIN));
+        }
+        assert_eq!(counted.counts(), (3, 3, 3));
+    }
+
+    /// A look costs next to nothing while nothing changed: at most one a second, the address
+    /// on the network looked for every five seconds, a code worked out once for its address,
+    /// and a screen made and sent only when what it is made from changed.
+    #[test]
+    fn a_look_makes_and_sends_nothing_while_nothing_changed() {
+        let (mut kept, counted, start) = (Kept::default(), Counted::default(), Instant::now());
+        let ready = seen(open(ADDRESS));
+        let at = |tenths: u64| start + Duration::from_millis(100 * tenths);
+        assert_eq!(counted.look(&mut kept, true, at(0), 0, &ready), Some(at(10)));
+        assert_eq!(counted.counts(), (1, 1, 1));
+        let first = counted.sent.borrow()[0].clone();
+        assert_eq!(first.last_modules, 33, "the first one sent already says its code's modules");
+        // Within the second: not looked at, and due when the second is over.
+        assert_eq!(counted.look(&mut kept, true, at(4), 0, &ready), Some(at(10)));
+        assert_eq!(counted.counts(), (1, 1, 1));
+        // Each second after: seen, the same, nothing sent; the network only after five.
+        for second in 1..5 {
+            counted.look(&mut kept, true, at(10 * second), 0, &ready);
+        }
+        assert_eq!(counted.counts(), (1, 5, 1));
+        counted.look(&mut kept, true, at(50), 0, &ready);
+        assert_eq!(counted.counts(), (2, 6, 1));
+        // The code is kept for its address: another name makes a new screen with the same code.
+        let code_made = kept.code.clone().expect("a code kept");
+        let renamed = Seen { name: "Fellowship Hall".to_owned(), ..ready.clone() };
+        counted.look(&mut kept, true, at(60), 0, &renamed);
+        assert_eq!(counted.counts().2, 2);
+        assert_eq!(kept.code.as_ref(), Some(&code_made));
+        let second = counted.sent.borrow()[1].clone();
+        let WaitingState::Ready { code, .. } = &second.state else { panic!("ready") };
+        assert_eq!(Some(code), code_made.1.as_ref());
+        // A phone joining keeps the picture; the next code is sent as soon as it is drawn.
+        counted.look(&mut kept, true, at(70), 0, &seen(RoomDoor::InUse));
+        assert_eq!(counted.counts().2, 2);
+        let next = Seen { door: open("https://192.168.1.20:4316/join/BBBBBBBBBBBBBBBBBBBBBB"), ..renamed };
+        counted.look(&mut kept, true, at(80), 0, &next);
+        assert_eq!(counted.counts().2, 3);
+        assert_ne!(kept.code.as_ref(), Some(&code_made));
+        // Another language: new words.
+        counted.look(&mut kept, true, at(90), 0, &Seen { language: Language::German, ..next });
+        let sent = counted.sent.borrow();
+        assert!(matches!(&sent[3].state, WaitingState::Ready { what_to_do, .. } if what_to_do.starts_with("Scannen")));
+    }
+
+    /// The screens' thread drops the waiting screen when it panics with nothing else on
+    /// screen. It is sent again, so a fault elsewhere doesn't leave the TV black for good;
+    /// dropped again it is left off, in case its picture is the fault.
+    #[test]
+    fn a_waiting_screen_the_screens_thread_dropped_is_sent_again_once() {
+        let (mut kept, counted, start) = (Kept::default(), Counted::default(), Instant::now());
+        let ready = seen(open(ADDRESS));
+        let at = |second: u64| start + Duration::from_secs(second);
+        counted.look(&mut kept, true, at(0), 0, &ready);
+        counted.look(&mut kept, true, at(1), 0, &ready);
+        assert_eq!(counted.counts().2, 1);
+        for (second, dropped, sent) in [(2, 1, 2), (3, 1, 2), (4, 2, 2), (5, 2, 2), (6, 3, 2)] {
+            assert_eq!(counted.look(&mut kept, true, at(second), dropped, &ready), Some(at(second + 1)));
+            assert_eq!(counted.counts().2, sent, "after {dropped} drops");
+        }
+        let sent = counted.sent.borrow();
+        assert!(sent.iter().all(|words| *words == sent[0]));
     }
 
     #[test]

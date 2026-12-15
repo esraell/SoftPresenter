@@ -801,30 +801,40 @@ impl Remote {
     /// Remote Control is off, or it listens on this computer only. Asking draws no code: the same
     /// code gives the same address until a phone joins with it, then the next one drawn does.
     pub fn room_join_url(&self) -> Option<String> {
+        self.room_join_url_at(lan_address)
+    }
+
+    /// As [`Remote::room_join_url`], with the computer's address on the network asked of `lan`,
+    /// and only when it is needed: looking for it opens a socket.
+    fn room_join_url_at(&self, lan: impl FnOnce() -> Option<IpAddr>) -> Option<String> {
         let running = self.running.as_ref().filter(|_| !self.here_only)?;
         let code = running.shared.room_code()?;
         // Listening on one address (a quiet copy's 127.0.0.1), that one; on every network, the
         // computer's address there.
         let bound = running.local.ip();
-        let ip = if bound.is_unspecified() { lan_address()? } else { bound };
+        let ip = if bound.is_unspecified() { lan()? } else { bound };
         Some(join_url(running.scheme(), ip, running.local.port(), &code))
     }
 
     /// Where a phone joining the room stands, for the room's waiting screen ([`RoomDoor`]). No
     /// address is looked at before whether a code is drawn: drawing one is refused without an
     /// address, so "no code" alone would hide that the network is what is missing.
-    pub fn room_door(&self) -> RoomDoor {
+    ///
+    /// `lan` is the computer's address on the network as the caller last found it
+    /// ([`lan_address`]): the waiting screen asks every second and looks for the address less
+    /// often, so nothing is opened here.
+    pub fn room_door(&self, lan: Option<IpAddr>) -> RoomDoor {
         let Some(running) = self.running.as_ref() else { return RoomDoor::Off };
         if self.here_only {
             return RoomDoor::HereOnly;
         }
-        if running.local.ip().is_unspecified() && lan_address().is_none() {
+        if running.local.ip().is_unspecified() && lan.is_none() {
             return RoomDoor::NoAddress;
         }
         if !running.shared.room_drawn() {
             return RoomDoor::Closed;
         }
-        self.room_join_url().map_or(RoomDoor::InUse, RoomDoor::Open)
+        self.room_join_url_at(|| lan).map_or(RoomDoor::InUse, RoomDoor::Open)
     }
 
     /// The room phone, if one is remembered, and whether a page of it is connected now.

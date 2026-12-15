@@ -8742,6 +8742,32 @@ fn the_rooms_waiting_screen_is_in_the_window_and_never_goes_out_on_ndi_or_deckli
     copy.quit().assert_clean(&run);
 }
 
+/// A panic of the screens' thread while the waiting screen is all a room's TV shows takes the
+/// waiting screen off with everything else. It is sent again, once, so the TV isn't black from
+/// then on. Here a slide's drawing panics twice (the slide is taken off) and the drawing after
+/// it once more, with nothing on screen but the waiting screen.
+#[test]
+fn the_rooms_waiting_screen_is_back_after_the_screens_thread_panicked_with_nothing_else_on() {
+    let name = "the_rooms_waiting_screen_is_back_after_the_screens_thread_panicked_with_nothing_else_on";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start_with(
+        &["--screens-only"],
+        &[("SOFTPRESENTER_ROOM_ATTACH", "482917"), ("SOFTPRESENTER_OUTPUT_PANIC", "draw:3@1")],
+    );
+    copy.ok(&["song", "new", "Quiet", "--words", "[Verse 1]\n."]);
+    copy.ok(&["settings", "set", "transition=cut"]);
+    wait_for_log(&run, 0, "The waiting screen: attaching", Duration::from_secs(60));
+    let from = run.log().len();
+    copy.ok(&["go", "Quiet"]);
+    let dropped = wait_for_log(&run, from, "The waiting screen was taken off the screens", Duration::from_secs(90));
+    wait_for_log(&run, dropped, "The waiting screen: attaching", Duration::from_secs(60));
+    // And the screens go on: the next slide is shown.
+    std::thread::sleep(Duration::from_secs(2));
+    copy.ok(&["go", "Quiet"]);
+    copy.assert_live("Quiet", 1);
+    assert_clean_but_for_panics(&copy.quit(), &run, 3);
+}
+
 /// A screens-only copy paints nothing for the phone pages' live preview: it is the audience
 /// window's own picture, copied small as each is painted. A page signed in is sent the red
 /// picture shown, then the blue one after it; and the picture of the slide on screen, which a

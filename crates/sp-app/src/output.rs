@@ -1518,6 +1518,9 @@ pub struct LivePreview {
     /// How many times what was on screen was taken off because it made the screens' thread
     /// panic twice (see `run`): the window says so each time it goes up.
     taken_off: std::sync::atomic::AtomicU32,
+    /// How many times the room's waiting screen was dropped as the screens' thread started
+    /// over (see `Output::start_again`): the app sends it again, once.
+    waiting_dropped: std::sync::atomic::AtomicU32,
     /// What was last taken off (see [`TakenOff`]). Written before `taken_off` goes up.
     taken_off_what: Mutex<TakenOff>,
     /// The screens' thread draws no more (see `hold`): it keeps its windows and sources as they
@@ -1976,6 +1979,12 @@ impl OutputHandle {
     /// it (see `run`).
     pub fn taken_off(&self) -> u32 {
         self.live_preview.taken_off.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// How many times the room's waiting screen was dropped because the screens' thread
+    /// panicked with nothing else on screen (see `room_screen::Kept::look`).
+    pub fn waiting_dropped(&self) -> u32 {
+        self.live_preview.waiting_dropped.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Asks the thread to stop.
@@ -4461,7 +4470,12 @@ impl Output {
         }
         fresh.backdrop = backdrop.filter(|_| !take_off);
         // The waiting screen stays too, unless it was all the screens showed when they stopped.
-        fresh.waiting = self.waiting.take().filter(|_| !(take_off && bare));
+        let waiting = self.waiting.take();
+        if take_off && bare && waiting.is_some() {
+            crate::applog::event("output", "The waiting screen was taken off the screens: it was all they showed");
+            self.live_preview.waiting_dropped.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        fresh.waiting = waiting.filter(|_| !(take_off && bare));
         fresh.themes = std::mem::take(&mut self.themes);
         fresh.stage = std::mem::take(&mut self.stage);
         fresh.stage_on = self.stage_on;
