@@ -29,7 +29,7 @@
 //! - the display has no second plane, or the lower one's alpha can't be set;
 //! - a video's picture is not in the display's memory (it has clear parts, or no buffer was
 //!   free), its colours are ones the plane does not know, or
-//!   something other than black shows around or under it;
+//!   something shows around or under it (it does not hide all it lies over);
 //! - a video starts, stops or changes during a fade, or something else moves on the screen;
 //! - the screen is see-through, or another screen shows its key.
 //!
@@ -398,7 +398,7 @@ impl Output {
             return Err("the video's picture is not in the display's memory");
         };
         let Some(fit) = under.media_alone() else {
-            return Err("something other than black shows around or under the video");
+            return Err("something shows around or under the video");
         };
         let encoding = match colours.matrix {
             sp_video::Matrix::Bt601 => sp_kms::Encoding::Bt601,

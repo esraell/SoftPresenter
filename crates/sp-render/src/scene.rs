@@ -137,22 +137,29 @@ pub struct UnderOf {
 }
 
 impl UnderOf {
-    /// How the media is fitted, when the lower part is the media alone on black: no Backdrop
-    /// picture, a black backdrop, and a theme colour that is black or that media which fills
-    /// the slide hides. (The media is then all that need be shown below the slide, as a video
-    /// on a display plane of its own is.) `None` for any other lower part.
+    /// How the media is fitted, when all that is seen of the lower part is the media, on
+    /// black where it leaves any ([`UnderOf::alone_under`]). (The media is then all that need
+    /// be shown below the slide, as a video on a display plane of its own is.) `None` for any
+    /// other lower part. The media is taken to be solid: a video with clear parts is not asked
+    /// about.
     pub fn media_alone(&self) -> Option<ImageFit> {
         let (_, fit) = self.media?;
         (self.ndi.is_none() && self.theme_picture.is_none() && self.alone_under(fit)).then_some(fit)
     }
 
-    /// Whether media fitted so would be the lower part alone on black
-    /// ([`UnderOf::media_alone`]), were it the media: asked before a video starts, of what is
-    /// shown then. (The theme's own picture and an NDI picture that is the media now are not
-    /// asked about: the media takes their place.)
+    /// Whether solid media fitted so would be all that is seen of the lower part, on black
+    /// where it leaves any, were it the media: asked before a video starts, of what is shown
+    /// then. Media that fills the slide hides the Backdrop's picture and the theme's colour,
+    /// which are drawn on the slide only, and the Backdrop's colour too where the slide is the
+    /// whole screen; media fitted inside the slide is alone only on black, with no picture.
+    /// (The theme's own picture and an NDI picture that is the media now are not asked about:
+    /// the media takes their place.)
     pub fn alone_under(&self, fit: ImageFit) -> bool {
-        let hidden = matches!(fit, ImageFit::Fill | ImageFit::Stretch);
-        self.backdrop_picture.is_none() && plain_black(self.backdrop) && (hidden || plain_black(self.colour))
+        let hides = matches!(fit, ImageFit::Fill | ImageFit::Stretch);
+        let (x, y, w, h) = fit_rect(self.size.0, self.size.1);
+        let whole = x < 0.5 && y < 0.5 && w > f64::from(self.size.0) - 0.5 && h > f64::from(self.size.1) - 0.5;
+        (plain_black(self.backdrop) || (hides && whole))
+            && (hides || (self.backdrop_picture.is_none() && plain_black(self.colour)))
     }
 }
 
@@ -2575,12 +2582,13 @@ mod tests {
 
     use super::*;
 
-    /// Media is the lower part alone only on black: under no Backdrop picture or colour, and
-    /// over a theme colour only when it hides it; never an NDI picture. The same is said of
-    /// media that is not there yet, whatever the theme's own picture or the NDI picture, which
-    /// it would take the place of.
+    /// Media that fills the slide is all that is seen of the lower part whatever the slide
+    /// has under it, and where the slide is not the whole screen only on a black Backdrop;
+    /// media fitted inside the slide only on black, with no picture; never an NDI picture.
+    /// The same is said of media that is not there yet, whatever the theme's own picture or
+    /// the NDI picture, which it would take the place of.
     #[test]
-    fn media_is_the_lower_part_alone_only_on_black() {
+    fn media_is_all_of_the_lower_part_where_it_hides_the_rest_or_the_rest_is_black() {
         let black = Rgba { r: 0, g: 0, b: 0, a: 255 };
         let red = Rgba { r: 200, ..black };
         let none = UnderOf {
@@ -2602,8 +2610,11 @@ mod tests {
             assert_eq!(plain.media_alone(), Some(fit));
             for (other, alone) in [
                 (UnderOf { colour: Some(red), ..plain.clone() }, hides),
-                (UnderOf { backdrop: Some(red), ..plain.clone() }, false),
-                (UnderOf { backdrop_picture: Some((3, ImageFit::Fill)), ..plain.clone() }, false),
+                (UnderOf { backdrop: Some(red), ..plain.clone() }, hides),
+                (UnderOf { backdrop_picture: Some((3, ImageFit::Fill)), ..plain.clone() }, hides),
+                // A screen wider than the slide: the Backdrop's colour shows beside the slide.
+                (UnderOf { backdrop: Some(red), size: (2560, 1080), ..plain.clone() }, false),
+                (UnderOf { colour: Some(red), size: (2560, 1080), ..plain.clone() }, hides),
             ] {
                 assert_eq!(other.media_alone(), alone.then_some(fit), "{other:?}");
                 assert_eq!(other.alone_under(fit), alone, "{other:?}");
