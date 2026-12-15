@@ -1605,7 +1605,9 @@ async fn join_page(State(shared): State<Arc<Shared>>, request: Request) -> Respo
     if gate.device.is_some() {
         return see_other(host, "/");
     }
-    let code = parts.uri.path().strip_prefix("/join/").unwrap_or("");
+    // As it is shown, however it was typed: in any case, with or without its hyphen.
+    let code = auth::room_code_typed(parts.uri.path().strip_prefix("/join/").unwrap_or(""));
+    let code = code.as_str();
     if !code_shaped(code) {
         return plain(StatusCode::NOT_FOUND, host, room_code_refused(&shared));
     }
@@ -1773,6 +1775,8 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     let Some(code) = code else {
         return plain(StatusCode::BAD_REQUEST, host, "Send {\"code\": \"…\"}.");
     };
+    // As it is shown, however it was typed: what is spent and drawn again is compared so.
+    let code = auth::room_code_typed(&code);
     // Looked at again now the body is in: several sent at once from one address all passed the
     // first look before any was counted. Nothing waits between here and the code being tried.
     let now = Instant::now();

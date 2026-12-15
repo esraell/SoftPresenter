@@ -869,8 +869,8 @@ pub fn marks(ctx: &egui::Context, size: f32) -> FontId {
 /// letters, as wide and as high in a key: Inter 4.1 for ordinary words and JetBrains Mono 2.304
 /// for numbers, clocks, key labels and small capital headings. Both are under the SIL Open Font
 /// License 1.1; the licences are beside the files in `crates/sp-app/fonts`.
-static INTER: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
-static JETBRAINS_MONO: &[u8] = include_bytes!("../fonts/JetBrainsMono[wght].ttf");
+pub(crate) static INTER: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
+pub(crate) static JETBRAINS_MONO: &[u8] = include_bytes!("../fonts/JetBrainsMono[wght].ttf");
 
 /// Which of the two carried faces a cut is drawn from.
 #[derive(Clone, Copy, PartialEq, Debug)]

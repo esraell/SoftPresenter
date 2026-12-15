@@ -3376,7 +3376,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   laid out for the screen's own size (wide, 4:3, or standing on its side), in the app's language,
   and is drawn by the screens' own painter, so it looks the same on a Raspberry Pi. Stage
   screens, see-through screens and a screen switched off never show it, and neither does any
-  screen of a copy with a window of its own: there an empty screen is black, as ever.
+  screen of a copy with a window of its own: there an empty screen is black, as ever. The code
+  on it lets a phone run the screens, so it stays in the room: a screen sent over NDI or to a
+  DeckLink output never has it (it is black while empty), and neither does a stage screen's
+  picture of an audience screen.
 
 <img src="images/screens.png" alt="Output, theme, layers and background controls for a screen" width="620">
 

@@ -1,31 +1,40 @@
 //! The waiting screen of a copy that runs its screens only (SoftPresenter Room): what a room's
-//! TV shows while nothing is on it. The room's name, a code a phone scans to run the screen (or
-//! the figures to type at the main computer, or why no phone can join), and the mark.
+//! TV shows while nothing is on it. The room's name, a lamp with one word for its state, a code
+//! a phone scans to run the screen with the address under it (or the figures to type at the
+//! main computer, or why no phone can join), and the mark.
 //!
-//! It is a scene like any slide's, so every painter draws it: filled rectangles, one rounded
-//! slab, a circle, text in SoftPresenter Sans laid out by the slides' own text layout
-//! ([`crate::scene::lay_out`], drawn by [`crate::scene::draw_text_box`]), and the code's
-//! modules. Unlike a slide it is laid out for the screen's own size, not for a 16:9 slide
-//! fitted inside it.
+//! It is a scene like any slide's, so every painter draws it: filled rectangles with rounded
+//! corners, circles, text laid out by the slides' own text layout ([`crate::scene::lay_out`],
+//! drawn by [`crate::scene::draw_text_box`]), and the code's modules. Unlike a slide it is laid
+//! out for the screen's own size, not for a 16:9 slide fitted inside it.
+//!
+//! Its text is in the app's own two faces, its sans and its fixed-width one, at several weights
+//! of each: both are variable fonts, and the weight is the font's own axis. Their files are the
+//! app's ([`WaitingFaces`]); none is kept here.
 //!
 //! # The grid
 //!
 //! Every number is a fraction of the screen's height (the unit). A screen at least 1.6 times as
 //! wide as it is tall takes the wide numbers, a narrower one the 4:3 numbers; a screen narrower
 //! than 4:3 (a 5:4 one, one standing on its side) is laid out as a 4:3 one as wide as it is,
-//! in the middle of its height, the dark half and the band running from top to bottom.
+//! in the middle of its height, on the background.
 //!
-//! - The band is the right half of the screen, and the code is centred in it.
-//! - The code's modules are whole pixels, so the code is a little smaller than its box and is
-//!   centred in it (to the pixel). The code's own edges are the grid's lines: the top line (the
-//!   caption's capitals hang from it), the bottom line (the small lines on the dark half stand
-//!   on it, and the room's name right over them) and the band's left edge for text.
-//! - The foot line, a row under the code, has the mark at the left and one line on the band.
+//! - On the background are two shapes with rounded corners, side by side: a dark panel for the
+//!   room and a light card for the code. With no code to show there is the panel alone, across
+//!   the screen.
+//! - The code's box is centred in the card. The code's modules are whole pixels, so the code is
+//!   a little smaller than its box and is centred in it (to the pixel). The code's own edges
+//!   are the grid's lines: the top line (the lamp's word and the caption hang from it by their
+//!   capitals) and the bottom line (the small lines on the panel stand on it, and the room's
+//!   name right over them).
+//! - Under the code, centred on it: what to do, its capitals' tops a set way under the code's
+//!   last row, and the address right under those words, however many lines they take.
+//! - The mark is centred on the foot line.
 //!
 //! Text is made smaller in steps of a thousandth of the unit, from its size to its floor, until
-//! it fits its box on no more lines than it may take; it wraps inside its box, left-aligned.
-//! A letter's own ink is not put on the edge: the text layout gives no glyph's bounds, so a
-//! bold capital stands its side bearing to the right of its edge.
+//! it fits its box on no more lines than it may take; it wraps inside its box. A letter's own
+//! ink is not put on the edge: the text layout gives no glyph's bounds, so a heavy capital
+//! stands its side bearing to the right of its edge.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,20 +42,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use parley::{Layout, PositionedLayoutItem};
 use sp_model::{Align, BoxStyle, Rgba, Scaling, SlideRect, VAlign};
 use vello::Scene;
-use vello::kurbo::{Affine, BezPath, Circle, Rect, RoundedRect};
+use vello::kurbo::{Affine, BezPath, Circle, Rect, RoundedRect, RoundedRectRadii};
 use vello::peniko::{Color, Fill};
 
 use crate::Fonts;
 use crate::scene::{Ink, draw_text_box, lay_out, lay_out_within};
 
 const BACKGROUND: Rgba = Rgba::rgb(0x0C, 0x0C, 0x0C);
+const PANEL: Rgba = Rgba::rgb(0x19, 0x19, 0x19);
+const CARD: Rgba = Rgba::rgb(0xF3, 0xF3, 0xEF);
 const INK: Rgba = Rgba::rgb(0xF3, 0xF3, 0xEF);
 const DIM: Rgba = Rgba::rgb(0xB9, 0xB9, 0xB2);
 const FAINT: Rgba = Rgba::rgb(0x8F, 0x8F, 0x88);
-const PAPER: Rgba = Rgba::rgb(0xF3, 0xF3, 0xEF);
 const DARK: Rgba = Rgba::rgb(0x11, 0x11, 0x11);
 const MID: Rgba = Rgba::rgb(0x55, 0x55, 0x4F);
 const SIGNAL: Rgba = Rgba::rgb(0xFF, 0x4A, 0x1A);
+const GREEN: Rgba = Rgba::rgb(0x2F, 0xD3, 0x6B);
+const AMBER: Rgba = Rgba::rgb(0xFF, 0xC4, 0x00);
+const GREY: Rgba = Rgba::rgb(0x50, 0x50, 0x50);
 
 /// The words beside the mark: the product's name, the same in every language.
 const MARK_WORDS: &str = "SoftPresenter Room";
@@ -54,6 +67,19 @@ const MARK_WORDS: &str = "SoftPresenter Room";
 /// The modules of the code the Ready screen shows when none has been shown yet (a version 3
 /// code's), for the grid of the screens without a code.
 pub const WAITING_MODULES: usize = 29;
+
+/// How much of a module the code's four outer corners are rounded by. Not more: a code rounded
+/// by a whole module was read less surely.
+const CODE_CORNER: f64 = 0.75;
+
+/// The files of the two faces the waiting screen is written in: the app's sans and its
+/// fixed-width face, both with a weight axis. They are the app's own data, given here so that
+/// the program holds each once.
+#[derive(Clone, Copy)]
+pub struct WaitingFaces {
+    pub sans: &'static [u8],
+    pub fixed: &'static [u8],
+}
 
 /// A square code of dark and light modules (a QR code's), row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,9 +109,10 @@ impl WaitingCode {
 /// Which of its screens the waiting screen is, with its words in the language they are shown in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WaitingState {
-    /// A phone can join: the code to scan, what to do under it, the line about the network and,
-    /// while a phone's browser warns about the page, the line about that.
-    Ready { code: WaitingCode, what_to_do: String, wifi: String, warning: Option<String> },
+    /// A phone can join: the code to scan, what to do under it, the address the code holds (to
+    /// type on a laptop), the line about the network and, while a phone's browser warns about
+    /// the page, the line about that.
+    Ready { code: WaitingCode, what_to_do: String, address: String, wifi: String, warning: Option<String> },
     /// The room is being attached to a main computer: the figures to type there (as they are
     /// shown, "482 917"), their caption, the line that says what to do and how long they work.
     Attaching { line: String, caption: String, figures: String, expiry: String },
@@ -98,6 +125,8 @@ pub enum WaitingState {
 pub struct WaitingWords {
     /// The room's name.
     pub name: String,
+    /// The one word beside the lamp ("Ready"), drawn in capitals.
+    pub lamp: String,
     pub state: WaitingState,
     /// How many modules across the code last shown was ([`WAITING_MODULES`] if none was): a
     /// screen without a code keeps that code's lines, so nothing moves when the code gives way.
@@ -119,13 +148,14 @@ impl WaitingWords {
 pub struct Waiting {
     id: u64,
     words: WaitingWords,
+    faces: WaitingFaces,
     made: Mutex<Vec<((u32, u32), Scene)>>,
 }
 
 impl Waiting {
-    pub fn new(words: WaitingWords) -> Waiting {
+    pub fn new(words: WaitingWords, faces: WaitingFaces) -> Waiting {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Waiting { id: NEXT.fetch_add(1, Ordering::Relaxed), words, made: Mutex::new(Vec::new()) }
+        Waiting { id: NEXT.fetch_add(1, Ordering::Relaxed), words, faces, made: Mutex::new(Vec::new()) }
     }
 
     /// A number no other waiting screen of this run has: two pictures with the same one show
@@ -144,9 +174,10 @@ impl Waiting {
         if let Some((_, scene)) = made.iter().find(|(size, _)| *size == (w, h)) {
             return scene.clone();
         }
-        // Only the bundled fonts: the same letters on every computer, and no font is looked for.
+        // Only the program's own fonts: the same letters on every computer, and no font is
+        // looked for.
         let mut scene = Scene::new();
-        compose(&self.words, w, h, &mut Fonts::bundled_only(), Some(&mut scene));
+        compose(&self.words, w, h, &mut Faces::of(self.faces), Some(&mut scene));
         // A screen has few sizes (its window's, the preview's); a window dragged through many
         // keeps only the last few.
         if made.len() >= 6 {
@@ -154,6 +185,22 @@ impl Waiting {
         }
         made.push(((w, h), scene.clone()));
         scene
+    }
+}
+
+/// The fonts a waiting screen is laid out with, and the names its two faces go by in them.
+struct Faces {
+    fonts: Fonts,
+    sans: String,
+    fixed: String,
+}
+
+impl Faces {
+    fn of(faces: WaitingFaces) -> Faces {
+        let (fonts, mut names) = Fonts::bundled_with(&[faces.sans, faces.fixed]);
+        let fixed = names.pop().unwrap_or_default();
+        let sans = names.pop().unwrap_or_default();
+        Faces { fonts, sans, fixed }
     }
 }
 
@@ -168,12 +215,15 @@ pub struct WaitingGrid {
     pub unit: f64,
     /// How far down the laid-out area starts: 0, unless the screen is narrower than 4:3.
     pub down: f64,
-    /// The left margin of the dark half: where its text starts.
-    pub margin: f64,
-    /// How wide the dark half's text may be.
+    /// The panel and the card (left, top, right, bottom), side by side.
+    pub panel: [f64; 4],
+    pub card: [f64; 4],
+    /// The panel alone, across the screen, on a screen with no card.
+    pub panel_alone: [f64; 4],
+    /// Where the panel's text starts, and how wide it may be beside the card and alone.
+    pub text_left: f64,
     pub text_width: f64,
-    /// The band's left edge: the middle of the screen.
-    pub band_left: f64,
+    pub text_width_alone: f64,
     /// The code's box: its left and top edges and its size.
     pub box_left: f64,
     pub box_top: f64,
@@ -182,11 +232,11 @@ pub struct WaitingGrid {
     pub modules: usize,
     pub module: f64,
     /// The code itself, whole modules centred in its box: its left and top edges and its size.
-    /// Its top is the top line, its bottom the bottom line, its left the band's edge for text.
+    /// Its top is the top line, its bottom the bottom line.
     pub code_left: f64,
     pub code_top: f64,
     pub code_size: f64,
-    /// The foot line: the middle of the mark, and of the line under the code.
+    /// The foot line: the middle of the mark.
     pub foot: f64,
 }
 
@@ -207,6 +257,19 @@ impl WaitingGrid {
     }
 }
 
+/// The two shapes' top edge and their gap, the radius of their corners, and how far under the
+/// code's last row the capitals of the words under it start: fractions of the unit.
+const SHAPES_TOP: f64 = 0.07;
+const SHAPES_GAP: f64 = 0.02;
+const SHAPES_CORNER: f64 = 0.035;
+const UNDER_CODE: f64 = 0.028;
+
+/// The numbers that differ between the wide layout and the 4:3 one: the panel's padding, the
+/// code's box, the top line and the foot line.
+fn numbers(wide: bool) -> (f64, f64, f64, f64) {
+    if wide { (0.06, 0.54, 0.166, 0.815) } else { (0.045, 0.47, 0.15, 0.77) }
+}
+
 /// The grid for a screen `w` by `h` pixels and a code `modules` across.
 pub fn waiting_grid(w: u32, h: u32, modules: usize) -> WaitingGrid {
     let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
@@ -216,22 +279,27 @@ pub fn waiting_grid(w: u32, h: u32, modules: usize) -> WaitingGrid {
     let down = ((h - unit) / 2.0).round();
     let across = w / unit;
     let px = |part: f64| (part * unit).round();
+    let (pad, size, top, foot) = numbers(wide);
     let margin = 0.05 * across;
-    let band = across / 2.0;
-    let (size, top, foot, gutter) = if wide { (0.62, 0.11, 0.865, 0.07) } else { (0.48, 0.13, 0.80, 0.05) };
+    let shape = (across - 2.0 * margin - SHAPES_GAP) / 2.0;
+    let card = margin + shape + SHAPES_GAP;
+    let (shapes_top, shapes_bottom) = (down + px(SHAPES_TOP), down + px(1.0 - SHAPES_TOP));
     let box_size = px(size);
     let modules = modules.clamp(21, 177);
     let module = (box_size / modules as f64).floor().max(1.0);
     let code_size = module * modules as f64;
     let inset = ((box_size - code_size) / 2.0).floor();
-    let (box_left, box_top) = (px(band + (band - size) / 2.0), down + px(top));
+    let (box_left, box_top) = (px(card + (shape - size) / 2.0), down + px(top));
     WaitingGrid {
         wide,
         unit,
         down,
-        margin: px(margin),
-        text_width: px(band - margin - gutter),
-        band_left: px(band),
+        panel: [px(margin), shapes_top, px(margin + shape), shapes_bottom],
+        card: [px(card), shapes_top, px(card + shape), shapes_bottom],
+        panel_alone: [px(margin), shapes_top, px(across - margin), shapes_bottom],
+        text_left: px(margin + pad),
+        text_width: px(shape - 2.0 * pad),
+        text_width_alone: px(across - 2.0 * margin - 2.0 * pad),
         box_left,
         box_top,
         box_size,
@@ -248,8 +316,10 @@ pub fn waiting_grid(w: u32, h: u32, modules: usize) -> WaitingGrid {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitingPart {
     Name,
+    Lamp,
     Mark,
     WhatToDo,
+    Address,
     Wifi,
     Warning,
     Caption,
@@ -261,8 +331,8 @@ pub enum WaitingPart {
 
 /// A text as it was laid out, in pixels: the size it came to (a fraction of the unit), how many
 /// lines it took, whether it fits its box at that size, the room its lines take (their own
-/// height, the space between lines with them), and where its first line's capitals' tops and
-/// its last line's baseline lie.
+/// height, the space between lines with them), where its first line's capitals' tops and its
+/// last line's baseline lie, and how tall its capitals are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaitingText {
     pub part: WaitingPart,
@@ -274,29 +344,35 @@ pub struct WaitingText {
     pub right: f64,
     pub bottom: f64,
     pub capitals_top: f64,
+    pub capitals: f64,
     pub last_baseline: f64,
 }
 
-/// The waiting screen laid out for a size: its grid, its texts, and the rectangles of the band
-/// (left, top, right, bottom), the code and the mark's slab, where it has them.
+/// The waiting screen laid out for a size: its grid, its texts, and the rectangles (left, top,
+/// right, bottom) of the panel, the card and the code, where it has them, the lamp and the
+/// mark's slab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaitingLaid {
     pub grid: WaitingGrid,
     pub texts: Vec<WaitingText>,
-    pub band: Option<[f64; 4]>,
+    pub panel: [f64; 4],
+    pub card: Option<[f64; 4]>,
     pub code: Option<[f64; 4]>,
+    pub lamp: [f64; 4],
     pub slab: [f64; 4],
 }
 
 /// Lays the waiting screen out for a target `w` by `h` pixels, drawing nothing: where
 /// [`Waiting::scene`] draws everything.
-pub fn waiting_laid(words: &WaitingWords, w: u32, h: u32) -> WaitingLaid {
-    compose(words, w, h, &mut Fonts::bundled_only(), None)
+pub fn waiting_laid(words: &WaitingWords, faces: WaitingFaces, w: u32, h: u32) -> WaitingLaid {
+    compose(words, w, h, &mut Faces::of(faces), None)
 }
 
 /// How a text stands in its box, top to bottom.
 #[derive(Clone, Copy)]
 enum Stand {
+    /// Its lines' top on the box's top.
+    Top,
     /// Its lines' bottom on the box's bottom.
     Bottom,
     /// In the middle of the box.
@@ -307,7 +383,15 @@ enum Stand {
     BaselineOn(f64),
 }
 
-/// A text to lay out: its box in pixels, its size and floor as fractions of the unit.
+/// Which of the two faces a text is in.
+#[derive(Clone, Copy, PartialEq)]
+enum Face {
+    Sans,
+    Fixed,
+}
+
+/// A text to lay out: its box in pixels, its size and floor as fractions of the unit, its
+/// letter spacing as a part of its size.
 struct Words<'a> {
     part: WaitingPart,
     text: &'a str,
@@ -317,7 +401,11 @@ struct Words<'a> {
     height: f64,
     size: f64,
     floor: f64,
-    bold: bool,
+    face: Face,
+    weight: u16,
+    spacing: f32,
+    capitals: bool,
+    centred: bool,
     colour: Rgba,
     lines: usize,
     line_height: f32,
@@ -328,22 +416,22 @@ fn colour(c: Rgba) -> Color {
     Color::from_rgba8(c.r, c.g, c.b, c.a)
 }
 
-/// The look of a text of the waiting screen: SoftPresenter Sans, left-aligned from the top of
-/// its box, at the size given and no other, with nothing a slide's box may add.
-fn look(bold: bool, fill: Rgba, line_height: f32, size: f32) -> BoxStyle {
+/// The look of a text of the waiting screen: one of its faces at a weight, from the top of its
+/// box, at the size given and no other, with nothing a slide's box may add.
+fn look(faces: &Faces, words: &Words, size: f32) -> BoxStyle {
     BoxStyle {
         role: sp_model::Role("room".to_owned()),
         name: None,
         rect: SlideRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 },
-        font_family: sp_model::DEFAULT_FONT_FAMILY.to_owned(),
-        weight: if bold { 700 } else { 400 },
+        font_family: if words.face == Face::Sans { faces.sans.clone() } else { faces.fixed.clone() },
+        weight: words.weight,
         italic: false,
         size,
         min_size: size,
-        fill,
+        fill: words.colour,
         background: None,
         background_gradient: None,
-        align: Align::Left,
+        align: if words.centred { Align::Center } else { Align::Left },
         outline_width: 0.0,
         outline_color: Rgba::BLACK,
         shadow: false,
@@ -354,8 +442,8 @@ fn look(bold: bool, fill: Rgba, line_height: f32, size: f32) -> BoxStyle {
         strike: false,
         scaling: Scaling::None,
         line_transform: sp_model::LineTransform::None,
-        line_height,
-        letter_spacing: 0.0,
+        line_height: words.line_height,
+        letter_spacing: words.spacing * size,
         margins: [0.0; 4],
         line_fill: sp_model::LineFill::default(),
         list: sp_model::ListStyle::None,
@@ -372,15 +460,15 @@ const STEP: f64 = 0.001;
 /// Lays a text out at its size, or at the largest size down to its floor at which it fits its
 /// box on no more lines than it may take: the layout, the size (a fraction of the unit) and
 /// whether it fits. A text of one line is never wrapped.
-fn fitted(fonts: &mut Fonts, words: &Words, unit: f64) -> (Layout<Ink>, f64, bool) {
+fn fitted(faces: &mut Faces, words: &Words, text: &str, unit: f64) -> (Layout<Ink>, f64, bool) {
     let mut size = words.size.max(words.floor);
     loop {
         let letters = (size * unit) as f32;
-        let style = look(words.bold, words.colour, words.line_height, letters);
+        let style = look(faces, words, letters);
         let layout = if words.lines <= 1 {
-            lay_out_within(fonts, words.text, &[], &style, letters, None)
+            lay_out_within(&mut faces.fonts, text, &[], &style, letters, None)
         } else {
-            lay_out(fonts, words.text, &[], &style, letters, words.width as f32)
+            lay_out(&mut faces.fonts, text, &[], &style, letters, words.width as f32)
         };
         let fits = layout.len() <= words.lines.max(1)
             && f64::from(layout.height()) <= words.height + 1.0
@@ -405,27 +493,38 @@ fn capitals(layout: &Layout<Ink>, letters: f32) -> f64 {
 }
 
 /// Lays one text out and, with a scene, draws it. `None` for no words.
-fn place(scene: Option<&mut Scene>, fonts: &mut Fonts, words: &Words, unit: f64) -> Option<WaitingText> {
+fn place(scene: Option<&mut Scene>, faces: &mut Faces, words: &Words, unit: f64) -> Option<WaitingText> {
     if words.text.trim().is_empty() {
         return None;
     }
-    let (layout, size, fits) = fitted(fonts, words, unit);
+    let upper;
+    let text = if words.capitals {
+        upper = words.text.to_uppercase();
+        upper.as_str()
+    } else {
+        words.text
+    };
+    let (layout, size, fits) = fitted(faces, words, text, unit);
     let letters = (size * unit) as f32;
     let (first, last) = (layout.lines().next()?.metrics().to_owned(), layout.lines().last()?.metrics().to_owned());
     let block = f64::from(layout.height());
     let capitals = capitals(&layout, letters);
     let top = match words.stand {
+        Stand::Top => words.top,
         Stand::Bottom => words.top + words.height - block,
         Stand::Middle => words.top + (words.height - block) / 2.0,
         Stand::CapitalsOn(line) => line - (f64::from(first.baseline) - capitals),
         Stand::BaselineOn(line) => line - f64::from(last.baseline),
     };
+    // Each line's own width (not the space a wrapped line ends with), from the box's left edge
+    // or about its middle.
     let (mut from, mut to) = (f64::MAX, f64::MIN);
     for line in layout.lines() {
         let metrics = line.metrics();
-        from = from.min(f64::from(metrics.offset));
-        // (Not the space a wrapped line ends with.)
-        to = to.max(f64::from(metrics.offset + metrics.advance - metrics.hanging_advance));
+        let width = f64::from(metrics.advance - metrics.hanging_advance);
+        let start = if words.centred { (words.width - width) / 2.0 } else { 0.0 };
+        from = from.min(start);
+        to = to.max(start + width);
     }
     let laid = WaitingText {
         part: words.part,
@@ -437,34 +536,48 @@ fn place(scene: Option<&mut Scene>, fonts: &mut Fonts, words: &Words, unit: f64)
         right: words.left + to,
         bottom: top + f64::from(last.block_max_coord),
         capitals_top: top + f64::from(first.baseline) - capitals,
+        capitals,
         last_baseline: top + f64::from(last.baseline),
     };
     if let Some(scene) = scene {
         // Drawn as a slide's box is, at the size it came to: the box as wide as the text was
-        // wrapped at (one line: wider than the line, so it is never wrapped here either).
-        let width = if words.lines <= 1 { words.width.max(f64::from(layout.width())) + 2.0 } else { words.width };
-        let rect = SlideRect { x: words.left as f32, y: top as f32, w: width as f32, h: block.max(1.0) as f32 };
-        let style = look(words.bold, words.colour, words.line_height, letters);
-        draw_text_box(scene, fonts, Affine::IDENTITY, (words.text, &[]), &style, rect, 0.0, None);
+        // wrapped at (one line: a little wider than the line, on both sides alike, so it is
+        // never wrapped here either).
+        let spare = if words.lines <= 1 { (f64::from(layout.width()) - words.width).max(0.0) / 2.0 + 1.0 } else { 0.0 };
+        let rect = SlideRect {
+            x: (words.left - if words.centred { spare } else { 0.0 }) as f32,
+            y: top as f32,
+            w: (words.width + 2.0 * spare) as f32,
+            h: block.max(1.0) as f32,
+        };
+        let style = look(faces, words, letters);
+        draw_text_box(scene, &mut faces.fonts, Affine::IDENTITY, (text, &[]), &style, rect, 0.0, None);
     }
     Some(laid)
 }
 
+/// Whether a module is one of the code's four outer corners, and which (left, top).
+fn corner_of(code: &WaitingCode, column: usize, row: usize) -> Option<(bool, bool)> {
+    let last = code.modules() - 1;
+    ((column == 0 || column == last) && (row == 0 || row == last)).then_some((column == 0, row == 0))
+}
+
 /// The code's dark modules as one outline: each row's runs of dark modules, a rectangle each,
-/// on whole pixels.
+/// on whole pixels. The four corner modules are left out: they are drawn rounded.
 fn modules_path(code: &WaitingCode, grid: &WaitingGrid) -> BezPath {
     let mut path = BezPath::new();
     let m = grid.module;
+    let square = |column: usize, row: usize| code.dark(column, row) && corner_of(code, column, row).is_none();
     for row in 0..code.modules() {
         let y = grid.code_top + row as f64 * m;
         let mut column = 0;
         while column < code.modules() {
-            if !code.dark(column, row) {
+            if !square(column, row) {
                 column += 1;
                 continue;
             }
             let start = column;
-            while column < code.modules() && code.dark(column, row) {
+            while column < code.modules() && square(column, row) {
                 column += 1;
             }
             let (x0, x1) = (grid.code_left + start as f64 * m, grid.code_left + column as f64 * m);
@@ -478,99 +591,191 @@ fn modules_path(code: &WaitingCode, grid: &WaitingGrid) -> BezPath {
     path
 }
 
+/// The code's dark corner modules, each with its outer corner rounded: the modules stay square
+/// and whole, and only the finished code's four corners are rounded ([`CODE_CORNER`]).
+fn corner_modules(code: &WaitingCode, grid: &WaitingGrid) -> Vec<RoundedRect> {
+    let (m, last) = (grid.module, code.modules() - 1);
+    let radius = CODE_CORNER * m;
+    let mut corners = Vec::new();
+    for (column, row) in [(0, 0), (last, 0), (last, last), (0, last)] {
+        let Some((left, top)) = corner_of(code, column, row).filter(|_| code.dark(column, row)) else { continue };
+        let (x, y) = (grid.code_left + column as f64 * m, grid.code_top + row as f64 * m);
+        let at = |is: bool| if is { radius } else { 0.0 };
+        let radii = RoundedRectRadii::new(at(left && top), at(!left && top), at(!left && !top), at(left && !top));
+        corners.push(RoundedRect::new(x, y, x + m, y + m, radii));
+    }
+    corners
+}
+
 /// Lays the whole screen out and, with a scene, draws it.
-fn compose(words: &WaitingWords, w: u32, h: u32, fonts: &mut Fonts, mut scene: Option<&mut Scene>) -> WaitingLaid {
+fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: Option<&mut Scene>) -> WaitingLaid {
     let grid = waiting_grid(w, h, words.grid_modules());
     let (wide, px) = (grid.wide, |part: f64| grid.px(part));
-    let (screen_w, screen_h) = (f64::from(w), f64::from(h));
-    let on_band = !matches!(words.state, WaitingState::Notice { .. });
-    // The dark half's text is as wide as the half leaves it; with no band, as the screen does.
-    let text_width = if on_band { grid.text_width } else { screen_w - 2.0 * grid.margin };
-    let band = on_band.then_some([grid.band_left, 0.0, screen_w, screen_h]);
+    let two = !matches!(words.state, WaitingState::Notice { .. });
+    let panel = if two { grid.panel } else { grid.panel_alone };
+    let card = two.then_some(grid.card);
+    let text_width = if two { grid.text_width } else { grid.text_width_alone };
     if let Some(scene) = scene.as_deref_mut() {
-        let whole = Rect::new(0.0, 0.0, screen_w, screen_h);
+        let whole = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
         scene.fill(Fill::NonZero, Affine::IDENTITY, colour(BACKGROUND), None, &whole);
-        if let Some([x0, y0, x1, y1]) = band {
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour(PAPER), None, &Rect::new(x0, y0, x1, y1));
+        let corner = px(SHAPES_CORNER);
+        for ([x0, y0, x1, y1], fill) in [(Some(panel), PANEL), (card, CARD)].into_iter().filter_map(|(at, fill)| Some((at?, fill))) {
+            let shape = RoundedRect::new(x0, y0, x1, y1, corner);
+            scene.fill(Fill::NonZero, Affine::IDENTITY, colour(fill), None, &shape);
         }
     }
-    let mut texts = Vec::new();
-    let mut put = |scene: Option<&mut Scene>, spec: Words| {
-        texts.extend(place(scene, fonts, &spec, grid.unit));
+    let mut texts: Vec<WaitingText> = Vec::new();
+    let mut put = |scene: Option<&mut Scene>, spec: Words| -> Option<WaitingText> {
+        let laid = place(scene, faces, &spec, grid.unit);
+        texts.extend(laid);
+        laid
     };
     // The top line as a fraction of the unit, and the bottom line, the code's box's edges.
-    let (top, size) = if wide { (0.11, 0.62) } else { (0.13, 0.48) };
+    let (_, size, top, _) = numbers(wide);
     let bottom = top + size;
     // How far above its box's bottom edge the code's own bottom edge is: what stands on the
     // bottom line stands that much higher than its box says.
     let lift = grid.y(bottom) - grid.bottom_line();
-    // A small line standing on the bottom line, or over the one that does: its box's top and
-    // height as fractions of the unit.
-    let standing = |part, text, y: f64, height: f64, size, floor, bold, colour, lines, line_height| Words {
+    // A text on the panel, left-aligned in the sans.
+    let on_panel = |part, text, y: f64, height: f64, stand| Words {
         part,
         text,
-        left: grid.margin,
+        left: grid.text_left,
         top: grid.y(y),
         width: text_width,
         height: px(height),
-        size,
-        floor,
-        bold,
-        colour,
-        lines,
-        line_height,
-        stand: Stand::BaselineOn(grid.y(y + height) - lift),
+        size: 0.036,
+        floor: 0.026,
+        face: Face::Sans,
+        weight: 400,
+        spacing: 0.0,
+        capitals: false,
+        centred: false,
+        colour: INK,
+        lines: 1,
+        line_height: 1.3,
+        stand,
     };
-    // The one line on the band, under the code: in the middle of its row, on the code's left.
-    let under_code = |part, text, size, floor, bold, colour| Words {
-        part,
-        text,
-        left: grid.code_left,
-        top: grid.y(if wide { 0.865 - 0.065 } else { 0.80 - 0.1 }),
+    // A small line standing on the bottom line, or over the one that does: its box's top and
+    // height as fractions of the unit.
+    let standing = |part, text, y: f64, height: f64| {
+        on_panel(part, text, y, height, Stand::BaselineOn(grid.y(y + height) - lift))
+    };
+    // A text on the card, centred on the code.
+    let on_card = |part, text, y: f64, height: f64, stand| Words {
+        left: grid.box_left,
         width: grid.box_size,
-        height: px(if wide { 0.13 } else { 0.2 }),
-        size,
-        floor,
-        bold,
-        colour,
-        lines: if wide { 2 } else { 3 },
+        centred: true,
         line_height: 1.15,
-        stand: Stand::Middle,
+        colour: DARK,
+        ..on_panel(part, text, y, height, stand)
     };
+    // The words under the code: their capitals' tops a set way under its last row.
+    let under_code = |part, text| Words {
+        lines: if wide { 2 } else { 3 },
+        ..on_card(
+            part,
+            text,
+            bottom + UNDER_CODE,
+            if wide { 0.11 } else { 0.15 },
+            Stand::CapitalsOn(grid.bottom_line() + px(UNDER_CODE)),
+        )
+    };
+    // The small capitals of the lamp's word and of a caption, in the fixed-width face.
+    fn capitals_on<'a>(line: f64, spec: Words<'a>) -> Words<'a> {
+        Words {
+            size: 0.026,
+            floor: 0.02,
+            face: Face::Fixed,
+            weight: 600,
+            spacing: 0.06,
+            capitals: true,
+            lines: 1,
+            line_height: 1.15,
+            stand: Stand::CapitalsOn(line),
+            ..spec
+        }
+    }
+    let small_capitals = |spec| capitals_on(grid.code_top, spec);
+    // The lamp and its word hang from the top line; the lamp is centred on the word's capitals.
+    let (lamp_colour, word_colour) = match words.state {
+        WaitingState::Ready { .. } => (GREEN, GREEN),
+        WaitingState::Attaching { .. } => (AMBER, AMBER),
+        WaitingState::Notice { .. } => (GREY, FAINT),
+    };
+    let lamp_size = px(0.02);
+    let word_left = grid.text_left + lamp_size + px(0.014);
+    let word = put(
+        scene.as_deref_mut(),
+        small_capitals(Words {
+            left: word_left,
+            width: (grid.text_left + text_width - word_left).max(1.0),
+            colour: word_colour,
+            ..on_panel(WaitingPart::Lamp, &words.lamp, top, 0.05, Stand::Top)
+        }),
+    );
+    let lamp_middle = word.map_or(grid.code_top + lamp_size / 2.0, |word| word.capitals_top + word.capitals / 2.0);
+    let lamp_top = (lamp_middle - lamp_size / 2.0).round();
+    let lamp = [grid.text_left, lamp_top, grid.text_left + lamp_size, lamp_top + lamp_size];
+    if let Some(scene) = scene.as_deref_mut() {
+        let centre = (lamp[0] + lamp_size / 2.0, lamp[1] + lamp_size / 2.0);
+        scene.fill(Fill::NonZero, Affine::IDENTITY, colour(lamp_colour), None, &Circle::new(centre, lamp_size / 2.0));
+    }
     // Where the lines under the name start: the name's box ends a little above them.
     let lines_top;
     let mut code_at = None;
     match &words.state {
-        WaitingState::Ready { code, what_to_do, wifi, warning } => {
+        WaitingState::Ready { code, what_to_do, address, wifi, warning } => {
             if let Some(scene) = scene.as_deref_mut() {
                 let path = modules_path(code, &grid);
                 scene.fill(Fill::NonZero, Affine::IDENTITY, Color::BLACK, None, &path);
+                for corner in corner_modules(code, &grid) {
+                    scene.fill(Fill::NonZero, Affine::IDENTITY, Color::BLACK, None, &corner);
+                }
             }
             code_at =
                 Some([grid.code_left, grid.code_top, grid.code_left + grid.code_size, grid.code_top + grid.code_size]);
-            let small = if wide { 2 } else { 3 };
+            let what = put(
+                scene.as_deref_mut(),
+                Words {
+                    size: if wide { 0.046 } else { 0.04 },
+                    floor: 0.03,
+                    weight: 650,
+                    spacing: -0.01,
+                    ..under_code(WaitingPart::WhatToDo, what_to_do)
+                },
+            );
+            // The address, right under the last line of those words, as wide as the card lets it.
+            let address_top = what.map_or(grid.y(bottom + UNDER_CODE + 0.06), |what| what.bottom.round() + px(0.012));
+            let card_pad = px(0.03);
             put(
                 scene.as_deref_mut(),
-                under_code(WaitingPart::WhatToDo, what_to_do, if wide { 0.054 } else { 0.045 }, 0.034, true, DARK),
+                Words {
+                    left: grid.card[0] + card_pad,
+                    top: address_top,
+                    width: grid.card[2] - grid.card[0] - 2.0 * card_pad,
+                    size: if wide { 0.026 } else { 0.022 },
+                    floor: 0.018,
+                    face: Face::Fixed,
+                    weight: 500,
+                    colour: MID,
+                    ..on_card(WaitingPart::Address, address, 0.0, 0.04, Stand::Top)
+                },
             );
-            let wifi_height = if wide { 0.11 } else { 0.12 };
+            let small = if wide { 2 } else { 3 };
+            let wifi_height = if wide { 0.1 } else { 0.12 };
             match warning {
                 Some(warning) => {
                     let height = 0.13;
                     put(
                         scene.as_deref_mut(),
-                        standing(
-                            WaitingPart::Warning,
-                            warning,
-                            bottom - height,
-                            height,
-                            0.034,
-                            0.024,
-                            false,
-                            FAINT,
-                            3,
-                            1.25,
-                        ),
+                        Words {
+                            size: 0.03,
+                            floor: 0.022,
+                            colour: FAINT,
+                            lines: 3,
+                            ..standing(WaitingPart::Warning, warning, bottom - height, height)
+                        },
                     );
                     lines_top = bottom - wifi_height - (height + 0.02);
                 }
@@ -578,118 +783,94 @@ fn compose(words: &WaitingWords, w: u32, h: u32, fonts: &mut Fonts, mut scene: O
             }
             put(
                 scene.as_deref_mut(),
-                standing(WaitingPart::Wifi, wifi, lines_top, wifi_height, 0.04, 0.028, false, DIM, small, 1.25),
+                Words { colour: DIM, lines: small, ..standing(WaitingPart::Wifi, wifi, lines_top, wifi_height) },
             );
         }
         WaitingState::Attaching { line, caption, figures, expiry } => {
             put(
                 scene.as_deref_mut(),
+                small_capitals(Words { colour: MID, ..on_card(WaitingPart::Caption, caption, top, 0.05, Stand::Top) }),
+            );
+            put(
+                scene.as_deref_mut(),
                 Words {
-                    part: WaitingPart::Caption,
-                    text: caption,
-                    left: grid.code_left,
-                    top: grid.y(top),
-                    width: grid.box_size,
-                    height: px(0.06),
+                    size: if wide { 0.13 } else { 0.105 },
+                    floor: 0.09,
+                    face: Face::Fixed,
+                    weight: 700,
+                    ..on_card(WaitingPart::Figures, figures, top + size / 2.0 - 0.1, 0.2, Stand::Middle)
+                },
+            );
+            put(
+                scene.as_deref_mut(),
+                Words {
+                    size: if wide { 0.036 } else { 0.032 },
+                    floor: 0.024,
+                    spacing: -0.01,
+                    colour: MID,
+                    ..under_code(WaitingPart::Expiry, expiry)
+                },
+            );
+            lines_top = bottom - 0.17;
+            put(
+                scene.as_deref_mut(),
+                Words {
                     size: 0.04,
                     floor: 0.028,
-                    bold: false,
-                    colour: MID,
-                    lines: 1,
-                    line_height: 1.15,
-                    stand: Stand::CapitalsOn(grid.code_top),
+                    lines: 3,
+                    line_height: 1.25,
+                    ..standing(WaitingPart::Line, line, lines_top, 0.17)
                 },
-            );
-            put(
-                scene.as_deref_mut(),
-                Words {
-                    part: WaitingPart::Figures,
-                    text: figures,
-                    left: grid.code_left,
-                    top: grid.y(top + size / 2.0 - 0.12),
-                    width: grid.box_size,
-                    height: px(0.24),
-                    size: if wide { 0.18 } else { 0.14 },
-                    floor: 0.12,
-                    bold: true,
-                    colour: DARK,
-                    lines: 1,
-                    line_height: 1.15,
-                    stand: Stand::Middle,
-                },
-            );
-            put(
-                scene.as_deref_mut(),
-                under_code(WaitingPart::Expiry, expiry, if wide { 0.04 } else { 0.036 }, 0.026, false, MID),
-            );
-            lines_top = bottom - 0.18;
-            put(
-                scene.as_deref_mut(),
-                standing(WaitingPart::Line, line, lines_top, 0.18, 0.045, 0.03, false, INK, 3, 1.2),
             );
         }
         WaitingState::Notice { headline, line } => {
-            let (line_height, headline_height) = if wide { (0.06, 0.1) } else { (0.11, 0.15) };
+            let (line_height, headline_height) = if wide { (0.06, 0.09) } else { (0.11, 0.13) };
             let lines = if wide { 1 } else { 2 };
             put(
                 scene.as_deref_mut(),
-                standing(
-                    WaitingPart::Line,
-                    line,
-                    bottom - line_height,
-                    line_height,
-                    0.042,
-                    0.03,
-                    false,
-                    DIM,
+                Words {
+                    size: 0.038,
+                    floor: 0.028,
+                    colour: DIM,
                     lines,
-                    1.25,
-                ),
+                    ..standing(WaitingPart::Line, line, bottom - line_height, line_height)
+                },
             );
             lines_top = bottom - headline_height - (line_height + 0.02);
-            let size = if wide { 0.07 } else { 0.06 };
             put(
                 scene.as_deref_mut(),
-                standing(
-                    WaitingPart::Headline,
-                    headline,
-                    lines_top,
-                    headline_height,
-                    size,
-                    0.045,
-                    true,
-                    INK,
+                Words {
+                    size: if wide { 0.06 } else { 0.05 },
+                    floor: 0.04,
+                    weight: 650,
                     lines,
-                    1.15,
-                ),
+                    line_height: 1.15,
+                    ..standing(WaitingPart::Headline, headline, lines_top, headline_height)
+                },
             );
         }
     }
-    // The room's name stands right over the small lines: its box runs from the top line down
-    // to a little above them, and the name is at the bottom of it.
+    // The room's name stands right over the small lines: its box runs from a little under the
+    // lamp down to a little above them, and the name is at the bottom of it.
+    let name_top = top + 0.07;
     put(
         scene.as_deref_mut(),
         Words {
-            part: WaitingPart::Name,
-            text: &words.name,
-            left: grid.margin,
-            top: grid.y(top),
-            width: text_width,
-            height: (grid.y(lines_top - 0.035) - grid.y(top)).max(1.0),
-            size: if wide { 0.11 } else { 0.075 },
-            floor: if wide { 0.058 } else { 0.045 },
-            bold: true,
-            colour: INK,
+            height: (grid.y(lines_top - 0.03) - grid.y(name_top)).max(1.0),
+            size: if wide { 0.1 } else { 0.07 },
+            floor: if wide { 0.052 } else { 0.042 },
+            weight: 700,
+            spacing: -0.02,
             lines: if wide { 3 } else { 4 },
-            line_height: 1.08,
-            stand: Stand::Bottom,
+            line_height: 1.06,
+            ..on_panel(WaitingPart::Name, &words.name, name_top, 0.3, Stand::Bottom)
         },
     );
     // The mark, in the same place on every screen: the slab with its dot, in the middle of the
     // foot line, and the product's name beside it.
     let (slab_w, slab_h) = (px(0.048), px(0.03));
     let slab_top = grid.foot - px(0.015);
-    let slab = [grid.margin, slab_top, grid.margin + slab_w, slab_top + slab_h];
+    let slab = [grid.text_left, slab_top, grid.text_left + slab_w, slab_top + slab_h];
     if let Some(scene) = scene.as_deref_mut() {
         let rounded = RoundedRect::new(slab[0], slab[1], slab[2], slab[3], px(0.0075));
         scene.fill(Fill::NonZero, Affine::IDENTITY, colour(INK), None, &rounded);
@@ -701,29 +882,35 @@ fn compose(words: &WaitingWords, w: u32, h: u32, fonts: &mut Fonts, mut scene: O
     put(
         scene,
         Words {
-            part: WaitingPart::Mark,
-            text: MARK_WORDS,
             left: mark_left,
             top: slab_top,
-            width: (grid.band_left - mark_left).max(1.0),
+            width: (grid.text_left + text_width - mark_left).max(1.0),
             height: slab_h,
-            size: 0.026,
-            floor: 0.026,
-            bold: false,
+            size: 0.024,
+            floor: 0.024,
+            weight: 600,
             colour: FAINT,
-            lines: 1,
             line_height: 1.0,
-            stand: Stand::Middle,
+            ..on_panel(WaitingPart::Mark, MARK_WORDS, 0.0, 0.03, Stand::Middle)
         },
     );
-    WaitingLaid { grid, texts, band, code: code_at, slab }
+    WaitingLaid { grid, texts, panel, card, code: code_at, lamp, slab }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The app's two faces, from its own folder: only the tests read them here.
+    const FACES: WaitingFaces = WaitingFaces {
+        sans: include_bytes!("../../sp-app/fonts/InterVariable.ttf"),
+        fixed: include_bytes!("../../sp-app/fonts/JetBrainsMono[wght].ttf"),
+    };
+
     const SIZES: [(u32, u32); 4] = [(1920, 1080), (3840, 2160), (1024, 768), (1080, 1920)];
+
+    /// The longest address a room has: an IPv4 address and a port of five figures each way.
+    const ADDRESS: &str = "https://192.168.100.200:14316/join/K7M2-Q9XW";
 
     /// The words of every screen in a language, as the design's drafts have them.
     struct Said {
@@ -734,6 +921,8 @@ mod tests {
         no_network: [&'static str; 2],
         attach: [&'static str; 3],
         names: [&'static str; 2],
+        /// The lamp's word: ready, attaching, off, no network.
+        lamps: [&'static str; 4],
     }
 
     const SAID: [Said; 3] = [
@@ -749,6 +938,7 @@ mod tests {
                 "The code works for 2 minutes.",
             ],
             names: ["Fellowship Hall", "Fellowship Hall, Lower Level (South End)"],
+            lamps: ["Ready", "Connecting", "Off", "No network"],
         },
         Said {
             what_to_do: "Наведите камеру, чтобы управлять экраном",
@@ -762,6 +952,7 @@ mod tests {
                 "Код действует 2 минуты.",
             ],
             names: ["Малый зал", "Зал молодёжного служения, нижний этаж"],
+            lamps: ["Готово", "Подключение", "Выключено", "Нет сети"],
         },
         Said {
             what_to_do: "Scannen, um diesen Bildschirm zu steuern",
@@ -775,6 +966,7 @@ mod tests {
                 "Der Code gilt 2 Minuten.",
             ],
             names: ["Jugendraum", "Gemeinschaftsraum im Untergeschoss (Süd)"],
+            lamps: ["Bereit", "Verbinden", "Aus", "Kein Netz"],
         },
     ];
 
@@ -784,15 +976,19 @@ mod tests {
         WaitingCode::new(modules, dark).expect("a code")
     }
 
+    fn ready(said: &Said, code: WaitingCode, warning: Option<&str>) -> WaitingState {
+        WaitingState::Ready {
+            code,
+            what_to_do: said.what_to_do.to_owned(),
+            address: ADDRESS.to_owned(),
+            wifi: said.wifi.to_owned(),
+            warning: warning.map(str::to_owned),
+        }
+    }
+
     /// Every screen in a language with a name: Ready, Ready with the warning, off, no network,
     /// attaching.
     fn screens(said: &Said, name: &str) -> Vec<WaitingWords> {
-        let ready = |warning: Option<&str>| WaitingState::Ready {
-            code: code(33),
-            what_to_do: said.what_to_do.to_owned(),
-            wifi: said.wifi.to_owned(),
-            warning: warning.map(str::to_owned),
-        };
         let notice =
             |[headline, line]: [&str; 2]| WaitingState::Notice { headline: headline.to_owned(), line: line.to_owned() };
         let [line, caption, expiry] = said.attach;
@@ -802,10 +998,17 @@ mod tests {
             figures: "482 917".to_owned(),
             expiry: expiry.to_owned(),
         };
-        [ready(None), ready(Some(said.warning)), notice(said.off), notice(said.no_network), attaching]
-            .into_iter()
-            .map(|state| WaitingWords { name: name.to_owned(), state, last_modules: 33 })
-            .collect()
+        let [is_ready, connecting, off, no_network] = said.lamps;
+        [
+            (is_ready, ready(said, code(33), None)),
+            (is_ready, ready(said, code(33), Some(said.warning))),
+            (off, notice(said.off)),
+            (no_network, notice(said.no_network)),
+            (connecting, attaching),
+        ]
+        .into_iter()
+        .map(|(lamp, state)| WaitingWords { name: name.to_owned(), lamp: lamp.to_owned(), state, last_modules: 33 })
+        .collect()
     }
 
     fn every_screen() -> Vec<WaitingWords> {
@@ -821,26 +1024,30 @@ mod tests {
         }
     }
 
-    /// Where a text's letters are, from its capitals' tops to its last baseline.
-    fn letters(text: &WaitingText) -> [f64; 4] {
-        [text.left, text.capitals_top, text.right, text.last_baseline]
-    }
-
     fn overlap(one: [f64; 4], other: [f64; 4]) -> bool {
         one[0] < other[2] && other[0] < one[2] && one[1] < other[3] && other[1] < one[3]
+    }
+
+    fn inside(one: [f64; 4], other: [f64; 4]) -> bool {
+        one[0] >= other[0] - 0.5 && one[1] >= other[1] - 0.5 && one[2] <= other[2] + 0.5 && one[3] <= other[3] + 0.5
     }
 
     fn room(text: &WaitingText) -> [f64; 4] {
         [text.left, text.top, text.right, text.bottom]
     }
 
+    fn on_card(part: WaitingPart) -> bool {
+        use WaitingPart::{Address, Caption, Expiry, Figures, WhatToDo};
+        matches!(part, WhatToDo | Address | Caption | Figures | Expiry)
+    }
+
     #[test]
     fn the_codes_modules_are_whole_pixels_as_the_designs_table_has_them() {
         // Screen, the box, then for versions 3, 4 and 5: a module's pixels and the code's.
         let table = [
-            ((1920, 1080), 670.0, [(23.0, 667.0), (20.0, 660.0), (18.0, 666.0)]),
-            ((3840, 2160), 1339.0, [(46.0, 1334.0), (40.0, 1320.0), (36.0, 1332.0)]),
-            ((1024, 768), 369.0, [(12.0, 348.0), (11.0, 363.0), (9.0, 333.0)]),
+            ((1920, 1080), 583.0, [(20.0, 580.0), (17.0, 561.0), (15.0, 555.0)]),
+            ((3840, 2160), 1166.0, [(40.0, 1160.0), (35.0, 1155.0), (31.0, 1147.0)]),
+            ((1024, 768), 361.0, [(12.0, 348.0), (10.0, 330.0), (9.0, 333.0)]),
         ];
         for ((w, h), box_size, versions) in table {
             for (modules, (module, code_size)) in [29, 33, 37].into_iter().zip(versions) {
@@ -855,104 +1062,80 @@ mod tests {
                 assert_eq!(inset, ((box_size - code_size) / 2.0).floor());
                 assert_eq!(grid.code_top - grid.box_top, inset);
                 assert_eq!(grid.code_left.fract(), 0.0);
+                // The card around the code is its quiet zone: four clear modules above it and on
+                // both sides, and the card itself inside what a TV crops (2.5% of each edge).
+                let quiet = 4.0 * module;
+                assert!(grid.code_top - grid.card[1] >= quiet, "{w}x{h} {modules}: above");
+                assert!(grid.code_left - grid.card[0] >= quiet, "{w}x{h} {modules}: on the left");
+                assert!(grid.card[2] - (grid.code_left + code_size) >= quiet, "{w}x{h} {modules}: on the right");
+                assert!(grid.card[2] <= 0.975 * f64::from(w) && grid.card[1] >= 0.025 * f64::from(h));
             }
         }
     }
 
     #[test]
     fn the_grids_lines_are_where_the_design_puts_them() {
-        // 16:9: the band is the right half, the code's box 0.62 of the height, centred in it.
+        // 16:9: the panel and the card side by side, the code's box 0.54 of the height.
         let grid = waiting_grid(1920, 1080, 29);
         assert!(grid.wide);
-        assert_eq!((grid.margin, grid.band_left, grid.text_width), (96.0, 960.0, 788.0));
-        assert_eq!((grid.box_left, grid.box_top, grid.box_size), (1105.0, 119.0, 670.0));
-        assert_eq!(grid.foot, 934.0);
+        assert_eq!(grid.panel, [96.0, 76.0, 949.0, 1004.0]);
+        assert_eq!(grid.card, [971.0, 76.0, 1824.0, 1004.0]);
+        assert_eq!(grid.panel_alone, [96.0, 76.0, 1824.0, 1004.0]);
+        assert_eq!((grid.text_left, grid.text_width, grid.text_width_alone), (161.0, 724.0, 1598.0));
+        assert_eq!((grid.box_left, grid.box_top, grid.box_size), (1106.0, 179.0, 583.0));
+        assert_eq!(grid.foot, 880.0);
         // The lines are the code's own edges: within a pixel of the box's edge and the inset
         // (a version 3 code's is a pixel and a half) as the design works them out.
-        for (line, designed) in [
-            (grid.code_top, 0.11 * 1080.0 + 1.5),
-            (grid.bottom_line(), 0.73 * 1080.0 - 1.5),
-            (grid.code_left, 1.0233 * 1080.0 + 1.5),
-        ] {
+        for (line, designed) in [(grid.code_top, 0.166 * 1080.0 + 1.5), (grid.bottom_line(), 0.706 * 1080.0 - 1.5)] {
             assert!((line - designed).abs() < 1.0, "{line} for {designed}");
         }
         // 4K is the same picture twice the size.
         let large = waiting_grid(3840, 2160, 29);
-        assert_eq!((large.margin, large.band_left, large.box_size), (192.0, 1920.0, 1339.0));
+        assert_eq!((large.panel[0], large.card[0], large.box_size), (192.0, 1942.0, 1166.0));
         // 4:3 takes its own numbers.
         let grid = waiting_grid(1024, 768, 29);
         assert!(!grid.wide);
-        assert_eq!((grid.margin, grid.band_left, grid.text_width), (51.0, 512.0, 422.0));
-        assert_eq!((grid.box_left, grid.box_top, grid.box_size, grid.foot), (584.0, 100.0, 369.0, 614.0));
+        assert_eq!(grid.panel, [51.0, 54.0, 504.0, 714.0]);
+        assert_eq!(grid.card, [520.0, 54.0, 973.0, 714.0]);
+        assert_eq!((grid.text_left, grid.text_width), (86.0, 384.0));
+        assert_eq!((grid.box_left, grid.box_top, grid.box_size, grid.foot), (566.0, 115.0, 361.0, 591.0));
         // 16:10 is wide, 3:2 is not; both are laid out for their own width.
         assert!(waiting_grid(1920, 1200, 29).wide && !waiting_grid(1500, 1000, 29).wide);
-        assert_eq!(waiting_grid(1920, 1200, 29).band_left, 960.0);
+        assert_eq!(waiting_grid(1920, 1200, 29).card[2], 1824.0);
         // A screen on its side is a 4:3 one as wide as it is, in the middle of its height.
         let tall = waiting_grid(1080, 1920, 29);
         assert!(!tall.wide);
-        assert_eq!((tall.unit, tall.down, tall.band_left), (810.0, 555.0, 540.0));
-        assert_eq!(tall.box_top, 555.0 + (0.13f64 * 810.0).round());
+        assert_eq!((tall.unit, tall.down, tall.panel[0], tall.card[2]), (810.0, 555.0, 54.0, 1026.0));
+        assert_eq!(tall.box_top, 555.0 + (0.15f64 * 810.0).round());
     }
 
     #[test]
-    fn nothing_overlaps_and_all_text_keeps_clear_of_the_edges_at_every_size_in_every_language() {
+    fn nothing_overlaps_and_every_text_is_inside_its_shape_at_every_size_in_every_language() {
         for (w, h) in SIZES {
             for words in every_screen() {
-                let laid = waiting_laid(&words, w, h);
+                let laid = waiting_laid(&words, FACES, w, h);
                 let about = format!("{w}x{h} {:?} {}", words.name, said_of(&words.state));
-                let (screen_w, screen_h) = (f64::from(w), f64::from(h));
                 for text in &laid.texts {
                     assert!(text.fits, "{:?} is cut at its floor: {about}", text.part);
-                    assert!(text.left >= 0.05 * screen_w - 0.5, "{:?} left of the margin: {about}", text.part);
-                    assert!(text.right <= 0.95 * screen_w + 0.5, "{:?} right of the margin: {about}", text.part);
-                    assert!(text.top >= 0.06 * screen_h - 0.5, "{:?} above the margin: {about}", text.part);
-                    assert!(text.bottom <= 0.94 * screen_h + 0.5, "{:?} under the margin: {about}", text.part);
+                    // The panel's text is on the panel, the card's on the card.
+                    let shape = if on_card(text.part) { laid.card.expect("a card") } else { laid.panel };
+                    assert!(inside(room(text), shape), "{:?} is outside its shape: {about}: {text:?}", text.part);
                 }
-                // No two texts overlap, nor a text and the code or the mark's slab.
+                // The shapes are inside 5% of the width and 7% of the height.
+                let (screen_w, screen_h) = (f64::from(w), f64::from(h));
+                for shape in [Some(laid.panel), laid.card].into_iter().flatten() {
+                    assert!(shape[0] >= 0.05 * screen_w - 0.5 && shape[2] <= 0.95 * screen_w + 0.5, "{about}");
+                    assert!(shape[1] >= 0.07 * screen_h - 0.5 && shape[3] <= 0.93 * screen_h + 0.5, "{about}");
+                }
+                // No two texts overlap, nor a text and the code, the lamp or the mark's slab.
                 let mut rooms: Vec<(String, [f64; 4])> =
                     laid.texts.iter().map(|text| (format!("{:?}", text.part), room(text))).collect();
                 rooms.extend(laid.code.map(|code| ("the code".to_owned(), code)));
+                rooms.push(("the lamp".to_owned(), laid.lamp));
                 rooms.push(("the slab".to_owned(), laid.slab));
                 for (at, (one, first)) in rooms.iter().enumerate() {
                     for (other, second) in &rooms[at + 1..] {
                         assert!(!overlap(*first, *second), "{one} and {other} overlap: {about}");
-                    }
-                }
-                // The dark half's text stays on the dark half, the band's on the band.
-                if let Some(band) = laid.band {
-                    for text in &laid.texts {
-                        let on_band = matches!(
-                            text.part,
-                            WaitingPart::WhatToDo | WaitingPart::Caption | WaitingPart::Figures | WaitingPart::Expiry
-                        );
-                        assert!(
-                            if on_band { text.left >= band[0] } else { text.right <= band[0] },
-                            "{:?}: {about}",
-                            text.part
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_code_keeps_four_clear_modules_on_the_band_even_on_a_tv_that_crops_its_edges() {
-        for (w, h) in SIZES {
-            for modules in [29, 33, 37] {
-                for words in every_screen() {
-                    let WaitingState::Ready { what_to_do, wifi, warning, .. } = words.state.clone() else { continue };
-                    let state = WaitingState::Ready { code: code(modules), what_to_do, wifi, warning };
-                    let laid = waiting_laid(&WaitingWords { state, ..words }, w, h);
-                    let (band, code) = (laid.band.expect("a band"), laid.code.expect("a code"));
-                    let quiet = 4.0 * laid.grid.module;
-                    let clear = [code[0] - quiet, code[1] - quiet, code[2] + quiet, code[3] + quiet];
-                    // On the band, inside a screen with 2.5% cropped from every edge.
-                    let (crop_x, crop_y) = (0.025 * f64::from(w), 0.025 * f64::from(h));
-                    assert!(clear[0] >= band[0] && clear[2] <= f64::from(w) - crop_x, "{w}x{h} {modules}: across");
-                    assert!(clear[1] >= crop_y && clear[3] <= f64::from(h) - crop_y, "{w}x{h} {modules}: down");
-                    for text in &laid.texts {
-                        assert!(!overlap(clear, letters(text)), "{w}x{h} {modules}: {:?} in the quiet zone", text.part);
                     }
                 }
             }
@@ -963,10 +1146,17 @@ mod tests {
     fn the_texts_hang_from_and_stand_on_the_grids_lines() {
         for (w, h) in SIZES {
             for words in every_screen() {
-                let laid = waiting_laid(&words, w, h);
+                let laid = waiting_laid(&words, FACES, w, h);
                 let (grid, about) = (laid.grid, format!("{w}x{h} {:?} {}", words.name, said_of(&words.state)));
                 let of = |part| laid.texts.iter().find(|text| text.part == part);
                 let near = |one: f64, other: f64| (one - other).abs() < 0.01;
+                // The lamp's word hangs from the top line by its capitals, and the lamp is in
+                // the middle of their height (to the pixel).
+                let word = of(WaitingPart::Lamp).expect("the lamp's word");
+                assert!(near(word.capitals_top, grid.code_top), "{about}: {word:?}");
+                let middle = word.capitals_top + word.capitals / 2.0;
+                assert!(((laid.lamp[1] + laid.lamp[3]) / 2.0 - middle).abs() <= 0.5, "{about}: the lamp");
+                assert!(near(laid.lamp[0], grid.text_left) && word.left > laid.lamp[2]);
                 // What stands on the bottom line has its last baseline on it.
                 let standing = match &words.state {
                     WaitingState::Ready { warning: Some(_), .. } => WaitingPart::Warning,
@@ -975,29 +1165,36 @@ mod tests {
                 };
                 let stands = of(standing).expect("a line on the bottom line");
                 assert!(near(stands.last_baseline, grid.bottom_line()), "{about}: {stands:?}");
-                assert!(near(stands.left, grid.margin), "{about}: on the left margin");
-                // The name is over the lines, under the top line, on the same margin.
+                assert!(near(stands.left, grid.text_left), "{about}: on the text's left edge");
+                // The name is over the lines, under the lamp, on the same edge.
                 let name = of(WaitingPart::Name).expect("the name");
-                assert!(near(name.left, grid.margin) && name.capitals_top >= grid.box_top, "{about}: {name:?}");
+                assert!(near(name.left, grid.text_left) && name.top >= word.bottom, "{about}: {name:?}");
                 assert!(name.bottom <= stands.top + 0.5, "{about}: the name over the lines");
-                // The band's texts start on the code's left edge; the caption hangs from the top.
-                for part in [WaitingPart::WhatToDo, WaitingPart::Caption, WaitingPart::Figures, WaitingPart::Expiry] {
-                    if let Some(text) = of(part) {
-                        assert!(near(text.left, grid.code_left), "{about}: {part:?} on the code's edge");
-                    }
+                // The card's texts are centred on the code; the caption hangs from the top line.
+                let centre = grid.box_left + grid.box_size / 2.0;
+                for text in laid.texts.iter().filter(|text| on_card(text.part)) {
+                    assert!(((text.left + text.right) / 2.0 - centre).abs() <= 1.0, "{about}: {text:?}");
                 }
                 if let Some(caption) = of(WaitingPart::Caption) {
                     assert!(near(caption.capitals_top, grid.code_top), "{about}: {caption:?}");
                 }
-                // The mark and the line under the code share the foot line.
+                // Under the code: the words' capitals a set way under its last row, and the
+                // address right under the words' last line, however many lines they take.
+                let under = grid.bottom_line() + (0.028 * grid.unit).round();
+                if let Some(text) = of(WaitingPart::WhatToDo).or(of(WaitingPart::Expiry)) {
+                    assert!(near(text.capitals_top, under), "{about}: {text:?}");
+                }
+                if let (Some(what), Some(address)) = (of(WaitingPart::WhatToDo), of(WaitingPart::Address)) {
+                    let gap = address.top - what.bottom;
+                    assert!((gap - (0.012 * grid.unit).round()).abs() <= 1.0, "{about}: {gap} under the words");
+                    assert_eq!(address.lines, 1);
+                }
+                // The mark is centred on the foot line.
                 let mark = of(WaitingPart::Mark).expect("the mark's words");
                 assert!(
-                    ((laid.slab[1] + laid.slab[3]) / 2.0 - grid.foot).abs() <= 1.0 && near(laid.slab[0], grid.margin)
+                    ((laid.slab[1] + laid.slab[3]) / 2.0 - grid.foot).abs() <= 1.0 && near(laid.slab[0], grid.text_left)
                 );
-                assert!(((mark.top + mark.bottom) / 2.0 - grid.foot).abs() <= 1.0, "{about}: {mark:?}");
-                if let Some(text) = of(WaitingPart::WhatToDo).or(of(WaitingPart::Expiry)) {
-                    assert!(((text.top + text.bottom) / 2.0 - grid.foot).abs() <= 1.5, "{about}: {text:?}");
-                }
+                assert!(((mark.top + mark.bottom) / 2.0 - grid.foot).abs() <= 1.5, "{about}: {mark:?}");
             }
         }
     }
@@ -1006,19 +1203,19 @@ mod tests {
     fn a_text_too_long_for_its_box_is_made_smaller_down_to_its_floor_and_wraps() {
         let said = &SAID[0];
         let name_of = |name: &str| {
-            let laid = waiting_laid(&screens(said, name).remove(0), 1920, 1080);
+            let laid = waiting_laid(&screens(said, name).remove(0), FACES, 1920, 1080);
             *laid.texts.iter().find(|text| text.part == WaitingPart::Name).expect("the name")
         };
         let short = name_of("Hall");
-        assert_eq!((short.size, short.lines), (0.11, 1));
+        assert_eq!((short.size, short.lines), (0.1, 1));
         // A name of several words wraps inside its box, on no more lines than it may take.
         let wrapped = name_of("Fellowship Hall, Lower Level (South End)");
         assert!(wrapped.lines > 1 && wrapped.lines <= 3 && wrapped.fits, "{wrapped:?}");
         // One long word can't wrap: it is made smaller until it fits, never under its floor.
         let long = name_of("Untergeschossraum");
-        assert!(long.size < 0.11 && long.size >= 0.058 && long.lines == 1 && long.fits, "{long:?}");
+        assert!(long.size < 0.1 && long.size >= 0.052 && long.lines == 1 && long.fits, "{long:?}");
         let longest = name_of("GemeinschaftsraumuntergeschossGemeinschaft");
-        assert!(longest.size == 0.058 && !longest.fits, "{longest:?}");
+        assert!(longest.size == 0.052 && !longest.fits, "{longest:?}");
         // All stand on the same line: the name grows upwards.
         for name in [wrapped, long] {
             // (To the pixel: the layout puts each line on a whole one.)
@@ -1027,27 +1224,150 @@ mod tests {
         assert!(wrapped.top < short.top);
     }
 
+    /// The screen painted on the processor, as a Raspberry Pi paints it: the red part of the
+    /// pixel at a place.
+    fn painted(waiting: &Waiting, w: u32, h: u32) -> impl Fn(f64, f64) -> u8 {
+        let scene = waiting.scene(w, h);
+        let pixels = crate::ProcessorPainter::new().paint(&scene, w, h, false, &[]).expect("painted").to_vec();
+        move |x: f64, y: f64| pixels[(y as usize * w as usize + x as usize) * 4]
+    }
+
     #[test]
     fn the_scene_draws_the_code_it_is_given_and_is_kept_for_its_size() {
         let said = &SAID[0];
-        let ready = |code: WaitingCode| WaitingWords {
+        let words = |code: WaitingCode| WaitingWords {
             name: "Hall".to_owned(),
-            state: WaitingState::Ready {
-                code,
-                what_to_do: said.what_to_do.to_owned(),
-                wifi: said.wifi.to_owned(),
-                warning: None,
-            },
+            lamp: "Ready".to_owned(),
+            state: ready(said, code, None),
             last_modules: WAITING_MODULES,
         };
-        let one = Waiting::new(ready(code(29)));
+        let one = Waiting::new(words(code(29)), FACES);
         let mut other_code: Vec<bool> = (0..29 * 29).map(|at| at % 3 == 0).collect();
         other_code[5] = true;
-        let other = Waiting::new(ready(WaitingCode::new(29, other_code).expect("a code")));
+        let other = Waiting::new(words(WaitingCode::new(29, other_code).expect("a code")), FACES);
         assert_ne!(one.id(), other.id());
         let drawn = |waiting: &Waiting| waiting.scene(640, 360).encoding().path_data.clone();
         assert_eq!(drawn(&one), drawn(&one), "the same scene again");
         assert_ne!(drawn(&one), drawn(&other), "another code, another picture");
         assert!(WaitingCode::new(29, vec![true; 5]).is_none() && WaitingCode::new(20, vec![true; 400]).is_none());
+    }
+
+    /// The modules are square and whole; only the finished code's four outer corners are
+    /// rounded, by three quarters of a module.
+    #[test]
+    fn only_the_codes_four_outer_corners_are_rounded() {
+        let said = &SAID[0];
+        let all_dark = WaitingCode::new(29, vec![true; 29 * 29]).expect("a code");
+        let words = WaitingWords {
+            name: "Hall".to_owned(),
+            lamp: "Ready".to_owned(),
+            state: ready(said, all_dark, None),
+            last_modules: WAITING_MODULES,
+        };
+        let (w, h) = (1920, 1080);
+        let grid = waiting_grid(w, h, 29);
+        let at = painted(&Waiting::new(words, FACES), w, h);
+        let (left, top, m) = (grid.code_left, grid.code_top, grid.module);
+        let (right, bottom) = (left + grid.code_size - 1.0, top + grid.code_size - 1.0);
+        // The very corner pixels are the card's; a module in from each corner the code is dark.
+        for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+            assert!(at(x, y) > 200, "the corner at {x},{y} is rounded off");
+        }
+        for (x, y) in [(left + m, top), (right - m, top), (left, bottom - m), (right, top + m)] {
+            assert!(at(x, y) < 40, "the edge at {x},{y} is square");
+        }
+        // The middle of each corner module is dark: it is trimmed, not left out.
+        for (x, y) in [(left + m / 2.0, top + m / 2.0), (right - m / 2.0, bottom - m / 2.0)] {
+            assert!(at(x, y) < 40, "the corner module at {x},{y}");
+        }
+        // Three quarters of a module in along the edge, the edge is whole again.
+        assert!(at(left + 0.8 * m, top) < 40 && at(left, top + 0.8 * m) < 40);
+    }
+
+    /// Both faces are variable fonts, and a text's weight is the font's own axis: the text
+    /// layout shapes with it (heavier letters are wider in the sans) and the processor's
+    /// painter draws it (heavier letters have more ink), in both faces.
+    #[test]
+    fn a_heavier_weight_is_laid_out_and_painted_heavier_in_both_faces() {
+        let grid = waiting_grid(640, 360, 29);
+        let mut faces = Faces::of(FACES);
+        assert!(!faces.sans.is_empty() && !faces.fixed.is_empty() && faces.sans != faces.fixed);
+        let mut ink = |face: Face, weight: u16| {
+            let words = Words {
+                part: WaitingPart::Headline,
+                text: "Fellowship Hall 482",
+                left: 20.0,
+                top: 100.0,
+                width: 600.0,
+                height: 100.0,
+                size: 0.1,
+                floor: 0.1,
+                face,
+                weight,
+                spacing: 0.0,
+                capitals: false,
+                centred: false,
+                colour: INK,
+                lines: 1,
+                line_height: 1.15,
+                stand: Stand::Top,
+            };
+            let mut scene = Scene::new();
+            scene.fill(Fill::NonZero, Affine::IDENTITY, Color::BLACK, None, &Rect::new(0.0, 0.0, 640.0, 360.0));
+            let laid = place(Some(&mut scene), &mut faces, &words, grid.unit).expect("laid out");
+            let pixels = crate::ProcessorPainter::new().paint(&scene, 640, 360, false, &[]).expect("painted").to_vec();
+            let ink: u64 = pixels.chunks_exact(4).map(|pixel| u64::from(pixel[0])).sum();
+            (laid.right - laid.left, ink)
+        };
+        for face in [Face::Sans, Face::Fixed] {
+            let (light_width, light) = ink(face, 400);
+            let (heavy_width, heavy) = ink(face, 700);
+            assert!(light > 0 && heavy as f64 > light as f64 * 1.15, "painted: {light} then {heavy}");
+            if face == Face::Sans {
+                assert!(heavy_width > light_width * 1.02, "laid out: {light_width} then {heavy_width}");
+            }
+        }
+        // The weights between are their own: 650 is between 600 and 700.
+        let (_, six) = ink(Face::Sans, 600);
+        let (_, six_fifty) = ink(Face::Sans, 650);
+        let (_, seven) = ink(Face::Sans, 700);
+        assert!(six < six_fifty && six_fifty < seven, "{six} {six_fifty} {seven}");
+    }
+
+    /// The way a screen draws it: as a layer under everything (`Layers::waiting`), through the
+    /// same `build_layers` as a slide. Painted on the processor, the card is light and the
+    /// panel dark; without it the picture is black.
+    #[test]
+    fn the_layers_draw_the_waiting_screen() {
+        use crate::{Fonts, Layers, ProcessorPainter, build_layers};
+        let attaching = |words: &WaitingWords| matches!(words.state, WaitingState::Attaching { .. });
+        let words = screens(&SAID[0], "Hall").into_iter().find(attaching).expect("a screen with a card");
+        let waiting = Waiting::new(words, FACES);
+        let (mut fonts, theme) = (Fonts::bundled_only(), sp_model::Theme::builtin());
+        let (w, h) = (640, 360);
+        fn layers(waiting: Option<&Waiting>) -> Layers<'_> {
+            Layers {
+                media_fit: sp_model::ImageFit::Fill,
+                media: None,
+                slide: None,
+                overlay: None,
+                time: 0.0,
+                backdrop: None,
+                backdrop_picture: None,
+                mask: [0.0; 4],
+                ndi_media: None,
+                announcement: None,
+                waiting,
+            }
+        }
+        let mut painted = |waiting: Option<&Waiting>| {
+            let scene = build_layers(&mut fonts, &layers(waiting), &theme, w, h).scene;
+            let pixels = ProcessorPainter::new().paint(&scene, w, h, false, &[]).expect("painted").to_vec();
+            let at = |x: usize, y: usize| pixels[(y * w as usize + x) * 4];
+            (at(500, 250), at(100, 100))
+        };
+        let (card, panel) = painted(Some(&waiting));
+        assert!(card > 200 && (20..40).contains(&panel), "the card {card}, the panel {panel}");
+        assert_eq!(painted(None), (0, 0), "no waiting screen: black");
     }
 }

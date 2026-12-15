@@ -9,5 +9,9 @@
   "room.tv.code": "Код",
   "room.tv.expiry": "Код діє 2 хвилини.",
   "room.tv.no_network": "Немає мережі",
-  "room.tv.no_network_line": "Перевірте мережеве підключення пристрою за цим екраном."
+  "room.tv.no_network_line": "Перевірте мережеве підключення пристрою за цим екраном.",
+  "room.tv.lamp_ready": "Готово",
+  "room.tv.lamp_connecting": "Підключення",
+  "room.tv.lamp_off": "Вимкнено",
+  "room.tv.lamp_no_network": "Немає мережі"
 }

@@ -1120,6 +1120,16 @@ fn preview_parts(ask: &PreviewAsk, plays_video: bool, since_last: Duration, show
     (ask.audience && !too_soon, ask.stage && shown && (ask.for_time || !too_soon))
 }
 
+/// Whether a screen's picture may hold the room's waiting screen, whose code lets a phone run
+/// the screens: only an audience screen's own window on this computer (`window`), the display
+/// people in the room look at. Never a picture that leaves the room: a screen sent over NDI or
+/// to a DeckLink output (`sent_out`), not even in a window it has as well, so that one picture
+/// serves both; nor an audience screen's picture made for a stage screen to show
+/// (`for_another`), which may itself be sent out.
+fn waiting_goes_on(stage: bool, window: bool, sent_out: bool, for_another: bool) -> bool {
+    !stage && window && !sent_out && !for_another
+}
+
 /// Whether two screens show the same picture at the same size: one screen, or two that both
 /// show the show as it is. `own_way` says a screen shows it its own way (a stage screen, one
 /// being identified, one with a look or a theme of its own).
@@ -1516,6 +1526,9 @@ pub struct LivePreview {
     /// How many times what was on screen was taken off because it made the screens' thread
     /// panic twice (see `run`): the window says so each time it goes up.
     taken_off: std::sync::atomic::AtomicU32,
+    /// How many times the room's waiting screen was dropped as the screens' thread started
+    /// over (see `Output::start_again`): the app sends it again, once.
+    waiting_dropped: std::sync::atomic::AtomicU32,
     /// What was last taken off (see [`TakenOff`]). Written before `taken_off` goes up.
     taken_off_what: Mutex<TakenOff>,
     /// The screens' thread draws no more (see `hold`): it keeps its windows and sources as they
@@ -1984,6 +1997,12 @@ impl OutputHandle {
     /// it (see `run`).
     pub fn taken_off(&self) -> u32 {
         self.live_preview.taken_off.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// How many times the room's waiting screen was dropped because the screens' thread
+    /// panicked with nothing else on screen (see `room_screen::Kept::look`).
+    pub fn waiting_dropped(&self) -> u32 {
+        self.live_preview.waiting_dropped.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Asks the thread to stop.
@@ -2796,6 +2815,9 @@ struct Output {
     backdrop: Option<Backdrop>,
     /// The waiting screen, if this copy shows one (see `OutputMsg::Waiting`).
     waiting: Option<Arc<sp_render::Waiting>>,
+    /// True while an audience screen's picture is made for a stage screen to show: the waiting
+    /// screen is left out of it (see `waiting_goes_on`).
+    for_another: bool,
     themes: Vec<(Uuid, Arc<Theme>)>,
     /// Themes without their background colour and picture, for see-through screens, each with
     /// the theme it was made from (see `plain_theme`).
@@ -3419,6 +3441,7 @@ impl Output {
             looks: Vec::new(),
             backdrop: None,
             waiting: None,
+            for_another: false,
             themes: Vec::new(),
             plain_themes: Vec::new(),
             voxlive_free: Default::default(),
@@ -3889,13 +3912,18 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         (None, None) => true,
                         _ => false,
                     };
-                    // As for the Backdrop: forgotten, so the change (a new code) goes out at once.
                     if !same {
                         output.waiting = waiting;
-                        for target in &mut output.targets {
-                            target.shown = None;
+                        // What each window last showed is forgotten, so the change (a new code)
+                        // goes out at once; but only while the waiting screen is what they
+                        // show. With a slide up nothing is redrawn and no fade is ended: the
+                        // new one is drawn when the screens are cleared. NDI and DeckLink
+                        // never show it, so what they were sent stands.
+                        if output.shows_nothing() {
+                            for target in &mut output.targets {
+                                target.shown = None;
+                            }
                         }
-                        output.ndi_shown.clear();
                     }
                 }
                 OutputMsg::Themes(themes) => {
@@ -4621,7 +4649,12 @@ impl Output {
         }
         fresh.backdrop = backdrop.filter(|_| !take_off);
         // The waiting screen stays too, unless it was all the screens showed when they stopped.
-        fresh.waiting = self.waiting.take().filter(|_| !(take_off && bare));
+        let waiting = self.waiting.take();
+        if take_off && bare && waiting.is_some() {
+            crate::applog::event("output", "The waiting screen was taken off the screens: it was all they showed");
+            self.live_preview.waiting_dropped.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        fresh.waiting = waiting.filter(|_| !(take_off && bare));
         fresh.themes = std::mem::take(&mut self.themes);
         fresh.stage = std::mem::take(&mut self.stage);
         fresh.stage_on = self.stage_on;
@@ -4895,7 +4928,13 @@ impl Output {
         let shows = crate::screens::shows_backdrop(kind, &self.look_of(id)).is_ok();
         ScreenLayers {
             backdrop: self.backdrop.clone().filter(|_| shows),
-            waiting: self.waiting.clone().filter(|_| !stage && over_bare(self.announcement.as_ref(), &self.overlay)),
+            waiting: self.waiting.clone().filter(|_| {
+                let window = self.targets.iter().any(|target| target.id == id);
+                let sent_out =
+                    self.ndi.iter().any(|(have, _)| *have == id) || self.decklink.iter().any(|(have, _)| *have == id);
+                waiting_goes_on(stage, window, sent_out, self.for_another)
+                    && over_bare(self.announcement.as_ref(), &self.overlay)
+            }),
             look: if stage { crate::screens::Look::default() } else { self.look_of(id) },
             see_through: self.see_through(id).is_some(),
             dark: self.dark.contains(&id),
@@ -6637,8 +6676,9 @@ impl Output {
         // Taken once something is on screen (a Backdrop, standing where they are black, counts).
         let showing =
             frame.slide.is_some() || frame.media.is_some() || frame.ndi_media.is_some() || self.announcement.is_some();
+        // (So does a room's waiting screen.)
         if started.elapsed().as_secs_f32() < after.unwrap_or(3.0)
-            || !(showing || self.backdrop.is_some())
+            || !(showing || self.backdrop.is_some() || self.waiting.is_some())
             || CAPTURE_DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             return;
@@ -6967,6 +7007,10 @@ impl Output {
             // are off: a window's picture is then not the one, and it is made from the frame.)
             let window = self.targets.iter().position(|target| target.id == screen);
             let window = window.filter(|_| frame.enabled == self.frame.enabled);
+            // (Nor a window's while a waiting screen is set: a stage screen may go out over NDI
+            // or DeckLink, and the waiting screen's code is for the room only. The picture is
+            // made from the frame, without it.)
+            let window = window.filter(|_| self.waiting.is_none());
             let window =
                 window.filter(|index| behind.is_none_or(|behind| self.window_fades(*index, behind.new_picture)));
             let shown = window.and_then(|index| {
@@ -6990,7 +7034,10 @@ impl Output {
                 Some(shown) => shown,
                 None => {
                     let (w, h) = NDI_SIZE;
-                    (self.scene_for(screen, frame, w, h), w, h)
+                    self.for_another = true;
+                    let scene = self.scene_for(screen, frame, w, h);
+                    self.for_another = false;
+                    (scene, w, h)
                 }
             };
             pictures.push(sp_render::ScreenPicture { screen, scene, width, height });
@@ -7023,7 +7070,10 @@ impl Output {
                 || self.looks.iter().any(|(have, _)| *have == id)
                 || self.themes.iter().any(|(have, _)| *have == id)
         };
-        (target.texture.width(), target.texture.height()) == NDI_SIZE && same_picture(target.id, of, own_way)
+        // (A window showing the waiting screen never holds it: no NDI picture has that.)
+        self.waiting.is_none()
+            && (target.texture.width(), target.texture.height()) == NDI_SIZE
+            && same_picture(target.id, of, own_way)
     }
 
     /// Sets up the fades of the NDI and DeckLink pictures for a drawing of every screen, and
@@ -8338,6 +8388,20 @@ mod tests {
         }
         frame.enabled = false;
         assert!(audience.layers(&frame, &empty, 0.0).waiting.is_none(), "the screens are off");
+    }
+
+    /// The waiting screen's code lets a phone run the screens, so it is only ever in the
+    /// picture of an audience screen's own window: never one sent over NDI or to a DeckLink
+    /// output (their fades' steps are made of the same pictures), not even in that screen's
+    /// window, and never an audience screen's picture made for a stage screen.
+    #[test]
+    fn the_waiting_screen_is_only_on_a_window_that_stays_in_the_room() {
+        assert!(waiting_goes_on(false, true, false, false), "an audience screen's window");
+        assert!(!waiting_goes_on(false, false, true, false), "a screen on NDI or DeckLink only");
+        assert!(!waiting_goes_on(false, true, true, false), "a window whose screen is sent out too");
+        assert!(!waiting_goes_on(false, false, false, false), "no window: a preview's picture");
+        assert!(!waiting_goes_on(false, true, false, true), "an audience screen's picture on a stage screen");
+        assert!(!waiting_goes_on(true, true, false, false), "a stage screen");
     }
 
     fn no_values() -> crate::links::Values<'static> {
