@@ -23,7 +23,7 @@ use windows::Graphics::SizeInt32;
 use windows::System::{DispatcherQueue, DispatcherQueueController};
 use windows::UI::Composition::{Compositor, ContainerVisual};
 use windows::Win32::Foundation::{
-    CloseHandle, E_FAIL, E_POINTER, FreeLibrary, HANDLE, HMODULE, HWND, RECT, WAIT_TIMEOUT,
+    CloseHandle, E_FAIL, E_POINTER, FreeLibrary, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -31,15 +31,16 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::System::Threading::{GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
     RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, TranslateMessage,
-    WINDOW_EX_STYLE, WM_QUIT, WS_POPUP,
+    CBT_CREATEWNDW, CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, HCBT_CREATEWND, HHOOK, MSG,
+    PM_REMOVE, PeekMessageW, PostQuitMessage, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_CBT,
+    WINDOW_EX_STYLE, WM_QUIT, WS_CHILD, WS_POPUP,
 };
 use windows::core::{BOOL, Error, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Result, s, w};
 use windows_numerics::Vector2;
@@ -174,14 +175,42 @@ impl Drop for Apartment {
     }
 }
 
-struct Parent(HWND);
+/// The hidden window the pages hang from. WebView2 opens a page's file chooser in this
+/// process, on this thread, as a dialog owned by this window: its modal loop held the app's main
+/// thread until someone closed a window no one could see (the web block probe on Windows). A hook
+/// on this thread refuses every window owned by this one before it is made, so the page's chooser
+/// fails as cancelled and nothing opens.
+struct Parent(HWND, HHOOK);
+
+thread_local! {
+    /// The window whose owned windows the hook refuses (one engine per thread).
+    static REFUSED_OWNER: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+/// Refuses a top-level window owned by the pages' parent; everything else is passed on.
+unsafe extern "system" fn refuse_owned_windows(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if u32::try_from(code) == Ok(HCBT_CREATEWND) {
+        // SAFETY: for HCBT_CREATEWND, lparam points at a CBT_CREATEWNDW whose lpcs is the new
+        // window's CREATESTRUCTW, both valid for this call.
+        let window = unsafe { &*(*(lparam.0 as *const CBT_CREATEWNDW)).lpcs };
+        let owner = REFUSED_OWNER.get();
+        let child = window.style as u32 & WS_CHILD.0 != 0;
+        if !owner.is_invalid() && window.hwndParent == owner && !child {
+            log("refused a window a web page opened (a file chooser or another dialog)");
+            return LRESULT(1);
+        }
+    }
+    // SAFETY: the event goes on unchanged to any other hook.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
 
 impl Parent {
     fn new() -> Result<Self> {
         // SAFETY: STATIC is a built-in window class; the parent and all its children live
-        // on this STA. The popup has no WS_VISIBLE and is never shown.
+        // on this STA. The popup has no WS_VISIBLE and is never shown. The hook is this
+        // thread's own, its procedure in this module, so it takes no module handle.
         unsafe {
-            CreateWindowExW(
+            let window = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
                 w!(""),
@@ -194,16 +223,31 @@ impl Parent {
                 None,
                 None,
                 None,
-            )
-            .map(Self)
+            )?;
+            match SetWindowsHookExW(WH_CBT, Some(refuse_owned_windows), None, GetCurrentThreadId()) {
+                Ok(hook) => {
+                    REFUSED_OWNER.set(window);
+                    Ok(Self(window, hook))
+                }
+                Err(error) => {
+                    // Without the hook a page could hold the app: no pages, then.
+                    let _ = DestroyWindow(window);
+                    Err(error)
+                }
+            }
         }
     }
 }
 
 impl Drop for Parent {
     fn drop(&mut self) {
-        // SAFETY: WebView2 controllers have been closed, and this is the window's own thread.
-        let _ = unsafe { DestroyWindow(self.0) };
+        REFUSED_OWNER.set(HWND(std::ptr::null_mut()));
+        // SAFETY: WebView2 controllers have been closed, and this is the hook's and the
+        // window's own thread.
+        unsafe {
+            let _ = UnhookWindowsHookEx(self.1);
+            let _ = DestroyWindow(self.0);
+        }
     }
 }
 
@@ -516,6 +560,20 @@ impl Guard {
         // SAFETY: all handlers belong to a live view on this STA. Their event arguments
         // are owned COM references supplied by WebView2, and the out parameters are local.
         unsafe {
+            // WebRTC sends UDP of its own, which the proxy can't carry or check (and WebView2
+            // reads no switch to stop it), and a page's own print waits on a preview no one
+            // sees: every document loses both before its own scripts run.
+            view.AddScriptToExecuteOnDocumentCreated(
+                w!("for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', \
+                     'RTCIceTransport']) { try { delete globalThis[name]; } catch (_) {} } \
+                     try { globalThis.print = () => {}; } catch (_) {}"),
+                &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|status, _| {
+                    if let Err(error) = status {
+                        log(&format!("WebView2 couldn't keep WebRTC and printing off a web page: {error}"));
+                    }
+                    Ok(())
+                })),
+            )?;
             let settings = view.Settings()?;
             settings.SetAreDefaultScriptDialogsEnabled(false)?;
             settings.SetIsWebMessageEnabled(false)?;
@@ -606,6 +664,21 @@ impl Guard {
                     let Some(args) = args else { return Ok(()) };
                     args.SetCancel(true)?;
                     args.SetHandled(true)
+                })),
+                &mut token,
+            )?;
+            // Sharing the screen or saving the page would open a picker: neither opens.
+            view.cast::<ICoreWebView2_27>()?.add_ScreenCaptureStarting(
+                &ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    args.SetCancel(true)?;
+                    args.SetHandled(true)
+                })),
+                &mut token,
+            )?;
+            view.cast::<ICoreWebView2_25>()?.add_SaveAsUIShowing(
+                &SaveAsUIShowingEventHandler::create(Box::new(|_, args| {
+                    args.map_or(Ok(()), |args| args.SetCancel(true))
                 })),
                 &mut token,
             )?;

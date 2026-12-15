@@ -416,19 +416,17 @@ pub(crate) const UNGUARDED: &str = "Web pages from the internet are unavailable 
 
 /// WebView2's browser switches. With a proxy, every connection goes through it: this
 /// computer's own names and addresses too (Chromium otherwise sends loopback, link-local and
-/// unspecified addresses straight; `<-loopback>` takes those rules away), WebRTC sends no UDP
-/// of its own (only connections through the proxy), and QUIC, which the proxy can't carry, is
-/// off.
+/// unspecified addresses straight; `<-loopback>` takes those rules away), and QUIC, which the
+/// proxy can't carry, is off. WebRTC's UDP never goes through a proxy, and WebView2 reads no
+/// switch to stop it (`--force-webrtc-ip-handling-policy` is for Chromium's test shells only):
+/// `web_windows` takes WebRTC away from the pages instead.
 #[cfg(any(windows, test))]
 pub(crate) fn browser_arguments(proxy: Option<&str>) -> String {
     // Composition has no window for native occlusion to track; IsVisible still rests a view.
     let mut arguments =
         "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion".to_owned();
     if let Some(proxy) = proxy {
-        arguments.push_str(&format!(
-            " --proxy-server={proxy} --proxy-bypass-list=<-loopback> \
-             --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic"
-        ));
+        arguments.push_str(&format!(" --proxy-server={proxy} --proxy-bypass-list=<-loopback> --disable-quic"));
     }
     arguments
 }
@@ -779,8 +777,7 @@ mod tests {
         assert_eq!(
             browser_arguments(Some("http://127.0.0.1:4321")),
             "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion \
-             --proxy-server=http://127.0.0.1:4321 --proxy-bypass-list=<-loopback> \
-             --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic"
+             --proxy-server=http://127.0.0.1:4321 --proxy-bypass-list=<-loopback> --disable-quic"
         );
     }
 
