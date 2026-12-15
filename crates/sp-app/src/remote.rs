@@ -1441,7 +1441,8 @@ impl crate::App {
 
     /// Whether anything is on the audience screens now, as the window's layer keys show it (a
     /// slide, media, props, a message or an announcement): a phone may join the room only while
-    /// nothing is. Without the window, it can't be told, so it counts as in use.
+    /// nothing is. A screens-only copy has no window but keeps the same state, so it is told the
+    /// same way. Before the app has started, it can't be told, so it counts as in use.
     pub(crate) fn audience_screens_in_use(&self) -> bool {
         self.running.as_ref().is_none_or(|running| crate::studio::on_audience_screens(&self.show, &running.home_state))
     }

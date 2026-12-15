@@ -176,14 +176,22 @@ pub enum Kept {
     HomeWindow,
 }
 
+/// The operator's displays in a copy that runs its screens only (`--screens-only`, see
+/// `screens_only`): there is no operator's window, nobody works at any of the computer's displays,
+/// and every one of them is the screens', the only one and the main one too. A screen left to
+/// choose for itself (Automatic) fills the first that no other screen has.
+pub const NO_OPERATOR: &[usize] = &[usize::MAX];
+
 /// Whether the display at `index` is the operator's, so no screen fills it, and why. `operator`
 /// are the displays the operator works on (the one holding the home window, and the main one),
 /// by index, as far as the window system says; they count only where no display is known as
 /// the main one, so a home window dragged onto a chosen display on a Mac or Windows never takes
-/// the screen off it mid-service.
+/// the screen off it mid-service. With [`NO_OPERATOR`], none is.
 pub fn kept_for_operator(displays: &[DisplayInfo], operator: &[usize], index: usize) -> Option<Kept> {
     let display = displays.iter().find(|d| d.index == index)?;
-    if displays.len() == 1 {
+    if operator == NO_OPERATOR {
+        None
+    } else if displays.len() == 1 {
         Some(Kept::Only)
     } else if display.main {
         Some(Kept::Main)
@@ -702,5 +710,20 @@ mod tests {
         // Not known where the home window is: nothing is kept, and Automatic takes nothing.
         assert_eq!(kept_for_operator(&two, &[], 0), None);
         assert_eq!(for_automatic(&two, &[]).count(), 0);
+    }
+
+    #[test]
+    fn with_no_operator_every_display_is_the_screens_the_only_and_the_main_one_too() {
+        let one = displays(1);
+        assert_eq!(kept_for_operator(&one, NO_OPERATOR, 0), None);
+        assert_eq!(for_automatic(&one, NO_OPERATOR).map(|d| d.index).collect::<Vec<_>>(), [0]);
+        assert_eq!(choose_output(&one, NO_OPERATOR, None), Ok(Placement::Fullscreen(0)));
+        let mut two = displays(2);
+        two[0].main = true;
+        assert_eq!(kept_for_operator(&two, NO_OPERATOR, 0), None);
+        assert_eq!(for_automatic(&two, NO_OPERATOR).map(|d| d.index).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(choose_output(&two, NO_OPERATOR, None), Ok(Placement::Fullscreen(0)));
+        // No display at all: still a window, as anywhere.
+        assert_eq!(choose_output(&[], NO_OPERATOR, None), Ok(Placement::Windowed));
     }
 }

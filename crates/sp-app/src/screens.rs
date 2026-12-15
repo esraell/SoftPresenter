@@ -1359,6 +1359,29 @@ mod tests {
     }
 
     #[test]
+    fn with_no_operator_a_screen_fills_the_only_display_and_the_main_one() {
+        // A box run with --screens-only: the TV it drives is its only display (Wayland names no
+        // main one), and a fresh copy's screen left to choose for itself fills it.
+        let tv = displays(&["HDMI-A-1"]);
+        let automatic = [screen("A", Output::Automatic)];
+        assert_eq!(place_all(&automatic, &tv, crate::displays::NO_OPERATOR), [Placed::Fullscreen(0)]);
+        let chosen = [screen("A", Output::Display("HDMI-A-1".to_owned()))];
+        assert_eq!(place_all(&chosen, &tv, crate::displays::NO_OPERATOR), [Placed::Fullscreen(0)]);
+        // Two TVs, one of them the main display: each screen fills its own.
+        let mut two = displays(&["HDMI-A-1", "HDMI-A-2"]);
+        two[0].main = true;
+        let both =
+            [screen("A", Output::Display("HDMI-A-1".to_owned())), screen("B", Output::Display("HDMI-A-2".to_owned()))];
+        assert_eq!(
+            place_all(&both, &two, crate::displays::NO_OPERATOR),
+            [Placed::Fullscreen(0), Placed::Fullscreen(1)]
+        );
+        // A screen in a window stays in a window.
+        let windowed = [screen("A", Output::Window)];
+        assert_eq!(place_all(&windowed, &tv, crate::displays::NO_OPERATOR), [Placed::Window]);
+    }
+
+    #[test]
     fn automatic_takes_the_other_display_or_a_window() {
         let one = [screen("A", Output::Automatic)];
         assert_eq!(place_all(&one, &displays(&["Built-in"]), &[0]), [Placed::Window]);

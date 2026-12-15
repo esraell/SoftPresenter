@@ -125,12 +125,52 @@ pub fn redraw_asked() -> bool {
 }
 
 /// The operator's window. Asked to draw, it notes what asked when the log is to say it (see
-/// [`on`]); it is the window in every other way.
-pub struct HomeWindow(Arc<Window>);
+/// [`on`]). A screens-only copy has none (`screens_only`): asked to draw, it notes that the work
+/// a drawing of the window brings is to be done without it ([`HomeWindow::take_pass`]).
+pub struct HomeWindow {
+    window: Option<Arc<Window>>,
+    /// Where there is no window: whether it was asked to draw since the work was last done, and
+    /// when that was.
+    pass_asked: std::cell::Cell<bool>,
+    pass_done: std::cell::Cell<Option<Instant>>,
+}
 
 impl HomeWindow {
     pub fn new(window: Arc<Window>) -> HomeWindow {
-        HomeWindow(window)
+        HomeWindow { window: Some(window), ..HomeWindow::none() }
+    }
+
+    /// A screens-only copy's: there is no operator's window.
+    pub fn none() -> HomeWindow {
+        HomeWindow { window: None, pass_asked: std::cell::Cell::new(false), pass_done: std::cell::Cell::new(None) }
+    }
+
+    /// The window, where there is one.
+    pub fn window(&self) -> Option<&Arc<Window>> {
+        self.window.as_ref()
+    }
+
+    /// Whether this is the window `id`.
+    pub fn is(&self, id: winit::window::WindowId) -> bool {
+        self.window.as_ref().is_some_and(|window| window.id() == id)
+    }
+
+    /// Where there is no window: whether the work its drawing would set going is to be done now,
+    /// at `now`: it was asked for, and `frame` has gone by since it was last done (never more
+    /// often, as a drawn window is paced by the display). When it is, it is noted as done.
+    pub fn take_pass(&self, now: Instant, frame: Duration) -> bool {
+        let due = self.pass_asked.get() && self.pass_done.get().is_none_or(|done| now >= done + frame);
+        if due {
+            self.pass_asked.set(false);
+            self.pass_done.set(Some(now));
+        }
+        due
+    }
+
+    /// Where there is no window: when the work asked for is next due, if it was asked for.
+    pub fn pass_due(&self, frame: Duration) -> Option<Instant> {
+        let done = self.pass_done.get();
+        self.pass_asked.get().then(|| done.map_or_else(Instant::now, |done| done + frame))
     }
 
     /// Asks for the window to be drawn, noting the caller's place.
@@ -141,7 +181,7 @@ impl HomeWindow {
             let at = Location::caller();
             asked(Why::Call(at.file(), at.line()));
         }
-        self.0.request_redraw();
+        self.ask();
     }
 
     /// Asks for the window to be drawn, for the reason given (made only when it is noted).
@@ -150,15 +190,14 @@ impl HomeWindow {
         if on() {
             asked(why());
         }
-        self.0.request_redraw();
+        self.ask();
     }
-}
 
-impl std::ops::Deref for HomeWindow {
-    type Target = Window;
-
-    fn deref(&self) -> &Window {
-        &self.0
+    fn ask(&self) {
+        match &self.window {
+            Some(window) => window.request_redraw(),
+            None => self.pass_asked.set(true),
+        }
     }
 }
 
@@ -570,6 +609,30 @@ impl Minute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A screens-only copy has no window: asked to draw, the work a drawing sets going is done
+    /// once, at most a frame after the last time, however often it was asked meanwhile.
+    #[test]
+    fn with_no_window_the_work_asked_for_is_done_once_and_at_most_once_a_frame() {
+        let frame = Duration::from_millis(16);
+        let home = HomeWindow::none();
+        let start = Instant::now();
+        assert!(home.window().is_none());
+        assert!(!home.take_pass(start, frame), "nothing asked");
+        assert_eq!(home.pass_due(frame), None);
+        home.request_redraw();
+        home.request_redraw_for(|| Why::LivePreview);
+        assert!(home.pass_due(frame).is_some_and(|due| due <= Instant::now()), "the first is due at once");
+        assert!(home.take_pass(start, frame));
+        assert!(!home.take_pass(start, frame), "asked twice, done once");
+        assert_eq!(home.pass_due(frame), None);
+        // Asked again (by the work itself, say): due a frame after the last, not before.
+        home.request_redraw();
+        assert_eq!(home.pass_due(frame), Some(start + frame));
+        assert!(!home.take_pass(start + frame / 2, frame));
+        assert!(home.take_pass(start + frame, frame));
+        assert!(!home.is(winit::window::WindowId::dummy()));
+    }
 
     /// The toolkit calls the observer (which notes into the book) while its context is locked,
     /// from whichever thread asked for the drawing; noting the layout reads the toolkit's causes.

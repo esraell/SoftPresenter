@@ -647,19 +647,24 @@ impl crate::App {
     /// can be empty in a quiet run), else as the screens were last placed.
     pub(crate) fn connected_displays(&self) -> Vec<crate::displays::DisplayInfo> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
-        let monitors: Vec<_> = running.home_window.available_monitors().collect();
-        if !monitors.is_empty() {
-            return crate::display_list(monitors.into_iter(), running.home_window.primary_monitor());
+        // (A screens-only copy has no window: the screens as last placed.)
+        let window = running.home_window.window();
+        let monitors: Vec<_> = window.map(|window| window.available_monitors().collect()).unwrap_or_default();
+        if let Some(window) = window
+            && !monitors.is_empty()
+        {
+            return crate::display_list(monitors.into_iter(), window.primary_monitor());
         }
         if !running.home_state.displays.is_empty() {
             return running.home_state.displays.clone();
         }
         // Where even that is empty (a run started where the system lists no monitors), at least
         // the display the window is on.
-        running
-            .home_window
-            .current_monitor()
-            .map(|monitor| crate::display_list(std::iter::once(monitor), running.home_window.primary_monitor()))
+        window
+            .and_then(|window| {
+                let monitor = window.current_monitor()?;
+                Some(crate::display_list(std::iter::once(monitor), window.primary_monitor()))
+            })
             .unwrap_or_default()
     }
 
