@@ -101,15 +101,15 @@ pub struct Reply {
 
 impl Reply {
     pub(crate) fn done(text: impl Into<String>) -> Reply {
-        Reply { ok: true, text: text.into(), data: serde_json::Value::Null }
+        Reply { ok: true, text: text.into(), ..Reply::default() }
     }
 
     pub(crate) fn with(text: impl Into<String>, data: serde_json::Value) -> Reply {
-        Reply { ok: true, text: text.into(), data }
+        Reply { ok: true, text: text.into(), data, ..Reply::default() }
     }
 
     pub(crate) fn failed(text: impl Into<String>) -> Reply {
-        Reply { ok: false, text: text.into(), data: serde_json::Value::Null }
+        Reply { text: text.into(), ..Reply::default() }
     }
 }
 
@@ -723,12 +723,13 @@ fn capture_show_reply(
     showing: &Reply,
     still_live: bool,
     timed_out: bool,
+    visibility: crate::CaptureVisibility,
 ) -> Option<Reply> {
     let name = sp_model::ndi_short_name(source);
     if !still_live {
         Some(Reply::failed(format!("{name} was taken off the Media layer before it gave a picture.")))
     } else if let Some(reason) = state.and_then(crate::ndi_in::capture_open_reason) {
-        Some(Reply::failed(crate::ndi_in::capture_retry_notice(source, reason)))
+        Some(Reply::failed(crate::ndi_in::capture_retry_notice(source, &reason, visibility)))
     } else if state == Some(&sp_capture::State::Receiving) {
         Some(showing.clone())
     } else if timed_out {
@@ -800,7 +801,14 @@ fn ask(
     }
 }
 
-fn write_reply(stream: &UnixStream, mut reply: Reply) {
+fn reply_json(mut reply: Reply) -> String {
+    // Scripts read the replies: in English whatever language the window speaks, even where a
+    // reply repeats what the window said.
+    reply.text = crate::i18n::english_of(&reply.text);
+    serde_json::to_string(&reply).unwrap_or_default()
+}
+
+fn write_reply(stream: &UnixStream, reply: Reply) {
     // Testing aid: SOFTPRESENTER_SLOW_REPLIES=<ms> waits that long before each reply is written,
     // as when the thread that writes it runs late on a busy computer, to see that the app doesn't
     // end before its reply to `menu Quit` is written. Only for a copy with its own data folder.
@@ -813,10 +821,7 @@ fn write_reply(stream: &UnixStream, mut reply: Reply) {
     if let Some(slow) = slow {
         std::thread::sleep(*slow);
     }
-    // Scripts read the replies: in English whatever language the window speaks, even where a
-    // reply repeats what the window said.
-    reply.text = crate::i18n::english_of(&reply.text);
-    let mut text = serde_json::to_string(&reply).unwrap_or_default();
+    let mut text = reply_json(reply);
     text.push('\n');
     let mut stream = stream;
     let _ = stream.write_all(text.as_bytes());
@@ -1898,10 +1903,10 @@ fn job_reply(job: u64, kept: Option<&Option<Result<String, String>>>, run: &str)
         None => serde_json::json!({"job": job, "run": run}),
     };
     match kept {
-        None => Reply { ok: false, text: format!("There is no job {job}."), data: facts(None) },
+        None => Reply { data: facts(None), ..Reply::failed(format!("There is no job {job}.")) },
         Some(None) => Reply::with(format!("Job {job} is still going."), facts(Some(false))),
         Some(Some(Ok(said))) => Reply::with(said.clone(), facts(Some(true))),
-        Some(Some(Err(problem))) => Reply { ok: false, text: problem.clone(), data: facts(Some(true)) },
+        Some(Some(Err(problem))) => Reply { data: facts(Some(true)), ..Reply::failed(problem.clone()) },
     }
 }
 
@@ -2894,13 +2899,19 @@ impl crate::App {
         }
         let now = Instant::now();
         let live = self.live_ndi_item().and_then(|item| Some((item.id, item.ndi_source()?.to_owned())));
+        let visibility = self.capture_visibility(crate::capture_media_shown);
         for held in std::mem::take(&mut self.held_capture) {
             let state = self.ndi.capture_state(&held.source);
             let still_live =
                 !quitting && live.as_ref().is_some_and(|(id, source)| *id == held.item && *source == held.source);
-            if let Some(reply) =
-                capture_show_reply(&held.source, state.as_ref(), &held.showing, still_live, now >= held.until)
-            {
+            if let Some(reply) = capture_show_reply(
+                &held.source,
+                state.as_ref(),
+                &held.showing,
+                still_live,
+                now >= held.until,
+                visibility,
+            ) {
                 (held.send)(reply);
             } else {
                 self.held_capture.push(held);
@@ -4929,10 +4940,13 @@ mod tests {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let source = sp_model::capture_source("usb", "USB Camera", "fake");
             let showing = Reply::done("Showing USB Camera.");
-            assert!(capture_show_reply(&source, Some(&State::Starting), &showing, true, false).is_none());
-            assert!(capture_show_reply(&source, Some(&State::Open), &showing, true, false).is_none());
+            let reply_for = |state: &State, still_live| {
+                capture_show_reply(&source, Some(state), &showing, still_live, false, crate::CaptureVisibility::Screens)
+            };
+            assert!(reply_for(&State::Starting, true).is_none());
+            assert!(reply_for(&State::Open, true).is_none());
             let failure = State::Failed(Problem::DetailsNotFound);
-            let reply = capture_show_reply(&source, Some(&failure), &showing, true, false).expect("failure reply");
+            let reply = reply_for(&failure, true).expect("failure reply");
             assert_eq!(
                 serde_json::to_value(reply).unwrap(),
                 serde_json::json!({
@@ -4941,36 +4955,137 @@ mod tests {
                 }),
             );
             let refused = State::Failed(Problem::Refused);
-            let reply = capture_show_reply(&source, Some(&refused), &showing, true, false).expect("refusal reply");
+            let reply = reply_for(&refused, true).expect("refusal reply");
             assert!(!reply.ok && reply.data.is_null());
             assert!(
                 reply.text.starts_with("SoftPresenter couldn't open the camera USB Camera: Camera access was denied.")
             );
             assert!(reply.text.ends_with("It stays on the screens and SoftPresenter keeps trying."));
-            let reply = capture_show_reply(&source, Some(&refused), &showing, false, false)
-                .expect("reply after taking the camera off");
+            let reply = reply_for(&refused, false).expect("reply after taking the camera off");
             assert!(!reply.ok);
             assert_eq!(reply.text, "USB Camera was taken off the Media layer before it gave a picture.");
-            let reply = capture_show_reply(&source, Some(&State::Receiving), &showing, true, false)
-                .expect("success reply after the first picture");
+            let reply = reply_for(&State::Receiving, true).expect("success reply after the first picture");
             assert!(reply.ok);
             assert_eq!(reply.text, showing.text);
         });
     }
 
     #[test]
+    fn camera_failure_names_the_program_preview_when_no_screen_shows_it() {
+        use super::{Reply, capture_show_reply};
+        use crate::{CaptureVisibility::Preview, i18n::Language};
+        use sp_capture::{Problem, State};
+
+        crate::i18n::with_language(Language::English, || {
+            let source = sp_model::capture_source("usb", "USB Camera", "fake");
+            let showing = Reply::done("Showing USB Camera.");
+            let state = State::Failed(Problem::InUse);
+            let reply = capture_show_reply(&source, Some(&state), &showing, true, false, Preview)
+                .expect("camera opening failure");
+            assert!(!reply.ok);
+            assert!(
+                reply.text.ends_with("It stays selected for the Program preview only and SoftPresenter keeps trying.")
+            );
+        });
+    }
+
+    #[test]
+    fn camera_failure_reply_is_in_spanish() {
+        check_camera_failure_language(
+            crate::i18n::Language::Spanish,
+            "SoftPresenter no pudo abrir la cámara USB Camera",
+            "La cámara no ofrece imágenes que SoftPresenter pueda leer.",
+            "La cámara sigue seleccionada solo para la vista previa y SoftPresenter sigue intentando abrirla.",
+            "“Device unavailable (0x80004005)”",
+        );
+    }
+
+    #[test]
+    fn camera_failure_reply_is_in_russian() {
+        check_camera_failure_language(
+            crate::i18n::Language::Russian,
+            "SoftPresenter не смог открыть камеру USB Camera",
+            "Камера не выдаёт изображение в формате, который SoftPresenter может прочитать.",
+            "Камера остаётся выбранной только для предпросмотра, и SoftPresenter продолжает попытки её открыть.",
+            "«Device unavailable (0x80004005)»",
+        );
+    }
+
+    #[test]
+    fn camera_failure_reply_is_in_ukrainian() {
+        check_camera_failure_language(
+            crate::i18n::Language::Ukrainian,
+            "SoftPresenter не зміг відкрити камеру USB Camera",
+            "Камера не передає зображення у форматі, який SoftPresenter може прочитати.",
+            "Камера залишається вибраною лише для попереднього перегляду, і SoftPresenter продовжує спроби її відкрити.",
+            "«Device unavailable (0x80004005)»",
+        );
+    }
+
+    #[test]
+    fn camera_failure_reply_is_in_german() {
+        check_camera_failure_language(
+            crate::i18n::Language::German,
+            "SoftPresenter konnte die Kamera USB Camera nicht öffnen",
+            "Die Kamera liefert keine Bilder, die SoftPresenter lesen kann.",
+            "Die Kamera bleibt nur für die Vorschau ausgewählt und SoftPresenter versucht weiter, sie zu öffnen.",
+            "„Device unavailable (0x80004005)“",
+        );
+    }
+
+    fn check_camera_failure_language(
+        language: crate::i18n::Language,
+        opening: &str,
+        unsupported_format: &str,
+        retry: &str,
+        windows_error: &str,
+    ) {
+        use super::{Reply, capture_show_reply, reply_json};
+        use crate::CaptureVisibility::Preview;
+        use sp_capture::{Problem, State};
+
+        crate::i18n::with_language(language, || {
+            let source = sp_model::capture_source("usb", "USB Camera", "fake");
+            let showing = Reply::done("Showing USB Camera.");
+            for (problem, reason) in [
+                (Problem::UnsupportedFormat, unsupported_format.to_owned()),
+                (Problem::Windows("Device unavailable (0x80004005)".into()), format!("{windows_error}.")),
+            ] {
+                let state = State::Failed(problem);
+                let reply = capture_show_reply(&source, Some(&state), &showing, true, false, Preview)
+                    .expect("camera opening failure");
+                // The window and the phone page say it all in the operator's language...
+                assert_eq!(reply.text, format!("{opening}: {reason} {retry}"));
+                // ...and a script reads it all in English, Windows' own words kept as they came.
+                let wire: serde_json::Value = serde_json::from_str(&reply_json(reply)).expect("a reply");
+                let text = wire["text"].as_str().expect("a text");
+                assert!(text.starts_with("SoftPresenter couldn't open the camera USB Camera: "), "{text}");
+                assert!(
+                    text.ends_with(" It stays selected for the Program preview only and SoftPresenter keeps trying."),
+                    "{text}"
+                );
+                if !matches!(state, State::Failed(Problem::Windows(_))) {
+                    assert!(text.contains("The camera doesn't offer pictures SoftPresenter can read."), "{text}");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn media_show_timeout_reports_success_when_the_camera_stays_live() {
         use super::{Reply, capture_show_reply};
+        use crate::CaptureVisibility::Screens;
         use sp_capture::State;
 
         let source = sp_model::capture_source("usb", "USB Camera", "fake");
         let showing = Reply::done("Showing USB Camera.");
-        let reply = capture_show_reply(&source, Some(&State::Open), &showing, true, true).expect("timeout reply");
+        let reply =
+            capture_show_reply(&source, Some(&State::Open), &showing, true, true, Screens).expect("timeout reply");
         assert!(reply.ok);
         assert_eq!(reply.text, "Showing USB Camera. USB Camera hasn't given a picture yet.");
 
-        let reply =
-            capture_show_reply(&source, Some(&State::Open), &showing, false, true).expect("camera was taken off");
+        let reply = capture_show_reply(&source, Some(&State::Open), &showing, false, true, Screens)
+            .expect("camera was taken off");
         assert!(!reply.ok);
     }
 

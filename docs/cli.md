@@ -391,9 +391,10 @@ or a capture card of this computer added as a video input is shown and cleared t
 and `media_ndi_source` has its device's name. For a camera or capture card, `sp media show`
 waits up to five seconds for a picture or an opening error when an output or Program preview
 shows the Media layer. If the wait runs out, the reply confirms the selection and says that
-no picture has arrived yet. An opening error is reported as a failure, and the selected device
-stays on the Media layer and is tried again. A device already known to be unplugged is refused
-before selection. With nowhere showing the Media layer, the command selects an available input
+no picture has arrived yet. If opening fails during the wait, the reply gives the reason and
+says where the device stays selected, on the screens or only in the
+Program preview. SoftPresenter keeps trying while the device is needed. A device already known
+to be unplugged is refused before selection. With nowhere showing the Media layer, the command selects an available input
 and replies immediately.
 `sp` neither lists the devices nor adds an input;
 that is done in the Add Video Input window. Media

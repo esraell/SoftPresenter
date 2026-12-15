@@ -571,8 +571,11 @@ impl Receiving {
         {
             report.withdrawn.extend(self.logged.take());
         } else if let Some(reason) = capture_open_reason(state) {
-            let notice = capture_retry_notice(&self.source, reason);
+            let notice = capture_retry_notice(&self.source, &reason, crate::CaptureVisibility::Screens);
             if self.logged.as_ref() != Some(&notice) {
+                if let State::Failed(sp_capture::Problem::Other(detail)) = state {
+                    crate::applog::event("capture", detail);
+                }
                 report.withdrawn.extend(self.logged.replace(notice.clone()));
                 report.failed.push(notice);
             }
@@ -772,30 +775,51 @@ pub(crate) fn capture_open_notice(source: &str, reason: &str) -> String {
     )
 }
 
-pub(crate) fn capture_retry_notice(source: &str, reason: &str) -> String {
+pub(crate) fn capture_retry_notice(source: &str, reason: &str, visibility: crate::CaptureVisibility) -> String {
+    use crate::CaptureVisibility::{Hidden, Preview, Screens};
+
     let failure = capture_open_notice(source, reason);
-    let retry = t("notices.capture.keep_trying", "It stays on the screens and SoftPresenter keeps trying.");
+    let retry = match visibility {
+        Screens => t("notices.capture.keep_trying", "It stays on the screens and SoftPresenter keeps trying."),
+        Preview => t(
+            "notices.capture.keep_trying_preview",
+            "It stays selected for the Program preview only and SoftPresenter keeps trying.",
+        ),
+        Hidden => return format!("{}.", failure.trim_end_matches('.')),
+    };
     format!("{}. {retry}", failure.trim_end_matches('.'))
 }
 
-pub(crate) fn capture_open_reason(state: &sp_capture::State) -> Option<&str> {
+pub(crate) fn capture_open_reason(state: &sp_capture::State) -> Option<std::borrow::Cow<'static, str>> {
     use sp_capture::{Problem, State};
-    match state {
-        State::NotConnected => Some(t("media.capture.missing", "Not connected to this computer")),
-        State::Failed(Problem::InUse) => {
-            Some(t("notices.capture.in_use", "Another app is using it. Close that app and try again."))
+    let reason = match state {
+        State::NotConnected | State::Failed(Problem::MissingDevice) => {
+            t("media.capture.missing", "Not connected to this computer")
         }
-        State::Failed(Problem::Refused) => Some(t(
+        State::Failed(Problem::InUse) => {
+            t("notices.capture.in_use", "Another app is using it. Close that app and try again.")
+        }
+        State::Failed(Problem::Refused) => t(
             "notices.capture.refused",
             "Camera access was denied. Allow SoftPresenter to use the camera in your privacy settings.",
-        )),
-        State::Failed(Problem::DetailsNotFound) => Some(t(
+        ),
+        State::Failed(Problem::DetailsNotFound) => t(
             "notices.capture.details_missing",
             "Windows couldn't find the camera's details. Close other apps using the camera, then unplug it and plug it back in.",
-        )),
-        State::Failed(Problem::Other(reason)) => Some(reason),
-        _ => None,
-    }
+        ),
+        State::Failed(Problem::UnsupportedFormat) => {
+            t("notices.capture.unsupported_format", "The camera doesn't offer pictures SoftPresenter can read.")
+        }
+        State::Failed(Problem::Unavailable) => {
+            t("notices.capture.unavailable", "Camera support isn't available on this computer.")
+        }
+        State::Failed(Problem::Windows(reason)) => return Some(crate::i18n::quoted(reason).into()),
+        State::Failed(Problem::Other(_)) => {
+            t("notices.capture.other_error", "The system reported an error. The log says what went wrong.")
+        }
+        _ => return None,
+    };
+    Some(reason.into())
 }
 
 impl Report {
@@ -1977,7 +2001,7 @@ mod tests {
         use sp_capture::{Problem, State};
 
         let source = camera("USB Camera", "fake");
-        let reason = |problem| capture_open_reason(&State::Failed(problem)).unwrap().to_owned();
+        let reason = |problem| capture_open_reason(&State::Failed(problem)).unwrap();
         with_language(Language::German, || {
             assert!(reason(Problem::InUse).contains("Schließ diese App"));
             assert!(reason(Problem::Refused).contains("Erlaube SoftPresenter"));

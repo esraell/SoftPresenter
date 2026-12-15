@@ -241,9 +241,8 @@ impl tools::App for FakeApp {
                 }
             }
             ("job", number) => Reply {
-                ok: false,
-                text: format!("There is no job {number}."),
                 data: json!({"job": number.parse::<u64>().unwrap_or_default(), "run": *self.run.borrow()}),
+                ..Reply::failed(format!("There is no job {number}."))
             },
             _ => Reply::failed("The stand-in doesn't know that."),
         })

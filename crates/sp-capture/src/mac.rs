@@ -265,11 +265,10 @@ struct Open {
 }
 
 fn open(id: &str) -> Result<Open, Problem> {
-    let gone = || Problem::Other("the device has gone".to_owned());
     // SAFETY: the calls below are AVFoundation's own way to read one device: each takes live
     // objects made here, on this thread, which holds them until the device is closed.
     unsafe {
-        let device = AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(id)).ok_or_else(gone)?;
+        let device = AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(id)).ok_or(Problem::MissingDevice)?;
         let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device).map_err(|error| {
             if device.isInUseByAnotherApplication() {
                 Problem::InUse
@@ -286,7 +285,7 @@ fn open(id: &str) -> Result<Open, Problem> {
         let queue = DispatchQueue::new("com.softpresenter.capture", None);
         output.setSampleBufferDelegate_queue(Some(ProtocolObject::from_ref(&*delegate)), Some(&queue));
         if !session.canAddInput(&input) || !session.canAddOutput(&output) {
-            return Err(Problem::Other("the device can't be read as pictures".to_owned()));
+            return Err(Problem::UnsupportedFormat);
         }
         session.addInput(&input);
         session.addOutput(&output);
@@ -299,10 +298,7 @@ fn open(id: &str) -> Result<Open, Problem> {
         let (format, fallback) = if supports(kCVPixelFormatType_32BGRA) {
             (kCVPixelFormatType_32BGRA, None)
         } else {
-            (
-                nv12.ok_or_else(|| Problem::Other("the device offers neither BGRA nor NV12".to_owned()))?,
-                Some("AVFoundation doesn't offer BGRA"),
-            )
+            (nv12.ok_or(Problem::UnsupportedFormat)?, Some("AVFoundation doesn't offer BGRA"))
         };
         output.setVideoSettings(Some(&settings(format)));
         session.startRunning();

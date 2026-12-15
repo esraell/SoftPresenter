@@ -69,7 +69,15 @@ pub enum Problem {
     Refused,
     /// Windows couldn't find the device's details.
     DetailsNotFound,
-    /// Anything else, as the system says it.
+    /// The device disappeared before it could be opened.
+    MissingDevice,
+    /// The device doesn't offer pictures the app can read.
+    UnsupportedFormat,
+    /// This copy has no system support for opening the device.
+    Unavailable,
+    /// Windows' own error text and code.
+    Windows(String),
+    /// Another system's diagnostic, for the log.
     Other(String),
 }
 
@@ -231,7 +239,7 @@ impl<S: System> System for Guarded<S> {
         if pretend::is_pretend(&device.id) {
             return match &self.pretend {
                 Some(pretend) => pretend.open(device),
-                None => Err(Problem::Other("no such device".to_owned())),
+                None => Err(Problem::MissingDevice),
             };
         }
         // The one door to a real camera.
@@ -261,7 +269,7 @@ impl System for Nothing {
     }
 
     fn open(&self, _: &Device) -> Result<Box<dyn Source>, Problem> {
-        Err(Problem::Other("capture devices aren't supported on this system yet".to_owned()))
+        Err(Problem::Unavailable)
     }
 }
 

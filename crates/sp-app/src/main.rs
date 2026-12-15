@@ -3382,30 +3382,54 @@ impl Running {
     }
 }
 
-/// Whether the Media layer has a visible Program preview or an active audience output.
-fn capture_media_visible(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureVisibility {
+    Hidden,
+    Preview,
+    Screens,
+}
+
+fn capture_media_shown(look: &screens::Look) -> bool {
+    look.media && look.see_through.is_none()
+}
+
+/// Where a layer can show a camera. A screen takes precedence over the Program preview.
+fn capture_visibility(
     output_enabled: bool,
     state: &HomeState,
     home_visible: bool,
     screen_active: impl Fn(Uuid) -> bool,
-) -> bool {
+    layer_shown: impl Fn(&screens::Look) -> bool,
+) -> CaptureVisibility {
     if !output_enabled || state.test_pattern.is_some() {
-        return false;
+        return CaptureVisibility::Hidden;
     }
-    let shows_media = |screen: &screens::Screen| {
-        screen.look.media && screen.look.see_through.is_none() && screen.look.key_of.is_none()
-    };
-    let preview = state.preview_painted
+    let shows_layer = |screen: &screens::Screen| screen.look.key_of.is_none() && layer_shown(&screen.look);
+    if state.screens.iter().any(|screen| {
+        screen.kind == screens::Kind::Audience && shows_layer(screen) && !screen.is_off() && screen_active(screen.id)
+    }) {
+        CaptureVisibility::Screens
+    } else if state.preview_painted
         && !state.preview_stage
         && home_visible
-        && state.screens.iter().find(|screen| Some(screen.id) == state.preview_screen).is_none_or(shows_media);
-    preview
-        || state.screens.iter().any(|screen| {
-            screen.kind == screens::Kind::Audience
-                && shows_media(screen)
-                && !screen.is_off()
-                && screen_active(screen.id)
-        })
+        && state.screens.iter().find(|screen| Some(screen.id) == state.preview_screen).is_none_or(shows_layer)
+    {
+        CaptureVisibility::Preview
+    } else {
+        CaptureVisibility::Hidden
+    }
+}
+
+fn live_slide_ndi_sources(slide: &Slide, layout: Option<&Slide>, capture_visible: bool) -> Vec<(String, bool)> {
+    let mut wanted = Vec::new();
+    ndi_in::wanted_in(&slide.objects, &mut wanted);
+    if let Some(layout) = layout {
+        ndi_in::wanted_in(&layout.objects, &mut wanted);
+    }
+    if !capture_visible {
+        wanted.retain(|(source, _)| !ndi_in::is_capture(source));
+    }
+    wanted
 }
 
 /// Everything what Next would do is worked out from (`App::next_up`), kept to tell when the
@@ -5707,15 +5731,17 @@ impl App {
         tell
     }
 
-    /// The NDI sources the audience screens show now (the slide on screen, its layout behind it,
-    /// and the stage layouts), each with whether every box showing it wants the light stream.
-    fn live_ndi_wanted(&self) -> Vec<(String, bool)> {
+    /// The sources named by the live slide, its layout and the stage layouts, each with whether
+    /// every box showing it wants the light stream. Only receivers need the visibility filter.
+    fn live_ndi_sources(&self, only_visible_capture: bool) -> Vec<(String, bool)> {
         let mut wanted = Vec::new();
         if let Some((_, slide)) = self.show.live_slide() {
-            ndi_in::wanted_in(&slide.objects, &mut wanted);
-            if let Some(behind) = self.live_layout_objects() {
-                ndi_in::wanted_in(&behind.objects, &mut wanted);
-            }
+            let layout = self.live_layout_objects();
+            let capture_visible = !only_visible_capture || {
+                let captions = voxlive_captions(&self.show, self.voxlive_slot, layout.as_ref());
+                self.capture_visibility(|look| look.slides && (look.voxlive || !captions)) != CaptureVisibility::Hidden
+            };
+            wanted = live_slide_ndi_sources(slide, layout.as_ref(), capture_visible);
         }
         if let Some(running) = self.running.as_ref() {
             ndi_in::wanted_in(&stage::shown_objects(&running.home_state), &mut wanted);
@@ -5754,8 +5780,12 @@ impl App {
 
     /// Whether an enabled audience screen or the visible Program preview shows the Media layer.
     fn capture_media_visible(&self) -> bool {
-        self.running.as_ref().is_some_and(|running| {
-            capture_media_visible(
+        self.capture_visibility(capture_media_shown) != CaptureVisibility::Hidden
+    }
+
+    fn capture_visibility(&self, layer_shown: impl Fn(&screens::Look) -> bool) -> CaptureVisibility {
+        self.running.as_ref().map_or(CaptureVisibility::Hidden, |running| {
+            capture_visibility(
                 self.show.output_enabled(),
                 &running.home_state,
                 running.home_picture_visible() || self.options.capture_home.is_some(),
@@ -5765,13 +5795,14 @@ impl App {
                     }) || running.ndi_sent.iter().any(|(id, ..)| *id == screen)
                         || running.decklink_sent.iter().any(|(id, _)| *id == screen)
                 },
+                layer_shown,
             )
         })
     }
 
     /// Keeps one receiver for each source in use. Updates discovery for the inspector and media bin.
     fn sync_ndi(&mut self) -> ndi_in::Report {
-        let mut shown = self.live_ndi_wanted();
+        let mut shown = self.live_ndi_sources(true);
         let live = self.live_ndi_media();
         let held = self.ndi_media_on_screens.as_deref().filter(|_| self.keeps_media());
         let capture_visible = live.into_iter().chain(held).any(ndi_in::is_capture) && self.capture_media_visible();
@@ -7462,7 +7493,9 @@ impl App {
             self.ndi_media_wait.check(now, |source| ndi.ready_for_screens(source), &mut running.home_state.notices);
         }
         let waits = self.keeps_media();
-        let mut ndi: Vec<String> = self.live_ndi_wanted().into_iter().map(|(source, _)| source).collect();
+        // Keep these names in the frame so a preview that becomes visible can draw new
+        // camera pictures as soon as the receiver starts.
+        let mut ndi: Vec<String> = self.live_ndi_sources(false).into_iter().map(|(source, _)| source).collect();
         // A phone's screen in a box is watched as an NDI source is, under its own name.
         if self.live_mirror_wanted() {
             ndi.push(sp_render::MIRROR_SOURCE.to_owned());
@@ -18307,20 +18340,32 @@ fn main() -> ExitCode {
 mod tests {
     #[test]
     fn capture_media_visibility_requires_a_program_preview_or_audience_output() {
-        use super::{HomeState, capture_media_visible, props::TestPattern, screens};
+        use super::{
+            CaptureVisibility, HomeState, capture_media_shown, capture_visibility, props::TestPattern, screens,
+        };
 
         let screen = screens::Screen::new("Room".into(), screens::Output::Window);
         let id = screen.id;
         let mut state = HomeState { screens: vec![screen], preview_painted: false, ..HomeState::default() };
-        let visible =
-            |state: &HomeState, home_visible, active| capture_media_visible(true, state, home_visible, |_| active);
+        let visibility = |state: &HomeState, home_visible, active| {
+            capture_visibility(true, state, home_visible, |_| active, capture_media_shown)
+        };
+        let visible = |state: &HomeState, home_visible, active| {
+            visibility(state, home_visible, active) != CaptureVisibility::Hidden
+        };
 
         assert!(!visible(&state, true, false), "Program preview hasn't been painted");
         assert!(visible(&state, false, true), "audience output works with the operator window hidden");
         state.preview_painted = true;
         assert!(visible(&state, true, false), "visible Program preview works with no active output");
         assert!(!visible(&state, false, false), "covered or minimised operator window and no active output");
-        assert!(!capture_media_visible(false, &state, true, |_| true), "audience switched off");
+        assert_eq!(visibility(&state, true, false), CaptureVisibility::Preview);
+        assert_eq!(visibility(&state, true, true), CaptureVisibility::Screens);
+        assert_eq!(
+            capture_visibility(false, &state, true, |_| true, capture_media_shown),
+            CaptureVisibility::Hidden,
+            "audience switched off"
+        );
         state.test_pattern = Some(TestPattern::Grid);
         assert!(!visible(&state, true, true), "test pattern replaces the Media layer");
         state.test_pattern = None;
@@ -18348,6 +18393,47 @@ mod tests {
         state.screens[0].output = screens::Output::Window;
         state.screens[0].kind = screens::Kind::Stage;
         assert!(!visible(&state, false, true), "a Stage output doesn't show the Media layer");
+    }
+
+    #[test]
+    fn live_slide_camera_boxes_need_a_visible_slide_layer() {
+        use super::{
+            CaptureVisibility, HomeState, capture_visibility, live_slide_ndi_sources, props::TestPattern, screens,
+        };
+        use sp_model::{Object, Slide, capture_source};
+
+        let camera = capture_source("usb", "Slide camera", "one");
+        let layout_camera = capture_source("usb", "Layout camera", "two");
+        let ndi = "PC (Remote camera)".to_owned();
+        let slide = Slide::new(vec![Object::ndi(camera.clone()), Object::ndi(ndi.clone())]);
+        let layout = Slide::new(vec![Object::ndi(layout_camera.clone())]);
+        let mut screen = screens::Screen::new("Room".into(), screens::Output::Window);
+        screen.look.media = false;
+        let mut state = HomeState {
+            preview_screen: Some(screen.id),
+            preview_painted: false,
+            screens: vec![screen],
+            ..HomeState::default()
+        };
+        let wanted = |state: &HomeState, enabled, home_visible, active| {
+            let visibility = capture_visibility(enabled, state, home_visible, |_| active, |look| look.slides);
+            live_slide_ndi_sources(&slide, Some(&layout), visibility != CaptureVisibility::Hidden)
+        };
+        let network_only = [(ndi.clone(), false)];
+        let all = [(camera, false), (ndi, false), (layout_camera, false)];
+
+        assert_eq!(wanted(&state, true, true, false), network_only, "no output or painted preview");
+        assert_eq!(wanted(&state, true, false, true), all, "a screen can show slides with Media hidden");
+        state.screens[0].look.see_through = Some(screens::Alpha::Straight);
+        assert_eq!(wanted(&state, true, false, true), all, "see-through screens still show slide boxes");
+        state.preview_painted = true;
+        assert_eq!(wanted(&state, true, true, false), all, "preview only");
+        assert_eq!(wanted(&state, false, true, true), network_only, "audience switched off");
+        state.test_pattern = Some(TestPattern::Grid);
+        assert_eq!(wanted(&state, true, true, true), network_only, "test pattern replaces the slide");
+        state.test_pattern = None;
+        state.screens[0].look.slides = false;
+        assert_eq!(wanted(&state, true, true, true), network_only, "both leave the slide layer out");
     }
 
     #[test]

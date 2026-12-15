@@ -1174,7 +1174,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     The devices are looked for once a second while the window is open or the media bin is visible, so
     one plugged in shows by itself. With NDI not installed they still show.
   - **When a device opens.** A camera or capture card opens while it is shown on a screen, in the
-    Program preview or on a visible card in Add Video Input. The idle tile shows the device's name. A camera or
+    Program preview or on a visible card in Add Video Input. A camera box on a live slide needs
+    a screen or Program preview showing the Slide layer. The idle tile shows the device's name. A camera or
     capture card in a playing media playlist opens when its turn comes.
   - **Picture only.** A device's sound is not read or played (not built): the tile's badge has
     no "· muted", and the card's hover says its picture comes without its sound. The SOUND key

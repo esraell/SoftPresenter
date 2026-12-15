@@ -133,7 +133,7 @@ impl System for Windows {
 
     fn open(&self, device: &Device) -> Result<Box<dyn Source>, Problem> {
         if !ready() {
-            return Err(Problem::Other("Media Foundation isn't on this computer".to_owned()));
+            return Err(Problem::Unavailable);
         }
         open(&device.id).map(|open| Box::new(open) as Box<dyn Source>).map_err(|error| open_problem(&error))
     }
@@ -162,7 +162,7 @@ fn open_problem(error: &windows::core::Error) -> Problem {
     match problem(error) {
         Read::Failed(problem) => problem,
         // Listed a moment ago and gone at the open, or a device with no format to read.
-        _ => Problem::Other(said(error)),
+        _ => Problem::Windows(said(error)),
     }
 }
 
@@ -179,7 +179,7 @@ fn problem(error: &windows::core::Error) -> Read {
         }
         Read::Gone
     } else {
-        Read::Failed(Problem::Other(said(error)))
+        Read::Failed(Problem::Windows(said(error)))
     }
 }
 
