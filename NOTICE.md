@@ -154,9 +154,9 @@ it carries.
 
 SoftPresenter plays some videos by running FFmpeg as a separate program. The Mac app, the Windows
 package and the Linux package include FFmpeg 9.0.2 under the GNU Lesser General Public
-License, version 2.1 or later. The build script applies the source patches in
-`scripts/ffmpeg-patches`. Its licence and source information are in the Mac app's
-`Contents/Resources/FFmpeg`, the Windows package's `Licences`
+License, version 2.1 or later: unchanged from FFmpeg's source on the Mac and Linux, and with the
+patches in `scripts/ffmpeg-patches/windows` on Windows. Its licence and the exact source it was
+built from are in the Mac app's `Contents/Resources/FFmpeg`, the Windows package's `Licences`
 folder and the Linux package's `/usr/share/doc/softpresenter`. No FFmpeg code is in or linked with SoftPresenter itself.
 FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 [`docs/licences/ffmpeg.md`](docs/licences/ffmpeg.md) explains.

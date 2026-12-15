@@ -8,8 +8,9 @@ A working note, not legal advice. Read FFmpeg's own licence pages
 SoftPresenter plays the videos macOS's own player can't (MKV, WebM, AVI and the like, or a
 codec a Mac lacks) by running the `ffmpeg` and `ffprobe` programs as separate processes and
 reading the decoded pictures and sound from them through pipes (`crates/sp-video/src/ffmpeg.rs`).
-The FFmpeg programs run separately from SoftPresenter. This repository carries the patches
-used to build them.
+No FFmpeg code is compiled into or linked with SoftPresenter. The only FFmpeg-related files in
+this repository are the source patches the Windows build applies, in
+[`scripts/ffmpeg-patches/windows`](../../scripts/ffmpeg-patches/windows).
 
 ## In the app
 
@@ -22,10 +23,7 @@ first, then in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
 
 - **The source:** FFmpeg 9.0.2 as FFmpeg publishes it,
   <https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz>, checked against its SHA-256 (the same one
-  Homebrew records for that file) before applying the patches in
-  [`scripts/ffmpeg-patches`](../../scripts/ffmpeg-patches), in filename order. The patch
-  `scale_d3d11-single-textures.patch` fixes three issues in FFmpeg's Direct3D 11 scaler so
-  supported Windows graphics hardware can shrink decoded pictures before downloading them.
+  Homebrew records for that file) before it is built. Nothing in it is changed for the Mac.
 - **LGPL 2.1 or later:** configured without `--enable-gpl`, `--enable-version3` or
   `--enable-nonfree`, and with `--disable-autodetect`, so no outside library (GPL or otherwise)
   is picked up. The script refuses a build whose configuration says `gpl` or `nonfree`.
@@ -50,8 +48,8 @@ decoder (BSD licence) added to the build.
 What the LGPL asks, and how the app meets it:
 
 - **The licence goes with the programs:** `Contents/Resources/FFmpeg/COPYING.LGPLv2.1`.
-- **The source is available:** `SOURCE.txt` lists the source archive, patches, their checksums
-  and the configuration. FFmpeg's own site keeps its releases. A public release should also keep a copy
+- **The source is available:** `SOURCE.txt` names the exact file, its checksum, any patches with
+  their checksums, and the configuration. FFmpeg's own site keeps its releases. A public release should also keep a copy
   of that file with the release, or offer it in writing, in case the link ever goes.
 - **It can be replaced:** the programs are separate files, run as separate processes; anyone can
   put their own build of `ffmpeg` and `ffprobe` in their place.
@@ -59,8 +57,12 @@ What the LGPL asks, and how the app meets it:
 
 ## In the Windows package
 
-`scripts/build-ffmpeg.sh windows` builds the same patched FFmpeg 9.0.2 for 64-bit Windows,
-cross-compiling on a Mac with the mingw-w64 toolchain, from the same source archive and patches;
+`scripts/build-ffmpeg.sh windows` builds FFmpeg 9.0.2 for 64-bit Windows, cross-compiling on a
+Mac with the mingw-w64 toolchain, from the same source archive with the patches in
+[`scripts/ffmpeg-patches/windows`](../../scripts/ffmpeg-patches/windows) applied in filename order.
+They fix FFmpeg's Direct3D 11 scaler (`scale_d3d11`) so the graphics chip can shrink a 4K video
+before it is downloaded; that folder's README says what each changes and which part FFmpeg is
+fixing itself;
 that build is published once, as the zip below. `scripts/windows-package.sh` takes the programs
 from that published zip (`scripts/ffmpeg-windows-published.sh`, which checks the zip's size and
 SHA-256 and the programs' SHA-256s against `crates/sp-app/src/ffmpeg_fetch.rs`), so the package
@@ -101,8 +103,8 @@ fetches the zip instead of copying).
 
 ## In the Linux package
 
-`scripts/linux-deb.sh` builds the same patched FFmpeg 9.0.2 on Ubuntu 22.04 with
-`scripts/build-ffmpeg.sh linux`, from the same source archive and patches, and puts `ffmpeg` and
+`scripts/linux-deb.sh` builds the same FFmpeg 9.0.2 on Ubuntu 22.04 with
+`scripts/build-ffmpeg.sh linux`, from the same source archive, unchanged, and puts `ffmpeg` and
 `ffprobe` beside the program in `/usr/lib/softpresenter`, which the app looks in first (before
 `/usr/bin`, so a distribution's own FFmpeg, often a GPL build, is never the one used). The licence
 and the note of the source are in `/usr/share/doc/softpresenter`: the machine-readable

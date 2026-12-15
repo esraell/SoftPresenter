@@ -1,0 +1,41 @@
+--- a/libavfilter/vf_scale_d3d11.c	2026-12-14 15:57:42
++++ b/libavfilter/vf_scale_d3d11.c	2026-12-14 16:06:10
+@@ -223,7 +223,9 @@
+     int subIdx = (int)(intptr_t)in->data[1];
+ 
+     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC inputViewDesc = {
+-        .FourCC = s->input_format,
++        /* 0: the texture's own format. This field takes a FOURCC code, not a DXGI_FORMAT
++         * (NV12's 103 is refused by the Intel driver with DXGI_ERROR_UNSUPPORTED). */
++        .FourCC = 0,
+         .ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D,
+         .Texture2D.ArraySlice = subIdx
+     };
+@@ -266,6 +268,10 @@
+         goto fail;
+     }
+ 
++    ///< Only the picture, not the rows and columns a decoder pads its textures with
++    RECT source = { 0, 0, in->width, in->height };
++    videoContext->lpVtbl->VideoProcessorSetStreamSourceRect(videoContext, s->processor, 0, TRUE, &source);
++
+     ///< Process the frame
+     hr = videoContext->lpVtbl->VideoProcessorBlt(videoContext, s->processor, s->outputView, 0, 1, &stream);
+     if (FAILED(hr)) {
+@@ -373,11 +379,12 @@
+     frames_ctx->sw_format = s->format;
+     frames_ctx->width = s->width;
+     frames_ctx->height = s->height;
+-    frames_ctx->initial_pool_size = 10;
++    /* Single textures, made as they are needed, not an array: drivers may refuse an NV12
++     * render-target texture array (Intel UHD 770, driver 32.0.101.7088, with E_INVALIDARG),
++     * and every frame is drawn into slice 0 of its texture (data[1] is 0 below), so the
++     * frames must not be slices of one array. FFmpeg's own fix is pull request #24115. */
++    frames_ctx->initial_pool_size = 0;
+ 
+-    if (ctx->extra_hw_frames > 0)
+-        frames_ctx->initial_pool_size += ctx->extra_hw_frames;
+-
+     AVD3D11VAFramesContext *frames_hwctx = frames_ctx->hwctx;
+     frames_hwctx->MiscFlags = 0;
+     frames_hwctx->BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_VIDEO_ENCODER;

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the FFmpeg that goes inside SoftPresenter.app: the ffmpeg and ffprobe programs, which
 # play the videos macOS's own player can't (MKV, WebM, AVI and others).
-# Our build is FFmpeg 9.0.2 plus the patches in scripts/ffmpeg-patches.
+# The Windows build is FFmpeg 9.0.2 plus the patches in scripts/ffmpeg-patches/windows (see its
+# README); the Mac and Linux builds are FFmpeg 9.0.2 unchanged.
 #
 # - LGPL: configured without --enable-gpl and without --enable-nonfree, from FFmpeg's own code
 #   only (no outside libraries), so its licence is LGPL 2.1 or later.
@@ -48,13 +49,16 @@ cd "$(dirname "$0")/.."
 VERSION=9.0.2
 SHA256=8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
 URL="https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz"
-patches="$PWD/scripts/ffmpeg-patches"
+platform=${1:-macos}
+# Only the Windows build is patched: each patch changes Windows-only code.
+patch_dir="scripts/ffmpeg-patches/$platform"
+patches="$PWD/$patch_dir"
 # shasum on a Mac; sha256sum on Linux, where shasum (Perl's) may not be installed.
 if command -v sha256sum >/dev/null; then sha256=sha256sum; else sha256="shasum -a 256"; fi
 patch_sums=$(
     LC_ALL=C
     export LC_ALL
-    for change in scripts/ffmpeg-patches/*.patch; do
+    for change in "$patch_dir"/*.patch; do
         [ -f "$change" ] || continue
         $sha256 "$change" || exit 1
     done
@@ -68,7 +72,6 @@ fi
 # The processors a Mac build is for: Apple silicon and Intel.
 MAC_ARCHS="arm64 x86_64"
 
-platform=${1:-macos}
 case "$platform" in
 macos)
     out=target/ffmpeg
@@ -126,6 +129,16 @@ if ! echo "$SHA256  $tarball" | $sha256 -c - >/dev/null 2>&1; then
     exit 1
 fi
 
+# How the source was changed, for SOURCE.txt: unchanged, or the patches applied.
+patched() {
+    if [ -z "$patch_sums" ]; then
+        echo "unchanged."
+    else
+        echo "with the patches from https://github.com/esraell/SoftPresenter/tree/master/$patch_dir"
+        echo "(SHA-256 and filename, in the order applied):"
+        printf '%s\n' "$patch_sums"
+    fi
+}
 # Unpacks and patches a fresh copy of the source into the folder named.
 unpack() {
     rm -rf "$1"
@@ -326,9 +339,7 @@ Public License, version 2.1 or later (COPYING.LGPLv2.1, and LICENSE.md for the d
 They were built from the source FFmpeg publishes at
   $URL
   (SHA-256 $SHA256)
-with the patches from https://github.com/esraell/SoftPresenter/tree/master/scripts/ffmpeg-patches
-(SHA-256 and filename, in the order applied):
-$patch_sums
+$(patched)
 
 $(described)
 
