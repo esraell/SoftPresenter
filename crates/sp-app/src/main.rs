@@ -4119,10 +4119,11 @@ impl App {
         } else {
             "; software graphics: pictures are worked out on the processor"
         };
+        let limits_pass = if handle.lowered_limits { "second pass, lowered limits" } else { "first pass, full limits" };
         applog::event(
             "gpu",
             &format!(
-                "{} ({:?}, {:?}, driver {} {}; memory {}{stages})",
+                "{} ({:?}, {:?}, driver {} {}; memory {}; {limits_pass}{stages})",
                 chosen.name,
                 chosen.backend,
                 chosen.device_type,
