@@ -4051,9 +4051,60 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
 
 .ph-empty { display: none; }
 @media (max-width: 720px) {
-  body.ph2[data-ph="live"] .ph-empty { display: block; margin: 28px 8px; text-align: center; font: 500 16px/1.4 var(--font); color: var(--dim); }
+  body.ph2[data-ph="live"] .ph-empty, body.ph2[data-ph="media"] .ph-empty { display: block; margin: 28px 8px; text-align: center; font: 500 16px/1.4 var(--font); color: var(--dim); }
   /* the real page's Next pad has no words of the next slide (the app does not say them yet): its word sits in the middle, large, and the small label goes */
   body.ph2 .phr-next:has(.phr-words:empty) { display: grid; place-items: center; } body.ph2 .phr-next:has(.phr-words:empty) > .cap, body.ph2 .phr-next:has(.phr-words:empty) > .phr-words { display: none; }
   body.ph2 .phr-next:has(.phr-words:empty) { grid-template-rows: 1fr; } body.ph2 .phr-next:has(.phr-words:empty) > .phr-go { justify-self: center; align-self: center; font-size: 34px; }
 }
 @media (max-width: 720px) { body.ph2.ph-app[data-ph="slides"] #slides .sh-slottile { display: none !important; } }      /* a placeholder is filled at the computer for now */
+
+/* From the app session's test on a real app (15 December), the phone */
+@media (max-width: 720px) {
+  /* a long name shortens with "…" and never widens the page */
+  html:has(body.ph2), body.ph2 { overflow-x: hidden; max-width: 100vw; }
+  body.ph2 .ph-remote, body.ph2 #phRemote > * { min-width: 0; max-width: 100%; box-sizing: border-box; } body.ph2 .ph-remote { grid-template-columns: minmax(0, 1fr); }
+  body.ph2 .phr-item { width: 100%; overflow: hidden; } body.ph2 .phr-item b { flex: 1 1 auto; }
+  body.ph2 .phr-words { min-width: 0; overflow-wrap: anywhere; }
+  body.ph2 #left .sh-src, body.ph2 #left .sh-src .rowbtn { min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; } body.ph2 #left .sh-src .t { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2 #left .plbtn { min-width: 0; max-width: 100%; }
+  /* on the real page: nothing that adds media, and the cards do not look as if they open */
+  body.ph2.ph-app .sh-addtile, body.ph2.ph-app [data-a="addMedia"], body.ph2.ph-app [data-a="sampleBackgrounds"], body.ph2.ph-app .bin .none [data-a], body.ph2.ph-app .lv-h .iconbtn { display: none !important; }
+  /* keys a finger can hit: the sign-in page, and the cards' Off/On pair */
+  /* Screen's small readout beside the preview: two short lines that are not cut at the top, and the words wrap */
+  body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout { overflow: visible; gap: 2px; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .big { line-height: 1.25; }
+  body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout .l1 { font-size: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }      /* only the slide's group fits here; the words are on Remote */
+  body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout .l1 b { font-size: 10px; }
+  body.ph2[data-ph="slides"] #slides .sh-head { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: calc(100vw - 190px); }
+}
+@media (max-width: 720px) { body.login .lg-form .field, body.login .lg-go { height: 48px; font-size: 16px; } }
+/* The top bar on a tablet in a language with long words (the app session's test, 15 December: in Russian at 744 and 760 the
+   connection's light was under УВЕДОМЛЕНИЯ, and at 768 and 820 the two touched). The find box and the light keep their room,
+   and the Notices key's word is what shortens ("УВЕДОМЛ…"); its lamp and its number stay whole. */
+@media (min-width: 721px) and (max-width: 1180px) {
+  .top-mid { flex: 1 1 0; min-width: 158px; }
+  .top-right { flex: 0 1 auto; min-width: 0; }
+  .top-right > * { flex: none; }
+  body.dash .top-right > .note { flex: 0 1 auto !important; min-width: 56px !important; contain: none; }
+  body.dash .top-right .nkey { flex: 0 1 auto !important; min-width: 0; max-width: 100%; }
+  body.dash .top-right .nkey span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.dash .top-right .nkey .led, body.dash .top-right .nkey b { flex: none; }
+}
+@media (min-width: 721px) and (max-width: 800px) { .top-mid { min-width: 110px; } }
+/* A timer's card in the narrow panel of a tablet (744 to 1180 wide): its name was cut to "C…" beside the time and the three
+   keys. There the name takes the card's first line whole, and the time and keys sit under it. */
+@media (min-width: 721px) and (max-width: 1180px) {
+  body.dash .tabbody .tm-card:has(> .time) { flex-wrap: wrap; row-gap: 6px; }      /* timers only: message and prop cards share the class */
+  body.dash .tabbody .tm-card:has(> .time) > .t { flex: 1 1 calc(100% - 40px); min-width: 0; }      /* the lamp before it stays on the name's line */
+  body.dash .tabbody .tm-card > .time { margin-right: auto; }
+}
+
+.card .t span i.say, .lv-macro .t span i.say { font-style: normal; }      /* the page's own word inside a line of content (remote-lang.js: data-say) */
+@media (max-width: 720px) { body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout .l1 .say { display: none; } }
+/* The phone's Screen tab shows no preview of the screen (the owner, 15 December: "remove the preview screen and its contents,
+   since the person will be looking at the screen to see whats on the screen", and then: "on the remote tab keep the current on
+   scren view that you had, i was talking about to remove it from the screen tab"). The small picture beside the top keys and
+   its line are gone there; the lit rows say what is on. Remote keeps its "On screen" box. */
+@media (max-width: 720px) {
+  body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) .program > .monitor, body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .readout { display: none !important; }
+}

@@ -657,7 +657,7 @@ function fixState() {
   state.songPick = state.songPick.filter(songById); state.mediaPick = state.mediaPick.filter(mediaById);
   if (state.message && !byId(DOC.messages, state.message)) state.message = null;
   state.propsOn = state.propsOn.filter(id => byId(DOC.props, id));
-  if (state.ann && !(state.ann.song ? songById(state.ann.song) : annMedia())) state.ann = null;
+  if (state.ann && !state.ann.remote && !(state.ann.song ? songById(state.ann.song) : annMedia())) state.ann = null;
   const t = state.edit.target;
   if (t && t.type === 'slide' && !songById(t.songId)) state.edit.target = { type: 'slide', songId: DOC.songs[0].id, k: 0 };
   if (t && t.type === 'prop' && !byId(DOC.props, t.id)) state.edit.target = { type: 'prop', id: (DOC.props[0] || {}).id };
@@ -983,7 +983,7 @@ const videoOn = () => { const m = state.mediaOn && mediaById(state.mediaOn); ret
 // The announcements layer plays a song's slides in turn, or a picture or video from the media strip (as built, 24 November).
 // Clicking what plays there (or last played there) again plays it there again, never as media.
 const annMedia = () => state.ann && state.ann.media ? mediaById(state.ann.media) : null;
-const annName = () => { const a = state.ann, s = a && a.song && songById(a.song), m = annMedia(); return s ? s.title : m ? mediaLabel(m) : ''; };
+const annName = () => { if (state.ann && state.ann.remote) return state.ann.name || 'Announcements'; const a = state.ann, s = a && a.song && songById(a.song), m = annMedia(); return s ? s.title : m ? mediaLabel(m) : ''; };
 function playAnnMedia(id) { const m = mediaById(id); if (!m) return; state.ann = { media: id }; state.annLast = id; state.annOffSlides = false;
   state.annVideo = { pos: 0, playing: !!m.video, loop: !!m.loop, mute: false }; render(); }
 // The one video row under the preview acts on the media video, or else on a video announcement
@@ -1374,9 +1374,9 @@ function renderShowLeft() {
     return html`<div class="sh-src ${type} ${on ? 'on' : ''}"><button class="rowbtn" data-a="src:${type},${id}"><span class="sh-mark">${type === 'pl' ? I.playlist : type === 'cat' ? I.catalog : I.library}</span><span class="t ${type === 'lib' && id === 'all' ? 'sh-allnm' : ''}">${name}</span><span class="meta mono" title="${sub}">${sub.split(' ')[0]}</span>${on ? html`<span class="sh-open">${I.check}</span>` : ''}</button>${menu}</div>`; };
   const panel = html`<div class="sh-panel ${state.srcMenu ? '' : 'closed'}">
     <div class="sect-h"><span class="cap">Playlists</span><span class="sh-what">a service, in order</span><button class="iconbtn" data-a="newPlaylist" title="New playlist">${I.plus}<span class="ph-word">New</span></button></div>
-    ${DOC.playlists.map(p => src('pl', p.id, p.name, plural(p.items.filter(i => i.kind !== 'header').length, 'item'), dots('pl', p.id)))}
+    ${DOC.playlists.map(p => src('pl', p.id, p.name, plural(Number.isInteger(p.count) ? p.count : p.items.filter(i => i.kind !== 'header').length, 'item'), dots('pl', p.id)))}
     <div class="sect-h sh-second"><span class="cap">Song libraries</span><span class="sh-what">every song you keep</span><button class="iconbtn" data-a="newLibrary" title="New library">${I.plus}<span class="ph-word">New</span></button></div>
-    ${src('lib', 'all', 'All Songs', plural(DOC.songs.length, 'song'))}
+    ${src('lib', 'all', 'All Songs', plural(Number.isInteger(DOC.songCount) ? DOC.songCount : DOC.songs.length, 'song'))}
     ${DOC.libraries.map(l => src('lib', l.id, l.name, plural(l.songs.length, 'song'), dots('lib', l.id)))}
     ${catOn() ? html`<div class="sect-h sh-second"><span class="cap">Song catalog</span><span class="sh-what">free songs to find</span></div>${src('cat', 'wla', CATALOG.name, `${fmtN(catCount())} songs`)}` : ''}
     ${state.getOld ? '' : html`<div class="sect-h sh-second"><span class="cap">Add songs</span></div>
@@ -1810,13 +1810,13 @@ const urKeys = () => html`<button class="iconbtn ui-ur" data-a="undo" aria-label
    December, "whats the point of having theme in the media bin?", "lets remove it"). Left: the chooser (which also holds playing the
    playlist and its housekeeping, under a heading) and Hide, so the row is the same seven keys whatever is chosen. Add is the last tile of the strip. */
 const mediaHead3 = mv => html`<div class="media-h mh mh3">
-  <button class="mh-key mh-pick" data-a="menu:mediaSrc" title="${mv && mv.follow ? `Follows the folder ${mv.follow}. ` : ''}Choose which media the strip shows" aria-haspopup="menu"><span>${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')}</span>${I.chev}</button>
+  <button class="mh-key mh-pick" data-a="menu:mediaSrc" title="${mv && mv.follow ? `Follows the folder ${mv.follow}. ` : ''}Choose which media the strip shows" aria-haspopup="menu"><span class="${mv ? 'rm-content' : ''}">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')}</span>${I.chev}</button>
   <button class="mh-key sh-mhide" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${keepWidthOf(mediaHid() ? 'Show' : 'Hide', ['Show', 'Hide'])}</button>
   <span class="sp"></span>${urKeys()}
   <button class="mh-key mh-pick" data-a="menu:transAll" aria-haspopup="menu" title="How slides and media go on screen"><span>Transitions</span>${I.chev}</button>
   <button class="mh-key mh-pick" data-a="menu:slideView" aria-haspopup="menu" title="How the slides are drawn here"><span>View</span>${I.chev}</button></div>`;
 const mediaHead = (mv, mt) => state.mediaLook === 3 ? mediaHead3(mv) : html`<div class="media-h mh"><span class="cap">Media</span>
-  <button class="mh-key mh-pick" data-a="menu:mediaSrc" title="Choose which media the strip shows" aria-haspopup="menu"><span>${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')}</span>${I.chev}</button><button class="iconbtn mh-more" data-a="menu:mediaMng" aria-label="Media playlists: new, rename, delete" title="Media playlists: new, rename, delete">${I.more}</button>
+  <button class="mh-key mh-pick" data-a="menu:mediaSrc" title="Choose which media the strip shows" aria-haspopup="menu"><span class="${mv ? 'rm-content' : ''}">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')}</span>${I.chev}</button><button class="iconbtn mh-more" data-a="menu:mediaMng" aria-label="Media playlists: new, rename, delete" title="Media playlists: new, rename, delete">${I.more}</button>
   ${mv ? html`<button class="mh-key" data-a="playMp:${mv.id}">${I.play} Play</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}<span class="sp"></span>
 ${state.mediaLook >= 2 ? '' : html`  <div class="seg mh-seg" role="group" aria-label="How media goes on screen" title="How media goes on screen">${['Cut', 'Dissolve', 'Fade'].map(k => html`<button class="${mt.kind === k ? 'on' : ''}" data-a="mediaKind:${k}">${k}</button>`)}</div><button class="mh-key mh-time" data-a="menu:mediaTime" aria-haspopup="menu" title="How long it takes" ${{ disabled: mt.kind === 'Cut' }}><span>${keepWidthOf(`${mt.kind === 'Cut' ? MEDIA_TIMES[1] : mt.time} s`, MEDIA_TIMES.map(t => `${t} s`))}</span>${I.chev}</button>`}
   <button class="mh-key" data-a="addMedia" title="Add pictures or videos">${I.plus} Add</button><button class="mh-key sh-mhide" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${keepWidthOf(mediaHid() ? 'Show' : 'Hide', ['Show', 'Hide'])}</button></div>`;
@@ -1871,8 +1871,9 @@ function renderMediaStrip() {
       ${mv ? html`<button class="btn sm" data-a="playMp:${mv.id}">${I.play} Play this playlist</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}
       <span class="sp"></span><button class="pill" data-a="menu:mediaTr">${keepWidthOf(mt.kind === 'Cut' ? 'Cut' : `${mt.kind} ${mt.time}s`, M.mediaTr().map(x => x.t))} ▾</button><button class="iconbtn" data-a="addMedia" title="Add pictures or videos">${I.plus}</button><button class="iconbtn sh-mhide ${mediaHid() ? 'up' : ''}" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}" aria-label="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${I.chev}</button></div>`}
     <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && !mi.live ? 'ndi-off' : ''}" ${mi ? { title: mi.live ? `${mi.plug}: ${mi.from}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
-      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${lenText(m.length || 0)}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${lenText(m.length || 0)}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.plug}${m.mute ? ' · muted' : ''}` : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(!mv || state.mediaLook === 3 ? [html`<button class="clip sh-addtile" data-a="addMedia" title="Add pictures or videos from this computer" aria-label="Add pictures or videos"><div class="pic"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v12M3 9h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div><div class="nm">${state.ndiMedia ? 'Add Media' : 'Add'}</div></button>`,
-      state.ndiMedia ? html`<button class="clip sh-addtile" data-a="addInput" aria-haspopup="menu" title="Add a live video input: a camera or computer sending over NDI" aria-label="Add a video input"><div class="pic"><svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="10" rx="2.2"/><path d="M14 8.1l5-2.700v7.200l-5-2.700"/></svg></div><div class="nm">Add Video Input</div></button>` : ''] : [])      /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
+      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.plug}${m.mute ? ' · muted' : ''}` : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(!mv || state.mediaLook === 3 ? [html`<button class="clip sh-addtile" data-a="addMedia" title="Add pictures or videos from this computer" aria-label="Add pictures or videos"><div class="pic"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v12M3 9h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div><div class="nm">${state.ndiMedia ? 'Add Media' : 'Add'}</div></button>`,
+      state.ndiMedia ? html`<button class="clip sh-addtile" data-a="addInput" aria-haspopup="menu" title="Add a live video input: a camera or computer sending over NDI" aria-label="Add a video input"><div class="pic"><svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="10" rx="2.2"/><path d="M14 8.1l5-2.700v7.200l-5-2.700"/></svg></div><div class="nm">Add Video Input</div></button>` : ''] : [])      /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : typeof phApp === 'function' && phApp() ? html`<p class="ph-empty">${mv ? 'This media playlist is empty' : 'No pictures or videos yet'}</p>`      /* a phone on the real page: it says so, and offers no Add */
+      : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
 }
 A.trans = ([kind]) => mutate(() => { DOC.settings.transition = { kind, time: kind === 'Cut' ? 0 : .5, dir: 'Left' }; });
 A.transSheet = () => { const t = DOC.settings.transition; openSheet({ title: 'Transition for all slides',
@@ -2221,7 +2222,7 @@ function renderRight() {
     : ri ? { big: ri.x.live ? html`<span id="roBig">${mmss(inputSecs())}</span>` : html`--`, l2: ri.x.live ? ri.x.fmt : ri.x.gone || 'Nothing is coming in' }
     : { big: html`--<small>/--</small>`, l2: m.scaling || '' };
   put('pgFoot', html`<div class="readout ${state.ndiMedia ? 'ro-fix' : ''}" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${ro ? ro.big : html`${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small>`}</span>
-      <span class="txtline"><span class="l1">${s ? html`<b>${s.group || ''}</b> · ${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : state.mediaOn && mediaById(state.mediaOn) ? html`<b>${mp ? mp.name : mediaById(state.mediaOn).video ? 'Video' : mediaById(state.mediaOn).input ? 'Video input' : 'Picture'}</b> · ${mediaLabel(mediaById(state.mediaOn))}` : backdrop() && state.monitor !== 'Stage' ? html`<b>Backdrop</b> · ${bareName(backdrop().name)}` : 'Nothing on screen'}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : ro ? ro.l2 : '')(nextWhat())}</span></span></div>
+      <span class="txtline"><span class="l1">${s ? html`<b>${s.group || ''}</b> · ${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : state.mediaOn && mediaById(state.mediaOn) ? html`<b>${mp ? mp.name : mediaById(state.mediaOn).video ? 'Video' : mediaById(state.mediaOn).input ? 'Video input' : 'Picture'}</b> · ${mediaLabel(mediaById(state.mediaOn))}` : backdrop() && state.monitor !== 'Stage' ? html`<b>Backdrop</b> · ${bareName(backdrop().name)}` : html`<span class="say" data-say>Nothing on screen</span>`}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : ro ? ro.l2 : '')(nextWhat())}</span></span></div>
     <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button>${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:restart" title="Start over">${I.prev}</button>`}${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:fwd" title="Forward 10 seconds">${I.fwd}</button>`}
         <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="0" max="${vm.length}" value="${v.pos}" style="--p:${vm.length ? v.pos / vm.length * 100 : 0}%;--in:${vm.length ? (vm.in || 0) / vm.length * 100 : 0}%;--out:${vm.length ? vidEndAt(vm) / vm.length * 100 : 100}%" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
         ${state.vidLook === 'a' ? '' : html`<button class="vk ${v.loop ? 'act' : ''}" data-a="${vk}:loop" title="Loop">${I.loop}</button>`}${state.vidLook === 'a' ? html`<button class="vk wide vd-snd ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="The video's sound, on or off"><i class="lamp ${v.mute ? '' : 'run'}"></i>Sound</button>` : html`<button class="vk ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="Sound">${v.mute ? I.mute : I.sound}</button>`}${mp ? html`<button class="vk wide" data-a="clear:media" title="Stop the media playlist ${mp.name}">Stop</button>` : ''}${state.vidLook === 'a' && state.vidMore !== 2 ? html`<button class="vk wide vd-more ${state.vidOpen ? 'act' : ''}" data-a="vidFold" title="More control of the video" aria-expanded="${!!state.vidOpen}">${state.vidMore === 1 ? 'Controls' : 'More'}<span class="sc-chev">${I.chev}</span></button>` : ''}</div>`
@@ -2454,7 +2455,7 @@ const quickMsg = () => DOC.messages.find(m => m.quick);
 TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm.id, saved = DOC.messages.filter(m => !m.quick);
   const row = (cap, inner, hint) => html`<label class="tm-row" title="${hint}"><span class="cap">${cap}</span>${inner}</label>`;
   const card = m => { const open = state.msgOpen === m.id, set = k => `messageSet:${m.id},${k}`;
-    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `messageOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? ` · leaves after ${m.leaves}s` : ''} · ${m.look}</span></div>
+    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `messageOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? ` · leaves after ${m.leaves}s` : ''} · <i class="say" data-say>${m.look}</i></span></div>
   <button class="btn" data-a="message:${m.id}">${sw(state.message === m.id, 'Hide', 'Show')}</button>${more('message', m.id)}</div>${open ? html`<div class="tm-fold ${state.msgAnim === m.id ? 'unfold' : ''}">
     ${row('Name', html`<input class="field" data-c="${set('name')}" value="${m.name}">`, 'This message’s name, in the list and in macros.')}
     ${row('Words', html`<input class="field" data-c="${set('text')}" value="${m.text}">`, 'What the screens say. {clock} is the time; {timer:Name} is a timer.')}
@@ -2490,7 +2491,7 @@ M.message = ([id]) => { const m = byId(DOC.messages, id); return [{ t: 'Duplicat
   { t: 'Delete', f: () => mutate(() => { DOC.messages = DOC.messages.filter(x => x.id !== id); if (state.message === id) state.message = null; }) }]; };
 
 TAB.Props = () => html`${head('Props', 'propNew')}${DOC.props.map(p => { const open = state.propOpen === p.id, on = state.propsOn.includes(p.id);
-  return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${on ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `propOpen:${p.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="lv-pthumb thumb">${slideHTML({ objects: p.objects }, { raw: true })}</div><div class="t"><b>${p.name}</b><span>${p.clears ? `Clears itself after ${p.clears}s` : 'Stays until taken off'}</span></div>
+  return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${on ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `propOpen:${p.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="lv-pthumb thumb">${slideHTML({ objects: p.objects }, { raw: true })}</div><div class="t"><b>${p.name}</b><span data-say>${p.clears ? `Clears itself after ${p.clears}s` : 'Stays until taken off'}</span></div>
   <button class="btn" data-a="prop:${p.id}">${sw(on, 'Hide', 'Show')}</button>${more('prop', p.id)}</div>${open ? html`<div class="tm-fold ${state.propAnim === p.id ? 'unfold' : ''}">
     <label class="tm-row" title="This prop’s name, in the list and in macros."><span class="cap">Name</span><input class="field" data-c="propSet:${p.id},name" value="${p.name}"></label>
     <div class="tm-row" title="A prop is drawn like a slide, in the editor."><span class="cap">Design</span><button class="btn lv-foldkey" data-a="propEdit:${p.id}">Open in the editor</button></div>
@@ -2517,7 +2518,7 @@ const brokenFile = k => !!(DOC.settings.broken && DOC.settings.broken[k]);
 const brokenCard = (title, file, line) => html`<div class="lv-broken"><b>${title}</b><span>${file} couldn’t be read, so it is left as it was: nothing in it is lost.</span><span>${line}</span><button class="btn sm" data-a="say:The file is shown in its folder">Show the File</button></div>`;
 A.macroBroken = () => refuse('Macros can’t be added until SoftPresenter starts again: its macros file couldn’t be read');
 TAB.Macros = () => brokenFile('macros') ? html`${head('Macros', 'macroBroken')}${brokenCard('Your macros couldn’t be read', 'macros.json', 'Until SoftPresenter starts again, macros can’t be run, added or changed here.')}` : html`${head('Macros', 'macroNew')}${DOC.macros.map(m => { const open = state.macroOpen === m.id, steps = m.appSteps ? m.appSteps.map(t => ({ text: t })) : m.steps.map(s => ({ text: stepText(s), gone: stepGone(s), why: stepWhy(s), unknown: s.do === 'unknown' }));
-  return html`<div class="lv-macro ${open ? 'open' : ''}" style="--c:${m.color}"><div class="lv-macro-h" ${state.tabLook ? { 'data-a': `macroOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${steps.length} step${steps.length === 1 ? '' : 's'}${m.atStart ? ' · when SoftPresenter opens' : ''}</span></div>
+  return html`<div class="lv-macro ${open ? 'open' : ''}" style="--c:${m.color}"><div class="lv-macro-h" ${state.tabLook ? { 'data-a': `macroOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${`${steps.length} step${steps.length === 1 ? '' : 's'}`}${m.atStart ? html` · <i class="say">when SoftPresenter opens</i>` : ''}</span></div>
       <button class="btn lv-run" data-a="macro:${m.id}" title="Run this macro now">${I.play} Run</button>${state.tabLook ? '' : html`<button class="iconbtn" data-a="macroOpen:${m.id}" title="Its steps" aria-label="Steps"><span class="sc-chev">${I.chev}</span></button>`}${more('macro', m.id)}</div>
     ${!open ? '' : html`<div class="lv-steps">${state.tabLook && !m.appSteps ? html`<div class="lv-macname"><input class="field" data-c="macroName:${m.id}" value="${m.name}" aria-label="Name" title="This macro’s name"><button class="lv-swatch" data-a="menu:macroColour,${m.id}" aria-label="Colour" title="This macro’s colour" aria-haspopup="menu"><i style="background:${m.color}"></i></button></div>` : ''}${state.tabLook ? '' : html`<div class="lv-atstart"><span><b>Run when SoftPresenter opens</b><span class="sub">Audience screens off here takes effect before any screen draws, so the audience screens never flash on</span></span>${state.tabLook ? html`<span class="tm-rock" role="group" aria-label="Run when SoftPresenter opens"><button class="${m.atStart ? '' : 'on'}" data-a="macroAtStart:${m.id},off" aria-pressed="${!m.atStart}">Off</button><button class="${m.atStart ? 'on' : ''}" data-a="macroAtStart:${m.id},on" aria-pressed="${!!m.atStart}"><i></i>On</button></span>` : onoff(m.atStart, `macroAtStart:${m.id}`)}</div>`}${steps.length ? steps.map((s, n) => m.appSteps ? html`<div class="lv-step"><span class="mono sub">${n + 1}</span><span class="t">${s.text}</span></div>` : html`<div class="lv-step" draggable="true" data-drag="step:${m.id},${n}"><span class="mono sub">${n + 1}</span>${s.unknown ? html`<span class="t lv-stept gone lv-stepnew"><span class="lv-steptx"><span>${s.text}</span><span class="lv-stepwhy">${s.why}</span></span></span>` : html`<button class="t lv-stept ${s.gone ? 'gone' : ''}" data-a="menu:stepPick,${m.id},${n}" data-m="stepPick:${m.id},${n}" title="Change what this step does · drag to move it"><span class="lv-steptx"><span>${s.text}</span>${s.why ? html`<span class="lv-stepwhy">${s.why}</span>` : ''}</span>${I.chev}</button>`}<button class="iconbtn" data-a="macroStepDel:${m.id},${n}" aria-label="Remove">${I.x}</button></div>`) : html`<p class="ui-p sub">No steps yet</p>`}
       ${m.appSteps ? html`<p class="ui-p sub">Steps are changed in the app</p>` : html`<button class="btn sm lv-stepadd" data-a="menu:stepAdd,${m.id}">${I.plus} Add a step</button>`}</div>`}</div>`; })}`;
@@ -5723,6 +5724,7 @@ const REMOTE_WORDS = {
    "+10 s": "+10 s",
    "−1 s": "−1 s",
    "−10 s": "−10 s",
+   "1 song": "1 Lied",
    "A Bible passage…": "Bibelstelle…",
    "A header…": "Überschrift…",
    "A Library Folder…": "Bibliotheksordner…",
@@ -5879,7 +5881,6 @@ const REMOTE_WORDS = {
    "Dissolve": "Blende",
    "Done": "Fertig",
    "Door": "Tür",
-   "Drag it into a playlist": "Zieh es in einen Ablauf",
    "Drag it into a playlist or a library": "Zieh es in einen Ablauf oder eine Bibliothek",
    "Drag to give the media more rows, or fewer": "Ziehen, um den Medien mehr oder weniger Reihen zu geben",
    "Duplicate": "Duplizieren",
@@ -6018,6 +6019,7 @@ const REMOTE_WORDS = {
    "Next track": "Nächster Track",
    "No macros yet": "Noch keine Makros",
    "No media is on screen": "Keine Medien auf den Bildschirmen",
+   "No pictures or videos yet": "Noch keine Bilder oder Videos",
    "No props yet": "Noch keine Grafiken",
    "No song is open": "Kein Lied geöffnet",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Hier sind noch keine Lieder. Erstelle eins, importiere welche oder ziehe Lieder auf den Namen dieser Bibliothek.",
@@ -6174,7 +6176,6 @@ const REMOTE_WORDS = {
    "This library has no songs yet.": "Diese Bibliothek hat noch keine Lieder.",
    "This list": "Diese Liste (unten: „Tasten an Schaltflächen anzeigen“)",
    "This picture": "Dieses Bild",
-   "This sample only has": "Dieses Beispiel hat nur",
    "Timers": "Timer",
    "track": "Track",
    "Transition": "Übergang",
@@ -6247,23 +6248,32 @@ const REMOTE_WORDS = {
    "Band": "Balken",
    "What the audience sees": "Was das Publikum sieht",
    "1 item": "1 Eintrag",
-   "1 song": "1 Lied",
    "No slide on screen": "Keine Folie live",
    "words hidden": "Text ausgeblendet",
    "more of this slide": "mehr von dieser Folie",
    "The end of this item": "Ende dieses Eintrags",
    "The end of the service": "Ende des Ablaufs",
    "New Media Playlist": "Neue Medienliste",
+   "This media playlist is empty. Add pictures or videos": "Diese Medienliste ist leer. Bilder oder Videos hinzufügen",
+   "New notices": "Neue Meldungen",
+   "Notices: New notices": "Meldungen: neue Meldungen",
+   "This media playlist is empty": "Diese Medienliste ist leer",
+   "1 step": "1 Schritt",
+   "when SoftPresenter opens": "beim Öffnen von SoftPresenter",
+   "Run": "Ausführen",
+   "Stays until taken off": "Bis zum Entfernen",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
    "STOP": "STOPP",
    "LOOP": "SCHLEIFE",
    "NEXT": "WEITER",
+   "Drag it into a playlist": "Zieh es in einen Ablauf",
    "Import songs or slides": "Lieder oder Folien importieren",
    "Show a message": "Eine Nachricht zeigen",
    "Song libraries": "Liedbibliotheken",
    "The car with the lights on, please": "Das Auto mit eingeschaltetem Licht, bitte",
+   "This sample only has": "Dieses Beispiel hat nur",
    "Unmute": "Ton einschalten",
    "VoxLive": "VoxLive",
    "Words once…": "Schnellnachricht…"
@@ -6283,6 +6293,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "SoftPresenter wird gesteuert als {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^Clears itself after (\\d+)s$",
+    "to": "Verschwindet nach {1} s",
+    "key": "page.prop.clears_after"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
@@ -6395,6 +6410,11 @@ const REMOTE_WORDS = {
     "key": "tools.steps.timer_start"
    },
    {
+    "re": "^(\\d+) steps$",
+    "to": "{1} Schritte",
+    "key": "page.macro.steps"
+   },
+   {
     "re": "^(.+?) verse$",
     "to": "{1} Vers",
     "key": "biblepage.found.verses"
@@ -6422,6 +6442,7 @@ const REMOTE_WORDS = {
    "+10 s": "+10 s",
    "−1 s": "−1 s",
    "−10 s": "−10 s",
+   "1 song": "1 canción",
    "A Bible passage…": "Un pasaje de la Biblia…",
    "A header…": "Un encabezado…",
    "A Library Folder…": "Una carpeta de biblioteca…",
@@ -6578,7 +6599,6 @@ const REMOTE_WORDS = {
    "Dissolve": "Fundido",
    "Done": "Hecho",
    "Door": "Puerta",
-   "Drag it into a playlist": "Arrástralo a una lista",
    "Drag it into a playlist or a library": "Arrástralo a una lista o a una biblioteca",
    "Drag to give the media more rows, or fewer": "Arrastra para dar más filas a los medios, o menos",
    "Duplicate": "Duplicar",
@@ -6717,6 +6737,7 @@ const REMOTE_WORDS = {
    "Next track": "Pista siguiente",
    "No macros yet": "Aún no hay macros",
    "No media is on screen": "No hay ningún medio en pantalla",
+   "No pictures or videos yet": "Aún no hay imágenes ni vídeos",
    "No props yet": "Aún no hay gráficos",
    "No song is open": "No hay ninguna canción abierta",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Aún no hay canciones aquí. Crea una, importa algunas o arrastra canciones sobre el nombre de esta biblioteca.",
@@ -6873,7 +6894,6 @@ const REMOTE_WORDS = {
    "This library has no songs yet.": "Esta biblioteca aún no tiene canciones.",
    "This list": "Esta lista (al pie tiene Teclas en los botones)",
    "This picture": "Esta imagen",
-   "This sample only has": "Esta muestra solo tiene",
    "Timers": "Temporizadores",
    "track": "Pista",
    "Transition": "Transición",
@@ -6946,23 +6966,32 @@ const REMOTE_WORDS = {
    "Band": "Franja",
    "What the audience sees": "Lo que ve el público",
    "1 item": "1 elemento",
-   "1 song": "1 canción",
    "No slide on screen": "Ninguna diapositiva en pantalla",
    "words hidden": "texto oculto",
    "more of this slide": "más de esta diapositiva",
    "The end of this item": "Fin de este elemento",
    "The end of the service": "Fin del culto",
    "New Media Playlist": "Lista multimedia nueva",
+   "This media playlist is empty. Add pictures or videos": "Esta lista multimedia está vacía. Añade imágenes o vídeos",
+   "New notices": "Avisos nuevos",
+   "Notices: New notices": "Avisos: avisos nuevos",
+   "This media playlist is empty": "Esta lista multimedia está vacía",
+   "1 step": "1 paso",
+   "when SoftPresenter opens": "al abrir SoftPresenter",
+   "Run": "Ejecutar",
+   "Stays until taken off": "Hasta que se quite",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
    "STOP": "PARAR",
    "LOOP": "EN BUCLE",
    "NEXT": "SIGUIENTE",
+   "Drag it into a playlist": "Arrástralo a una lista",
    "Import songs or slides": "Importar canciones o diapositivas",
    "Show a message": "Mostrar un mensaje",
    "Song libraries": "Bibliotecas de canciones",
    "The car with the lights on, please": "El coche con las luces encendidas, por favor",
+   "This sample only has": "Esta muestra solo tiene",
    "Unmute": "Activar sonido",
    "VoxLive": "VoxLive",
    "Words once…": "Texto una vez…"
@@ -6982,6 +7011,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Usando SoftPresenter como {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^Clears itself after (\\d+)s$",
+    "to": "Se quita solo a los {1} s",
+    "key": "page.prop.clears_after"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
@@ -7094,6 +7128,11 @@ const REMOTE_WORDS = {
     "key": "tools.steps.timer_start"
    },
    {
+    "re": "^(\\d+) steps$",
+    "to": "{1} pasos",
+    "key": "page.macro.steps"
+   },
+   {
     "re": "^(.+?) verse$",
     "to": "{1} versículo",
     "key": "biblepage.found.verses"
@@ -7121,6 +7160,7 @@ const REMOTE_WORDS = {
    "+10 s": "+10 С",
    "−1 s": "−1 С",
    "−10 s": "−10 С",
+   "1 song": "1 песня",
    "A Bible passage…": "Отрывок из Библии…",
    "A header…": "Заголовок…",
    "A Library Folder…": "Папка библиотеки…",
@@ -7277,7 +7317,6 @@ const REMOTE_WORDS = {
    "Dissolve": "Плавно",
    "Done": "Готово",
    "Door": "Двери",
-   "Drag it into a playlist": "Перетащите в список",
    "Drag it into a playlist or a library": "Перетащите в список или в библиотеку",
    "Drag to give the media more rows, or fewer": "Потяните, чтобы дать медиа больше рядов или меньше",
    "Duplicate": "Дублировать",
@@ -7416,6 +7455,7 @@ const REMOTE_WORDS = {
    "Next track": "Следующий трек",
    "No macros yet": "Макросов пока нет",
    "No media is on screen": "На экране нет медиа",
+   "No pictures or videos yet": "Картинок и видео пока нет",
    "No props yet": "Накладок пока нет",
    "No song is open": "Песня не открыта",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Здесь пока нет песен. Создайте песню, импортируйте или перетащите песни на название этой библиотеки.",
@@ -7572,7 +7612,6 @@ const REMOTE_WORDS = {
    "This library has no songs yet.": "В этой библиотеке пока нет песен.",
    "This list": "Этот список (внизу — «Клавиши на кнопках»)",
    "This picture": "Эта картинка",
-   "This sample only has": "В этом примере есть только",
    "Timers": "Таймеры",
    "track": "Трек",
    "Transition": "Переход",
@@ -7645,23 +7684,32 @@ const REMOTE_WORDS = {
    "Band": "Полоса",
    "What the audience sees": "Что видит зал",
    "1 item": "1 пункт",
-   "1 song": "1 песня",
    "No slide on screen": "На экране нет слайда",
    "words hidden": "текст скрыт",
    "more of this slide": "продолжение слайда",
    "The end of this item": "Конец этого пункта",
    "The end of the service": "Конец служения",
    "New Media Playlist": "Новый медиасписок",
+   "This media playlist is empty. Add pictures or videos": "Этот медиасписок пуст. Добавьте картинки или видео",
+   "New notices": "Новые уведомления",
+   "Notices: New notices": "Уведомления: новые уведомления",
+   "This media playlist is empty": "Этот медиасписок пуст",
+   "1 step": "1 шаг",
+   "when SoftPresenter opens": "при запуске SoftPresenter",
+   "Run": "Запустить",
+   "Stays until taken off": "Пока не уберут",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
    "STOP": "СТОП",
    "LOOP": "ПО КРУГУ",
    "NEXT": "ДАЛЕЕ",
+   "Drag it into a playlist": "Перетащите в список",
    "Import songs or slides": "Импорт песен или слайдов",
    "Show a message": "Показать сообщение",
    "Song libraries": "Библиотеки песен",
    "The car with the lights on, please": "Чья машина с включёнными фарами?",
+   "This sample only has": "В этом примере есть только",
    "Unmute": "Включить звук",
    "VoxLive": "VoxLive",
    "Words once…": "Слова один раз…"
@@ -7681,6 +7729,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Вы управляете SoftPresenter с устройства {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^Clears itself after (\\d+)s$",
+    "to": "Уберётся само через {1} с",
+    "key": "page.prop.clears_after"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
@@ -7793,6 +7846,11 @@ const REMOTE_WORDS = {
     "key": "tools.steps.timer_start"
    },
    {
+    "re": "^(\\d+) steps$",
+    "to": "Шагов: {1}",
+    "key": "page.macro.steps"
+   },
+   {
     "re": "^(.+?) verse$",
     "to": "{1} стих",
     "key": "biblepage.found.verses"
@@ -7820,6 +7878,7 @@ const REMOTE_WORDS = {
    "+10 s": "+10 С",
    "−1 s": "−1 С",
    "−10 s": "−10 С",
+   "1 song": "1 пісня",
    "A Bible passage…": "Уривок з Біблії…",
    "A header…": "Заголовок…",
    "A Library Folder…": "Папка бібліотеки…",
@@ -7976,7 +8035,6 @@ const REMOTE_WORDS = {
    "Dissolve": "Плавно",
    "Done": "Готово",
    "Door": "Двері",
-   "Drag it into a playlist": "Перетягніть у список",
    "Drag it into a playlist or a library": "Перетягніть у список або в бібліотеку",
    "Drag to give the media more rows, or fewer": "Потягніть, щоб дати медіа більше рядів або менше",
    "Duplicate": "Дублювати",
@@ -8115,6 +8173,7 @@ const REMOTE_WORDS = {
    "Next track": "Наступний трек",
    "No macros yet": "Макросів ще немає",
    "No media is on screen": "На екрані немає медіа",
+   "No pictures or videos yet": "Зображень і відео ще немає",
    "No props yet": "Накладок ще немає",
    "No song is open": "Жодну пісню не відкрито",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Тут ще немає пісень. Створіть пісню, імпортуйте кілька або перетягніть пісні на назву цієї бібліотеки.",
@@ -8271,7 +8330,6 @@ const REMOTE_WORDS = {
    "This library has no songs yet.": "У цій бібліотеці поки що немає пісень.",
    "This list": "Цей перелік (унизу є «Клавіші на кнопках»)",
    "This picture": "Це зображення",
-   "This sample only has": "У цьому зразку є лише",
    "Timers": "Таймери",
    "track": "Трек",
    "Transition": "Перехід",
@@ -8344,23 +8402,32 @@ const REMOTE_WORDS = {
    "Band": "Смуга",
    "What the audience sees": "Що бачить зал",
    "1 item": "1 пункт",
-   "1 song": "1 пісня",
    "No slide on screen": "На екрані немає слайда",
    "words hidden": "текст приховано",
    "more of this slide": "продовження слайда",
    "The end of this item": "Кінець цього пункту",
    "The end of the service": "Кінець служіння",
    "New Media Playlist": "Новий медіасписок",
+   "This media playlist is empty. Add pictures or videos": "Цей медіасписок порожній. Додайте зображення або відео",
+   "New notices": "Нові сповіщення",
+   "Notices: New notices": "Сповіщення: нові сповіщення",
+   "This media playlist is empty": "Цей медіасписок порожній",
+   "1 step": "1 крок",
+   "when SoftPresenter opens": "під час запуску SoftPresenter",
+   "Run": "Запустити",
+   "Stays until taken off": "Доки не приберуть",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
    "STOP": "СТОП",
    "LOOP": "ПО КОЛУ",
    "NEXT": "ДАЛІ",
+   "Drag it into a playlist": "Перетягніть у список",
    "Import songs or slides": "Імпортувати пісні або слайди",
    "Show a message": "Показати повідомлення",
    "Song libraries": "Бібліотеки пісень",
    "The car with the lights on, please": "Чиє авто з увімкненими фарами?",
+   "This sample only has": "У цьому зразку є лише",
    "Unmute": "Увімкнути звук",
    "VoxLive": "VoxLive",
    "Words once…": "Швидкий текст…"
@@ -8380,6 +8447,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Ви керуєте SoftPresenter із пристрою {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^Clears itself after (\\d+)s$",
+    "to": "Зникне само через {1} с",
+    "key": "page.prop.clears_after"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
@@ -8492,6 +8564,11 @@ const REMOTE_WORDS = {
     "key": "tools.steps.timer_start"
    },
    {
+    "re": "^(\\d+) steps$",
+    "to": "Кроків: {1}",
+    "key": "page.macro.steps"
+   },
+   {
     "re": "^(.+?) verse$",
     "to": "{1} вірш",
     "key": "biblepage.found.verses"
@@ -8530,14 +8607,14 @@ const UI_LANGS = ['en', 'de', 'es', 'ru', 'uk'];
 // What is content: langtool's list (less the keys: a key's name is a word of the page's, "Space" is Espacio, Shift is
 // Mayús), and the remote page's own (a message's words, a header's name, a group's name on a
 // slide, the running timer's name and time). The harvest of the page's words reads this same line.
-const UI_CONTENT = '.thumb, #canvas, .canvas, .ob, .sl-words, .tt, .clip:not(.sh-addtile) .nm, .grp-h b, .verse, .vt, input, textarea, select option[value=""] ~ option, .st-key, .readout .txtline, #found .t, .ed-songs .t, .plbtn > span, .sh-src .t:not(.sh-allnm), .mono.num, .item .num, script, style, svg, .cat-words, .bi-hit, .lv-name, .lv-tname, .lv-track .t, [data-c="audioPl"] option, .card .t b, .card .t span, .sh-hrow .hn, .sh-head, .strip .lbl:not(.say), #found .fd-row b, #found .fd-row em, #runTimer, #remotetest, #selftest, .ph-words, .rm-content, .bb-name b, .bb-short, .bb-lang b, .sh-easy .w, .sh-trow .w, .vd-file b';
+const UI_CONTENT = '.lv-macro .t b, .thumb, #canvas, .canvas, .ob, .sl-words, .tt, .clip:not(.sh-addtile) .nm, .grp-h b, .verse, .vt, input, textarea, select option[value=""] ~ option, .st-key, .readout .txtline, #found .t, .ed-songs .t, .plbtn > span, .sh-src .t:not(.sh-allnm), .mono.num, .item .num, script, style, svg, .cat-words, .bi-hit, .lv-name, .lv-tname, .lv-track .t, [data-c="audioPl"] option, .card .t b, .card .t span, .sh-hrow .hn, .sh-head, .strip .lbl:not(.say), #found .fd-row b, #found .fd-row em, #runTimer, #remotetest, #selftest, .ph-words, .rm-content, .bb-name b, .bb-short, .bb-lang b, .sh-easy .w, .sh-trow .w, .vd-file b';
 const UI_ATTRS = ['title', 'placeholder', 'aria-label'];
 
 const UI = (() => {
   let lang = 'en', words = null, format = null, titleSrc = null;
   const srcText = new WeakMap(), outText = new WeakMap();      // a text node → its English, and what was last written in it
   const srcAttr = new WeakMap();                               // an element → { attr: { src, out } }
-  const isContent = el => !!(el && el.closest && el.closest(UI_CONTENT));
+  const isContent = el => !!(el && el.closest && !(el.hasAttribute && el.hasAttribute('data-say')) && el.closest(UI_CONTENT));      // data-say: the page's own words, set inside a place that otherwise holds content
   // A number as the language writes it: "13,613" → "13.613" (grouped from five figures), "0.4" → "0,4"
   const num = s => { if (!format) return s; const m = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/.exec(s); if (!m) return s;
     const whole = m[1].replace(/,/g, ''), grouped = whole.length >= (format.group_from || 4) ? whole.replace(/\B(?=(\d{3})+(?!\d))/g, format.group || ',') : whole;
@@ -8728,13 +8805,14 @@ function songObject(key, title, more) {
     slides: cached ? cached.slides : [], loaded: !!cached, ...more };
 }
 function remoteApply(all, changed = []) {
+  if (all && DOC.voxlive) { DOC.voxlive.connected = false; DOC.voxlive.screens = []; }      // the sample's VoxLive is not the app's: no Translation tab until the app sends its own
   const P = REMOTE.parts, has = k => all || changed.includes(k);
   // The app's language and its way of writing numbers (parts.app): the page's words follow it, live (remote-lang.js)
   if (has('app') && P.app && typeof UI === 'object') UI.set(P.app.language, P.app.format);
   if (has('bin')) {
     REMOTE.mediaById = !!(P.bin || {}).by_id;
     DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill' }));
-    DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: [], follow: null }));
+    DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null }));      // the app sends each playlist's items (15 December)
   }
   if (has('timers')) DOC.timers = (P.timers || []).filter(t => okId(t.id)).map(t => { const k = t.kind || {};
     return { id: t.id, name: t.name, kind: k.type === 'countdown' ? 'down' : k.type === 'countdown_to' ? 'to' : 'up', start: k.type === 'countdown' ? k.seconds || 0 : k.type === 'elapsed' ? k.start || 0 : 0,
@@ -8778,7 +8856,8 @@ function remotePlaylists() {
   // A built-in playlist shows its label in the app's language ("Culto") while its stored name ("Service") keeps its id the
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)
   const shown = x => (typeof x.label === 'string' && x.label) || x.name;
-  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [] }));
+  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
+  DOC.songCount = Number.isInteger((P.library || {}).songs) ? P.library.songs : undefined;      // and how many songs the library has, however many the page has read
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
   DOC.songs = [...songs.values(), ...libSongs];
@@ -8829,7 +8908,8 @@ function remoteLive() {
   state.message = L.message ? ((DOC.messages.find(m => m.name === L.message) || {}).id || null) : null;
   state.propsOn = (L.props || []).map(n => (DOC.props.find(p => p.name === n) || {}).id).filter(Boolean);
   remoteAudio();
-  state.ann = null; state.advanceLeft = 0; state.build = L.build || 0;
+  // the announcements layer: the app says whether it is on and what is on it; the page shows that it is, and its name
+  state.ann = (L.layers && L.layers.announcements) || L.announcements ? { remote: true, name: typeof L.announcements === 'string' ? L.announcements : '' } : null; state.advanceLeft = 0; state.build = L.build || 0;
 }
 // Nothing that ticks is sent: times are worked out from when things started, on the app's clock.
 function remoteTimes() {
@@ -8985,7 +9065,7 @@ remoteWrap('step', (orig, dir) => {
   const aim = aimOf(state.openItem);
   remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])]);
 });
-remoteWrap('clear', (orig, layer) => remoteSend(['clear', layer || 'all']));
+remoteWrap('clear', (orig, layer) => { remoteSend(['clear', layer || 'all']); if (layer === 'messages' && state.stageMsg) remoteSend(['stage', 'message', 'clear']); });      // the stage's message has its own command (the app session, 15 December)
 // A media item is named to the app by its own id where the app takes one (its bin part says by_id), never by its place in the
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's
 // media-updates review, 28 November). An older app, which knows only numbers and names, gets those.
@@ -9080,7 +9160,7 @@ function remoteSignOut() {
 remoteWrap('monitorHTML', orig => {
   if (state.monitor !== 'Audience' || monScreen()) return html`<div class="bg" style="background:#000"></div><div class="off">This picture comes to the remote page with the next step</div>`;
   if (!REMOTE.preview) return orig();
-  return html`<img class="rm-preview" src="${REMOTE.preview}" alt="" aria-label="What the audience sees" draggable="false">${state.audience ? '' : html`<div class="off">The audience screens are off</div>`}`;
+  return html`<img class="rm-preview" src="${REMOTE.preview}" alt="" aria-label="What the audience sees" data-say draggable="false">${state.audience ? '' : html`<div class="off">The audience screens are off</div>`}`;
 });
 function remotePaintPreview() { if (REMOTE.on) renderMonitor(); }
 
@@ -9161,11 +9241,12 @@ document.addEventListener('pointerup', pointerGone, true); document.addEventList
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();
+  if (phApp()) return;      // a phone on the real page: a long press opens no menu, since every line of those menus is done at the computer for now
   const [kind, ...rest] = el.dataset.m.split(':'), args = rest.join(':').split(',');
   if (M[kind]) openMenu(M[kind](args), e.clientX, e.clientY);
 });
 document.addEventListener('change', e => {
-  if (e.target.matches('select, input[type=range]') && !e.target.closest('#sheet')) setTimeout(() => e.target.blur(), 0);      // so the arrow keys go back to running the show
+  if (e.target.matches('select, input[type=range]') && !e.target.closest('#sheet') && !(Date.now() - (e.target.keyedAt || 0) < 1000)) setTimeout(() => e.target.blur(), 0);      // (a slider moved by its own keys keeps the keyboard: see keydown)      // so the arrow keys go back to running the show
   const el = e.target.closest('[data-c]'); if (!el) return;
   const n = el.dataset.c.indexOf(':'), name = n < 0 ? el.dataset.c : el.dataset.c.slice(0, n), args = n < 0 ? [] : el.dataset.c.slice(n + 1).split(',');
   fromField = pointerHeld && !!pointerEl && pointerEl !== el && !el.contains(pointerEl);      // only when the press that ended the edit landed on something else
@@ -9177,6 +9258,8 @@ A.nav = () => document.body.classList.toggle('nav-open');
 // PROPOSED, 15 December (the owner: "rethink the whole idea of this phone remote thing ... like apples remote tv"): three places.
 // Remote is the clicker: what is on screen, what Next shows, and Next under the thumb. Service is everything that can go on
 // (the items, an item's slides, the media, Find, and adding to it). Screen is what is on now and the extras. ?phonenav=four is the four places before.
+// a phone on the remote page: what the app cannot take from a page is not offered at all (body.ph-app; the app session's test, 15 December)
+const phApp = () => document.body.classList.contains('ph-app') && document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches;
 const PH3 = !/[?&]phonenav=four/.test(location.search) && !/[?&]phone=old/.test(location.search);
 // PROPOSED, 15 December (the owner: "lets work on the room role and other roles"). The app has three roles (remote/policy.rs):
 // Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that scanned a
@@ -9405,7 +9488,7 @@ function phLiveDraw() {
   let box = $('phLive'); if (!box) { box = document.createElement('div'); box.id = 'phLive'; box.className = 'ph-live'; $('layers').before(box); }
   document.body.classList.toggle('ph-sec', !!state.phSec);
   if (state.phSec) return put('phLive', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
-  const lit = { Timers: DOC.timers.some(t => t.run), Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };
+  const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
   // two kinds of thing, two looks: what only comes off the screen is a row of three keys (lit while it is on; a tap clears it),
   // and what opens is a list of rows with an arrow
   put('phLive', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
@@ -9551,6 +9634,8 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (k === 'Escape' && el.matches && el.matches('.sc-name input, .st-in')) { el.value = el.defaultValue; el.blur(); return; }      // a name retyped in place: Escape puts it back
+  if (el.matches && el.matches('input[type=range]') && /^(Arrow|Home|End|Page)/.test(k)) { el.keyedAt = Date.now(); return; }      // a slider that has the keyboard takes its own keys: they move it, and never the slides
+  if (k === 'Escape' && state.sheet && !state.menu && el.matches && el.matches('#sheet input:not([type=range]), #sheet textarea, #sheet select')) { e.preventDefault(); return closeSheet(); }      // Escape leaves a window from inside its field too
   if (el.matches && el.matches('input:not([type=range]), textarea, select')) { if (k === 'Enter' && state.sheet && el.tagName === 'INPUT') { const b = $('sheet').querySelector('.btn.primary'); if (b) b.click(); } return; }
   if (state.sheet) { if (k === 'Escape') closeSheet(); else if (k === 'Enter' && $('sheet').querySelector('.ui-choice.on:not([disabled])')) { e.preventDefault(); $('sheet').querySelector('.ui-choice.on').click(); } return; }      // Enter takes the choice ringed
   if (k === 'Escape' && state.notesOpen) { e.preventDefault(); return A.notesOpen(); }      // Escape closes the list of notices, and clears nothing
@@ -9826,12 +9911,13 @@ function renderFind() {
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
     return html`<button class="fd-row ${kind}" data-a="${a}" draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
   const lang = readLang(text), bib = bibleIn(lang) || 'kjv', short = BIBLE_DATA.bibles[bib].short;      // Bible rows in the language being read
-  const rows = !ref ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
+  const noBible = typeof REMOTE === 'object' && REMOTE.on;      // the page cannot look the Bible up in the app yet, and the sample's verses are not the app's
+  const rows = !ref || noBible ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
   let n = 0;
   for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, `Song · ${s.slides[k].group}`, slideWords(s.slides[k]).split('\n')[0])); n++; }
   if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
   if (!ROOM) rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
-  if (!ref && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }
+  if (!ref && !noBible && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }
   // The list has a line at its foot saying what the keys do. After a drop the box rests: it has given the keyboard back to
   // the show (Space, the arrows, Return and letters run the slides), so the list says so and steps back: its rows dim, the
   // box's words dim, and / shows in the box again. The rows still drag, for the next song. (SoftPresenter2's ask, 27 November.)
@@ -9860,6 +9946,7 @@ function findAdd() {
 }
 A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes on screen until Enter
   $('find').value = ''; $('found').hidden = true; $('find').blur(); state.mode = 'show'; deckCache = null;
+  if (document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && typeof phGo === 'function') requestAnimationFrame(() => phGo('slides'));      // on the phone the song found opens, with the slide marked
   let d = decks().find(x => x.song && x.song.id === id);
   if (!d) { state.src = { type: 'lib', id: 'all' }; state.openSong = id; deckCache = null; d = decks()[0]; } else if (state.src.type === 'lib') state.openSong = id; else state.openItem = d.key;
   setCue(d.key, null, +k); render();
@@ -9890,7 +9977,7 @@ function tick() {
     if (!mp) state.mediaPl = null; else { if (!cur || !cur.video) state.mediaPl.left--; if (state.mediaPl.left <= 0) { state.mediaPl.n = (state.mediaPl.n + 1) % mp.items.length; state.mediaPl.left = 8; showMedia(mp.items[state.mediaPl.n], true); changed = true; } } }
   if (state.ann && state.ann.media) { const am = annMedia(), av = state.annVideo; if (!am) state.ann = null;
     else if (am.video && av && av.playing) { av.pos++; if (av.pos >= am.length) { if (av.loop) av.pos = 0; else { av.pos = am.length; av.playing = false; changed = true; } } } }
-  else if (state.ann) { const s = songById(state.ann.song); if (!s) state.ann = null; else if (--state.ann.left <= 0) { state.ann.q = (state.ann.q + 1) % s.slides.length; state.ann.left = s.slides[state.ann.q].advance || 8; changed = true; } }
+  else if (state.ann && !state.ann.remote) { const s = songById(state.ann.song); if (!s) state.ann = null; else if (--state.ann.left <= 0) { state.ann.q = (state.ann.q + 1) % s.slides.length; state.ann.left = s.slides[state.ann.q].advance || 8; changed = true; } }
   if (state.message && state.messageLeft > 0 && --state.messageLeft === 0) { const msg = byId(DOC.messages, state.message); if (msg && msg.once) DOC.messages.splice(DOC.messages.indexOf(msg), 1); state.message = null; changed = true; }
   for (const id of [...state.propsOn]) { const p = byId(DOC.props, id); if (p && p.left > 0 && --p.left === 0) { state.propsOn.splice(state.propsOn.indexOf(id), 1); changed = true; } }
   const a = state.audio, pl = audioPl();
@@ -10207,3 +10294,12 @@ if (['about', 'mediafold'].includes(q.get('demo'))) DEMOS[q.get('demo')]();
     installedpc: () => { DEMOS.installpc(); A.sheetBtn([1]); A.notesOpen(); }, movemac: () => { clear('all'); updSt().place = 'outside'; render(); updOffer(); },
     wsetup1: mock('1'), wsetup1b: mock('1b'), wsetup2: mock('2'), wsetup2b: mock('2b'), wsetup3: mock('3'), wsetupfail: mock('fail'), wfinishing: mock('finishing') });
   if (/^(upd|install|movemac|wsetup|wfinishing|whatsnew)/.test(q.get('demo') || '') && DEMOS[q.get('demo')]) DEMOS[q.get('demo')](); }
+
+// On a phone on the real page: the cards of Messages, Props, Timers and Macros do not open (their fields are changed at the computer for now),
+// and the media chooser only chooses.
+for (const k of ['messageOpen', 'propOpen', 'timerOpen', 'macroOpen']) { const orig = A[k]; if (orig) A[k] = a => { if (phApp()) return; return orig(a); }; }
+{ const src = M.mediaSrc; M.mediaSrc = () => { const all = src().filter(Boolean); if (!phApp()) return all; const cut = all.findIndex(x => x.sep); return [...(cut < 0 ? all : all.slice(0, cut)), ...all.filter(x => x.t && x.t.startsWith('Play This Playlist'))]; }; }
+// The Service page's own rows live in the list's box, which is drawn again whenever the list changes: put them back each time.
+{ const left = document.getElementById('left'); if (left && typeof MutationObserver === 'function') new MutationObserver(() => { if (document.body.classList.contains('ph2') && !document.getElementById('phSvc')) requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } }); }).observe(left, { childList: true }); }
+// A playlist or library picked on the phone closes the chooser, as picking from a list does.
+{ const src = A.src; A.src = a => { const r = src(a); if (document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && state.srcMenu) { state.srcMenu = false; render(); } return r; }; }

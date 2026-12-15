@@ -11,6 +11,7 @@ const REMOTE_WORDS = {
    "+10 s": "+10 s",
    "−1 s": "−1 s",
    "−10 s": "−10 s",
+   "1 song": "1 Lied",
    "A Bible passage…": "Bibelstelle…",
    "A header…": "Überschrift…",
    "A Library Folder…": "Bibliotheksordner…",
@@ -167,7 +168,6 @@ const REMOTE_WORDS = {
    "Dissolve": "Blende",
    "Done": "Fertig",
    "Door": "Tür",
-   "Drag it into a playlist": "Zieh es in einen Ablauf",
    "Drag it into a playlist or a library": "Zieh es in einen Ablauf oder eine Bibliothek",
    "Drag to give the media more rows, or fewer": "Ziehen, um den Medien mehr oder weniger Reihen zu geben",
    "Duplicate": "Duplizieren",
@@ -306,6 +306,7 @@ const REMOTE_WORDS = {
    "Next track": "Nächster Track",
    "No macros yet": "Noch keine Makros",
    "No media is on screen": "Keine Medien auf den Bildschirmen",
+   "No pictures or videos yet": "Noch keine Bilder oder Videos",
    "No props yet": "Noch keine Grafiken",
    "No song is open": "Kein Lied geöffnet",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Hier sind noch keine Lieder. Erstelle eins, importiere welche oder ziehe Lieder auf den Namen dieser Bibliothek.",
@@ -462,7 +463,6 @@ const REMOTE_WORDS = {
    "This library has no songs yet.": "Diese Bibliothek hat noch keine Lieder.",
    "This list": "Diese Liste (unten: „Tasten an Schaltflächen anzeigen“)",
    "This picture": "Dieses Bild",
-   "This sample only has": "Dieses Beispiel hat nur",
    "Timers": "Timer",
    "track": "Track",
    "Transition": "Übergang",
@@ -535,23 +535,32 @@ const REMOTE_WORDS = {
    "Band": "Balken",
    "What the audience sees": "Was das Publikum sieht",
    "1 item": "1 Eintrag",
-   "1 song": "1 Lied",
    "No slide on screen": "Keine Folie live",
    "words hidden": "Text ausgeblendet",
    "more of this slide": "mehr von dieser Folie",
    "The end of this item": "Ende dieses Eintrags",
    "The end of the service": "Ende des Ablaufs",
    "New Media Playlist": "Neue Medienliste",
+   "This media playlist is empty. Add pictures or videos": "Diese Medienliste ist leer. Bilder oder Videos hinzufügen",
+   "New notices": "Neue Meldungen",
+   "Notices: New notices": "Meldungen: neue Meldungen",
+   "This media playlist is empty": "Diese Medienliste ist leer",
+   "1 step": "1 Schritt",
+   "when SoftPresenter opens": "beim Öffnen von SoftPresenter",
+   "Run": "Ausführen",
+   "Stays until taken off": "Bis zum Entfernen",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
    "STOP": "STOPP",
    "LOOP": "SCHLEIFE",
    "NEXT": "WEITER",
+   "Drag it into a playlist": "Zieh es in einen Ablauf",
    "Import songs or slides": "Lieder oder Folien importieren",
    "Show a message": "Eine Nachricht zeigen",
    "Song libraries": "Liedbibliotheken",
    "The car with the lights on, please": "Das Auto mit eingeschaltetem Licht, bitte",
+   "This sample only has": "Dieses Beispiel hat nur",
    "Unmute": "Ton einschalten",
    "VoxLive": "VoxLive",
    "Words once…": "Schnellnachricht…"
@@ -571,6 +580,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "SoftPresenter wird gesteuert als {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^Clears itself after (\\d+)s$",
+    "to": "Verschwindet nach {1} s",
+    "key": "page.prop.clears_after"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
@@ -683,6 +697,11 @@ const REMOTE_WORDS = {
     "key": "tools.steps.timer_start"
    },
    {
+    "re": "^(\\d+) steps$",
+    "to": "{1} Schritte",
+    "key": "page.macro.steps"
+   },
+   {
     "re": "^(.+?) verse$",
     "to": "{1} Vers",
     "key": "biblepage.found.verses"
@@ -710,6 +729,7 @@ const REMOTE_WORDS = {
    "+10 s": "+10 s",
    "−1 s": "−1 s",
    "−10 s": "−10 s",
+   "1 song": "1 canción",
    "A Bible passage…": "Un pasaje de la Biblia…",
    "A header…": "Un encabezado…",
    "A Library Folder…": "Una carpeta de biblioteca…",
@@ -866,7 +886,6 @@ const REMOTE_WORDS = {
    "Dissolve": "Fundido",
    "Done": "Hecho",
    "Door": "Puerta",
-   "Drag it into a playlist": "Arrástralo a una lista",
    "Drag it into a playlist or a library": "Arrástralo a una lista o a una biblioteca",
    "Drag to give the media more rows, or fewer": "Arrastra para dar más filas a los medios, o menos",
    "Duplicate": "Duplicar",
@@ -1005,6 +1024,7 @@ const REMOTE_WORDS = {
    "Next track": "Pista siguiente",
    "No macros yet": "Aún no hay macros",
    "No media is on screen": "No hay ningún medio en pantalla",
+   "No pictures or videos yet": "Aún no hay imágenes ni vídeos",
    "No props yet": "Aún no hay gráficos",
    "No song is open": "No hay ninguna canción abierta",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Aún no hay canciones aquí. Crea una, importa algunas o arrastra canciones sobre el nombre de esta biblioteca.",
@@ -1161,7 +1181,6 @@ const REMOTE_WORDS = {
    "This library has no songs yet.": "Esta biblioteca aún no tiene canciones.",
    "This list": "Esta lista (al pie tiene Teclas en los botones)",
    "This picture": "Esta imagen",
-   "This sample only has": "Esta muestra solo tiene",
    "Timers": "Temporizadores",
    "track": "Pista",
    "Transition": "Transición",
@@ -1234,23 +1253,32 @@ const REMOTE_WORDS = {
    "Band": "Franja",
    "What the audience sees": "Lo que ve el público",
    "1 item": "1 elemento",
-   "1 song": "1 canción",
    "No slide on screen": "Ninguna diapositiva en pantalla",
    "words hidden": "texto oculto",
    "more of this slide": "más de esta diapositiva",
    "The end of this item": "Fin de este elemento",
    "The end of the service": "Fin del culto",
    "New Media Playlist": "Lista multimedia nueva",
+   "This media playlist is empty. Add pictures or videos": "Esta lista multimedia está vacía. Añade imágenes o vídeos",
+   "New notices": "Avisos nuevos",
+   "Notices: New notices": "Avisos: avisos nuevos",
+   "This media playlist is empty": "Esta lista multimedia está vacía",
+   "1 step": "1 paso",
+   "when SoftPresenter opens": "al abrir SoftPresenter",
+   "Run": "Ejecutar",
+   "Stays until taken off": "Hasta que se quite",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
    "STOP": "PARAR",
    "LOOP": "EN BUCLE",
    "NEXT": "SIGUIENTE",
+   "Drag it into a playlist": "Arrástralo a una lista",
    "Import songs or slides": "Importar canciones o diapositivas",
    "Show a message": "Mostrar un mensaje",
    "Song libraries": "Bibliotecas de canciones",
    "The car with the lights on, please": "El coche con las luces encendidas, por favor",
+   "This sample only has": "Esta muestra solo tiene",
    "Unmute": "Activar sonido",
    "VoxLive": "VoxLive",
    "Words once…": "Texto una vez…"
@@ -1270,6 +1298,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Usando SoftPresenter como {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^Clears itself after (\\d+)s$",
+    "to": "Se quita solo a los {1} s",
+    "key": "page.prop.clears_after"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
@@ -1382,6 +1415,11 @@ const REMOTE_WORDS = {
     "key": "tools.steps.timer_start"
    },
    {
+    "re": "^(\\d+) steps$",
+    "to": "{1} pasos",
+    "key": "page.macro.steps"
+   },
+   {
     "re": "^(.+?) verse$",
     "to": "{1} versículo",
     "key": "biblepage.found.verses"
@@ -1409,6 +1447,7 @@ const REMOTE_WORDS = {
    "+10 s": "+10 С",
    "−1 s": "−1 С",
    "−10 s": "−10 С",
+   "1 song": "1 песня",
    "A Bible passage…": "Отрывок из Библии…",
    "A header…": "Заголовок…",
    "A Library Folder…": "Папка библиотеки…",
@@ -1565,7 +1604,6 @@ const REMOTE_WORDS = {
    "Dissolve": "Плавно",
    "Done": "Готово",
    "Door": "Двери",
-   "Drag it into a playlist": "Перетащите в список",
    "Drag it into a playlist or a library": "Перетащите в список или в библиотеку",
    "Drag to give the media more rows, or fewer": "Потяните, чтобы дать медиа больше рядов или меньше",
    "Duplicate": "Дублировать",
@@ -1704,6 +1742,7 @@ const REMOTE_WORDS = {
    "Next track": "Следующий трек",
    "No macros yet": "Макросов пока нет",
    "No media is on screen": "На экране нет медиа",
+   "No pictures or videos yet": "Картинок и видео пока нет",
    "No props yet": "Накладок пока нет",
    "No song is open": "Песня не открыта",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Здесь пока нет песен. Создайте песню, импортируйте или перетащите песни на название этой библиотеки.",
@@ -1860,7 +1899,6 @@ const REMOTE_WORDS = {
    "This library has no songs yet.": "В этой библиотеке пока нет песен.",
    "This list": "Этот список (внизу — «Клавиши на кнопках»)",
    "This picture": "Эта картинка",
-   "This sample only has": "В этом примере есть только",
    "Timers": "Таймеры",
    "track": "Трек",
    "Transition": "Переход",
@@ -1933,23 +1971,32 @@ const REMOTE_WORDS = {
    "Band": "Полоса",
    "What the audience sees": "Что видит зал",
    "1 item": "1 пункт",
-   "1 song": "1 песня",
    "No slide on screen": "На экране нет слайда",
    "words hidden": "текст скрыт",
    "more of this slide": "продолжение слайда",
    "The end of this item": "Конец этого пункта",
    "The end of the service": "Конец служения",
    "New Media Playlist": "Новый медиасписок",
+   "This media playlist is empty. Add pictures or videos": "Этот медиасписок пуст. Добавьте картинки или видео",
+   "New notices": "Новые уведомления",
+   "Notices: New notices": "Уведомления: новые уведомления",
+   "This media playlist is empty": "Этот медиасписок пуст",
+   "1 step": "1 шаг",
+   "when SoftPresenter opens": "при запуске SoftPresenter",
+   "Run": "Запустить",
+   "Stays until taken off": "Пока не уберут",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
    "STOP": "СТОП",
    "LOOP": "ПО КРУГУ",
    "NEXT": "ДАЛЕЕ",
+   "Drag it into a playlist": "Перетащите в список",
    "Import songs or slides": "Импорт песен или слайдов",
    "Show a message": "Показать сообщение",
    "Song libraries": "Библиотеки песен",
    "The car with the lights on, please": "Чья машина с включёнными фарами?",
+   "This sample only has": "В этом примере есть только",
    "Unmute": "Включить звук",
    "VoxLive": "VoxLive",
    "Words once…": "Слова один раз…"
@@ -1969,6 +2016,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Вы управляете SoftPresenter с устройства {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^Clears itself after (\\d+)s$",
+    "to": "Уберётся само через {1} с",
+    "key": "page.prop.clears_after"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
@@ -2081,6 +2133,11 @@ const REMOTE_WORDS = {
     "key": "tools.steps.timer_start"
    },
    {
+    "re": "^(\\d+) steps$",
+    "to": "Шагов: {1}",
+    "key": "page.macro.steps"
+   },
+   {
     "re": "^(.+?) verse$",
     "to": "{1} стих",
     "key": "biblepage.found.verses"
@@ -2108,6 +2165,7 @@ const REMOTE_WORDS = {
    "+10 s": "+10 С",
    "−1 s": "−1 С",
    "−10 s": "−10 С",
+   "1 song": "1 пісня",
    "A Bible passage…": "Уривок з Біблії…",
    "A header…": "Заголовок…",
    "A Library Folder…": "Папка бібліотеки…",
@@ -2264,7 +2322,6 @@ const REMOTE_WORDS = {
    "Dissolve": "Плавно",
    "Done": "Готово",
    "Door": "Двері",
-   "Drag it into a playlist": "Перетягніть у список",
    "Drag it into a playlist or a library": "Перетягніть у список або в бібліотеку",
    "Drag to give the media more rows, or fewer": "Потягніть, щоб дати медіа більше рядів або менше",
    "Duplicate": "Дублювати",
@@ -2403,6 +2460,7 @@ const REMOTE_WORDS = {
    "Next track": "Наступний трек",
    "No macros yet": "Макросів ще немає",
    "No media is on screen": "На екрані немає медіа",
+   "No pictures or videos yet": "Зображень і відео ще немає",
    "No props yet": "Накладок ще немає",
    "No song is open": "Жодну пісню не відкрито",
    "No songs here yet. Make one, import some, or drag songs onto this library’s name.": "Тут ще немає пісень. Створіть пісню, імпортуйте кілька або перетягніть пісні на назву цієї бібліотеки.",
@@ -2559,7 +2617,6 @@ const REMOTE_WORDS = {
    "This library has no songs yet.": "У цій бібліотеці поки що немає пісень.",
    "This list": "Цей перелік (унизу є «Клавіші на кнопках»)",
    "This picture": "Це зображення",
-   "This sample only has": "У цьому зразку є лише",
    "Timers": "Таймери",
    "track": "Трек",
    "Transition": "Перехід",
@@ -2632,23 +2689,32 @@ const REMOTE_WORDS = {
    "Band": "Смуга",
    "What the audience sees": "Що бачить зал",
    "1 item": "1 пункт",
-   "1 song": "1 пісня",
    "No slide on screen": "На екрані немає слайда",
    "words hidden": "текст приховано",
    "more of this slide": "продовження слайда",
    "The end of this item": "Кінець цього пункту",
    "The end of the service": "Кінець служіння",
    "New Media Playlist": "Новий медіасписок",
+   "This media playlist is empty. Add pictures or videos": "Цей медіасписок порожній. Додайте зображення або відео",
+   "New notices": "Нові сповіщення",
+   "Notices: New notices": "Сповіщення: нові сповіщення",
+   "This media playlist is empty": "Цей медіасписок порожній",
+   "1 step": "1 крок",
+   "when SoftPresenter opens": "під час запуску SoftPresenter",
+   "Run": "Запустити",
+   "Stays until taken off": "Доки не приберуть",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
    "STOP": "СТОП",
    "LOOP": "ПО КОЛУ",
    "NEXT": "ДАЛІ",
+   "Drag it into a playlist": "Перетягніть у список",
    "Import songs or slides": "Імпортувати пісні або слайди",
    "Show a message": "Показати повідомлення",
    "Song libraries": "Бібліотеки пісень",
    "The car with the lights on, please": "Чиє авто з увімкненими фарами?",
+   "This sample only has": "У цьому зразку є лише",
    "Unmute": "Увімкнути звук",
    "VoxLive": "VoxLive",
    "Words once…": "Швидкий текст…"
@@ -2668,6 +2734,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Ви керуєте SoftPresenter із пристрою {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^Clears itself after (\\d+)s$",
+    "to": "Зникне само через {1} с",
+    "key": "page.prop.clears_after"
    },
    {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long$",
@@ -2780,6 +2851,11 @@ const REMOTE_WORDS = {
     "key": "tools.steps.timer_start"
    },
    {
+    "re": "^(\\d+) steps$",
+    "to": "Кроків: {1}",
+    "key": "page.macro.steps"
+   },
+   {
     "re": "^(.+?) verse$",
     "to": "{1} вірш",
     "key": "biblepage.found.verses"
@@ -2816,14 +2892,14 @@ const UI_LANGS = ['en', 'de', 'es', 'ru', 'uk'];
 // What is content: langtool's list (less the keys: a key's name is a word of the page's, "Space" is Espacio, Shift is
 // Mayús), and the remote page's own (a message's words, a header's name, a group's name on a
 // slide, the running timer's name and time). The harvest of the page's words reads this same line.
-const UI_CONTENT = '.thumb, #canvas, .canvas, .ob, .sl-words, .tt, .clip:not(.sh-addtile) .nm, .grp-h b, .verse, .vt, input, textarea, select option[value=""] ~ option, .st-key, .readout .txtline, #found .t, .ed-songs .t, .plbtn > span, .sh-src .t:not(.sh-allnm), .mono.num, .item .num, script, style, svg, .cat-words, .bi-hit, .lv-name, .lv-tname, .lv-track .t, [data-c="audioPl"] option, .card .t b, .card .t span, .sh-hrow .hn, .sh-head, .strip .lbl:not(.say), #found .fd-row b, #found .fd-row em, #runTimer, #remotetest, #selftest, .ph-words, .rm-content, .bb-name b, .bb-short, .bb-lang b, .sh-easy .w, .sh-trow .w, .vd-file b';
+const UI_CONTENT = '.lv-macro .t b, .thumb, #canvas, .canvas, .ob, .sl-words, .tt, .clip:not(.sh-addtile) .nm, .grp-h b, .verse, .vt, input, textarea, select option[value=""] ~ option, .st-key, .readout .txtline, #found .t, .ed-songs .t, .plbtn > span, .sh-src .t:not(.sh-allnm), .mono.num, .item .num, script, style, svg, .cat-words, .bi-hit, .lv-name, .lv-tname, .lv-track .t, [data-c="audioPl"] option, .card .t b, .card .t span, .sh-hrow .hn, .sh-head, .strip .lbl:not(.say), #found .fd-row b, #found .fd-row em, #runTimer, #remotetest, #selftest, .ph-words, .rm-content, .bb-name b, .bb-short, .bb-lang b, .sh-easy .w, .sh-trow .w, .vd-file b';
 const UI_ATTRS = ['title', 'placeholder', 'aria-label'];
 
 const UI = (() => {
   let lang = 'en', words = null, format = null, titleSrc = null;
   const srcText = new WeakMap(), outText = new WeakMap();      // a text node → its English, and what was last written in it
   const srcAttr = new WeakMap();                               // an element → { attr: { src, out } }
-  const isContent = el => !!(el && el.closest && el.closest(UI_CONTENT));
+  const isContent = el => !!(el && el.closest && !(el.hasAttribute && el.hasAttribute('data-say')) && el.closest(UI_CONTENT));      // data-say: the page's own words, set inside a place that otherwise holds content
   // A number as the language writes it: "13,613" → "13.613" (grouped from five figures), "0.4" → "0,4"
   const num = s => { if (!format) return s; const m = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/.exec(s); if (!m) return s;
     const whole = m[1].replace(/,/g, ''), grouped = whole.length >= (format.group_from || 4) ? whole.replace(/\B(?=(\d{3})+(?!\d))/g, format.group || ',') : whole;
