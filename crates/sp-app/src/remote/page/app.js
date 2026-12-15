@@ -1246,7 +1246,7 @@ function dropFlash(id) { state.dropped = id; clearTimeout(dropFlash.t); dropFlas
 function scrollToDeck(id, smooth) {
   const box = $('slides'), mark = $('at-' + id); if (!mark) return false;
   const top = mark.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-  box.scrollTo({ top, behavior: smooth === false || state.smooth === false ? 'auto' : 'smooth' });
+  box.scrollTo({ top, behavior: smooth === false || state.smooth === false || top < 1 || (typeof phApp === 'function' && phApp()) ? 'auto' : 'smooth' });      // WebKit does nothing for a smooth scroll to the very top; and a phone opens the page fresh, so there is nothing to glide from
   return true;
 }
 
@@ -2455,7 +2455,7 @@ const quickMsg = () => DOC.messages.find(m => m.quick);
 TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm.id, saved = DOC.messages.filter(m => !m.quick);
   const row = (cap, inner, hint) => html`<label class="tm-row" title="${hint}"><span class="cap">${cap}</span>${inner}</label>`;
   const card = m => { const open = state.msgOpen === m.id, set = k => `messageSet:${m.id},${k}`;
-    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `messageOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? ` · leaves after ${m.leaves}s` : ''} · <i class="say" data-say>${m.look}</i></span></div>
+    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `messageOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? html` · <i class="say" data-say>${'leaves after ' + m.leaves + 's'}</i>` : ''} · <i class="say" data-say>${m.look}</i></span></div>
   <button class="btn" data-a="message:${m.id}">${sw(state.message === m.id, 'Hide', 'Show')}</button>${more('message', m.id)}</div>${open ? html`<div class="tm-fold ${state.msgAnim === m.id ? 'unfold' : ''}">
     ${row('Name', html`<input class="field" data-c="${set('name')}" value="${m.name}">`, 'This message’s name, in the list and in macros.')}
     ${row('Words', html`<input class="field" data-c="${set('text')}" value="${m.text}">`, 'What the screens say. {clock} is the time; {timer:Name} is a timer.')}
@@ -2469,6 +2469,7 @@ TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm
       ${anyStage ? html`<div class="tm-rock lv-to" role="group" aria-label="Where the message goes"><button class="${st ? '' : 'on'} ${qOn ? 'lit' : ''}" data-a="msgTo:screens" aria-pressed="${!st}"><i></i>Screens</button><button class="${st ? 'on' : ''} ${state.stageMsg ? 'lit' : ''}" data-a="msgTo:stage" aria-pressed="${st}"><i></i>Stage</button></div>` : ''}
       ${st ? html`<input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg || state.stageDraft || ''}" data-i="stageDraft" data-enter="stageMsg:show">` : html`<input class="field" id="quickMsg" placeholder="Type a message for the screens" value="${qOn ? qm.text : state.quickDraft || ''}" data-i="quickDraft" data-enter="messageQuick:show">`}
       <div class="lv-smsg-k"><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:show">${sw(on, 'Change it', 'Show')}</button><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:clear" ${{ disabled: !on }}>Take off</button></div></div>
+    ${state.stageMsg && !st ? html`<div class="card tm-card shown lv-stage-up"><div class="t"><b data-say>On stage</b><span>${state.stageMsg}</span></div><button class="btn" data-a="stageMsg:clear">Take off</button></div>` : ''}
     ${head('Saved', 'messageEdit')}${saved.map(card)}`; };
 A.message = ([id]) => { if (state.message === id) { state.message = null; render(); } else showMessage(id); };
 // the typed message: shown as it stands in the field, kept only until the next one is typed
@@ -6262,6 +6263,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "beim Öffnen von SoftPresenter",
    "Run": "Ausführen",
    "Stays until taken off": "Bis zum Entfernen",
+   "Play This Playlist": "Diese Liste abspielen",
+   "Muted": "Stumm",
+   "Sound back on": "Ton wieder ein",
+   "Run this macro now": "Dieses Makro jetzt ausführen",
+   "On stage": "Auf der Bühne",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -6293,6 +6299,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "SoftPresenter wird gesteuert als {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "verschwindet nach {1} s",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -6980,6 +6991,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "al abrir SoftPresenter",
    "Run": "Ejecutar",
    "Stays until taken off": "Hasta que se quite",
+   "Play This Playlist": "Reproducir esta lista",
+   "Muted": "Silenciado",
+   "Sound back on": "Volver a activar el sonido",
+   "Run this macro now": "Ejecutar esta macro ahora",
+   "On stage": "En el escenario",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7011,6 +7027,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Usando SoftPresenter como {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "se quita a los {1} s",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -7698,6 +7719,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "при запуске SoftPresenter",
    "Run": "Запустить",
    "Stays until taken off": "Пока не уберут",
+   "Play This Playlist": "Воспроизвести этот список",
+   "Muted": "Без звука",
+   "Sound back on": "Включить звук",
+   "Run this macro now": "Запустить этот макрос сейчас",
+   "On stage": "На сцене",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -7729,6 +7755,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Вы управляете SoftPresenter с устройства {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "уберётся через {1} с",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -8416,6 +8447,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "під час запуску SoftPresenter",
    "Run": "Запустити",
    "Stays until taken off": "Доки не приберуть",
+   "Play This Playlist": "Відтворити цей список",
+   "Muted": "Без звуку",
+   "Sound back on": "Увімкнути звук",
+   "Run this macro now": "Запустити цей макрос зараз",
+   "On stage": "На сцені",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -8447,6 +8483,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Ви керуєте SoftPresenter із пристрою {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "зникне через {1} с",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -9947,11 +9988,13 @@ function findAdd() {
 }
 A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes on screen until Enter
   $('find').value = ''; $('found').hidden = true; $('find').blur(); state.mode = 'show'; deckCache = null;
-  if (document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && typeof phGo === 'function') requestAnimationFrame(() => phGo('slides'));      // on the phone the song found opens, with the slide marked
+  const onPhone = document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && typeof phGo === 'function';      // on the phone the song found opens, with the slide marked
   let d = decks().find(x => x.song && x.song.id === id);
   if (!d) { state.src = { type: 'lib', id: 'all' }; state.openSong = id; deckCache = null; d = decks()[0]; } else if (state.src.type === 'lib') state.openSong = id; else state.openItem = d.key;
   setCue(d.key, null, +k); render();
-  const el = document.querySelector('#slides .cued'); if (el) el.scrollIntoView({ block: 'center' });
+  const show = () => { const el = document.querySelector('#slides .cued'); if (el) el.scrollIntoView({ block: 'center' }); };
+  if (onPhone) return requestAnimationFrame(() => { phGo('slides'); show(); requestAnimationFrame(show); });      // the list is hidden until its page shows, and a hidden list cannot be scrolled (the app session's fourth pass, 15 December)
+  show();
 };
 
 /* ───────── the clock: it changes only the text it owns, and redraws the rest only when something really changed ───────── */
