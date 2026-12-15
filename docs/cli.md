@@ -1321,6 +1321,23 @@ The JSON of `screens` gives each screen's `background` (`solid` or `see-through`
 null) and `key_trouble` (why a key shows black, or null), beside `name`, `doing` and `shown`;
 for a DeckLink screen, `format`, `format_from` and `format_words` ([above](#screens-and-settings)).
 
+### The screens only, for a box behind the TVs
+
+`softpresenter --screens-only` starts SoftPresenter with no window of its own: only the screens
+open. It is for a small computer behind a room's TVs (SoftPresenter Room) that someone runs from
+a phone, through Remote Control or the room's code (`sp remote room open`), or with `sp`, with
+nobody at the computer.
+
+- Every display the computer has is a screen's: none is kept for an operator, not even the only
+  one. A screen set to Automatic, as a fresh copy's one screen is, fills the first display, full
+  screen, and stays Automatic, so it fills whichever display is there the next time.
+- The screens' windows never show the pointer or the close button.
+- `sp`, Remote Control (on or off as it was left), timers, video and sound go on without the
+  window. What needs the window does nothing: a picture of it, a key pressed in it, a menu. The
+  phone page's live picture is the audience screen's own picture, made smaller.
+- A question the app would ask in a window of its own isn't asked; the log says so.
+- It can't be used with `--capture-home`, which saves a picture of the window it doesn't open.
+
 ## VoxLive
 
 [VoxLive](https://voxlive.app) translates the sermon live. Connected with an API key made in

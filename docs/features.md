@@ -3293,6 +3293,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its next one comes, with nothing else drawn for that, so it never keeps a part of a fade or
   the slide before on screen. The log says when a window's picture took a twentieth of a
   second or longer to come, and how long.
+- **The screens only, for a box behind a room's TVs.** `softpresenter --screens-only` opens no
+  window of SoftPresenter's own, only the screens, for a small computer such as a Raspberry Pi 5
+  that someone runs from a phone (Remote Control, or the room's code) or with `sp`, with nobody
+  at the computer. Every display it has is a screen's (none is kept for an operator), so a
+  screen set to Automatic, as a fresh copy's one screen is, fills the first display, and stays
+  Automatic, filling whichever display is there the next time. The screens' windows show no
+  pointer and no close button. `sp`, Remote Control, timers, video and sound go on as usual;
+  the phone page's live picture is the audience screen's own picture made smaller, and nothing
+  is painted for a window that isn't there (no Program preview, thumbnails or media strip). A
+  question the app would ask in a window of its own isn't asked; the log says so. See
+  [cli.md](cli.md#the-screens-only-for-a-box-behind-the-tvs).
 
 <img src="images/screens.png" alt="Output, theme, layers and background controls for a screen" width="620">
 

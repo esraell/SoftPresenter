@@ -693,7 +693,13 @@ impl crate::App {
     /// operator's window isn't there).
     pub(crate) fn asked(&mut self, purpose: For, window: Window) -> bool {
         let Some(running) = self.running.as_ref() else { return false };
-        let parent: &dyn Parent = &*running.home_window;
+        // A screens-only copy shows none: nobody is at the computer, and a window of its own
+        // would cover the screens.
+        let Some(home_window) = running.home_window.window() else {
+            crate::applog::event("dialog", "not shown: a screens-only copy has no window of its own");
+            return false;
+        };
+        let parent: &dyn Parent = &**home_window;
         let asked = self.dialogs.ask(purpose, window, Some(parent), running.frames);
         running.home_window.request_redraw();
         asked == Asked::Shown
@@ -702,7 +708,11 @@ impl crate::App {
     /// Shows a window that work done in the background needs answered, once none is open.
     pub(crate) fn ask_in_turn(&mut self, purpose: For, window: Window) {
         let Some(running) = self.running.as_ref() else { return };
-        let parent: &dyn Parent = &*running.home_window;
+        let Some(home_window) = running.home_window.window() else {
+            crate::applog::event("dialog", "not shown: a screens-only copy has no window of its own");
+            return;
+        };
+        let parent: &dyn Parent = &**home_window;
         self.dialogs.ask_in_turn(purpose, window, Some(parent), running.frames);
     }
 
@@ -840,7 +850,8 @@ impl crate::App {
         #[cfg(windows)]
         if !self.quiet()
             && let Some(running) = self.running.as_ref()
-            && let Ok(handle) = winit::raw_window_handle::HasWindowHandle::window_handle(&*running.home_window)
+            && let Some(home_window) = running.home_window.window()
+            && let Ok(handle) = winit::raw_window_handle::HasWindowHandle::window_handle(&**home_window)
             && let winit::raw_window_handle::RawWindowHandle::Win32(handle) = handle.as_raw()
             && sp_winapi::front_back_to(handle.hwnd.get())
         {
@@ -848,8 +859,10 @@ impl crate::App {
         }
         // Then a question that waited its turn, unless what was done asked for a window of its
         // own (that one goes first; the question comes once it closes).
-        if let Some(running) = self.running.as_ref() {
-            let parent: &dyn Parent = &*running.home_window;
+        if let Some(running) = self.running.as_ref()
+            && let Some(home_window) = running.home_window.window()
+        {
+            let parent: &dyn Parent = &**home_window;
             self.dialogs.show_waiting(Some(parent), running.frames);
             running.home_window.request_redraw();
         }

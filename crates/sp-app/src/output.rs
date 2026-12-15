@@ -1574,6 +1574,13 @@ impl LivePreview {
     }
 }
 
+/// Whether the live preview is copied from the audience window's picture rather than painted:
+/// in a screens-only copy (`screens_only`), which has no window to show it in, only the phone
+/// pages (see `Output::copy_preview_from`).
+fn copies_preview() -> bool {
+    crate::screens_only::on()
+}
+
 /// The usual size of the live preview (larger where the operator's window draws at more pixels
 /// to the point: `interface_size::picture_scale`; the size is the targets' own), and how often a
 /// playing video's pictures are drawn in it at most: about thirty a second, so a 24 or 30 fps
@@ -2773,6 +2780,9 @@ struct Output {
     live_preview: Arc<LivePreview>,
     waker: Option<Waker>,
     preview_targets: Vec<wgpu::Texture>,
+    /// What a screens-only copy copies the audience window's picture into the live preview's
+    /// with (`copy_preview_from`), made the first time.
+    preview_blitter: Option<wgpu::util::TextureBlitter>,
     previewed_at: Instant,
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
@@ -3361,6 +3371,7 @@ impl Output {
             live_preview,
             waker,
             preview_targets: Vec::new(),
+            preview_blitter: None,
             previewed_at: Instant::now(),
             video_moved_at: Instant::now(),
             video_came_at: None,
@@ -5736,7 +5747,7 @@ impl Output {
         // do, from the picture it shows.
         // (Not one that comes too soon after the last while a video plays: `preview_parts`.)
         let too_soon = !new_picture && self.plays_video() && self.previewed_at.elapsed() < LIVE_PREVIEW_EVERY;
-        if which == Which::All && self.preview_targets.len() >= 2 && !too_soon {
+        if which == Which::All && self.preview_targets.len() >= 2 && !too_soon && !copies_preview() {
             let (w, h) = self.preview_size();
             let looking = self.preview_audience();
             let as_if_on = Frame { enabled: true, ..frame.clone() };
@@ -5796,7 +5807,7 @@ impl Output {
             .map(|target| (target.id, target.config.width, target.config.height, over(&target.fade)))
             .map(|(id, w, h, over)| (id, w, h, self.see_through(id).is_some(), over))
             .collect();
-        if self.preview_targets.len() >= 2 {
+        if self.preview_targets.len() >= 2 && !copies_preview() {
             let (w, h) = self.preview_size();
             places.push((self.preview_audience(), w, h, false, over(&self.preview_fade)));
         }
@@ -5837,7 +5848,9 @@ impl Output {
     /// every picture: on an Intel Mac, where the processor runs the renderer's early stages,
     /// that was most of what a video behind words cost.
     fn draw_live_preview(&mut self, frame: &Frame, ask: PreviewAsk, whole: bool) {
-        if self.preview_targets.len() < 2 {
+        // A screens-only copy's preview is the audience window's own picture, copied small as
+        // each is painted (`copy_preview_from`), never painted a second time.
+        if self.preview_targets.len() < 2 || copies_preview() {
             return;
         }
         let new_picture = ask.new_picture;
@@ -7210,7 +7223,49 @@ impl Output {
         // picture not painted leaves its keys as they are, showing the picture before, as this
         // window does.)
         self.present_keys_of(index);
+        if copies_preview() {
+            self.copy_preview_from(index);
+        }
         true
+    }
+
+    /// In a screens-only copy (`copies_preview`): the picture just painted for the window at
+    /// `index`, when it is the audience screen the live preview is of (the one looked at, or the
+    /// first), copied small into the preview's back texture on the GPU, which makes it the
+    /// newest for the phone pages: a scaled blit, where painting the picture a second time for
+    /// the preview held up the screens on a computer as slow as a Pi.
+    fn copy_preview_from(&mut self, index: usize) {
+        if self.preview_targets.len() < 2 {
+            return;
+        }
+        let id = self.targets[index].id;
+        if self.is_stage(id) || self.window_fill(id).is_some() {
+            return;
+        }
+        let looking = self.preview_audience();
+        let first_audience = self.targets.iter().map(|target| target.id).find(|id| !self.is_stage(*id));
+        let previewed = if looking.is_nil() { first_audience == Some(id) } else { looking == id };
+        if !previewed {
+            return;
+        }
+        let back = 1 - self.live_preview.newest().0.min(1);
+        let Some(into) = self.preview_targets.get(back).cloned() else { return };
+        let copying = Instant::now();
+        let device = &self.device;
+        let blitter = self.preview_blitter.get_or_insert_with(|| {
+            wgpu::util::TextureBlitterBuilder::new(device, into.format()).sample_type(wgpu::FilterMode::Linear).build()
+        });
+        let from = self.targets[index].texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let to = into.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("live preview copy") });
+        blitter.copy(&self.device, &mut encoder, &from, &to);
+        self.queue.submit([encoder.finish()]);
+        self.held.since(Part::Paint, For::Preview, copying);
+        self.previewed_at = Instant::now();
+        self.preview_state.painted();
+        // (No window shows it: only the phone pages are told.)
+        self.live_preview.painted(back, false, false);
     }
 
     /// A screen's window was uncovered (`OutputMsg::Uncovered`): a picture it was given while it
