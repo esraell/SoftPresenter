@@ -150,5 +150,6 @@
   "remote.item.media_missing": "{title} (Bild oder Video fehlt)",
   "remote.item.media_playlist": "{title} (Medienliste)",
   "remote.item.media_playlist_missing": "{title} (Medienliste fehlt)",
-  "remote.item.placeholder": "{title} (Platzhalter)"
+  "remote.item.placeholder": "{title} (Platzhalter)",
+  "remote.refused.undo_editing": "Am Computer wird gerade ein Lied bearbeitet. Mach die Änderung dort rückgängig oder warte, bis die Bearbeitungsansicht geschlossen ist."
 }

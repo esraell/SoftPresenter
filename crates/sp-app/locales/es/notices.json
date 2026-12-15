@@ -551,5 +551,17 @@
   "notices.backdrop.removed": "Sin telón de fondo: las pantallas están en negro cuando no se muestra nada.",
   "notices.backdrop.no_folder": "SoftPresenter no tiene una carpeta donde guardar la imagen del telón de fondo.",
   "notices.undo.kind.backdrop": "telón de fondo",
-  "notices.dialog.backdrop": "Elige una imagen para el telón de fondo"
+  "notices.dialog.backdrop": "Elige una imagen para el telón de fondo",
+  "notices.undo.by.computer": "en el ordenador",
+  "notices.undo.by.command_line": "desde la línea de comandos",
+  "notices.undo.by.assistant": "desde un asistente",
+  "notices.undo.by.page": "desde {name}",
+  "notices.undo.song": "un cambio en {title}",
+  "notices.undo.items": ["{n} elemento", "{n} elementos"],
+  "notices.undo.label.items": "la retirada de {items} de la lista {name}",
+  "notices.undo.label.import": "la importación",
+  "notices.undo.label.samples": "los fondos de muestra añadidos",
+  "notices.undo.label.prop_picture": "un cambio de imagen en el gráfico {name}",
+  "notices.undo.label.backdrop": "un cambio en el telón de fondo",
+  "notices.undo.label.deleted": "la eliminación de {name} ({kind})"
 }

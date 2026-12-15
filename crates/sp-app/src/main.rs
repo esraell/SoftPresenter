@@ -770,16 +770,40 @@ fn do_state_action(state: &mut home::HomeState, action: &sp_model::ShowAction, n
     }
 }
 
+/// Who made a history step. A page's name is kept even after its device is forgotten.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum By {
+    #[default]
+    Computer,
+    CommandLine,
+    Assistant,
+    Page(String),
+}
+
+impl By {
+    pub(crate) fn words(&self) -> String {
+        use crate::i18n::{t, tf};
+
+        match self {
+            Self::Computer => t("notices.undo.by.computer", "at the computer").to_owned(),
+            Self::CommandLine => t("notices.undo.by.command_line", "from the command line").to_owned(),
+            Self::Assistant => t("notices.undo.by.assistant", "from an assistant").to_owned(),
+            Self::Page(name) => tf("notices.undo.by.page", "from {name}", &[("name", name)]),
+        }
+    }
+}
+
 /// The app's one history, in the order Undo takes it back: songs changed (each step a song's
 /// place and the song as it was: Undo puts the song back and keeps how it is now, to redo), and
 /// things deleted that Undo can bring back (items taken out of a playlist, playlists, libraries,
 /// audio playlists, cards; see `removed`): Undo puts them back, Redo deletes them again.
 #[derive(Default)]
 struct ShowHistory {
-    /// Each step, and when it was taken (a count).
-    undo: Vec<(ShowStep, u64)>,
-    redo: Vec<(ShowStep, u64)>,
+    /// Each step, when it was taken (a count), and who took it.
+    undo: Vec<(ShowStep, u64, By)>,
+    redo: Vec<(ShowStep, u64, By)>,
     next: u64,
+    by: By,
 }
 
 /// One step of the app's history.
@@ -802,7 +826,7 @@ impl ShowHistory {
     }
 
     fn keep(&mut self, step: ShowStep) {
-        self.undo.push((step, self.next));
+        self.undo.push((step, self.next, self.by.clone()));
         self.next += 1;
         if self.undo.len() > 100 {
             self.undo.remove(0);
@@ -817,8 +841,9 @@ impl ShowHistory {
 
     /// Drops a song's steps taken before `mark` (see [`mark`](Self::mark)), keeping later ones.
     fn forget_before(&mut self, index: usize, mark: u64) {
-        let keep =
-            |(step, when): &(ShowStep, u64)| !matches!(step, ShowStep::Song(at, _) if *at == index) || *when >= mark;
+        let keep = |(step, when, _): &(ShowStep, u64, By)| {
+            !matches!(step, ShowStep::Song(at, _) if *at == index) || *when >= mark
+        };
         self.undo.retain(keep);
         self.redo.retain(keep);
     }
@@ -833,17 +858,29 @@ impl ShowHistory {
         self.redo.clear();
     }
 
+    /// What the next step would take back or redo, and who originally made it.
+    fn next(&self, redo: bool) -> Option<(String, &By)> {
+        let (step, _, by) = if redo { self.redo.last()? } else { self.undo.last()? };
+        let what = match step {
+            ShowStep::Song(_, song) => {
+                crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", &song.title)])
+            }
+            ShowStep::Removed(removed) => removed.label(),
+        };
+        Some((what, by))
+    }
+
     /// The song the next undo (or redo) would change, when it changes a song.
     fn peek(&self, redo: bool) -> Option<usize> {
         match if redo { self.redo.last() } else { self.undo.last() } {
-            Some((ShowStep::Song(index, _), _)) => Some(*index),
+            Some((ShowStep::Song(index, _), _, _)) => Some(*index),
             _ => None,
         }
     }
 
     /// Whether the next undo (or redo) puts back something deleted (or deletes it again).
     fn removed_next(&self, redo: bool) -> bool {
-        matches!(if redo { self.redo.last() } else { self.undo.last() }, Some((ShowStep::Removed(_), _)))
+        matches!(if redo { self.redo.last() } else { self.undo.last() }, Some((ShowStep::Removed(_), _, _)))
     }
 
     /// Takes the next undo (or redo) step when it changes a song, keeping the song as it is now
@@ -855,8 +892,8 @@ impl ShowHistory {
     ) -> Option<(usize, Arc<sp_model::Presentation>)> {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         match from.pop()? {
-            (ShowStep::Song(index, song), when) => {
-                to.push((ShowStep::Song(index, current), when));
+            (ShowStep::Song(index, song), when, by) => {
+                to.push((ShowStep::Song(index, current), when, by));
                 Some((index, song))
             }
             other => {
@@ -871,8 +908,8 @@ impl ShowHistory {
     fn step_removed(&mut self, redo: bool) -> Option<removed::Removed> {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         match from.pop()? {
-            (ShowStep::Removed(removed), when) => {
-                to.push((ShowStep::Removed(removed.clone()), when));
+            (ShowStep::Removed(removed), when, by) => {
+                to.push((ShowStep::Removed(removed.clone()), when, by));
                 Some(*removed)
             }
             other => {
@@ -7286,12 +7323,16 @@ impl App {
         el: &ActiveEventLoop,
         args: &[String],
         from: Option<&str>,
+        by: By,
         wait_for_audio: bool,
         send: impl FnOnce(control::Reply) + 'static,
     ) {
+        self.keep_removed();
+        self.history.by = by;
         let reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
+        self.history.by = By::Computer;
         let changed = reply.ok && !control::only_reads(args);
         let audio = self.audio_reply_due.take();
         let capture = self.capture_reply_due.take();
@@ -8739,9 +8780,9 @@ impl App {
         }
     }
 
-    /// Puts back what was last deleted (or, to redo, deletes it again). Returns what was done,
-    /// as `sp undo` says it, or why it couldn't be; `None` when the next step isn't a delete.
-    fn undo_removed(&mut self, redo: bool) -> Option<Result<String, String>> {
+    /// Puts back what was last deleted (or, to redo, deletes it again). Returns the deletion
+    /// or why it couldn't be taken back; `None` when the next step isn't a delete.
+    fn undo_removed(&mut self, redo: bool) -> Option<Result<removed::Removed, String>> {
         let removed = self.history.step_removed(redo)?;
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.
@@ -8760,7 +8801,7 @@ impl App {
         } else {
             removed.redo(&mut self.running.as_mut()?.home_state, !redo)
         };
-        Some(if done { Ok(removed.said(!redo)) } else { Err(removed.changed_since()) })
+        Some(if done { Ok(removed) } else { Err(removed.changed_since()) })
     }
 
     /// Turns a song's looping on or off, from its menu.
@@ -16518,7 +16559,7 @@ impl ApplicationHandler<AppEvent> for App {
                 // (`cli_timing`). Unset while the command runs, so a reply sent then is no held one.
                 let carried = std::rc::Rc::new(std::cell::Cell::new(None));
                 let held_from = std::rc::Rc::clone(&carried);
-                self.run_control(el, &request.args, None, reply.waits_for_audio(), move |answer| {
+                self.run_control(el, &request.args, None, By::CommandLine, reply.waits_for_audio(), move |answer| {
                     let mut reply = reply;
                     if let Some(at) = held_from.get() {
                         reply.held_from(at);
@@ -19527,6 +19568,24 @@ mod tests {
         // Forgetting a song's steps leaves the deletes' steps.
         history.forget(0);
         assert!(history.removed_next(false));
+    }
+
+    #[test]
+    fn undo_by_survives_the_page_going_away() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let before = Arc::new(sp_model::parse_song_text("Amazing Grace", "One\n"));
+            let after = Arc::new(sp_model::parse_song_text("Amazing Grace", "Two\n"));
+            let mut history = ShowHistory { by: By::Page("Safari on an iPad".to_owned()), ..ShowHistory::default() };
+            history.remember(0, before);
+            // The device is gone. Another caller takes the original step back, then redoes it.
+            history.by = By::CommandLine;
+            let who = |history: &ShowHistory, redo| history.next(redo).unwrap().1.words();
+            assert_eq!(who(&history, false), "from Safari on an iPad");
+            let (_, restored) = history.step(false, after).unwrap();
+            assert_eq!(who(&history, true), "from Safari on an iPad");
+            assert!(history.step(true, restored).is_some());
+            assert_eq!(who(&history, false), "from Safari on an iPad");
+        });
     }
 
     #[test]

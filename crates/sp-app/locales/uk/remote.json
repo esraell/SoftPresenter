@@ -150,5 +150,6 @@
   "remote.item.media_missing": "{title} (немає зображення чи відео)",
   "remote.item.media_playlist": "{title} (медіасписок)",
   "remote.item.media_playlist_missing": "{title} (немає медіасписку)",
-  "remote.item.placeholder": "{title} (порожнє місце)"
+  "remote.item.placeholder": "{title} (порожнє місце)",
+  "remote.refused.undo_editing": "Пісню редагують за компʼютером. Відміни зміну там або після закриття редактора."
 }

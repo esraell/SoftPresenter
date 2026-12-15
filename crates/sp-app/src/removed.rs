@@ -136,6 +136,14 @@ fn take_again<T>(list: &mut Vec<T>, is_it: impl Fn(&T) -> bool) -> Option<T> {
     Some(list.remove(at))
 }
 
+fn items_words(count: usize) -> String {
+    crate::i18n::tn("notices.undo.items", count as u64, "{n} item", "{n} items", &[])
+}
+
+fn items_taken_out(name: &str, count: usize) -> String {
+    tf("notices.undo.label.items", "{items} taken out of {name}", &[("items", &items_words(count)), ("name", name)])
+}
+
 impl Removed {
     /// What kind of thing it is and its name, as a reply names it.
     fn named(&self) -> (&'static str, &str) {
@@ -174,6 +182,28 @@ impl Removed {
         matches!(self, Removed::Template { .. } | Removed::Version { .. })
     }
 
+    /// What the history can take back or do again.
+    pub fn label(&self) -> String {
+        match self {
+            Removed::Items(removed) => items_taken_out(&removed.name, removed.items.len()),
+            Removed::MediaPlaylistFiles { name, files, .. } => items_taken_out(name, files.len()),
+            Removed::Import(_) => t("notices.undo.label.import", "the import").to_owned(),
+            Removed::Samples(_) => t("notices.undo.label.samples", "the sample backgrounds added").to_owned(),
+            Removed::PropDesign { name, .. } => {
+                tf("notices.undo.label.prop_picture", "a picture change to the prop {name}", &[("name", name)])
+            }
+            Removed::Backdrop { .. } => t("notices.undo.label.backdrop", "a change to the backdrop").to_owned(),
+            _ => {
+                let (kind, name) = self.named();
+                tf(
+                    "notices.undo.label.deleted",
+                    "the {kind} {name} deleted",
+                    &[("kind", kind_shown(kind)), ("name", name)],
+                )
+            }
+        }
+    }
+
     /// What `sp undo` (or `sp redo`) says it did: put it back (`back`), or deleted it again. The
     /// window says nothing: what is put back is there to see.
     pub fn said(&self, back: bool) -> String {
@@ -181,50 +211,80 @@ impl Removed {
             Removed::Items(removed) => Some((
                 match removed.items.as_slice() {
                     [(_, one)] => one.title().to_owned(),
-                    many => format!("{} items", many.len()),
+                    many => items_words(many.len()),
                 },
                 &removed.name,
             )),
             Removed::MediaPlaylistFiles { name, files, .. } => Some((
                 match files.as_slice() {
                     [(_, one)] => one.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-                    many => format!("{} items", many.len()),
+                    many => items_words(many.len()),
                 },
                 name,
             )),
             _ => None,
         };
         if matches!(self, Removed::Import(_)) {
-            return if back { "Undid the import." } else { "Redid the import." }.to_owned();
+            return if back {
+                t("control.undo.undid_import", "Undid the import.")
+            } else {
+                t("control.undo.redid_import", "Redid the import.")
+            }
+            .to_owned();
         }
         if let Removed::PropDesign { name, .. } = self {
             return if back {
-                format!("Put back what the prop {name} showed before its picture was chosen.")
+                tf(
+                    "control.undo.prop_before",
+                    "Put back what the prop {name} showed before its picture was chosen.",
+                    &[("name", name)],
+                )
             } else {
-                format!("Gave the prop {name} the picture chosen again.")
+                tf("control.undo.prop_again", "Gave the prop {name} the picture chosen again.", &[("name", name)])
             };
         }
         if let Removed::Backdrop { was, now } = self {
             let to = if back { was } else { now };
             return match to {
-                Some(backdrop) => format!("{} is the backdrop again.", backdrop.bare_name()),
-                None => "No backdrop again: the screens are black when nothing is showing.".to_owned(),
+                Some(backdrop) => tf(
+                    "control.undo.backdrop_again",
+                    "{name} is the backdrop again.",
+                    &[("name", &backdrop.bare_name())],
+                ),
+                None => t(
+                    "control.undo.no_backdrop_again",
+                    "No backdrop again: the screens are black when nothing is showing.",
+                )
+                .to_owned(),
             };
         }
         if self.is_samples() {
             // An add: Undo (`back`) takes it away, and Redo puts it back.
-            return if back { "Took the sample backgrounds away." } else { "Put the sample backgrounds back." }
-                .to_owned();
+            return if back {
+                t("control.undo.samples_away", "Took the sample backgrounds away.")
+            } else {
+                t("control.undo.samples_back", "Put the sample backgrounds back.")
+            }
+            .to_owned();
         }
         if let Some((what, name)) = taken_out {
             return if back {
-                format!("Put {what} back in {name}.")
+                tf("control.undo.items_back", "Put {what} back in {name}.", &[("what", &what), ("name", name)])
             } else {
-                format!("Took {what} out of {name} again.")
+                tf(
+                    "control.undo.items_out_again",
+                    "Took {what} out of {name} again.",
+                    &[("what", &what), ("name", name)],
+                )
             };
         }
         let (kind, name) = self.named();
-        if back { format!("Put the {kind} {name} back.") } else { format!("Deleted the {kind} {name} again.") }
+        let args = [("kind", kind_shown(kind)), ("name", name)];
+        if back {
+            tf("control.undo.deleted_back", "Put the {kind} {name} back.", &args)
+        } else {
+            tf("control.undo.deleted_again", "Deleted the {kind} {name} again.", &args)
+        }
     }
 
     /// Why Undo (or Redo) couldn't: what it was in has changed too much since.

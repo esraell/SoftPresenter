@@ -1,0 +1,22 @@
+{
+  "control.undo.slide_count": ", слайди (тепер {n})",
+  "control.undo.one_slide": ", слайд {n}",
+  "control.undo.several_slides": ", слайди {first} і {last}",
+  "control.undo.nothing_to_redo": "Немає чого повторювати.",
+  "control.undo.nothing_to_undo": "Немає чого відміняти.",
+  "control.undo.original_change": "{change} Початкову зміну зроблено {by}.",
+  "control.undo.redid_song": "Повторено зміну в пісні «{title}»{what}, зроблену {by}.",
+  "control.undo.undid_song": "Відмінено зміну в пісні «{title}»{what}, зроблену {by}.",
+  "control.undo.undid_import": "Імпорт відмінено.",
+  "control.undo.redid_import": "Імпорт повторено.",
+  "control.undo.prop_before": "Накладка «{name}» знову показує те, що було до вибору зображення.",
+  "control.undo.prop_again": "У накладці «{name}» знову вибране зображення.",
+  "control.undo.backdrop_again": "«{name}» знову слугує заставкою.",
+  "control.undo.no_backdrop_again": "Заставки знову немає. Коли нічого не показується, екрани чорні.",
+  "control.undo.samples_away": "Зразки фонів прибрано.",
+  "control.undo.samples_back": "Зразки фонів повернуто.",
+  "control.undo.items_back": "До списку «{name}» повернуто: {what}.",
+  "control.undo.items_out_again": "Зі списку «{name}» знову вилучено: {what}.",
+  "control.undo.deleted_back": "Повернуто «{name}» ({kind}).",
+  "control.undo.deleted_again": "Знову видалено «{name}» ({kind})."
+}

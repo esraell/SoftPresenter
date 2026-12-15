@@ -1991,8 +1991,10 @@ fn find_in_order(kind: &str, names: &[String], typed: &str, pinned: bool) -> Res
 /// ", slide 2", ", slides 2 and 5", ", its slides (now 6)", or nothing when only the song's
 /// other settings changed.
 fn changed_slides(before: &sp_model::Presentation, after: &sp_model::Presentation) -> String {
+    use crate::i18n::tf;
+
     if before.slide_count() != after.slide_count() {
-        return format!(", its slides (now {})", after.slide_count());
+        return tf("control.undo.slide_count", ", its slides (now {n})", &[("n", &after.slide_count().to_string())]);
     }
     let changed: Vec<String> = (0..after.slide_count())
         .filter(|at| before.slide(*at).map(|(_, slide)| slide) != after.slide(*at).map(|(_, slide)| slide))
@@ -2000,8 +2002,12 @@ fn changed_slides(before: &sp_model::Presentation, after: &sp_model::Presentatio
         .collect();
     match changed.as_slice() {
         [] => String::new(),
-        [one] => format!(", slide {one}"),
-        [rest @ .., last] => format!(", slides {} and {last}", rest.join(", ")),
+        [one] => tf("control.undo.one_slide", ", slide {n}", &[("n", one)]),
+        [rest @ .., last] => tf(
+            "control.undo.several_slides",
+            ", slides {first} and {last}",
+            &[("first", &rest.join(", ")), ("last", last)],
+        ),
     }
 }
 
@@ -4772,42 +4778,71 @@ impl crate::App {
         }
     }
 
-    /// Undoes (or redoes) the last change to a song, whatever view the window shows, and says
+    pub(crate) fn song_editing(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| r.home_state.edit_kind() == Some(crate::home::EditKind::Slides))
+    }
+
+    /// Undoes (or redoes) the last change, whatever view the window shows, and says
     /// what changed. In a song's Edit view it takes the step Cmd-Z would there, as the editor
     /// keeps its own order of steps (typing in a box, then the song's slides).
     fn ctl_undo(&mut self, el: &ActiveEventLoop, redo: bool) -> Result<Reply, String> {
-        let word = if redo { "redo" } else { "undo" };
-        let in_editor = self.running.as_ref().is_some_and(|r| {
-            let state = &r.home_state;
-            state.theme_edit.is_none()
-                && state.editing.as_ref().is_some_and(|draft| {
-                    draft.at.presentation != crate::props::PROP_SLOT
-                        && draft.at.presentation != crate::stage::STAGE_SLOT
-                })
-        });
-        if in_editor {
+        use crate::i18n::{Language, current, t, tf, with_language};
+
+        if self.song_editing() {
+            if self.remote_call {
+                return Err(t(
+                    "remote.refused.undo_editing",
+                    "A song is being edited at the computer; Undo there, or once the Edit view is closed.",
+                )
+                .to_owned());
+            }
+            let word = if redo { "redo" } else { "undo" };
             self.menu_action(el, if redo { crate::menubar::Action::Redo } else { crate::menubar::Action::Undo });
             return Ok(Reply::done(format!("Took the Edit view's {word} step (as Cmd-Z does there).")));
         }
-        // Something deleted, when it was the last change: put back, or deleted again.
         self.keep_removed();
+        let nothing = || {
+            if redo {
+                t("control.undo.nothing_to_redo", "There is nothing to redo.")
+            } else {
+                t("control.undo.nothing_to_undo", "There is nothing to undo.")
+            }
+            .to_owned()
+        };
+        let (_, by) = self.history.next(redo).ok_or_else(nothing)?;
+        let language = if self.remote_call { current() } else { Language::English };
+        let by = with_language(language, || by.words());
+        // Something deleted, when it was the last change: put back, or deleted again.
         if self.history.removed_next(redo) {
-            let done = self.undo_removed(redo).ok_or_else(|| format!("There is nothing to {word}."))?;
+            let done = self.undo_removed(redo).ok_or_else(nothing)?;
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }
-            return done.map(Reply::done);
+            return done.map(|removed| {
+                let text = with_language(language, || {
+                    tf(
+                        "control.undo.original_change",
+                        "{change} The original change was made {by}.",
+                        &[("change", &removed.said(!redo)), ("by", &by)],
+                    )
+                });
+                Reply::with(text, serde_json::json!({"by": by}))
+            });
         }
-        let index = self.history.peek(redo).ok_or_else(|| format!("There is nothing to {word}."))?;
+        let index = self.history.peek(redo).ok_or_else(nothing)?;
         let before = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
         self.undo_show(redo);
         let after = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
-        let what = changed_slides(&before, &after);
-        let done = if redo { "Redid" } else { "Undid" };
-        Ok(Reply::with(
-            format!("{done} a change to {}{what}.", after.title),
-            serde_json::json!({"song": after.title, "number": index + 1}),
-        ))
+        let text = with_language(language, || {
+            let what = changed_slides(&before, &after);
+            let args = [("title", after.title.as_str()), ("what", what.as_str()), ("by", by.as_str())];
+            if redo {
+                tf("control.undo.redid_song", "Redid a change to {title}{what}, made {by}.", &args)
+            } else {
+                tf("control.undo.undid_song", "Undid a change to {title}{what}, made {by}.", &args)
+            }
+        });
+        Ok(Reply::with(text, serde_json::json!({"song": after.title, "number": index + 1, "by": by})))
     }
 
     fn ctl_menu(&mut self, el: &ActiveEventLoop, args: &[String]) -> Result<Reply, String> {

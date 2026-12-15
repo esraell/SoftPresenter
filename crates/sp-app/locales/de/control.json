@@ -1,0 +1,22 @@
+{
+  "control.undo.slide_count": ", Folien (jetzt {n})",
+  "control.undo.one_slide": ", Folie {n}",
+  "control.undo.several_slides": ", Folien {first} und {last}",
+  "control.undo.nothing_to_redo": "Es gibt nichts zu wiederholen.",
+  "control.undo.nothing_to_undo": "Es gibt nichts rückgängig zu machen.",
+  "control.undo.original_change": "{change} Die ursprüngliche Änderung wurde {by} vorgenommen.",
+  "control.undo.redid_song": "Eine {by} vorgenommene Änderung an „{title}“{what} wurde wiederholt.",
+  "control.undo.undid_song": "Eine {by} vorgenommene Änderung an „{title}“{what} wurde rückgängig gemacht.",
+  "control.undo.undid_import": "Der Import wurde rückgängig gemacht.",
+  "control.undo.redid_import": "Der Import wurde wiederholt.",
+  "control.undo.prop_before": "Das Requisit „{name}“ sieht wieder so aus wie vor der Bildauswahl.",
+  "control.undo.prop_again": "Das Requisit „{name}“ zeigt wieder das ausgewählte Bild.",
+  "control.undo.backdrop_again": "„{name}“ ist wieder der Hintergrund.",
+  "control.undo.no_backdrop_again": "Es gibt wieder keinen Hintergrund. Die Bildschirme bleiben schwarz, wenn nichts gezeigt wird.",
+  "control.undo.samples_away": "Die Beispielhintergründe wurden entfernt.",
+  "control.undo.samples_back": "Die Beispielhintergründe wurden wiederhergestellt.",
+  "control.undo.items_back": "Wieder in „{name}“ aufgenommen: {what}.",
+  "control.undo.items_out_again": "Wieder aus „{name}“ entfernt: {what}.",
+  "control.undo.deleted_back": "„{name}“ ({kind}) wurde wiederhergestellt.",
+  "control.undo.deleted_again": "„{name}“ ({kind}) wurde erneut gelöscht."
+}

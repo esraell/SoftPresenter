@@ -1,0 +1,22 @@
+{
+  "control.undo.slide_count": ", sus diapositivas (ahora son {n})",
+  "control.undo.one_slide": ", diapositiva {n}",
+  "control.undo.several_slides": ", diapositivas {first} y {last}",
+  "control.undo.nothing_to_redo": "No hay nada que rehacer.",
+  "control.undo.nothing_to_undo": "No hay nada que deshacer.",
+  "control.undo.original_change": "{change} El cambio original se hizo {by}.",
+  "control.undo.redid_song": "Se rehizo un cambio en {title}{what} que se hizo {by}.",
+  "control.undo.undid_song": "Se deshizo un cambio en {title}{what} que se hizo {by}.",
+  "control.undo.undid_import": "Se deshizo la importación.",
+  "control.undo.redid_import": "Se rehizo la importación.",
+  "control.undo.prop_before": "Se restauró lo que mostraba el gráfico {name} antes de elegir su imagen.",
+  "control.undo.prop_again": "Se volvió a poner la imagen elegida en el gráfico {name}.",
+  "control.undo.backdrop_again": "{name} vuelve a ser el telón de fondo.",
+  "control.undo.no_backdrop_again": "Ya no hay telón de fondo. Las pantallas quedan en negro cuando no se muestra nada.",
+  "control.undo.samples_away": "Se quitaron los fondos de muestra.",
+  "control.undo.samples_back": "Se restauraron los fondos de muestra.",
+  "control.undo.items_back": "Se restauró lo que se quitó de {name} ({what}).",
+  "control.undo.items_out_again": "Se volvió a quitar de {name} lo siguiente: {what}.",
+  "control.undo.deleted_back": "Se restauró {name} ({kind}).",
+  "control.undo.deleted_again": "Se volvió a eliminar {name} ({kind})."
+}

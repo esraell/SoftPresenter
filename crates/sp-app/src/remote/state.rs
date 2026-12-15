@@ -30,6 +30,14 @@ pub fn app_part(language: Language) -> Value {
     json!({"language": language.code(), "format": crate::i18n::number_format(language)})
 }
 
+fn undo_part(history: &crate::ShowHistory, editing: bool) -> Value {
+    let next = |redo| match history.next(redo) {
+        Some((what, by)) => json!({"can": true, "what": what, "by": by.words()}),
+        None => json!({"can": false, "what": null, "by": null}),
+    };
+    json!({"undo": next(false), "redo": next(true), "editing": editing})
+}
+
 /// A built-in name as pages are sent it, under `keys` (its name, the mark, the label): the name
 /// kept, in English as the files keep it; `true`; and the name as the window shows it now, only
 /// when that differs. The page shows the label, else the name.
@@ -355,6 +363,7 @@ impl crate::App {
             ("macros", self.ctl_macros().data),
             ("screens", self.remote_screens()),
             ("notices", self.remote_notices()),
+            ("undo", undo_part(&self.history, self.song_editing())),
         ];
         if slow {
             parts.extend([
@@ -768,6 +777,37 @@ mod tests {
     use super::*;
     use crate::i18n::with_language;
     use crate::service::Item;
+
+    #[test]
+    fn undo_part_names_whose_change_comes_next() {
+        with_language(Language::English, || {
+            let song = Arc::new(sp_model::parse_song_text("Amazing Grace", "One\n"));
+            let mut history = crate::ShowHistory {
+                by: crate::By::Page("Safari on an iPad".to_owned()),
+                ..crate::ShowHistory::default()
+            };
+            history.remember(0, song);
+            history.by = crate::By::Computer;
+            history.remember_removed(crate::removed::Removed::Timer {
+                at: 0,
+                timer: crate::timers::Timer::new("Countdown".to_owned()),
+            });
+            let deletion = json!({"can": true, "what": "the timer Countdown deleted", "by": "at the computer"});
+            assert_eq!(
+                undo_part(&history, false),
+                json!({"undo": deletion, "redo": {"can": false, "what": null, "by": null}, "editing": false})
+            );
+            assert!(history.step_removed(false).is_some());
+            assert_eq!(
+                undo_part(&history, true),
+                json!({
+                    "undo": {"can": true, "what": "a change to Amazing Grace", "by": "from Safari on an iPad"},
+                    "redo": deletion,
+                    "editing": true
+                })
+            );
+        });
+    }
 
     #[test]
     fn parked_remote_thumbnails_rejoin_the_queue_after_their_last_picture() {

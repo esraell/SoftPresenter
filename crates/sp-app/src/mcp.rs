@@ -120,6 +120,8 @@ impl crate::App {
                 let _ = reply.send(Reply::done("Allowed."));
             }
             Ok(kind) => {
+                self.keep_removed();
+                self.history.by = crate::By::Assistant;
                 self.mcp_call = true;
                 let answer = if kind == policy::Kind::SetsUp {
                     self.mcp_screen_setup(&request.args, &call).unwrap_or_else(Reply::failed)
@@ -129,6 +131,7 @@ impl crate::App {
                 self.mcp_call = false;
                 // What it took out goes in the history now, before any later change.
                 self.keep_removed();
+                self.history.by = crate::By::Computer;
                 let changed = answer.ok && kind != policy::Kind::Reads;
                 let audio = self.audio_reply_due.take();
                 let capture = self.capture_reply_due.take();

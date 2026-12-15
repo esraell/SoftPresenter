@@ -500,6 +500,16 @@ slide 9.". Next or Previous at an end is not a refusal: `ok: true`, with `data` 
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
 seconds ("SoftPresenter did not answer in time." otherwise).
 
+`["undo"]` and `["redo"]` use the same history as the computer. A successful reply says what
+happened and who made the original change. For example:
+
+    {"type": "reply", "id": 8, "reply": {"ok": true, "text": "Undid a change to Amazing Grace, made from Safari on an iPad.", "data": {"song": "Amazing Grace", "number": 4, "by": "from Safari on an iPad"}}}
+
+`data.by` is the same wording as in the `undo` part. A page or a program paired with editing
+allowed gets `ok: false` while a song is open in the computer's Edit view. The app leaves the
+history alone and says "A song is being edited at the computer; Undo there, or once the Edit view
+is closed." The command line still uses the Edit view's own Undo and Redo there.
+
 Refused before they reach the app, with words saying so (read as the app would read them:
 `song --library NAME import FILE` is an import):
 
@@ -655,6 +665,18 @@ the setting on Automatic, the computer's (English when the computer's isn't one 
 `auto`. `group_from` is how many figures a whole number needs before it is grouped (Spanish writes
 1234 but 13.613; English 1,234). It is sent again, in the same change as every part whose words
 change with it, whenever the language changes ([above](#changes-and-versions)).
+
+**`undo`** — the next step in each direction in the app's shared history, and whether a song is
+open in the Edit view at the computer:
+
+    {"undo": {"undo": {"can": true, "what": "a change to Amazing Grace", "by": "from Safari on an iPad"},
+              "redo": {"can": false, "what": null, "by": null}, "editing": false}}
+
+`can` says whether there is a step in that direction. With no step, `what` and `by` are both
+`null`. Otherwise they describe the original change and who made it, in the app's language.
+The device name is kept as it was when the change was made, so it is still there after the device
+disconnects or is forgotten. `editing` is true for a song in the Edit view. A prop or stage layout
+there leaves it false. While it is true, both commands are refused from a page.
 
 **`live`** — what is on screen, and the switches beside it: `sp status --json`'s `data` less what
 ticks (`timers`, `audio`, `token`), plus:
@@ -842,11 +864,12 @@ itself in that language, as the window says it:
 - `{"type": "error"}` texts;
 - confirmation questions and their button labels in `data.ask`, and the notices and their
   answers' labels (as the window says them);
+- the `undo` part's `what` and `by`, and Undo and Redo replies;
 - a playlist item's `text`, in the `playlist` part and in `["playlist", NAME]` replies.
 
 What stays as it is: names and words the church typed (songs, slides, playlists, headers),
-words for the page to read (`kind`, `media_type`, `test_pattern`, `tone`, ids), and an
-`ok: true` reply's `text`, which is as the command made it. `sp` and the log are always in
+words for the page to read (`kind`, `media_type`, `test_pattern`, `tone`, ids), and the
+other `ok: true` replies' `text`, which is as the command made it. `sp` and the log are always in
 English. A page can't change the app's language: `["settings", "set", "language=…"]` is refused.
 
 ## Times
@@ -1057,10 +1080,8 @@ from the request), answered with a job number; progress and the result come as n
 same importer, with the same limits, as a file dropped on the window (Bible files as the Bible
 importer reads untrusted files).
 
-**8. Undo for everything the page changes.** Every edit a page makes goes through the app's own
-Undo, app-wide (`["undo"]`, `["redo"]`, with what was undone in the reply): playlist items,
-songs and slides, renames, screens, settings, macro steps, and lastly the Edit page's objects.
-An `undo` part gives `{"can": true, "what": "…"}` and the same for redo.
+**8. Extend Undo.** Add history steps for renames, screens, settings, macro steps, and the Edit
+page's objects.
 
 **10. Roles.** A `view` role (state, pictures and the preview; only commands that read), signed
 in with a second password. Each device already keeps its role (`sp remote --json`'s

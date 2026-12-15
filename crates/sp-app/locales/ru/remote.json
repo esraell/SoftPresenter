@@ -150,5 +150,6 @@
   "remote.item.media_missing": "{title} (нет картинки или видео)",
   "remote.item.media_playlist": "{title} (медиасписок)",
   "remote.item.media_playlist_missing": "{title} (нет медиасписка)",
-  "remote.item.placeholder": "{title} (пустое место)"
+  "remote.item.placeholder": "{title} (пустое место)",
+  "remote.refused.undo_editing": "Песня редактируется за компьютером. Отмените изменение там или после закрытия редактора."
 }

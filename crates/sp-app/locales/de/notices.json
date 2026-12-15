@@ -551,5 +551,17 @@
   "notices.backdrop.removed": "Kein Grundbild: Die Bildschirme sind schwarz, wenn nichts gezeigt wird.",
   "notices.backdrop.no_folder": "SoftPresenter hat keinen Ordner, um das Bild des Grundbilds abzulegen.",
   "notices.undo.kind.backdrop": "Grundbild",
-  "notices.dialog.backdrop": "Bild für das Grundbild wählen"
+  "notices.dialog.backdrop": "Bild für das Grundbild wählen",
+  "notices.undo.by.computer": "am Computer",
+  "notices.undo.by.command_line": "über die Befehlszeile",
+  "notices.undo.by.assistant": "über einen Assistenten",
+  "notices.undo.by.page": "über {name}",
+  "notices.undo.song": "eine Änderung an „{title}“",
+  "notices.undo.items": ["{n} Eintrag", "{n} Einträge"],
+  "notices.undo.label.items": "{items} aus „{name}“ entfernt",
+  "notices.undo.label.import": "der Import",
+  "notices.undo.label.samples": "die hinzugefügten Beispielhintergründe",
+  "notices.undo.label.prop_picture": "ein Bildwechsel beim Requisit „{name}“",
+  "notices.undo.label.backdrop": "eine Änderung am Hintergrund",
+  "notices.undo.label.deleted": "das Löschen von „{name}“ ({kind})"
 }

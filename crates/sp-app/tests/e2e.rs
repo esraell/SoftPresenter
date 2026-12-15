@@ -4576,16 +4576,16 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
 
 fn even_ndi_video_attempt(run: &Run, video: &Path) -> Result<(), Duration> {
     // A stand-in for NDI that somebody is always watching, which says how its pictures went out
-    // every two seconds.
-    let copy = run.start(&[("SOFTPRESENTER_PRETEND_NDI", "2")]);
+    // every two seconds. Measure this output on its own, with no operator preview or audience
+    // window drawing. The test above measures NDI beside an audience window.
+    let copy = run.start(&[("SOFTPRESENTER_PRETEND_NDI", "2"), ("SOFTPRESENTER_STOP_DRAWING_AFTER", "0")]);
     if draws_in_software(&copy) {
         say_skipped(run.name, "this computer draws in software, too slowly to time pictures by");
         copy.quit().assert_clean(run);
         return Ok(());
     }
     copy.ok(&["media", "add", &video.to_string_lossy()]);
-    copy.ok(&["screen", "add", "audience", "Stream", "on", "ndi", "Even video"]);
-    copy.ok(&["screen", "set", "Stream", "rate=59.94"]);
+    copy.ok(&["screen", "set", "Screen 1", "output=ndi:Even video", "rate=59.94"]);
     // How busy this computer is meanwhile: the longest a sleep of 5 ms takes here.
     const PROBE_SLEEP: Duration = Duration::from_millis(5);
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6616,7 +6616,10 @@ fn undo_of_an_all_songs_import_is_refused_while_a_playlist_lists_its_song() {
     copy.ok(&["redo"]);
     copy.refused(&["undo"], "Listed import is in the playlist Sunday now");
     // What came before the import can still be undone.
-    assert!(copy.ok(&["undo"]).text.contains("Earlier"));
+    let undone = copy.ok(&["undo"]);
+    assert!(undone.text.contains("Earlier"));
+    assert_eq!(undone.text, "Put the playlist Earlier back. The original change was made from the command line.");
+    assert_eq!(undone.data["by"], "from the command line");
     assert!(copy.ok(&["playlists"]).text.contains("Earlier"));
     let sunday = || copy.ok(&["playlist", "Sunday"]).data.to_string();
     assert!(copy.ok(&["songs"]).text.contains("Listed import"));
@@ -8926,6 +8929,87 @@ fn two_programs_paired(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Soc
     assert_eq!(roles, ["buttons", "control"]);
     let (buttons, editing) = (page.socket(&buttons), page.socket(&editing));
     (page, buttons, editing)
+}
+
+#[test]
+fn a_page_cannot_undo_while_a_song_is_edited_at_the_computer() {
+    const PASSWORD: &str = "a password for this test";
+    let Some(run) = Run::new("a_page_cannot_undo_while_a_song_is_edited_at_the_computer") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[
+            ("Origin", &page.origin()),
+            ("Content-Type", "application/json"),
+            ("User-Agent", "Mozilla/5.0 (iPad) Safari/604.1"),
+        ],
+        &serde_json::json!({"password": PASSWORD}).to_string(),
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let token = signed
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token");
+    let mut socket = page.socket(token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    assert_eq!(snapshot["parts"]["undo"]["editing"], false);
+
+    let change = page.command(&mut socket, 1, &["slide", "text", "River", "1", "The river runs on"]);
+    assert_eq!(change["ok"], true, "{change}");
+    for (id, command, verb) in [(2, "undo", "Undid"), (3, "redo", "Redid")] {
+        let reply = page.command(&mut socket, id, &[command]);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["data"]["by"], "from Safari on an iPad");
+        assert_eq!(reply["text"], format!("{verb} a change to River, slide 1, made from Safari on an iPad."));
+    }
+
+    copy.ok(&["timer", "new", "Countdown", "countdown", "5:00"]);
+    copy.ok(&["timer", "delete", "Countdown"]);
+    copy.ok(&["select", "River"]);
+    let wait_for_editing = |socket: &mut remote::Socket, editing: bool| {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let message = page.receive(socket).expect("the page stays connected");
+            let undo = &message["parts"]["undo"];
+            if undo["editing"] == editing {
+                return undo.clone();
+            }
+            assert!(Instant::now() < until, "no undo part with editing={editing}");
+        }
+    };
+    copy.ok(&["menu", "EditView"]);
+    let before = wait_for_editing(&mut socket, true);
+    assert_eq!(before["undo"]["what"], "the timer Countdown deleted");
+    for (id, command) in [(4, "undo"), (5, "redo")] {
+        let reply = page.command(&mut socket, id, &[command]);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(
+            reply["text"],
+            "A song is being edited at the computer; Undo there, or once the Edit view is closed."
+        );
+    }
+    assert!(!copy.ok(&["timers"]).text.contains("Countdown"));
+    assert_eq!(copy.ok(&["undo"]).text, "Took the Edit view's undo step (as Cmd-Z does there).");
+    copy.ok(&["menu", "ShowView"]);
+    let after = wait_for_editing(&mut socket, false);
+    assert_eq!(after["undo"], before["undo"]);
+    assert_eq!(after["redo"], before["redo"]);
+
+    let put_back = page.command(&mut socket, 6, &["undo"]);
+    assert_eq!(put_back["ok"], true, "{put_back}");
+    assert_eq!(put_back["data"]["by"], "from the command line");
+    assert!(copy.ok(&["timers"]).text.contains("Countdown"));
+    copy.quit().assert_clean(&run);
 }
 
 /// The media bin's file, as the copy last wrote it, once it holds what `ready` looks for.
