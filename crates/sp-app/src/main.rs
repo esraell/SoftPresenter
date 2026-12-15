@@ -82,6 +82,8 @@ mod one_copy;
 mod output;
 mod outside;
 mod pack;
+#[cfg(target_os = "linux")]
+mod planes;
 mod pptx;
 mod private_folder;
 mod pro_media;
@@ -944,8 +946,9 @@ enum AppEvent {
     /// A fetch of the videos' FFmpeg began or ended (see `ffmpeg_fetch`).
     FfmpegFetch,
     /// The system says the displays changed (macOS: a display plugged in or out, the main one
-    /// changed, a size or the arrangement changed). Only macOS sends it.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// changed, a size or the arrangement changed; a Linux box with no window system: one
+    /// plugged in or out, `planes`). Nothing else sends it.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     DisplaysChanged,
     /// A file window or question the app showed was answered (see `dialogs`).
     Dialog(dialogs::Answered),
@@ -3553,6 +3556,10 @@ struct App {
     options: Options,
     /// Wakes the event loop from other threads (the output thread, for a new live preview).
     waker: Option<LoopWaker>,
+    /// The graphics card's displays, where the screens are shown through their planes with no
+    /// window system (`planes`).
+    #[cfg(target_os = "linux")]
+    planes: Option<planes::Planes>,
     /// Song packs written or read on threads of their own report here.
     pack_tx: std::sync::mpsc::Sender<PackJob>,
     pack_rx: std::sync::mpsc::Receiver<PackJob>,
@@ -12611,8 +12618,14 @@ impl App {
         if due > Instant::now() {
             return Some(due);
         }
+        // (Where the screens are on planes the kernel says when a display comes or goes, so
+        // nothing looks on a clock: only when a display let go is to be taken again.)
+        #[cfg(target_os = "linux")]
+        let every = if self.planes.is_some() { Duration::from_secs(24 * 3600) } else { DISPLAYS_LOOK_EVERY };
+        #[cfg(not(target_os = "linux"))]
+        let every = DISPLAYS_LOOK_EVERY;
         if let Some(running) = self.running.as_mut() {
-            running.displays_look_at = Instant::now() + DISPLAYS_LOOK_EVERY;
+            running.displays_look_at = Instant::now() + every;
             // Asked afresh: a display's size or the main display can change with the same list.
             running.displays_seen = None;
         }
@@ -12758,12 +12771,25 @@ impl App {
         // out is seen at once; the rest (each display's name and size, which display the window
         // is on) costs more and is asked again only when that list changes, or after a second.
         let monitors = monitors_of(el);
-        let fresh = running
-            .displays_seen
-            .as_ref()
-            .is_some_and(|seen| seen.monitors == monitors && seen.at.elapsed() < DisplaysSeen::KEPT_FOR);
+        // On planes the displays are the graphics card's, looked at again only when the
+        // kernel has said one came or went.
+        #[cfg(target_os = "linux")]
+        let card_changed = self.planes.as_ref().map(planes::Planes::take_changed);
+        #[cfg(not(target_os = "linux"))]
+        let card_changed: Option<bool> = None;
+        let fresh = running.displays_seen.as_ref().is_some_and(|seen| match card_changed {
+            Some(changed) => !changed,
+            None => seen.monitors == monitors && seen.at.elapsed() < DisplaysSeen::KEPT_FOR,
+        });
+        let on_planes = card_changed.is_some();
         if !fresh {
             let primary = primary_of(el);
+            #[cfg(target_os = "linux")]
+            let displays = match &self.planes {
+                Some(planes) => planes.displays(),
+                None => display_list(monitors.iter().cloned(), primary.clone()),
+            };
+            #[cfg(not(target_os = "linux"))]
             let displays = display_list(monitors.iter().cloned(), primary.clone());
             // Nobody works at a screens-only copy's displays (`screens_only`): every one is a screen's.
             let operator = match running.home_window.window() {
@@ -12776,7 +12802,7 @@ impl App {
         }
         let Some(seen) = running.displays_seen.as_ref() else { return };
         let (displays, operator) = (seen.displays.clone(), seen.operator.clone());
-        if fresh {
+        if fresh && !on_planes {
             // What was seen a moment ago was used: it is looked at again once it is a second
             // old, so a change seen in the meantime (a display's size, the window moved to
             // another display) is never left until something else happens. That look is the
@@ -12865,8 +12891,11 @@ impl App {
                     }
             })
             .collect();
+        // (A display shown on through its planes is kept, black: letting it go would take the
+        // display's signal away. `planes`.)
         for ((_, place), on) in list.iter().zip(placed.iter_mut()).zip(&on_flags) {
-            if !*on && matches!(place, Placed::Fullscreen(_) | Placed::Window) {
+            let kept_black = on_planes && matches!(place, Placed::Fullscreen(_));
+            if !*on && !kept_black && matches!(place, Placed::Fullscreen(_) | Placed::Window) {
                 *place = Placed::Nothing(i18n::t("screens.status.switched_off", "Switched off").to_owned());
             }
         }
@@ -12900,6 +12929,24 @@ impl App {
         running.away = now_away;
         let Running { output, screen_windows, retired, context, device_id, home_state, .. } = running;
         let Some(output) = output.as_ref() else { return };
+        // On planes: each screen that fills a display is given it, and the rest let go. (The
+        // steps for windows below then find none to open: nothing opens one here.)
+        #[cfg(target_os = "linux")]
+        let mut look_again = false;
+        #[cfg(target_os = "linux")]
+        if let Some(planes) = self.planes.as_mut() {
+            let fills: Vec<(Uuid, &str, usize)> = list
+                .iter()
+                .zip(&placed)
+                .filter_map(|(screen, place)| match place {
+                    Placed::Fullscreen(index) => Some((screen.id, screen.name.as_str(), *index)),
+                    _ => None,
+                })
+                .collect();
+            look_again = planes.sync(&fills, output);
+            let windowed = list.iter().zip(&placed).filter(|(_, place)| matches!(place, Placed::Window));
+            planes.say_windowed(windowed.map(|(screen, _)| screen.name.as_str()));
+        }
 
         // Windows: what to do with each (see `window_plan`), then do it. A window that fills a
         // display is hidden at once when its display goes, and put back when it returns.
@@ -13153,6 +13200,12 @@ impl App {
             window.focus_window();
         }
         let Some(running) = self.running.as_mut() else { return };
+        // A display let go is free once the screens' thread has let it go: looked at again in a
+        // moment, for a screen that is to have it.
+        #[cfg(target_os = "linux")]
+        if look_again {
+            running.displays_look_at = Instant::now() + Duration::from_millis(300);
+        }
         let Running {
             output,
             ndi_sent,
@@ -13249,7 +13302,15 @@ impl App {
         }
         // Screens switched off that still send (NDI, DeckLink) are drawn black: what they send
         // while their kind is switched off.
-        let dark: Vec<Uuid> = list.iter().filter(|screen| screen.sends_while_off()).map(|screen| screen.id).collect();
+        // So are screens switched off whose display is kept (on planes).
+        let dark: Vec<Uuid> = list
+            .iter()
+            .zip(placed.iter().zip(&on_flags))
+            .filter(|(screen, (place, on))| {
+                screen.sends_while_off() || (on_planes && !**on && matches!(place, Placed::Fullscreen(_)))
+            })
+            .map(|(screen, _)| screen.id)
+            .collect();
         if dark != *dark_sent {
             output.send(OutputMsg::Dark(dark.clone()));
             output.send(OutputMsg::Redraw);
@@ -17933,18 +17994,49 @@ fn main() -> ExitCode {
             builder.with_activation_policy(ActivationPolicy::Accessory).with_activate_ignoring_other_apps(false);
         }
     }
-    let event_loop = match builder.build() {
-        Ok(event_loop) => event_loop,
-        Err(e) => {
-            let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
-            let failure = no_graphics::Failure::Other(format!("Could not start the window system: {e}"));
-            no_graphics::start_failed(&failure, quiet);
-            return ExitCode::FAILURE;
-        }
+    // A box with no window system runs a loop of its own and shows its screens through the
+    // display's planes (`planes`); where the graphics card can't be taken, the window library
+    // is tried as on any computer, and says what it can't do.
+    #[cfg(target_os = "linux")]
+    let mut on_planes = {
+        let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+        planes::wanted(options.screens_only, quiet)
+            .then(|| {
+                let (own_loop, waker) = planes::Loop::new();
+                match planes::Planes::open(waker.clone()) {
+                    Ok(planes) => Some((own_loop, waker, Some(planes))),
+                    Err(e) => {
+                        let said = format!("The screens can't be shown through the display's planes: {e}");
+                        applog::problem("start", &said);
+                        None
+                    }
+                }
+            })
+            .flatten()
     };
-    event_loop.set_control_flow(ControlFlow::Wait);
+    #[cfg(target_os = "linux")]
+    let own_waker = on_planes.as_ref().map(|(_, waker, _)| waker.clone());
+    #[cfg(not(target_os = "linux"))]
+    let own_waker: Option<LoopWaker> = None;
+    let event_loop = match &own_waker {
+        Some(_) => None,
+        None => match builder.build() {
+            Ok(event_loop) => {
+                event_loop.set_control_flow(ControlFlow::Wait);
+                Some(event_loop)
+            }
+            Err(e) => {
+                let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+                let failure = no_graphics::Failure::Other(format!("Could not start the window system: {e}"));
+                no_graphics::start_failed(&failure, quiet);
+                return ExitCode::FAILURE;
+            }
+        },
+    };
     // How every other thread wakes the loop (see `host`).
-    let waker = LoopWaker::Windows(event_loop.create_proxy());
+    let Some(waker) = own_waker.or_else(|| event_loop.as_ref().map(|el| LoopWaker::Windows(el.create_proxy()))) else {
+        return ExitCode::FAILURE;
+    };
     // A menu bar choice wakes the event loop with the item's id.
     #[cfg(target_os = "macos")]
     {
@@ -18072,6 +18164,8 @@ fn main() -> ExitCode {
     let mut app = App {
         options,
         waker: Some(waker.clone()),
+        #[cfg(target_os = "linux")]
+        planes: on_planes.as_mut().and_then(|(.., planes)| planes.take()),
         pack_tx,
         pack_rx,
         bible_tx,
@@ -18252,7 +18346,13 @@ fn main() -> ExitCode {
     // The log says when the window's thread is held up, and with what.
     stall::watch();
     app.wake_for_updates();
-    if let Err(e) = event_loop.run_app(&mut app) {
+    #[cfg(target_os = "linux")]
+    if let Some((own_loop, ..)) = on_planes {
+        own_loop.run(&mut app);
+    }
+    if let Some(event_loop) = event_loop
+        && let Err(e) = event_loop.run_app(&mut app)
+    {
         let said = format!("The window system stopped: {e}");
         if app.opened {
             applog::problem("window", &said);

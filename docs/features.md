@@ -3304,6 +3304,21 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is painted for a window that isn't there (no Program preview, thumbnails or media strip). A
   question the app would ask in a window of its own isn't asked; the log says so. See
   [cli.md](cli.md#the-screens-only-for-a-box-behind-the-tvs).
+- **Screens on the display's own planes, on a Linux box with no desktop.** Started from the
+  console or as a service, with no Wayland or X11 desktop running, a screens-only copy shows its
+  screens through the display hardware itself (the kernel's mode setting), so the box needs no
+  compositor. Each connected display is one a screen can fill, at the display's preferred mode,
+  and one plugged in or out is noticed at once. Where the slides are painted on the processor,
+  as on a Raspberry Pi, a slide goes to the display with one copy and nothing on the GPU, and a
+  dissolve or a fade through black between two slides is the display mixing two pictures at
+  each refresh. Anything the planes can't show that way (a see-through screen or a key, a fade
+  through white, two slides fading over a playing video, slides painted on the GPU) is painted
+  as for a window and then handed to the display whole, so the picture is the same; the log
+  says which, once for each reason. A screen that is switched off stays black on its display,
+  which keeps its signal. A screen set to a window, or with no display to fill, isn't shown, and
+  the log says so.
+  `SOFTPRESENTER_PLANES=off` goes back to windows. See
+  [licences/display-planes.md](licences/display-planes.md) for the libraries.
 
 <img src="images/screens.png" alt="Output, theme, layers and background controls for a screen" width="620">
 

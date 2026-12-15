@@ -1478,6 +1478,13 @@ impl crate::App {
                 return None;
             }
             let texture = textures.get(front)?;
+            // A screen shown with no texture (on a display's planes) gives its picture as it
+            // was painted: made as small as the preview's textures here, when a page asks.
+            if let Some((pixels, w, h)) = read_from.pixels() {
+                let (width, height) = (texture.width(), texture.height());
+                let pixels = crate::output::scaled_down(pixels.bytes(), (w, h), (width, height))?;
+                return Some(server::Rgba { width, height, pixels });
+            }
             let pixels = sp_render::read_pixels_gently(&device, &queue, texture, PREVIEW_READ_WITHIN).ok()?;
             Some(server::Rgba { width: texture.width(), height: texture.height(), pixels })
         })));

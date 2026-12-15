@@ -47,6 +47,9 @@ impl Host for ActiveEventLoop {
 pub(crate) enum LoopWaker {
     /// Through the window library's loop.
     Windows(EventLoopProxy<AppEvent>),
+    /// Into the app's own loop, where there is no window system (`planes`).
+    #[cfg(target_os = "linux")]
+    Channel(std::sync::mpsc::Sender<AppEvent>),
 }
 
 impl LoopWaker {
@@ -54,6 +57,8 @@ impl LoopWaker {
     pub(crate) fn send_event(&self, event: AppEvent) -> Result<(), ()> {
         match self {
             LoopWaker::Windows(proxy) => proxy.send_event(event).map_err(|_| ()),
+            #[cfg(target_os = "linux")]
+            LoopWaker::Channel(wake) => wake.send(event).map_err(|_| ()),
         }
     }
 }

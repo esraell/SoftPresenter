@@ -99,6 +99,24 @@ impl Swizzle {
     }
 }
 
+/// A whole, solid picture as the processor's painter painted it: rows of four bytes a pixel
+/// (red, green, blue, then alpha, which is solid throughout), with no padding. Copies share
+/// the one allocation.
+#[derive(Clone)]
+pub struct Pixels(Arc<vello_cpu::Pixmap>);
+
+impl Pixels {
+    pub fn bytes(&self) -> &[u8] {
+        self.0.data_as_u8_slice()
+    }
+
+    /// The allocation that holds the pixels: the same one for the same picture, by which
+    /// whoever shows it knows a picture it has already.
+    pub fn held(&self) -> Arc<dyn std::any::Any + Send + Sync> {
+        self.0.clone()
+    }
+}
+
 /// Why a picture was not painted. The texture it was to go into is left as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaintError {
@@ -884,6 +902,27 @@ impl Painter {
             on.why = Some(crate::NotDrawn::Unknown("a texture pixels cannot be sent into"));
             return None;
         }
+        let painted = self.processor_picture(scene, w, h, see_through)?;
+        queue.write_texture(
+            texture.as_image_copy(),
+            painted.bytes(),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        Some(painted)
+    }
+
+    /// The scene painted on the processor (painted ahead by the worker's thread, if it was
+    /// asked for, or else here), and counted as a picture handed over. `None` for a painter
+    /// that paints on the GPU or a scene the processor's painter cannot paint whole (the
+    /// reason is kept for [`Painter::take_left_to_gpu`]).
+    fn processor_picture(
+        &mut self,
+        scene: &Scene,
+        w: u32,
+        h: u32,
+        see_through: bool,
+    ) -> Option<Arc<crate::cpu::Painted>> {
         // The pictures whose pixels are in textures: the moving pictures made here.
         let moving = self.moving_now();
         let on = self.processor.as_mut()?;
@@ -909,12 +948,6 @@ impl Painter {
         };
         match painted {
             Ok(painted) => {
-                queue.write_texture(
-                    texture.as_image_copy(),
-                    painted.bytes(),
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                );
                 on.painted += 1;
                 Some(painted)
             }
@@ -924,6 +957,31 @@ impl Painter {
                 None
             }
         }
+    }
+
+    /// Paints a whole picture (on black) on the processor and gives its pixels, with nothing
+    /// sent to the GPU: for a screen shown with no window, through the display hardware's own
+    /// planes. `None` for a painter that paints on the GPU, or a scene the processor's painter
+    /// cannot paint whole (the reason is kept for [`Painter::take_left_to_gpu`]): it is then
+    /// painted into a texture as any picture is.
+    pub fn paint_pixels(&mut self, scene: &Scene, w: u32, h: u32) -> Option<Pixels> {
+        self.processor.as_ref()?;
+        self.paints += 1;
+        self.retire_finished();
+        let painted = self.processor_picture(scene, w, h, false)?;
+        self.forget_unused_moving_pictures(scene, false);
+        Some(Pixels(painted.pixmap().clone()))
+    }
+
+    /// The pixels of a fade's side kept whole, when it was painted on the processor: what a
+    /// screen shown on the display hardware's planes puts on a plane of its own.
+    pub fn side_pixels(&self, side: &CachedSide) -> Option<Pixels> {
+        if side.is_split() {
+            return None;
+        }
+        let id = side.picture.picture.image.data.id();
+        let kept = self.moving.iter().find(|kept| kept.image.data.id() == id)?;
+        Some(Pixels(kept.pixels.clone()?))
     }
 
     /// Call when nothing more will be drawn for a while: GPU memory that a heavy picture made
