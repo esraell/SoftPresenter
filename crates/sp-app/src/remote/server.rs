@@ -367,6 +367,9 @@ pub struct Shared {
     guard: Mutex<auth::Guard>,
     /// Counts wrong room codes: past a few, a new code is drawn and joins are refused a while.
     room_guard: Mutex<auth::RoomGuard>,
+    /// The room phone (by its id) and when it was last here: it joined, or a request of its
+    /// came. Not kept across a start: a box started anew holds for nobody until its phone is back.
+    room_last: Mutex<Option<(String, Instant)>>,
     hashing: Semaphore,
     drawing: Semaphore,
     thumbs: Mutex<ThumbCache>,
@@ -413,6 +416,7 @@ impl Shared {
             next_page: AtomicU64::new(1),
             guard: Mutex::new(auth::Guard::default()),
             room_guard: Mutex::new(auth::RoomGuard::default()),
+            room_last: Mutex::new(None),
             hashing: Semaphore::new(1),
             drawing: Semaphore::new(MOST_DRAWING),
             thumbs: Mutex::new(ThumbCache::default()),
@@ -607,6 +611,19 @@ impl Shared {
         }
     }
 
+    /// The room phone `id` is here now: it joined, a request of its came, or a page of it is
+    /// connected.
+    pub fn room_present(&self, id: &str, now: Instant) {
+        if let Ok(mut last) = self.room_last.lock() {
+            *last = Some((id.to_owned(), now));
+        }
+    }
+
+    /// When the room phone `id` was last here, since this server started.
+    pub fn room_last(&self, id: &str) -> Option<Instant> {
+        self.room_last.lock().ok()?.as_ref().filter(|(phone, _)| phone == id).map(|(_, at)| *at)
+    }
+
     /// How long a room join from `ip` is refused for, after too many wrong room codes.
     fn room_wait(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
         self.room_guard.lock().ok().and_then(|guard| guard.wait(ip, now))
@@ -659,7 +676,10 @@ impl Shared {
     /// code (the computer drew none since), so the address it opened works no more. With every
     /// device forgotten meanwhile (`wiped`), or no new code to be had, the room's code closes.
     fn spent_room(&self, code: &str, wiped: bool) {
-        let fresh = if wiped {
+        // A box that runs its screens only is held by the phone that joined: no code is drawn
+        // while it is (the app draws the next one when the hold ends), so nobody takes the
+        // room over with a code seen on the TV before.
+        let fresh = if wiped || crate::screens_only::on() {
             None
         } else {
             self.store.lock().ok().map(|store| store.wiped()).and_then(|at| auth::RoomCode::draw(at).ok())
@@ -1019,7 +1039,10 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         let store = shared.store.lock().ok()?;
         store.device_of(&token).map(|d| (d.id.clone(), d.name.clone(), d.role))
     });
-    if let Some((id, _, _)) = &device {
+    if let Some((id, _, role)) = &device {
+        if *role == Role::Room {
+            shared.room_present(id, Instant::now());
+        }
         shared.seen(id, ip);
     }
     Ok(Gate { host, ip, device })
@@ -1810,6 +1833,7 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         };
         match &kept {
             Ok(joined) => {
+                keeping.room_present(&joined.id, Instant::now());
                 keeping.spent_room(&code, false);
                 for before in &joined.replaced {
                     keeping.kick_where(|page| page.device == *before, close::TAKEN_OVER);

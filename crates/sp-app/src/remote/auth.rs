@@ -1658,9 +1658,11 @@ mod tests {
         // What isn't a code is left without a hyphen, never cut in the middle of a letter.
         assert_eq!(room_code_typed("k7m2"), "K7M2");
         assert_eq!(room_code_typed("пароль12"), "пароль12");
-        for typed in [|code: &str| code.to_lowercase(), |code: &str| code.replace('-', ""), |code: &str| {
-            format!(" {} ", code.to_lowercase().replace('-', " "))
-        }] {
+        for typed in [
+            |code: &str| code.to_lowercase(),
+            |code: &str| code.replace('-', ""),
+            |code: &str| format!(" {} ", code.to_lowercase().replace('-', " ")),
+        ] {
             let mut code = RoomCode::draw(0).expect("drawn");
             let as_typed = typed(code.code());
             assert!(code.try_code(&as_typed).is_some(), "typed another way");

@@ -584,7 +584,9 @@ fn compose(words: &WaitingWords, w: u32, h: u32, fonts: &mut Fonts, mut scene: O
         let whole = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
         scene.fill(Fill::NonZero, Affine::IDENTITY, colour(BACKGROUND), None, &whole);
         let corner = px(SHAPES_CORNER);
-        for ([x0, y0, x1, y1], fill) in [(Some(panel), PANEL), (card, CARD)].into_iter().filter_map(|(at, fill)| Some((at?, fill))) {
+        for ([x0, y0, x1, y1], fill) in
+            [(Some(panel), PANEL), (card, CARD)].into_iter().filter_map(|(at, fill)| Some((at?, fill)))
+        {
             let shape = RoundedRect::new(x0, y0, x1, y1, corner);
             scene.fill(Fill::NonZero, Affine::IDENTITY, colour(fill), None, &shape);
         }
@@ -622,9 +624,8 @@ fn compose(words: &WaitingWords, w: u32, h: u32, fonts: &mut Fonts, mut scene: O
     };
     // A small line standing on the bottom line, or over the one that does: its box's top and
     // height as fractions of the unit.
-    let standing = |part, text, y: f64, height: f64| {
-        on_panel(part, text, y, height, Stand::BaselineOn(grid.y(y + height) - lift))
-    };
+    let standing =
+        |part, text, y: f64, height: f64| on_panel(part, text, y, height, Stand::BaselineOn(grid.y(y + height) - lift));
     // A text on the card, centred on the code.
     let on_card = |part, text, y: f64, height: f64, stand| Words {
         left: grid.box_left,
@@ -1147,7 +1148,8 @@ mod tests {
                 // The mark is centred on the foot line.
                 let mark = of(WaitingPart::Mark).expect("the mark's words");
                 assert!(
-                    ((laid.slab[1] + laid.slab[3]) / 2.0 - grid.foot).abs() <= 1.0 && near(laid.slab[0], grid.text_left)
+                    ((laid.slab[1] + laid.slab[3]) / 2.0 - grid.foot).abs() <= 1.0
+                        && near(laid.slab[0], grid.text_left)
                 );
                 assert!(((mark.top + mark.bottom) / 2.0 - grid.foot).abs() <= 1.5, "{about}: {mark:?}");
             }

@@ -1558,7 +1558,7 @@ fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
     // No password is set: the code is the proof, and nothing asks for one.
     let test = start_test_with("room-join", false);
     let code = test.shared.open_room().expect("drawn");
-    assert_eq!(code.len(), 22);
+    assert_eq!(code.len(), 9);
     assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()));
     // The page the QR code opens spends nothing: a link preview fetching it twice uses nothing up.
     for _ in 0..2 {
@@ -1723,7 +1723,7 @@ fn wrong_room_codes_are_counted_by_the_guard() {
     // With no code drawn, any code is wrong, and counted.
     assert_eq!(test.join("AAAAAAAAAAAAAAAAAAAAAA").status, 403);
     let code = test.shared.open_room().expect("drawn");
-    let wrong = format!("{}{}", &code[..21], if code.ends_with('A') { 'B' } else { 'A' });
+    let wrong = format!("{}{}", &code[..8], if code.ends_with('A') { 'B' } else { 'A' });
     for _ in 0..2 {
         let answer = test.join(&wrong);
         assert_eq!(answer.status, 403, "{}", answer.text());
