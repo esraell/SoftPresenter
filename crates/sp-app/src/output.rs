@@ -3808,10 +3808,14 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     if !same {
                         output.waiting = waiting;
                         // What each window last showed is forgotten, so the change (a new code)
-                        // goes out at once. NDI and DeckLink never show it, so what they were
-                        // sent stands.
-                        for target in &mut output.targets {
-                            target.shown = None;
+                        // goes out at once; but only while the waiting screen is what they
+                        // show. With a slide up nothing is redrawn and no fade is ended: the
+                        // new one is drawn when the screens are cleared. NDI and DeckLink
+                        // never show it, so what they were sent stands.
+                        if output.shows_nothing() {
+                            for target in &mut output.targets {
+                                target.shown = None;
+                            }
                         }
                     }
                 }
