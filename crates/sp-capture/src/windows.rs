@@ -187,10 +187,13 @@ enum Kind {
 }
 
 fn kind(subtype: GUID) -> Option<Kind> {
-    match subtype {
-        MFVideoFormat_NV12 => Some(Kind::Nv12),
-        MFVideoFormat_RGB32 => Some(Kind::Rgb32),
-        _ => None,
+    // Compared, not matched: Media Foundation's names aren't upper case, which patterns lint.
+    if subtype == MFVideoFormat_NV12 {
+        Some(Kind::Nv12)
+    } else if subtype == MFVideoFormat_RGB32 {
+        Some(Kind::Rgb32)
+    } else {
+        None
     }
 }
 
