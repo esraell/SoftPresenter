@@ -1617,7 +1617,8 @@ fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
         assert_eq!(test.command(&mut phone, 1, &["go", "River Song", "2"]).await["ok"], true);
         assert_eq!(test.command(&mut phone, 2, &["next"]).await["ok"], true);
         assert_eq!(test.command(&mut phone, 3, &["clear", "slide"]).await["ok"], true);
-        // A message, a song edited, `clear` alone (all), Remote Control: refused, never sent on.
+        // A message, a song edited, one other layer cleared by itself, Remote Control: refused,
+        // never sent on.
         let room_words = |command: &str| {
             format!(
                 "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}{command}\u{201d}."
@@ -1627,17 +1628,19 @@ fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
         assert_eq!((message["ok"].clone(), message["text"].clone()), (false.into(), room_words("message").into()));
         let edit = test.command(&mut phone, 5, &["song", "rename", "River Song", "Other"]).await;
         assert_eq!((edit["ok"].clone(), edit["text"].clone()), (false.into(), room_words("song rename").into()));
-        let all = test.command(&mut phone, 6, &["clear"]).await;
-        assert_eq!((all["ok"].clone(), all["text"].clone()), (false.into(), room_words("clear").into()));
+        let media = test.command(&mut phone, 6, &["clear", "media"]).await;
+        assert_eq!((media["ok"].clone(), media["text"].clone()), (false.into(), room_words("clear media").into()));
         let remote = test.command(&mut phone, 7, &["remote", "status"]).await;
         assert_eq!(remote["ok"], false);
         let control = crate::i18n::with_language(Language::English, || {
             policy::refusal(Role::Control, &["remote".to_owned(), "status".to_owned()])
         });
         assert_eq!(remote["text"].as_str(), control.as_deref(), "refused as for any page");
+        // `clear` alone takes everything off (the owner's word, 15 Dec 2026).
+        assert_eq!(test.command(&mut phone, 8, &["clear"]).await["ok"], true);
     });
     let sent: Vec<Vec<String>> = test.fake.commands.lock().unwrap().clone();
-    let expected: Vec<Vec<String>> = [&["go", "River Song", "2"][..], &["next"], &["clear", "slide"]]
+    let expected: Vec<Vec<String>> = [&["go", "River Song", "2"][..], &["next"], &["clear", "slide"], &["clear"]]
         .iter()
         .map(|args| args.iter().map(|w| (*w).to_owned()).collect())
         .collect();
