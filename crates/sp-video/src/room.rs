@@ -1,0 +1,120 @@
+//! The memory a video's pictures are read into from FFmpeg's pipe.
+//!
+//! A picture is megabytes (a 1080p one in RGBA is 8.3 MB), and a player needs three rooms of
+//! that size: one being read into, one waiting to be shown, one just shown. Made anew for
+//! every video, they left the process's memory in pieces that were never given back (a
+//! Raspberry Pi 5 went from 168 MB to 332 MB over five videos). So the rooms a player lets go
+//! of are kept here, for the whole process, and the next video of the same size is read into
+//! them.
+//!
+//! What is kept is bounded: at most [`MOST`] rooms and [`MOST_BYTES`] bytes, of one size only
+//! (a video of another size lets the old size's rooms go).
+
+use std::ops::{Deref, DerefMut};
+use std::sync::{Mutex, PoisonError};
+
+/// How many rooms are kept between videos: a player's three, and one for a second player
+/// that starts as the first ends.
+const MOST: usize = 4;
+/// How many bytes are kept between videos.
+const MOST_BYTES: usize = 64 << 20;
+
+/// The rooms kept, all of `len` bytes.
+struct Spare {
+    len: usize,
+    rooms: Vec<Vec<u8>>,
+}
+
+impl Spare {
+    /// A kept room of `len` bytes, if there is one. Asking for another size than the one kept
+    /// lets the kept rooms go: that size is the one kept from now on.
+    fn take(&mut self, len: usize) -> Option<Vec<u8>> {
+        if self.len != len {
+            self.rooms = Vec::new();
+            self.len = len;
+        }
+        self.rooms.pop()
+    }
+
+    /// Keeps a room that was let go, when it is of the size kept and there is place for it.
+    fn keep(&mut self, room: Vec<u8>) {
+        let fits = self.rooms.len() < MOST && (self.rooms.len() + 1).saturating_mul(self.len) <= MOST_BYTES;
+        if !room.is_empty() && room.len() == self.len && fits {
+            self.rooms.push(room);
+        }
+    }
+}
+
+static SPARE: Mutex<Spare> = Mutex::new(Spare { len: 0, rooms: Vec::new() });
+
+/// Room for one picture. Let go, it is kept for the next video (see the module's notes).
+pub(crate) struct Room(Vec<u8>);
+
+impl Room {
+    /// A room of `len` bytes: one kept from a video before, or a new one. What it holds is
+    /// whatever was read into it last.
+    pub(crate) fn of(len: usize) -> Room {
+        let kept = SPARE.lock().unwrap_or_else(PoisonError::into_inner).take(len);
+        Room(kept.unwrap_or_else(|| vec![0u8; len]))
+    }
+
+    /// The bytes themselves, for whoever keeps the picture: the room is not kept here then.
+    pub(crate) fn into_bytes(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Deref for Room {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl DerefMut for Room {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        let room = std::mem::take(&mut self.0);
+        if !room.is_empty() {
+            SPARE.lock().unwrap_or_else(PoisonError::into_inner).keep(room);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rooms_let_go_are_given_to_the_next_video_of_the_same_size_and_bounded() {
+        let mut spare = Spare { len: 0, rooms: Vec::new() };
+        assert!(spare.take(8).is_none(), "nothing is kept at first");
+        // A room given back is the one handed out next: the same memory, not a new one.
+        let room = vec![7u8; 8];
+        let place = room.as_ptr();
+        spare.keep(room);
+        assert_eq!(spare.take(8).map(|room| room.as_ptr()), Some(place));
+        // No more than `MOST` are kept.
+        for _ in 0..MOST + 2 {
+            spare.keep(vec![0u8; 8]);
+        }
+        assert_eq!(spare.rooms.len(), MOST);
+        // A room of another size than the one kept is not kept; asking for another size lets
+        // the old size's rooms go.
+        spare.keep(vec![0u8; 16]);
+        assert_eq!(spare.rooms.len(), MOST);
+        assert!(spare.take(16).is_none());
+        assert!(spare.rooms.is_empty() && spare.take(8).is_none());
+        // No more bytes than `MOST_BYTES`: of rooms over half of it, one.
+        let large = MOST_BYTES / 2 + 1;
+        assert!(spare.take(large).is_none());
+        spare.keep(vec![0u8; large]);
+        spare.keep(vec![0u8; large]);
+        assert_eq!(spare.rooms.len(), 1);
+    }
+}

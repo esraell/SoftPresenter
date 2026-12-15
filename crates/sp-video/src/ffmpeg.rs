@@ -22,6 +22,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::room::Room;
 use crate::{Begin, Colours, Frame, Lending, Matrix, Planes};
 
 /// The largest picture asked of FFmpeg: the screens are 1080p.
@@ -1242,7 +1243,7 @@ pub struct Frames {
 struct Decoded {
     width: u32,
     height: u32,
-    bytes: Vec<u8>,
+    bytes: Room,
     planes: Option<Colours>,
     at: f64,
     due: Instant,
@@ -1252,7 +1253,7 @@ struct Decoded {
 #[derive(Default)]
 struct Slot {
     frame: Option<Decoded>,
-    spare: Option<Vec<u8>>,
+    spare: Option<Room>,
     /// What the picture in `spare` was, while that is the last one lent and nothing has filled
     /// its room since: its size, its colours if it is planes, and its time in the video (see
     /// `again`).
@@ -1287,9 +1288,9 @@ impl Slot {
     }
 
     /// Room for a picture of `len` bytes: a picture's that has been shown, or new.
-    fn room(&mut self, len: usize) -> Vec<u8> {
+    fn room(&mut self, len: usize) -> Room {
         self.lent = None;
-        self.spare.take().filter(|spare| spare.len() == len).unwrap_or_else(|| vec![0u8; len])
+        self.spare.take().filter(|spare| spare.len() == len).unwrap_or_else(|| Room::of(len))
     }
 }
 
@@ -1300,7 +1301,11 @@ impl Frames {
     pub fn next(&self) -> Option<Frame> {
         let decoded = self.slot.lock().ok()?.frame.take()?;
         self.pace.taken(decoded.at, decoded.due);
-        decoded.planes.is_none().then_some(Frame { width: decoded.width, height: decoded.height, rgba: decoded.bytes })
+        decoded.planes.is_none().then_some(Frame {
+            width: decoded.width,
+            height: decoded.height,
+            rgba: decoded.bytes.into_bytes(),
+        })
     }
 
     /// Lends the newest picture, as [`crate::Frames::next_with`] says; its room is then filled
@@ -1616,7 +1621,7 @@ impl Direct {
         run.threads.push(std::thread::spawn(move || {
             let mut shown: u64 = 0;
             loop {
-                let mut bytes = slot.lock().map_or_else(|_| vec![0u8; frame_len], |mut slot| slot.room(frame_len));
+                let mut bytes = slot.lock().map_or_else(|_| Room::of(frame_len), |mut slot| slot.room(frame_len));
                 if out.read_exact(&mut bytes).is_err() {
                     if shown == 0 && !stop_v.load(Ordering::Relaxed) {
                         // FFmpeg has stopped, so what it said is all read in a moment.
@@ -2425,7 +2430,7 @@ mod tests {
     fn only_a_picture_the_screens_never_had_counts_as_replaced_untaken() {
         let frames = Frames { slot: Arc::default(), pace: Arc::default() };
         let put = |at: f64| {
-            let picture = Decoded { width: 2, height: 1, bytes: vec![0; 8], planes: None, at, due: Instant::now() };
+            let picture = Decoded { width: 2, height: 1, bytes: Room::of(8), planes: None, at, due: Instant::now() };
             frames.slot.lock().unwrap().put(picture)
         };
         assert!(!put(0.0), "into an empty slot");
@@ -2443,8 +2448,8 @@ mod tests {
         let frames = Frames { slot: Arc::default(), pace: Arc::default() };
         let put = |fill: u8, at: f64| {
             let mut slot = frames.slot.lock().unwrap();
-            let bytes = slot.room(8);
-            let bytes = bytes.into_iter().map(|_| fill).collect();
+            let mut bytes = slot.room(8);
+            bytes.fill(fill);
             slot.put(Decoded { width: 2, height: 1, bytes, planes: None, at, due: Instant::now() });
         };
         let taken = || frames.next_with(|lending| lending.rows().map(|lent| lent.bytes.to_vec())).flatten();
