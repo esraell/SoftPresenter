@@ -456,8 +456,10 @@ impl Guard {
                 &mut token,
             )?;
             let state = self.clone();
+            // The view's own event for its frames takes the ordinary handler; the frame handler
+            // type is for an ICoreWebView2Frame's NavigationStarting.
             view.add_FrameNavigationStarting(
-                &FrameNavigationStartingEventHandler::create(Box::new(move |_, args| {
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let mut uri = WebString::default();
                     let go = args.Uri(&mut uri.0).is_ok() && navigation_allowed(&uri.text(), false, &state.opening);
@@ -904,7 +906,8 @@ impl Graphics {
         // SAFETY: live D3D11 and DXGI interfaces. Windows Graphics Capture uses the
         // same device from its worker, so the immediate context takes the D3D11 lock.
         let capture_device = unsafe {
-            shared.SetMultithreadProtected(true);
+            // It returns whether protection was on before; it is on from here either way.
+            let _was_protected = shared.SetMultithreadProtected(true);
             CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?
         };
         Ok(Self { device, context, capture_device })
@@ -944,9 +947,9 @@ impl Graphics {
         let pitch = mapped.RowPitch as usize;
         let bytes = if !mapped.pData.is_null() && pitch >= row {
             let mut bytes = Vec::with_capacity(row * height as usize);
-            // SAFETY: Map guarantees a readable row of pitch bytes at each row offset.
-            // Read only the pixel bytes of each row while the resource is still mapped.
             for y in 0..height as usize {
+                // SAFETY: Map guarantees a readable row of pitch bytes at each row offset.
+                // Read only the pixel bytes of each row while the resource is still mapped.
                 let source = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * pitch), row) };
                 bytes.extend_from_slice(source);
             }
