@@ -8,9 +8,8 @@
 //! drawn by [`crate::scene::draw_text_box`]), and the code's modules. Unlike a slide it is laid
 //! out for the screen's own size, not for a 16:9 slide fitted inside it.
 //!
-//! Its text is in the app's own two faces, its sans and its fixed-width one, at several weights
-//! of each: both are variable fonts, and the weight is the font's own axis. Their files are the
-//! app's ([`WaitingFaces`]); none is kept here.
+//! Every word is in the slides' own face (SoftPresenter Sans), regular or bold: the same letters
+//! on every computer, and no font is looked for.
 //!
 //! # The grid
 //!
@@ -71,15 +70,6 @@ pub const WAITING_MODULES: usize = 29;
 /// How much of a module the code's four outer corners are rounded by. Not more: a code rounded
 /// by a whole module was read less surely.
 const CODE_CORNER: f64 = 0.75;
-
-/// The files of the two faces the waiting screen is written in: the app's sans and its
-/// fixed-width face, both with a weight axis. They are the app's own data, given here so that
-/// the program holds each once.
-#[derive(Clone, Copy)]
-pub struct WaitingFaces {
-    pub sans: &'static [u8],
-    pub fixed: &'static [u8],
-}
 
 /// A square code of dark and light modules (a QR code's), row by row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,14 +138,13 @@ impl WaitingWords {
 pub struct Waiting {
     id: u64,
     words: WaitingWords,
-    faces: WaitingFaces,
     made: Mutex<Vec<((u32, u32), Scene)>>,
 }
 
 impl Waiting {
-    pub fn new(words: WaitingWords, faces: WaitingFaces) -> Waiting {
+    pub fn new(words: WaitingWords) -> Waiting {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Waiting { id: NEXT.fetch_add(1, Ordering::Relaxed), words, faces, made: Mutex::new(Vec::new()) }
+        Waiting { id: NEXT.fetch_add(1, Ordering::Relaxed), words, made: Mutex::new(Vec::new()) }
     }
 
     /// A number no other waiting screen of this run has: two pictures with the same one show
@@ -177,7 +166,7 @@ impl Waiting {
         // Only the program's own fonts: the same letters on every computer, and no font is
         // looked for.
         let mut scene = Scene::new();
-        compose(&self.words, w, h, &mut Faces::of(self.faces), Some(&mut scene));
+        compose(&self.words, w, h, &mut Fonts::bundled_only(), Some(&mut scene));
         // A screen has few sizes (its window's, the preview's); a window dragged through many
         // keeps only the last few.
         if made.len() >= 6 {
@@ -185,22 +174,6 @@ impl Waiting {
         }
         made.push(((w, h), scene.clone()));
         scene
-    }
-}
-
-/// The fonts a waiting screen is laid out with, and the names its two faces go by in them.
-struct Faces {
-    fonts: Fonts,
-    sans: String,
-    fixed: String,
-}
-
-impl Faces {
-    fn of(faces: WaitingFaces) -> Faces {
-        let (fonts, mut names) = Fonts::bundled_with(&[faces.sans, faces.fixed]);
-        let fixed = names.pop().unwrap_or_default();
-        let sans = names.pop().unwrap_or_default();
-        Faces { fonts, sans, fixed }
     }
 }
 
@@ -364,8 +337,8 @@ pub struct WaitingLaid {
 
 /// Lays the waiting screen out for a target `w` by `h` pixels, drawing nothing: where
 /// [`Waiting::scene`] draws everything.
-pub fn waiting_laid(words: &WaitingWords, faces: WaitingFaces, w: u32, h: u32) -> WaitingLaid {
-    compose(words, w, h, &mut Faces::of(faces), None)
+pub fn waiting_laid(words: &WaitingWords, w: u32, h: u32) -> WaitingLaid {
+    compose(words, w, h, &mut Fonts::bundled_only(), None)
 }
 
 /// How a text stands in its box, top to bottom.
@@ -383,13 +356,6 @@ enum Stand {
     BaselineOn(f64),
 }
 
-/// Which of the two faces a text is in.
-#[derive(Clone, Copy, PartialEq)]
-enum Face {
-    Sans,
-    Fixed,
-}
-
 /// A text to lay out: its box in pixels, its size and floor as fractions of the unit, its
 /// letter spacing as a part of its size.
 struct Words<'a> {
@@ -401,8 +367,7 @@ struct Words<'a> {
     height: f64,
     size: f64,
     floor: f64,
-    face: Face,
-    weight: u16,
+    bold: bool,
     spacing: f32,
     capitals: bool,
     centred: bool,
@@ -416,15 +381,15 @@ fn colour(c: Rgba) -> Color {
     Color::from_rgba8(c.r, c.g, c.b, c.a)
 }
 
-/// The look of a text of the waiting screen: one of its faces at a weight, from the top of its
+/// The look of a text of the waiting screen: the slides' own face, regular or bold, from the top of its
 /// box, at the size given and no other, with nothing a slide's box may add.
-fn look(faces: &Faces, words: &Words, size: f32) -> BoxStyle {
+fn look(words: &Words, size: f32) -> BoxStyle {
     BoxStyle {
         role: sp_model::Role("room".to_owned()),
         name: None,
         rect: SlideRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 },
-        font_family: if words.face == Face::Sans { faces.sans.clone() } else { faces.fixed.clone() },
-        weight: words.weight,
+        font_family: sp_model::DEFAULT_FONT_FAMILY.to_owned(),
+        weight: if words.bold { 700 } else { 400 },
         italic: false,
         size,
         min_size: size,
@@ -460,15 +425,15 @@ const STEP: f64 = 0.001;
 /// Lays a text out at its size, or at the largest size down to its floor at which it fits its
 /// box on no more lines than it may take: the layout, the size (a fraction of the unit) and
 /// whether it fits. A text of one line is never wrapped.
-fn fitted(faces: &mut Faces, words: &Words, text: &str, unit: f64) -> (Layout<Ink>, f64, bool) {
+fn fitted(fonts: &mut Fonts, words: &Words, text: &str, unit: f64) -> (Layout<Ink>, f64, bool) {
     let mut size = words.size.max(words.floor);
     loop {
         let letters = (size * unit) as f32;
-        let style = look(faces, words, letters);
+        let style = look(words, letters);
         let layout = if words.lines <= 1 {
-            lay_out_within(&mut faces.fonts, text, &[], &style, letters, None)
+            lay_out_within(fonts, text, &[], &style, letters, None)
         } else {
-            lay_out(&mut faces.fonts, text, &[], &style, letters, words.width as f32)
+            lay_out(fonts, text, &[], &style, letters, words.width as f32)
         };
         let fits = layout.len() <= words.lines.max(1)
             && f64::from(layout.height()) <= words.height + 1.0
@@ -493,7 +458,7 @@ fn capitals(layout: &Layout<Ink>, letters: f32) -> f64 {
 }
 
 /// Lays one text out and, with a scene, draws it. `None` for no words.
-fn place(scene: Option<&mut Scene>, faces: &mut Faces, words: &Words, unit: f64) -> Option<WaitingText> {
+fn place(scene: Option<&mut Scene>, fonts: &mut Fonts, words: &Words, unit: f64) -> Option<WaitingText> {
     if words.text.trim().is_empty() {
         return None;
     }
@@ -504,7 +469,7 @@ fn place(scene: Option<&mut Scene>, faces: &mut Faces, words: &Words, unit: f64)
     } else {
         words.text
     };
-    let (layout, size, fits) = fitted(faces, words, text, unit);
+    let (layout, size, fits) = fitted(fonts, words, text, unit);
     let letters = (size * unit) as f32;
     let (first, last) = (layout.lines().next()?.metrics().to_owned(), layout.lines().last()?.metrics().to_owned());
     let block = f64::from(layout.height());
@@ -550,8 +515,8 @@ fn place(scene: Option<&mut Scene>, faces: &mut Faces, words: &Words, unit: f64)
             w: (words.width + 2.0 * spare) as f32,
             h: block.max(1.0) as f32,
         };
-        let style = look(faces, words, letters);
-        draw_text_box(scene, &mut faces.fonts, Affine::IDENTITY, (text, &[]), &style, rect, 0.0, None);
+        let style = look(words, letters);
+        draw_text_box(scene, fonts, Affine::IDENTITY, (text, &[]), &style, rect, 0.0, None);
     }
     Some(laid)
 }
@@ -608,7 +573,7 @@ fn corner_modules(code: &WaitingCode, grid: &WaitingGrid) -> Vec<RoundedRect> {
 }
 
 /// Lays the whole screen out and, with a scene, draws it.
-fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: Option<&mut Scene>) -> WaitingLaid {
+fn compose(words: &WaitingWords, w: u32, h: u32, fonts: &mut Fonts, mut scene: Option<&mut Scene>) -> WaitingLaid {
     let grid = waiting_grid(w, h, words.grid_modules());
     let (wide, px) = (grid.wide, |part: f64| grid.px(part));
     let two = !matches!(words.state, WaitingState::Notice { .. });
@@ -626,7 +591,7 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
     }
     let mut texts: Vec<WaitingText> = Vec::new();
     let mut put = |scene: Option<&mut Scene>, spec: Words| -> Option<WaitingText> {
-        let laid = place(scene, faces, &spec, grid.unit);
+        let laid = place(scene, fonts, &spec, grid.unit);
         texts.extend(laid);
         laid
     };
@@ -646,8 +611,7 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
         height: px(height),
         size: 0.036,
         floor: 0.026,
-        face: Face::Sans,
-        weight: 400,
+        bold: false,
         spacing: 0.0,
         capitals: false,
         centred: false,
@@ -681,13 +645,12 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
             Stand::CapitalsOn(grid.bottom_line() + px(UNDER_CODE)),
         )
     };
-    // The small capitals of the lamp's word and of a caption, in the fixed-width face.
+    // The small capitals of the lamp's word and of a caption.
     fn capitals_on<'a>(line: f64, spec: Words<'a>) -> Words<'a> {
         Words {
             size: 0.026,
             floor: 0.02,
-            face: Face::Fixed,
-            weight: 600,
+            bold: true,
             spacing: 0.06,
             capitals: true,
             lines: 1,
@@ -740,7 +703,7 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
                 Words {
                     size: if wide { 0.046 } else { 0.04 },
                     floor: 0.03,
-                    weight: 650,
+                    bold: true,
                     spacing: -0.01,
                     ..under_code(WaitingPart::WhatToDo, what_to_do)
                 },
@@ -756,8 +719,7 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
                     width: grid.card[2] - grid.card[0] - 2.0 * card_pad,
                     size: if wide { 0.026 } else { 0.022 },
                     floor: 0.018,
-                    face: Face::Fixed,
-                    weight: 500,
+                    bold: false,
                     colour: MID,
                     ..on_card(WaitingPart::Address, address, 0.0, 0.04, Stand::Top)
                 },
@@ -796,8 +758,7 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
                 Words {
                     size: if wide { 0.13 } else { 0.105 },
                     floor: 0.09,
-                    face: Face::Fixed,
-                    weight: 700,
+                    bold: true,
                     ..on_card(WaitingPart::Figures, figures, top + size / 2.0 - 0.1, 0.2, Stand::Middle)
                 },
             );
@@ -842,7 +803,7 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
                 Words {
                     size: if wide { 0.06 } else { 0.05 },
                     floor: 0.04,
-                    weight: 650,
+                    bold: true,
                     lines,
                     line_height: 1.15,
                     ..standing(WaitingPart::Headline, headline, lines_top, headline_height)
@@ -857,9 +818,9 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
         scene.as_deref_mut(),
         Words {
             height: (grid.y(lines_top - 0.03) - grid.y(name_top)).max(1.0),
-            size: if wide { 0.1 } else { 0.07 },
+            size: if wide { 0.092 } else { 0.07 },
             floor: if wide { 0.052 } else { 0.042 },
-            weight: 700,
+            bold: true,
             spacing: -0.02,
             lines: if wide { 3 } else { 4 },
             line_height: 1.06,
@@ -888,7 +849,7 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
             height: slab_h,
             size: 0.024,
             floor: 0.024,
-            weight: 600,
+            bold: false,
             colour: FAINT,
             line_height: 1.0,
             ..on_panel(WaitingPart::Mark, MARK_WORDS, 0.0, 0.03, Stand::Middle)
@@ -900,12 +861,6 @@ fn compose(words: &WaitingWords, w: u32, h: u32, faces: &mut Faces, mut scene: O
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The app's two faces, from its own folder: only the tests read them here.
-    const FACES: WaitingFaces = WaitingFaces {
-        sans: include_bytes!("../../sp-app/fonts/InterVariable.ttf"),
-        fixed: include_bytes!("../../sp-app/fonts/JetBrainsMono[wght].ttf"),
-    };
 
     const SIZES: [(u32, u32); 4] = [(1920, 1080), (3840, 2160), (1024, 768), (1080, 1920)];
 
@@ -1113,7 +1068,7 @@ mod tests {
     fn nothing_overlaps_and_every_text_is_inside_its_shape_at_every_size_in_every_language() {
         for (w, h) in SIZES {
             for words in every_screen() {
-                let laid = waiting_laid(&words, FACES, w, h);
+                let laid = waiting_laid(&words, w, h);
                 let about = format!("{w}x{h} {:?} {}", words.name, said_of(&words.state));
                 for text in &laid.texts {
                     assert!(text.fits, "{:?} is cut at its floor: {about}", text.part);
@@ -1146,7 +1101,7 @@ mod tests {
     fn the_texts_hang_from_and_stand_on_the_grids_lines() {
         for (w, h) in SIZES {
             for words in every_screen() {
-                let laid = waiting_laid(&words, FACES, w, h);
+                let laid = waiting_laid(&words, w, h);
                 let (grid, about) = (laid.grid, format!("{w}x{h} {:?} {}", words.name, said_of(&words.state)));
                 let of = |part| laid.texts.iter().find(|text| text.part == part);
                 let near = |one: f64, other: f64| (one - other).abs() < 0.01;
@@ -1203,17 +1158,17 @@ mod tests {
     fn a_text_too_long_for_its_box_is_made_smaller_down_to_its_floor_and_wraps() {
         let said = &SAID[0];
         let name_of = |name: &str| {
-            let laid = waiting_laid(&screens(said, name).remove(0), FACES, 1920, 1080);
+            let laid = waiting_laid(&screens(said, name).remove(0), 1920, 1080);
             *laid.texts.iter().find(|text| text.part == WaitingPart::Name).expect("the name")
         };
         let short = name_of("Hall");
-        assert_eq!((short.size, short.lines), (0.1, 1));
+        assert_eq!((short.size, short.lines), (0.092, 1));
         // A name of several words wraps inside its box, on no more lines than it may take.
         let wrapped = name_of("Fellowship Hall, Lower Level (South End)");
         assert!(wrapped.lines > 1 && wrapped.lines <= 3 && wrapped.fits, "{wrapped:?}");
         // One long word can't wrap: it is made smaller until it fits, never under its floor.
         let long = name_of("Untergeschossraum");
-        assert!(long.size < 0.1 && long.size >= 0.052 && long.lines == 1 && long.fits, "{long:?}");
+        assert!(long.size < 0.092 && long.size >= 0.052 && long.lines == 1 && long.fits, "{long:?}");
         let longest = name_of("GemeinschaftsraumuntergeschossGemeinschaft");
         assert!(longest.size == 0.052 && !longest.fits, "{longest:?}");
         // All stand on the same line: the name grows upwards.
@@ -1241,10 +1196,10 @@ mod tests {
             state: ready(said, code, None),
             last_modules: WAITING_MODULES,
         };
-        let one = Waiting::new(words(code(29)), FACES);
+        let one = Waiting::new(words(code(29)));
         let mut other_code: Vec<bool> = (0..29 * 29).map(|at| at % 3 == 0).collect();
         other_code[5] = true;
-        let other = Waiting::new(words(WaitingCode::new(29, other_code).expect("a code")), FACES);
+        let other = Waiting::new(words(WaitingCode::new(29, other_code).expect("a code")));
         assert_ne!(one.id(), other.id());
         let drawn = |waiting: &Waiting| waiting.scene(640, 360).encoding().path_data.clone();
         assert_eq!(drawn(&one), drawn(&one), "the same scene again");
@@ -1266,7 +1221,8 @@ mod tests {
         };
         let (w, h) = (1920, 1080);
         let grid = waiting_grid(w, h, 29);
-        let at = painted(&Waiting::new(words, FACES), w, h);
+        let waiting = Waiting::new(words);
+        let at = painted(&waiting, w, h);
         let (left, top, m) = (grid.code_left, grid.code_top, grid.module);
         let (right, bottom) = (left + grid.code_size - 1.0, top + grid.code_size - 1.0);
         // The very corner pixels are the card's; a module in from each corner the code is dark.
@@ -1284,56 +1240,6 @@ mod tests {
         assert!(at(left + 0.8 * m, top) < 40 && at(left, top + 0.8 * m) < 40);
     }
 
-    /// Both faces are variable fonts, and a text's weight is the font's own axis: the text
-    /// layout shapes with it (heavier letters are wider in the sans) and the processor's
-    /// painter draws it (heavier letters have more ink), in both faces.
-    #[test]
-    fn a_heavier_weight_is_laid_out_and_painted_heavier_in_both_faces() {
-        let grid = waiting_grid(640, 360, 29);
-        let mut faces = Faces::of(FACES);
-        assert!(!faces.sans.is_empty() && !faces.fixed.is_empty() && faces.sans != faces.fixed);
-        let mut ink = |face: Face, weight: u16| {
-            let words = Words {
-                part: WaitingPart::Headline,
-                text: "Fellowship Hall 482",
-                left: 20.0,
-                top: 100.0,
-                width: 600.0,
-                height: 100.0,
-                size: 0.1,
-                floor: 0.1,
-                face,
-                weight,
-                spacing: 0.0,
-                capitals: false,
-                centred: false,
-                colour: INK,
-                lines: 1,
-                line_height: 1.15,
-                stand: Stand::Top,
-            };
-            let mut scene = Scene::new();
-            scene.fill(Fill::NonZero, Affine::IDENTITY, Color::BLACK, None, &Rect::new(0.0, 0.0, 640.0, 360.0));
-            let laid = place(Some(&mut scene), &mut faces, &words, grid.unit).expect("laid out");
-            let pixels = crate::ProcessorPainter::new().paint(&scene, 640, 360, false, &[]).expect("painted").to_vec();
-            let ink: u64 = pixels.chunks_exact(4).map(|pixel| u64::from(pixel[0])).sum();
-            (laid.right - laid.left, ink)
-        };
-        for face in [Face::Sans, Face::Fixed] {
-            let (light_width, light) = ink(face, 400);
-            let (heavy_width, heavy) = ink(face, 700);
-            assert!(light > 0 && heavy as f64 > light as f64 * 1.15, "painted: {light} then {heavy}");
-            if face == Face::Sans {
-                assert!(heavy_width > light_width * 1.02, "laid out: {light_width} then {heavy_width}");
-            }
-        }
-        // The weights between are their own: 650 is between 600 and 700.
-        let (_, six) = ink(Face::Sans, 600);
-        let (_, six_fifty) = ink(Face::Sans, 650);
-        let (_, seven) = ink(Face::Sans, 700);
-        assert!(six < six_fifty && six_fifty < seven, "{six} {six_fifty} {seven}");
-    }
-
     /// The way a screen draws it: as a layer under everything (`Layers::waiting`), through the
     /// same `build_layers` as a slide. Painted on the processor, the card is light and the
     /// panel dark; without it the picture is black.
@@ -1342,7 +1248,7 @@ mod tests {
         use crate::{Fonts, Layers, ProcessorPainter, build_layers};
         let attaching = |words: &WaitingWords| matches!(words.state, WaitingState::Attaching { .. });
         let words = screens(&SAID[0], "Hall").into_iter().find(attaching).expect("a screen with a card");
-        let waiting = Waiting::new(words, FACES);
+        let waiting = Waiting::new(words);
         let (mut fonts, theme) = (Fonts::bundled_only(), sp_model::Theme::builtin());
         let (w, h) = (640, 360);
         fn layers(waiting: Option<&Waiting>) -> Layers<'_> {
