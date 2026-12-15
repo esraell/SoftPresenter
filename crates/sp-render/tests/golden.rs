@@ -3934,7 +3934,18 @@ fn a_painter_on_the_processor_hands_the_gpu_finished_pictures() {
     let first = build_scene(&mut fonts, Some(&two_language_words()), &theme, w, h).scene;
     let second = build_scene(&mut fonts, Some(&slide("Another verse", Some("Другой куплет"))), &theme, w, h).scene;
     let mut alone = sp_render::ProcessorPainter::new();
-    let texture = target_texture(device, w, h);
+    // A texture pixels can be sent into, as a Raspberry Pi's are; on any other graphics a
+    // painter's target is exactly what it always was, and takes none.
+    let texture = sp_render::target_texture_for(device, w, h, true);
+    let usual = wgpu::TextureUsages::STORAGE_BINDING
+        | wgpu::TextureUsages::TEXTURE_BINDING
+        | wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC;
+    assert_eq!(sp_render::target_texture_for(device, w, h, false).usage(), usual);
+    assert_eq!(texture.usage(), usual | wgpu::TextureUsages::COPY_DST);
+    if !sp_render::slides_on_processor(&device.adapter_info()) {
+        assert_eq!(target_texture(device, w, h).usage(), usual);
+    }
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     painter.paint(device, queue, &first, &view, w, h).expect("paint");
     let shown = read_pixels(device, queue, &texture).expect("read back");
@@ -3992,7 +4003,41 @@ fn processor_paint_cost() {
     let words = two_language_words();
     let plain = build_scene(&mut fonts, Some(&words), &theme, w, h).scene;
     let over_photo = sp_render::build_layers(&mut fonts, &layers_of(&photo, &words), &theme, w, h).scene;
-    for (name, scene) in [("words", &plain), ("words over a photo", &over_photo)] {
+    // A playing video's picture with the slide kept over it: two pictures the size of the
+    // screen, the upper one clear where the slide has nothing (and a smaller video scaled up).
+    let layers = sp_render::Layers { slide: Some(&words), ..Default::default() };
+    let mut no_ground = theme.clone();
+    no_ground.background = None;
+    let over = sp_render::build_layer_parts(&mut fonts, &layers, &no_ground, w, h).over;
+    let kept = sp_render::ProcessorPainter::new().paint(&over, w, h, true, &[]).expect("painted").to_vec();
+    let image = |width: u32, height: u32, rgba: Vec<u8>| {
+        use sp_render::vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+        let data = Blob::new(std::sync::Arc::new(rgba));
+        ImageData { data, format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width, height }
+    };
+    let moving = |width: u32, height: u32| {
+        let pixels = (0..width * height).flat_map(|at| [(at % 251) as u8, (at / width) as u8, 90, 255]).collect();
+        image(width, height, pixels)
+    };
+    let kept = image(w, h, kept);
+    let laid = |video: &sp_render::vello::peniko::ImageData| {
+        use sp_render::vello::kurbo::Affine;
+        let mut scene = sp_render::vello::Scene::new();
+        scene.draw_image(video, Affine::scale(f64::from(w) / f64::from(video.width)));
+        scene.draw_image(&kept, Affine::IDENTITY);
+        scene
+    };
+    let whole = moving(w, h);
+    let (video_whole, video_small) = (laid(&whole), laid(&moving(1280, 720)));
+    let mut video_alone = sp_render::vello::Scene::new();
+    video_alone.draw_image(&whole, sp_render::vello::kurbo::Affine::IDENTITY);
+    for (name, scene) in [
+        ("words", &plain),
+        ("words over a photo", &over_photo),
+        ("a 1080p video's picture alone", &video_alone),
+        ("a 1080p video's picture under a kept slide", &video_whole),
+        ("a 720p video's picture under a kept slide", &video_small),
+    ] {
         let mut painter = sp_render::ProcessorPainter::new();
         let mut spans = Vec::new();
         for _ in 0..12 {

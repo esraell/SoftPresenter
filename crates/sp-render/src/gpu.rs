@@ -840,7 +840,25 @@ impl Painter {
 
 /// A texture the painter can draw into, that can be shown, copied to a window or read back.
 /// Sizes of zero are raised to one pixel.
+///
+/// Where slides are painted on the processor ([`slides_on_processor`](crate::slides_on_processor):
+/// a Raspberry Pi) the texture can also have pixels sent into it, which is how a finished
+/// picture gets there. Everywhere else it is exactly what it always was.
 pub fn target_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
+    target_texture_for(device, w, h, crate::slides_on_processor(&device.adapter_info()))
+}
+
+/// As [`target_texture`], saying outright whether pictures painted on the processor are to be
+/// sent into it (`on_processor`), whatever the graphics are: for a painter told to paint that
+/// way with [`Painter::paint_on_processor`], as tests do.
+pub fn target_texture_for(device: &wgpu::Device, w: u32, h: u32, on_processor: bool) -> wgpu::Texture {
+    let mut usage = wgpu::TextureUsages::STORAGE_BINDING
+        | wgpu::TextureUsages::TEXTURE_BINDING
+        | wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC;
+    if on_processor {
+        usage |= wgpu::TextureUsages::COPY_DST;
+    }
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("sp-render target"),
         size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
@@ -848,12 +866,7 @@ pub fn target_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        // (COPY_DST: a picture painted on the processor is sent into it, `paint_with_processor`.)
-        usage: wgpu::TextureUsages::STORAGE_BINDING
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST,
+        usage,
         view_formats: &[],
     })
 }
