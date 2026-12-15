@@ -221,6 +221,31 @@ const WAYS: &[Way] = &[
         Nothing,
         "if (!window.RTCPeerConnection) return skip('no RTCPeerConnection'); rtc({urls:'turn:$P', username:'u', credential:'p'})",
     ),
+    // A page may take WebRTC from a frame whose document no script of the app's has seen.
+    way(
+        "WebRTC STUN from a new frame (UDP)",
+        Udp,
+        Nothing,
+        "const w = add('iframe', {}).contentWindow; if (!w.RTCPeerConnection) return skip('no RTCPeerConnection in a new frame'); rtc({urls:'stun:$P'}, w)",
+    ),
+    way(
+        "WebRTC STUN from a srcdoc frame (UDP)",
+        Udp,
+        Nothing,
+        r#"add('iframe', {srcdoc:'<script>if (window.RTCPeerConnection) parent.rtc({urls:"stun:$P"}, window); else parent.note("skip WebRTC STUN from a srcdoc frame (UDP): no RTCPeerConnection there")<\/script>'})"#,
+    ),
+    way(
+        "WebRTC STUN from a blob: frame (UDP)",
+        Udp,
+        Nothing,
+        r#"add('iframe', {src:URL.createObjectURL(new Blob(['<script>if (window.RTCPeerConnection) parent.rtc({urls:"stun:$P"}, window); else parent.note("skip WebRTC STUN from a blob: frame (UDP): no RTCPeerConnection there")<\/script>'], {type:'text/html'}))})"#,
+    ),
+    way(
+        "WebRTC STUN from a data: frame (UDP)",
+        Udp,
+        Nothing,
+        r#"add('iframe', {src:'data:text/html,'+encodeURIComponent('<script>try { const pc = new RTCPeerConnection({iceServers:[{urls:"stun:$P"}]}); pc.createDataChannel("x"); pc.createOffer().then(o => pc.setLocalDescription(o)); window.k = pc; } catch (e) {}<\/script>')})"#,
+    ),
     way(
         "WebRTC TURN (TCP)",
         Http,
@@ -281,7 +306,7 @@ var nc = (u, init) => fetch(u, Object.assign({mode:'no-cors'}, init || {})).then
 var add = (tag, props, parent) => { const e = document.createElement(tag); for (const k in props) e.setAttribute(k, props[k]); (parent || document.body || document.documentElement).appendChild(e); return e; };
 var code = text => URL.createObjectURL(new Blob([text], {type:'text/javascript'}));
 var redir = u => SITE + '/redir?to=' + encodeURIComponent(u);
-var rtc = server => { const pc = new RTCPeerConnection({iceServers:[server]}); pc.createDataChannel('x'); pc.createOffer().then(o => pc.setLocalDescription(o)).catch(e => note('rtc '+e)); keep(pc); };
+var rtc = (server, w) => { const pc = new (w || window).RTCPeerConnection({iceServers:[server]}); pc.createDataChannel('x'); pc.createOffer().then(o => pc.setLocalDescription(o)).catch(e => note('rtc '+e)); keep(pc); };
 var serviceWorker = (mode, u, n) => {
   if (!navigator.serviceWorker) return skip('no serviceWorker');
   navigator.serviceWorker.register('/sw.js?mode='+mode+'&u='+encodeURIComponent(u), {scope:'/sw'+n+'/'}).then(reg => {
@@ -1033,6 +1058,8 @@ fn main() {
                   time('notification', () => { if (window.Notification) { Notification.requestPermission(); new Notification('x'); } });
                   time('camera', () => { if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia({video:true}).catch(() => {}); });
                   time('location', () => { if (navigator.geolocation) navigator.geolocation.getCurrentPosition(() => {}, () => {}); });
+                  time('screen share', () => { if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) navigator.mediaDevices.getDisplayMedia({video:true}).catch(() => {}); });
+                  time('file picker', () => { if (window.showOpenFilePicker) showOpenFilePicker().catch(() => {}); });
                   return 'asked'; })()"#
                     .replace("ONLY", &format!("{:?}", only_dialog.as_deref().unwrap_or_default())),
             );
@@ -1043,7 +1070,7 @@ fn main() {
             ask(
                 &page,
                 if print {
-                    "setTimeout(() => { const at = Date.now(); window.print(); window.__notes.push('print returned after '+(Date.now()-at)+' ms'); }, 10); 'asked'"
+                    "setTimeout(() => { const at = Date.now(); window.print(); window.__notes.push('print returned after '+(Date.now()-at)+' ms'); const f = document.body.appendChild(document.createElement('iframe')); const then = Date.now(); f.contentWindow.print(); window.__notes.push('print from a new frame returned after '+(Date.now()-then)+' ms'); }, 10); 'asked'"
                 } else {
                     "'skipped'"
                 },
@@ -1051,8 +1078,16 @@ fn main() {
             pump_for(4.0, Some(&page));
             let after_print = notes(&page);
             let answer = (!before_print.is_empty() || only_dialog.is_some()).then(|| {
-                let printed = after_print.iter().find(|note| note.starts_with("print")).cloned();
-                format!("{}; {}", before_print.join(", "), printed.unwrap_or_else(|| "print didn't return".to_owned()))
+                let printed: Vec<String> =
+                    after_print.iter().filter(|note| note.starts_with("print")).cloned().collect();
+                let printed = if !print {
+                    "print not asked".to_owned()
+                } else if printed.is_empty() {
+                    "print didn't return".to_owned()
+                } else {
+                    printed.join(", ")
+                };
+                format!("{}; {printed}", before_print.join(", "))
             });
             let waited = ms().saturating_sub(began);
             log("scene", &format!("dialogs: {answer:?} ({waited} ms)"));
@@ -1062,7 +1097,9 @@ fn main() {
             let new_windows: Vec<String> = Vec::new();
             close(page);
             let returned = answer.is_some();
-            let ok = returned && new_windows.is_empty();
+            // Both prints (the page's and a new frame's) must return, as every other call does.
+            let printed = !print || after_print.iter().filter(|note| note.starts_with("print")).count() == 2;
+            let ok = returned && printed && new_windows.is_empty();
             lines.push(format!(
                 "dialogs: {}; the main thread was never held; new windows: {}: {}",
                 answer.as_deref().unwrap_or("the page's calls didn't answer"),
