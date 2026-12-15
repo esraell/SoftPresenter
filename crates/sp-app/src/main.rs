@@ -94,10 +94,12 @@ mod renamed;
 mod repaints;
 mod report_request;
 mod reports;
+mod room_screen;
 mod running;
 mod samples;
 mod screen_cli;
 mod screens;
+mod screens_only;
 mod secrets;
 mod service;
 mod service_cli;
@@ -178,6 +180,9 @@ With no songs, a sample song is loaded. Pictures can also be dropped onto the wi
 Options:
   --list-displays        Print the connected displays and quit
   --output-display N     Put the output fullscreen on display N
+  --screens-only         Open the screens only, with no window of SoftPresenter's own,
+                         for a box behind a room's TVs run from a phone (Remote
+                         Control) or the command line: every display is the screens'
   --capture-home FILE    For testing: go to the third slide, save a picture of the
                          home window to FILE (PNG) and quit
   -h, --help             Show this help
@@ -191,11 +196,19 @@ struct Options {
     list_displays: bool,
     output_display: Option<usize>,
     capture_home: Option<PathBuf>,
+    /// `--screens-only`: no operator's window, only the screens (see `screens_only`).
+    screens_only: bool,
     paths: Vec<PathBuf>,
 }
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
-    let mut options = Options { list_displays: false, output_display: None, capture_home: None, paths: Vec::new() };
+    let mut options = Options {
+        list_displays: false,
+        output_display: None,
+        capture_home: None,
+        screens_only: false,
+        paths: Vec::new(),
+    };
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -210,11 +223,16 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Options>, Str
             "--capture-home" => {
                 options.capture_home = Some(PathBuf::from(args.next().ok_or("--capture-home needs a file name")?));
             }
+            "--screens-only" => options.screens_only = true,
             other if other.starts_with("--") => {
                 return Err(format!("Unknown option {other}; try --help."));
             }
             path => options.paths.push(PathBuf::from(path)),
         }
+    }
+    if options.screens_only && options.capture_home.is_some() {
+        return Err("--capture-home saves a picture of SoftPresenter's own window, which --screens-only doesn't open."
+            .to_owned());
     }
     Ok(Some(options))
 }
@@ -2713,6 +2731,16 @@ fn log_late_placements(displays: &[DisplayInfo]) {
     });
 }
 
+/// Whether slides are painted on the processor (`sp_render::slides_on_processor`), known once
+/// the graphics are chosen.
+static SLIDES_ON_PROCESSOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// How the video behind the slide lends its pictures: as planes the GPU turns into colours,
+/// or, where slides are painted on the processor, as rows, which that painter draws from.
+fn lend_behind() -> sp_video::Lend {
+    if SLIDES_ON_PROCESSOR.get().copied().unwrap_or(false) { sp_video::Lend::Rows } else { sp_video::Lend::Planes }
+}
+
 /// The program file this copy started from, as it was then (its size and time written).
 static STARTED_FROM: std::sync::OnceLock<Option<(PathBuf, u64, std::time::SystemTime)>> = std::sync::OnceLock::new();
 
@@ -2946,6 +2974,10 @@ pub(crate) fn display_list(
     monitors: impl Iterator<Item = winit::monitor::MonitorHandle>,
     primary: Option<winit::monitor::MonitorHandle>,
 ) -> Vec<DisplayInfo> {
+    // With the screens only there is no operator, so no display is kept for one: on a Mac or
+    // Windows the main display would otherwise get no screen, and a box with one display shows
+    // nothing (as on Linux under cage, where no display is the main one).
+    let primary = primary.filter(|_| !screens_only::on());
     // On a Mac by display id; on Windows by device name, which is the window library's name for
     // the display; on Linux by the connector the window system names ("DP-1", "None-2").
     #[cfg(target_os = "macos")]
@@ -3008,6 +3040,8 @@ fn display_facts(
     monitors: &[winit::monitor::MonitorHandle],
     primary: Option<&winit::monitor::MonitorHandle>,
 ) -> Vec<displays::DisplayFacts> {
+    // As in `display_list`: with the screens only, no display is the operator's.
+    let primary = primary.filter(|_| !screens_only::on());
     monitors
         .iter()
         .map(|m| {
@@ -3251,6 +3285,15 @@ fn paint_ui(
 }
 
 /// Everything that exists once the windows are open.
+/// The operator's window's own parts, which a screens-only copy has none of: its surface, how
+/// that is set up (see `surface_setup`), and what the interface toolkit keeps of the window (its
+/// input, and the clipboard, which on a Wayland desktop has a thread of its own).
+struct HomeParts {
+    surface: wgpu::Surface<'static>,
+    set_up: surface_setup::SetUp,
+    egui_state: egui_winit::State,
+}
+
 struct Running {
     /// Listening for files dragged onto the operator's window on a Wayland desktop. This must
     /// stay the first field: fields are dropped in order, and the listening has to stop before
@@ -3258,11 +3301,12 @@ struct Running {
     /// window is gone that address may be given to another surface (another window's, say),
     /// which would then take drops meant for no one.
     file_drops: file_drop::Listening,
+    /// The operator's window; a screens-only copy has none (`screens_only`).
     home_window: repaints::HomeWindow,
     home_occluded: bool,
-    home_surface: wgpu::Surface<'static>,
-    /// How the home window's surface is set up (see `surface_setup`).
-    home_set_up: surface_setup::SetUp,
+    /// The operator's window's surface and what the interface toolkit keeps of it: none where
+    /// there is no window.
+    home_parts: Option<HomeParts>,
     /// A new size for the home window while its edge is being dragged, and when it last changed.
     /// Setting a window's drawing surface to a new size waits for everything the GPU is doing,
     /// the screens' pictures included, so it is done once the size has settled, never on each
@@ -3308,7 +3352,6 @@ struct Running {
     capture_look_opened: bool,
     gpu: Gpu,
     egui_ctx: egui::Context,
-    egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
     thumbs: Thumbs,
     preview: Option<egui::TextureId>,
@@ -3378,8 +3421,10 @@ struct Running {
 }
 
 impl Running {
+    /// Whether the operator's window shows its pictures: never in a screens-only copy, which
+    /// has no window.
     fn home_picture_visible(&self) -> bool {
-        !self.home_occluded && self.home_window.is_minimized() != Some(true)
+        !self.home_occluded && self.home_window.window().is_some_and(|window| window.is_minimized() != Some(true))
     }
 }
 
@@ -3561,10 +3606,20 @@ struct ScreenWindow {
 
 impl ScreenWindow {
     /// True when the window has the X: shown, and filling a display (or, with the testing aid,
-    /// in an ordinary window).
+    /// in an ordinary window). Never in a screens-only copy: nobody is at its displays with a
+    /// pointer, and the box's screens are switched off from a phone.
     fn has_close_button(&self) -> bool {
-        !self.hidden && close_button::has_close_button(&self.placed, close_button::in_windows_too())
+        !self.hidden
+            && !screens_only::on()
+            && close_button::has_close_button(&self.placed, close_button::in_windows_too())
     }
+}
+
+/// Whether the pointer shows over a screen's window placed so: only over one in an ordinary
+/// window (one that fills a display hides it), and never in a screens-only copy, whose displays
+/// are the audience's only.
+fn pointer_shown(placed: &Placed) -> bool {
+    !screens_only::on() && !matches!(placed, Placed::Fullscreen(_))
 }
 
 struct App {
@@ -3670,6 +3725,8 @@ struct App {
     /// The backdrop the screens' thread was last told to draw, with its Size: none while none
     /// is set, or while its picture is being read or is missing.
     backdrop_sent: Option<(Uuid, sp_model::ImageFit)>,
+    /// A screens-only copy's waiting screen, as the screens' thread was last told (`room_screen`).
+    room_screen: room_screen::Kept,
     /// When the bin's small copies started being read at the start, and how many there are,
     /// until they all have been (for the log).
     bin_started: Option<(Instant, usize)>,
@@ -3930,33 +3987,26 @@ impl App {
         if !cfg!(windows) {
             return;
         }
-        let Some(id) = self.running.as_ref().map(|running| running.home_window.id()) else { return };
+        let Some(id) = self.running.as_ref().and_then(|running| running.home_window.window()).map(|window| window.id())
+        else {
+            return;
+        };
         self.window_event(el, id, WindowEvent::RedrawRequested);
-        if let Some(running) = self.running.as_ref() {
-            running.home_window.set_visible(true);
+        if let Some(running) = self.running.as_ref()
+            && let Some(window) = running.home_window.window()
+        {
+            window.set_visible(true);
             running.home_window.request_redraw();
         }
     }
 
-    fn start(&mut self, el: &ActiveEventLoop) -> Result<Option<Running>, String> {
-        // Keep an output window separate from the operator's window on macOS.
-        #[cfg(target_os = "macos")]
-        {
-            use winit::platform::macos::ActiveEventLoopExtMacOS;
-            el.set_allows_automatic_window_tabbing(false);
-        }
-        start_steps::mark("event loop started");
-        let monitors: Vec<_> = el.available_monitors().collect();
-        let displays = display_list(monitors.iter().cloned(), el.primary_monitor());
-        start_steps::mark("displays listed");
-        if self.options.list_displays {
-            for d in &displays {
-                let main = if d.main { " (main display)" } else { "" };
-                println!("display {}: {} {}x{} at {},{}{main}", d.index, d.name, d.w, d.h, d.x, d.y);
-            }
-            return Ok(None);
-        }
-
+    /// Opens the operator's window, inside the work area of the display it opens on, and says
+    /// in the log where it went.
+    fn open_home_window(
+        &self,
+        el: &ActiveEventLoop,
+        monitors: &[winit::monitor::MonitorHandle],
+    ) -> Result<Arc<Window>, String> {
         // Testing aid: open the window at another size, such as 1100x700.
         let (width, height) = testing_aids::var("SOFTPRESENTER_WINDOW_SIZE")
             .and_then(|size| {
@@ -4030,6 +4080,49 @@ impl App {
         if !win32_handle(&home_window).is_some_and(sp_winapi::on_session_end) {
             applog::problem("quit", "could not listen for Windows ending the session: a log-off may not save first");
         }
+        // The frame is known now: if the guess at it left the window off the work area, move it.
+        if let (Some(work), Ok(at)) = (work, home_window.outer_position()) {
+            let size = home_window.outer_size();
+            let put = displays::place_home_window((size.width, size.height), Some((at.x, at.y)), work, &[work]);
+            if (put.x, put.y) != (at.x, at.y) {
+                home_window.set_outer_position(winit::dpi::PhysicalPosition::new(put.x, put.y));
+            }
+            let (w, h) = (size.width, size.height);
+            applog::event(
+                "window",
+                &format!(
+                    "home window {w}x{h} at {},{} (asked for {},{}); work area {}x{} at {},{}",
+                    at.x, at.y, put.x, put.y, work.w, work.h, work.x, work.y
+                ),
+            );
+        }
+        Ok(home_window)
+    }
+
+    fn start(&mut self, el: &ActiveEventLoop) -> Result<Option<Running>, String> {
+        // Keep an output window separate from the operator's window on macOS.
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::ActiveEventLoopExtMacOS;
+            el.set_allows_automatic_window_tabbing(false);
+        }
+        start_steps::mark("event loop started");
+        let monitors: Vec<_> = el.available_monitors().collect();
+        let displays = display_list(monitors.iter().cloned(), el.primary_monitor());
+        start_steps::mark("displays listed");
+        if self.options.list_displays {
+            for d in &displays {
+                let main = if d.main { " (main display)" } else { "" };
+                println!("display {}: {} {}x{} at {},{}{main}", d.index, d.name, d.w, d.h, d.x, d.y);
+            }
+            return Ok(None);
+        }
+
+        // A screens-only copy opens no window of its own (`screens_only`): only the screens'.
+        let home_window = if screens_only::on() { None } else { Some(self.open_home_window(el, &monitors)?) };
+        if home_window.is_none() {
+            applog::event("start", "screens only: no window of SoftPresenter's own, only the screens");
+        }
         applog::event("start", &format!("steps: {}", start_steps::said()));
         // Where the videos' FFmpeg is, or where it was looked for: a tester's copy said FFmpeg
         // wasn't on the computer, from a folder the log couldn't name.
@@ -4048,23 +4141,11 @@ impl App {
                 );
             }
         }
-        // The frame is known now: if the guess at it left the window off the work area, move it.
-        if let (Some(work), Ok(at)) = (work, home_window.outer_position()) {
-            let size = home_window.outer_size();
-            let put = displays::place_home_window((size.width, size.height), Some((at.x, at.y)), work, &[work]);
-            if (put.x, put.y) != (at.x, at.y) {
-                home_window.set_outer_position(winit::dpi::PhysicalPosition::new(put.x, put.y));
-            }
-            let (w, h) = (size.width, size.height);
-            applog::event(
-                "window",
-                &format!(
-                    "home window {w}x{h} at {},{} (asked for {},{}); work area {}x{} at {},{}",
-                    at.x, at.y, put.x, put.y, work.w, work.h, work.x, work.y
-                ),
-            );
-        }
-        let operator = operator_displays(&monitors, home_window.current_monitor(), el.primary_monitor());
+        // Nobody works at a screens-only copy's displays: every one is a screen's.
+        let operator = match &home_window {
+            Some(window) => operator_displays(&monitors, window.current_monitor(), el.primary_monitor()),
+            None => displays::NO_OPERATOR.to_vec(),
+        };
 
         // A display asked for on the command line must exist. The screens' windows are opened
         // once the app has started.
@@ -4081,9 +4162,15 @@ impl App {
         // are started with the app, and OpenGL when neither has a real GPU that makes a device
         // (a PC whose graphics have only an OpenGL driver). A surface belongs to the instance
         // it was made from, so the context makes it, again where it starts OpenGL.
-        let made = context
-            .device_for_window(|instance| instance.create_surface(home_window.clone()))
-            .map_err(|e| format!("Could not draw to the home window: {e}"))?;
+        // A screens-only copy has no window: its device is made for no surface, and the screens'
+        // windows are drawn with it as the operator's would be.
+        let made = match &home_window {
+            Some(home_window) => context
+                .device_for_window(|instance| instance.create_surface(home_window.clone()))
+                .map_err(|e| format!("Could not draw to the home window: {e}"))?
+                .map(|(surface, id)| (Some(surface), id)),
+            None => pollster::block_on(context.device(None)).map(|id| (None, id)),
+        };
         if context.later_started {
             let why = if context.refused.is_empty() { "none listed".to_owned() } else { context.refused.join("; ") };
             // Not under "gpu": the first line there names the graphics chosen, and is read so.
@@ -4117,19 +4204,24 @@ impl App {
         // Which graphics the app drew with, for the log of a computer that draws slowly: and
         // whether the painters take the early stages of every picture off them
         // (`sp_render::early_stages_on_processor`): Windows' software graphics, or an Intel
-        // Mac's.
+        // Mac's. Or whether they paint every slide on the processor and hand the graphics only
+        // the finished picture (`sp_render::slides_on_processor`): a Raspberry Pi's.
         let chosen = handle.adapter().get_info();
-        let stages = if !sp_render::early_stages_on_processor(&chosen) {
+        let _ = SLIDES_ON_PROCESSOR.set(sp_render::slides_on_processor(&chosen));
+        let stages = if sp_render::slides_on_processor(&chosen) {
+            "; slides are painted on the processor"
+        } else if !sp_render::early_stages_on_processor(&chosen) {
             ""
         } else if chosen.backend == wgpu::Backend::Metal {
             "; an Intel Mac's graphics: pictures are worked out on the processor and filled in by the GPU"
         } else {
             "; software graphics: pictures are worked out on the processor"
         };
+        let limits_pass = if handle.lowered_limits { "second pass, lowered limits" } else { "first pass, full limits" };
         applog::event(
             "gpu",
             &format!(
-                "{} ({:?}, {:?}, driver {} {}; memory {}{stages})",
+                "{} ({:?}, {:?}, driver {} {}; memory {}; {limits_pass}{stages})",
                 chosen.name,
                 chosen.backend,
                 chosen.device_type,
@@ -4184,14 +4276,19 @@ impl App {
                 );
             }
         });
-        let home_format = {
-            let size = home_window.inner_size();
-            surface_format(
-                &home_surface,
-                handle.adapter(),
-                ("gpu", "the operator's window"),
-                (size.width, size.height),
-            )?
+        let home_format = match (&home_surface, &home_window) {
+            (Some(home_surface), Some(home_window)) => {
+                let size = home_window.inner_size();
+                surface_format(
+                    home_surface,
+                    handle.adapter(),
+                    ("gpu", "the operator's window"),
+                    (size.width, size.height),
+                )?
+            }
+            // No window: the interface toolkit's painter, which then draws nothing, takes the
+            // usual window format.
+            _ => wgpu::TextureFormat::Bgra8Unorm,
         };
 
         let waker: Option<output::Waker> = self.waker.clone().map(|proxy| {
@@ -4206,38 +4303,45 @@ impl App {
         let output = OutputHandle::spawn(gpu.device.clone(), gpu.queue.clone(), self.theme.clone(), waker)?;
         start_steps::mark("screens' thread started");
 
-        let size = home_window.inner_size();
-        // Testing aid: SOFTPRESENTER_SURFACE_RACE (see `surface_setup::race_aid_asked`).
-        let (width, height) = surface_setup::race_aid_start((size.width, size.height));
-        let size = winit::dpi::PhysicalSize::new(width, height);
-        let home_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: home_format,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-            desired_maximum_frame_latency: 2,
-            alpha_mode: wgpu::CompositeAlphaMode::Auto,
-            view_formats: vec![],
-        };
-        let longest_side = gpu.device.limits().max_texture_dimension_2d;
-        let home_set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
-            surface_setup::set_up(&gpu.device, &home_surface, config)
-        });
-        start_steps::mark("window's surface configured");
-
         let egui_ctx = egui::Context::default();
         studio::apply_style(&egui_ctx);
         repaints::watch(&egui_ctx);
-        let egui_state = egui_winit::State::new(
-            egui_ctx.clone(),
-            egui::ViewportId::ROOT,
-            &home_window,
-            Some(home_window.scale_factor() as f32),
-            None,
-            Some(gpu.device.limits().max_texture_dimension_2d as usize),
-        );
+        // The window's surface, set up, and what the interface toolkit keeps of the window (its
+        // input, its clipboard): none for a screens-only copy.
+        let home_parts = match (home_surface, &home_window) {
+            (Some(surface), Some(home_window)) => {
+                let size = home_window.inner_size();
+                // Testing aid: SOFTPRESENTER_SURFACE_RACE (see `surface_setup::race_aid_asked`).
+                let (width, height) = surface_setup::race_aid_start((size.width, size.height));
+                let size = winit::dpi::PhysicalSize::new(width, height);
+                let home_config = wgpu::SurfaceConfiguration {
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    format: home_format,
+                    width: size.width.max(1),
+                    height: size.height.max(1),
+                    present_mode: wgpu::PresentMode::AutoVsync,
+                    color_space: wgpu::SurfaceColorSpace::Auto,
+                    desired_maximum_frame_latency: 2,
+                    alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                    view_formats: vec![],
+                };
+                let longest_side = gpu.device.limits().max_texture_dimension_2d;
+                let set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
+                    surface_setup::set_up(&gpu.device, &surface, config)
+                });
+                start_steps::mark("window's surface configured");
+                let egui_state = egui_winit::State::new(
+                    egui_ctx.clone(),
+                    egui::ViewportId::ROOT,
+                    home_window,
+                    Some(home_window.scale_factor() as f32),
+                    None,
+                    Some(gpu.device.limits().max_texture_dimension_2d as usize),
+                );
+                Some(HomeParts { surface, set_up, egui_state })
+            }
+            _ => None,
+        };
         let mut egui_renderer =
             egui_wgpu::Renderer::new(&gpu.device, home_format, egui_wgpu::RendererOptions::default());
         start_steps::mark("window's painter ready");
@@ -4257,7 +4361,11 @@ impl App {
             }
         };
         start_steps::mark("thumbnails' painter ready");
-        let (preview, _) = thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &self.theme, None);
+        // (No Program preview is painted where there is no window to show it in.)
+        let preview = match home_parts {
+            Some(_) => thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &self.theme, None).0,
+            None => None,
+        };
         start_steps::mark("first preview painted");
         // The live preview: two small textures the output thread draws the audience picture
         // into, turn about, for the Program preview to show what the screens show, and two more
@@ -4281,11 +4389,12 @@ impl App {
         self.unread.extend(unread);
         clock.form(false);
         Ok(Some(Running {
-            file_drops: file_drop::Listening::start(&home_window, self.waker.clone()),
-            home_window: repaints::HomeWindow::new(home_window),
+            file_drops: home_window.as_ref().map_or_else(file_drop::Listening::default, |window| {
+                file_drop::Listening::start(window, self.waker.clone())
+            }),
+            home_window: home_window.map_or_else(repaints::HomeWindow::none, repaints::HomeWindow::new),
             home_occluded: false,
-            home_surface,
-            home_set_up,
+            home_parts,
             home_resize: None,
             home_resize_held_back: false,
             screen_windows: Vec::new(),
@@ -4317,7 +4426,6 @@ impl App {
             capture_look_opened: false,
             gpu,
             egui_ctx,
-            egui_state,
             egui_renderer,
             thumbs,
             preview,
@@ -5358,7 +5466,7 @@ impl App {
         // and the system's player reads its file on a thread of its own (which the system has
         // kept waiting for minutes); each says in the log how long it took (`tick_video`).
         let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-        match sp_video::Player::open(&item.path, sp_video::Lend::Planes, begin) {
+        match sp_video::Player::open(&item.path, lend_behind(), begin) {
             Ok(mut player) => {
                 let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
@@ -6645,7 +6753,7 @@ impl App {
                 let quiet = self.quiet();
                 let running = self.running.as_mut()?;
                 let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-                match sp_video::Player::open_with_ffmpeg(&item.path, sp_video::Lend::Planes, begin) {
+                match sp_video::Player::open_with_ffmpeg(&item.path, lend_behind(), begin) {
                     Ok(mut fallback) => {
                         applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
                         let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);
@@ -7624,6 +7732,10 @@ impl App {
     /// Redraws the Program preview: what the audience sees, or what the stage sees. `fade` lets
     /// it fade from the last picture as the screens do; a clock's tick doesn't fade.
     fn refresh_preview(&mut self, fade: bool) {
+        // A screens-only copy has no window to show it in: nothing is painted for it.
+        if screens_only::on() {
+            return;
+        }
         let media_fit = self.live_media_fit();
         let end_mark = self.end_mark_now();
         // The preview shows a screen that shows slides: without announcements a slide took off.
@@ -7698,6 +7810,7 @@ impl App {
             mask: [0.0; 4],
             ndi_media: self.ndi_media_on_screens.as_deref().filter(|_| self.show.output_enabled()),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
+            waiting: None,
         };
         running.stage_preview_at = Instant::now();
         running.preview_shows_stage = state.preview_stage;
@@ -7725,6 +7838,7 @@ impl App {
                 mask: [0.0; 4],
                 ndi_media: None,
                 announcement: None,
+                waiting: None,
             };
             // A picture of an audience screen in the layout shows what the audience preview
             // shows, as the stage screens show that screen's own picture.
@@ -7791,10 +7905,9 @@ impl App {
     /// handling of it; that is still looked at then, in case the event can't be sent.
     fn file_dropped(&mut self, path: PathBuf) {
         if self.dropped.is_empty() {
-            self.drop_pointer = self
-                .running
-                .as_ref()
-                .and_then(|running| file_drop_pointer(&running.home_window, &running.egui_ctx, &running.file_drops));
+            self.drop_pointer = self.running.as_ref().and_then(|running| {
+                file_drop_pointer(running.home_window.window()?, &running.egui_ctx, &running.file_drops)
+            });
             self.drop_came = Some((Instant::now(), chrono::Local::now()));
             if let Some(waker) = &self.waker {
                 let _ = waker.send_event(AppEvent::FilesDropped);
@@ -12821,7 +12934,7 @@ impl App {
                         applog::event("screens", &format!("{}: the close button shows on its window", have.name));
                     }
                     (true, false) => {
-                        have.window.set_cursor_visible(!matches!(have.placed, Placed::Fullscreen(_)));
+                        have.window.set_cursor_visible(pointer_shown(&have.placed));
                         applog::event("screens", &format!("{}: the close button has gone", have.name));
                     }
                     _ => {}
@@ -12889,7 +13002,11 @@ impl App {
             .is_some_and(|seen| seen.monitors == monitors && seen.at.elapsed() < DisplaysSeen::KEPT_FOR);
         if !fresh {
             let displays = display_list(monitors.iter().cloned(), el.primary_monitor());
-            let operator = operator_displays(&monitors, running.home_window.current_monitor(), el.primary_monitor());
+            // Nobody works at a screens-only copy's displays (`screens_only`): every one is a screen's.
+            let operator = match running.home_window.window() {
+                Some(window) => operator_displays(&monitors, window.current_monitor(), el.primary_monitor()),
+                None => displays::NO_OPERATOR.to_vec(),
+            };
             running.display_facts = display_facts(&monitors, el.primary_monitor().as_ref());
             running.displays_seen =
                 Some(DisplaysSeen { at: Instant::now(), monitors: monitors.clone(), displays, operator });
@@ -12905,9 +13022,11 @@ impl App {
             let due = seen.at + DisplaysSeen::KEPT_FOR;
             running.displays_look_at = running.displays_look_at.min(due);
         }
-        // Automatic screens given a display, and old display names made new, saved so.
+        // Automatic screens given a display, and old display names made new, saved so. Not in a
+        // screens-only copy: a box's screen left to choose for itself keeps filling its first
+        // display, whichever socket the TV is plugged into next time.
         let mut differs = false;
-        if screens::settle(&mut running.home_state.screens, &displays, &operator) {
+        if !screens_only::on() && screens::settle(&mut running.home_state.screens, &displays, &operator) {
             running.home_state.screens_changed = true;
             differs = true;
         }
@@ -13236,7 +13355,7 @@ impl App {
                 put_on = Some(*rect);
             }
             log_placement(&screen.name, place, &window, &displays);
-            window.set_cursor_visible(!matches!(place, Placed::Fullscreen(_)));
+            window.set_cursor_visible(pointer_shown(place));
             if !add_surface(output, context, *device_id, screen, &window, &mut home_state.notices) {
                 window.set_visible(false);
                 continue;
@@ -13262,8 +13381,11 @@ impl App {
             retired.push((gone.window, Instant::now()));
         }
         // A new window takes the keyboard; give it back to the operator.
-        if opened && !quiet {
-            running.home_window.focus_window();
+        if opened
+            && !quiet
+            && let Some(window) = running.home_window.window()
+        {
+            window.focus_window();
         }
         let Some(running) = self.running.as_mut() else { return };
         let Running {
@@ -13623,8 +13745,9 @@ impl App {
         let (from, to) = (wanted.from, wanted.to);
         let Some(running) = self.running.as_mut() else { return };
         let frames = running.frames;
-        let inner = running.home_window.inner_size();
-        let config = running.home_set_up.size();
+        let (Some(window), Some(parts)) = (running.home_window.window(), running.home_parts.as_ref()) else { return };
+        let inner = window.inner_size();
+        let config = parts.set_up.size();
         let Ok(mut guard) = AID.lock() else { return };
         // Starts after the first few frames, once the window has settled.
         let aid = guard.get_or_insert(Aid { step: 0, at: Instant::now(), drawn: 0, matching: 0, rounds_done: 0 });
@@ -13686,7 +13809,7 @@ impl App {
         let fraction = f64::from(if aid.step <= 20 { aid.step } else { 40 - aid.step }) / 20.0;
         let width = from + (to - from) * fraction;
         let size = winit::dpi::LogicalSize::new(width, 700.0);
-        let _ = running.home_window.request_inner_size(size);
+        let _ = window.request_inner_size(size);
     }
 
     /// Sets the home window's interface size from the setting and the window's size in points,
@@ -13696,7 +13819,8 @@ impl App {
     fn follow_interface_size(&mut self) -> Option<Duration> {
         let capturing = self.options.capture_home.is_some();
         let running = self.running.as_mut()?;
-        let (size, scale) = (running.home_window.inner_size(), running.home_window.scale_factor());
+        let window = running.home_window.window()?;
+        let (size, scale) = (window.inner_size(), window.scale_factor());
         // Testing aid: a capture run laid out as if the window were another size (see
         // `interface_size::capture_size`).
         let (points, pixels) = match capturing.then(interface_size::capture_size).flatten() {
@@ -13795,18 +13919,23 @@ impl App {
         running.home_state.media_turn = turn;
         let Running {
             home_window,
-            home_surface,
-            home_set_up,
+            home_parts,
             home_resize,
             home_resize_held_back,
             gpu,
             egui_ctx,
-            egui_state,
             egui_renderer,
             thumbs,
             ..
         } = running;
-        let mut raw_input = egui_state.take_egui_input(home_window);
+        // A screens-only copy has no window to lay out and draw: what is above is all it does
+        // (`windowless_pass`).
+        let (Some(window), Some(HomeParts { surface: home_surface, set_up: home_set_up, egui_state })) =
+            (home_window.window(), home_parts.as_mut())
+        else {
+            return Vec::new();
+        };
+        let mut raw_input = egui_state.take_egui_input(window);
         // Testing aid: SOFTPRESENTER_FIND_DRAG drags a result of the find box (see
         // `home::find_drag_events`).
         raw_input.events.extend(home::find_drag_events(egui_ctx, &mut running.home_state));
@@ -13819,7 +13948,7 @@ impl App {
         // Where the pointer is while files are dragged over the window: asked of the system, as
         // the window library doesn't say (see file_drop.rs).
         if running.home_state.drop_hover {
-            running.home_state.file_drag.pointer = file_drop_pointer(home_window, egui_ctx, &running.file_drops);
+            running.home_state.file_drag.pointer = file_drop_pointer(window, egui_ctx, &running.file_drops);
         }
         // A new size is taken on as it comes, so the window is drawn at the size it has while it
         // is dragged and macOS has nothing to stretch. Setting the surface up waits for what the
@@ -13837,7 +13966,7 @@ impl App {
         // refused its picture: it still has the size before, or none, and nothing is drawn into
         // it until a set-up works. That one is tried again only when its turn has come, a frame
         // later at the soonest and less often the longer it fails (see `surface_setup`).
-        let inner = home_window.inner_size();
+        let inner = window.inner_size();
         let window_size = (inner.width, inner.height);
         if home_resize.is_none() && home_set_up.due(window_size, Instant::now()) {
             *home_resize = Some((inner, Instant::now().checked_sub(SETTLE).unwrap_or_else(Instant::now)));
@@ -13866,7 +13995,7 @@ impl App {
         // to come, a window larger than a surface may be), the window is laid out for the
         // surface's size, and the system stretches the picture.
         if inner.width > 0 && inner.height > 0 && home_set_up.size() != window_size {
-            let points = home_window.scale_factor() as f32 * egui_ctx.zoom_factor();
+            let points = window.scale_factor() as f32 * egui_ctx.zoom_factor();
             let (w, h) = (home_set_up.size().0 as f32 / points, home_set_up.size().1 as f32 / points);
             raw_input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h)));
         }
@@ -13878,7 +14007,7 @@ impl App {
             raw_input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, laid_out));
         }
         let offscreen = offscreen.map(|points| {
-            let scale = home_window.scale_factor() as f32;
+            let scale = window.scale_factor() as f32;
             [(points.x * scale).round() as u32, (points.y * scale).round() as u32]
         });
         thumbs.begin_frame();
@@ -14030,7 +14159,7 @@ impl App {
             commands.extend(home_ui(ui, show, home_state, theme, &mut thumb, preview, canvas));
         });
         repaints::laid_out(egui_ctx, laying_out.elapsed());
-        egui_state.handle_platform_output(home_window, std::mem::take(&mut full.platform_output));
+        egui_state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
 
         let delay = full.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         // A new size settling, or thumbnails still of the size before: drawn again soon.
@@ -14075,7 +14204,7 @@ impl App {
                 && (!home_state.preview_stage || running.stage_preview_live)
                 && !running.home_occluded
                 && surface_wait.is_none()
-                && home_window.is_minimized() != Some(true);
+                && window.is_minimized() != Some(true);
             let was_shown = output.show_preview_in_window(shown);
             // On returning to the preview, a frame may have arrived between picking the
             // texture for this drawing and subscribing to new pictures.
@@ -15366,7 +15495,9 @@ impl App {
         let mut step = None;
         // Shortcuts the views act on are handed to them as the key press they stand for.
         let mut press = |key: egui::Key, modifiers: egui::Modifiers| {
-            let events = &mut running.egui_state.egui_input_mut().events;
+            // (No window, nothing to press: a screens-only copy's.)
+            let Some(parts) = running.home_parts.as_mut() else { return };
+            let events = &mut parts.egui_state.egui_input_mut().events;
             for pressed in [true, false] {
                 events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers });
             }
@@ -15495,11 +15626,18 @@ impl App {
             A::Duplicate => press(egui::Key::D, command),
             A::SelectAll => press(egui::Key::A, command),
             A::Delete => press(egui::Key::Delete, egui::Modifiers::NONE),
-            A::Cut => running.egui_state.egui_input_mut().events.push(egui::Event::Cut),
-            A::Copy => running.egui_state.egui_input_mut().events.push(egui::Event::Copy),
-            A::Paste | A::PasteMatchStyle => {
-                if let Some(text) = running.egui_state.clipboard_text().filter(|text| !text.is_empty()) {
-                    running.egui_state.egui_input_mut().events.push(egui::Event::Paste(text.replace("\r\n", "\n")));
+            A::Cut | A::Copy | A::Paste | A::PasteMatchStyle => {
+                if let Some(parts) = running.home_parts.as_mut() {
+                    let egui_state = &mut parts.egui_state;
+                    match action {
+                        A::Cut => egui_state.egui_input_mut().events.push(egui::Event::Cut),
+                        A::Copy => egui_state.egui_input_mut().events.push(egui::Event::Copy),
+                        _ => {
+                            if let Some(text) = egui_state.clipboard_text().filter(|text| !text.is_empty()) {
+                                egui_state.egui_input_mut().events.push(egui::Event::Paste(text.replace("\r\n", "\n")));
+                            }
+                        }
+                    }
                 }
             }
             A::FreeSongbooks => state.free_songbooks.open = true,
@@ -15930,7 +16068,10 @@ impl App {
         #[cfg(windows)]
         if !self.saying_saving
             && !self.writer.is_idle()
-            && let Some(window) = self.running.as_ref().and_then(|running| win32_handle(&running.home_window))
+            && let Some(window) = self
+                .running
+                .as_ref()
+                .and_then(|running| running.home_window.window().and_then(|window| win32_handle(window)))
             && sp_winapi::block_shutdown(window, crate::i18n::t("notices.saving_for_windows", "Saving\u{2026}"))
         {
             self.saying_saving = true;
@@ -15944,7 +16085,10 @@ impl App {
         #[cfg(windows)]
         if self.saying_saving
             && self.writer.is_idle()
-            && let Some(window) = self.running.as_ref().and_then(|running| win32_handle(&running.home_window))
+            && let Some(window) = self
+                .running
+                .as_ref()
+                .and_then(|running| running.home_window.window().and_then(|window| win32_handle(window)))
         {
             sp_winapi::unblock_shutdown(window);
             self.saying_saving = false;
@@ -16210,6 +16354,180 @@ fn redraw_after_picture_read(
     preview
 }
 
+impl App {
+    /// The work each drawing of the operator's window sets going once it is drawn: what was
+    /// chosen in it (`commands`), then the requests it and the commands left, the screens kept in
+    /// step, and the rest. A screens-only copy has no window: this is done without one
+    /// (`windowless_pass`), whenever it would have been drawn.
+    fn work_pass(&mut self, el: &ActiveEventLoop, commands: Vec<Command>) {
+        self.apply(commands);
+        // Testing aid: drag files over the window (SOFTPRESENTER_HOVER, kept there, for a
+        // picture of where they would land) or drop them on it a few frames after they
+        // come over it (SOFTPRESENTER_DROP), as dragging them from the Finder does. Either
+        // takes several files, separated as in PATH. SOFTPRESENTER_DROP_AT=X,Y puts the
+        // pointer at that place in the window, in its points.
+        let frame = self.running.as_ref().map_or(0, |r| r.frames);
+        let testing =
+            testing_aids::var_os("SOFTPRESENTER_DROP").or_else(|| testing_aids::var_os("SOFTPRESENTER_HOVER"));
+        if let Some(files) = testing.filter(|_| frame == 2)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.drop_hover = true;
+            std::env::split_paths(&files).for_each(|path| running.home_state.file_drag.add(path));
+            running.home_window.request_redraw();
+        }
+        if let Some(files) = testing_aids::var_os("SOFTPRESENTER_DROP").filter(|_| frame == 12) {
+            std::env::split_paths(&files).for_each(|path| self.file_dropped(path));
+        }
+        // Testing aid: choose menu bar items by their ids, one every few frames, the way
+        // a click on them reaches the app.
+        if let Some(ids) = testing_aids::var("SOFTPRESENTER_MENU") {
+            let frame = self.running.as_ref().map_or(0, |r| r.frames);
+            if let Some(id) =
+                frame.checked_sub(6).filter(|n| n % 4 == 0).and_then(|n| ids.split(',').nth((n / 4) as usize))
+            {
+                eprintln!("menu {id}");
+                self.user_event(el, AppEvent::Menu(id.to_owned()));
+            }
+        }
+        // Testing aid: SOFTPRESENTER_EDIT=props or =stage opens the Edit view on the
+        // props (with one made when there is none) or on the stage layouts, in any run,
+        // so a test copy can be watched while it sits there.
+        if frame == 8
+            && let Some(kind) = testing_aids::var("SOFTPRESENTER_EDIT")
+            && let Some(running) = self.running.as_mut()
+        {
+            let state = &mut running.home_state;
+            match kind.as_str() {
+                "props" => {
+                    if state.props.is_empty() {
+                        state.props.push(props::Prop::new("Logo".to_owned()));
+                    }
+                    state.edit_kind_request = Some(home::EditKind::Props);
+                }
+                "stage" => state.edit_kind_request = Some(home::EditKind::Stage),
+                _ => eprintln!("SOFTPRESENTER_EDIT is props or stage"),
+            }
+            running.home_window.request_redraw();
+        }
+        if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
+            self.apply_edit(at, slide);
+        }
+        self.run_actions();
+        self.tick_advance();
+        self.handle_audio();
+        self.handle_video();
+        self.handle_announcement_video();
+        self.handle_video_level();
+        self.handle_slide_request();
+        self.handle_song_theme();
+        self.handle_song_loop();
+        self.handle_song_transition();
+        self.handle_announcement();
+        self.handle_arrangement();
+        self.handle_copyright();
+        self.handle_reflow();
+        self.handle_media_request();
+        self.handle_backdrop_request();
+        self.handle_picture_request();
+        self.handle_bible_file_request();
+        self.handle_song_request();
+        // A Bible passage just looked up goes into its slot. It is never the slot on
+        // screen, so the output is untouched.
+        if let Some((slot, passage)) = self.running.as_mut().and_then(|r| r.home_state.bible.pending.take()) {
+            let asked = self.running.as_ref().and_then(|r| r.home_state.bible.asked_slides(slot));
+            place_passage(&mut self.show, slot, passage, asked);
+            // A slide of a playlist's passage clicked goes on screen once the passage is in
+            // its place. (A verse double-clicked in the Bible view goes on by Enter, below.)
+            let go_live = self.running.as_mut().and_then(|r| r.home_state.bible.go_live.take());
+            if let Some(slide) = go_live {
+                self.apply(vec![Command::GoTo(sp_engine::SlideRef { presentation: slot, slide })]);
+            }
+            if let Some(running) = self.running.as_ref() {
+                running.home_window.request_redraw();
+            }
+        }
+        self.edit_undo_bookkeeping();
+        self.handle_themes();
+        self.handle_versions();
+        self.handle_songs();
+        self.handle_decks();
+        self.handle_slides_choice();
+        self.handle_setup();
+        self.handle_songbooks();
+        self.handle_free_songbooks();
+        // The setup's Songs step may have asked for a search, or for what it found.
+        self.handle_find_songs();
+        self.handle_catalog_songs();
+        // Show Selected pressed in the find box or Scripture Lookup, or a verse
+        // double-clicked in the Bible view's keypad or lists: once what it opened is in
+        // the show (the song chosen, the passage in its place, a catalog song in its
+        // own), Enter puts it on screen.
+        if self.running.as_mut().is_some_and(|running| std::mem::take(&mut running.home_state.enter_after)) {
+            self.enter_key();
+        }
+        if let Some(running) = self.running.as_mut() {
+            // Until the playlists change, the first playlist of a first start is named in
+            // the language set.
+            if running.home_state.services.follow_language() {
+                running.home_window.request_redraw();
+            }
+        }
+        // Export…, from a song's or a playlist's right-click menu.
+        if let Some(request) = self.running.as_mut().and_then(|r| r.home_state.export_request.take()) {
+            match request {
+                home::ExportRequest::Songs(songs) => self.export_from_window(&songs, None),
+                home::ExportRequest::Playlist(at) => self.export_from_window(&[], Some(at)),
+            }
+        }
+        if let Some(range) = self.running.as_mut().and_then(|r| r.home_state.song_report_save.take()) {
+            self.save_song_report(range);
+        }
+        self.finish_bible_jobs();
+        self.finish_bible_work();
+        // Reload or Keep mine, chosen in the bar for a file changed outside the app.
+        if let Some((what, reload)) = self.running.as_mut().and_then(|r| r.home_state.waiting_choice.take()) {
+            self.choose_outside(what, reload);
+        }
+        self.update_canvas();
+        self.sync_screens(el);
+        self.sync_overlay();
+        // Undo and Redo follow what the work above did to the history at once.
+        self.note_show_history(true);
+        self.tick_menu();
+        // Leaving the Edit view writes the songs changed there straight away (other changes
+        // are written once they pause for a second).
+        let editing = self.running.as_ref().is_some_and(|r| r.home_state.editing.is_some());
+        if std::mem::replace(&mut self.was_editing, editing) && !editing && !self.unsaved.is_empty() {
+            self.save_unsaved();
+        }
+        if self.capture_done {
+            self.quit(el);
+        }
+    }
+
+    /// A screens-only copy's stand-in for drawing the operator's window (`screens_only`): asked
+    /// for where the window would have been asked to draw (or at the time it would have been
+    /// drawn again), what a drawing keeps up to date before it lays the window out (`draw_home`
+    /// stops there: the Next line, the playlists' song titles, the history) and the work its
+    /// drawing sets going (`work_pass`) are done, at most once a frame, as a drawn window's are.
+    /// Not while the screens are closing, as a drawing isn't.
+    fn windowless_pass(&mut self, el: &ActiveEventLoop) {
+        let Some(running) = self.running.as_mut() else { return };
+        if running.home_window.window().is_some() || self.stopping_output.is_some() {
+            return;
+        }
+        if running.next_repaint.is_some_and(|at| at <= Instant::now()) {
+            running.next_repaint = None;
+            running.home_window.request_redraw_for(|| repaints::Why::Timer(repaints::timer()));
+        }
+        if running.home_window.take_pass(Instant::now(), FRAME) {
+            let commands = self.draw_home();
+            self.work_pass(el, commands);
+        }
+    }
+}
+
 impl ApplicationHandler<AppEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.running.is_some() {
@@ -16258,7 +16576,8 @@ impl ApplicationHandler<AppEvent> for App {
                 // opens it at that step.
                 if let Some(step) = testing_aids::var("SOFTPRESENTER_SETUP") {
                     running.home_state.setup = Some(setup::Setup::opened_at(&step));
-                } else if !prefs.setup_done && !self.quiet() {
+                } else if !prefs.setup_done && !self.quiet() && !screens_only::on() {
+                    // (Not in a screens-only copy, which has no window to show it in.)
                     running.home_state.setup = Some(setup::Setup::new());
                 }
                 // From before start-up was a macro: whether Settings said to start with the
@@ -16452,6 +16771,13 @@ impl ApplicationHandler<AppEvent> for App {
                 self.check_folders(true);
                 start_steps::mark("start finished");
                 self.show_home_window(el);
+                // A screens-only copy: the first of the work a window's first drawing would set
+                // going (the screens opened among it).
+                if let Some(running) = self.running.as_ref()
+                    && running.home_window.window().is_none()
+                {
+                    running.home_window.request_redraw();
+                }
             }
             // Nothing was started (a question answered, or a start that failed): there is nothing
             // for `exiting` to save or stop, and the run isn't one that ended.
@@ -16764,7 +17090,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         repaints::event(|| {
             let which = match self.running.as_ref() {
-                Some(running) if running.home_window.id() == id => "the operator's window",
+                Some(running) if running.home_window.is(id) => "the operator's window",
                 Some(running) if running.screen_windows.iter().any(|have| have.window.id() == id) => {
                     "a screen's window"
                 }
@@ -16787,7 +17113,7 @@ impl ApplicationHandler<AppEvent> for App {
         if let WindowEvent::KeyboardInput { event: key, .. } = &event
             && let Some(running) = self.running.as_mut()
             && home::settings::keys_card::listening(&running.home_state)
-            && running.home_window.id() == id
+            && running.home_window.is(id)
         {
             if key.state == ElementState::Pressed && !key.repeat {
                 home::settings::keys_card::key_pressed(&mut running.home_state, &Pressed::of(key, self.held));
@@ -16816,7 +17142,7 @@ impl ApplicationHandler<AppEvent> for App {
         if matches!(event, WindowEvent::Focused(false))
             && let Some(running) = self.running.as_mut()
             && running.home_state.keys_card.listening
-            && running.home_window.id() == id
+            && running.home_window.is(id)
         {
             running.home_state.keys_card.stop();
             running.home_window.request_redraw();
@@ -16926,7 +17252,8 @@ impl ApplicationHandler<AppEvent> for App {
             }
             return;
         }
-        if id != running.home_window.id() {
+        // (A screens-only copy has no window of its own: nothing is told to it.)
+        if !running.home_window.is(id) {
             return;
         }
         if let WindowEvent::Occluded(occluded) = &event {
@@ -16939,8 +17266,10 @@ impl ApplicationHandler<AppEvent> for App {
                 running.home_window.request_redraw();
             }
         }
-        if says_window_in_use(&event) {
-            running.home_set_up.stirred();
+        if says_window_in_use(&event)
+            && let Some(parts) = running.home_parts.as_mut()
+        {
+            parts.set_up.stirred();
         }
         // A key pressed while what the window was given before it may change where it goes, and
         // is still waiting to be drawn: the window draws it first, here, within the event (as a
@@ -16949,8 +17278,9 @@ impl ApplicationHandler<AppEvent> for App {
         let mut waited = None;
         if let WindowEvent::KeyboardInput { event: key, .. } = &event
             && key.state == ElementState::Pressed
+            && let Some(parts) = running.home_parts.as_ref()
             && key_waits_for_drawing(
-                &running.egui_state.egui_input().events,
+                &parts.egui_state.egui_input().events,
                 running.home_state.typed_key.is_some(),
                 &Pressed::of(key, self.held),
                 key.repeat,
@@ -16997,7 +17327,8 @@ impl ApplicationHandler<AppEvent> for App {
         // in reply to a redraw never ends: the window then redraws as fast as it can for ever,
         // which is what filled the computer's memory. A redraw request is not passed to it.
         if !matches!(event, WindowEvent::RedrawRequested)
-            && running.egui_state.on_window_event(&running.home_window, &event).repaint
+            && let (Some(window), Some(parts)) = (running.home_window.window(), running.home_parts.as_mut())
+            && parts.egui_state.on_window_event(window, &event).repaint
         {
             running.home_window.request_redraw_for(|| repaints::Why::Told(repaints::event_name(&event)));
         }
@@ -17017,7 +17348,7 @@ impl ApplicationHandler<AppEvent> for App {
                 None => self.quit(el),
             },
             WindowEvent::Resized(size) => {
-                if running.home_window.is_minimized() == Some(true)
+                if running.home_window.window().is_some_and(|window| window.is_minimized() == Some(true))
                     && let Some(output) = &running.output
                 {
                     output.show_preview_in_window(false);
@@ -17069,150 +17400,7 @@ impl ApplicationHandler<AppEvent> for App {
                     let held = thumbnails.map(|held| format!("thumbnails painter holds {held} MB"));
                     [applog::memory_line(), held].into_iter().flatten().collect::<Vec<_>>().join(", ")
                 });
-                self.apply(commands);
-                // Testing aid: drag files over the window (SOFTPRESENTER_HOVER, kept there, for a
-                // picture of where they would land) or drop them on it a few frames after they
-                // come over it (SOFTPRESENTER_DROP), as dragging them from the Finder does. Either
-                // takes several files, separated as in PATH. SOFTPRESENTER_DROP_AT=X,Y puts the
-                // pointer at that place in the window, in its points.
-                let frame = self.running.as_ref().map_or(0, |r| r.frames);
-                let testing =
-                    testing_aids::var_os("SOFTPRESENTER_DROP").or_else(|| testing_aids::var_os("SOFTPRESENTER_HOVER"));
-                if let Some(files) = testing.filter(|_| frame == 2)
-                    && let Some(running) = self.running.as_mut()
-                {
-                    running.home_state.drop_hover = true;
-                    std::env::split_paths(&files).for_each(|path| running.home_state.file_drag.add(path));
-                    running.home_window.request_redraw();
-                }
-                if let Some(files) = testing_aids::var_os("SOFTPRESENTER_DROP").filter(|_| frame == 12) {
-                    std::env::split_paths(&files).for_each(|path| self.file_dropped(path));
-                }
-                // Testing aid: choose menu bar items by their ids, one every few frames, the way
-                // a click on them reaches the app.
-                if let Some(ids) = testing_aids::var("SOFTPRESENTER_MENU") {
-                    let frame = self.running.as_ref().map_or(0, |r| r.frames);
-                    if let Some(id) =
-                        frame.checked_sub(6).filter(|n| n % 4 == 0).and_then(|n| ids.split(',').nth((n / 4) as usize))
-                    {
-                        eprintln!("menu {id}");
-                        self.user_event(el, AppEvent::Menu(id.to_owned()));
-                    }
-                }
-                // Testing aid: SOFTPRESENTER_EDIT=props or =stage opens the Edit view on the
-                // props (with one made when there is none) or on the stage layouts, in any run,
-                // so a test copy can be watched while it sits there.
-                if frame == 8
-                    && let Some(kind) = testing_aids::var("SOFTPRESENTER_EDIT")
-                    && let Some(running) = self.running.as_mut()
-                {
-                    let state = &mut running.home_state;
-                    match kind.as_str() {
-                        "props" => {
-                            if state.props.is_empty() {
-                                state.props.push(props::Prop::new("Logo".to_owned()));
-                            }
-                            state.edit_kind_request = Some(home::EditKind::Props);
-                        }
-                        "stage" => state.edit_kind_request = Some(home::EditKind::Stage),
-                        _ => eprintln!("SOFTPRESENTER_EDIT is props or stage"),
-                    }
-                    running.home_window.request_redraw();
-                }
-                if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
-                    self.apply_edit(at, slide);
-                }
-                self.run_actions();
-                self.tick_advance();
-                self.handle_audio();
-                self.handle_video();
-                self.handle_announcement_video();
-                self.handle_video_level();
-                self.handle_slide_request();
-                self.handle_song_theme();
-                self.handle_song_loop();
-                self.handle_song_transition();
-                self.handle_announcement();
-                self.handle_arrangement();
-                self.handle_copyright();
-                self.handle_reflow();
-                self.handle_media_request();
-                self.handle_backdrop_request();
-                self.handle_picture_request();
-                self.handle_bible_file_request();
-                self.handle_song_request();
-                // A Bible passage just looked up goes into its slot. It is never the slot on
-                // screen, so the output is untouched.
-                if let Some((slot, passage)) = self.running.as_mut().and_then(|r| r.home_state.bible.pending.take()) {
-                    let asked = self.running.as_ref().and_then(|r| r.home_state.bible.asked_slides(slot));
-                    place_passage(&mut self.show, slot, passage, asked);
-                    // A slide of a playlist's passage clicked goes on screen once the passage is in
-                    // its place. (A verse double-clicked in the Bible view goes on by Enter, below.)
-                    let go_live = self.running.as_mut().and_then(|r| r.home_state.bible.go_live.take());
-                    if let Some(slide) = go_live {
-                        self.apply(vec![Command::GoTo(sp_engine::SlideRef { presentation: slot, slide })]);
-                    }
-                    if let Some(running) = self.running.as_ref() {
-                        running.home_window.request_redraw();
-                    }
-                }
-                self.edit_undo_bookkeeping();
-                self.handle_themes();
-                self.handle_versions();
-                self.handle_songs();
-                self.handle_decks();
-                self.handle_slides_choice();
-                self.handle_setup();
-                self.handle_songbooks();
-                self.handle_free_songbooks();
-                // The setup's Songs step may have asked for a search, or for what it found.
-                self.handle_find_songs();
-                self.handle_catalog_songs();
-                // Show Selected pressed in the find box or Scripture Lookup, or a verse
-                // double-clicked in the Bible view's keypad or lists: once what it opened is in
-                // the show (the song chosen, the passage in its place, a catalog song in its
-                // own), Enter puts it on screen.
-                if self.running.as_mut().is_some_and(|running| std::mem::take(&mut running.home_state.enter_after)) {
-                    self.enter_key();
-                }
-                if let Some(running) = self.running.as_mut() {
-                    // Until the playlists change, the first playlist of a first start is named in
-                    // the language set.
-                    if running.home_state.services.follow_language() {
-                        running.home_window.request_redraw();
-                    }
-                }
-                // Export…, from a song's or a playlist's right-click menu.
-                if let Some(request) = self.running.as_mut().and_then(|r| r.home_state.export_request.take()) {
-                    match request {
-                        home::ExportRequest::Songs(songs) => self.export_from_window(&songs, None),
-                        home::ExportRequest::Playlist(at) => self.export_from_window(&[], Some(at)),
-                    }
-                }
-                if let Some(range) = self.running.as_mut().and_then(|r| r.home_state.song_report_save.take()) {
-                    self.save_song_report(range);
-                }
-                self.finish_bible_jobs();
-                self.finish_bible_work();
-                // Reload or Keep mine, chosen in the bar for a file changed outside the app.
-                if let Some((what, reload)) = self.running.as_mut().and_then(|r| r.home_state.waiting_choice.take()) {
-                    self.choose_outside(what, reload);
-                }
-                self.update_canvas();
-                self.sync_screens(el);
-                self.sync_overlay();
-                // Undo and Redo follow what the work above did to the history at once.
-                self.note_show_history(true);
-                self.tick_menu();
-                // Leaving the Edit view writes the songs changed there straight away (other changes
-                // are written once they pause for a second).
-                let editing = self.running.as_ref().is_some_and(|r| r.home_state.editing.is_some());
-                if std::mem::replace(&mut self.was_editing, editing) && !editing && !self.unsaved.is_empty() {
-                    self.save_unsaved();
-                }
-                if self.capture_done {
-                    self.quit(el);
-                }
+                self.work_pass(el, commands);
             }
             _ => {}
         }
@@ -17294,8 +17482,10 @@ impl ApplicationHandler<AppEvent> for App {
             match when {
                 Some(file) if !self.end_session_asked => {
                     if file.exists()
-                        && let Some(window) =
-                            self.running.as_ref().and_then(|running| win32_handle(&running.home_window))
+                        && let Some(window) = self
+                            .running
+                            .as_ref()
+                            .and_then(|running| running.home_window.window().and_then(|window| win32_handle(window)))
                     {
                         self.end_session_asked = true;
                         let close_app = std::fs::read_to_string(file).is_ok_and(|said| said.trim() == "closeapp");
@@ -17330,6 +17520,9 @@ impl ApplicationHandler<AppEvent> for App {
         // Files dropped on the window, now that all of the drop have come (if the drop's own
         // event hasn't taken them in already).
         self.finish_drop("as the loop waited");
+        // A screens-only copy has no window to draw: the work its drawing would set going is done
+        // here, when it is asked for.
+        self.windowless_pass(el);
         // A take-off wakes the loop even when the operator's window isn't drawing.
         if let Some(running) = self.running.as_mut() {
             let commands = take_off_commands(&mut running.home_state, running.output.as_ref());
@@ -17425,6 +17618,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.remote.stir();
         }
         let remote_at = self.tick_remote();
+        // A screens-only copy's waiting screen, kept in line with Remote Control and the network.
+        let room_at = self.sync_room_screen();
         // AirPlay: what Settings asked, what the receiving program said, and a still
         // screen's picture kept from fading.
         let mirror_at = self.tick_mirror();
@@ -17440,9 +17635,12 @@ impl ApplicationHandler<AppEvent> for App {
         // Once thumbnails and previews have stopped being drawn, their painter gives back the
         // GPU memory a heavy slide made it take.
         let thumbs_rest_at = running.thumbs.rest_when_settled(Instant::now());
+        // Where there is no window (a screens-only copy), the work its drawing was asked for.
+        let pass_at = running.home_window.pass_due(FRAME);
         // Each clock by the name the log gives it (`repaints`).
         let wake = [
             (running.next_repaint, "the window's next drawing"),
+            (pass_at, "the work of the window's drawing, with no window"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
             (save_at, "saving"),
             (settings_at, "settings to save"),
@@ -17467,6 +17665,7 @@ impl ApplicationHandler<AppEvent> for App {
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
             (remote_at, "Remote Control"),
+            (room_at, "the room's waiting screen"),
             (mirror_at, "phone screens"),
             (looked_at, "the displays"),
             (close_at, "the screens' close buttons"),
@@ -17784,6 +17983,7 @@ fn main() -> ExitCode {
     };
     // How long each step before the log opens took is said in the log too (`start_steps`).
     start_steps::mark("options read");
+    screens_only::set(options.screens_only);
     // Folders kept under the project's old name are renamed to the new one, once, before the
     // log opens in its new place.
     let moved = renamed::move_old_folders();
@@ -18207,6 +18407,7 @@ fn main() -> ExitCode {
         bin_pictures,
         backdrop_reader,
         backdrop_sent: None,
+        room_screen: room_screen::Kept::default(),
         bin_started: None,
         added_by_hand: std::collections::HashSet::new(),
         unsaved: Vec::new(),
@@ -19314,6 +19515,17 @@ mod tests {
         assert!(args(&["--output-display"]).is_err());
         assert!(args(&["--output-display", "two"]).is_err());
         assert!(args(&["--wat"]).unwrap_err().contains("--wat"));
+    }
+
+    #[test]
+    fn screens_only_is_an_option_that_takes_nothing_and_has_no_window_to_capture() {
+        assert!(!args(&[]).unwrap().unwrap().screens_only);
+        let options = args(&["--screens-only", "songs", "--output-display", "1"]).unwrap().unwrap();
+        assert!(options.screens_only);
+        assert_eq!((options.paths, options.output_display), (vec![PathBuf::from("songs")], Some(1)));
+        let refused = args(&["--screens-only", "--capture-home", "a.png"]).unwrap_err();
+        assert!(refused.contains("--capture-home") && refused.contains("--screens-only"), "{refused}");
+        assert!(HELP.contains("--screens-only"));
     }
 
     #[test]

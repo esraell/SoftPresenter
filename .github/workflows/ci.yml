@@ -55,6 +55,11 @@ jobs:
       - name: Tests (sp-render, without the picture tests)
         if: success() || failure()
         run: cargo nextest run --profile ci -p sp-render --lib --no-fail-fast
+      # The vendored Vello's own tests (third_party/vello, outside the workspace, so only by its
+      # name from here): the device limits asked for, and its scratch buffers.
+      - name: Tests (the vendored Vello)
+        if: success() || failure()
+        run: cargo test -p vello --lib
       - name: Lints
         if: success() || failure()
         run: cargo clippy --workspace --all-targets -- -D warnings

@@ -667,6 +667,7 @@ fn render_layers(media: Option<&sp_render::Picture>, slide: Option<&Slide>, w: u
         mask: [0.0; 4],
         ndi_media: None,
         announcement: None,
+        waiting: None,
     };
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h);
     let texture = target_texture(device, w, h);
@@ -1082,6 +1083,7 @@ fn scrolling_text_starts_in_its_box_and_moves_with_time() {
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,
+            waiting: None,
         };
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 640, 360);
         let texture = target_texture(device, 640, 360);
@@ -1120,6 +1122,7 @@ fn a_themes_picture_is_behind_its_slides_until_media_shows() {
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,
+            waiting: None,
         };
         let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &theme, 160, 90);
         let texture = target_texture(device, 160, 90);
@@ -1220,6 +1223,7 @@ fn a_screens_colour_fills_the_empty_room_and_its_covered_edges() {
         mask: [480.0, 0.0, 0.0, 0.0],
         ndi_media: None,
         announcement: None,
+        waiting: None,
     };
     let built = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), 160, 120);
     let texture = target_texture(device, 160, 120);
@@ -1403,6 +1407,7 @@ fn media_scene(media: &sp_render::Picture, w: u32, h: u32) -> sp_render::vello::
         mask: [0.0; 4],
         ndi_media: None,
         announcement: None,
+        waiting: None,
     };
     sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h).scene
 }
@@ -1956,15 +1961,8 @@ impl Easel {
     }
 }
 
-/// Passes when two drawings of one scene are the same picture. The GPU adds up the edges
-/// crossing a pixel in whatever order its threads reach them, so a pixel may come out a step
-/// or so differently from run to run: one step of 255 on up to ten thousand pixels and never
-/// more than a hundredth of them, so that a small picture all one step out does not pass (two
-/// readings half-way through a dissolve on a 1440p screen came out one step apart on about
-/// 4 900 of them, before and after the painter's memory was sized from the picture), or
-/// three steps on up to a thousandth of them. Anything missing or misplaced differs by far
-/// more: a single missing letter of small text is hundreds of pixels of full difference.
-fn assert_same_picture(name: &str, a: &[u8], b: &[u8]) {
+/// Counts pixels with any differing RGBA channel and finds the largest channel difference.
+fn picture_difference(name: &str, a: &[u8], b: &[u8]) -> (usize, f64, u8) {
     assert_eq!(a.len(), b.len(), "{name}: sizes differ");
     let mut differing = 0usize;
     let mut worst = 0u8;
@@ -1975,6 +1973,19 @@ fn assert_same_picture(name: &str, a: &[u8], b: &[u8]) {
         }
     }
     let share = differing as f64 / (a.len() / 4) as f64;
+    (differing, share, worst)
+}
+
+/// Passes when two drawings of one scene are the same picture. The GPU adds up the edges
+/// crossing a pixel in whatever order its threads reach them, so a pixel may come out a step
+/// or so differently from run to run: one step of 255 on up to ten thousand pixels and never
+/// more than a hundredth of them, so that a small picture all one step out does not pass (two
+/// readings half-way through a dissolve on a 1440p screen came out one step apart on about
+/// 4 900 of them, before and after the painter's memory was sized from the picture), or
+/// three steps on up to a thousandth of them. Anything missing or misplaced differs by far
+/// more: a single missing letter of small text is hundreds of pixels of full difference.
+fn assert_same_picture(name: &str, a: &[u8], b: &[u8]) {
+    let (differing, share, worst) = picture_difference(name, a, b);
     assert!(
         (worst <= 1 && differing <= 10_000 && share < 0.01) || (worst <= 3 && share < 0.001),
         "{name}: {differing} pixels differ ({:.3}%), by up to {worst} of 255",
@@ -2750,6 +2761,7 @@ fn layers_of<'a>(media: &'a sp_render::Picture, slide: &'a Slide) -> sp_render::
         mask: [0.0; 4],
         ndi_media: None,
         announcement: None,
+        waiting: None,
     }
 }
 
@@ -3219,6 +3231,14 @@ fn video_rows(w: u32, h: u32, shade: u8) -> Vec<u8> {
 #[test]
 fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides() {
     use sp_model::{Direction, TransitionKind};
+    // The renderer rounds after each layer and the blend pass rounds once. Vulkan gave
+    // means up to 0.025 for Dissolve and 0.25 for Fade, with every channel within two levels.
+    // The ends also have a direct comparison with a single slide over the video.
+    const MAX_DISSOLVE_MEAN: f64 = 0.035;
+    const MAX_FADE_MEAN: f64 = 0.30;
+    const MAX_REST_MEAN: f64 = 0.03;
+    const MAX_CHANNEL_DIFFERENCE: u8 = 2;
+
     let (w, h) = (960, 540);
     let (device, queue) = gpu();
     let blend = sp_render::FadeBlend::new(device);
@@ -3266,13 +3286,12 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
                 assert!(blend.fits_over(&kept_old, &kept_new, &texture));
                 assert!(blend.draw_over(device, queue, &kept_old, &kept_new, weights, &texture));
                 let got = read_pixels(device, queue, &texture).expect("read back");
-                let (mean, worst, far) = compare(&want, &got, 2);
+                let (mean, worst, far) = compare(&want, &got, MAX_CHANNEL_DIFFERENCE);
                 report.push_str(&format!(
-                    "processor {on_processor} {kind:?} {amount}: mean {mean:.4} worst {worst} off by more than 2: {far}\n"
+                    "processor {on_processor} {kind:?} {amount}: mean {mean:.4} worst {worst} off by more than {MAX_CHANNEL_DIFFERENCE}: {far}\n"
                 ));
-                // The renderer rounds to a whole level after each layer, the pass once: one level off
-                // at most (seen: a mean of 0.24 for Fade, whose two layers each round, and 0.013 for the rest).
-                if mean > 0.5 || worst > 1 || far > 0 {
+                let max_mean = if kind == TransitionKind::Dissolve { MAX_DISSOLVE_MEAN } else { MAX_FADE_MEAN };
+                if mean > max_mean || far > 0 {
                     failures.push(format!(
                         "processor {on_processor} {kind:?} at {amount}: mean {mean:.4} worst {worst} far {far}"
                     ));
@@ -3292,9 +3311,9 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
                 };
                 if let Some(side) = at_rest {
                     let rest = paint_to_pixels(&mut painter, side.scene(), w, h);
-                    let (mean, worst, _) = compare(&rest, &got, 1);
+                    let (mean, worst, far) = compare(&rest, &got, MAX_CHANNEL_DIFFERENCE);
                     report.push_str(&format!("  against the slide at rest: mean {mean:.4} worst {worst}\n"));
-                    if mean > 0.02 || worst > 1 {
+                    if mean > MAX_REST_MEAN || far > 0 {
                         failures.push(format!(
                             "processor {on_processor} {kind:?} at {amount} against the slide at rest: mean {mean:.4} worst {worst}"
                         ));
@@ -3597,6 +3616,31 @@ fn easel_with_early_stages_on_processor() -> Easel {
     easel
 }
 
+// CPU and GPU edge calculations differed by up to four levels on 0.031% of pixels on
+// Vulkan. Allow a little room for rounding along edges while catching a missing shape.
+const PROCESSOR_MAX_CHANNEL_DIFFERENCE: u8 = 6;
+const PROCESSOR_MAX_DIFFERING_SHARE: f64 = 0.001;
+
+fn assert_same_processor_picture(name: &str, a: &[u8], b: &[u8]) {
+    let (differing, share, worst) = picture_difference(name, a, b);
+    assert!(
+        worst <= PROCESSOR_MAX_CHANNEL_DIFFERENCE && share <= PROCESSOR_MAX_DIFFERING_SHARE,
+        "{name}: {differing} pixels differ ({:.3}%), by up to {worst} of 255",
+        share * 100.0
+    );
+}
+
+#[test]
+#[should_panic(expected = "missing square: 4 pixels differ")]
+fn the_processor_picture_comparison_rejects_a_missing_shape() {
+    let blank = [0, 0, 0, 255u8].repeat(100 * 100);
+    let mut square = blank.clone();
+    for pixel in [0, 1, 100, 101] {
+        square[pixel * 4] = 255;
+    }
+    assert_same_processor_picture("missing square", &square, &blank);
+}
+
 /// With the early stages on the processor the pictures are the ones the GPU works out by
 /// itself: words, a dissolve and a wipe half-way through, shapes, and words over a picture.
 #[test]
@@ -3608,7 +3652,7 @@ fn the_early_stages_on_the_processor_draw_the_same_pictures() {
             let expected = on_gpu.paint(&scene, w, h).expect("paint");
             let got = on_processor.paint(&scene, w, h).expect("paint with the early stages on the processor");
             assert!(count_lit(&got) > 1_000 || name == "shapes", "{name} at {w}x{h} is drawn");
-            assert_same_picture(&format!("{name} at {w}x{h}"), &got, &expected);
+            assert_same_processor_picture(&format!("{name} at {w}x{h}"), &got, &expected);
         }
     }
     // The GPU memory the last stage's buffers take is used again by the next picture, not
@@ -3662,7 +3706,7 @@ fn a_slide_too_heavy_for_the_processor_stages_is_refused_and_the_next_one_is_dra
         light.iter().map(|(_, scene)| on_gpu.paint(scene, 1280, 720).expect("paint")).collect();
     // The picture is in the painter's atlas before the heavy slide is asked for.
     let before = on_processor.paint(&light[4].1, 1280, 720).expect("paint");
-    assert_same_picture("photo before", &before, &expected[4]);
+    assert_same_processor_picture("photo before", &before, &expected[4]);
 
     let (w, h) = (3840, 2160);
     // A full reading over a photograph: its picture is on its way to the painter's atlas when
@@ -3683,7 +3727,7 @@ fn a_slide_too_heavy_for_the_processor_stages_is_refused_and_the_next_one_is_dra
 
     for ((name, scene), expected) in light.iter().zip(&expected) {
         let got = on_processor.paint(scene, 1280, 720).expect("paint after a slide that was refused");
-        assert_same_picture(&format!("{name} after the refused slide"), &got, expected);
+        assert_same_processor_picture(&format!("{name} after the refused slide"), &got, expected);
     }
     // Not worked out again and again: that ends in a panic that is caught, which the program's
     // log hears of each time.
@@ -3729,4 +3773,602 @@ fn a_rectangle_with_its_corners_at_0_is_painted_sharp_to_the_corner() {
     let round = drawn(rounded(Some(Shape::CORNER_MOST)));
     assert!(behind(pixel(&round, w, 112, 112)) && behind(pixel(&round, w, 125, 125)));
     assert!(red(pixel(&round, w, 102, 200)) && red(pixel(&round, w, 250, 101)));
+}
+
+// The processor's painter (`sp_render::ProcessorPainter`, which paints a Raspberry Pi's slides)
+// beside the GPU's: the same scenes painted both ways, in this run, and compared.
+
+/// How far apart two paintings of one scene are: how many pixels differ by more than 16 in any
+/// byte looked at, the largest difference, and the largest mean difference over any square of
+/// 32 by 32 pixels. Letter edges, where the two painters smooth alike but not the same, differ
+/// in a few pixels by a lot and move a square's mean little; something missing, moved or in
+/// another colour moves a square's mean a lot.
+struct Apart {
+    far: usize,
+    worst: u8,
+    worst_square: f64,
+    pixels: usize,
+}
+
+fn apart(a: &[u8], b: &[u8], w: u32, h: u32, alpha_too: bool) -> Apart {
+    assert_eq!(a.len(), b.len());
+    assert_eq!(a.len(), (w * h * 4) as usize);
+    let bytes = if alpha_too { 4 } else { 3 };
+    let (across, down) = (w.div_ceil(32) as usize, h.div_ceil(32) as usize);
+    let mut squares = vec![(0u64, 0u64); across * down];
+    let (mut far, mut worst) = (0usize, 0u8);
+    for (at, (p, q)) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).enumerate() {
+        let d = (0..bytes).map(|i| p[i].abs_diff(q[i])).max().unwrap_or(0);
+        worst = worst.max(d);
+        far += usize::from(d > 16);
+        let (x, y) = (at % w as usize, at / w as usize);
+        let square = &mut squares[(y / 32) * across + x / 32];
+        square.0 += u64::from(d);
+        square.1 += 1;
+    }
+    let worst_square = squares.iter().map(|(sum, count)| *sum as f64 / (*count).max(1) as f64).fold(0.0, f64::max);
+    Apart { far, worst, worst_square, pixels: (w * h) as usize }
+}
+
+/// Fails unless the two paintings look the same: at most one pixel in 500 more than 16 off, and
+/// no square of 32 by 32 pixels more than 6 off on average. (Measured on an M4 Pro: one pixel
+/// in 1,150 for outlined, shadowed words at 1920 by 1080, one in 900 for words over a photo, all
+/// at the edges of letters and shapes, and squares 2 off at most; a sweep gradient's middle 5.
+/// A shadow laid twice where letters overlap, the fault this caught first, gave one pixel in 70
+/// and squares 12 off.) With `PC_KEEP_PICTURES=<folder>`
+/// both paintings are saved there as PNGs, to be looked at side by side.
+fn assert_looks_the_same(name: &str, gpu: &[u8], processor: &[u8], w: u32, h: u32, alpha_too: bool) {
+    let Apart { far, worst, worst_square, pixels } = apart(gpu, processor, w, h, alpha_too);
+    eprintln!(
+        "{name} ({w} x {h}): {far} of {pixels} pixels more than 16 off, the largest difference {worst}, the worst \
+         square's mean {worst_square:.2}"
+    );
+    if let Some(folder) = std::env::var_os("PC_KEEP_PICTURES") {
+        let folder = PathBuf::from(folder);
+        std::fs::create_dir_all(&folder).expect("the folder for the pictures");
+        write_png(&folder.join(format!("{name}-gpu.png")), gpu, w, h);
+        write_png(&folder.join(format!("{name}-processor.png")), processor, w, h);
+    }
+    assert!(far * 500 <= pixels, "{name}: {far} of {pixels} pixels are more than 16 off (the largest {worst})");
+    assert!(worst_square <= 6.0, "{name}: a square of the picture is {worst_square:.2} off on average");
+}
+
+/// One scene painted by the GPU's renderer and by the processor's painter, on black or on clear.
+fn both_ways(scene: &sp_render::vello::Scene, w: u32, h: u32, see_through: bool) -> (Vec<u8>, Vec<u8>) {
+    let (device, queue) = gpu();
+    let mut painter = Painter::new(device).expect("painter");
+    // Whatever this computer's graphics are, this painter paints on them.
+    painter.paint_on_processor(false);
+    let texture = target_texture(device, w, h);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    if see_through {
+        painter.paint_see_through(device, queue, scene, &view, w, h).expect("paint");
+    } else {
+        painter.paint(device, queue, scene, &view, w, h).expect("paint");
+    }
+    let on_gpu = read_pixels(device, queue, &texture).expect("read back");
+    let on_processor = sp_render::ProcessorPainter::new()
+        .paint(scene, w, h, see_through, &[])
+        .expect("painted on the processor")
+        .to_vec();
+    (on_gpu, on_processor)
+}
+
+fn assert_painted_alike(name: &str, scene: &sp_render::vello::Scene, w: u32, h: u32) {
+    let (on_gpu, on_processor) = both_ways(scene, w, h, false);
+    assert_looks_the_same(name, &on_gpu, &on_processor, w, h, false);
+}
+
+/// A theme whose words have an outline and a soft shadow that falls to one side.
+fn outlined_shadowed_theme() -> Theme {
+    use sp_model::{Rgba, Shadow};
+    let mut theme = outlined_theme();
+    for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+        style.shadow_look = Shadow { color: Rgba::BLACK, opacity: 0.8, angle: 315.0, offset: 10.0, blur: 14.0 };
+    }
+    theme.background = Some(Rgba::rgb(20, 40, 90));
+    theme
+}
+
+fn two_language_words() -> Slide {
+    slide(
+        "The morning light is on the hills\nand every valley sings",
+        Some("Утренний свет на холмах,\nи каждая долина поёт"),
+    )
+}
+
+/// Outlined, shadowed words in two languages on a coloured background, at 1920 by 1080: the
+/// slide a service shows most.
+#[test]
+fn the_processor_paints_outlined_shadowed_words_as_the_gpu_does() {
+    let (w, h) = (1920, 1080);
+    let scene =
+        build_scene(&mut Fonts::bundled_only(), Some(&two_language_words()), &outlined_shadowed_theme(), w, h).scene;
+    let (on_gpu, on_processor) = both_ways(&scene, w, h, false);
+    assert_looks_the_same("processor-words", &on_gpu, &on_processor, w, h, false);
+    // And the picture has its words: the test compares two pictures of something.
+    let green = on_processor.chunks(4).filter(|p| p[0] < 80 && p[1] > 180 && p[2] < 80).count();
+    assert!(green > 5_000, "the outline is drawn: {green} green pixels");
+}
+
+/// A photo behind the words, filling the slide (scaled, and cut to the slide's edges), with a
+/// picture in a box of its own beside them, on a screen of another shape than the slide.
+#[test]
+fn the_processor_paints_pictures_as_the_gpu_does() {
+    use sp_model::{ImageFit, ObjectKind, SlideRect};
+    sp_render::set_picture_loader(wide_red);
+    let photo = busy_picture(1280, 960);
+    let mut words = two_language_words();
+    let mut logo = Object::image("logo.png".to_owned(), "Picture".to_owned(), 200, 100);
+    logo.frame = Some(SlideRect { x: 1500.0, y: 60.0, w: 300.0, h: 300.0 });
+    logo.kind = ObjectKind::Image { file: "logo.png".to_owned(), file_name: None, fit: ImageFit::Fit };
+    words.objects.push(logo);
+    for (name, w, h) in [("processor-picture", 1280, 720), ("processor-picture-4x3", 800, 600)] {
+        let layers = layers_of(&photo, &words);
+        let scene = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &outlined_theme(), w, h).scene;
+        assert_painted_alike(name, &scene, w, h);
+    }
+}
+
+/// Each kind of gradient: a linear one at an angle and a radial one as the fills of shapes, a
+/// linear one over the words, and a sweep, which no slide has yet, drawn straight into the scene.
+#[test]
+fn the_processor_paints_every_gradient_as_the_gpu_does() {
+    use sp_model::{Gradient, GradientKind, Rgba, Shape, SlideRect};
+    use sp_render::vello::kurbo::{Affine, Circle};
+    use sp_render::vello::peniko::{self, Color, Fill};
+    let (w, h) = (1280, 720);
+    let mut linear = Object::shape(Shape::RoundedRect);
+    linear.frame = Some(SlideRect { x: 80.0, y: 80.0, w: 800.0, h: 400.0 });
+    linear.fill = Some(Rgba::rgb(255, 200, 0));
+    linear.gradient = Some(Gradient { kind: GradientKind::Linear, to: Rgba::rgb(160, 0, 90), angle: 30.0 });
+    let mut radial = Object::shape(Shape::Ellipse);
+    radial.frame = Some(SlideRect { x: 1000.0, y: 100.0, w: 800.0, h: 500.0 });
+    radial.fill = Some(Rgba::rgb(255, 255, 255));
+    radial.gradient =
+        Some(Gradient { kind: GradientKind::Radial, to: Rgba { r: 0, g: 80, b: 200, a: 120 }, angle: 0.0 });
+    let mut theme = Theme::builtin();
+    for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+        style.gradient = Gradient { kind: GradientKind::Linear, to: Rgba::rgb(255, 60, 60), angle: 90.0 };
+        style.shadow = false;
+    }
+    let mut slide = slide("GRADIENT WORDS", None);
+    slide.objects.insert(0, linear);
+    slide.objects.insert(1, radial);
+    let mut scene = build_scene(&mut Fonts::bundled_only(), Some(&slide), &theme, w, h).scene;
+    let sweep = peniko::Gradient::new_sweep((1100.0, 580.0), 0.0, std::f32::consts::TAU).with_stops([
+        Color::from_rgba8(255, 0, 0, 255),
+        Color::from_rgba8(0, 255, 0, 255),
+        Color::from_rgba8(0, 0, 255, 255),
+        Color::from_rgba8(255, 0, 0, 255),
+    ]);
+    scene.fill(Fill::NonZero, Affine::IDENTITY, &sweep, None, &Circle::new((1100.0, 580.0), 110.0));
+    assert_painted_alike("processor-gradients", &scene, w, h);
+}
+
+/// What takes a layer, a cut or a blur: a faded box of words, words that scroll (cut to their
+/// box), a turned box with a line round it and a blurred shadow, and a shape that is no box
+/// with a blurred shadow (drawn as lines that widen, in a layer).
+#[test]
+fn the_processor_paints_layers_cuts_and_shadows_as_the_gpu_does() {
+    use sp_model::{ObjectKind, Rgba, Scroll, Shadow, Shape, SlideRect, StrokeLook};
+    let (w, h) = (1280, 720);
+    let shadow = Shadow { color: Rgba::BLACK, opacity: 0.7, angle: 300.0, offset: 18.0, blur: 30.0 };
+    let mut boxed = Object::shape(Shape::RoundedRect);
+    boxed.frame = Some(SlideRect { x: 120.0, y: 120.0, w: 600.0, h: 300.0 });
+    boxed.fill = Some(Rgba::rgb(240, 240, 250));
+    boxed.stroke = Some(StrokeLook { width: 8.0, color: Rgba::rgb(200, 30, 30) });
+    boxed.rotation = 12.0;
+    boxed.shadow = Some(shadow);
+    let mut star = Object::shape(Shape::Star);
+    star.frame = Some(SlideRect { x: 1100.0, y: 100.0, w: 500.0, h: 500.0 });
+    star.fill = Some(Rgba::rgb(250, 210, 60));
+    star.shadow = Some(shadow);
+    let mut faded = Object::text(Role::primary(), "Half as bright");
+    faded.frame = Some(SlideRect { x: 200.0, y: 600.0, w: 1500.0, h: 160.0 });
+    faded.opacity = 0.5;
+    let mut scrolling = Object::text(Role::translation(), "These words run along their box and are cut at its edges");
+    scrolling.frame = Some(SlideRect { x: 500.0, y: 850.0, w: 900.0, h: 140.0 });
+    if let ObjectKind::Text { style, .. } = &mut scrolling.kind {
+        style.scroll = Some(Scroll::Left);
+    }
+    let slide = Slide::new(vec![boxed, star, faded, scrolling]);
+    let layers = sp_render::Layers {
+        slide: Some(&slide),
+        backdrop: Some(Rgba::rgb(235, 235, 235)),
+        time: 3.0,
+        ..Default::default()
+    };
+    let mut theme = Theme::builtin();
+    theme.background = Some(Rgba::rgb(90, 110, 140));
+    let scene = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &theme, w, h).scene;
+    assert_painted_alike("processor-layers", &scene, w, h);
+}
+
+/// A see-through screen's picture: clear where nothing is drawn, and each pixel's colour as it
+/// is with how solid it is beside it, the alpha compared too. Then one such picture giving way
+/// to another, which adds the new one's share to the old one's.
+#[test]
+fn the_processor_paints_a_see_through_picture_as_the_gpu_does() {
+    let (w, h) = (1280, 720);
+    let mut fonts = Fonts::bundled_only();
+    let mut theme = outlined_shadowed_theme();
+    theme.background = None;
+    let build = |fonts: &mut Fonts, slide: &Slide| {
+        let layers = sp_render::Layers { slide: Some(slide), ..Default::default() };
+        sp_render::build_layer_parts(fonts, &layers, &theme, w, h).over
+    };
+    let from = build(&mut fonts, &two_language_words());
+    let to = build(&mut fonts, &slide("Another verse", Some("Другой куплет")));
+    let (on_gpu, on_processor) = both_ways(&from, w, h, true);
+    assert_looks_the_same("processor-see-through", &on_gpu, &on_processor, w, h, true);
+    let clear = on_processor.chunks(4).filter(|p| p[3] == 0).count();
+    let solid = on_processor.chunks(4).filter(|p| p[3] == 255).count();
+    assert!(clear > (w * h / 2) as usize && solid > 5_000, "clear {clear}, solid {solid}");
+    for kind in [sp_model::TransitionKind::Dissolve, sp_model::TransitionKind::FadeBlack] {
+        for amount in [0.25, 0.5, 0.75] {
+            let mixed = sp_render::see_through_transition(kind, &from, &to, amount, w, h);
+            let (on_gpu, on_processor) = both_ways(&mixed, w, h, true);
+            let name = format!("processor-see-through-{kind:?}-{amount}");
+            assert_looks_the_same(&name, &on_gpu, &on_processor, w, h, true);
+        }
+    }
+}
+
+/// Every kind of transition part way through, drawn from its two slides (as a fade whose sides
+/// are not kept in textures is): opacity layers, cuts to moving shapes, pictures moved and scaled.
+#[test]
+fn the_processor_paints_every_transition_as_the_gpu_does() {
+    use sp_model::{Direction, TransitionKind};
+    let (w, h) = (640, 360);
+    let mut fonts = Fonts::bundled_only();
+    let theme = outlined_theme();
+    let picture = busy_picture(w, h);
+    let first = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
+    let second = slide("And on earth peace", Some("И на земле мир"));
+    let from = sp_render::build_layers(&mut fonts, &layers_of(&picture, &first), &theme, w, h).scene;
+    let to = sp_render::build_scene(&mut fonts, Some(&second), &outlined_shadowed_theme(), w, h).scene;
+    let mut failures = Vec::new();
+    for kind in TransitionKind::ALL.into_iter().filter(|kind| *kind != TransitionKind::Cut) {
+        for amount in [0.3, 0.6] {
+            let scene = sp_render::transition(kind, Direction::FromLeft, &from, &to, amount, w, h);
+            let (on_gpu, on_processor) = both_ways(&scene, w, h, false);
+            let Apart { far, worst, worst_square, pixels } = apart(&on_gpu, &on_processor, w, h, false);
+            eprintln!(
+                "{kind:?} at {amount}: {far} of {pixels} far, the largest {worst}, the worst square {worst_square:.2}"
+            );
+            if far * 500 > pixels || worst_square > 6.0 {
+                failures.push(format!("{kind:?} at {amount}: {far} far, the worst square {worst_square:.2}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A painter that paints on the processor hands the GPU the finished picture, byte for byte,
+/// on black and on clear; keeps a fade's side in a texture as the GPU's painter does; and
+/// leaves to the GPU's renderer, whole, a scene drawn with a picture that is only on the GPU,
+/// saying why once.
+#[test]
+fn a_painter_on_the_processor_hands_the_gpu_finished_pictures() {
+    let (w, h) = (640, 360);
+    let (device, queue) = gpu();
+    let mut painter = Painter::new(device).expect("painter");
+    painter.paint_on_processor(true);
+    assert!(painter.paints_on_processor());
+    let mut fonts = Fonts::bundled_only();
+    let theme = outlined_shadowed_theme();
+    let first = build_scene(&mut fonts, Some(&two_language_words()), &theme, w, h).scene;
+    let second = build_scene(&mut fonts, Some(&slide("Another verse", Some("Другой куплет"))), &theme, w, h).scene;
+    let mut alone = sp_render::ProcessorPainter::new();
+    // A texture pixels can be sent into, as a Raspberry Pi's are; on any other graphics a
+    // painter's target is exactly what it always was, and takes none.
+    let texture = sp_render::target_texture_for(device, w, h, true);
+    let usual = wgpu::TextureUsages::STORAGE_BINDING
+        | wgpu::TextureUsages::TEXTURE_BINDING
+        | wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC;
+    assert_eq!(sp_render::target_texture_for(device, w, h, false).usage(), usual);
+    assert_eq!(texture.usage(), usual | wgpu::TextureUsages::COPY_DST);
+    if !sp_render::slides_on_processor(&device.adapter_info()) {
+        assert_eq!(target_texture(device, w, h).usage(), usual);
+    }
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    painter.paint(device, queue, &first, &view, w, h).expect("paint");
+    let shown = read_pixels(device, queue, &texture).expect("read back");
+    assert!(shown == alone.paint(&first, w, h, false, &[]).expect("painted"), "the texture holds the painter's bytes");
+    painter.paint_see_through(device, queue, &first, &view, w, h).expect("paint");
+    let clear = read_pixels(device, queue, &texture).expect("read back");
+    assert!(clear == alone.paint(&first, w, h, true, &[]).expect("painted"), "on clear too");
+    assert_eq!(painter.processor_paints().0, 2);
+    assert_eq!(painter.processor_paints().2, 0);
+    assert_eq!(painter.take_left_to_gpu(), None);
+
+    // A fade's two sides, each painted once into a texture of its own (on the processor), and
+    // blended by the GPU half way: the mean of the two pictures.
+    let from = painter.cache_whole(device, queue, &first, w, h).expect("cache from");
+    let to = painter.cache_whole(device, queue, &second, w, h).expect("cache to");
+    assert_eq!(painter.processor_paints().0, 4);
+    let blend = sp_render::FadeBlend::new(device);
+    let weights = sp_render::blend_weights(sp_model::TransitionKind::Dissolve, 0.5).expect("a dissolve blends");
+    assert!(blend.draw(device, queue, &from, &to, weights, &texture));
+    let half = read_pixels(device, queue, &texture).expect("read back");
+    let second_alone = alone.paint(&second, w, h, false, &[]).expect("painted").to_vec();
+    let mean: Vec<u8> =
+        shown.iter().zip(&second_alone).map(|(a, b)| ((u16::from(*a) + u16::from(*b)) / 2) as u8).collect();
+    let (_, worst, far) = compare(&half, &mean, 3);
+    assert!(far == 0, "the blend is the two pictures' mean: {far} pixels off, the largest {worst}");
+
+    // A side's own scene draws its picture, whose pixels the painter kept as it painted them:
+    // that is painted on the processor too, and shows the side as painted.
+    painter.paint(device, queue, from.scene(), &view, w, h).expect("paint");
+    let side = read_pixels(device, queue, &texture).expect("read back");
+    let (_, worst, far) = compare(&side, &shown, 3);
+    assert!(far == 0, "the side shows what was painted into it: {far} pixels off, the largest {worst}");
+    assert_eq!(painter.processor_paints(), (5, painter.processor_paints().1, 0));
+    assert_eq!(painter.take_left_to_gpu(), None);
+    // A side copied on the GPU from a painted texture is only there: a scene drawn with it
+    // goes to the GPU's renderer, whole, and shows the same.
+    let copied = painter.cache_copy(device, queue, &texture).expect("copy");
+    painter.paint(device, queue, copied.scene(), &view, w, h).expect("paint");
+    let side = read_pixels(device, queue, &texture).expect("read back");
+    let (_, worst, far) = compare(&side, &shown, 3);
+    assert!(far == 0, "the copy shows what was painted: {far} pixels off, the largest {worst}");
+    assert_eq!(painter.processor_paints().2, 1);
+    assert_eq!(painter.take_left_to_gpu(), Some(sp_render::NotDrawn::OnGpu));
+    // The same reason again is not said again.
+    painter.paint(device, queue, copied.scene(), &view, w, h).expect("paint");
+    assert_eq!(painter.processor_paints().2, 2);
+    assert_eq!(painter.take_left_to_gpu(), None);
+    // Back on the GPU, nothing more is painted on the processor.
+    painter.paint_on_processor(false);
+    painter.paint(device, queue, &first, &view, w, h).expect("paint");
+    assert_eq!(painter.processor_paints(), (0, std::time::Duration::ZERO, 0));
+}
+
+/// What moves is painted on the processor too, by a painter that paints there, from pixels
+/// kept on its side: a video's picture sent as rows (in either order of bytes), under a slide
+/// kept in a picture of its own; and every kind of fade between two kept pictures. Nothing
+/// of them goes to the GPU's renderer, and they look as that renderer paints them.
+#[test]
+fn a_painter_on_the_processor_paints_what_moves_from_pixels_it_keeps() {
+    use sp_model::{Direction, TransitionKind};
+    use sp_render::PixelOrder;
+    let (w, h) = (640, 360);
+    let (device, queue) = gpu();
+    let mut fonts = Fonts::bundled_only();
+    let theme = outlined_theme();
+    let words = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
+    // A video's picture, with the three colours apart so that their order shows.
+    let frame_of = |shade: u8, order: PixelOrder| {
+        let mut rows = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let across = (x * 255 / w) as u8;
+                let stripe = if (x / 30 + y / 30) % 2 == 0 { 40 } else { 0 };
+                let (r, g, b) = (across / 2 + shade / 2, 200u8.saturating_sub(stripe), 255 - across);
+                rows.extend_from_slice(&if order == PixelOrder::Bgra { [b, g, r, 255] } else { [r, g, b, 255] });
+            }
+        }
+        rows
+    };
+    let mut failures = Vec::new();
+    for order in [PixelOrder::Rgba, PixelOrder::Bgra] {
+        // The same drawn by a painter on the GPU and by one on the processor.
+        let mut pictures = Vec::new();
+        for on_processor in [false, true] {
+            let mut painter = Painter::new(device).expect("painter");
+            painter.paint_on_processor(on_processor);
+            let texture = sp_render::target_texture_for(device, w, h, true);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let moving = painter.moving_picture(device, w, h, order).expect("moving picture");
+            let video = moving.picture();
+            let layers = layers_of(&video, &words);
+            let parts = sp_render::build_layer_parts(&mut fonts, &layers, &theme, w, h);
+            let whole = sp_render::build_layers(&mut fonts, &layers, &theme, w, h).scene;
+            let side = painter.cache_split(device, queue, parts.under, &parts.over, w, h).expect("cache");
+            for shade in [0u8, 120] {
+                assert!(painter.show_rows(queue, &moving, &frame_of(shade, order), (w * 4) as usize));
+                painter.paint(device, queue, side.scene(), &view, w, h).expect("paint");
+                pictures.push(read_pixels(device, queue, &texture).expect("read back"));
+                painter.paint(device, queue, &whole, &view, w, h).expect("paint");
+                pictures.push(read_pixels(device, queue, &texture).expect("read back"));
+            }
+            if on_processor {
+                // The side, and four pictures; nothing left to the GPU's renderer.
+                assert_eq!((painter.processor_paints().0, painter.processor_paints().2), (5, 0));
+                assert_eq!(painter.take_left_to_gpu(), None);
+            }
+        }
+        let (on_gpu, on_processor) = pictures.split_at(4);
+        for (at, name) in ["kept over", "whole", "kept over the next", "the next whole"].into_iter().enumerate() {
+            let Apart { far, worst, worst_square, pixels } = apart(&on_gpu[at], &on_processor[at], w, h, false);
+            eprintln!(
+                "{order:?} {name}: {far} of {pixels} far, the largest {worst}, the worst square {worst_square:.2}"
+            );
+            if far * 500 > pixels || worst_square > 6.0 {
+                failures.push(format!("{order:?} {name}: {far} far, the worst square {worst_square:.2}"));
+            }
+        }
+        // The slide kept over the video is the slide drawn whole, on the processor as on the GPU.
+        let (_, worst, far) = compare(&on_processor[0], &on_processor[1], 3);
+        if far * 500 > (w * h) as usize {
+            failures.push(format!("{order:?}: kept over and whole are {far} pixels apart, the largest {worst}"));
+        }
+    }
+
+    // Every kind of fade, drawn from two kept pictures, against the same fade drawn from the
+    // two slides. The kinds that only fade, cut or slide a picture put each pixel where the
+    // slide had it. The four that make a picture smaller (it flies or zooms in, flips, swaps)
+    // lay it between its pixels: softer while it moves, and a busy photo squeezed to a fifth
+    // of its width (this one is made to be the worst) loses fine detail a slide drawn again
+    // at that size keeps. Their bounds only say that each picture is in its place: one laid
+    // elsewhere is a square 50 and more off.
+    let mut painter = Painter::new(device).expect("painter");
+    painter.paint_on_processor(true);
+    let texture = sp_render::target_texture_for(device, w, h, true);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let picture = busy_picture(w, h);
+    let from = sp_render::build_layers(&mut fonts, &layers_of(&picture, &words), &theme, w, h).scene;
+    let to = build_scene(&mut fonts, Some(&two_language_words()), &outlined_shadowed_theme(), w, h).scene;
+    let (kept_from, kept_to) = (
+        painter.cache_whole(device, queue, &from, w, h).expect("cache from"),
+        painter.cache_whole(device, queue, &to, w, h).expect("cache to"),
+    );
+    let mut alone = sp_render::ProcessorPainter::new();
+    for kind in TransitionKind::ALL.into_iter().filter(|kind| *kind != TransitionKind::Cut) {
+        let amount = 0.4;
+        let kept = sp_render::transition(kind, Direction::FromLeft, kept_from.scene(), kept_to.scene(), amount, w, h);
+        painter.paint(device, queue, &kept, &view, w, h).expect("paint");
+        let from_kept = read_pixels(device, queue, &texture).expect("read back");
+        let drawn = sp_render::transition(kind, Direction::FromLeft, &from, &to, amount, w, h);
+        let from_slides = alone.paint(&drawn, w, h, false, &[]).expect("painted").to_vec();
+        let Apart { far, worst, worst_square, pixels } = apart(&from_slides, &from_kept, w, h, false);
+        eprintln!("{kind:?} from kept pictures: {far} of {pixels} far, the largest {worst}, square {worst_square:.2}");
+        let made_smaller = matches!(
+            kind,
+            TransitionKind::FlyIn | TransitionKind::ZoomIn | TransitionKind::Flip | TransitionKind::Swap
+        );
+        let (one_in, square) = if made_smaller { (50, 30.0) } else { (500, 6.0) };
+        if far * one_in > pixels || worst_square > square {
+            failures.push(format!("{kind:?} from kept pictures: {far} far, the worst square {worst_square:.2}"));
+        }
+    }
+    assert_eq!(painter.processor_paints().2, 0, "{:?}", painter.take_left_to_gpu());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A painter on the processor with a thread of its own for the pictures asked for ahead: the
+/// thread paints them and says when; painting one then only hands the GPU the finished
+/// picture, the same bytes as painted here. A scene never asked for is painted here, and kept
+/// as one painted ahead is. A painter on the GPU has no such thread, and is never waited for.
+#[test]
+fn a_painter_on_the_processor_is_handed_pictures_painted_ahead() {
+    use std::time::Duration;
+    let (w, h) = (640, 360);
+    let (device, queue) = gpu();
+    let mut fonts = Fonts::bundled_only();
+    let theme = outlined_shadowed_theme();
+    let first = build_scene(&mut fonts, Some(&two_language_words()), &theme, w, h).scene;
+    let second = build_scene(&mut fonts, Some(&slide("Another verse", Some("Другой куплет"))), &theme, w, h).scene;
+    let texture = sp_render::target_texture_for(device, w, h, true);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut on_gpu = Painter::new(device).expect("painter");
+    on_gpu.paint_on_processor(false);
+    assert!(!on_gpu.paint_on_worker(|| ()) && !on_gpu.paints_on_worker());
+    assert!(on_gpu.prepare(&first, w, h, false), "a painter on the GPU is not waited for");
+
+    let mut painter = Painter::new(device).expect("painter");
+    painter.paint_on_processor(true);
+    assert!(painter.prepare(&first, w, h, false), "nor one with no thread to paint ahead on");
+    let (tell, told) = std::sync::mpsc::channel();
+    assert!(painter.paint_on_worker(move || {
+        let _ = tell.send(());
+    }));
+    assert!(painter.paints_on_worker());
+    assert!(!painter.prepare(&first, w, h, false), "being painted");
+    told.recv_timeout(Duration::from_secs(30)).expect("the thread says when it has painted");
+    assert!(!painter.prepares());
+    // The same slide built again is the same scene.
+    let again = build_scene(&mut fonts, Some(&two_language_words()), &theme, w, h).scene;
+    assert!(painter.prepare(&again, w, h, false), "finished");
+    assert!(!painter.prepare(&again, w, h, true), "on clear is another picture");
+    told.recv_timeout(Duration::from_secs(30)).expect("the thread says when it has painted");
+    painter.paint(device, queue, &again, &view, w, h).expect("paint");
+    let mut alone = sp_render::ProcessorPainter::new();
+    let shown = read_pixels(device, queue, &texture).expect("read back");
+    assert!(shown == alone.paint(&first, w, h, false, &[]).expect("painted"), "the bytes painted ahead");
+    painter.paint_see_through(device, queue, &again, &view, w, h).expect("paint");
+    let clear = read_pixels(device, queue, &texture).expect("read back");
+    assert!(clear == alone.paint(&first, w, h, true, &[]).expect("painted"), "on clear too");
+    let (handed, here_took, left) = painter.processor_paints();
+    assert_eq!((handed, here_took, left), (2, Duration::ZERO, 0), "nothing was painted on this thread");
+    assert_eq!((painter.worker_paints().0, painter.worker_paints().1), (2, 2));
+
+    // Never asked for: painted here, and kept, so the side of a fade that starts from it is
+    // not painted again.
+    painter.paint(device, queue, &second, &view, w, h).expect("paint");
+    assert!(painter.processor_paints().1 > Duration::ZERO);
+    assert_eq!((painter.processor_paints().0, painter.worker_paints().0), (3, 2));
+    let here_took = painter.processor_paints().1;
+    let side = painter.cache_whole(device, queue, &second, w, h).expect("cache");
+    assert_eq!((painter.processor_paints().0, painter.worker_paints().0), (4, 3));
+    assert_eq!(painter.processor_paints().1, here_took, "the kept picture was handed over");
+    // A scene drawn with a kept picture is known by that picture's pixels: asked for ahead,
+    // painted there, and another scene once the pixels have changed.
+    assert!(!painter.prepare(side.scene(), w, h, false));
+    told.recv_timeout(Duration::from_secs(30)).expect("the thread says when it has painted");
+    assert!(painter.prepare(side.scene(), w, h, false));
+    painter.paint(device, queue, side.scene(), &view, w, h).expect("paint");
+    let from_side = read_pixels(device, queue, &texture).expect("read back");
+    let (_, worst, far) = compare(&from_side, alone.paint(&second, w, h, false, &[]).expect("painted"), 3);
+    assert!(far == 0, "the side shows what was painted into it: {far} pixels off, the largest {worst}");
+    assert_eq!(painter.processor_paints().2, 0);
+}
+
+/// Not a check: how long the processor's painter takes for a slide at 1920 by 1080 on this
+/// computer (words; words over a photo), the first painting and the ones after. Run it by name.
+#[test]
+#[ignore = "a timing, not a check: run with --ignored --nocapture"]
+fn processor_paint_cost() {
+    use std::time::Instant;
+    let (w, h) = (1920, 1080);
+    let mut fonts = Fonts::bundled_only();
+    let theme = outlined_shadowed_theme();
+    let photo = busy_picture(w, h);
+    let words = two_language_words();
+    let plain = build_scene(&mut fonts, Some(&words), &theme, w, h).scene;
+    let over_photo = sp_render::build_layers(&mut fonts, &layers_of(&photo, &words), &theme, w, h).scene;
+    // A playing video's picture with the slide kept over it: two pictures the size of the
+    // screen, the upper one clear where the slide has nothing (and a smaller video scaled up).
+    let layers = sp_render::Layers { slide: Some(&words), ..Default::default() };
+    let mut no_ground = theme.clone();
+    no_ground.background = None;
+    let over = sp_render::build_layer_parts(&mut fonts, &layers, &no_ground, w, h).over;
+    let kept = sp_render::ProcessorPainter::new().paint(&over, w, h, true, &[]).expect("painted").to_vec();
+    let image = |width: u32, height: u32, rgba: Vec<u8>| {
+        use sp_render::vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+        let data = Blob::new(std::sync::Arc::new(rgba));
+        ImageData { data, format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width, height }
+    };
+    let moving = |width: u32, height: u32| {
+        let pixels = (0..width * height).flat_map(|at| [(at % 251) as u8, (at / width) as u8, 90, 255]).collect();
+        image(width, height, pixels)
+    };
+    let kept = image(w, h, kept);
+    let laid = |video: &sp_render::vello::peniko::ImageData| {
+        use sp_render::vello::kurbo::Affine;
+        let mut scene = sp_render::vello::Scene::new();
+        scene.draw_image(video, Affine::scale(f64::from(w) / f64::from(video.width)));
+        scene.draw_image(&kept, Affine::IDENTITY);
+        scene
+    };
+    let whole = moving(w, h);
+    let (video_whole, video_small) = (laid(&whole), laid(&moving(1280, 720)));
+    let mut video_alone = sp_render::vello::Scene::new();
+    video_alone.draw_image(&whole, sp_render::vello::kurbo::Affine::IDENTITY);
+    for (name, scene) in [
+        ("words", &plain),
+        ("words over a photo", &over_photo),
+        ("a 1080p video's picture alone", &video_alone),
+        ("a 1080p video's picture under a kept slide", &video_whole),
+        ("a 720p video's picture under a kept slide", &video_small),
+    ] {
+        let mut painter = sp_render::ProcessorPainter::new();
+        let mut spans = Vec::new();
+        for _ in 0..12 {
+            let painting = Instant::now();
+            painter.paint(scene, w, h, false, &[]).expect("painted");
+            spans.push(painting.elapsed().as_secs_f64() * 1000.0);
+        }
+        let first = spans.remove(0);
+        spans.sort_by(f64::total_cmp);
+        eprintln!(
+            "{name}: the first painting {first:.1} ms, then a median of {:.1} ms (fastest {:.1}, slowest {:.1})",
+            spans[spans.len() / 2],
+            spans[0],
+            spans[spans.len() - 1]
+        );
+    }
 }

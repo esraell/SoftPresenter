@@ -1150,7 +1150,7 @@ the usual ones.
 | `screen set SCREEN key=value…` | `name=`, `output=display:NAME\|window\|ndi:NAME\|decklink:NAME\|automatic\|off` (`off` switches the screen off, keeping where it goes: a display or window screen shows nothing, an NDI or DeckLink one sends black; any other output switches it on, there, and naming the one it had brings it back as it was), `mode=FORMAT` (a DeckLink screen's format: `1080i59.94`, `720p50`…), `keyer=off\|external\|internal` (a DeckLink card's keyer: fill and key on two connectors, or over the card's input; keyed, the screen is see-through and premultiplied unless `alpha=` is given too, and `keyer=off` makes it solid), `kind=audience\|stage`, `layers=slides,media,props,messages,announcements` (or `all`), `voxlive=on\|off` (an audience screen's VoxLive captions: off, it shows nothing in place of the slide while VoxLive's captions are on screen, and the slide as usual otherwise; on unless switched off; refused for a stage screen, which never shows them), `color=#RRGGBB`, `edges=L,T,R,B` (0 to 540 each), `theme=THEME\|main`, `layout=STAGE-LAYOUT`; for an audience screen `background=solid\|see-through`, `alpha=straight\|premultiplied` (how a see-through screen sends its soft edges; straight unless told), `key=SCREEN\|none` (shows that screen's key); for a screen sent over NDI `sound=on\|off` (whether the sound the app plays goes out with its picture; on unless switched off) and `rate=29.97\|30\|59.94\|60\|25\|50` (how many pictures a second it sends; 29.97 unless another is chosen) |
 | `screen SCREEN voxlive on\|off` | The same as `screen set SCREEN voxlive=on\|off`: whether that audience screen shows VoxLive's captions (a livestream that carries the songs and the Bible, say, switched off). SCREEN by its name or number |
 | `screen delete SCREEN --yes` | Deletes a screen (there is always one) |
-| `settings set key=value…` | `transition=KIND[:SECONDS]`, `media_transition=…`, `copyright=never\|first\|last\|every`, `ccli_licence=DIGITS`, `continuous=on\|off`, `end_mark=on\|off` (the end of a song's mark, as Settings › Slides › End of a song: a mark (three stars, unless its theme chose another) under the words of a song's last slide as sung, on the audience screens), `view=grid\|words\|table` (Words Only; `easy` too), `columns=1-12`, `language=auto\|en\|es\|ru\|uk\|de` (the app's own words, as Settings › Language; `auto` follows the computer's; the replies stay in English), `interface_size=auto\|80\|90\|100\|125\|150\|175` (how large the operator's windows draw everything, as Settings › Slides › In your window › Interface size; `auto` draws a window bigger than 1440 × 900 points larger in proportion, up to 125%; a fixed size over 100% goes no larger than the window has room for, which `sp settings` says; 80% and 90% are always what was chosen; a `%` after the number is taken too) |
+| `settings set key=value…` | `transition=KIND[:SECONDS]`, `media_transition=…`, `copyright=never\|first\|last\|every`, `ccli_licence=DIGITS`, `continuous=on\|off`, `end_mark=on\|off` (the end of a song's mark, as Settings › Slides › End of a song: a mark (three stars, unless its theme chose another) under the words of a song's last slide as sung, on the audience screens), `view=grid\|words\|table` (Words Only; `easy` too), `columns=1-12`, `language=auto\|en\|es\|ru\|uk\|de` (the app's own words, as Settings › Language; `auto` follows the computer's; the replies stay in English), `interface_size=auto\|80\|90\|100\|125\|150\|175` (how large the operator's windows draw everything, as Settings › Slides › In your window › Interface size; `auto` draws a window bigger than 1440 × 900 points larger in proportion, up to 125%; a fixed size over 100% goes no larger than the window has room for, which `sp settings` says; 80% and 90% are always what was chosen; a `%` after the number is taken too), `room_name=NAME` (the room's name on the waiting screen of a copy started with `--screens-only`: at most 40 letters, quoted if it has spaces; `room_name=` with nothing after it goes back to the computer's name) |
 
     $ sp screen add stage Band
     Added the stage screen Band, on a window.
@@ -1344,6 +1344,30 @@ The JSON of `screens` gives each screen's `background` (`solid` or `see-through`
 (`straight`, `premultiplied`, or null), `key_of` (the name of the screen whose key it shows, or
 null) and `key_trouble` (why a key shows black, or null), beside `name`, `doing` and `shown`;
 for a DeckLink screen, `format`, `format_from` and `format_words` ([above](#screens-and-settings)).
+
+### The screens only, for a box behind the TVs
+
+`softpresenter --screens-only` starts SoftPresenter with no window of its own: only the screens
+open. It is for a small computer behind a room's TVs (SoftPresenter Room) that someone runs from
+a phone, through Remote Control or the room's code (`sp remote room open`), or with `sp`, with
+nobody at the computer.
+
+- Every display the computer has is a screen's: none is kept for an operator, not even the only
+  one. A screen set to Automatic, as a fresh copy's one screen is, fills the first display, full
+  screen, and stays Automatic, so it fills whichever display is there the next time.
+- The screens' windows never show the pointer or the close button.
+- `sp`, Remote Control (on or off as it was left), timers, video and sound go on without the
+  window. What needs the window does nothing: a picture of it, a key pressed in it, a menu. The
+  phone page's live picture is the audience screen's own picture, made smaller.
+- A question the app would ask in a window of its own isn't asked; the log says so.
+- An audience screen with nothing on it shows the room's waiting screen in place of black: the
+  room's name (`sp settings set room_name="Fellowship Hall"`; the computer's name until one is
+  set) and, once `sp remote room open` has drawn a code, that code's address as a QR code for a
+  phone to scan. It shows the next code as soon as a phone has joined. With Remote Control off or
+  listening on this computer only, or with no code drawn, it says that phone control is off;
+  with no address on a network, that there is no network. Whatever is put on the screens takes
+  its place until they are cleared. A copy started without `--screens-only` never shows it.
+- It can't be used with `--capture-home`, which saves a picture of the window it doesn't open.
 
 ## VoxLive
 
@@ -1555,7 +1579,7 @@ in [remote-api.md](remote-api.md).
 
 | Command | Does |
 |---|---|
-| `remote`, `remote status` | On or off; the address to open on another device (by the computer's name, and as figures; listening on this computer only, `https://127.0.0.1:PORT`, the figures it listens on, and no other: `--json` `address_by_ip` is `null`); where it listens, a line of its own (`--json` `listen`: `network` or `this-computer`); the key's SHA-256 fingerprint (the one the certificate keeps when it is made again); a pairing open, with the seconds its code has left and what a program that types it may do (never the code: `--json` `pairing`, `role` and `seconds_left`, or `null`); whether a password is set; each connected page on its own line under Pages connected, as `page N: NAME (ADDRESS), since HH:MM` in local time (`--json`: `id`, `device`, `name`, `ip`, `since`); and the devices remembered, a line each, `Device ID: NAME`, a paired program's name followed by `(runs the show)` or `(may edit)` (`--json`: id, name, first and last seen, address, `role` (`control` or `buttons`) and `paired`: a page signed in with the password is `control` too) |
+| `remote`, `remote status` | On or off; the address to open on another device (by the computer's name, and as figures; listening on this computer only, `https://127.0.0.1:PORT`, the figures it listens on, and no other: `--json` `address_by_ip` is `null`); where it listens, a line of its own (`--json` `listen`: `network` or `this-computer`); the key's SHA-256 fingerprint (the one the certificate keeps when it is made again); a pairing open, with the seconds its code has left and what a program that types it may do (never the code: `--json` `pairing`, `role` and `seconds_left`, or `null`); whether a password is set; each connected page on its own line under Pages connected, as `page N: NAME (ADDRESS), since HH:MM` in local time (`--json`: `id`, `device`, `name`, `ip`, `since`); and the devices remembered, a line each, `Device ID: NAME`, a paired program's name followed by `(runs the show)` or `(may edit)`, the room phone's by `(room phone)` (`--json`: id, name, first and last seen, address, `role` (`control`, `buttons` or `room`) and `paired`: a page signed in with the password is `control` too, and the room phone isn't paired) |
 | `remote password` | Sets the password, read from the standard input (unshown when typed at a terminal; never an argument, which would stay in the shell's history); at least 10 long. Every device remembered is forgotten and its pages close: each signs in again |
 | `remote on`, `remote off` | Listens (on every network the computer is on, announced there so a program can list the computer in a copy started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1`, the only one that announces for now ([remote-api.md](remote-api.md#finding-the-computer)), or on this computer only once `remote listen this-computer` has chosen that; a quiet test copy on this computer only whichever is chosen, announcing nothing), or stops: every page's connection closes, the announcement is taken back and the port is let go. Needs a password first. It stays on or off the next time the app opens |
 | `remote port N` | The port, 1024 up (4316 unless changed); with Remote Control on, it listens on the new one at once |
@@ -1566,6 +1590,9 @@ in [remote-api.md](remote-api.md).
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
 | `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
 | `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a change of where it listens, a new certificate, a new password and Forget All close it too |
+| `remote room open` | Draws the room's code and says the address a phone opens to join the room with it, `https://ADDRESS:PORT/join/CODE` (the computer's address on the network as figures, and the port it listens on), for a QR code: the phone that opens it while nothing is on the audience screens becomes the **room phone**, which shows library songs, Bible passages and playlist items and steps through them, and nothing else ([remote-api.md](remote-api.md#rooms-the-qr-join-and-the-room-role)). No password is typed on the phone. The code works once; a new one is drawn as a phone joins, and the phone before is forgotten (the last to scan runs the room). Opened again, it draws a new code in place of the one before. The code is in this reply only, never in the log (`--json`: `url`). Refused while Remote Control is off ("Switch Remote Control on first: sp remote on.") or listens on this computer only. Switching Remote Control off, listening on this computer only, a new password and Forget All close the code; a new certificate keeps it, and a new port keeps it with the address changed; quitting the app lets it go |
+| `remote room`, `remote room status` | Whether a room code is drawn (never the code), and the room phone remembered: its id, its name, and whether it is connected or when it was last seen (`--json`: `open`, and `phone` with `id`, `name`, `connected`, `last_seen`, `ip`, or `null`). A room phone not seen for 12 hours is let in no more, and is forgotten |
+| `remote room release` | Forgets the room phone now and closes its pages: it scans the room's code to join again (`--json`: `released`) |
 
 While Remote Control is on, `remote status` reports where it actually listens. A quiet test copy
 reports `this-computer` and offers only `https://127.0.0.1:PORT`. While off it reports the saved
@@ -1592,6 +1619,11 @@ listening option.
     Device Hk3aB9xQzT4w: Companion on studio-pc (runs the show)
     $ sp remote pair off
     Pairing is closed.
+    $ sp remote room open
+    A phone joins the room by opening https://192.168.1.20:4316/join/kP3x… while nothing is on the screens. The code works once; then a new one is drawn.
+    $ sp remote room
+    A room code is drawn: a phone may join while nothing is on the screens.
+    Room phone Qm8rT2vXcN5a: Safari on an iPhone, connected.
     $ sp remote listen this-computer
     Remote Control listens on this computer only: a program here can connect; other devices can't. 1 connection was closed.
     Remote Control is on: open https://127.0.0.1:4316

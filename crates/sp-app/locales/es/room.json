@@ -1,0 +1,13 @@
+{
+  "_note": "Spanish drafts from the design session (15 December 2026), as the design wrote them to prove the fit; not yet reviewed by a Spanish speaker. SoftPresenter Room's waiting screen on a room's TV (room_screen.rs): what to do under the code, the lines about the network and the browser's warning, phone control off, no network, and attaching to a main computer.",
+  "room.tv.scan": "Escanea para manejar esta pantalla",
+  "room.tv.wifi": "El teléfono debe estar en el wifi de la iglesia.",
+  "room.tv.warning": "Si el teléfono dice que la página no es privada, elige continuar. Aquí es normal.",
+  "room.tv.off": "El control desde el teléfono está apagado",
+  "room.tv.off_line": "Pide al administrador que lo encienda.",
+  "room.tv.attach": "Para conectar esta sala, escribe este código en la computadora principal.",
+  "room.tv.code": "Código",
+  "room.tv.expiry": "El código vale 2 minutos.",
+  "room.tv.no_network": "Sin red",
+  "room.tv.no_network_line": "Revisa la conexión de red de la caja que está detrás de esta pantalla."
+}

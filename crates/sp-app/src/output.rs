@@ -497,6 +497,10 @@ pub enum OutputMsg {
     /// (`crate::screens::shows_backdrop` says on which), or `None` for black. It changes at
     /// once, as a screen's look does.
     Backdrop(Option<Backdrop>),
+    /// The waiting screen an audience screen shows while nothing is on the screens (see
+    /// `room_screen.rs`), or `None` for none: only a copy that runs its screens only is ever
+    /// sent one. It changes at once, as the Backdrop does.
+    Waiting(Option<Arc<sp_render::Waiting>>),
     /// The audience screens drawn with a theme of their own, and the theme.
     Themes(Vec<(Uuid, Arc<Theme>)>),
     /// Which screens are stage screens and the layout each is drawn with, and whether stage
@@ -530,6 +534,10 @@ pub enum OutputMsg {
     /// waiting for, has come (see `output/next_picture.rs`). The window is then shown the
     /// picture it is owed.
     NextPictureCame,
+    /// Said by the slide painter's thread, where slides are painted on the processor (a
+    /// Raspberry Pi): a picture asked for ahead is finished (`Painter::prepare`). A drawing
+    /// that was put off for it is made now (`Output::draw_owed`).
+    Painted,
     Shutdown,
 }
 
@@ -1028,6 +1036,42 @@ impl Which {
             Which::Stage => stage,
         }
     }
+}
+
+impl Which {
+    /// The drawing that draws what this one and `other` do.
+    fn with(self, other: Which) -> Which {
+        match (self, other) {
+            (Which::All, _) | (_, Which::All) => Which::All,
+            (one, other) if one == other => one,
+            _ => Which::MovingAndStage,
+        }
+    }
+}
+
+/// A drawing of the screens put off until the pictures it paints are finished, where slides
+/// are painted on the processor on a thread of their own (`Output::due_now`).
+#[derive(Clone, Copy)]
+struct Owed {
+    new_picture: bool,
+    which: Which,
+    /// What `Output::drawing_picture_changes` was when it was asked for.
+    picture_changes: bool,
+    /// When the first drawing it stands for was asked for.
+    since: Instant,
+}
+
+/// The longest a drawing is put off for pictures being painted on the slide painter's thread
+/// (a 1080p slide takes a Raspberry Pi 5 about 65 ms): after that it is drawn anyway, painted
+/// on the screens' thread as it would be without that thread.
+const OWED_MOST: Duration = Duration::from_millis(1000);
+
+/// A picture a drawing paints: its scene, its size, and whether on clear.
+struct Wanted {
+    scene: vello::Scene,
+    w: u32,
+    h: u32,
+    see_through: bool,
 }
 
 /// What a playing video's new picture has drawn. `steady` says nothing else moves (no fade, no
@@ -1542,6 +1586,13 @@ impl LivePreview {
     }
 }
 
+/// Whether the live preview is copied from the audience window's picture rather than painted:
+/// in a screens-only copy (`screens_only`), which has no window to show it in, only the phone
+/// pages (see `Output::copy_preview_from`).
+fn copies_preview() -> bool {
+    crate::screens_only::on()
+}
+
 /// The usual size of the live preview (larger where the operator's window draws at more pixels
 /// to the point: `interface_size::picture_scale`; the size is the targets' own), and how often a
 /// playing video's pictures are drawn in it at most: about thirty a second, so a 24 or 30 fps
@@ -1721,8 +1772,12 @@ impl TakenOff {
 /// The stage message, the timers and a test pattern stay through a take-off, so they don't
 /// count here either: a fault of theirs would otherwise be taken off for ever and never held.
 fn nothing_on(frame: &Frame, announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
+    frame_bare(frame) && over_bare(announcement, overlay)
+}
+
+/// The frame's part of [`nothing_on`]: no slide and no media of any kind.
+fn frame_bare(frame: &Frame) -> bool {
     let Frame { slide, media, ndi_media, video, slide_video, ndi, voxlive, .. } = frame;
-    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _, clock_12: _ } = overlay;
     slide.is_none()
         && media.is_none()
         && ndi_media.is_none()
@@ -1730,10 +1785,12 @@ fn nothing_on(frame: &Frame, announcement: Option<&Announcement>, overlay: &Over
         && slide_video.is_empty()
         && ndi.is_empty()
         && !voxlive
-        && announcement.is_none()
-        && message.is_none()
-        && props.is_empty()
-        && copyright.is_none()
+}
+
+/// The rest of [`nothing_on`]: no announcement, message, prop or copyright line.
+fn over_bare(announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
+    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _, clock_12: _ } = overlay;
+    announcement.is_none() && message.is_none() && props.is_empty() && copyright.is_none()
 }
 
 /// What is said in the log when something taken off is sent again and left off.
@@ -2636,6 +2693,13 @@ struct Output {
     device: wgpu::Device,
     queue: wgpu::Queue,
     painter: Painter,
+    /// A drawing put off until the pictures it paints are finished on the slide painter's
+    /// thread (see `Output::due_now`). Always `None` where slides are painted on the GPU.
+    owed: Option<Owed>,
+    /// How many drawings in a row were waited for and then used nothing painted ahead, and
+    /// whether drawings are no longer put off for that (until the next slide).
+    waits_wasted: u8,
+    no_waiting: bool,
     fonts: Fonts,
     frame: Frame,
     targets: Vec<Target>,
@@ -2730,6 +2794,8 @@ struct Output {
     looks: Vec<(Uuid, crate::screens::Look)>,
     /// The Backdrop, if one is set (see `OutputMsg::Backdrop`).
     backdrop: Option<Backdrop>,
+    /// The waiting screen, if this copy shows one (see `OutputMsg::Waiting`).
+    waiting: Option<Arc<sp_render::Waiting>>,
     themes: Vec<(Uuid, Arc<Theme>)>,
     /// Themes without their background colour and picture, for see-through screens, each with
     /// the theme it was made from (see `plain_theme`).
@@ -2807,6 +2873,9 @@ struct Output {
     live_preview: Arc<LivePreview>,
     waker: Option<Waker>,
     preview_targets: Vec<wgpu::Texture>,
+    /// What a screens-only copy copies the audience window's picture into the live preview's
+    /// with (`copy_preview_from`), made the first time.
+    preview_blitter: Option<wgpu::util::TextureBlitter>,
     previewed_at: Instant,
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
@@ -3270,8 +3339,21 @@ impl Output {
         live_preview: Arc<LivePreview>,
         waker: Option<Waker>,
     ) -> Output {
+        // Where slides are painted on the processor, the pictures asked for ahead are painted
+        // on a thread of their own, which says here when one is finished: this thread then
+        // only sends the finished picture to the GPU.
+        let mut painter = painter;
+        let tell = from_ndi.clone();
+        if painter.paint_on_worker(move || {
+            let _ = tell.send(OutputMsg::Painted);
+        }) {
+            crate::applog::event("output", "Slides are painted on the processor, on a thread of their own");
+        }
         Output {
             painter,
+            owed: None,
+            waits_wasted: 0,
+            no_waiting: false,
             fonts: Fonts::new(),
             frame: Frame {
                 media: None,
@@ -3336,6 +3418,7 @@ impl Output {
             stage_on: true,
             looks: Vec::new(),
             backdrop: None,
+            waiting: None,
             themes: Vec::new(),
             plain_themes: Vec::new(),
             voxlive_free: Default::default(),
@@ -3385,6 +3468,7 @@ impl Output {
             live_preview,
             waker,
             preview_targets: Vec::new(),
+            preview_blitter: None,
             previewed_at: Instant::now(),
             video_moved_at: Instant::now(),
             video_came_at: None,
@@ -3612,6 +3696,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         let (mut uncovered, mut picture_read) = (false, false);
         // Whether a capture input's new picture came.
         let mut input_picture = false;
+        // Whether a picture asked for ahead is finished (see `OutputMsg::Painted`).
+        let mut painted_came = false;
         while let Some(msg) = next {
             // The live preview's textures made again at another size (the operator's window
             // draws at another scale) ask for the preview alone, as another screen to look at
@@ -3630,6 +3716,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         | OutputMsg::PreviewScreen(_)
                         | OutputMsg::CloseButton { .. }
                         | OutputMsg::NextPictureCame
+                        | OutputMsg::Painted
                         | OutputMsg::Uncovered
                         | OutputMsg::PictureRead
                         | OutputMsg::InputPicture
@@ -3651,6 +3738,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     if going.new_slide {
                         // Another slide: a mark left out is said again should it come back.
                         output.end_mark_left_out = None;
+                        // (And its pictures are waited for again: see `Output::waited_for`.)
+                        (output.waits_wasted, output.no_waiting) = (0, false);
                         // Builds that start with the slide wait for its transition to end.
                         let seconds = if output.cuts_only { 0.0 } else { frame.transition.duration() };
                         output.slide_on = now + Duration::from_secs_f32(seconds);
@@ -3794,6 +3883,21 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         output.ndi_shown.clear();
                     }
                 }
+                OutputMsg::Waiting(waiting) => {
+                    let same = match (&output.waiting, &waiting) {
+                        (Some(was), Some(now)) => was.words() == now.words(),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    // As for the Backdrop: forgotten, so the change (a new code) goes out at once.
+                    if !same {
+                        output.waiting = waiting;
+                        for target in &mut output.targets {
+                            target.shown = None;
+                        }
+                        output.ndi_shown.clear();
+                    }
+                }
                 OutputMsg::Themes(themes) => {
                     // A screen's own theme given another look for the end of a song's mark
                     // while a marked slide is up: the mark dissolves there too, as on the
@@ -3857,6 +3961,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                 }
                 OutputMsg::NextPictureCame => window_came = true,
+                OutputMsg::Painted => painted_came = true,
                 OutputMsg::Shutdown => {
                     output.panic_aid(PanicPlace::Shutdown);
                     output.stop_ndi();
@@ -3901,6 +4006,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             // pictures on their way back from the GPU take the newest picture themselves.
             if input_picture && output.waits_for_video_looks() && output.take_video_picture() {
                 output.draw_video();
+            }
+            // A drawing put off until its pictures were painted is made, if they all are now.
+            if painted_came {
+                output.draw_owed();
             }
         } else {
             if props_cleared {
@@ -4044,6 +4153,9 @@ struct ScreenLayers {
     test_pattern: bool,
     /// The Backdrop, on a screen that shows it (`Output::screen_layers`).
     backdrop: Option<Backdrop>,
+    /// The waiting screen, on an audience screen while no message, prop, copyright line or
+    /// announcement is on the screens (`Output::screen_layers`).
+    waiting: Option<Arc<sp_render::Waiting>>,
 }
 
 impl ScreenLayers {
@@ -4059,6 +4171,19 @@ impl ScreenLayers {
     fn backdrop_picture(&self, frame: &Frame) -> Option<(&Picture, sp_model::ImageFit)> {
         let shown = frame.enabled && !self.see_through && !self.dark && !self.stage && !self.test_pattern;
         self.backdrop.as_ref().filter(|_| shown).map(|backdrop| (&backdrop.picture, backdrop.fit))
+    }
+
+    /// The waiting screen, where this screen draws it: only while nothing at all is on the
+    /// screens (what `nothing_on` says of `frame`, and nothing in what this screen draws of it),
+    /// and never while the screens are switched off, on a see-through or stage screen, or
+    /// under a test pattern. A slide, a video or anything else put on takes its place, and it
+    /// is back when the screens are cleared.
+    fn waiting_screen(&self, frame: &Frame, content: &Content) -> Option<&sp_render::Waiting> {
+        let (media, slide, overlay, _, announcement) = content;
+        let bare =
+            frame_bare(frame) && media.is_none() && slide.is_none() && overlay.is_none() && announcement.is_none();
+        let shown = bare && frame.enabled && !self.see_through && !self.dark && !self.stage && !self.test_pattern;
+        self.waiting.as_deref().filter(|_| shown)
     }
 
     fn layers<'a>(&'a self, frame: &'a Frame, content: &'a Content, time: f32) -> Layers<'a> {
@@ -4079,6 +4204,7 @@ impl ScreenLayers {
             mask: self.look.mask,
             ndi_media: self.ndi_media(frame),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
+            waiting: self.waiting_screen(frame, content),
         }
     }
 }
@@ -4474,6 +4600,7 @@ impl Output {
         self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
         // What is on screen, or nothing. (Taken off, the window is told, and clears the same
         // layers on its side: `HomeState::output_took_off`.)
+        let bare = self.shows_nothing();
         if take_off {
             fresh.taken_off = TakenOff::of(&self.frame, self.announcement.as_ref(), &self.overlay);
             fresh.frame = self.frame.emptied();
@@ -4493,6 +4620,8 @@ impl Output {
             crate::applog::event("output", "The backdrop was taken off the screens with everything else");
         }
         fresh.backdrop = backdrop.filter(|_| !take_off);
+        // The waiting screen stays too, unless it was all the screens showed when they stopped.
+        fresh.waiting = self.waiting.take().filter(|_| !(take_off && bare));
         fresh.themes = std::mem::take(&mut self.themes);
         fresh.stage = std::mem::take(&mut self.stage);
         fresh.stage_on = self.stage_on;
@@ -4766,6 +4895,7 @@ impl Output {
         let shows = crate::screens::shows_backdrop(kind, &self.look_of(id)).is_ok();
         ScreenLayers {
             backdrop: self.backdrop.clone().filter(|_| shows),
+            waiting: self.waiting.clone().filter(|_| !stage && over_bare(self.announcement.as_ref(), &self.overlay)),
             look: if stage { crate::screens::Look::default() } else { self.look_of(id) },
             see_through: self.see_through(id).is_some(),
             dark: self.dark.contains(&id),
@@ -5029,15 +5159,7 @@ impl Output {
         h: u32,
     ) -> Option<OverVideo> {
         let from = from?;
-        let road = OverVideoRoad {
-            switch: self.fade_cache,
-            slow: self.round.slow,
-            kind: self.look.kind,
-            allowed: self.steady_allowed(id, frame) && !self.scrolling() && !self.building(),
-            kept_here: from.id == id && from.size == (w, h),
-            same_video: self.video_picture.as_ref().is_some_and(|video| from.video.same_as(video)),
-        };
-        if !fades_over_video(road) {
+        if !fades_over_video(self.over_video_road(id, frame, &from, w, h)) {
             return None;
         }
         self.caching_fade = true;
@@ -5046,6 +5168,19 @@ impl Output {
         self.caching_fade = false;
         let to = to?;
         (to.under == from.under).then(|| OverVideo { from: from.side, to })
+    }
+
+    /// What `fades_over_video` asks about, for a fade in a place of a size from a slide kept
+    /// over the video.
+    fn over_video_road(&self, id: Uuid, frame: &Frame, from: &Steady, w: u32, h: u32) -> OverVideoRoad {
+        OverVideoRoad {
+            switch: self.fade_cache,
+            slow: self.round.slow,
+            kind: self.look.kind,
+            allowed: self.steady_allowed(id, frame) && !self.scrolling() && !self.building(),
+            kept_here: from.id == id && from.size == (w, h),
+            same_video: self.video_picture.as_ref().is_some_and(|video| from.video.same_as(video)),
+        }
     }
 
     /// Whether a fade's two slides kept over the video still stand as a new picture of it
@@ -5683,8 +5818,23 @@ impl Output {
     /// Draws the screens: all of them, or just those `which` takes.
     fn draw_with(&mut self, new_picture: bool, which: Which) {
         let started = Instant::now();
+        // Where slides are painted on a thread of their own, the drawing waits for them there,
+        // not here: it is made when they are finished (`draw_owed`).
+        let Some(Owed { new_picture, which, picture_changes, since }) = self.due_now(new_picture, which) else {
+            self.timing.add(started.elapsed());
+            return;
+        };
         let whole = which == Which::All;
+        let before = std::mem::replace(&mut self.drawing_picture_changes, picture_changes);
+        let ahead_before = self.painter.worker_paints().0;
         self.draw_now(new_picture, which);
+        self.drawing_picture_changes = before;
+        if self.painter.paints_on_worker() {
+            self.waited_for(since < started, self.painter.worker_paints().0 > ahead_before);
+            if whole {
+                self.paint_next_ahead();
+            }
+        }
         self.drew_whole |= whole;
         self.timing.add(started.elapsed());
         // How each NDI source's pictures went out is its own line, from its own thread.
@@ -5700,7 +5850,234 @@ impl Output {
         if self.timing.report_each_minute("output", extra) {
             self.video_pictures = 0;
             self.look_at_gpu_memory();
+            self.say_processor_paints();
         }
+    }
+
+    /// Makes the drawing that was put off until its pictures were painted, if one was and they
+    /// are finished now (or it has waited long enough).
+    fn draw_owed(&mut self) {
+        if self.owed.is_some() {
+            self.draw_with(false, Which::Moving);
+        }
+    }
+
+    /// Whether a drawing asked for is to be made now, and as what: with a drawing put off
+    /// before it, it stands for both. `None` when it is put off (kept in `owed`): where slides
+    /// are painted on the processor on a thread of their own, a picture this drawing paints is
+    /// still being painted there. The thread says when it is finished (`OutputMsg::Painted`),
+    /// and the drawing is made then, with nothing left for this thread to paint: it only sends
+    /// the finished pictures to the GPU. Meanwhile the screens keep what they show, a fade
+    /// under way goes on, and a playing video's next picture is not taken
+    /// (`take_video_picture`), since the picture being painted is of the one it shows now.
+    ///
+    /// Never put off: a drawing where slides are painted on the GPU; one while something on
+    /// the screens moves by itself at every refresh (a build, scrolling words, a screen being
+    /// identified), whose picture is another each time it is built; one that has waited
+    /// `OWED_MOST`. What is not painted ahead is painted here, as it would be anyway.
+    fn due_now(&mut self, new_picture: bool, which: Which) -> Option<Owed> {
+        let now = Instant::now();
+        let mut owed = Owed { new_picture, which, picture_changes: self.drawing_picture_changes, since: now };
+        if !self.painter.paints_on_worker() {
+            return Some(owed);
+        }
+        if let Some(before) = self.owed.take() {
+            owed.new_picture |= before.new_picture;
+            owed.which = before.which.with(which);
+            owed.picture_changes |= before.picture_changes;
+            owed.since = before.since;
+        }
+        let at_once = self.no_waiting
+            || now.saturating_duration_since(owed.since) >= OWED_MOST
+            || self.building()
+            || self.scrolling()
+            || self.identify_breathing();
+        if at_once {
+            return Some(owed);
+        }
+        let before = std::mem::replace(&mut self.drawing_picture_changes, owed.picture_changes);
+        let frame = self.frame.clone();
+        let wanted = self.pictures_of(&frame, owed.new_picture, owed.which);
+        self.drawing_picture_changes = before;
+        let asking = Instant::now();
+        // Every one is asked for, so that they are painted one after another without this
+        // thread being woken for each.
+        let mut ready = true;
+        self.painter.prepare_anew(false);
+        for Wanted { scene, w, h, see_through } in &wanted {
+            ready &= self.painter.prepare(scene, *w, *h, *see_through);
+        }
+        self.held.since(Part::Paint, For::Nothing, asking);
+        if ready {
+            return Some(owed);
+        }
+        self.owed = Some(owed);
+        None
+    }
+
+    /// Notes how a drawing went that was made where slides are painted on a thread of their
+    /// own: one that was `put_off` and then used nothing painted ahead waited for nothing (what
+    /// it shows is built differently each time). After three in a row drawings are not put off
+    /// any more, until the next slide.
+    fn waited_for(&mut self, put_off: bool, used: bool) {
+        if !put_off {
+            return;
+        }
+        if used {
+            self.waits_wasted = 0;
+            return;
+        }
+        self.waits_wasted = self.waits_wasted.saturating_add(1);
+        if self.waits_wasted == 3 && !self.no_waiting {
+            self.no_waiting = true;
+            crate::applog::event(
+                "output",
+                "Pictures painted ahead were not the ones drawn: until the next slide they are painted as they are drawn",
+            );
+        }
+    }
+
+    /// The pictures a drawing paints that can be painted ahead: for each window, and for the
+    /// operator's preview, what `draw_now` and `draw_live_preview` go on to paint. What is left
+    /// out is painted as it is drawn: the steps of a fade that is not a blend of two kept
+    /// pictures, and the preview's pictures of a playing video.
+    fn pictures_of(&mut self, frame: &Frame, new_picture: bool, which: Which) -> Vec<Wanted> {
+        let mut wanted = Vec::new();
+        let amount = self.fading.map(|(started, look)| fade_amount(started, look.duration()));
+        // Whether a window fades, which has the preview fade with it.
+        let mut fading = false;
+        for index in 0..self.targets.len() {
+            let (id, w, h) = {
+                let target = &self.targets[index];
+                (target.id, target.config.width, target.config.height)
+            };
+            if self.window_fill(id).is_some() {
+                continue;
+            }
+            if !which.takes(self.drawing_motion().shows_video(id), self.is_stage(id))
+                && self.targets[index].up_to_date()
+            {
+                continue;
+            }
+            let see_through = self.see_through(id).is_some();
+            if which != Which::All && self.steady_wanted(id, frame) {
+                // A slide kept over the video: made first, if it is not kept yet.
+                let scene = if self.steady.iter().any(|steady| steady.id == id && steady.size == (w, h)) {
+                    self.steady_scene(id, frame, w, h)
+                } else {
+                    None
+                };
+                wanted.push(match scene {
+                    Some(scene) => Wanted { scene, w, h, see_through: false },
+                    None => Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true },
+                });
+                continue;
+            }
+            let scene = self.scene_for(id, frame, w, h);
+            if which != Which::All || !self.window_fades(index, new_picture) {
+                wanted.push(Wanted { scene, w, h, see_through });
+                continue;
+            }
+            // A fade: its two sides, where they are kept as pictures.
+            fading = true;
+            let kept = match &self.targets[index].fade {
+                Some(Fade { over: Some(over), .. }) if new_picture => Some(&over.to),
+                _ => self.steady.iter().find(|steady| steady.id == id && steady.size == (w, h)),
+            };
+            if kept.is_some_and(|from| fades_over_video(self.over_video_road(id, frame, from, w, h))) {
+                wanted.push(Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true });
+            } else if self.sides_kept(see_through) {
+                let target = &self.targets[index];
+                let from = match &target.fade {
+                    Some(fade) => Some(fade_start(&fade.from, &fade.to, amount.unwrap_or(1.0), new_picture)),
+                    None => target.shown.as_ref(),
+                };
+                wanted.extend(from.map(|from| Wanted { scene: from.clone(), w, h, see_through: false }));
+                wanted.push(Wanted { scene, w, h, see_through: false });
+            }
+        }
+        // The operator's preview of what the audience sees, drawn whole: fading as the windows
+        // do, from the picture it shows.
+        // (Not one that comes too soon after the last while a video plays: `preview_parts`.)
+        let too_soon = !new_picture && self.plays_video() && self.previewed_at.elapsed() < LIVE_PREVIEW_EVERY;
+        if which == Which::All && self.preview_targets.len() >= 2 && !too_soon && !copies_preview() {
+            let (w, h) = self.preview_size();
+            let looking = self.preview_audience();
+            let as_if_on = Frame { enabled: true, ..frame.clone() };
+            let frame = &as_if_on;
+            let from = match &self.preview_fade {
+                Some(fade) => Some(&fade.to),
+                None => self.preview_shown.as_ref(),
+            };
+            let kept = match &self.preview_fade {
+                Some(Fade { over: Some(over), .. }) => Some(&over.to),
+                Some(_) => None,
+                None => self.steady.iter().find(|steady| steady.id == looking && steady.size == (w, h)),
+            };
+            match from.filter(|_| new_picture && fading).cloned() {
+                None => wanted.push(Wanted { scene: self.scene_for(looking, frame, w, h), w, h, see_through: false }),
+                Some(_)
+                    if kept.is_some_and(|from| fades_over_video(self.over_video_road(looking, frame, from, w, h))) =>
+                {
+                    wanted.push(Wanted { scene: self.over_part(looking, frame, w, h), w, h, see_through: true });
+                }
+                Some(from) if self.sides_kept(self.see_through(looking).is_some()) => {
+                    wanted.push(Wanted { scene: from, w, h, see_through: false });
+                    wanted.push(Wanted { scene: self.scene_for(looking, frame, w, h), w, h, see_through: false });
+                }
+                Some(_) => {}
+            }
+        }
+        wanted
+    }
+
+    /// The part of what a screen shows that lies over its media, as `split_side` has it painted
+    /// on clear.
+    fn over_part(&mut self, id: Uuid, frame: &Frame, w: u32, h: u32) -> vello::Scene {
+        self.show_with(id, frame, |fonts, layers, theme| sp_render::build_layer_parts(fonts, layers, theme, w, h)).over
+    }
+
+    /// Where slides are painted on a thread of their own: has the slide after the one on screen
+    /// painted there now, as each window and the operator's preview will show it, so that it is
+    /// finished when the operator goes on to it: whole, or, where the slide on screen is kept
+    /// over a playing video, the part of the next that will be kept over it. Not while the
+    /// slide on screen still moves by itself.
+    fn paint_next_ahead(&mut self) {
+        let Some(next) = self.frame.next.clone() else { return };
+        if self.owed.is_some() || self.no_waiting || !self.frame.enabled {
+            return;
+        }
+        if self.building() || self.scrolling() || self.identify_breathing() {
+            return;
+        }
+        let asking = Instant::now();
+        let frame = Frame { slide: Some(next), next: None, build_step: 0, end_mark: None, ..self.frame.clone() };
+        // Each place: its screen, its size, whether it is see-through, and whether a fade under
+        // way there ends with its slide kept over the video.
+        let over = |fade: &Option<Fade>| fade.as_ref().is_some_and(|fade| fade.over.is_some());
+        let mut places: Vec<(Uuid, u32, u32, bool, bool)> = (self.targets.iter())
+            .filter(|target| !self.is_stage(target.id) && self.window_fill(target.id).is_none())
+            .map(|target| (target.id, target.config.width, target.config.height, over(&target.fade)))
+            .map(|(id, w, h, over)| (id, w, h, self.see_through(id).is_some(), over))
+            .collect();
+        if self.preview_targets.len() >= 2 && !copies_preview() {
+            let (w, h) = self.preview_size();
+            places.push((self.preview_audience(), w, h, false, over(&self.preview_fade)));
+        }
+        let over_video = self.plays_video() || self.video_picture.is_some();
+        self.painter.prepare_anew(true);
+        for (id, w, h, see_through, over) in places {
+            if !over_video {
+                let scene = self.scene_for(id, &frame, w, h);
+                self.painter.prepare_ahead(&scene, w, h, see_through);
+            } else if self.steady_allowed(id, &frame)
+                && (over || self.steady.iter().any(|steady| steady.id == id && steady.size == (w, h)))
+            {
+                let over = self.over_part(id, &frame, w, h);
+                self.painter.prepare_ahead(&over, w, h, true);
+            }
+        }
+        self.held.since(Part::Scene, For::Nothing, asking);
     }
 
     /// The size of the live preview's textures.
@@ -5724,7 +6101,9 @@ impl Output {
     /// every picture: on an Intel Mac, where the processor runs the renderer's early stages,
     /// that was most of what a video behind words cost.
     fn draw_live_preview(&mut self, frame: &Frame, ask: PreviewAsk, whole: bool) {
-        if self.preview_targets.len() < 2 {
+        // A screens-only copy's preview is the audience window's own picture, copied small as
+        // each is painted (`copy_preview_from`), never painted a second time.
+        if self.preview_targets.len() < 2 || copies_preview() {
             return;
         }
         let new_picture = ask.new_picture;
@@ -6070,8 +6449,41 @@ impl Output {
             self.painter.paint(&self.device, &self.queue, scene, view, w, h)
         };
         self.held.since(Part::Paint, what, painting);
+        self.say_left_to_gpu();
         self.paint_noted(pretending, &painted);
         painted
+    }
+
+    /// Where the screens' slides are painted on the processor (a Raspberry Pi): says in the log
+    /// why a picture was painted by the GPU's renderer instead, once for each reason as it
+    /// comes, not for every picture of a playing video.
+    fn say_left_to_gpu(&mut self) {
+        if let Some(why) = self.painter.take_left_to_gpu() {
+            crate::applog::event("output", &format!("A picture was painted on the GPU, not on the processor: {why}"));
+        }
+    }
+
+    /// Where the screens' slides are painted on the processor: says in the log, each minute
+    /// something was drawn, how many pictures were painted so far, on which thread, and how
+    /// many were left to the GPU's renderer.
+    fn say_processor_paints(&mut self) {
+        if !self.painter.paints_on_processor() {
+            return;
+        }
+        let (handed, here_took, left) = self.painter.processor_paints();
+        let (ahead, painted, there_took) = self.painter.worker_paints();
+        let here = handed.saturating_sub(ahead);
+        let each = |took: Duration, of: u64| took.as_secs_f64() * 1000.0 / of.max(1) as f64;
+        crate::applog::event(
+            "output",
+            &format!(
+                "Painted on the processor so far: {handed} pictures shown, {ahead} of them painted ahead on the \
+                 slide painter's thread (which painted {painted}, {:.1} ms each) and {here} on the screens' thread \
+                 ({:.1} ms each); {left} left to the GPU",
+                each(there_took, painted),
+                each(here_took, here),
+            ),
+        );
     }
 
     /// Notes how one painting went: a picture that was given up counts against a pretended slow
@@ -6128,15 +6540,13 @@ impl Output {
         h: u32,
     ) -> Option<(sp_render::CachedSide, sp_render::CachedSide)> {
         let Sides { from, painted, to } = sides;
-        if !self.fade_cache
-            || self.round.slow
-            || see_through
-            || !sp_render::fade_cacheable(self.look.kind)
-            || self.plays_video()
-            || self.video_picture.is_some()
-        {
+        if !self.sides_kept(see_through) {
             return None;
         }
+        // Painted on the processor, the side the fade starts from is the picture painted
+        // before, kept there (or painted again from its scene): a copy made on the GPU would
+        // have only the GPU hold its pixels, and the renderer there paint what is drawn from it.
+        let painted = painted.filter(|_| !self.painter.paints_on_processor());
         self.caching_fade = true;
         self.panic_aid(PanicPlace::FadeCache);
         let cached = self.cache_with(what, |painter, device, queue| {
@@ -6148,6 +6558,19 @@ impl Output {
         });
         self.caching_fade = false;
         cached
+    }
+
+    /// Whether a fade starting now keeps its two sides as pictures (see `cache_sides`, which
+    /// says when not). Where slides are painted on the processor every kind of fade does: one
+    /// that moves or scales its pictures would have both slides painted again at each step,
+    /// a few steps a second, where the kept pictures are only laid in their new places.
+    fn sides_kept(&self, see_through: bool) -> bool {
+        self.fade_cache
+            && !self.round.slow
+            && !see_through
+            && (sp_render::fade_cacheable(self.look.kind) || self.painter.paints_on_processor())
+            && !self.plays_video()
+            && self.video_picture.is_none()
     }
 
     /// Has the painter draw pictures into textures, as `paint` has it draw a picture: a GPU
@@ -6166,6 +6589,7 @@ impl Output {
         let caching = Instant::now();
         let made = make(&mut self.painter, &self.device, &self.queue);
         self.held.since(Part::Paint, what, caching);
+        self.say_left_to_gpu();
         self.paint_noted(pretending, &made);
         made.ok()
     }
@@ -6277,6 +6701,11 @@ impl Output {
     }
 
     fn take_video_picture(&mut self) -> bool {
+        // While a drawing waits for its pictures to be painted (`due_now`), the video's picture
+        // stays the one they are painted with.
+        if self.owed.is_some() {
+            return false;
+        }
         let mut new = false;
         // The video behind the slide: its pixels go straight from the player into a texture on
         // the GPU, the same one for every picture, with nothing copied or put in another order
@@ -7010,7 +7439,9 @@ impl Output {
     /// How long until a picture the GPU was too slow with, NDI pictures lost on their way back
     /// from it, or the NDI pictures owed after a fade are due to be drawn, if any are.
     fn draw_again_in(&self) -> Option<Duration> {
-        let at = [self.round.again_at, self.ndi_lost.again_at, self.ndi_after_fade].into_iter().flatten().min()?;
+        let owed = self.owed.map(|owed| owed.since + OWED_MOST);
+        let at =
+            [self.round.again_at, self.ndi_lost.again_at, self.ndi_after_fade, owed].into_iter().flatten().min()?;
         Some(at.saturating_duration_since(Instant::now()))
     }
 
@@ -7018,6 +7449,11 @@ impl Output {
     /// says whether it did. During a fade it does not: the fade's own steps draw the screens,
     /// and a drawing of the whole picture would cut the fade short.
     fn draw_again_if_due(&mut self) -> bool {
+        // A drawing put off for its pictures to be painted has waited long enough.
+        if self.owed.is_some_and(|owed| owed.since.elapsed() >= OWED_MOST) {
+            self.draw_owed();
+            return true;
+        }
         if self.fading.is_some() {
             self.round.again_at = None;
             return false;
@@ -7114,7 +7550,49 @@ impl Output {
         // picture not painted leaves its keys as they are, showing the picture before, as this
         // window does.)
         self.present_keys_of(index);
+        if copies_preview() {
+            self.copy_preview_from(index);
+        }
         true
+    }
+
+    /// In a screens-only copy (`copies_preview`): the picture just painted for the window at
+    /// `index`, when it is the audience screen the live preview is of (the one looked at, or the
+    /// first), copied small into the preview's back texture on the GPU, which makes it the
+    /// newest for the phone pages: a scaled blit, where painting the picture a second time for
+    /// the preview held up the screens on a computer as slow as a Pi.
+    fn copy_preview_from(&mut self, index: usize) {
+        if self.preview_targets.len() < 2 {
+            return;
+        }
+        let id = self.targets[index].id;
+        if self.is_stage(id) || self.window_fill(id).is_some() {
+            return;
+        }
+        let looking = self.preview_audience();
+        let first_audience = self.targets.iter().map(|target| target.id).find(|id| !self.is_stage(*id));
+        let previewed = if looking.is_nil() { first_audience == Some(id) } else { looking == id };
+        if !previewed {
+            return;
+        }
+        let back = 1 - self.live_preview.newest().0.min(1);
+        let Some(into) = self.preview_targets.get(back).cloned() else { return };
+        let copying = Instant::now();
+        let device = &self.device;
+        let blitter = self.preview_blitter.get_or_insert_with(|| {
+            wgpu::util::TextureBlitterBuilder::new(device, into.format()).sample_type(wgpu::FilterMode::Linear).build()
+        });
+        let from = self.targets[index].texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let to = into.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder =
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("live preview copy") });
+        blitter.copy(&self.device, &mut encoder, &from, &to);
+        self.queue.submit([encoder.finish()]);
+        self.held.since(Part::Paint, For::Preview, copying);
+        self.previewed_at = Instant::now();
+        self.preview_state.painted();
+        // (No window shows it: only the phone pages are told.)
+        self.live_preview.painted(back, false, false);
     }
 
     /// A screen's window was uncovered (`OutputMsg::Uncovered`): a picture it was given while it
@@ -7814,6 +8292,52 @@ mod tests {
         }
         frame.enabled = false;
         assert!(audience.layers(&frame, &content, 0.0).backdrop_picture.is_none(), "the screens are off");
+    }
+
+    /// The waiting screen is drawn by an ordinary audience screen while nothing is on the
+    /// screens, and by no other; a slide or media put on takes its place, and clearing the
+    /// screens brings it back. A copy that isn't screens-only is never sent one, so its empty
+    /// screens stay black (`room_screen::wanted`).
+    #[test]
+    fn output_layers_include_the_waiting_screen_only_while_an_audience_screen_is_empty() {
+        let show = sp_engine::Show::new(Vec::new());
+        let mut frame = frame_of(&show, sp_model::Transition::default());
+        let empty: Content = (None, None, None, frame.theme.clone(), None);
+        let waiting = Arc::new(sp_render::Waiting::new(sp_render::WaitingWords {
+            name: "Hall".to_owned(),
+            state: sp_render::WaitingState::Notice { headline: "Off".to_owned(), line: "Ask.".to_owned() },
+            last_modules: sp_render::WAITING_MODULES,
+        }));
+        let with = |screen: ScreenLayers| ScreenLayers { waiting: Some(waiting.clone()), ..screen };
+        let audience = with(ScreenLayers::default());
+        let drawn = audience.layers(&frame, &empty, 0.0).waiting.expect("the waiting screen");
+        assert_eq!(drawn.id(), waiting.id());
+        assert!(ScreenLayers::default().layers(&frame, &empty, 0.0).waiting.is_none(), "none sent: black");
+        // A slide on the screens: gone, and back when they are cleared.
+        let slide = Arc::new(Slide::new(Vec::new()));
+        let showing = Frame { slide: Some(slide.clone()), ..frame.clone() };
+        let content: Content = (None, Some(slide), None, frame.theme.clone(), None);
+        assert!(audience.layers(&showing, &content, 0.0).waiting.is_none(), "a slide is on");
+        assert!(audience.layers(&showing, &empty, 0.0).waiting.is_none(), "a slide this screen leaves out is still on");
+        assert!(audience.layers(&frame, &empty, 0.0).waiting.is_some(), "cleared");
+        // Media, an NDI picture, or a message over nothing: gone too.
+        let photo = Picture::from_rgba(2, 2, vec![200; 16]).expect("a picture");
+        let media: Content = (Some(photo), None, None, frame.theme.clone(), None);
+        assert!(audience.layers(&frame, &media, 0.0).waiting.is_none());
+        let camera = Frame { ndi_media: Some("T".to_owned()), ..frame.clone() };
+        assert!(audience.layers(&camera, &empty, 0.0).waiting.is_none());
+        let message: Content = (None, None, Some(Arc::new(Slide::new(Vec::new()))), frame.theme.clone(), None);
+        assert!(audience.layers(&frame, &message, 0.0).waiting.is_none());
+        for screen in [
+            ScreenLayers { dark: true, ..ScreenLayers::default() },
+            ScreenLayers { stage: true, ..ScreenLayers::default() },
+            ScreenLayers { test_pattern: true, ..ScreenLayers::default() },
+            ScreenLayers { see_through: true, ..ScreenLayers::default() },
+        ] {
+            assert!(with(screen).layers(&frame, &empty, 0.0).waiting.is_none());
+        }
+        frame.enabled = false;
+        assert!(audience.layers(&frame, &empty, 0.0).waiting.is_none(), "the screens are off");
     }
 
     fn no_values() -> crate::links::Values<'static> {

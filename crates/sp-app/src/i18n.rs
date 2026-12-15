@@ -1071,6 +1071,7 @@ mod tests {
     // it and written its Spanish; from then on a string wrapped without Spanish fails here.
     const SPANISH_DONE: &[&str] = &[
         "topbar",
+        "room",
         "left",
         "right",
         "slides",

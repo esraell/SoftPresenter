@@ -647,19 +647,24 @@ impl crate::App {
     /// can be empty in a quiet run), else as the screens were last placed.
     pub(crate) fn connected_displays(&self) -> Vec<crate::displays::DisplayInfo> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
-        let monitors: Vec<_> = running.home_window.available_monitors().collect();
-        if !monitors.is_empty() {
-            return crate::display_list(monitors.into_iter(), running.home_window.primary_monitor());
+        // (A screens-only copy has no window: the screens as last placed.)
+        let window = running.home_window.window();
+        let monitors: Vec<_> = window.map(|window| window.available_monitors().collect()).unwrap_or_default();
+        if let Some(window) = window
+            && !monitors.is_empty()
+        {
+            return crate::display_list(monitors.into_iter(), window.primary_monitor());
         }
         if !running.home_state.displays.is_empty() {
             return running.home_state.displays.clone();
         }
         // Where even that is empty (a run started where the system lists no monitors), at least
         // the display the window is on.
-        running
-            .home_window
-            .current_monitor()
-            .map(|monitor| crate::display_list(std::iter::once(monitor), running.home_window.primary_monitor()))
+        window
+            .and_then(|window| {
+                let monitor = window.current_monitor()?;
+                Some(crate::display_list(std::iter::once(monitor), window.primary_monitor()))
+            })
             .unwrap_or_default()
     }
 
@@ -753,7 +758,7 @@ impl crate::App {
     pub(crate) fn ctl_settings(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "settings | settings set transition=KIND[:SECONDS] media_transition=… copyright=never|first|last|every \
                      ccli_licence=NUMBER continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
-                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175";
+                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         if args.get(1).is_none() {
             let prefs = state.prefs();
@@ -778,6 +783,10 @@ impl crate::App {
                 format!("slides: {}, {} across", view_words(&prefs.slide_view), prefs.columns),
                 format!("language: {}", prefs.language),
                 interface_size_words(state.interface_size, state.zoom_now),
+                format!(
+                    "room name: {}",
+                    if prefs.room_name.is_empty() { "(none: the computer's name)" } else { &prefs.room_name }
+                ),
             ];
             let data = serde_json::to_value(&prefs).unwrap_or_default();
             return Ok(Reply::with(lines.join("\n"), data));
@@ -890,6 +899,16 @@ impl crate::App {
                         InterfaceSize::Percent(n) => format!("interface size {n}%"),
                     });
                     changes.push(Box::new(move |state| state.interface_size = size));
+                }
+                // The name on the waiting screen of a copy that runs its screens only.
+                "room_name" | "room" => {
+                    let name = crate::room_screen::name_typed(value)?;
+                    said.push(if name.is_empty() {
+                        "room name the computer's".to_owned()
+                    } else {
+                        format!("room name {name}")
+                    });
+                    changes.push(Box::new(move |state| state.room_name = name));
                 }
                 other => return Err(format!("{other} isn't a setting. {usage}")),
             }

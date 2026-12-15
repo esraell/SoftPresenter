@@ -9055,6 +9055,8 @@ remoteWrap('go', (orig, key, q, s) => {
   const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide number to send, and the app puts nothing on screen
   const n = none ? [] : [(q >= 0 ? d.seq[q] : s) + 1];
   state.cue = null;
+  // The tapped slide's item becomes the open one, as the page's own go does: Next and Previous aim at it.
+  if (key !== 'bible' && key !== 'vox') state.openItem = key;
   if (aim) return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)]);
   if (d.song && (d.song.appId || d.song.num)) return remoteSend(['go', d.song.appId || d.song.num, ...n]);
   refuse('That can’t be put on screen from here yet.');

@@ -1108,6 +1108,10 @@ pub struct Prefs {
     pub copyright_show: CopyrightShow,
     /// The church's CCLI licence number, for the copyright line.
     pub ccli_licence: String,
+    /// The room's name, on the waiting screen of a copy that runs its screens only
+    /// (`room_screen`); empty until one is set, and the computer's name is shown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub room_name: String,
     /// From before start-up was a macro: true to start with the audience screens off. Read once,
     /// to put the step in the start-up macro (`macros::from_audience_off`); no longer written.
     #[serde(skip_serializing)]
@@ -1251,6 +1255,7 @@ impl Default for Prefs {
             stage_off: false,
             copyright_show: CopyrightShow::Never,
             ccli_licence: String::new(),
+            room_name: String::new(),
             start_audience_off: false,
             continuous: false,
             end_mark: false,

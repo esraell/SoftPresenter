@@ -1,0 +1,13 @@
+{
+  "_note": "Russian drafts from the design session (15 December 2026), as the design wrote them to prove the fit; not yet reviewed by a Russian speaker. SoftPresenter Room's waiting screen on a room's TV (room_screen.rs).",
+  "room.tv.scan": "Наведите камеру, чтобы управлять экраном",
+  "room.tv.wifi": "Телефон должен быть в сети Wi-Fi церкви.",
+  "room.tv.warning": "Если телефон сообщит, что страница не защищена, выберите «продолжить». Здесь это нормально.",
+  "room.tv.off": "Управление с телефона выключено",
+  "room.tv.off_line": "Попросите администратора включить его.",
+  "room.tv.attach": "Чтобы подключить этот зал, введите этот код на главном компьютере.",
+  "room.tv.code": "Код",
+  "room.tv.expiry": "Код действует 2 минуты.",
+  "room.tv.no_network": "Нет сети",
+  "room.tv.no_network_line": "Проверьте сетевое подключение устройства за этим экраном."
+}

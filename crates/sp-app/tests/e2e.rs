@@ -284,6 +284,11 @@ impl Run {
                 command.env_remove(&name);
             }
         }
+        // The whole suite can be run with every copy painting its slides on the processor, as a
+        // Raspberry Pi does (E2E_SLIDE_PAINTER=processor), which no other computer's run shows.
+        if let Some(painter) = std::env::var_os("E2E_SLIDE_PAINTER") {
+            command.env("SOFTPRESENTER_SLIDE_PAINTER", painter);
+        }
         command
             .env("SOFTPRESENTER_QUIET", "1")
             .env("SOFTPRESENTER_DATA", &self.data)
@@ -295,7 +300,12 @@ impl Run {
 
     /// Starts a copy, with any more variables given, and waits until it answers.
     fn start(&self, more: &[(&str, &str)]) -> Copy<'_> {
-        let (child, err) = self.spawn(more);
+        self.start_with(&[], more)
+    }
+
+    /// The same, with these words on its command line (`--screens-only`).
+    fn start_with(&self, args: &[&str], more: &[(&str, &str)]) -> Copy<'_> {
+        let (child, err) = self.spawn_with(args, more);
         let mut copy = Copy { run: self, child, exit: None, err };
         copy.wait_until_it_answers();
         copy
@@ -311,10 +321,23 @@ impl Run {
     /// The program started, with its standard output and error going to files of their own, and
     /// the error's.
     fn spawn(&self, more: &[(&str, &str)]) -> (Child, PathBuf) {
+        self.spawn_with(&[], more)
+    }
+
+    /// The same, with these words on its command line.
+    fn spawn_with(&self, args: &[&str], more: &[(&str, &str)]) -> (Child, PathBuf) {
         let number = self.started.fetch_add(1, Ordering::Relaxed);
         let out = self.root.join(format!("app-{number}.out"));
         let err = self.root.join(format!("app-{number}.err"));
         let mut command = self.program();
+        command.args(args);
+        // The suite can be run with every copy it starts having no window of its own, its screens
+        // only (E2E_SCREENS_ONLY=1, for a run of the tests a box behind a room's TVs must pass; one
+        // that needs the window, a picture of it or a key pressed in it, fails by its nature).
+        // Only a copy started: `sp` and the other runs of the program are left as they are.
+        if std::env::var_os("E2E_SCREENS_ONLY").is_some() && !args.contains(&"--screens-only") {
+            command.arg("--screens-only");
+        }
         for (name, value) in more {
             command.env(name, value);
         }
@@ -5352,9 +5375,27 @@ fn wait_for_log(run: &Run, from: usize, words: &str, within: Duration) -> usize 
 /// (What the window then shows is not read back here: only that it was given a picture and
 /// drawn into without trouble.)
 fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissolve: bool, late_window: bool) {
+    the_screens_start_again_after_a_panic_with(name, place, dissolve, late_window, &[]);
+}
+
+/// The switch that has a copy paint its slides on the processor, on the thread for it, as a
+/// Raspberry Pi does (whatever this computer's graphics are).
+const ON_THE_PROCESSOR: (&str, &str) = ("SOFTPRESENTER_SLIDE_PAINTER", "processor");
+
+/// [`the_screens_start_again_after_a_panic`], the copy started with `more` switches too.
+fn the_screens_start_again_after_a_panic_with(
+    name: &'static str,
+    place: &str,
+    dissolve: bool,
+    late_window: bool,
+    more: &[(&str, &str)],
+) {
     let Some(run) = Run::new(name) else { return };
-    let late: &[(&str, &str)] = if late_window { &[("SOFTPRESENTER_SLOW_PRESENT", "150@Room")] } else { &[] };
-    let copy = copy_whose_screens_panic(&run, &format!("{place}@2"), late);
+    let mut switches: Vec<(&str, &str)> = more.to_vec();
+    if late_window {
+        switches.push(("SOFTPRESENTER_SLOW_PRESENT", "150@Room"));
+    }
+    let copy = copy_whose_screens_panic(&run, &format!("{place}@2"), &switches);
     let restarted = "and were started again";
     let (_, first) = first_slide_goes_on(&run, &copy);
     assert!(!run.log().contains("[crash]"), "the screens panicked before the second slide{}", run.context());
@@ -5446,6 +5487,57 @@ fn the_screens_start_again_after_a_panic(name: &'static str, place: &str, dissol
     }
     assert!(copy.ok(&["screens"]).text.contains("Stream: Playing"), "the DeckLink output went{}", run.context());
     assert_clean_but_for_panics(&copy.quit(), &run, 1);
+}
+
+/// Where slides are painted on the processor on a thread of their own (a Raspberry Pi; here by
+/// the switch, on any computer), a drawing waits for its pictures before it is made. A panic
+/// in that drawing, or in a step of its dissolve, ends as on any computer: the screens start
+/// again with a new painter and a new thread for it, and the slide asked for is on them whole.
+#[test]
+fn the_screens_start_again_after_a_panic_in_a_drawing_painted_on_the_processor() {
+    let name = "the_screens_start_again_after_a_panic_in_a_drawing_painted_on_the_processor";
+    the_screens_start_again_after_a_panic_with(name, "draw", false, false, &[ON_THE_PROCESSOR]);
+}
+
+#[test]
+fn the_screens_start_again_after_a_panic_in_a_fade_painted_on_the_processor() {
+    let name = "the_screens_start_again_after_a_panic_in_a_fade_painted_on_the_processor";
+    the_screens_start_again_after_a_panic_with(name, "fade", true, false, &[ON_THE_PROCESSOR]);
+}
+
+/// Slides painted on the processor on a thread of their own go on as on any computer: each
+/// drawing waits for its pictures to be painted there, and the slide asked for is the one the
+/// screens end on, after a dissolve, after going back, and after three quick changes whose
+/// pictures are asked for before the ones before them are finished. The copy says that it
+/// paints so, and quits cleanly with that thread still there.
+#[test]
+fn slides_painted_on_their_own_thread_end_on_the_slide_asked_for() {
+    let Some(run) = Run::new("slides_painted_on_their_own_thread_end_on_the_slide_asked_for") else { return };
+    let copy = copy_whose_screens_panic(&run, "", &[ON_THE_PROCESSOR]);
+    let (_, first) = first_slide_goes_on(&run, &copy);
+    wait_for_log(&run, 0, "Slides are painted on the processor, on a thread of their own", Duration::from_secs(5));
+    copy.ok(&["settings", "set", "transition=dissolve:1"]);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let second = sent_leaves(&run, from, &first, "the second slide");
+    for (id, mean) in &second {
+        assert!(mean - first[id] > 1.0, "the slides are alike on {id}: {first:?} {second:?}{}", run.context());
+    }
+    let from = run.log().len();
+    copy.ok(&["previous"]);
+    sent_comes_to(&run, from, &first, "back on the first slide");
+    // Three changes at once: each cuts the dissolve before it short.
+    let from = run.log().len();
+    for change in ["next", "previous", "next"] {
+        copy.ok(&[change]);
+    }
+    sent_comes_to(&run, from, &second, "on the second slide after three quick changes");
+    copy.assert_live("Brighter", 2);
+    let log = run.log();
+    for bad in ["could not draw a frame", "Pictures painted ahead were not the ones drawn"] {
+        assert!(!log.contains(bad), "the copy's log says {bad:?}{}", run.context());
+    }
+    assert_clean_but_for_panics(&copy.quit(), &run, 0);
 }
 
 #[test]
@@ -5607,6 +5699,37 @@ fn a_take_off_clears_the_live_slide_without_drawing_the_operator_window() {
     wait_for_log(&run, from, "what was on screen was taken off", Duration::from_secs(60));
     copy.wait_for("nothing live without drawing", Duration::from_secs(20), |status| status["live"].is_null());
     assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
+/// Run with `E2E_SLIDE_PAINTER=processor` (see `Run::program`), the suite's copies paint their
+/// slides on the processor, on the thread for it, as a Raspberry Pi does, and every other test
+/// here then shows that road: the screens' thread says so as it starts. Without it, on a
+/// computer whose graphics are trusted with a slide, it never does.
+#[test]
+fn a_copy_paints_its_slides_where_the_suite_asks() {
+    let Some(run) = Run::new("a_copy_paints_its_slides_where_the_suite_asks") else { return };
+    let copy = run.start(&[]);
+    let said = "Slides are painted on the processor, on a thread of their own";
+    wait_for_log(&run, 0, "The screens' painter was readied", Duration::from_secs(60));
+    let asked = std::env::var("E2E_SLIDE_PAINTER").ok();
+    if asked.as_deref() == Some("processor") {
+        wait_for_log(&run, 0, said, Duration::from_secs(60));
+    }
+    let quitted = copy.quit();
+    if asked.as_deref() != Some("processor") {
+        assert!(!quitted.log.contains(said), "the copy paints on the processor{}", run.context());
+    }
+    if asked.is_none() {
+        assert!(
+            !quitted
+                .log
+                .lines()
+                .any(|line| line.contains("[gpu] ") && line.ends_with("; slides are painted on the processor)")),
+            "the copy chose the processor painter by default{}",
+            run.context()
+        );
+    }
+    quitted.assert_clean(&run);
 }
 
 /// The operator's Next while the screens are starting over must not be undone: the slide asked
@@ -8675,6 +8798,250 @@ fn two_programs_paired(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Soc
     assert_eq!(roles, ["buttons", "control"]);
     let (buttons, editing) = (page.socket(&buttons), page.socket(&editing));
     (page, buttons, editing)
+}
+
+/// A phone joins the room only while nothing is on the copy's audience screens, as the copy
+/// itself has them (its layer keys): with a song on screen it is told the screens are in use, and
+/// the code still works; with the slide taken off it is let in as the room phone, which shows a
+/// song and steps through it, but can't send a message.
+#[test]
+fn a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear() {
+    const PASSWORD: &str = "a password for this test";
+    let Some(run) = Run::new("a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear") else { return };
+    let copy = run.start(&[]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let opened = copy.ok(&["remote", "room", "open"]);
+    let url = opened.data["url"].as_str().expect("the address to join").to_owned();
+    let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+    let join = || {
+        let body = serde_json::json!({ "code": code }).to_string();
+        page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body)
+    };
+
+    // A song on screen: not let in, and the code isn't spent.
+    copy.ok(&["go", "Sample song"]);
+    let refused = join();
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(refused.body.contains("The screens are in use"), "{}", refused.body);
+    assert!(refused.header("set-cookie").is_none());
+    assert_eq!(copy.ok(&["remote", "room"]).data["open"], true);
+
+    // The slide taken off: let in, as the room phone.
+    copy.ok(&["clear", "slide"]);
+    let joined = join();
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let cookie = joined.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let room = copy.ok(&["remote", "room"]);
+    assert!(room.data["phone"]["id"].is_string(), "{:?}", room.data);
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    assert_eq!(snapshot["you"]["role"], "room", "{snapshot}");
+    let shown = page.command(&mut socket, 1, &["go", "Sample song", "1"]);
+    assert_eq!(shown["ok"], true, "{shown}");
+    let next = page.command(&mut socket, 2, &["next"]);
+    assert_eq!(next["ok"], true, "{next}");
+    let message = page.command(&mut socket, 3, &["message", "show", "Parking"]);
+    assert_eq!(message["ok"], false, "{message}");
+    // The code it joined with works no more.
+    let again = join();
+    assert_eq!(again.status, 403, "{}", again.body);
+}
+
+/// A copy started with `--screens-only` opens no window of its own and paints nothing for one,
+/// yet runs the show as any copy does: `status`, a song shown and stepped through, a picture from
+/// the media bin behind it, a message over it, all cleared again. Its one screen (a fresh copy's,
+/// set to Automatic) takes the first display, which no operator keeps: a quiet copy shows it in a
+/// window, so the test leaves the computer's displays alone.
+#[test]
+fn a_screens_only_copy_has_no_window_of_its_own_and_runs_the_show() {
+    let Some(run) = Run::new("a_screens_only_copy_has_no_window_of_its_own_and_runs_the_show") else { return };
+    let blue = run.file("Blue.png");
+    write_png(&blue, [30, 90, 200]);
+    let copy = run.start_with(&["--screens-only"], &[]);
+    let log = run.log();
+    assert!(log.contains("screens only: no window of SoftPresenter's own, only the screens"), "{}", run.context());
+    assert!(!log.contains("the operator's window: the surface offers"), "a window's surface was made{}", run.context());
+    assert_eq!(filled(&copy.status()), [false; 6]);
+    // A song, stepped through, as from a phone or the command line.
+    copy.ok(&["go", "Sample song", "1"]);
+    copy.assert_live("Sample song", 1);
+    copy.ok(&["next"]);
+    copy.assert_live("Sample song", 2);
+    copy.ok(&["previous"]);
+    copy.assert_live("Sample song", 1);
+    // A picture behind it, then a message over it.
+    copy.ok(&["media", "add", &blue.to_string_lossy()]);
+    copy.ok(&["media", "show", "blue"]);
+    assert_eq!(copy.status()["media"], "Blue.png");
+    copy.ok(&["message", "show", "--text", "Welcome, friends"]);
+    assert!(!copy.status()["message"].is_null(), "{}", run.context());
+    copy.assert_live("Sample song", 1);
+    // Its screen took the first display, the only one or the main one alike.
+    let screens = copy.ok(&["screens"]);
+    assert!(!screens.text.contains("operator"), "{}", screens.text);
+    copy.ok(&["clear"]);
+    assert_eq!(filled(&copy.status()), [false; 6]);
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    // Nothing waited on a window that is never drawn.
+    assert!(!quitted.log.contains("[stall]"), "the copy's thread stood still{}", run.context());
+}
+
+/// A screens-only copy has no window, yet knows what is on its audience screens as any copy
+/// does: a phone joins the room only while they are clear (a slide, or a message alone, keeps it
+/// out), and the room phone it lets in asks for a slide's picture and is given one.
+#[test]
+fn in_a_screens_only_copy_a_phone_joins_the_room_only_while_the_screens_are_clear() {
+    const PASSWORD: &str = "a password for this test";
+    let Some(run) = Run::new("in_a_screens_only_copy_a_phone_joins_the_room_only_while_the_screens_are_clear") else {
+        return;
+    };
+    let copy = run.start_with(&["--screens-only"], &[]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let opened = copy.ok(&["remote", "room", "open"]);
+    let url = opened.data["url"].as_str().expect("the address to join").to_owned();
+    let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+    let join = || {
+        let body = serde_json::json!({ "code": code }).to_string();
+        page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body)
+    };
+
+    // A slide on screen: not let in, and the code isn't spent.
+    copy.ok(&["go", "Sample song"]);
+    let refused = join();
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(refused.body.contains("The screens are in use"), "{}", refused.body);
+    // A message alone on screen: still in use.
+    copy.ok(&["clear", "slide"]);
+    copy.ok(&["message", "show", "--text", "Welcome, friends"]);
+    assert_eq!(join().status, 409, "a message is on the screens");
+    assert_eq!(copy.ok(&["remote", "room"]).data["open"], true);
+
+    // Cleared: let in, as the room phone.
+    copy.ok(&["clear"]);
+    let joined = join();
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let cookie = joined.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    assert_eq!(snapshot["you"]["role"], "room", "{snapshot}");
+    let shown = page.command(&mut socket, 1, &["go", "Sample song", "1"]);
+    assert_eq!(shown["ok"], true, "{shown}");
+    let next = page.command(&mut socket, 2, &["next"]);
+    assert_eq!(next["ok"], true, "{next}");
+    copy.assert_live("Sample song", 2);
+    copy.quit().assert_clean(&run);
+
+    // Started again: Remote Control comes on by itself, as it was left, with no window.
+    let again = run.start_with(&["--screens-only"], &[]);
+    assert_eq!(again.ok(&["remote"]).data["on"], true);
+    let began = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(began.elapsed() < Duration::from_secs(20), "nothing listens on {port}{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(page.http("GET", "/", &[], "").status, 303, "the page answers, sending a stranger to sign in");
+    again.quit().assert_clean(&run);
+}
+
+/// A screens-only copy paints nothing for the phone pages' live preview: it is the audience
+/// window's own picture, copied small as each is painted. A page signed in is sent the red
+/// picture shown, then the blue one after it; and the picture of the slide on screen, which a
+/// page asks for by its address, is drawn for it as in any copy.
+#[test]
+fn a_screens_only_copys_live_preview_is_the_audience_windows_picture() {
+    const PASSWORD: &str = "a password for this test";
+    /// How long this computer may take over one thing waited for, drawing with its processor.
+    const WITHIN: Duration = Duration::from_secs(90);
+    let Some(run) = Run::new("a_screens_only_copys_live_preview_is_the_audience_windows_picture") else { return };
+    let copy = run.start_with(&["--screens-only"], &[]);
+    let (red, blue) = (run.file("Red.png"), run.file("Blue.png"));
+    write_png(&red, [255, 0, 0]);
+    write_png(&blue, [0, 0, 255]);
+    copy.ok(&["media", "add", &red.to_string_lossy(), &blue.to_string_lossy()]);
+    copy.ok(&["media", "show", "Red"]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let body = serde_json::json!({ "password": PASSWORD }).to_string();
+    let headers = [("Origin", page.origin()), ("Content-Type", "application/json".to_owned())];
+    let headers: Vec<(&str, &str)> = headers.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    let signed = page.http("POST", "/api/login", &headers, &body);
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let cookie = signed.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello", "preview": true}));
+    // The middle of a picture it is sent: its colour.
+    let colour = |jpeg: &[u8]| {
+        let picture = image::load_from_memory(jpeg).expect("a picture of the live preview").to_rgb8();
+        let (w, h) = picture.dimensions();
+        let middle = picture.get_pixel(w / 2, h / 2).0;
+        [middle[0], middle[1], middle[2]]
+    };
+    let sent = |socket: &mut remote::Socket, what: &str, is: &dyn Fn([u8; 3]) -> bool| {
+        let began = Instant::now();
+        let mut seen: Vec<[u8; 3]> = Vec::new();
+        while !seen.last().is_some_and(|last| is(*last)) {
+            assert!(began.elapsed() < WITHIN, "the page was sent {seen:?}, never {what}{}", run.context());
+            seen.extend(page.receive_preview(socket, Duration::from_secs(2)).map(|jpeg| colour(&jpeg)));
+        }
+    };
+    sent(&mut socket, "the red picture", &|[r, g, b]| r > 150 && g < 90 && b < 90);
+    copy.ok(&["media", "show", "Blue"]);
+    sent(&mut socket, "the blue picture", &|[r, g, b]| r < 90 && g < 90 && b > 150);
+    // A slide on screen: the page fetches its picture by the address the live part gives.
+    copy.ok(&["clear"]);
+    copy.ok(&["go", "Sample song", "1"]);
+    let mut watcher = page.socket(&token);
+    page.send(&mut watcher, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut watcher, "snapshot");
+    let thumb = snapshot["parts"]["live"]["thumb"].as_str().unwrap_or_else(|| panic!("a thumb: {snapshot}")).to_owned();
+    let with_cookie = format!("{}={token}", remote::COOKIE);
+    let began = Instant::now();
+    let picture = loop {
+        let answer = page.http("GET", &thumb, &[("Cookie", &with_cookie)], "");
+        if answer.status != 503 || began.elapsed() > WITHIN {
+            break answer;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(picture.status, 200, "{thumb}: {}{}", picture.body, run.context());
+    assert_eq!(picture.header("content-type"), Some("image/jpeg"), "{thumb}");
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    assert!(!quitted.log.contains("[stall]"), "the copy's thread stood still{}", run.context());
 }
 
 /// The media bin's file, as the copy last wrote it, once it holds what `ready` looks for.

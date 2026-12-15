@@ -2,7 +2,7 @@
 //! HTTP and a real WebSocket, with a stand-in for the app behind it.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,6 +22,13 @@ struct Fake {
     refreshed: AtomicUsize,
     drawn: AtomicUsize,
     versions_asked: Mutex<Vec<Option<Uuid>>>,
+    /// Something is on the audience screens.
+    screens_in_use: AtomicBool,
+    /// Whether the screens are asked about with no answer yet: the answers, held.
+    hold_screens: AtomicBool,
+    held_screens: Mutex<Vec<oneshot::Sender<bool>>>,
+    /// What the server wrote in the app's log.
+    logged: Mutex<Vec<String>>,
 }
 
 struct FakeBackend(Arc<Fake>);
@@ -71,7 +78,23 @@ impl Backend for FakeBackend {
 
     fn pages_changed(&self) {}
 
-    fn log(&self, _line: &str) {}
+    fn screens_in_use(&self) -> oneshot::Receiver<bool> {
+        let (reply, answer) = oneshot::channel();
+        if self.0.hold_screens.load(Ordering::Acquire) {
+            if let Ok(mut held) = self.0.held_screens.lock() {
+                held.push(reply);
+            }
+        } else {
+            let _ = reply.send(self.0.screens_in_use.load(Ordering::Acquire));
+        }
+        answer
+    }
+
+    fn log(&self, line: &str) {
+        if let Ok(mut logged) = self.0.logged.lock() {
+            logged.push(line.to_owned());
+        }
+    }
 }
 
 struct Test {
@@ -94,10 +117,18 @@ impl Drop for Test {
 }
 
 fn start_test(name: &str) -> Test {
+    start_test_with(name, true)
+}
+
+/// A server with a password set or not (Remote Control asks for one before it switches on, but
+/// the server itself never needs it to let a phone join the room).
+fn start_test_with(name: &str, password: bool) -> Test {
     let folder = std::env::temp_dir().join(format!("sp-remote-server-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let mut store = auth::Store::open(&folder);
-    store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");
+    if password {
+        store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");
+    }
     let cert = crate::remote::cert::make(&folder, &crate::remote::cert::Names::now(None), false).expect("certificate");
     let fake = Arc::new(Fake::default());
     let shared = Shared::new(Arc::new(Mutex::new(store)), Box::new(FakeBackend(fake.clone()))).expect("shared");
@@ -1519,4 +1550,387 @@ fn a_role_asked_for_in_the_body_is_not_taken() {
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert_eq!(said(&answer)["device"]["role"], "buttons");
     assert_eq!(test.paired().iter().map(|d| d.role).collect::<Vec<_>>(), [Role::Buttons]);
+}
+
+impl Test {
+    /// A code sent to join the room, as the join page's script sends it (JSON, this server's
+    /// Origin), with a device's cookie if `token` is given.
+    async fn join_request(&self, code: &str, token: Option<&str>) -> Answer {
+        let body = serde_json::json!({"code": code}).to_string();
+        let (origin, cookie) = (self.origin(), token.map(|token| format!("{COOKIE}={token}")));
+        let mut headers = vec![
+            ("Origin", origin.as_str()),
+            ("Content-Type", "application/json"),
+            ("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1"),
+        ];
+        if let Some(cookie) = &cookie {
+            headers.push(("Cookie", cookie.as_str()));
+        }
+        self.http("POST", "/api/join", &headers, body.as_bytes()).await
+    }
+
+    fn join(&self, code: &str) -> Answer {
+        self.runtime.block_on(self.join_request(code, None))
+    }
+
+    /// Joins the room with `code`, and the token the phone was given as its cookie.
+    fn joined_token(&self, code: &str) -> String {
+        let answer = self.join(code);
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(said(&answer)["ok"], true);
+        let cookie = answer.header("set-cookie").expect("a cookie").to_owned();
+        for part in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"] {
+            assert!(cookie.contains(part), "{cookie} lacks {part}");
+        }
+        cookie.strip_prefix(&format!("{COOKIE}=")).and_then(|rest| rest.split(';').next()).expect("token").to_owned()
+    }
+
+    fn room(&self) -> Vec<auth::Device> {
+        self.shared.store.lock().unwrap().saved.room.clone()
+    }
+
+    /// A command a page sends, and the reply's JSON.
+    async fn command(
+        &self,
+        page: &mut WebSocketStream<TlsStream<TcpStream>>,
+        id: u64,
+        args: &[&str],
+    ) -> serde_json::Value {
+        let command = serde_json::json!({"type": "command", "id": id, "args": args});
+        page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+        let reply = next_json(page).await;
+        assert_eq!(reply["id"], id);
+        reply["reply"].clone()
+    }
+}
+
+#[test]
+fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
+    // No password is set: the code is the proof, and nothing asks for one.
+    let test = start_test_with("room-join", false);
+    let code = test.shared.open_room().expect("drawn");
+    assert_eq!(code.len(), 22);
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()));
+    // The page the QR code opens spends nothing: a link preview fetching it twice uses nothing up.
+    for _ in 0..2 {
+        let page = test.get(&format!("/join/{code}"), None);
+        assert_eq!(page.status, 200, "{}", page.text());
+        assert_eq!(page.header("content-type"), Some("text/html; charset=utf-8"));
+        assert_eq!(page.header("referrer-policy"), Some("no-referrer"));
+        assert!(page.header("content-security-policy").is_some_and(|policy| policy.contains("script-src 'self'")));
+        let text = page.text();
+        assert!(text.contains(&format!("<input type=\"hidden\" name=\"code\" value=\"{code}\">")), "{text}");
+        assert!(text.contains("<form id=\"join\" class=\"lg-form\" method=\"post\" action=\"/api/join\">"), "{text}");
+        assert!(text.contains("<script src=\"/join.js\"></script>") && !text.contains("<script>"), "{text}");
+        assert!(text.contains("Join the room") && text.contains(">Join</button>"), "{text}");
+    }
+    let script = test.get("/join.js", None);
+    assert_eq!(script.status, 200);
+    assert_eq!(script.header("content-type"), Some("text/javascript; charset=utf-8"));
+    assert!(script.text().contains("fetch(\"/api/join\""));
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "nothing was spent");
+    assert!(test.room().is_empty());
+
+    // The script's POST spends it: a cookie, as a sign-in gives, and the room phone kept.
+    let answer = test.join(&code);
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.header("referrer-policy"), Some("no-referrer"));
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    let cookie = answer.header("set-cookie").expect("a cookie").to_owned();
+    assert!(cookie.ends_with("; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000"), "{cookie}");
+    let token =
+        cookie.strip_prefix(&format!("{COOKIE}=")).and_then(|rest| rest.split(';').next()).expect("token").to_owned();
+    let room = test.room();
+    assert_eq!(room.len(), 1);
+    assert_eq!((room[0].role, room[0].name.as_str()), (Role::Room, "Safari on an iPhone"));
+    assert_eq!(room[0].token, auth::token_hash(&token));
+    // Spent, and a new code drawn in its place: the address scanned works no more.
+    let fresh = test.shared.room_code().expect("a new code");
+    assert_ne!(fresh, code);
+    let again = test.join(&code);
+    assert_eq!(again.status, 403, "{}", again.text());
+    assert_eq!(said(&again)["text"], "This code doesn't work. Ask whoever is running the screens for the room's code.");
+    assert!(again.header("set-cookie").is_none());
+    assert_eq!(test.room().len(), 1);
+    // The log names the phone and its address, never a code.
+    let logged = test.fake.logged.lock().unwrap().clone();
+    assert!(logged.iter().any(|line| line.contains("joined the room from 127.0.0.1")), "{logged:?}");
+    assert!(!logged.iter().any(|line| line.contains(&code) || line.contains(&fresh)), "{logged:?}");
+
+    // Signed in as the room phone: the remote page, and its WebSocket in the Room role.
+    assert_eq!(test.get("/", Some(&token)).status, 200);
+    test.runtime.block_on(async {
+        let mut phone = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        phone.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut phone).await;
+        assert_eq!(snapshot["you"]["role"], "room");
+        // A library song shown, and Next: they reach the app.
+        assert_eq!(test.command(&mut phone, 1, &["go", "River Song", "2"]).await["ok"], true);
+        assert_eq!(test.command(&mut phone, 2, &["next"]).await["ok"], true);
+        assert_eq!(test.command(&mut phone, 3, &["clear", "slide"]).await["ok"], true);
+        // A message, a song edited, one other layer cleared by itself, Remote Control: refused,
+        // never sent on.
+        let room_words = |command: &str| {
+            format!(
+                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}{command}\u{201d}."
+            )
+        };
+        let message = test.command(&mut phone, 4, &["message", "show", "Parking"]).await;
+        assert_eq!((message["ok"].clone(), message["text"].clone()), (false.into(), room_words("message").into()));
+        let edit = test.command(&mut phone, 5, &["song", "rename", "River Song", "Other"]).await;
+        assert_eq!((edit["ok"].clone(), edit["text"].clone()), (false.into(), room_words("song rename").into()));
+        let media = test.command(&mut phone, 6, &["clear", "media"]).await;
+        assert_eq!((media["ok"].clone(), media["text"].clone()), (false.into(), room_words("clear media").into()));
+        let remote = test.command(&mut phone, 7, &["remote", "status"]).await;
+        assert_eq!(remote["ok"], false);
+        let control = crate::i18n::with_language(Language::English, || {
+            policy::refusal(Role::Control, &["remote".to_owned(), "status".to_owned()])
+        });
+        assert_eq!(remote["text"].as_str(), control.as_deref(), "refused as for any page");
+        // `clear` alone takes everything off (the owner's word, 15 Dec 2026).
+        assert_eq!(test.command(&mut phone, 8, &["clear"]).await["ok"], true);
+    });
+    let sent: Vec<Vec<String>> = test.fake.commands.lock().unwrap().clone();
+    let expected: Vec<Vec<String>> = [&["go", "River Song", "2"][..], &["next"], &["clear", "slide"], &["clear"]]
+        .iter()
+        .map(|args| args.iter().map(|w| (*w).to_owned()).collect())
+        .collect();
+    assert_eq!(sent, expected);
+}
+
+#[test]
+fn a_phone_isnt_let_into_the_room_while_something_is_on_the_screens() {
+    let test = start_test("room-in-use");
+    let code = test.shared.open_room().expect("drawn");
+    test.fake.screens_in_use.store(true, Ordering::Release);
+    let refused = test.join(&code);
+    assert_eq!(refused.status, 409, "{}", refused.text());
+    assert_eq!(said(&refused)["text"], "The screens are in use; ask whoever is running them.");
+    assert!(refused.header("set-cookie").is_none());
+    assert!(test.room().is_empty());
+    // The code isn't spent, and the screens in use aren't a wrong code: tried again and again,
+    // the address is never made to wait.
+    for _ in 0..4 {
+        assert_eq!(test.join(&code).status, 409);
+    }
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()));
+    // In the app's language.
+    test.shared.set_language(Language::Spanish);
+    assert_eq!(said(&test.join(&code))["text"], "Las pantallas están en uso; pregunta a quien las lleva.");
+    test.shared.set_language(Language::English);
+    // Once the screens are clear, the same code lets the phone in.
+    test.fake.screens_in_use.store(false, Ordering::Release);
+    test.joined_token(&code);
+    assert_eq!(test.room().len(), 1);
+}
+
+#[test]
+fn the_last_phone_to_scan_takes_the_room_and_the_one_before_is_closed() {
+    let test = start_test("room-last");
+    let first_code = test.shared.open_room().expect("drawn");
+    let first = test.joined_token(&first_code);
+    let first_id = test.room()[0].id.clone();
+    test.runtime.block_on(async {
+        let mut before = test.socket(&first, Some(&test.origin())).await.expect("connected");
+        before.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        next_json(&mut before).await;
+        // The next code (drawn as the first was spent) lets a second phone in.
+        let second_code = test.shared.room_code().expect("a new code");
+        let answer = test.join_request(&second_code, None).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        // The phone before is closed with its own code: another phone took the room.
+        assert_eq!(closed_with(&mut before).await, Some(close::TAKEN_OVER));
+    });
+    assert_eq!(close::TAKEN_OVER, 4409);
+    let room = test.room();
+    assert_eq!(room.len(), 1);
+    assert_ne!(room[0].id, first_id);
+    // The phone before is let in no more.
+    assert_eq!(test.get("/", Some(&first)).header("location"), Some("/login"));
+}
+
+#[test]
+fn a_room_phone_unused_for_twelve_hours_is_let_in_no_more() {
+    let test = start_test("room-unused");
+    let code = test.shared.open_room().expect("drawn");
+    let token = test.joined_token(&code);
+    let id = test.room()[0].id.clone();
+    let now = auth::now_seconds();
+    test.shared.store.lock().unwrap().saved.room[0].last_seen = now - 11 * 60 * 60;
+    assert_eq!(test.get("/", Some(&token)).status, 200, "eleven hours on, it is let in");
+    // Seen just now, by that request: set back again past twelve hours.
+    test.shared.store.lock().unwrap().saved.room[0].last_seen = now - auth::ROOM_FORGET_UNUSED_AFTER - 1;
+    assert_eq!(test.get("/", Some(&token)).header("location"), Some("/login"));
+    let socket = test.runtime.block_on(test.socket(&token, Some(&test.origin())));
+    assert!(socket.is_err(), "its WebSocket is refused");
+    // And forgotten when devices are next looked through (every ten minutes, in the app).
+    assert_eq!(test.shared.store.lock().unwrap().forget_unused(auth::now_seconds()), vec![id]);
+    assert!(test.room().is_empty());
+}
+
+#[test]
+fn wrong_room_codes_are_counted_by_the_guard() {
+    let test = start_test("room-wrong");
+    // With no code drawn, any code is wrong, and counted.
+    assert_eq!(test.join("AAAAAAAAAAAAAAAAAAAAAA").status, 403);
+    let code = test.shared.open_room().expect("drawn");
+    let wrong = format!("{}{}", &code[..21], if code.ends_with('A') { 'B' } else { 'A' });
+    for _ in 0..2 {
+        let answer = test.join(&wrong);
+        assert_eq!(answer.status, 403, "{}", answer.text());
+        assert_eq!(
+            said(&answer)["text"],
+            "This code doesn't work. Ask whoever is running the screens for the room's code."
+        );
+    }
+    // The fourth in a row must wait, as a fourth wrong password does; while it waits, even the
+    // right code isn't looked at, nor a password: it is the same guard.
+    let slowed = test.join(&wrong);
+    assert_eq!(slowed.status, 429, "{}", slowed.text());
+    assert_eq!(slowed.header("retry-after"), Some("1"));
+    assert_eq!(said(&slowed)["text"], "Too many wrong tries. Try again in 1 s.");
+    assert_eq!(test.join(&code).status, 429);
+    assert_eq!(test.sign_in(PASSWORD).status, 429, "the same guard as sign-in");
+    assert!(test.room().is_empty());
+    // Waited out, the right code still works: the one refused unread didn't spend it.
+    std::thread::sleep(Duration::from_millis(1100));
+    test.joined_token(&code);
+    // Each wrong code is in the log by its address, never by what was sent.
+    let logged = test.fake.logged.lock().unwrap().clone();
+    assert!(logged.iter().any(|line| line == "A wrong room code from 127.0.0.1."), "{logged:?}");
+    assert!(!logged.iter().any(|line| line.contains(&wrong)), "{logged:?}");
+}
+
+#[test]
+fn a_device_signed_in_already_spends_no_code_and_keeps_its_cookie() {
+    let test = start_test("room-signed-in");
+    let token = test.token();
+    let code = test.shared.open_room().expect("drawn");
+    let page = test.get(&format!("/join/{code}"), Some(&token));
+    assert_eq!((page.status, page.header("location")), (303, Some("/")));
+    let answer = test.runtime.block_on(test.join_request(&code, Some(&token)));
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(said(&answer)["ok"], true);
+    assert!(answer.header("set-cookie").is_none(), "its cookie is left as it is");
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "nothing spent");
+    assert!(test.room().is_empty());
+    let devices = test.shared.store.lock().unwrap().saved.devices.clone();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].role, Role::Control);
+}
+
+#[test]
+fn the_join_takes_only_its_own_pages_post_and_works_as_a_form_without_script() {
+    let test = start_test("room-form");
+    let code = test.shared.open_room().expect("drawn");
+    let body = format!("code={code}");
+    let other = "https://example.org".to_owned();
+    let send = |method: &str, headers: &[(&str, &str)]| {
+        test.runtime.block_on(test.http(method, "/api/join", headers, body.as_bytes()))
+    };
+    let form = ("Content-Type", "application/x-www-form-urlencoded");
+    let origin = test.origin();
+    // Not this server's page, no Origin, not a POST, not a form or JSON: refused, nothing spent.
+    assert_eq!(send("POST", &[form, ("Origin", other.as_str())]).status, 403);
+    assert_eq!(send("POST", &[form, ("Origin", "null")]).status, 403);
+    assert_eq!(send("POST", &[form]).status, 403);
+    assert_eq!(send("GET", &[form, ("Origin", origin.as_str())]).status, 405);
+    assert_eq!(send("POST", &[("Content-Type", "text/plain"), ("Origin", origin.as_str())]).status, 415);
+    // Another site's address for the computer (DNS rebinding) is refused before anything.
+    let rebound =
+        test.runtime.block_on(test.http("GET", &format!("/join/{code}"), &[("Host", "evil.example:4316")], b""));
+    assert_eq!(rebound.status, 421);
+    // A path that isn't shaped like a code is refused, and never put in the page.
+    let odd = test.get("/join/%3Cscript%3E", None);
+    assert_eq!(odd.status, 404);
+    assert!(!odd.text().contains("script"), "{}", odd.text());
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "nothing spent");
+    // The page's form, sent with scripts off: on to the remote page, with the cookie.
+    let joined = send("POST", &[form, ("Origin", origin.as_str())]);
+    assert_eq!(joined.status, 303, "{}", joined.text());
+    assert_eq!(joined.header("location"), Some("/"));
+    assert_eq!(joined.header("referrer-policy"), Some("no-referrer"));
+    assert!(joined.header("set-cookie").is_some_and(|cookie| cookie.contains("SameSite=Strict")));
+    assert_eq!(test.room().len(), 1);
+    // A wrong code by the form is told so in plain words.
+    let wrong = send("POST", &[form, ("Origin", origin.as_str())]);
+    assert_eq!(wrong.status, 403);
+    assert_eq!(wrong.header("content-type"), Some("text/plain; charset=utf-8"));
+    assert_eq!(wrong.text(), "This code doesn't work. Ask whoever is running the screens for the room's code.");
+}
+
+#[test]
+fn a_new_password_or_forget_all_closes_the_rooms_code() {
+    let test = start_test("room-wiped");
+    let code = test.shared.open_room().expect("drawn");
+    test.shared.store.lock().unwrap().forget_all();
+    test.shared.sign_out_all();
+    assert_eq!(test.shared.room_code(), None);
+    assert_eq!(test.join(&code).status, 403);
+    // A code drawn before every device was forgotten, but still the room's, lets nobody in.
+    let code = test.shared.open_room().expect("drawn");
+    test.shared.store.lock().unwrap().forget_all();
+    let answer = test.join(&code);
+    assert_eq!(answer.status, 403, "{}", answer.text());
+    assert!(test.room().is_empty());
+    assert_eq!(test.shared.room_code(), None, "it closed");
+}
+
+#[test]
+fn a_phone_gone_while_the_app_is_asked_leaves_the_code_working() {
+    let test = start_test("room-gone");
+    let code = test.shared.open_room().expect("drawn");
+    test.fake.hold_screens.store(true, Ordering::Release);
+    test.runtime.block_on(async {
+        // The phone's join, as a browser sends it (its connection kept open for more), given up
+        // on while the app is asked about the screens: the phone's connection closes.
+        let mut stream = test.tls().await.expect("connected");
+        let body = serde_json::json!({"code": code}).to_string();
+        let request = format!(
+            "POST /api/join HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            test.host(),
+            test.origin(),
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        stream.flush().await.expect("sent");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while test.fake.held_screens.lock().unwrap().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(test.fake.held_screens.lock().unwrap().len(), 1, "the app was asked");
+        assert_eq!(test.shared.room_code(), None, "the code is in use meanwhile");
+        drop(stream);
+        // The server sees the connection go, and the join with it: the code works again.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while test.shared.room_code().is_none() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "the code works again");
+    // The app's late answer changes nothing.
+    for answer in test.fake.held_screens.lock().unwrap().drain(..) {
+        let _ = answer.send(false);
+    }
+    assert!(test.room().is_empty());
+    test.fake.hold_screens.store(false, Ordering::Release);
+    test.joined_token(&code);
+}
+
+#[test]
+fn a_code_in_use_as_the_server_starts_again_is_given_as_a_new_one() {
+    let test = start_test("room-restart");
+    let code = test.shared.open_room().expect("drawn");
+    let mut room = test.shared.take_room().expect("drawn");
+    assert_eq!(room.code(), code, "not in use: the same code");
+    test.shared.keep_room(room);
+    // In use this moment, by a join the server switching off may cut short.
+    room = test.shared.take_room().expect("drawn");
+    let typed = room.code().to_owned();
+    assert!(room.try_code(&typed).is_some());
+    test.shared.keep_room(room);
+    let fresh = test.shared.take_room().expect("a new code");
+    assert_ne!(fresh.code(), code);
+    assert!(!fresh.spent());
 }

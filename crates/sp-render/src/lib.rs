@@ -1,8 +1,10 @@
 //! Turns a slide and a theme into a picture on the GPU. The same code draws outputs,
 //! thumbnails and previews, so the operator sees what the audience sees. Knows nothing about
-//! windows.
+//! windows. (On a Raspberry Pi the picture is painted on the processor and handed to the GPU
+//! finished: `cpu`; for the screens, on a thread of its own: `worker`.)
 
 mod close_mark;
+mod cpu;
 mod edit;
 mod fade_blend;
 mod fonts;
@@ -11,15 +13,18 @@ mod picture;
 mod pictures;
 mod scene;
 mod see_through;
+mod waiting;
+mod worker;
 mod yuv;
 
 pub use close_mark::{CloseMark, MarkLook, Square};
+pub use cpu::{NotDrawn, ProcessorPainter, slides_on_processor};
 pub use edit::{CaretLine, TextLine, TextPlace, text_place};
 pub use fade_blend::{FadeBlend, Weights, blend_weights};
 pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches};
 pub use gpu::{
     CachedSide, MovingPicture, PaintError, Painter, early_stages_on_processor, read_pixels, read_pixels_gently,
-    target_texture,
+    target_texture, target_texture_for,
 };
 pub use picture::{Picture, PixelOrder};
 pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
@@ -40,6 +45,10 @@ pub use scene::{
 };
 pub use see_through::{Solid, SolidPass, see_through_transition};
 pub use vello;
+pub use waiting::{
+    WAITING_MODULES, Waiting, WaitingCode, WaitingGrid, WaitingLaid, WaitingPart, WaitingState, WaitingText,
+    WaitingWords, waiting_grid, waiting_laid,
+};
 
 /// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a
 /// data folder of its own (`SOFTPRESENTER_DATA`). Left set on a church's computer, a switch that

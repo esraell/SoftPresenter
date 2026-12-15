@@ -1817,6 +1817,7 @@ Screens and settings
                                start_with=nothing|media-playlist:NAME|announcements:SONG
                                view=grid|words|table columns=1-12
                                language=auto|en|es|ru|uk|de (the app's own words)
+                               room_name=NAME (on a screens-only copy's waiting screen)
   view words [SONG]            Edit Words: a song's words as text to change (view reflow too)
   help COMMAND                 the help for one command
 
@@ -4849,14 +4850,16 @@ impl crate::App {
         let Some(running) = self.running.as_ref() else {
             return Err("The window isn't open yet.".to_owned());
         };
-        let in_front = !quiet && {
-            // Windows brings a minimised window to the front only once it is restored.
-            if running.home_window.is_minimized() == Some(true) {
-                running.home_window.set_minimized(false);
-            }
-            running.home_window.focus_window();
-            running.home_window.has_focus()
-        };
+        // (A screens-only copy has no window to bring to the front.)
+        let in_front = !quiet
+            && running.home_window.window().is_some_and(|window| {
+                // Windows brings a minimised window to the front only once it is restored.
+                if window.is_minimized() == Some(true) {
+                    window.set_minimized(false);
+                }
+                window.focus_window();
+                window.has_focus()
+            });
         if start {
             crate::applog::event(
                 "start",

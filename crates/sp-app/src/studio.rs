@@ -6344,6 +6344,18 @@ const LAYER_NAME_LEAST: f32 = 8.5;
 /// How far in from the right column's panel what is in it stands, on every side.
 const RIGHT_INSET: f32 = 10.0;
 
+/// Whether anything is on the audience screens: one of the five layers they show (a slide, held
+/// even with its words hidden; media; props; a message; an announcement). The sixth layer, the
+/// sound, is heard, not shown. What the screens' lamp says, and what a phone joining the room
+/// is asked of (`App::audience_screens_in_use`).
+pub(crate) fn on_audience_screens(show: &Show, state: &HomeState) -> bool {
+    show.live().is_some()
+        || show.live_media().is_some()
+        || !state.props_live.is_empty()
+        || state.message_live.is_some()
+        || state.announcement_live.is_some()
+}
+
 /// The right column's panel, as wide and as round in every view.
 fn right_panel() -> egui::Panel {
     egui::Panel::right("live")
@@ -6397,7 +6409,7 @@ pub fn right_column(
             let message = state.message_live.is_some();
             let audio = state.audio_playing.track.is_some();
             let announcing = state.announcement_live.is_some();
-            let on_screen = slide || media || props || message || announcing;
+            let on_screen = on_audience_screens(show, state);
             // The screens' lamps follow the transition in use: a layer takes that long to come or
             // go, and its lamp with it (at once with a cut, never slower than two seconds).
             let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());

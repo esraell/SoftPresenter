@@ -692,6 +692,8 @@ pub struct HomeState {
     /// When a song's copyright line is shown, and the church's CCLI licence number.
     pub copyright_show: crate::service::CopyrightShow,
     pub ccli_licence: String,
+    /// The room's name, for a screens-only copy's waiting screen (`room_screen`); empty until set.
+    pub room_name: String,
     /// Lists worked out from the songs, kept from one frame to the next.
     pub lists: crate::kept::Lists,
     /// The media playlist playing item after item on the media layer, if one is.
@@ -2398,6 +2400,7 @@ impl Default for HomeState {
             voxlive_off: false,
             copyright_show: crate::service::CopyrightShow::Never,
             ccli_licence: String::new(),
+            room_name: String::new(),
             lists: crate::kept::Lists::default(),
             media_playing: None,
             media_countdown: None,
@@ -3491,6 +3494,7 @@ impl HomeState {
             end_mark: self.end_mark,
             copyright_show: self.copyright_show,
             ccli_licence: self.ccli_licence.clone(),
+            room_name: self.room_name.clone(),
             start_audience_off: false,
             stage_off: !self.stage_on,
             setup_done: self.setup_done,
@@ -3558,6 +3562,7 @@ impl HomeState {
         self.end_mark = prefs.end_mark;
         self.copyright_show = prefs.copyright_show;
         self.ccli_licence = prefs.ccli_licence.clone();
+        self.room_name = prefs.room_name.clone();
         self.stage_on = !prefs.stage_off;
         self.setup_done = prefs.setup_done;
         self.church_languages = prefs.church_languages.clone();
