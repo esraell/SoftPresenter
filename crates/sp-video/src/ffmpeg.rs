@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
@@ -28,11 +28,10 @@ const MAX_W: u32 = 1920;
 const MAX_H: u32 = 1080;
 /// SHA-256 of ffmpeg.exe built with the Direct3D 11 scaler fixes.
 const PATCHED_FFMPEG_SHA256: Option<&str> = Some("1dd937c45621067c18427d62ae44f0a1780bbced565562e0214021c47f1e9b5b");
-/// The sound is asked for as stereo at 48 kHz, as 32-bit floats.
-const RATE: u32 = 48_000;
+/// The sound is asked for as stereo at the output's rate, as 32-bit floats.
 const CHANNELS: u16 = 2;
 /// At most half a second of sound waits to be played; FFmpeg is held back beyond that.
-const SOUND_AHEAD: usize = RATE as usize * CHANNELS as usize / 2;
+const SOUND_AHEAD: Duration = Duration::from_millis(500);
 
 /// The graphics chip's video decoder FFmpeg is asked to use (`-hwaccel`): the Mac's video
 /// hardware, or Direct3D 11's decoder on Windows (DXVA2, the older one, can't make its device
@@ -1023,9 +1022,13 @@ impl Clock {
 /// Sound decoded and waiting to be played, shared by the thread that reads it from FFmpeg and
 /// the source the sound output plays.
 struct Sound {
+    rate: u32,
     waiting: Mutex<VecDeque<f32>>,
     room: Condvar,
     done: AtomicBool,
+    stop: Arc<AtomicBool>,
+    paused: AtomicBool,
+    volume: AtomicU32,
     clock: Arc<Clock>,
     /// The run's first picture is out (put where the screens take it).
     picture_out: Arc<AtomicBool>,
@@ -1034,6 +1037,79 @@ struct Sound {
 }
 
 impl Sound {
+    fn new(
+        rate: u32,
+        clock: Arc<Clock>,
+        picture_out: Arc<AtomicBool>,
+        began: Instant,
+        stop: Arc<AtomicBool>,
+        paused: bool,
+        volume: f32,
+    ) -> Self {
+        Self {
+            rate,
+            waiting: Mutex::new(VecDeque::with_capacity(Self::ahead(rate))),
+            room: Condvar::new(),
+            done: AtomicBool::new(false),
+            stop,
+            paused: AtomicBool::new(paused),
+            volume: AtomicU32::new(volume.to_bits()),
+            clock,
+            picture_out,
+            began,
+        }
+    }
+
+    fn ahead(rate: u32) -> usize {
+        (SOUND_AHEAD.as_millis() as usize * rate as usize / 1000) * usize::from(CHANNELS)
+    }
+
+    fn decode(
+        &self,
+        ffmpeg: &Path,
+        path: &Path,
+        from: f64,
+        goes_round: bool,
+        limit: Option<f64>,
+    ) -> Result<(Child, SoundReader), String> {
+        let mut child = sound_command(ffmpeg, path, from, goes_round, self.rate, limit)
+            .spawn()
+            .map_err(|e| format!("FFmpeg could not be started: {e}"))?;
+        let out = child.stdout.take().ok_or_else(|| "FFmpeg could not be started.".to_owned())?;
+        Ok((child, SoundReader::new(out)))
+    }
+
+    /// Reads what FFmpeg decoded, holding it back while half a second is already waiting.
+    fn read(&self, mut out: SoundReader) {
+        let ahead = Self::ahead(self.rate);
+        let mut samples = Vec::new();
+        let mut had_sound = false;
+        loop {
+            samples.clear();
+            match out.read(&mut samples) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let Ok(mut waiting) = self.waiting.lock() else { break };
+            while waiting.len() >= ahead && !self.stop.load(Ordering::Relaxed) {
+                match self.room.wait_timeout(waiting, Duration::from_millis(50)) {
+                    Ok((still_waiting, _)) => waiting = still_waiting,
+                    Err(_) => return,
+                }
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            had_sound = true;
+            waiting.extend(samples.iter().copied());
+        }
+        if !had_sound {
+            // This range can lie beyond the audio track.
+            self.clock.start();
+        }
+        self.done.store(true, Ordering::Release);
+    }
+
     /// Whether the run's sound may start now (see [`sound_may_start`]).
     fn may_start(&self) -> bool {
         sound_may_start(self.picture_out.load(Ordering::Acquire), self.began.elapsed())
@@ -1063,8 +1139,20 @@ struct SoundSource {
     sound: Arc<Sound>,
     taken: VecDeque<f32>,
     started: bool,
-    /// Samples played, for the sync trace.
-    played: u64,
+    /// The second sample of the stereo frame, with the same silence or gain as the first.
+    right: Option<f32>,
+    /// Decoded frames played, for the sync trace.
+    frames_played: u64,
+}
+
+impl SoundSource {
+    fn new(sound: Arc<Sound>) -> Self {
+        Self { sound, taken: VecDeque::new(), started: false, right: None, frames_played: 0 }
+    }
+
+    fn played_seconds(&self) -> f64 {
+        self.frames_played as f64 / f64::from(self.sound.rate)
+    }
 }
 
 /// Testing aid: SOFTPRESENTER_TRACE_SYNC prints, once a second, how far the sound and the
@@ -1110,13 +1198,23 @@ impl Iterator for SoundSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if !self.started && !self.sound.may_start() {
+        if let Some(right) = self.right.take() {
+            return Some(right);
+        }
+        if self.sound.stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        if self.sound.paused.load(Ordering::Relaxed) || (!self.started && !self.sound.may_start()) {
+            self.right = Some(0.0);
             return Some(0.0);
         }
         if self.taken.is_empty()
             && let Ok(mut waiting) = self.sound.waiting.lock()
         {
             let take = waiting.len().min(4096);
+            if take == 0 && self.sound.done.load(Ordering::Acquire) {
+                return None;
+            }
             self.taken.extend(waiting.drain(..take));
             self.sound.room.notify_one();
         }
@@ -1126,16 +1224,19 @@ impl Iterator for SoundSource {
                     self.started = true;
                     self.sound.clock.start();
                 }
-                self.played += 1;
-                let per_second = u64::from(RATE) * u64::from(CHANNELS);
-                if tracing() && self.played.is_multiple_of(per_second) {
+                let volume = f32::from_bits(self.sound.volume.load(Ordering::Relaxed));
+                self.right = Some(self.taken.pop_front().unwrap_or(0.0) * volume);
+                self.frames_played += 1;
+                if tracing() && self.frames_played.is_multiple_of(u64::from(self.sound.rate)) {
                     let clock = self.sound.clock.elapsed().unwrap_or(0.0);
-                    trace(format!("sync sound {:.3}s clock {clock:.3}s", self.played as f64 / per_second as f64));
+                    trace(format!("sync sound {:.3}s clock {clock:.3}s", self.played_seconds()));
                 }
-                Some(sample)
+                Some(sample * volume)
             }
-            None if self.sound.done.load(Ordering::Relaxed) => None,
-            None => Some(0.0),
+            None => {
+                self.right = Some(0.0);
+                Some(0.0)
+            }
         }
     }
 }
@@ -1148,7 +1249,7 @@ impl rodio::Source for SoundSource {
         CHANNELS
     }
     fn sample_rate(&self) -> rodio::SampleRate {
-        RATE
+        self.sound.rate
     }
     fn total_duration(&self) -> Option<Duration> {
         None
@@ -1450,15 +1551,12 @@ struct Run {
     problem: Arc<Mutex<Option<String>>>,
     children: Vec<Child>,
     threads: Vec<JoinHandle<()>>,
-    sink: Option<rodio::Sink>,
+    sound: Option<Arc<Sound>>,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(sink) = self.sink.take() {
-            sink.stop();
-        }
         // Ending the programs closes their pipes, which ends the threads reading them.
         for child in &mut self.children {
             let _ = child.kill();
@@ -1629,7 +1727,7 @@ impl Direct {
             problem: problem.clone(),
             children: Vec::new(),
             threads: Vec::new(),
-            sink: None,
+            sound: None,
         };
         // The pictures: a fixed rate and size, so each picture's time and length are known.
         // Planes are asked for in the range their colours are taken in: the one the video says,
@@ -1796,65 +1894,16 @@ impl Direct {
             }
         }));
 
-        // The sound: stereo at 48 kHz, into a queue the sound output drains.
+        // The sound goes directly to the device-rate mixer. A rodio Sink's queue can
+        // advertise a different rate before its first sound and trigger resampling.
         if let Some(stream) = self.stream.as_ref().filter(|_| self.info.sound) {
-            let mut child = sound_command(&ffmpeg, &self.path, from, goes_round, RATE, sound_limit)
-                .spawn()
-                .map_err(|e| format!("FFmpeg could not be started: {e}"))?;
-            let Some(out) = child.stdout.take() else {
-                return Err("FFmpeg could not be started.".to_owned());
-            };
-            let mut out = SoundReader::new(out);
+            let sound = Arc::new(Sound::new(stream.rate(), clock, picture_out, began, stop, self.paused, self.volume));
+            let (child, out) = sound.decode(&ffmpeg, &self.path, from, goes_round, sound_limit)?;
             run.children.push(child);
-            let sound = Arc::new(Sound {
-                waiting: Mutex::new(VecDeque::with_capacity(SOUND_AHEAD)),
-                room: Condvar::new(),
-                done: AtomicBool::new(false),
-                clock: clock.clone(),
-                picture_out,
-                began,
-            });
             let reader = sound.clone();
-            let stop_a = stop.clone();
-            run.threads.push(std::thread::spawn(move || {
-                let mut samples: Vec<f32> = Vec::new();
-                let mut had_sound = false;
-                loop {
-                    samples.clear();
-                    match out.read(&mut samples) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {}
-                    }
-                    let Ok(mut waiting) = reader.waiting.lock() else { break };
-                    // Held back while half a second is already waiting; FFmpeg then waits too.
-                    let mut waiting = loop {
-                        if stop_a.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        if waiting.len() < SOUND_AHEAD {
-                            break waiting;
-                        }
-                        match reader.room.wait_timeout(waiting, Duration::from_millis(50)) {
-                            Ok((still_waiting, _)) => waiting = still_waiting,
-                            Err(_) => return,
-                        }
-                    };
-                    had_sound = true;
-                    waiting.extend(samples.drain(..));
-                }
-                if !had_sound {
-                    // This range can lie beyond the audio track.
-                    reader.clock.start();
-                }
-                reader.done.store(true, Ordering::Relaxed);
-            }));
-            let sink = rodio::Sink::connect_new(stream.mixer());
-            sink.set_volume(self.volume);
-            if self.paused {
-                sink.pause();
-            }
-            sink.append(SoundSource { sound, taken: VecDeque::new(), started: false, played: 0 });
-            run.sink = Some(sink);
+            run.threads.push(std::thread::spawn(move || reader.read(out)));
+            stream.mixer().add(SoundSource::new(sound.clone()));
+            run.sound = Some(sound);
         }
         self.run = Some(run);
         Ok(())
@@ -1912,8 +1961,8 @@ impl Direct {
             }
             Ask::Volume(volume) => {
                 self.volume = volume.clamp(0.0, 1.0);
-                if let Some(sink) = self.run.as_ref().and_then(|run| run.sink.as_ref()) {
-                    sink.set_volume(self.volume);
+                if let Some(sound) = self.run.as_ref().and_then(|run| run.sound.as_ref()) {
+                    sound.volume.store(self.volume.to_bits(), Ordering::Relaxed);
                 }
             }
         }
@@ -1923,10 +1972,8 @@ impl Direct {
         self.paused = paused;
         if let Some(run) = &self.run {
             run.clock.set_paused(paused);
-            match &run.sink {
-                Some(sink) if paused => sink.pause(),
-                Some(sink) => sink.play(),
-                None => {}
+            if let Some(sound) = &run.sound {
+                sound.paused.store(paused, Ordering::Relaxed);
             }
         }
     }
@@ -2946,10 +2993,10 @@ mod tests {
         let mut later = Command::new("ffmpeg");
         input(&mut later, Path::new("clip.mkv"), 2.5, false);
         assert_eq!(args(&later), ["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", "2.500", "-i", "clip.mkv"]);
-        let sound = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 0.0, false, RATE, Some(3.0)));
+        let sound = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 0.0, false, 48_000, Some(3.0)));
         assert!(!sound.iter().any(|arg| arg == "-stream_loop"), "{sound:?}");
         assert!(sound.windows(2).any(|two| two == ["-t", "3.000000"]), "{sound:?}");
-        let round = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 0.0, true, RATE, None));
+        let round = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 0.0, true, 48_000, None));
         assert!(round.windows(2).any(|two| two == ["-stream_loop", "-1"]) && !round.contains(&"-t".to_owned()));
     }
 
@@ -4205,6 +4252,69 @@ mod tests {
         assert!(samples.iter().any(|sample| sample.abs() > 0.05));
     }
 
+    #[test]
+    fn a_minute_of_video_sound_plays_at_the_outputs_rate() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: video sound at the output rate wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-video-sound-rate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("minute.wav");
+        let made = quiet(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=48000:duration=60"])
+            .args(["-c:a", "pcm_f32le"])
+            .arg(&path)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_dir_all(&dir);
+            crate::skipped("This FFmpeg can't make a test tone: video sound at the output rate wasn't checked");
+            return;
+        }
+        for rate in [44_100, 48_000, 96_000] {
+            let sound = Arc::new(Sound::new(
+                rate,
+                Arc::default(),
+                Arc::new(AtomicBool::new(true)),
+                Instant::now(),
+                Arc::default(),
+                false,
+                1.0,
+            ));
+            let (mut child, mut decoded) = sound.decode(&ffmpeg, &path, 0.0, false, None).unwrap();
+            let mut source = SoundSource::new(sound.clone());
+            assert_eq!(rodio::Source::sample_rate(&source), rate);
+            let channels = usize::from(rodio::Source::channels(&source));
+            assert_eq!(channels, 2);
+            let mut samples = Vec::new();
+            let (mut played, mut peak) = (0usize, 0.0f32);
+            loop {
+                samples.clear();
+                let count = decoded.read(&mut samples).unwrap();
+                if count == 0 {
+                    break;
+                }
+                // Give the source one decoded chunk at a time so pulling a minute of
+                // samples as fast as possible cannot outrun FFmpeg and count underruns.
+                sound.waiting.lock().unwrap().extend(samples.iter().copied());
+                for sample in source.by_ref().take(count) {
+                    peak = peak.max(sample.abs());
+                    played += 1;
+                }
+            }
+            assert!(child.wait().unwrap().success());
+            sound.done.store(true, Ordering::Release);
+            assert_eq!(source.next(), None);
+            assert!(peak > 0.05, "{rate} Hz: the tone is heard");
+            assert_eq!(played % channels, 0);
+            let frames = played / channels;
+            assert!(frames.abs_diff(60 * rate as usize) <= rate as usize / 1000, "{rate} Hz: {frames} frames");
+            let seconds = source.played_seconds();
+            assert!((seconds - 60.0).abs() <= 0.001, "{rate} Hz: sound clock read {seconds} s");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A video with sound played through FFmpeg: its sound (decoded as the audio player's tracks
     /// are) starts its clock, and it moves on. Needs a sound output (it plays at no volume), and
     /// an FFmpeg that can make the video: `cargo test -p sp-video a_video_with -- --ignored`.
@@ -4257,15 +4367,9 @@ mod tests {
     #[test]
     fn held_sound_takes_nothing_and_starts_no_clock_until_the_first_picture_is_out() {
         let source = |began: Instant| {
-            let sound = Arc::new(Sound {
-                waiting: Mutex::new(VecDeque::from(vec![0.25, -0.25, 0.5, -0.5])),
-                room: Condvar::new(),
-                done: AtomicBool::new(false),
-                clock: Arc::default(),
-                picture_out: Arc::default(),
-                began,
-            });
-            (SoundSource { sound: sound.clone(), taken: VecDeque::new(), started: false, played: 0 }, sound)
+            let sound = Arc::new(Sound::new(48_000, Arc::default(), Arc::default(), began, Arc::default(), false, 1.0));
+            sound.waiting.lock().unwrap().extend([0.25, -0.25, 0.5, -0.5]);
+            (SoundSource::new(sound.clone()), sound)
         };
         let (mut held, sound) = source(Instant::now());
         for _ in 0..2000 {
@@ -4281,6 +4385,32 @@ mod tests {
         let (mut waited, sound) = source(long_ago);
         assert_eq!(waited.next(), Some(0.25), "no picture, but the wait is over");
         assert!(sound.clock.elapsed().is_some());
+    }
+
+    #[test]
+    fn video_sound_pause_volume_and_stop_work_in_the_device_rate_mixer() {
+        let rate = 44_100;
+        let sound = Arc::new(Sound::new(
+            rate,
+            Arc::default(),
+            Arc::new(AtomicBool::new(true)),
+            Instant::now(),
+            Arc::default(),
+            true,
+            1.0,
+        ));
+        sound.waiting.lock().unwrap().extend([0.25, -0.25, 0.5, -0.5]);
+        let (mixer, mut mixed) = rodio::mixer::mixer(CHANNELS, rate);
+        mixer.add(SoundSource::new(sound.clone()));
+        assert_eq!((mixed.next(), mixed.next()), (Some(0.0), Some(0.0)));
+        assert_eq!(sound.clock.elapsed(), None);
+        sound.paused.store(false, Ordering::Relaxed);
+        assert_eq!(mixed.next(), Some(0.25));
+        sound.volume.store(0.5f32.to_bits(), Ordering::Relaxed);
+        assert_eq!(mixed.next(), Some(-0.25), "both channels of the frame have the same gain");
+        assert_eq!((mixed.next(), mixed.next()), (Some(0.25), Some(-0.25)));
+        sound.stop.store(true, Ordering::Relaxed);
+        assert_eq!(mixed.next(), None);
     }
 
     /// Measures, and checks nothing: how long a 1080p MP4's first picture takes from the moment
