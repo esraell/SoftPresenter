@@ -848,8 +848,8 @@ fn compose(words: &WaitingWords, w: u32, h: u32, fonts: &mut Fonts, mut scene: O
             top: slab_top,
             width: (grid.text_left + text_width - mark_left).max(1.0),
             height: slab_h,
-            size: 0.024,
-            floor: 0.024,
+            size: 0.026,
+            floor: 0.026,
             bold: false,
             colour: FAINT,
             line_height: 1.0,
@@ -1179,6 +1179,30 @@ mod tests {
             assert!((short.bottom - name.bottom).abs() < 1.0, "{name:?}");
         }
         assert!(wrapped.top < short.top);
+    }
+
+    /// An address by name is longer than one by figures (56 letters here): it stays on one
+    /// line under the code, wholly on the card, and is hardly made smaller to do so.
+    #[test]
+    fn a_long_address_by_name_fits_on_one_line() {
+        let address = "https://fellowship.softpresenter.com:4316/join/K7M2-Q9XW";
+        assert_eq!(address.len(), 56);
+        for (w, h) in SIZES {
+            let WaitingState::Ready { code, what_to_do, wifi, warning, .. } = ready(&SAID[0], code(37), None) else {
+                unreachable!()
+            };
+            let state = WaitingState::Ready { code, what_to_do, address: address.to_owned(), wifi, warning };
+            let words =
+                WaitingWords { name: "Hall".to_owned(), lamp: "Ready".to_owned(), state, last_modules: 37 };
+            let laid = waiting_laid(&words, w, h);
+            let line = laid.texts.iter().find(|text| text.part == WaitingPart::Address).expect("the address");
+            println!("{w}x{h}: the address at {:.3}, {:.0} px wide", line.size, line.right - line.left);
+            assert!(line.fits && line.lines == 1, "{w}x{h}: {line:?}");
+            assert!(inside(room(line), laid.card.expect("a card")), "{w}x{h}: {line:?}");
+            // At its own size on a wide screen; a little under it on a 4:3 one, well over its floor.
+            let least = if laid.grid.wide { 0.026 } else { 0.02 };
+            assert!(line.size >= least - 1e-9, "{w}x{h}: small, at {}", line.size);
+        }
     }
 
     /// The screen painted on the processor, as a Raspberry Pi paints it: the red part of the
