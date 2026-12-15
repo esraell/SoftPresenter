@@ -8478,6 +8478,65 @@ fn two_programs_paired(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Soc
     (page, buttons, editing)
 }
 
+/// A phone joins the room only while nothing is on the copy's audience screens, as the copy
+/// itself has them (its layer keys): with a song on screen it is told the screens are in use, and
+/// the code still works; with the slide taken off it is let in as the room phone, which shows a
+/// song and steps through it, but can't send a message.
+#[test]
+fn a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear() {
+    const PASSWORD: &str = "a password for this test";
+    let Some(run) = Run::new("a_phone_joins_the_room_only_while_the_copys_audience_screens_are_clear") else { return };
+    let copy = run.start(&[]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let opened = copy.ok(&["remote", "room", "open"]);
+    let url = opened.data["url"].as_str().expect("the address to join").to_owned();
+    let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+    let join = || {
+        let body = serde_json::json!({ "code": code }).to_string();
+        page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body)
+    };
+
+    // A song on screen: not let in, and the code isn't spent.
+    copy.ok(&["go", "Sample song"]);
+    let refused = join();
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(refused.body.contains("The screens are in use"), "{}", refused.body);
+    assert!(refused.header("set-cookie").is_none());
+    assert_eq!(copy.ok(&["remote", "room"]).data["open"], true);
+
+    // The slide taken off: let in, as the room phone.
+    copy.ok(&["clear", "slide"]);
+    let joined = join();
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let cookie = joined.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let room = copy.ok(&["remote", "room"]);
+    assert!(room.data["phone"]["id"].is_string(), "{:?}", room.data);
+    let mut socket = page.socket(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    assert_eq!(snapshot["you"]["role"], "room", "{snapshot}");
+    let shown = page.command(&mut socket, 1, &["go", "Sample song", "1"]);
+    assert_eq!(shown["ok"], true, "{shown}");
+    let next = page.command(&mut socket, 2, &["next"]);
+    assert_eq!(next["ok"], true, "{next}");
+    let message = page.command(&mut socket, 3, &["message", "show", "Parking"]);
+    assert_eq!(message["ok"], false, "{message}");
+    // The code it joined with works no more.
+    let again = join();
+    assert_eq!(again.status, 403, "{}", again.body);
+}
+
 /// The media bin's file, as the copy last wrote it, once it holds what `ready` looks for.
 fn media_file_once(run: &Run, what: &str, ready: impl Fn(&Value) -> bool) -> String {
     let began = Instant::now();

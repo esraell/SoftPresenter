@@ -346,6 +346,102 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   `messages`, `props`, `macros`, `bibles`, `settings`, `groups`, `displays`, `decklink`, `menu`
   (alone, it lists the menu bar) and `notices`; the rest list theirs in `BUTTONS_OPEN`.
 
+## Rooms: the QR join and the Room role
+
+A **room** is a box on the wall with SoftPresenter on it, in a room that has no operator: whoever
+leads the meeting there scans a QR code with their phone and shows songs and Bible passages from
+it, with no password typed. The app makes the address for the QR code; the QR code itself, and
+any page that shows it, are made elsewhere.
+
+**At the computer.** `sp remote room open` ([cli.md](cli.md#remote-control)) draws the room's
+**code** (128 random bits from the system's random source, as URL-safe base64 without padding:
+22 characters) and says the address a phone opens:
+
+    https://192.168.1.20:4316/join/kP3x…
+
+made in one place (`Remote::room_join_url` in `crates/sp-app/src/remote.rs`) from what the server
+listens on: its scheme (`https`), the computer's address on the network as figures (the one it
+listens on, if it listens on one), and its port. Asking for it again draws nothing: the same
+code gives the same address until a phone joins with it. Remote Control must be on, for the
+network (not [this computer only](#this-computer-only)), and so it has a password, though a room
+phone never types it. `sp remote room` says whether a code is drawn (never the code) and which
+phone is the room phone; `sp remote room release` forgets it.
+
+**The join, in three requests.** A link preview, or a browser fetching ahead, must not use the
+code up, so the address the QR code opens spends nothing:
+
+1. `GET /join/{code}` answers a small page made by the server in the app's language (it uses the
+   sign-in page's classes and `/style.css`; no file in `page/`), with the code in a hidden form
+   field. A path that isn't shaped like a code (1 to 64 of `A–Z a–z 0–9 - _`) is `404`; any
+   code so shaped gets the page, so the page tells nothing about whether the code is right. A
+   device signed in already (with the password, paired, or the room phone) is sent on to `/`
+   (`303`).
+2. `GET /join.js`, the page's script (a file, as the [Content-Security-Policy](#the-rules-every-request-goes-through)
+   asks), sends the code at once, with no tap:
+
+       POST /api/join
+       Origin: https://192.168.1.20:4316
+       Content-Type: application/json
+
+       {"code": "kP3x…"}
+
+   With scripts off, the page's **Join** button sends the same as a form
+   (`application/x-www-form-urlencoded`, `code=…`).
+3. Let in, the script opens `/` with the cookie it was given: the request comes from this
+   server's own page, so the browser sends the SameSite=Strict cookie with it (a redirect from a
+   camera app's cross-site open might not).
+
+`POST /api/join` answers:
+
+| Answer | When |
+|---|---|
+| `200 {"ok": true}` and `Set-Cookie: __Host-sp_device=<token>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000` (a form: `303` to `/` with the cookie) | The code is right, and nothing is on the audience screens. The phone is remembered as the **room phone**, in the Room role, and the code is spent: a new one is drawn in its place, so the address scanned works no more. The room phone before it is forgotten, and its pages close with [`4409`](#close-codes): the last phone to scan runs the room |
+| `200 {"ok": true}`, no cookie (a form: `303` to `/`) | The request carries a signed-in device's cookie already: nothing is spent and its cookie stays as it is (a Control page stays Control) |
+| `403 {"ok": false, "text": "This code doesn't work. Ask whoever is running the screens for the room's code."}` | A wrong code, one used already, or none drawn: one answer for all. It counts toward the address's waits as a wrong password does |
+| `409 {"ok": false, "text": "The screens are in use; ask whoever is running them."}` | The code is right, but a slide, media, props, a message or an announcement is on the audience screens (asked of the app at that moment, as its layer keys show it). The code isn't spent, and it isn't counted as wrong |
+| `429 {"ok": false, "text": "Too many wrong tries. Try again in 4 s.", "wait": 4}` and `Retry-After` | The address must wait (as for wrong passwords and pairing codes: the same guard); its code isn't even looked at |
+| `403` text | No `Origin`, or another site's (`Origin: null` too) |
+| `415`, `400`, `405`, `413` | Not JSON or a form; no `code`; not a POST; over 4 KB |
+| `503` | The app didn't say within 5 s whether the screens are in use, or the device couldn't be kept (50 remembered already, or the file couldn't be written): the code works again |
+
+A form is told the same in plain text. Each `text` is in the app's language. The log says when a
+phone joined (its name and address) and each wrong code by address; never a code.
+
+**The room phone.** One at a time, kept apart from the other devices (`room` in
+`remote/settings.json`, so an older build that doesn't know the role drops it rather than reading
+it as Control). It is listed with the other devices in Settings › Phone remote and in `sp remote` (there
+followed by "(room phone)"), and Forget, Forget All, a new password and `sp remote room
+release` forget it. One
+**not seen for 12 hours** (no command sent and no request made) is let in no more, and is
+forgotten when devices are next looked through (every ten minutes); it scans again to come back.
+Its snapshot's `you.role` is `room`.
+
+**The room's code closes** when Remote Control is switched off, when it listens on this
+computer only, with a new password or Forget All, and when the app quits (it is kept in memory
+only). A new certificate keeps it; a new port keeps it, with the address changed. An open code
+never holds up a certificate made again.
+
+### What Room may send
+
+`ROOM_OPEN` in `crates/sp-app/src/remote/policy.rs`, an allowlist: every word open to Room is
+open to Buttons (a test checks), whatever Control or Buttons refuses Room refuses too, and a
+command or sub-command not listed is refused.
+
+- **Open:** `status`; `songs` (bare), `search …`, `slides …`; `playlists` (bare, or `--rev`),
+  `playlist` (bare, `go`, `open`, `list`, an item's number: `open` puts a playlist in front in
+  the window, as the page does before showing one of its items); `bible REFERENCE`, `bible text …`, `bible
+  search …`; `next`, `previous`, `prev`, `back` (bare, `--aim`, `--rev`), `first`, `last`,
+  `go …`, `select …`; and `["clear", "slide"]` (or `slides`): the slide taken off the screens.
+  So a room phone shows a library song or one of its slides, a Bible passage, or an item of a
+  playlist that already exists (of any kind: an item may be a video), and steps through them.
+- **Refused**, with "A phone joined to the room can show songs and Bible passages, but can't use
+  “WORDS”." (in the app's language), or as for any page where Control refuses: messages,
+  announcements, props, timers, macros, audio, media, looks and themes, the stage, screens,
+  VoxLive, Canva, hotkeys, `clear` alone or `clear all` (send `["clear", "slide"]`), any words
+  typed onto the screens, and every command that makes, edits, deletes or sets anything.
+- **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
+  role limits what it may **send**, not what it is shown.
+
 ## The rules every request goes through
 
 1. **Host.** The `Host` header must be the address the connection came in on, as figures with
@@ -358,9 +454,10 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
    computer (DNS rebinding) is refused.
 2. **A signed-in device** (a page's cookie, or a paired program's token sent as that cookie),
    for everything except `/login`, `/login.js`, `/style.css`, the `/next/` redirects,
-   `/favicon.ico` and `POST /api/pair`: otherwise `401` (or `303` to `/login` for `/`).
-3. **Origin** must be `https://` + that Host on `POST /api/login`, `POST /api/logout` and the
-   WebSocket upgrade; otherwise `403`. `POST /api/pair` also takes none, as a program sends
+   `/favicon.ico`, `POST /api/pair`, and the room's `/join/{code}`, `/join.js` and
+   `POST /api/join`: otherwise `401` (or `303` to `/login` for `/`).
+3. **Origin** must be `https://` + that Host on `POST /api/login`, `POST /api/logout`,
+   `POST /api/join` and the WebSocket upgrade; otherwise `403`. `POST /api/pair` also takes none, as a program sends
    it, but refuses any other (it carries no cookie to misuse, only a code). Sign-in and pairing
    also need `Content-Type: application/json` (a plain form is `415`). Together with
    SameSite=Strict, no other site's page can use a signed-in browser.
@@ -390,6 +487,8 @@ put it in with `textContent`, never `innerHTML`.
 | `GET /favicon.ico` | no | 204 |
 | `POST /api/login` | no | Sign in (above) |
 | `POST /api/pair` | no | A program pairs with the code opened at the computer ([above](#post-apipair)) |
+| `GET /join/{code}`, `/join.js` | no (signed in: 303 to /) | The room's join page and its script; they spend nothing ([above](#rooms-the-qr-join-and-the-room-role)) |
+| `POST /api/join` | no | A phone joins the room with the code drawn at the computer ([above](#rooms-the-qr-join-and-the-room-role)) |
 | `POST /api/logout` | yes | Forget this device |
 | `GET /api/ws` | yes | The WebSocket (Origin checked) |
 | `GET /thumb/{slide}/{version}/{look}.jpg` | yes | A slide's picture ([below](#slide-pictures)) |
@@ -572,6 +671,7 @@ browser answers pings by itself) for 45 seconds.
 | 1001 | Remote Control was switched off | reconnect with the usual pauses |
 | 4008 | Too slow to take what it was sent, silent too long, or no hello in time | reconnect and resume |
 | 1013 | Too many pages connected | try again later |
+| 4409 | Another phone joined the room: this room phone is forgotten | say so, and offer nothing to reconnect; the person scans the room's code to join again |
 
 ## The state, part by part
 
@@ -873,7 +973,8 @@ objects, its theme, the version, the media behind it): when any of it changes, t
 The snapshot's `you` says this page's client number, its device's name and its **role**, which
 is its device's: `control` (everything above) for a page signed in with the password, and for a
 program paired with editing allowed; `buttons` for a program paired to run the show only
-([what Buttons may send](#what-buttons-may-send)). The server refuses what a role doesn't allow
+([what Buttons may send](#what-buttons-may-send)); `room` for the room phone ([what Room may
+send](#what-room-may-send)). The server refuses what a role doesn't allow
 before the app sees it, and the app asks again before carrying it out
 (`crates/sp-app/src/remote/policy.rs`), so a view-only role (step 2) is one more arm there.
 Settings › Phone remote lists the pages connected (device, address, since), with Disconnect.
@@ -898,14 +999,16 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Slide pictures | 2 drawn at once (more wait up to 10 s); 24 MB and 4,096 pictures kept; a version no theme has is drawn as the usual look |
 | Live preview | 10 a second at most, newest only |
 | Pairing | one open at a time; its code works once, for 2 minutes; five wrong codes close it |
-| Devices remembered | 50, pages and programs together; one not seen for 180 days is let in no more, and is forgotten (with its pages closed) when Remote Control is switched on, when anyone signs in and every ten minutes |
+| Room | one code at a time; it works once, only while nothing is on the audience screens; one room phone, the last to join |
+| Devices remembered | 50, pages, programs and the room phone together; one not seen for 180 days (the room phone: 12 hours) is let in no more, and is forgotten (with its pages closed) when Remote Control is switched on, when anyone signs in and every ten minutes |
 
 ## The security model
 
 Who is who: the operator at the computer (trusted with everything); a person on the network
 with the password (trusted to run the show); a program paired at the computer, and anyone at
 its buttons (trusted with its role: to run the show, or with editing allowed as a page signed
-in is); anyone else on the network; and web pages in any browser on the network (trusted with
+in is); the room phone, the last phone to open the room's address (trusted to show songs, Bible
+passages and playlist items, and step through them); anyone else on the network; and web pages in any browser on the network (trusted with
 nothing).
 
 | Threat | How it is met |
@@ -919,6 +1022,9 @@ nothing).
 | Someone on the network announcing a record in the computer's place ([finding the computer](#finding-the-computer)) | The record only lists the computer: a program still pins the key the person confirmed, never the record's `fp`. The app's own record carries nothing secret, and is announced only while Remote Control listens on the network, in a copy started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1` |
 | Guessing a pairing code | Six random figures, open only once the operator opens it, for 2 minutes, once; five wrong codes from anywhere close it; wrong codes count with wrong passwords in the guard's waits, and an address that must wait isn't checked; a code opened before a new password or Forget All lets nobody in after |
 | A paired program, or anyone at its buttons, doing more than run the show | The Buttons role: of what Control may send, only what reads or changes what is on the screens, what plays or whether something is shown, by an allowlist where anything new is closed (a macro it runs does the steps the operator gave it); the role is chosen at the computer, never by the program |
+| The room's code seen by people it isn't for: on a livestream (a camera may show the QR code on the wall), in a photo | The QR code is the room's only secret, and it lets in only a device that can reach the computer: only local-network addresses are answered, so a viewer of the stream can't use it. It works once (a new code is drawn as a phone joins), only while nothing is on the audience screens, for one room phone, which can only show songs, passages and playlist items. A link preview or a browser fetching ahead can't spend it: only the join page's own POST does |
+| Guessing the room's code | 128 random bits; wrong codes count with wrong passwords in the guard's waits, an address that must wait isn't checked, and the codes are compared in constant time; a code drawn before a new password or Forget All lets nobody in after |
+| A room phone doing more than show songs and passages | The Room role, an allowlist narrower than Buttons where anything new is closed; the role is the room list's, never chosen by the phone. Not seen for 12 hours, it is let in no more |
 | Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket and every POST; sign-in needs JSON |
 | DNS rebinding | `Host` must be the address the connection came in on |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
@@ -950,6 +1056,12 @@ anyone with the password runs the show
 anyone on the network can close a pairing with five wrong codes (the operator opens another);
 anyone who can reach a paired program's buttons, or its own settings page, has that program's
 role;
+anyone on the network who sees the room's code (on the wall, or on a livestream) and opens it
+first while the screens are clear becomes the room phone, and the room phone before is closed
+(the last to scan wins; the operator draws a new code with `sp remote room open`, or forgets the
+phone with `sp remote room release`); the room phone is sent the whole snapshot (the playlists,
+the library's song titles, what is on screen, notices), as any page is; a playlist item it may
+show can be of any kind, a video too;
 while Remote Control is on for the network, its announcement tells anyone on the network that
 SoftPresenter runs on this computer, its name, the port and the key's fingerprint (none of it
 secret: a connection shows the same), and the app's own responder reads the multicast DNS

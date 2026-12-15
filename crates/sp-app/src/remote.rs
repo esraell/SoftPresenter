@@ -55,6 +55,10 @@ pub enum ToApp {
     },
     /// A page connected or went.
     Pages,
+    /// Whether anything is on the audience screens now (a phone is joining the room).
+    ScreensInUse {
+        reply: oneshot::Sender<bool>,
+    },
 }
 
 /// The server's way to the app: each request wakes the event loop.
@@ -89,6 +93,12 @@ impl server::Backend for Bridge {
 
     fn pages_changed(&self) {
         (self.send)(ToApp::Pages);
+    }
+
+    fn screens_in_use(&self) -> oneshot::Receiver<bool> {
+        let (reply, answer) = oneshot::channel();
+        (self.send)(ToApp::ScreensInUse { reply });
+        answer
     }
 
     fn log(&self, line: &str) {
@@ -218,6 +228,9 @@ pub struct Remote {
     /// Wrong passwords or pairing codes have been said in the notices, and not yet stopped for
     /// the hour.
     wrong_said: bool,
+    /// The room's code, while the server is switched off to start again at once (a new
+    /// certificate, port or place to listen): the code a QR code on the wall shows works on.
+    room_kept: Option<auth::RoomCode>,
 }
 
 /// How many wrong passwords or pairing codes in the hour are said in the notices.
@@ -279,6 +292,7 @@ impl Remote {
             cert_checked: None,
             devices_checked: None,
             wrong_said: false,
+            room_kept: None,
         }
     }
 
@@ -502,6 +516,10 @@ impl Remote {
             }
         }
         let shared = server::Shared::new(store, Box::new(bridge()))?;
+        // The room's code drawn before a restart works on.
+        if let Some(room) = self.room_kept.take() {
+            shared.keep_room(room);
+        }
         self.local_name = names.local_name();
         shared.set_local_name(self.local_name.clone());
         shared.set_language(crate::i18n::current());
@@ -542,6 +560,10 @@ impl Remote {
             // A pairing open closes now, while the server's own thread lets its last
             // requests go, and is never open after: the next switch on starts with none.
             running.shared.close_pairing();
+            // The room's code is kept for the server started again at once, so the address a
+            // QR code shows works on; switched off for good, it closes.
+            let room = running.shared.take_room();
+            self.room_kept = room.filter(|_| restarting);
             self.stopping = running.stop();
             crate::applog::event("remote", "Switched off.");
         }
@@ -556,6 +578,8 @@ impl Remote {
         let on = self.switch(true, bridge);
         if on.is_err() {
             self.stop_announcing_soon();
+            // Off now: the room's code isn't kept for some later switch on.
+            self.room_kept = None;
         }
         on
     }
@@ -630,6 +654,10 @@ impl Remote {
         }
         let pages = self.page_count();
         self.restart(bridge)?;
+        // Listening on this computer only, no phone could join: the room's code closes.
+        if only && let Some(shared) = self.shared() {
+            shared.close_room();
+        }
         Ok(pages)
     }
 
@@ -691,10 +719,12 @@ impl Remote {
         self.saved().is_some_and(|saved| saved.password.is_some() && saved.password_short)
     }
 
-    /// Every device remembered: the pages signed in with the password, then the programs paired
-    /// (each with its role).
+    /// Every device remembered: the pages signed in with the password, the programs paired (each
+    /// with its role), then the room phone.
     pub fn devices(&self) -> Vec<auth::Device> {
-        self.saved().map(|saved| saved.devices.into_iter().chain(saved.paired).collect()).unwrap_or_default()
+        self.saved()
+            .map(|saved| saved.devices.into_iter().chain(saved.paired).chain(saved.room).collect())
+            .unwrap_or_default()
     }
 
     pub fn pages(&self) -> Vec<server::Page> {
@@ -734,8 +764,73 @@ impl Remote {
             if let Some(shared) = self.shared() {
                 shared.sign_out(&id);
             }
-            crate::applog::event("remote", &format!("Forgot the device {id}: not seen for half a year."));
+            crate::applog::event(
+                "remote",
+                &format!("Forgot the device {id}: not seen for half a year (the room phone: for twelve hours)."),
+            );
         }
+    }
+
+    /// `sp remote room open`: draws a new room code, in place of any before, and gives the
+    /// address a phone opens to join with it (the QR code's). Refused while Remote Control is
+    /// off, or listens on this computer only: no phone could reach it.
+    pub fn open_room(&self) -> Result<String, String> {
+        let Some(shared) = self.shared() else {
+            return Err(t("remote.pair.switch_on", "Switch Remote Control on first: sp remote on.").to_owned());
+        };
+        if self.here_only {
+            return Err(t(
+                "remote.room.here_only",
+                "Remote Control listens on this computer only, so no phone could join: sp remote listen network.",
+            )
+            .to_owned());
+        }
+        shared.open_room()?;
+        let Some(url) = self.room_join_url() else {
+            shared.close_room();
+            return Err(t("remote.room.no_address", "This computer has no address on a network for a phone to open.")
+                .to_owned());
+        };
+        crate::applog::event("remote", "A room code was drawn at the computer.");
+        Ok(url)
+    }
+
+    /// The address a phone opens to join the room with the code drawn now (`sp remote room
+    /// open`), made from what the server listens on: its scheme, the computer's address on the
+    /// network and its port. `None` while no code is drawn (or one is being used this moment),
+    /// Remote Control is off, or it listens on this computer only. Asking draws no code: the same
+    /// code gives the same address until a phone joins with it, then the next one drawn does.
+    pub fn room_join_url(&self) -> Option<String> {
+        let running = self.running.as_ref().filter(|_| !self.here_only)?;
+        let code = running.shared.room_code()?;
+        // Listening on one address (a quiet copy's 127.0.0.1), that one; on every network, the
+        // computer's address there.
+        let bound = running.local.ip();
+        let ip = if bound.is_unspecified() { lan_address()? } else { bound };
+        Some(join_url(running.scheme(), ip, running.local.port(), &code))
+    }
+
+    /// The room phone, if one is remembered, and whether a page of it is connected now.
+    pub fn room_phone(&self) -> Option<(auth::Device, bool)> {
+        let phone = self.store.as_ref()?.lock().ok()?.room_phone().cloned()?;
+        let connected = self.pages().iter().any(|page| page.device == phone.id);
+        Some((phone, connected))
+    }
+
+    /// Whether a room code is drawn now, and not being used this moment.
+    pub fn room_open(&self) -> bool {
+        self.shared().is_some_and(|shared| shared.room_code().is_some())
+    }
+
+    /// `sp remote room release`: forgets the room phone, closing its pages; its id, if one was
+    /// remembered.
+    pub fn release_room(&mut self) -> Option<String> {
+        let id = self.store.as_ref()?.lock().ok()?.forget_room()?;
+        if let Some(shared) = self.shared() {
+            shared.sign_out(&id);
+        }
+        crate::applog::event("remote", &format!("Released the room phone {id} at the computer."));
+        Some(id)
     }
 
     /// Closes one page's connection; its device stays remembered.
@@ -1020,8 +1115,66 @@ fn role_sentence(role: Role) -> &'static str {
     match role {
         Role::Buttons => t("remote.pair.buttons", "It runs the show only."),
         Role::Control => t("remote.pair.editing", "It may also edit, as the phone remote does."),
+        // No pairing is opened as Room (a phone joins the room by its code), but it is said too.
+        Role::Room => t("remote.room.may", "It shows songs and Bible passages only."),
     }
 }
+
+/// The address a phone opens to join the room: the server's scheme, an address of the computer
+/// (an IPv6 one in brackets, one mapped from IPv4 as its IPv4 figures), its port and the code.
+fn join_url(scheme: &str, ip: IpAddr, port: u16, code: &str) -> String {
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    };
+    match ip {
+        IpAddr::V4(v4) => format!("{scheme}://{v4}:{port}/join/{code}"),
+        IpAddr::V6(v6) => format!("{scheme}://[{v6}]:{port}/join/{code}"),
+    }
+}
+
+/// What `sp remote room` (the words after `room`) says: a code drawn and the address to open
+/// with it (`open`), the room phone and whether it is connected (`status`, never its token nor
+/// the code), or the room phone forgotten (`release`); the same as JSON.
+fn room_status_reply(open: bool, phone: Option<(auth::Device, bool)>, now: u64) -> Reply {
+    let code = if open {
+        t("remote.room.open", "A room code is drawn: a phone may join while nothing is on the screens.")
+    } else {
+        t("remote.room.closed", "No room code is drawn: sp remote room open.")
+    };
+    let mut lines = vec![code.to_owned()];
+    match &phone {
+        None => lines.push(t("remote.room.no_phone", "No room phone is remembered.").to_owned()),
+        Some((device, true)) => lines.push(tf(
+            "remote.room.phone_connected",
+            "Room phone {id}: {name}, connected.",
+            &[("id", &device.id), ("name", &device.name)],
+        )),
+        Some((device, false)) => {
+            let minutes = now.saturating_sub(device.last_seen) / 60;
+            lines.push(tn(
+                "remote.room.phone_seen",
+                minutes,
+                "Room phone {id}: {name}, not connected; last seen {n} minute ago.",
+                "Room phone {id}: {name}, not connected; last seen {n} minutes ago.",
+                &[("id", &device.id), ("name", &device.name)],
+            ));
+        }
+    }
+    let phone = phone.map(|(device, connected)| {
+        serde_json::json!({
+            "id": device.id,
+            "name": device.name,
+            "connected": connected,
+            "last_seen": device.last_seen,
+            "ip": device.ip,
+        })
+    });
+    Reply::with(lines.join("\n"), serde_json::json!({"open": open, "phone": phone}))
+}
+
+/// How `sp remote room` is said.
+const ROOM_USAGE: &str = "remote room open | remote room status | remote room release";
 
 /// What `sp remote pair` says of the pairing it opened: how long its code works and the code,
 /// what a program that types it may do, and the key fingerprint the program is to pin; the same
@@ -1054,18 +1207,24 @@ fn pairing_line(role: Role, left: Duration) -> String {
 }
 
 /// The devices remembered as `sp remote` lists them, the pages signed in with the password
-/// first, then the programs paired: a line each, a program's name followed by what it may do
+/// first, then the programs paired, then the room phone: a line each, a program's name (and the
+/// room phone's) followed by what it may do
 /// (a page signed in with the password is Control too, so only the list it is in tells them
 /// apart), and the same as JSON, with each one's role and whether it paired. Never a token's
 /// hash.
 fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) {
-    let every =
-        saved.devices.iter().map(|device| (device, false)).chain(saved.paired.iter().map(|device| (device, true)));
+    let every = saved
+        .devices
+        .iter()
+        .map(|device| (device, false))
+        .chain(saved.paired.iter().map(|device| (device, true)))
+        .chain(saved.room.iter().map(|device| (device, false)));
     every
         .map(|(device, paired)| {
             let listed =
                 tf("remote.device.listed", "Device {id}: {name}", &[("id", &device.id), ("name", &device.name)]);
             let line = match (paired, device.role) {
+                (_, Role::Room) => format!("{listed} {}", t("remote.device.room", "(room phone)")),
                 (false, _) => listed,
                 (true, Role::Buttons) => format!("{listed} {}", t("remote.device.runs_the_show", "(runs the show)")),
                 (true, Role::Control) => format!("{listed} {}", t("remote.device.may_edit", "(may edit)")),
@@ -1166,9 +1325,11 @@ impl crate::App {
             }
             // Its own reply: the code, and the fingerprint to pin.
             "pair" => return self.remote.pair(&args[2..]),
+            // Its own reply: the address with the room's code, or the room phone.
+            "room" => return self.remote_room(&args[2..]),
             _ => {
                 return Err("remote [status] | on | off | port N | listen this-computer|network | password | forget \
-                            ID|all | disconnect N | pair [--editing] | pair off"
+                            ID|all | disconnect N | pair [--editing] | pair off | room open|status|release"
                     .to_owned());
             }
         };
@@ -1240,6 +1401,49 @@ impl crate::App {
                 }),
             }),
         ))
+    }
+
+    /// `sp remote room open|status|release` (the words after `room`): draws the room's code and
+    /// says the address a phone opens with it (said here only, never logged), says whether a room
+    /// phone is remembered and connected, or forgets it.
+    fn remote_room(&mut self, words: &[String]) -> Result<Reply, String> {
+        let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+        match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["open"] => {
+                let url = self.remote.open_room()?;
+                let said = tf(
+                    "remote.room.opened",
+                    "A phone joins the room by opening {url} while nothing is on the screens. The code works once; then a new one is drawn.",
+                    &[("url", &url)],
+                );
+                Ok(Reply::with(said, serde_json::json!({"url": url})))
+            }
+            ["status"] | [] => {
+                Ok(room_status_reply(self.remote.room_open(), self.remote.room_phone(), auth::now_seconds()))
+            }
+            ["release"] => Ok(match self.remote.release_room() {
+                Some(id) => Reply::with(
+                    tf(
+                        "remote.room.released",
+                        "Room phone {id} is forgotten: it scans the room's code to join again.",
+                        &[("id", &id)],
+                    ),
+                    serde_json::json!({"released": true}),
+                ),
+                None => Reply::with(
+                    t("remote.room.no_phone", "No room phone is remembered.").to_owned(),
+                    serde_json::json!({"released": false}),
+                ),
+            }),
+            _ => Err(ROOM_USAGE.to_owned()),
+        }
+    }
+
+    /// Whether anything is on the audience screens now, as the window's layer keys show it (a
+    /// slide, media, props, a message or an announcement): a phone may join the room only while
+    /// nothing is. Without the window, it can't be told, so it counts as in use.
+    pub(crate) fn audience_screens_in_use(&self) -> bool {
+        self.running.as_ref().is_none_or(|running| crate::studio::on_audience_screens(&self.show, &running.home_state))
     }
 
     /// The server's way to this app: each request wakes the event loop with it.
@@ -1322,6 +1526,9 @@ impl crate::App {
             }
             // Seen by `tick_remote`, which runs once the event loop has nothing else to do.
             ToApp::Pages => {}
+            ToApp::ScreensInUse { reply } => {
+                let _ = reply.send(self.audience_screens_in_use());
+            }
         }
     }
 
@@ -2161,6 +2368,7 @@ mod tests {
                 device("deck1", "Companion on studio-pc", Role::Buttons),
                 device("deck2", "Stream Deck plugin on Windows", Role::Control),
             ],
+            room: vec![device("room1", "Safari on an iPhone", Role::Room)],
             ..auth::Saved::default()
         };
         let (lines, json) = with_language(Language::English, || listed_devices(&saved));
@@ -2172,13 +2380,22 @@ mod tests {
                 "Device page1: Safari on an iPad",
                 "Device deck1: Companion on studio-pc (runs the show)",
                 "Device deck2: Stream Deck plugin on Windows (may edit)",
+                "Device room1: Safari on an iPhone (room phone)",
             ]
         );
         let said: Vec<(&str, &str, bool)> = json
             .iter()
             .map(|d| (d["id"].as_str().unwrap_or(""), d["role"].as_str().unwrap_or(""), d["paired"] == true))
             .collect();
-        assert_eq!(said, [("page1", "control", false), ("deck1", "buttons", true), ("deck2", "control", true)]);
+        assert_eq!(
+            said,
+            [
+                ("page1", "control", false),
+                ("deck1", "buttons", true),
+                ("deck2", "control", true),
+                ("room1", "room", false)
+            ]
+        );
         assert_eq!(json[1]["name"], "Companion on studio-pc");
         assert_eq!(
             (json[1]["first_seen"].as_u64(), json[1]["last_seen"].as_u64()),
@@ -2192,6 +2409,149 @@ mod tests {
         assert_ne!(spanish, lines);
         let back: Vec<String> = spanish.iter().map(|line| english_of(line)).collect();
         assert_eq!(back, lines);
+    }
+
+    #[test]
+    fn the_join_address_is_made_from_where_the_server_listens() {
+        let code = "AbCdEfGhIjKlMnOpQrStUv";
+        let at = |ip: &str, port| join_url("https", ip.parse().expect("an address"), port, code);
+        assert_eq!(at("192.168.1.20", 4316), format!("https://192.168.1.20:4316/join/{code}"));
+        assert_eq!(at("fe80::1", 4316), format!("https://[fe80::1]:4316/join/{code}"));
+        assert_eq!(at("::ffff:10.0.0.5", 5000), format!("https://10.0.0.5:5000/join/{code}"));
+        assert_eq!(join_url("http", IpAddr::from([10, 0, 0, 2]), 80, code), format!("http://10.0.0.2:80/join/{code}"));
+    }
+
+    #[test]
+    fn remote_room_open_gives_the_address_to_join_and_asking_again_draws_nothing() {
+        let mut trial = Trial::new("room-open");
+        let off = with_language(Language::English, || trial.remote.open_room()).expect_err("off");
+        assert_eq!(off, "Switch Remote Control on first: sp remote on.");
+        assert_eq!(trial.remote.room_join_url(), None);
+        trial.on();
+        assert_eq!(trial.remote.room_join_url(), None, "no code drawn yet");
+        assert!(!trial.remote.room_open());
+        let url = trial.remote.open_room().expect("drawn");
+        let port = trial.local().port();
+        let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+        assert_eq!(code.len(), 22, "{url}");
+        assert!(trial.remote.room_open());
+        // Asked again (the QR code drawn again), the same address: no new code is drawn.
+        assert_eq!(trial.remote.room_join_url().as_deref(), Some(url.as_str()));
+        assert_eq!(trial.remote.room_join_url().as_deref(), Some(url.as_str()));
+        // Opened again at the computer: a new code, and the one before works no more.
+        let again = trial.remote.open_room().expect("drawn");
+        assert_ne!(again, url);
+        assert_eq!(trial.remote.shared().expect("on").room_code().as_deref(), again.rsplit('/').next());
+        // Listening on this computer only, no phone could join: it closes.
+        trial.listen(&["this-computer"]).expect("kept");
+        assert!(!trial.remote.room_open());
+        trial.listen(&["network"]).expect("kept");
+        assert!(!trial.remote.room_open(), "and stays closed when it listens on the network again");
+        trial.remote.open_room().expect("drawn");
+        // Switched off, it closes, and on again none is drawn.
+        trial.off();
+        assert_eq!(trial.remote.room_join_url(), None);
+        trial.on();
+        assert_eq!(trial.remote.room_join_url(), None);
+        assert!(!trial.remote.room_open());
+    }
+
+    #[test]
+    fn no_room_code_is_drawn_while_remote_control_listens_on_this_computer_only() {
+        let mut trial = Trial::unpinned("room-here");
+        trial.listen(&["this-computer"]).expect("kept");
+        trial.on_here();
+        let refused = with_language(Language::English, || trial.remote.open_room()).expect_err("here only");
+        assert_eq!(
+            refused,
+            "Remote Control listens on this computer only, so no phone could join: sp remote listen network."
+        );
+        assert!(!trial.remote.room_open());
+        assert_eq!(trial.remote.room_join_url(), None);
+    }
+
+    #[test]
+    fn the_rooms_code_works_on_across_a_restart_and_never_holds_up_a_certificate() {
+        let mut trial = Trial::new("room-renew");
+        trial.on();
+        let url = trial.remote.open_room().expect("drawn");
+        let code = url.rsplit('/').next().expect("the code").to_owned();
+        // The code in the address the QR code shows (a trial's port is a new one each time).
+        let shown =
+            |trial: &Trial| trial.remote.room_join_url().and_then(|url| url.rsplit('/').next().map(str::to_owned));
+        let before = trial.remote.shared().cloned().expect("on");
+        // Due to be made again, as when the computer's own name changes.
+        std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
+        trial.remote.cert_checked = None;
+        // A room code drawn (on a QR code on the wall, maybe for weeks) doesn't hold it up, as an
+        // open pairing does.
+        assert_eq!(trial.remote.renew_certificate_when_due(0, unreachable_bridge), Ok(true));
+        let after = trial.remote.shared().cloned().expect("on again");
+        assert!(!Arc::ptr_eq(&before, &after), "listening again with the new one");
+        // The address the QR code shows works on: the same code, on the server started again.
+        assert_eq!(shown(&trial).as_deref(), Some(code.as_str()));
+        assert_eq!(before.room_code(), None, "the server switched off holds it no more");
+        // The same for a new certificate asked for.
+        trial.remote.new_certificate(unreachable_bridge).expect("a new certificate");
+        assert_eq!(shown(&trial).as_deref(), Some(code.as_str()));
+    }
+
+    #[test]
+    fn the_room_phone_is_listed_said_and_released_at_the_computer() {
+        let mut trial = Trial::new("room-release");
+        trial.on();
+        let now = auth::now_seconds();
+        let english = |open, phone| with_language(Language::English, || room_status_reply(open, phone, now));
+        // Nothing yet: no code, no phone.
+        let none = english(trial.remote.room_open(), trial.remote.room_phone());
+        assert_eq!(none.text, "No room code is drawn: sp remote room open.\nNo room phone is remembered.");
+        assert_eq!(none.data, serde_json::json!({"open": false, "phone": null}));
+        // A phone joined, as the server keeps it.
+        trial.remote.open_room().expect("drawn");
+        let joined = {
+            let mut store = trial.store();
+            let mut code = auth::RoomCode::draw(store.wiped()).expect("drawn");
+            let typed = code.code().to_owned();
+            let pass = code.try_code(&typed).expect("right");
+            store.remember_room("Safari on an iPhone", pass, IpAddr::from([192, 168, 1, 40])).expect("kept")
+        };
+        assert_eq!(
+            trial.remote.devices().last().map(|d| (d.id.clone(), d.role)),
+            Some((joined.id.clone(), Role::Room))
+        );
+        let (phone, connected) = trial.remote.room_phone().expect("a room phone");
+        assert_eq!((phone.id.as_str(), connected), (joined.id.as_str(), false));
+        let said = english(true, Some((phone.clone(), false)));
+        assert_eq!(
+            said.text,
+            format!(
+                "A room code is drawn: a phone may join while nothing is on the screens.\nRoom phone {}: Safari on an \
+                 iPhone, not connected; last seen 0 minutes ago.",
+                joined.id
+            )
+        );
+        assert_eq!(said.data["phone"]["connected"], false);
+        assert_eq!(said.data["phone"]["name"], "Safari on an iPhone");
+        // Never its token's hash, nor the code.
+        assert!(!said.data.to_string().contains(&phone.token));
+        let connected = english(true, Some((phone.clone(), true)));
+        assert!(connected.text.ends_with(&format!("Room phone {}: Safari on an iPhone, connected.", joined.id)));
+        // In each language, and in English again for sp.
+        let later =
+            |language| with_language(language, || room_status_reply(true, Some((phone.clone(), false)), now + 300));
+        let in_english = later(Language::English);
+        assert!(in_english.text.ends_with("last seen 5 minutes ago."), "{}", in_english.text);
+        for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
+            let said = later(language);
+            assert_ne!(said.text, in_english.text, "{language:?}");
+            let back: Vec<String> = said.text.lines().map(english_of).collect();
+            assert_eq!(back, in_english.text.lines().collect::<Vec<_>>(), "{language:?}");
+        }
+        // Released: forgotten, in the store and the file.
+        assert_eq!(trial.remote.release_room(), Some(joined.id.clone()));
+        assert!(trial.remote.room_phone().is_none());
+        assert!(auth::Store::open(&trial.folder).saved.room.is_empty());
+        assert_eq!(trial.remote.release_room(), None);
     }
 
     #[test]
