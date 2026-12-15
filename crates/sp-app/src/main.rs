@@ -2946,6 +2946,10 @@ pub(crate) fn display_list(
     monitors: impl Iterator<Item = winit::monitor::MonitorHandle>,
     primary: Option<winit::monitor::MonitorHandle>,
 ) -> Vec<DisplayInfo> {
+    // With the screens only there is no operator, so no display is kept for one: on a Mac or
+    // Windows the main display would otherwise get no screen, and a box with one display shows
+    // nothing (as on Linux under cage, where no display is the main one).
+    let primary = primary.filter(|_| !screens_only::on());
     // On a Mac by display id; on Windows by device name, which is the window library's name for
     // the display; on Linux by the connector the window system names ("DP-1", "None-2").
     #[cfg(target_os = "macos")]
@@ -3008,6 +3012,8 @@ fn display_facts(
     monitors: &[winit::monitor::MonitorHandle],
     primary: Option<&winit::monitor::MonitorHandle>,
 ) -> Vec<displays::DisplayFacts> {
+    // As in `display_list`: with the screens only, no display is the operator's.
+    let primary = primary.filter(|_| !screens_only::on());
     monitors
         .iter()
         .map(|m| {
