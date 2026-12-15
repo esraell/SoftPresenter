@@ -409,6 +409,47 @@ pub(crate) fn resource_allowed(address: &str, opening: Opening) -> bool {
         })
 }
 
+/// A name the web block's probe gives an address, in a test copy.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TestHost {
+    /// Lower case, without a final dot.
+    pub(crate) name: String,
+    pub(crate) address: std::net::IpAddr,
+    /// It counts as outside although its address is on this computer: the probe's stand-in for
+    /// a site on the internet.
+    pub(crate) outside: bool,
+}
+
+/// The names a test copy's probe gives addresses (`outside.test=127.0.0.1!,rebind.test=127.0.0.1`),
+/// for the web boxes' filter to take instead of asking the network, and (on Linux) the names
+/// its certificate is trusted for.
+#[cfg(target_os = "linux")]
+pub(crate) fn test_hosts() -> Vec<TestHost> {
+    // Testing aid: SOFTPRESENTER_WEB_TEST_HOSTS (test copies only) maps the probe's names.
+    crate::testing_aid("SOFTPRESENTER_WEB_TEST_HOSTS").map(|said| parse_test_hosts(&said)).unwrap_or_default()
+}
+
+/// `name=address` by commas; `!` after the address counts the name as outside. A name that is an
+/// address, or a local name (`localhost`, `.local`), is left out: nothing but a made-up name can
+/// be counted as outside.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_test_hosts(said: &str) -> Vec<TestHost> {
+    said.split(',')
+        .filter_map(|entry| {
+            let (name, address) = entry.trim().split_once('=')?;
+            let (address, outside) = address.trim().strip_suffix('!').map_or((address.trim(), false), |a| (a, true));
+            let name = name.trim().trim_end_matches('.').to_ascii_lowercase();
+            // (An address in any spelling the parser reads as one, or no name at all.)
+            let made_up_name = matches!(url::Host::parse(&name), Ok(url::Host::Domain(_)));
+            if !made_up_name || is_local_host(&name) {
+                return None;
+            }
+            Some(TestHost { name, address: address.parse().ok()?, outside })
+        })
+        .collect()
+}
+
 /// Cairo ARGB32 holds a native-endian word with premultiplied colour and can pad rows.
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn cairo_frame(bytes: &[u8], width: u32, height: u32, stride: usize) -> Frame {
@@ -430,7 +471,7 @@ pub(super) fn cairo_frame(bytes: &[u8], width: u32, height: u32, stride: usize) 
 /// octal, hex or single-number IPv4, expanded IPv6 or a percent-encoded host), the filter
 /// may miss it. These rules do not cover preconnect, WebRTC, or public names with local DNS
 /// records (including DNS rebinding).
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn local_rule_json() -> String {
     let hosts = local_host_filters();
     // Match a whole authority. A colon alone could belong to credentials on an outside host.
@@ -451,7 +492,7 @@ pub(crate) fn local_rule_json() -> String {
     serde_json::Value::Array(rules).to_string()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test))]
 fn url_filters(scheme: &str, hosts: &[String], endings: &[&str]) -> Vec<String> {
     let mut filters = Vec::new();
     for host in hosts {
@@ -464,7 +505,7 @@ fn url_filters(scheme: &str, hosts: &[String], endings: &[&str]) -> Vec<String> 
     filters
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test))]
 fn local_host_filters() -> Vec<String> {
     let mut hosts = vec!["localhost".to_owned(), "[a-z0-9_-]*[a-z_-][a-z0-9_-]*".to_owned()];
     hosts.extend(LOCAL_SUFFIXES.map(|suffix| format!("[^/:?#@]*{}", suffix.replace('.', r"\."))));
@@ -502,7 +543,7 @@ fn local_host_filters() -> Vec<String> {
 /// Spell a range as patterns for numbers without leading zeroes. WebKit's filter syntax
 /// supports character classes but no alternation or counted repetition. Take the largest
 /// complete runs of interchangeable trailing digits, then cover any partial runs.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test))]
 fn number_filters(range: std::ops::RangeInclusive<u16>, radix: u32) -> Vec<String> {
     let digits = "0123456789abcdef";
     let (mut first, last) = (u32::from(*range.start()), u32::from(*range.end()));
@@ -676,7 +717,9 @@ pub fn pump(seconds: f64) {
     let _ = seconds;
 }
 
-/// Sends a WebKit rule compilation failure to the app's log. Standalone users get stderr.
+/// Sends the web engine's problems to the app's log: on macOS a WebKit rule list that failed to
+/// compile, on Linux a page refused because nothing could keep it off local addresses.
+/// Standalone users get stderr.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn log_rule_failures_with(logger: fn(&str)) {
     let _ = backend::RULE_FAILURE_LOGGER.set(logger);
@@ -703,6 +746,22 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn the_probes_names_are_made_up_names_only() {
+        let hosts = parse_test_hosts(" Outside.Test.=127.0.0.1! ,rebind.test=127.0.0.1,v6.test=::1!");
+        let said: Vec<(&str, String, bool)> =
+            hosts.iter().map(|host| (host.name.as_str(), host.address.to_string(), host.outside)).collect();
+        assert_eq!(
+            said,
+            [("outside.test", "127.0.0.1".to_owned(), true), ("rebind.test", "127.0.0.1".to_owned(), false), ("v6.test", "::1".to_owned(), true)]
+        );
+        // An address, a local name, or something that isn't a name can never be made outside.
+        for refused in ["127.0.0.1=127.0.0.1!", "0x7f.1=127.0.0.1!", "[::1]=::1!", "localhost=127.0.0.1!", "printer.local=10.0.0.5!", "a b=1.2.3.4!", "=1.2.3.4!", "x.test=nowhere!", "x.test"] {
+            assert_eq!(parse_test_hosts(refused), [], "{refused}");
+        }
+        assert_eq!(parse_test_hosts(""), []);
+    }
 
     #[test]
     fn local_privilege_requires_both_url_parsers() {

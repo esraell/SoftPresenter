@@ -1,8 +1,16 @@
 //! WebKitGTK draws into a GTK3 offscreen window. Its snapshots keep the alpha channel so
 //! captions can sit over a slide. Winit services GTK and WebKit on the app's main thread.
+//!
+//! What a page may reach is kept by its web context's proxy, once it has one: every connection
+//! the page makes goes through it, with no host left out, not even this computer's own. Until a
+//! page has one (or when it can't start), the page may never be Outside: a page opened outside
+//! loads nothing, and a page opened on this computer or the local network can't leave it. The
+//! navigation policy checks where the page and its frames go as well. No page opens a window:
+//! printing, choosing a file or a colour, dialogs, menus, full screen, notifications and
+//! permissions are all answered here.
 
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -10,12 +18,14 @@ use ::gtk::cairo::{Context, Format, ImageSurface, Surface};
 use ::gtk::gdk::RGBA;
 use ::gtk::gio::Cancellable;
 use ::gtk::gio::prelude::CancellableExt;
-use ::gtk::glib::{self, MainContext};
+use ::gtk::glib::MainContext;
 use ::gtk::prelude::*;
 use webkit2gtk::*;
+// GTK's prelude has a `SettingsExt` of its own, so neither glob brings WebKit's into scope.
+use webkit2gtk::SettingsExt as _;
 
 use crate::Frame;
-use crate::web::{GIVE_UP, Loading, Opening, WebFrames, cairo_frame, host, local_rule_json, navigation_allowed};
+use crate::web::{GIVE_UP, Loading, Opening, WebFrames, cairo_frame, host, navigation_allowed};
 
 pub(super) static RULE_FAILURE_LOGGER: OnceLock<fn(&str)> = OnceLock::new();
 
@@ -27,15 +37,31 @@ fn problem(message: &str) {
     }
 }
 
+/// Said when a page from outside would load without the guard that keeps it off this
+/// computer's and the local network's addresses.
+const UNGUARDED: &str =
+    "Web pages from the internet are unavailable because SoftPresenter couldn't keep them away from this computer and its network.";
+
 struct Guard {
     opening: Cell<Opening>,
-    rules_installed: Cell<bool>,
+    /// Whether the page's connections go through its proxy. Without it the page may never be
+    /// Outside.
+    proxied: bool,
     loading: Cell<Loading>,
 }
 
 impl Guard {
     fn goes(&self, uri: &str, main: bool) -> bool {
-        self.rules_installed.get() && navigation_allowed(uri, main, &self.opening)
+        let before = self.opening.get();
+        if !navigation_allowed(uri, main, &self.opening) {
+            return false;
+        }
+        if self.opening.get() == Opening::Outside && !self.proxied {
+            // Nothing keeps an outside page off local addresses: it doesn't load.
+            self.opening.set(before);
+            return false;
+        }
+        true
     }
 
     fn watch(self: &Rc<Self>, view: &WebView) {
@@ -79,6 +105,27 @@ impl Guard {
             request.cancel();
             true
         });
+        // Nothing a page asks for opens a window or a menu: GTK's own would open on a display,
+        // and printing would wait for an answer on the main thread.
+        view.connect_print(|_, _| true);
+        view.connect_run_file_chooser(|_, request| {
+            request.cancel();
+            true
+        });
+        view.connect_run_color_chooser(|_, request| {
+            request.cancel();
+            true
+        });
+        view.connect_context_menu(|_, _, _, _| true);
+        view.connect_show_option_menu(|_, menu, _, _| {
+            menu.close();
+            true
+        });
+        view.connect_enter_fullscreen(|_| true);
+        view.connect_show_notification(|_, notification| {
+            notification.close();
+            true
+        });
 
         let guard = self.clone();
         view.connect_load_changed(move |view, event| {
@@ -103,105 +150,13 @@ impl Guard {
         });
         let guard = self.clone();
         view.connect_web_process_terminated(move |view, _| {
-            if guard.rules_installed.get() {
+            // A page that was refused stays refused; another loads again (its navigation is
+            // checked again).
+            if guard.loading.get() != Loading::Failed {
                 guard.loading.set(Loading::Loading);
                 view.reload();
             }
         });
-    }
-}
-
-struct PendingLoad {
-    view: glib::WeakRef<WebView>,
-    guard: Weak<Guard>,
-    manager: UserContentManager,
-    cancel: Cancellable,
-    uri: String,
-}
-
-impl PendingLoad {
-    fn complete(self, filter: Option<&UserContentFilter>) {
-        if self.cancel.is_cancelled() {
-            return;
-        }
-        let (Some(view), Some(guard)) = (self.view.upgrade(), self.guard.upgrade()) else { return };
-        let Some(filter) = filter else {
-            guard.loading.set(Loading::Failed);
-            return;
-        };
-        self.manager.add_filter(filter);
-        guard.rules_installed.set(true);
-        view.load_uri(&self.uri);
-    }
-}
-
-const RULE_RETRY_DELAY: Duration = Duration::from_secs(60);
-
-enum Rules {
-    Unstarted { retry_at: Option<Instant> },
-    Compiling(Vec<PendingLoad>),
-    Ready { filter: UserContentFilter, _directory: tempfile::TempDir },
-}
-
-thread_local! {
-    static RULES: RefCell<Rules> = const { RefCell::new(Rules::Unstarted { retry_at: None }) };
-}
-
-fn load_with_rules(load: PendingLoad) {
-    let compile = RULES.with(|cache| {
-        let mut state = cache.borrow_mut();
-        match &mut *state {
-            Rules::Unstarted { retry_at } if retry_at.is_none_or(|at| Instant::now() >= at) => {
-                *state = Rules::Compiling(vec![load]);
-                true
-            }
-            Rules::Compiling(waiting) => {
-                waiting.push(load);
-                false
-            }
-            Rules::Ready { filter, .. } => {
-                let filter = filter.clone();
-                drop(state);
-                load.complete(Some(&filter));
-                false
-            }
-            Rules::Unstarted { .. } => {
-                drop(state);
-                load.complete(None);
-                false
-            }
-        }
-    });
-    if !compile {
-        return;
-    }
-    let directory = match tempfile::tempdir() {
-        Ok(directory) => directory,
-        Err(error) => return rules_compiled(Err(error.to_string())),
-    };
-    let Some(path) = directory.path().to_str() else {
-        return rules_compiled(Err("The content filter store path isn't UTF-8.".to_owned()));
-    };
-    let store = UserContentFilterStore::new(path);
-    let source = glib::Bytes::from_owned(local_rule_json().into_bytes());
-    store.save("SoftPresenterBlockLocalAddresses", &source, None::<&Cancellable>, move |result| {
-        rules_compiled(result.map(|filter| (filter, directory)).map_err(|error| error.to_string()));
-    });
-}
-
-fn rules_compiled(result: Result<(UserContentFilter, tempfile::TempDir), String>) {
-    let filter = result.as_ref().ok().map(|(filter, _)| filter.clone());
-    let next = match result {
-        Ok((filter, directory)) => Rules::Ready { filter, _directory: directory },
-        Err(reason) => {
-            problem(&format!("Web pages could not load because WebKitGTK's local address rules failed: {reason}"));
-            Rules::Unstarted { retry_at: Some(Instant::now() + RULE_RETRY_DELAY) }
-        }
-    };
-    if let Rules::Compiling(waiting) = RULES.with(|cache| cache.replace(next)) {
-        for load in waiting {
-            load.complete(filter.as_ref());
-        }
     }
 }
 
@@ -249,27 +204,44 @@ impl Page {
     pub fn open(address: &str, width: u32, height: u32, frames: WebFrames) -> Result<Self, String> {
         let url =
             url::Url::parse(address).map_err(|_| format!("The web address for {} couldn't be read.", host(address)))?;
+        let opening = Opening::confirmed(address, url.host_str().unwrap_or_default());
+        let proxied = false;
+        if opening == Opening::Outside && !proxied {
+            problem(&format!("{UNGUARDED} ({})", host(address)));
+            return Err(UNGUARDED.to_owned());
+        }
         ::gtk::init().map_err(|error| format!("WebKitGTK couldn't start: {error}"))?;
         check_sandbox()?;
 
         let context = WebContext::new_ephemeral();
         context.set_sandbox_enabled(true);
         context.connect_download_started(|_, download| download.cancel());
+        // Testing aid: SOFTPRESENTER_WEB_TEST_CERTIFICATE (test copies only) is the web block
+        // probe's certificate, trusted for the probe's own made-up names and no others.
+        if let Some(file) = crate::testing_aid("SOFTPRESENTER_WEB_TEST_CERTIFICATE") {
+            match ::gtk::gio::TlsCertificate::from_file(&file) {
+                Ok(certificate) => {
+                    for name in crate::web::test_hosts() {
+                        context.allow_tls_certificate_for_host(&certificate, &name.name);
+                    }
+                }
+                Err(error) => problem(&format!("The test certificate {file} couldn't be read: {error}")),
+            }
+        }
 
         let settings = Settings::new();
         settings.set_javascript_can_open_windows_automatically(false);
         settings.set_media_playback_requires_user_gesture(false);
+        // Nothing a page could use to reach the network beside its proxy, or to ask for a
+        // camera or the whole screen.
+        settings.set_enable_webrtc(false);
+        settings.set_enable_media_stream(false);
+        settings.set_enable_fullscreen(false);
         // The offscreen window has no native surface for accelerated compositing.
         settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
-        let manager = UserContentManager::new();
-        let view = WebView::builder().web_context(&context).user_content_manager(&manager).settings(&settings).build();
+        let view = WebView::builder().web_context(&context).settings(&settings).build();
         view.set_background_color(&RGBA::new(0.0, 0.0, 0.0, 0.0));
-        let opening = Opening::confirmed(address, url.host_str().unwrap_or_default());
-        let guard = Rc::new(Guard {
-            opening: Cell::new(opening),
-            rules_installed: Cell::new(false),
-            loading: Cell::new(Loading::Loading),
-        });
+        let guard = Rc::new(Guard { opening: Cell::new(opening), proxied, loading: Cell::new(Loading::Loading) });
         guard.watch(&view);
 
         let window = ::gtk::OffscreenWindow::new();
@@ -277,13 +249,7 @@ impl Page {
         window.add(&view);
         window.show_all();
         let cancel = Cancellable::new();
-        load_with_rules(PendingLoad {
-            view: view.downgrade(),
-            guard: Rc::downgrade(&guard),
-            manager,
-            cancel: cancel.clone(),
-            uri: url.into(),
-        });
+        view.load_uri(url.as_str());
 
         Ok(Self { window, view, guard, frames, asked: Rc::new(Cell::new(None)), cancel, size: (width, height) })
     }
@@ -323,13 +289,11 @@ impl Page {
         );
     }
 
+    /// The answer is the script's value as JavaScript writes it as text (a script that ends in
+    /// a string gives that string), or `None` when the script failed.
     pub fn ask(&self, script: &str, reply: impl FnOnce(Option<String>) + 'static) {
-        if !self.guard.rules_installed.get() {
-            reply(None);
-            return;
-        }
         self.view.evaluate_javascript(script, None, None, Some(&self.cancel), move |result| {
-            reply(result.ok().filter(|value| value.is_string()).map(|value| value.to_str().to_string()));
+            reply(result.ok().map(|value| value.to_string()));
         });
     }
 }

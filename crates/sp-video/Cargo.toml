@@ -13,7 +13,6 @@ serde_json.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
-tempfile = "3"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]

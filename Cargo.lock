@@ -4476,7 +4476,6 @@ dependencies = [
  "rodio",
  "serde_json",
  "sp-render",
- "tempfile",
  "url",
  "webkit2gtk",
  "webview2-com",
