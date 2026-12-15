@@ -1332,7 +1332,10 @@ fn role_sentence(role: Role) -> &'static str {
         Role::Buttons => t("remote.pair.buttons", "It runs the show only."),
         Role::Control => t("remote.pair.editing", "It may also edit, as the phone remote does."),
         // No pairing is opened as Room (a phone joins the room by its code), but it is said too.
-        Role::Room => t("remote.room.may", "It shows songs and Bible passages only."),
+        Role::Room => t(
+            "remote.room.may",
+            "It runs the show and edits, but can't change settings, delete what is kept or quit the app.",
+        ),
     }
 }
 

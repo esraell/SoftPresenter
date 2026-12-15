@@ -349,8 +349,8 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 ## Rooms: the QR join and the Room role
 
 A **room** is a box on the wall with SoftPresenter on it, in a room that has no operator: whoever
-leads the meeting there scans a QR code with their phone and shows songs and Bible passages from
-it, with no password typed. The app makes the address for the QR code; the QR code itself, and
+leads the meeting there scans a QR code with their phone and runs the presentation from it
+(songs, the Bible, media, messages, props, timers, playlists), with no password typed. The app makes the address for the QR code; the QR code itself, and
 any page that shows it, are made elsewhere.
 
 **At the computer.** `sp remote room open` ([cli.md](cli.md#remote-control)) draws the room's
@@ -430,23 +430,31 @@ never holds up a certificate made again.
 
 ### What Room may send
 
-`ROOM_OPEN` in `crates/sp-app/src/remote/policy.rs`, an allowlist: every word open to Room is
-open to Buttons (a test checks), whatever Control or Buttons refuses Room refuses too, and a
-command or sub-command not listed is refused.
+`crates/sp-app/src/remote/policy.rs` decides (`room_refuses`): Control's refusal first, so Room
+never does more than Control (what no page may send is refused in Control's words), then a short
+list of what stays with the admin, signed in with the password. Everything else Control may send,
+Room may. Room is wider than Buttons (it edits), and isn't built on it.
 
-- **Open:** `status`; `songs` (bare), `search …`, `slides …`; `playlists` (bare, or `--rev`),
-  `playlist` (bare, `go`, `open`, `list`, an item's number: `open` puts a playlist in front in
-  the window, as the page does before showing one of its items); `bible REFERENCE`, `bible text …`, `bible
-  search …`; `next`, `previous`, `prev`, `back` (bare, `--aim`, `--rev`), `first`, `last`,
-  `go …`, `select …`; and `clear` (bare, which is `clear all`, or `all`): everything taken off
-  the screens, or `["clear", "slide"]` (or `slides`): only the slide.
-  So a room phone shows a library song or one of its slides, a Bible passage, or an item of a
-  playlist that already exists (of any kind: an item may be a video), and steps through them.
-- **Refused**, with "A phone joined to the room can show songs and Bible passages, but can't use
-  “WORDS”." (in the app's language), or as for any page where Control refuses: messages,
-  announcements, props, timers, macros, audio, media, looks and themes, the stage, screens,
-  VoxLive, Canva, hotkeys, clearing one other layer by itself (`clear media` and the like), any words
-  typed onto the screens, and every command that makes, edits, deletes or sets anything.
+- **Open:** everything people need for the presentation: songs, the Bible and playlists, shown
+  and stepped through; media, the sound and video; messages and notices typed onto the screens;
+  props, timers, stage messages; looks (versions), layers, `clear` of any one layer or all;
+  `audience on|off`, `stage on|off` and the stage layouts; Continuous; and making and editing what
+  is shown: songs and their slides, playlists (a playlist deleted, an item taken out), messages,
+  props, timers, macros, themes' templates and versions, media playlists, a song taken out of a
+  library.
+- **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
+  that." (in the app's language), the words up to the one that makes it the admin's:
+  - **settings:** `settings set` (`settings reset` and the language are refused to every page),
+    `bible language`, `theme main`, `macro startup`, `voxlive look … key=value` (saved to
+    VoxLive), `canva divider`; and the screens' setup, every `screen` command (adding, setting a
+    display, NDI, DeckLink, format, layers or look, the short `screen SCREEN voxlive on|off`,
+    deleting). Connecting and disconnecting a service, and Remote Control itself (`remote …`, the
+    room's code among it), are refused to every page;
+  - **deleting what is kept on the box:** `song delete`, `media delete`, `bible remove`, `theme
+    delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`
+    (`library tidy`, `songbook remove` and `catalog remove` are refused to every page);
+  - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
+    every page.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
   role limits what it may **send**, not what it is shown.
 
@@ -1018,8 +1026,8 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 Who is who: the operator at the computer (trusted with everything); a person on the network
 with the password (trusted to run the show); a program paired at the computer, and anyone at
 its buttons (trusted with its role: to run the show, or with editing allowed as a page signed
-in is); the room phone, the last phone to open the room's address (trusted to show songs, Bible
-passages and playlist items, and step through them); anyone else on the network; and web pages in any browser on the network (trusted with
+in is); the room phone, the last phone to open the room's address (trusted to run the
+presentation and edit what is shown, but not with settings, deleting what is kept, or quitting); anyone else on the network; and web pages in any browser on the network (trusted with
 nothing).
 
 | Threat | How it is met |
@@ -1033,9 +1041,9 @@ nothing).
 | Someone on the network announcing a record in the computer's place ([finding the computer](#finding-the-computer)) | The record only lists the computer: a program still pins the key the person confirmed, never the record's `fp`. The app's own record carries nothing secret, and is announced only while Remote Control listens on the network, in a copy started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1` |
 | Guessing a pairing code | Six random figures, open only once the operator opens it, for 2 minutes, once; five wrong codes from anywhere close it; wrong codes count with wrong passwords in the guard's waits, and an address that must wait isn't checked; a code opened before a new password or Forget All lets nobody in after |
 | A paired program, or anyone at its buttons, doing more than run the show | The Buttons role: of what Control may send, only what reads or changes what is on the screens, what plays or whether something is shown, by an allowlist where anything new is closed (a macro it runs does the steps the operator gave it); the role is chosen at the computer, never by the program |
-| The room's code seen by people it isn't for: on a livestream (a camera may show the QR code on the wall), in a photo | The QR code is the room's only secret, and it lets in only a device that can reach the computer: only local-network addresses are answered, so a viewer of the stream can't use it. It works once (a new code is drawn as a phone joins), only while nothing is on the audience screens, for one room phone, which can only show songs, passages and playlist items. A link preview or a browser fetching ahead can't spend it: only the join page's own POST does |
+| The room's code seen by people it isn't for: on a livestream (a camera may show the QR code on the wall), in a photo | The QR code is the room's only secret, and it lets in only a device that can reach the computer: only local-network addresses are answered, so a viewer of the stream can't use it. It works once (a new code is drawn as a phone joins), only while nothing is on the audience screens, for one room phone, which runs the presentation but can't change settings, delete what is kept or quit the app. A link preview or a browser fetching ahead can't spend it: only the join page's own POST does |
 | Guessing the room's code | About 40 random bits, with at most 10 wrong codes for each code drawn: the tenth from everywhere together draws a new code and refuses every room join for 30 s, and 10 a minute from one address refuse it for 5 minutes. Wrong codes also count with wrong passwords in the guard's waits, an address that must wait isn't checked, and the codes are compared in constant time; a code drawn before a new password or Forget All lets nobody in after |
-| A room phone doing more than show songs and passages | The Room role, an allowlist narrower than Buttons where anything new is closed; the role is the room list's, never chosen by the phone. Not seen for 12 hours, it is let in no more |
+| A room phone changing settings, deleting what is kept on the box, or quitting the app | The Room role: Control's refusal first, then a list of those shapes, refused by their words; a test gives every command open to Control a decision for Room, so a new one is looked at for Room too. The role is the room list's, never chosen by the phone. Not seen for 12 hours, it is let in no more |
 | Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket and every POST; sign-in needs JSON |
 | DNS rebinding | `Host` must be the address the connection came in on |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
@@ -1071,8 +1079,9 @@ anyone on the network who sees the room's code (on the wall, or on a livestream)
 first while the screens are clear becomes the room phone, and the room phone before is closed
 (the last to scan wins; the operator draws a new code with `sp remote room open`, or forgets the
 phone with `sp remote room release`); the room phone is sent the whole snapshot (the playlists,
-the library's song titles, what is on screen, notices), as any page is; a playlist item it may
-show can be of any kind, a video too;
+the library's song titles, what is on screen, notices), as any page is, and may type any words onto
+the screens, show any picture or video in the media bin, and change songs and playlists (not
+delete songs, media, Bibles, themes or libraries);
 while Remote Control is on for the network, its announcement tells anyone on the network that
 SoftPresenter runs on this computer, its name, the port and the key's fingerprint (none of it
 secret: a connection shows the same), and the app's own responder reads the multicast DNS

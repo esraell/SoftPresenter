@@ -9266,21 +9266,21 @@ const phApp = () => document.body.classList.contains('ph-app') && document.body.
 const PH3 = !/[?&]phonenav=four/.test(location.search) && !/[?&]phone=old/.test(location.search);
 // PROPOSED, 15 December (the owner: "lets work on the room role and other roles"). The app has three roles (remote/policy.rs):
 // Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that scanned a
-// room's code: songs and Bible passages already there, Next, Back, Clear). The sample takes the role from ?role=room|buttons;
-// the real page must be told it by the app. A role only ever hides: what a role may not send is not on its page.
+// room's code: everything Control may for the presentation, but not settings, deleting what is kept or quitting; the owner,
+// 15 December). The sample takes the role from ?role=room|buttons; the real page must be told it by the app. A role only ever
+// hides: what a role may not send is not on its page. Room sees what Control sees but Settings, and has its room key.
 const ROLE = (/[?&]role=(room|buttons)\b/.exec(location.search) || [])[1] || 'control', ROOM = ROLE === 'room';
 const ROOM_NAME = decodeURIComponent((/[?&]room=([^&]+)/.exec(location.search) || [])[1] || 'Youth Room');
-const PH_TABS = ROOM ? [['remote', 'Remote'], ['playlist', 'Songs'], ['bible', 'Bible']] : PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
-const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : ROOM && t === 'bible' ? 'bible' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
+const PH_TABS = PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
+const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
 const PH_HOME = PH3 ? 'remote' : 'slides';
 const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
-A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (ROOM && (t === 'live' || t === 'media')) return; if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
+A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
 // PROPOSED, 15 December (the owner, asked what the phone still lacked to run a Room box by itself: "ok add those fix them").
 // Reordering and removing a service's items, editing a slide's words, and the Bible, each as a phone page of its own. None of
 // it is offered on the remote page until the app takes these from a page: there each key says so at once.
 const phAtComputer = why => typeof REMOTE !== 'undefined' && REMOTE.on ? (refuse(why || 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.'), true) : false;
-// The Room phone. Its top row names the room where the screen switches are for the others (it may not switch screens); the
-// name is a key: Hand Over to Another Phone (this phone shows a code the next one scans, so a song need not be cleared to change
+// The Room phone. Its top row names the room, after the screen switches; the name is a key: Hand Over to Another Phone (this phone shows a code the next one scans, so a song need not be cleared to change
 // hands) and Leave This Room. Two states take the keys away and say why: another phone took the room; the main desk has it.
 //   ?role=room&roomstate=taken|desk shows each.
 function phRoomDraw() {
@@ -9311,7 +9311,7 @@ A.phRoomLeave = () => { const go = () => { state.roomState = 'left'; phRoomDraw(
 // Settings on the phone: the sections as a list (reached from Screen), each opening as a page, with a way back in the top row.
 // The pages are the computer's own, laid out for a narrow screen.
 function phSetBackKey() { const b = document.querySelector('.ph-back-svc button'); if (!b) return; const set = document.body.classList.contains('ph-set'), page = set && state.phTab === 'slides';
-  b.dataset.a = set ? 'phSetBack' : 'phTab:playlist'; const nm = !set ? (ROOM ? 'Songs' : 'Service') : page ? 'Settings' : 'Screen'; b.setAttribute('aria-label', 'Back to ' + nm); put(b, html`${I.prev}<b>${nm}</b>`); b.dataset.drawn = '1'; }
+  b.dataset.a = set ? 'phSetBack' : 'phTab:playlist'; const nm = !set ? 'Service' : page ? 'Settings' : 'Screen'; b.setAttribute('aria-label', 'Back to ' + nm); put(b, html`${I.prev}<b>${nm}</b>`); b.dataset.drawn = '1'; }
 function phSetLeave() { document.body.classList.remove('ph-set'); if (state.mode === 'settings') { state.mode = 'show'; render(); } phSetBackKey(); }
 A.phSettings = () => { if (phAtComputer()) return; state.mode = 'settings'; document.body.classList.add('ph-set'); render(); phGo('playlist'); phSetBackKey(); };
 // Only what a phone can sensibly set is listed there. The rest is the computer's business (its keyboard, its terminal, its
@@ -9463,7 +9463,7 @@ function phRemoteDraw() {
   if (!$('phSvc')) { const more = document.createElement('div'); more.id = 'phSvc'; more.className = 'ph-svc'; $('left').append(more); }      // the list is drawn again with the service, and this goes with it
   put('phSvc', html`<button class="ph-row-key" data-a="phTab:media"><span>Media</span>${I.next}</button><button class="ph-row-key" data-a="phBible"><span>Bible</span>${I.next}</button><button class="ph-row-key" data-a="menu:addItem"><span>Add to the Service…</span></button><button class="ph-row-key" data-a="phImport"><span>Import…</span>${I.next}</button>${state.src.type === 'pl' ? html`<button class="ph-row-key" data-a="phEdit"><span>Reorder or Remove…</span></button>` : ''}`);
   phEditDraw();
-  { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>${ROOM ? 'Songs' : 'Service'}</b>`); if (ROOM) b.setAttribute('aria-label', 'Back to Songs'); } }
+  { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>Service</b>`); } }
   // Drawn from what the page knows, never from the order of the list: the slide on screen, and what Next will put on as step() has it.
   const on = state.on, nx = nextPeek();
   const line = ((document.querySelector('#pgFoot .readout .l1') || {}).textContent || '').trim(), other = !on && line && !/^(Nothing|Backdrop)/.test(line) && (state.mediaOn || state.ann) ? line : '';
@@ -9919,7 +9919,7 @@ function renderFind() {
   let n = 0;
   for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, `Song · ${s.slides[k].group}`, slideWords(s.slides[k]).split('\n')[0])); n++; }
   if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
-  if (!ROOM) rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
+  rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
   if (!ref && !noBible && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }
   // The list has a line at its foot saying what the keys do. After a drop the box rests: it has given the keyboard back to
   // the show (Space, the arrows, Return and letters run the slides), so the list says so and steps back: its rows dim, the

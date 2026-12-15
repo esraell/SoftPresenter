@@ -16,10 +16,14 @@
 //! edits or sets anything kept. Control's refusal is asked first, so Buttons can never be let
 //! do more than Control.
 //!
-//! A room phone (the Room role, let in by scanning the room's one-time code) may send less
-//! again: of what Buttons may send, only what shows a song or a Bible passage already there,
-//! steps through what is shown, takes everything off the screens, and the reads those need. Control's and
-//! Buttons' refusals are asked first, so Room can never be let do more than either.
+//! A room phone (the Room role, let in by scanning the room's one-time code) may send everything
+//! Control may for the presentation: songs, the Bible, media, the sound, messages, props, timers,
+//! stage messages, looks, layers, screens switched on and off, playlists, and making and editing
+//! what is shown. What stays with the admin (signed in with the password) is refused it by a
+//! short list of its own (`room_refuses`): settings of any kind (the screens' setup among them),
+//! deleting what is kept on the box, and quitting, restarting or updating the app (which no page
+//! may). Control's refusal is asked first, so Room can never be let do more than Control. It is
+//! not built on Buttons: Room is wider (it edits).
 //!
 //! A refusal is said in the window's language, as everything the app says to the page is.
 
@@ -37,9 +41,8 @@ pub enum Role {
     /// Runs the show and keeps nothing: what Control may do, less every shape that makes,
     /// deletes, renames, moves, edits or sets something kept ([`BUTTONS_OPEN`]).
     Buttons,
-    /// A room phone: shows the songs and Bible passages already there, steps through them and
-    /// takes everything off the screens; nothing typed onto them, nothing else shown, nothing kept
-    /// ([`ROOM_OPEN`]).
+    /// A room phone: runs the presentation as Control does, less settings, deleting what is kept
+    /// on the box, and quitting, restarting or updating the app (`room_refuses`).
     Room,
 }
 
@@ -322,95 +325,6 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
 /// and deleted, and undo and redo change songs back and again.
 pub const BUTTONS_CLOSED: &[&str] = &["screen", "undo", "redo"];
 
-/// The commands open to a room phone (Room), as [`BUTTONS_OPEN`] lists them, each word of it
-/// open to Buttons too (a test checks): the reads it needs to find a song or a passage and see
-/// what is shown, showing a library song or one of its slides (`go`, `select`), a Bible passage
-/// (`bible REFERENCE --show`, the options Buttons may give, only `--show`) or an item of a
-/// playlist already made (`playlist go`, and Next and Previous through it, whatever the item
-/// is), stepping through what is shown, and taking everything off the screens (`clear`, which is
-/// `clear all`, or only the slide). Default deny at both words,
-/// as for Buttons: everything else is refused ([`ROOM_CLOSED`] lists the rest of [`OPEN`]).
-pub const ROOM_OPEN: &[(&str, &[&str])] = &[
-    // What is going on, and finding a song or a passage.
-    ("status", &["*"]),
-    ("songs", &[""]),
-    ("search", &["*"]),
-    ("slides", &["*"]),
-    ("playlists", &["", "--rev"]),
-    // The playlist in front's items, or a playlist's by its number, and an item shown; `open`
-    // puts a playlist in front in the window, as the remote page does before it shows one of
-    // its items (it changes nothing kept).
-    ("playlist", &["", "go", "open", "list", "#"]),
-    // `bible REFERENCE` looks a passage up, with `--show` puts it on screen.
-    ("bible", &["REFERENCE", "text", "search"]),
-    // Running what is shown.
-    ("next", &["", "--aim", "--rev"]),
-    ("previous", &["", "--aim", "--rev"]),
-    ("prev", &["", "--aim", "--rev"]),
-    ("back", &["", "--aim", "--rev"]),
-    ("first", &[""]),
-    ("last", &[""]),
-    ("go", &["*"]),
-    ("select", &["*"]),
-    // Taking everything off (`clear` alone is `clear all`: the slide, media, props, messages,
-    // announcements and the sound; the owner's word, 15 Dec 2026), or only the slide.
-    ("clear", &["", "all", "slide", "slides"]),
-];
-
-/// The commands open to Buttons of which no shape is open to Room: messages, announcements,
-/// props, timers, macros, the sound, media, looks and themes, stage screens, screens, VoxLive,
-/// Canva, hot keys and groups, the window's views and switches, the libraries and catalog, the
-/// lists Room doesn't need, and everything Buttons is refused. Every word in [`OPEN`] is here or
-/// in [`ROOM_OPEN`].
-pub const ROOM_CLOSED: &[&str] = &[
-    "help",
-    "slide",
-    "libraries",
-    "library",
-    "media",
-    "media-playlist",
-    "voxlive",
-    "canva",
-    "themes",
-    "screens",
-    "timers",
-    "messages",
-    "props",
-    "macros",
-    "audio",
-    "audience",
-    "stage",
-    "identify",
-    "view",
-    "message",
-    "prop",
-    "timer",
-    "macro",
-    "announce",
-    "song",
-    "job",
-    "group",
-    "hotkey",
-    "continuous",
-    "video",
-    "test",
-    "bibles",
-    "screen",
-    "settings",
-    "groups",
-    "displays",
-    "decklink",
-    "theme",
-    "version",
-    "undo",
-    "redo",
-    "menu",
-    "notices",
-    "catalog",
-    "songbooks",
-    "songbook",
-];
-
 /// `bible`'s own sub-commands (`ctl_bible_more`, which a test reads): any other word after
 /// `bible` begins a passage to look up.
 const BIBLE_SUBCOMMANDS: &[&str] =
@@ -423,13 +337,10 @@ pub fn refusal(role: Role, args: &[String]) -> Option<String> {
         Role::Control => control_refusal(&args),
         // Never more than Control: its refusal first, then what would keep anything.
         Role::Buttons => control_refusal(&args).or_else(|| buttons_refusal(&args)),
-        // Never more than Buttons: Control's refusal, then Buttons', then Room's own, all said
-        // in Room's words but Control's (which say why no page may).
-        Role::Room => control_refusal(&args).or_else(|| {
-            buttons_refuses(&args)
-                .or_else(|| room_refuses(&args))
-                .map(|words| room_refused(&args[..words.min(args.len())].join(" ")))
-        }),
+        // Never more than Control: its refusal first, in its own words (they say why no page
+        // may), then what stays with the admin, in Room's words.
+        Role::Room => control_refusal(&args)
+            .or_else(|| room_refuses(&args).map(|words| room_refused(&args[..words.min(args.len())].join(" ")))),
     }
 }
 
@@ -446,21 +357,39 @@ pub fn refusal_on_screen(role: Role, args: &[String], ndi_on_screen: bool) -> Op
 fn room_refused(command: &str) -> String {
     tf(
         "remote.refused.room",
-        "A phone joined to the room can show songs and Bible passages, but can't use {command}.",
+        "A phone joined to the room can't use {command}; sign in with the password for that.",
         &[("command", &quoted(command))],
     )
 }
 
-/// Of what Control and Buttons let by, what a room phone may not send: how many of its words
-/// name the refused command, or `None` when it may.
+/// Of what Control lets by, what stays with the admin (signed in with the password), so a room
+/// phone may not send it: how many of its words name the refused command, or `None` when it may.
+/// Everything else Control may send, Room may: this is the whole list. Quitting, restarting and
+/// updating the app aren't on it, as Control refuses them already (the menu bar's items, `update`),
+/// and so are Remote Control itself (`remote`, the room's code among it) and connecting or
+/// disconnecting a service.
 fn room_refuses(args: &[String]) -> Option<usize> {
     let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-    let (first, second) = (word(0), word(1));
-    if ROOM_CLOSED.contains(&first.as_str()) {
-        return Some(1);
+    match (word(0).as_str(), word(1).as_str()) {
+        // Settings: the choices kept between runs; the language the operator reads the Bible page
+        // in; the theme every song takes unless it names one; a macro run as the app opens (how it
+        // starts, as the settings' start_audience and start_with are). Switching Continuous, a
+        // version or a stage screen's layout runs the show, and stays open.
+        ("settings", "set") | ("bible", "language") | ("theme", "main") | ("macro", "startup") => Some(2),
+        // A service's settings: the looks saved to VoxLive (the screen alone reads them), and Canva
+        // Sync's divider page.
+        ("voxlive", "look") => args.iter().skip(2).position(|w| w.contains('=')).map(|at| at + 3),
+        ("canva", "divider") => Some(2),
+        // The screens' setup: adding one, its display, NDI or DeckLink, format, layers and look
+        // (the short `screen SCREEN voxlive on|off` among them), deleting one. Switching them on and
+        // off (`audience`, `stage`) and clearing a layer run the show, and stay open.
+        ("screen", _) => Some(1),
+        // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
+        // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
+        ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
+        | ("bible", "remove") => Some(2),
+        _ => None,
     }
-    let Some((_, open)) = ROOM_OPEN.iter().find(|(word, _)| *word == first) else { return Some(1) };
-    (!listed(open, &second)).then_some(2)
 }
 
 /// Whether a command's second word is one of the words a role's list opens for it (`"*"` any,
@@ -1651,228 +1580,430 @@ mod tests {
         refusal(Role::Room, &words(line))
     }
 
-    /// What a room phone sends: a library song or one of its slides shown, a Bible passage
-    /// shown, an item of a playlist already made shown, stepping through what is shown, the
-    /// slide taken off, and the reads it needs to find them.
+    /// What a room phone sends: the show and everything in it, as Control does.
     const ROOM_RUN: &[&str] = &[
+        // What is going on, and finding a song or a passage.
         "status",
         "songs",
         "search grace",
-        "search 105",
         "slides",
         "slides Amazing",
         "slides item 3",
         "playlists",
-        "playlists --rev",
         "playlist",
         "playlist 2",
+        "playlist Sunday",
         "playlist list",
-        "playlist go 3",
-        "playlist go 3 2",
-        "playlist go 2 1 in Sunday",
-        "playlist open 2 --rev r",
-        "playlist open Sunday",
-        "bible John 3:16",
-        "bible John 3:16 --show",
-        "bible text John 3:16",
-        "bible search grace",
+        "libraries",
+        "library 2",
+        "library open all",
+        "screens",
+        "displays",
+        "decklink",
+        "settings",
+        "groups",
+        "help",
+        "menu",
+        "job 3",
+        "notices",
+        "catalog search grace",
+        "songbooks",
+        // Running the show.
         "next",
         "next --aim 3 --rev r",
         "previous",
-        "prev",
         "back",
         "first",
         "last",
         "go \"River Song\" 2",
-        "go 3",
         "go --aim 2 1",
         "select Amazing",
+        "group chorus",
+        "hotkey A",
+        "playlist go 3 2",
+        "playlist open 2 --rev r",
+        "bible John 3:16 --show",
+        "bible text John 3:16",
+        "bible search grace",
+        "bible history",
+        "continuous on",
+        "view bible",
+        // Every layer, by itself or all at once.
         "clear",
         "clear all",
-        "CLEAR ALL",
         "clear slide",
-        "clear slides",
-        "CLEAR Slide",
-    ];
-
-    /// What a room phone may not send, though Buttons (or Control) may: messages, props,
-    /// announcements, timers, macros, the sound, media, looks, stage screens, screens, VoxLive,
-    /// Canva, hot keys, any words typed onto the screens, and every shape that keeps something.
-    const ROOM_REFUSED: &[&str] = &[
-        // Everything at once or the slide only; not one other layer by itself.
         "clear media",
         "clear props",
         "clear messages",
         "clear audio",
         "clear announcements",
-        "message show Parking",
-        "message hide",
-        "message show --text Parking is full",
-        "stage message hello",
-        "prop show Logo",
-        "announce stop",
-        "announce media Bars.mp4",
-        "timer start Sermon",
-        "macro run Opening",
-        "macros",
-        "audio play",
-        "audio volume 50",
+        // Media and the sound.
         "media show 2",
         "media next",
         "media-playlist play Walk-in",
         "video pause",
+        "video mute on",
+        "video loop on",
+        "video end next",
+        "audio play",
+        "audio volume 50",
+        "audio shuffle on",
+        "announce media Bars.mp4",
+        "announce stop",
+        // Words typed onto the screens, props, timers, stage messages.
+        "message show Parking",
+        "message show --text Parking is full",
+        "message hide",
+        "stage message hello",
+        "stage message clear",
+        "prop show Logo",
+        "prop hide Logo",
+        "timer start Sermon",
+        "timer reset Sermon",
+        "macro run Opening",
+        // Looks, layers and screens on and off.
         "version use Offering",
+        "version keep on",
         "theme templates Main",
         "stage on",
         "stage layout Stage Lyrics",
-        "screens",
-        "voxlive show 1",
-        "voxlive",
-        "canva",
-        "hotkey A",
-        "group chorus",
         "audience off",
         "identify on",
         "test bars",
-        "continuous on",
-        "view bible",
-        "library open all",
-        "library 2",
-        "libraries",
-        "bible history",
-        "bible John 3:16 --add",
-        "bible John 3:16 --show --add to Sunday",
-        "bible rows KJV",
-        "bible options verses=off",
-        "song info Amazing",
-        "song text Amazing",
-        "song delete X --yes",
+        "voxlive",
+        "voxlive show 1",
+        "voxlive look 1",
+        "voxlive refresh",
+        "canva",
+        "canva sync",
+        // Making and editing what is shown.
         "song new X",
-        "slide item 2 1",
+        "song rename X Y",
+        "song duplicate X",
+        "song info Amazing artist=Someone",
+        "song text Amazing",
+        "song arrangement Amazing use Chorus",
+        "song arrangement Amazing delete Short",
         "slide text Amazing 1 Hello",
-        "playlist add X",
+        "slide style Amazing 1 weight=bold",
+        "slide delete Amazing 1",
         "playlist new Y",
+        "playlist add X",
         "playlist remove 2",
-        "playlist Sunday",
-        "settings",
-        "settings set continuous=on",
-        "notices",
+        "playlist move 1 to 2",
+        "playlist delete Y --yes",
+        "bible John 3:16 --add to Sunday",
+        "bible rows KJV RST",
+        "bible options verses=off",
+        "bible install ASV",
+        "library new Hymns",
+        "library add Amazing to Hymns",
+        "library remove Amazing from Hymns",
+        "message new N",
+        "message set N text=hi",
+        "prop new P",
+        "timer new T countdown 5",
+        "macro new M",
+        "macro add M clear all",
+        "macro remove M 2",
+        "theme duplicate Main as Christmas",
+        "theme box Main Lyrics size=90",
+        "version add Offering to Main",
+        "version remove Offering from Main",
+        "media set 2 loop=on",
+        "media move 2 to 1",
+        "media-playlist new Loop",
+        "media-playlist delete Loop --yes",
+        "audio playlist new Walk-in",
+        "audio playlist delete Walk-in",
+        "stage frame L 1 x=1",
+        "catalog add ru:song~1a2b",
+        "catalog use-newer Amazing",
+        "notices seen",
         "notices clear",
-        "help",
-        "menu",
-        "catalog search grace",
+        "notices answer 3 outside:reload",
         "undo",
-        "screen set S output=window",
-        "job 3",
+        "redo",
+    ];
+
+    /// What stays with the admin, though Control may send it: settings of any kind, the screens'
+    /// setup and deleting what is kept on the box. Said in Room's words.
+    const ROOM_ADMIN: &[&str] = &[
+        "settings set continuous=on",
+        "settings set end_mark=off",
+        "SETTINGS Set view=grid",
+        "settings set room_name=Hall",
+        "bible language en",
+        "theme main Christmas",
+        "macro startup Opening on",
+        "voxlive look 1 size=40",
+        "canva divider 3",
+        "screen add audience Front on display Projector",
+        "screen set Front output=window",
+        "screen set Front name=Hall",
+        "screen set Front layers=slides,media",
+        "screen delete Front --yes",
+        "screen Stream voxlive off",
+        "song delete X --yes",
+        "SONG DELETE X --yes",
+        "song --library Hymns delete X --yes",
+        "media delete 2 --yes",
+        "bible remove KJV --yes",
+        "theme delete Christmas --yes",
+        "library delete Hymns",
+        "prop delete Logo",
+        "message delete Parking",
+        "timer delete Sermon",
+        "macro delete Opening",
+    ];
+
+    /// What stays with the admin and no page may send: in Control's words, to Room as to any page.
+    const ROOM_ADMIN_NO_PAGE_MAY: &[&str] = &[
+        "settings reset",
+        "settings set language=es",
+        "settings set continuous=on LANGUAGE=en",
+        "remote",
+        "remote on",
+        "remote off",
+        "remote password",
+        "remote port 4317",
+        "remote listen network",
+        "remote forget all",
+        "remote pair",
+        "remote room open",
+        "remote room release",
+        "voxlive connect KEY",
+        "voxlive disconnect --yes",
+        "canva connect ID SECRET",
+        "canva presentation https://www.canva.com/design/DAFxxxx/edit",
+        "canva disconnect --yes",
+        "timelychurch connect",
+        "timelychurch disconnect --yes",
+        "mirror on",
+        "mcp connect desktop",
+        "reports off",
+        "notices answer 3 mirror:allow",
+        "screen set Front output=ndi:Church",
+        "library tidy --apply",
+        "songbook remove pv3300 --yes",
+        "catalog remove ru --yes",
+        "menu Quit",
+        "menu Check for Updates…",
+        "update",
+        "update check",
+    ];
+
+    /// For every command open to Control, the second words Room's own list refuses (`"*"`: the
+    /// command whatever follows it); none, open to Room as to Control. Every word in [`OPEN`] is
+    /// here once, so a new command is looked at for Room too.
+    const ROOM_DECISIONS: &[(&str, &[&str])] = &[
+        ("help", &[]),
+        ("status", &[]),
+        ("songs", &[]),
+        ("slides", &[]),
+        ("slide", &[]),
+        ("playlists", &[]),
+        ("libraries", &[]),
+        ("library", &["delete"]),
+        ("playlist", &[]),
+        ("media", &["delete"]),
+        ("media-playlist", &[]),
+        ("voxlive", &["look"]),
+        ("canva", &["divider"]),
+        ("themes", &[]),
+        ("screens", &[]),
+        ("timers", &[]),
+        ("messages", &[]),
+        ("props", &[]),
+        ("macros", &[]),
+        ("audio", &[]),
+        ("next", &[]),
+        ("previous", &[]),
+        ("prev", &[]),
+        ("back", &[]),
+        ("first", &[]),
+        ("last", &[]),
+        ("go", &[]),
+        ("select", &[]),
+        ("clear", &[]),
+        ("audience", &[]),
+        ("stage", &[]),
+        ("identify", &[]),
+        ("view", &[]),
+        ("message", &["delete"]),
+        ("prop", &["delete"]),
+        ("timer", &["delete"]),
+        ("macro", &["startup", "delete"]),
+        ("announce", &[]),
+        ("bible", &["language", "remove"]),
+        ("song", &["delete"]),
+        ("job", &[]),
+        ("search", &[]),
+        ("group", &[]),
+        ("hotkey", &[]),
+        ("continuous", &[]),
+        ("video", &[]),
+        ("test", &[]),
+        ("bibles", &[]),
+        ("screen", &["*"]),
+        ("settings", &["set"]),
+        ("groups", &[]),
+        ("displays", &[]),
+        ("decklink", &[]),
+        ("theme", &["main", "delete"]),
+        ("version", &[]),
+        ("undo", &[]),
+        ("redo", &[]),
+        ("menu", &[]),
+        ("notices", &[]),
+        ("catalog", &[]),
+        ("songbooks", &[]),
+        ("songbook", &[]),
     ];
 
     #[test]
-    fn a_room_phone_shows_songs_and_passages_and_steps_through_them() {
+    fn a_room_phone_runs_the_whole_presentation() {
         for line in ROOM_RUN {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line} should be open to Control");
             assert_eq!(room(line), None, "{line} should be open to Room");
-            assert_eq!(buttons(line), None, "{line} is open to Room, so to Buttons");
         }
     }
 
     #[test]
-    fn a_room_phone_types_nothing_onto_the_screens_and_keeps_nothing() {
+    fn settings_deleting_and_quitting_stay_with_the_admin() {
         use crate::i18n::{Language, english_of, with_language};
-        for line in ROOM_REFUSED {
-            let refused = with_language(Language::English, || room(line)).unwrap_or_default();
-            assert!(!refused.is_empty(), "{line} should be refused to Room");
-            // Said in Room's words, unless no page may send it at all.
-            if refusal(Role::Control, &words(line)).is_none() {
-                assert!(
-                    refused.starts_with(
-                        "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}"
-                    ) && refused.ends_with("\u{201d}."),
-                    "{line}: {refused:?}"
-                );
-            }
-        }
         let english = |line| with_language(Language::English, || room(line));
+        for line in ROOM_ADMIN {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line} should be open to Control");
+            let refused = english(line).unwrap_or_default();
+            assert!(
+                refused.starts_with("A phone joined to the room can't use \u{201c}")
+                    && refused.ends_with("\u{201d}; sign in with the password for that."),
+                "{line}: {refused:?}"
+            );
+        }
+        for line in ROOM_ADMIN_NO_PAGE_MAY {
+            let control = with_language(Language::English, || refusal(Role::Control, &words(line)));
+            assert!(control.is_some(), "{line} should be refused to every page");
+            assert_eq!(english(line), control, "{line}: refused to Room as to any page");
+        }
+        // Named by the words up to the one that makes it the admin's.
         assert_eq!(
-            english("message show Parking").as_deref(),
+            english("settings set continuous=on").as_deref(),
             Some(
-                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}message\u{201d}."
+                "A phone joined to the room can't use \u{201c}settings set\u{201d}; sign in with the password for that."
             )
         );
         assert_eq!(
-            english("clear media").as_deref(),
+            english("screen Stream voxlive off").as_deref(),
+            Some("A phone joined to the room can't use \u{201c}screen\u{201d}; sign in with the password for that."),
+            "weighed as the `screen set` it is carried out as"
+        );
+        assert_eq!(
+            english("voxlive look 1 size=40 font=Serif").as_deref(),
             Some(
-                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}clear media\u{201d}."
+                "A phone joined to the room can't use \u{201c}voxlive look 1 size=40\u{201d}; sign in with the password \
+                 for that."
             )
         );
-        // What Buttons refuses by its later words, Room refuses as far: `--add` keeps the passage.
         assert_eq!(
-            english("bible John 3:16 --add").as_deref(),
+            english("song --library Hymns delete X --yes").as_deref(),
             Some(
-                "A phone joined to the room can show songs and Bible passages, but can't use \u{201c}bible John 3:16 \
-                 --add\u{201d}."
+                "A phone joined to the room can't use \u{201c}song delete\u{201d}; sign in with the password for that."
             )
-        );
-        // What no page may send is said as for any page.
-        assert_eq!(
-            english("remote status"),
-            with_language(Language::English, || refusal(Role::Control, &words("remote status")))
         );
         // Said in the window's language, and given back in English for the log.
         for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
-            let said = with_language(language, || room("macro run Opening")).unwrap();
-            assert_ne!(said, english("macro run Opening").unwrap(), "{language:?}");
+            let said = with_language(language, || room("song delete X --yes")).unwrap();
+            assert_ne!(said, english("song delete X --yes").unwrap(), "{language:?}");
         }
-        let spanish = with_language(Language::Spanish, || room("macro run Opening")).unwrap();
-        assert_eq!(english_of(&spanish), english("macro run Opening").unwrap());
+        let spanish = with_language(Language::Spanish, || room("song delete X --yes")).unwrap();
+        assert_eq!(english_of(&spanish), english("song delete X --yes").unwrap());
     }
 
-    /// Room is never let do more than Buttons, nor Buttons more than Control: each word open to
-    /// Room is open to Buttons, and whatever either refuses, Room refuses (what Control refuses,
-    /// in Control's own words).
+    /// Room is never let do more than Control (what Control refuses, Room refuses in Control's
+    /// own words), and it is wider than Buttons: what a device paired to run the show may send, a
+    /// room phone may too.
     #[test]
-    fn room_is_never_more_than_buttons() {
-        for (word, open) in ROOM_OPEN {
-            let Some((_, buttons_open)) = BUTTONS_OPEN.iter().find(|(have, _)| have == word) else {
-                panic!("{word} is open to Room but not to Buttons");
-            };
-            for second in *open {
-                assert!(buttons_open.contains(second), "{word} {second:?} is open to Room but not to Buttons");
-            }
-        }
-        let lists =
-            [RUNNING_THE_SHOW, FILES_KEYS_THE_MENU_AND_WAITS, BUTTONS_RUN, BUTTONS_KEEP, ROOM_RUN, ROOM_REFUSED];
+    fn room_is_never_more_than_control_and_wider_than_buttons() {
+        let lists = [
+            RUNNING_THE_SHOW,
+            FILES_KEYS_THE_MENU_AND_WAITS,
+            BUTTONS_RUN,
+            BUTTONS_KEEP,
+            ROOM_RUN,
+            ROOM_ADMIN,
+            ROOM_ADMIN_NO_PAGE_MAY,
+        ];
         let (mut by_control, mut by_buttons) = (0, 0);
         for line in lists.into_iter().flatten() {
             if let Some(control) = refusal(Role::Control, &words(line)) {
                 assert_eq!(room(line), Some(control), "{line} is refused to Control, so to Room in its words");
                 by_control += 1;
-            } else if buttons(line).is_some() {
-                assert!(room(line).is_some(), "{line} is refused to Buttons, so to Room");
+            }
+            if buttons(line).is_none() {
+                assert_eq!(room(line), None, "{line} is open to Buttons, so to Room");
                 by_buttons += 1;
             }
         }
-        assert!(by_control > 70 && by_buttons > 50, "only {by_control} and {by_buttons} lines refused");
+        assert!(by_control > 100 && by_buttons > 80, "only {by_control} and {by_buttons} lines");
     }
 
-    /// Every command the app knows is open to Room or refused it, and every command open to
-    /// Control is listed for Room one way or the other, so a new one is looked at for Room too.
+    /// Every command open to Control has a decision for Room in [`ROOM_DECISIONS`], and Room's own
+    /// list refuses what that says and nothing else: a new command, or a shape of one, is looked at
+    /// for Room before a room phone can use it, or loses it.
     #[test]
-    fn every_command_the_app_knows_is_open_to_room_or_refused() {
-        for word in commands_the_app_knows() {
-            let open = ROOM_OPEN.iter().any(|(have, _)| *have == word);
-            assert!(open || room(&word).is_some(), "{word} is neither open nor refused to Room");
-        }
+    fn every_command_has_a_room_decision() {
         for word in OPEN {
-            let open = ROOM_OPEN.iter().any(|(have, _)| have == word);
-            let closed = ROOM_CLOSED.contains(word);
-            assert!(open || closed, "{word} is neither open nor closed to Room");
-            assert!(!(open && closed), "{word} is both open and closed to Room");
+            let found = ROOM_DECISIONS.iter().filter(|(have, _)| have == word).count();
+            assert_eq!(found, 1, "{word} has {found} decisions for Room");
         }
-        for word in ROOM_CLOSED {
-            assert!(OPEN.contains(word), "{word} is closed to Room but isn't open to Control");
+        for (word, _) in ROOM_DECISIONS {
+            assert!(OPEN.contains(word), "{word} has a decision for Room but isn't open to Control");
         }
-        // A word a command doesn't know yet stays closed, as for Buttons.
-        for line in ["clear frobnicate", "next frobnicate", "playlist frobnicate", "bible install x", "first now"] {
-            assert!(room(line).is_some(), "{line} should be refused to Room");
+        // Every command the app knows: open to Control and decided for Room, or refused to every page.
+        for word in commands_the_app_knows() {
+            assert!(
+                ROOM_DECISIONS.iter().any(|(have, _)| *have == word) || room(&word).is_some(),
+                "{word} is neither decided for Room nor refused it"
+            );
+        }
+        let refuses = |line: &str| room_refuses(&words(line));
+        for (word, refused) in ROOM_DECISIONS {
+            if refused.contains(&"*") {
+                assert_eq!(refuses(word), Some(1), "{word}");
+                assert_eq!(refuses(&format!("{word} frobnicate X")), Some(1), "{word}");
+                continue;
+            }
+            assert_eq!(refuses(word), None, "{word} alone");
+            assert_eq!(refuses(&format!("{word} frobnicate X")), None, "{word} frobnicate");
+            for second in *refused {
+                assert!(refuses(&format!("{word} {second} X key=value --yes")).is_some(), "{word} {second}");
+                let upper = format!("{} {} X key=value --yes", word.to_uppercase(), second.to_uppercase());
+                assert!(refuses(&upper).is_some(), "{upper}");
+            }
+        }
+        // And nothing else: of every line here, Room's own list refuses only a shape decided so.
+        let lists = [
+            RUNNING_THE_SHOW,
+            FILES_KEYS_THE_MENU_AND_WAITS,
+            BUTTONS_RUN,
+            BUTTONS_KEEP,
+            ROOM_RUN,
+            ROOM_ADMIN,
+            ROOM_ADMIN_NO_PAGE_MAY,
+        ];
+        for line in lists.into_iter().flatten() {
+            let carried = as_carried_out(&words(line));
+            if room_refuses(&carried).is_none() {
+                continue;
+            }
+            let word = |at: usize| carried.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+            let decided = ROOM_DECISIONS
+                .iter()
+                .find(|(have, _)| *have == word(0))
+                .is_some_and(|(_, refused)| refused.contains(&"*") || refused.contains(&word(1).as_str()));
+            assert!(decided, "{line} is refused by Room's list, but no decision says so");
         }
     }
 

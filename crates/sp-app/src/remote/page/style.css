@@ -4002,15 +4002,13 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 /* Buttons: runs the show and keeps nothing, so nothing that makes, edits, removes or sets is on its page */
 body.role-buttons .ph-svc [data-a="phImport"], body.role-buttons .ph-svc [data-a="phEdit"], body.role-buttons .ph-svc [data-a="menu:addItem"], body.role-buttons [data-a="phSettings"],
 body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h .iconbtn, body.role-buttons [data-a="phBAdd"] { display: none !important; }
+/* Room: what Control sees but Settings, which stay with the admin (the owner, 15 December) */
+body.role-room #gear, body.role-room [data-a="phSettings"] { display: none !important; }
 @media (max-width: 720px) {
-  /* Room: songs and passages already there, Next, Back, Clear */
-  body.ph2.role-room .top-right > :not(.ph-roomkey) { display: none !important; }
+  /* Room: its room key, after the screen switches */
   body.ph2.role-room .ph-roomkey { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 2px; min-height: 44px; max-width: 56vw; padding: 0 14px; border: 0; border-radius: 12px; background: var(--key); color: var(--ink); }
   body.ph2.role-room .ph-roomkey span { font: 700 15px/1.1 var(--font); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   body.ph2.role-room .ph-roomkey i { font: 700 10px/1 var(--mono, monospace); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); font-style: normal; }
-  body.ph2.role-room .ph-svc, body.ph2.role-room .ph-view .ph-edkey, body.ph2.role-room [data-a="phBAdd"], body.ph2.role-room #left .sh-panel .sect-h .iconbtn,
-  body.ph2.role-room #left .sh-src.lib:not(:has([data-a="src:lib,all"])), body.ph2.role-room #left .sh-src.cat, body.ph2.role-room #left .sect-h:has(+ .sh-src.cat) { display: none !important; }
-  body.ph2.role-room .ph-nav { grid-template-columns: repeat(3, 1fr); }
   body.ph2.role-room:not([data-room=""]) .ph-roomband { display: grid; gap: 4px; position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(156px + env(safe-area-inset-bottom)); margin: 0; padding: 14px 16px; border-radius: 14px; background: #3a2a12; box-shadow: inset 0 0 0 1px #8a6a2a; color: #ffe2a8; }
   body.ph2.role-room .ph-roomband b { font: 700 16px/1.25 var(--font); } body.ph2.role-room .ph-roomband span { font: 400 14px/1.4 var(--font); color: #e8cf9c; }
   /* without the room the keys do nothing, and look it; the page can still be read */
@@ -4027,7 +4025,6 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
   body.ph2.role-room:not([data-room=""]) .ph-roomband { box-shadow: inset 0 0 0 1px #8a6a2a, 0 -10px 30px rgba(0,0,0,.6); }
   body.ph2.role-room:not([data-room=""]) .mobilebar .tbtn, body.ph2.role-room:not([data-room=""]) .phr-next, body.ph2.role-room:not([data-room=""]) #slides .slide, body.ph2.role-room:not([data-room=""]) .ph-b-v { pointer-events: none; opacity: .4; }
   body.ph2.role-room[data-room="left"] .ph-roomkey { opacity: .5; pointer-events: none; }
-  body.ph2.role-room[data-ph="bible"] .ph-back.ph-back-svc { display: none !important; }
   body.ph2.role-room:not([data-room=""]) .ph-remote, body.ph2.role-room:not([data-room=""]) .left, body.ph2.role-room:not([data-room=""]) .center, body.ph2.role-room:not([data-room=""]) .ph-bible { padding-bottom: 110px; }
 }
 
