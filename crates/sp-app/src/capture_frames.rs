@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use sp_capture::{Matrix, Pixels};
 use sp_render::Picture;
-use sp_video::{Colours, Planes};
+use sp_video::{Chroma, Colours, Planes};
 
 static FRAMES: LazyLock<Mutex<HashMap<Arc<str>, Arc<Frame>>>> = LazyLock::new(Mutex::default);
 
@@ -34,7 +34,13 @@ pub(crate) struct Nv12 {
 impl Nv12 {
     pub(crate) fn planes(&self) -> Planes<'_> {
         let (luma, chroma) = self.bytes.split_at(self.width as usize * self.height as usize);
-        Planes { width: self.width, height: self.height, luma, chroma, colours: self.colours }
+        Planes {
+            width: self.width,
+            height: self.height,
+            luma,
+            chroma: Chroma::Interleaved(chroma),
+            colours: self.colours,
+        }
     }
 }
 
@@ -94,11 +100,12 @@ impl Frame {
         match &self.pixels {
             FramePixels::Nv12(frame) => {
                 let planes = frame.planes();
+                let Chroma::Interleaved(chroma) = planes.chroma else { return None };
                 let colours = crate::output::yuv_colours(planes.colours);
                 sampled(planes.width, planes.height, |x, y| {
                     let luma = planes.luma[y * planes.width as usize + x];
                     let at = y / 2 * planes.chroma_row() + x / 2 * 2;
-                    let [r, g, b] = colours.rgb(luma, planes.chroma[at], planes.chroma[at + 1]);
+                    let [r, g, b] = colours.rgb(luma, chroma[at], chroma[at + 1]);
                     [r, g, b, 255]
                 })
             }
@@ -178,7 +185,8 @@ mod tests {
                 let planes = nv12.planes();
                 assert_eq!((planes.width, planes.height, planes.chroma_row()), (3, 3, 4));
                 assert_eq!(planes.luma, [20, 21, 22, 30, 31, 32, 40, 41, 42]);
-                assert_eq!(planes.chroma, [90, 150, 92, 152, 94, 154, 96, 156]);
+                let Chroma::Interleaved(chroma) = planes.chroma else { panic!("NV12 chroma must be interleaved") };
+                assert_eq!(chroma, [90, 150, 92, 152, 94, 154, 96, 156]);
                 assert_eq!(planes.colours, Colours { matrix: expected, full_range });
                 picture.pixels = Pixels::TwoPlanes { luma: &[0; 8], luma_pitch: 3, chroma: &[0; 8], chroma_pitch: 4 };
                 assert!(Frame::new(&picture).is_none(), "a truncated plane can't be sent to the GPU");

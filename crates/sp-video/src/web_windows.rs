@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Error, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Result, s, w};
 use windows_numerics::Vector2;
 
-use crate::web::{Loading, Opening, WebFrames, host, is_local_host, navigation_allowed, resource_allowed};
+use crate::web::{Loading, Opening, WebFrames, host, navigation_allowed, resource_allowed};
 
 const UNAVAILABLE: &str = "Web pages on slides need the Microsoft Edge WebView2 Runtime on this computer.";
 const UPDATE: &str = "Web pages on slides need Microsoft Edge WebView2 Runtime version 131 or newer.";
@@ -413,7 +413,7 @@ enum Recovery {
 }
 
 struct Guard {
-    opening: Opening,
+    opening: Cell<Opening>,
     loading: Cell<Loading>,
     navigation: Cell<Option<u64>>,
     generation: Cell<u64>,
@@ -428,7 +428,6 @@ impl Guard {
 
     fn install(self: &Rc<Self>, view: &ICoreWebView2, environment: &ICoreWebView2Environment) -> Result<()> {
         let mut token = 0;
-        let opening = self.opening;
         // SAFETY: all handlers belong to a live view on this STA. Their event arguments
         // are owned COM references supplied by WebView2, and the out parameters are local.
         unsafe {
@@ -451,16 +450,17 @@ impl Guard {
                         state.starting();
                     }
                     let mut uri = WebString::default();
-                    let go = args.Uri(&mut uri.0).is_ok() && navigation_allowed(&uri.text(), true, opening);
+                    let go = args.Uri(&mut uri.0).is_ok() && navigation_allowed(&uri.text(), true, &state.opening);
                     args.SetCancel(!go)
                 })),
                 &mut token,
             )?;
+            let state = self.clone();
             view.add_FrameNavigationStarting(
                 &FrameNavigationStartingEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
                     let mut uri = WebString::default();
-                    let go = args.Uri(&mut uri.0).is_ok() && navigation_allowed(&uri.text(), false, opening);
+                    let go = args.Uri(&mut uri.0).is_ok() && navigation_allowed(&uri.text(), false, &state.opening);
                     args.SetCancel(!go)
                 })),
                 &mut token,
@@ -519,6 +519,34 @@ impl Guard {
                 })),
                 &mut token,
             )?;
+            // Register before the first Navigate. Match all source kinds, including
+            // requests from shared and service workers.
+            let blocked =
+                environment.CreateWebResourceResponse(None, 403, w!("Forbidden"), w!("Cache-Control: no-store\r\n"))?;
+            let state = self.clone();
+            view.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let opening = state.opening.get();
+                    let mut uri = WebString::default();
+                    let readable = args.Request().and_then(|request| request.Uri(&mut uri.0)).is_ok();
+                    if !readable || !resource_allowed(&uri.text(), opening) {
+                        args.SetResponse(&blocked)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            view.cast::<ICoreWebView2_22>()
+                .and_then(|view| {
+                    view.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                        w!("*"),
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                    )
+                })
+                .map_err(|error| Error::new(error.code(), format!("couldn't add the local address filter: {error}")))?;
+
             let state = self.clone();
             view.add_ProcessFailed(
                 &ProcessFailedEventHandler::create(Box::new(move |_, args| {
@@ -546,34 +574,6 @@ impl Guard {
                 })),
                 &mut token,
             )?;
-
-            if opening.needs_rules() {
-                // Register before the first Navigate. Match all source kinds, including
-                // requests from shared and service workers.
-                let blocked = environment.CreateWebResourceResponse(
-                    None,
-                    403,
-                    w!("Forbidden"),
-                    w!("Cache-Control: no-store\r\n"),
-                )?;
-                view.add_WebResourceRequested(
-                    &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
-                        let Some(args) = args else { return Ok(()) };
-                        let mut uri = WebString::default();
-                        let readable = args.Request().and_then(|request| request.Uri(&mut uri.0)).is_ok();
-                        if !readable || !resource_allowed(&uri.text(), opening) {
-                            args.SetResponse(&blocked)?;
-                        }
-                        Ok(())
-                    })),
-                    &mut token,
-                )?;
-                view.cast::<ICoreWebView2_22>()?.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                    w!("*"),
-                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-                )?;
-            }
         }
         Ok(())
     }
@@ -776,8 +776,7 @@ impl Page {
     pub fn open(address: &str, width: u32, height: u32, frames: WebFrames) -> std::result::Result<Self, String> {
         let parsed =
             url::Url::parse(address).map_err(|_| format!("The web address for {} couldn't be read.", host(address)))?;
-        let opening =
-            if parsed.host_str().is_some_and(is_local_host) { Opening::for_address(address) } else { Opening::Outside };
+        let opening = Opening::confirmed(address, parsed.host_str().unwrap_or_default());
         let engine = engine()?;
         if engine.environment.borrow().as_ref().is_some_and(Result::is_err) {
             return Err(START_FAILED.to_owned());
@@ -786,7 +785,7 @@ impl Page {
             view: RefCell::new(None),
             engine,
             guard: Rc::new(Guard {
-                opening,
+                opening: Cell::new(opening),
                 loading: Cell::new(Loading::Loading),
                 navigation: Cell::new(None),
                 generation: Cell::new(0),

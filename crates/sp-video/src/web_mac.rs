@@ -33,11 +33,7 @@ use objc2_web_kit::{
     WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 
-use crate::web::{Loading, Opening, WebFrames, host, is_local_host, local_rule_json, may_go};
-
-/// A picture asked for and not back after this long is given up on, so a page that hangs
-/// doesn't stop the pictures for good.
-const GIVE_UP: Duration = Duration::from_secs(2);
+use crate::web::{GIVE_UP, Loading, Opening, WebFrames, host, local_rule_json, may_go};
 
 /// How far the page has got (0 loading, 1 loaded, 2 failed) and its remaining privileges.
 #[derive(Default)]
@@ -54,9 +50,7 @@ impl State {
             return false;
         }
         // A local page can leave for the web, but it cannot take its local privileges with it.
-        if opening != Opening::Outside && main && !host.is_empty() && !is_local_host(host) {
-            self.opening.set(Opening::Outside);
-        }
+        self.opening.set(opening.after_navigation(host, main));
         true
     }
 }
@@ -324,11 +318,7 @@ impl Page {
         let url = NSURL::URLWithString(&NSString::from_str(address))
             .ok_or_else(|| format!("The web address for {} couldn't be read.", host(address)))?;
         // Grant local privileges only when Foundation also reads a local host.
-        let opening = if url.host().is_some_and(|host| is_local_host(&host.to_string())) {
-            Opening::for_address(address)
-        } else {
-            Opening::Outside
-        };
+        let opening = Opening::confirmed(address, &url.host().map_or_else(String::new, |host| host.to_string()));
         // The window: borderless, see-through, far off every screen, never in the window
         // cycle, Mission Control or the Window menu, and never taking a click.
         let place = CGRect::new(off_screen(), CGSize::new(f64::from(width), f64::from(height)));

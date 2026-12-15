@@ -1593,6 +1593,7 @@ mod tests {
                 had_picture: false,
                 full_picture: false,
                 told: false,
+                logged: None,
             });
         }
         let mut reply = crate::control::Reply::with("Status", serde_json::json!({"media_ndi_source": live}));

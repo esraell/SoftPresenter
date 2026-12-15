@@ -20,6 +20,11 @@ SoftPresenter", is fine.
 
 ## Parts that are not SoftPresenter's own
 
+### WebKitGTK
+
+On Linux, the GTK and WebKitGTK Rust bindings are linked under the MIT licence. The system
+libraries come from the distribution. See [the WebKitGTK licence notes](docs/licences/webkitgtk.md).
+
 ### NDI®
 
 The NDI runtime library and the NDI SDK are not part of SoftPresenter and are not covered by

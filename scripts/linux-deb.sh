@@ -391,7 +391,8 @@ find "$root" -type f -exec chmod 0644 {} +
 chmod 0755 "$lib/softpresenter" "$lib/softpresenter-mirror" "$lib/ffmpeg" "$lib/ffprobe"
 
 # Depends: what the programs are linked against (dpkg-shlibdeps reads that from them; it wants
-# a debian/control, so it runs in a folder with a small one)...
+# a debian/control, so it runs in a folder with a small one). This includes libwebkit2gtk-4.1-0
+# for web boxes, with the minimum version for the WebKitGTK calls the program makes.
 shlibs=$out/shlibdeps
 mkdir -p "$shlibs/debian"
 printf 'Source: softpresenter\n\nPackage: softpresenter\nArchitecture: any\n' >"$shlibs/debian/control"
@@ -400,6 +401,10 @@ linked=$(cd "$shlibs" && dpkg-shlibdeps -O \
     -e"$here/$lib/softpresenter" -e"$here/$lib/softpresenter-mirror" -e"$here/$lib/ffmpeg" -e"$here/$lib/ffprobe" |
     sed -n 's/^shlibs:Depends=//p')
 rm -rf "$shlibs"
+case "$linked" in
+    *libwebkit2gtk-4.1-0*) ;;
+    *) echo "error: dpkg-shlibdeps did not find libwebkit2gtk-4.1-0" >&2; exit 1 ;;
+esac
 # ... with the name Ubuntu 24.04 and Debian 13 gave a library when its time values grew to 64
 # bits (libasound2 became libasound2t64) as the first choice and the old name as the other ...
 linked=$(printf '%s\n' "$linked" | sed -E 's/(^|, )(libasound2) (\([^)]*\))/\1\2t64 \3 | \2 \3/g')

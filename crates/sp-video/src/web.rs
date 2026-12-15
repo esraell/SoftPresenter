@@ -14,7 +14,8 @@
 //! navigating to local addresses and loading local resources by their URL.
 //!
 //! On macOS the system's web view (WebKit) draws the page in a window far off every screen.
-//! On Windows, WebView2 draws into a detached composition visual.
+//! On Windows, WebView2 draws into a detached composition visual. On Linux, WebKitGTK
+//! draws in a GTK offscreen window.
 
 use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
@@ -22,10 +23,16 @@ use std::time::{Duration, Instant};
 
 use crate::{Frame, Lent, PixelOrder};
 
+#[cfg(target_os = "linux")]
+use crate::web_linux as backend;
 #[cfg(target_os = "macos")]
 use crate::web_mac as backend;
 #[cfg(windows)]
 use crate::web_windows as backend;
+
+/// A snapshot that has been outstanding this long no longer holds up new pictures.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) const GIVE_UP: Duration = Duration::from_secs(2);
 
 /// The newest picture of a page, shared with the thread drawing the screens.
 #[derive(Clone, Default)]
@@ -37,7 +44,7 @@ struct Newest {
     #[cfg(windows)]
     latest: Option<Arc<WebPicture>>,
     /// The last picture kept, by its size and a fingerprint of its pixels, and when it came.
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
     last: Option<(u32, u32, u64)>,
     changed_at: Option<Instant>,
 }
@@ -46,7 +53,7 @@ impl WebFrames {
     /// Keeps a new picture, in place of one not yet taken; one the same as the last is let go,
     /// so a page that isn't moving (most caption pages, most of the time) isn't drawn again on
     /// every screen thirty times a second.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     pub(crate) fn put(&self, frame: Frame) {
         self.put_rows(frame.width, frame.height, frame.rgba, PixelOrder::Rgba);
     }
@@ -56,7 +63,7 @@ impl WebFrames {
         self.put_rows(width, height, bytes, PixelOrder::Bgra);
     }
 
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
     fn put_rows(&self, width: u32, height: u32, bytes: Vec<u8>, order: PixelOrder) {
         let seen = (width, height, fingerprint(&bytes));
         if let Ok(mut newest) = self.0.lock()
@@ -112,7 +119,7 @@ impl WebFrames {
 
     /// Lend the current picture again after the screens lose their textures.
     pub fn lend_again(&self) {
-        #[cfg(any(target_os = "macos", windows, test))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
         if let Ok(mut newest) = self.0.lock() {
             #[cfg(windows)]
             {
@@ -142,7 +149,7 @@ struct WebPicture {
 
 /// A fingerprint of a picture's pixels (FNV-1a over eight bytes at a time): fast, and two
 /// different pictures all but never share one.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 fn fingerprint(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let (words, rest) = bytes.as_chunks::<8>();
@@ -324,7 +331,7 @@ fn browser_ipv4(host: &str) -> Option<u32> {
 }
 
 /// Local privileges start with the address the app opened and can be dropped on navigation.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
     #[default]
@@ -333,8 +340,18 @@ pub(crate) enum Opening {
     LoopbackHttp,
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 impl Opening {
+    /// Grants local privileges only when the URL parser also reads a local host.
+    pub(crate) fn confirmed(address: &str, parsed_host: &str) -> Self {
+        if is_local_host(parsed_host) { Self::for_address(address) } else { Self::Outside }
+    }
+
+    /// An allowed main-frame navigation can only keep or lose local privileges.
+    pub(crate) fn after_navigation(self, host: &str, main: bool) -> Self {
+        if main && !host.is_empty() && !is_local_host(host) { Self::Outside } else { self }
+    }
+
     pub(crate) fn for_address(address: &str) -> Self {
         if !allowed(address) {
             return Self::Outside;
@@ -354,7 +371,7 @@ impl Opening {
 
 /// Whether a page or frame may navigate to the scheme and host the web view read.
 /// Local HTTPS navigation requires local privileges. Plain HTTP requires loopback privileges.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 pub(crate) fn may_go(scheme: &str, host: &str, main: bool, opening: Opening) -> bool {
     match scheme.to_ascii_lowercase().as_str() {
         "https" => !host.is_empty() && (opening != Opening::Outside || !is_local_host(host)),
@@ -365,21 +382,46 @@ pub(crate) fn may_go(scheme: &str, host: &str, main: bool, opening: Opening) -> 
     }
 }
 
-/// Navigation and resource events on Windows provide the browser's absolute URL.
-#[cfg(any(windows, test))]
-pub(crate) fn navigation_allowed(address: &str, main: bool, opening: Opening) -> bool {
-    url::Url::parse(address).is_ok_and(|url| may_go(url.scheme(), url.host_str().unwrap_or_default(), main, opening))
+/// Checks an absolute URL from a browser navigation event and updates the page's privilege.
+#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) fn navigation_allowed(address: &str, main: bool, opening: &std::cell::Cell<Opening>) -> bool {
+    url::Url::parse(address).is_ok_and(|url| {
+        let host = url.host_str().unwrap_or_default();
+        let current = opening.get();
+        if !may_go(url.scheme(), host, main, current) {
+            return false;
+        }
+        opening.set(current.after_navigation(host, main));
+        true
+    })
 }
 
 /// WebResourceRequested covers document and subresource requests. An outside opening
 /// keeps the restriction after redirects. Host classification only examines the URL.
 #[cfg(any(windows, test))]
 pub(crate) fn resource_allowed(address: &str, opening: Opening) -> bool {
-    !opening.needs_rules()
+    opening != Opening::Outside
         || url::Url::parse(address).is_ok_and(|url| {
-            !matches!(url.scheme(), "http" | "https" | "ws" | "wss")
-                || url.host_str().is_some_and(|host| !is_local_host(host))
+            url.host_str().is_none_or(|host| {
+                // For non-special schemes the URL parser can leave the host percent-encoded.
+                !is_local_host(host) && url::Host::parse(host).is_ok_and(|host| !is_local_host(&host.to_string()))
+            })
         })
+}
+
+/// Cairo ARGB32 holds a native-endian word with premultiplied colour and can pad rows.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn cairo_frame(bytes: &[u8], width: u32, height: u32, stride: usize) -> Frame {
+    let row = width as usize * 4;
+    let mut rgba = Vec::with_capacity(row * height as usize);
+    for line in bytes.chunks_exact(stride).take(height as usize) {
+        for &pixel in line[..row].as_chunks::<4>().0 {
+            let [alpha, red, green, blue] = u32::from_ne_bytes(pixel).to_be_bytes();
+            rgba.extend_from_slice(&[red, green, blue, alpha]);
+        }
+    }
+    crate::unpremultiply(&mut rgba);
+    Frame { width, height, rgba }
 }
 
 /// WebKit checks the browser's absolute URL, where the host is normally canonicalised.
@@ -388,7 +430,7 @@ pub(crate) fn resource_allowed(address: &str, opening: Opening) -> bool {
 /// octal, hex or single-number IPv4, expanded IPv6 or a percent-encoded host), the filter
 /// may miss it. These rules do not cover preconnect, WebRTC, or public names with local DNS
 /// records (including DNS rebinding).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) fn local_rule_json() -> String {
     let hosts = local_host_filters();
     // Match a whole authority. A colon alone could belong to credentials on an outside host.
@@ -409,7 +451,7 @@ pub(crate) fn local_rule_json() -> String {
     serde_json::Value::Array(rules).to_string()
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn url_filters(scheme: &str, hosts: &[String], endings: &[&str]) -> Vec<String> {
     let mut filters = Vec::new();
     for host in hosts {
@@ -422,7 +464,7 @@ fn url_filters(scheme: &str, hosts: &[String], endings: &[&str]) -> Vec<String> 
     filters
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn local_host_filters() -> Vec<String> {
     let mut hosts = vec!["localhost".to_owned(), "[a-z0-9_-]*[a-z_-][a-z0-9_-]*".to_owned()];
     hosts.extend(LOCAL_SUFFIXES.map(|suffix| format!("[^/:?#@]*{}", suffix.replace('.', r"\."))));
@@ -460,7 +502,7 @@ fn local_host_filters() -> Vec<String> {
 /// Spell a range as patterns for numbers without leading zeroes. WebKit's filter syntax
 /// supports character classes but no alternation or counted repetition. Take the largest
 /// complete runs of interchangeable trailing digits, then cover any partial runs.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn number_filters(range: std::ops::RangeInclusive<u16>, radix: u32) -> Vec<String> {
     let digits = "0123456789abcdef";
     let (mut first, last) = (u32::from(*range.start()), u32::from(*range.end()));
@@ -509,7 +551,7 @@ pub(crate) fn loopback(authority: &str) -> bool {
 
 /// A web page drawn off-screen at a size, in pixels.
 pub struct WebPage {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     page: backend::Page,
     frames: WebFrames,
     address: String,
@@ -530,16 +572,16 @@ impl WebPage {
             });
         }
         let frames = WebFrames::default();
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             let (width, height) = (width.clamp(64, 3840), height.clamp(64, 2160));
             let page = backend::Page::open(address, width, height, frames.clone())?;
             Ok(WebPage { page, frames, address: address.to_owned(), size: (width, height) })
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (frames, width, height);
-            Err("Web pages on slides are available on macOS and Windows.".to_owned())
+            Err("Web pages on slides are available on macOS, Windows and Linux.".to_owned())
         }
     }
 
@@ -567,7 +609,7 @@ impl WebPage {
     /// Asks for a new picture of the page, unless one is on its way or the page hasn't loaded
     /// yet (so a half-drawn page is never shown).
     pub fn capture(&self) {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.page.capture();
     }
 
@@ -575,10 +617,16 @@ impl WebPage {
     /// animation, slow timers) and costs next to nothing, but stays loaded, and runs again at
     /// once when shown. Pictures of a resting page are slow to come. A page opens shown.
     pub fn set_shown(&self, shown: bool) {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.page.set_shown(shown);
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let _ = shown;
+    }
+
+    /// Silences the Linux web view in quiet runs.
+    #[cfg(target_os = "linux")]
+    pub fn mute(&self) {
+        self.page.mute();
     }
 
     /// True once the page has drawn a picture since it was opened.
@@ -599,9 +647,9 @@ impl WebPage {
 
     /// How far the page has got.
     pub fn loading(&self) -> Loading {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         return self.page.loading();
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         Loading::Failed
     }
 
@@ -609,9 +657,9 @@ impl WebPage {
     /// such as `JSON.stringify(…)`). `reply` is called on the main thread, with `None` when
     /// there was no text.
     pub fn ask(&self, script: &str, reply: impl FnOnce(Option<String>) + 'static) {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.page.ask(script, reply);
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = script;
             reply(None);
@@ -622,16 +670,16 @@ impl WebPage {
 /// Lets the main thread's run loop work for a while (loading pages, taking their pictures).
 /// For checks outside the app; the app's own event loop does this for it.
 pub fn pump(seconds: f64) {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     backend::pump(seconds);
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let _ = seconds;
 }
 
-/// Sends a Mac web rule compilation failure to the app's log. Standalone users get stderr.
-#[cfg(target_os = "macos")]
+/// Sends a WebKit rule compilation failure to the app's log. Standalone users get stderr.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn log_rule_failures_with(logger: fn(&str)) {
-    let _ = crate::web_mac::RULE_FAILURE_LOGGER.set(logger);
+    let _ = backend::RULE_FAILURE_LOGGER.set(logger);
 }
 
 /// Checks WebView2 at application startup. The browser itself starts with the first page.
@@ -646,9 +694,34 @@ pub fn shutdown_windows() {
     backend::shutdown();
 }
 
+/// Services GTK from winit and returns the next time GTK needs to be polled.
+#[cfg(target_os = "linux")]
+pub use backend::poll_gtk;
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    #[test]
+    fn local_privilege_requires_both_url_parsers() {
+        assert_eq!(Opening::confirmed("https://localhost/", "example.com"), Opening::Outside);
+        assert_eq!(Opening::confirmed("https://example.com/", "localhost"), Opening::Outside);
+        assert_eq!(Opening::confirmed("https://[::1]:9000/", "[::1]"), Opening::Local);
+        assert_eq!(Opening::confirmed("http://127.0.0.1:9000/", "127.0.0.1"), Opening::LoopbackHttp);
+    }
+
+    #[test]
+    fn cairo_snapshot_keeps_straight_alpha_and_skips_padding() {
+        let bytes: Vec<_> = [0x80402010u32, 0xff123456, 0xdeadbeef, 0, 0xffabcdef, 0xdeadbeef]
+            .into_iter()
+            .flat_map(u32::to_ne_bytes)
+            .collect();
+        let frame = cairo_frame(&bytes, 2, 2, 12);
+        assert_eq!((frame.width, frame.height), (2, 2));
+        assert_eq!(frame.rgba, [128, 64, 32, 128, 0x12, 0x34, 0x56, 255, 0, 0, 0, 0, 0xab, 0xcd, 0xef, 255]);
+    }
 
     #[test]
     fn web_open_error_quotes_only_the_host() {
@@ -794,13 +867,33 @@ mod tests {
             ("file:///C:/Windows", false, false),
             ("mailto:someone@example.org", false, false),
         ] {
-            assert_eq!(navigation_allowed(address, true, Opening::Outside), main, "{address}");
-            assert_eq!(navigation_allowed(address, false, Opening::Outside), frame, "{address}");
+            assert_eq!(navigation_allowed(address, true, &Cell::new(Opening::Outside)), main, "{address}");
+            assert_eq!(navigation_allowed(address, false, &Cell::new(Opening::Outside)), frame, "{address}");
         }
-        assert!(navigation_allowed("https://captions.local/", true, Opening::Local));
-        assert!(!navigation_allowed("http://localhost:8000/", false, Opening::Local));
-        assert!(navigation_allowed("http://[::1]:8000/", true, Opening::LoopbackHttp));
-        assert!(!navigation_allowed("http://example.org/", false, Opening::LoopbackHttp));
+        assert!(navigation_allowed("https://captions.local/", true, &Cell::new(Opening::Local)));
+        assert!(!navigation_allowed("http://localhost:8000/", false, &Cell::new(Opening::Local)));
+        assert!(navigation_allowed("http://[::1]:8000/", true, &Cell::new(Opening::LoopbackHttp)));
+        assert!(!navigation_allowed("http://example.org/", false, &Cell::new(Opening::LoopbackHttp)));
+    }
+
+    #[test]
+    fn a_local_opening_loses_its_privilege_on_leaving_in_the_main_frame() {
+        for address in ["https://captions.local/", "http://localhost:8000/"] {
+            let initial = Opening::for_address(address);
+            let opening = Cell::new(initial);
+            assert!(navigation_allowed(address, true, &opening));
+            assert!(navigation_allowed("https://example.org/", false, &opening));
+            assert!(!navigation_allowed("http://example.org/", true, &opening));
+            assert!(navigation_allowed("about:blank", true, &opening));
+            assert_eq!(opening.get(), initial);
+            assert!(navigation_allowed("https://example.org/", true, &opening));
+            assert_eq!(opening.get(), Opening::Outside);
+            assert!(!navigation_allowed(address, true, &opening));
+            assert!(!navigation_allowed(address, false, &opening));
+            assert!(!resource_allowed("custom://captions.local/", opening.get()));
+            assert!(navigation_allowed("about:blank", true, &opening));
+            assert_eq!(opening.get(), Opening::Outside);
+        }
     }
 
     #[test]
@@ -813,6 +906,8 @@ mod tests {
             "https://CAPTIONS.local./font",
             "wss://session.localhost/socket",
             "ws://169.254.0.1/socket",
+            "ftp://127.0.0.1/file",
+            "custom://%6cocalhost/resource",
         ] {
             assert!(!resource_allowed(address, Opening::Outside), "{address}");
             assert!(resource_allowed(address, Opening::Local), "{address}");
@@ -822,6 +917,7 @@ mod tests {
             "https://localhost.example.org/127.0.0.1",
             "https://localhost@example.org/frame",
             "wss://example.org/socket",
+            "custom://example.org/resource",
             "data:image/png;base64,",
             "blob:https://example.org/123",
         ] {

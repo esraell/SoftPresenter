@@ -639,7 +639,7 @@ pub(crate) enum AudioOpening<'a> {
 /// What becomes of a reply held for a track, from what the player says of the track now.
 #[derive(Debug, PartialEq, Eq)]
 enum AudioAnswer {
-    /// Sent as the command made it: the track is heard (its first frames are ready), the wait is
+    /// Sent as the command made it: the deck has started playing the track, the wait is
     /// up, or the app is quitting with no outcome known.
     AsMade,
     /// Refused, with why the track can't be played.

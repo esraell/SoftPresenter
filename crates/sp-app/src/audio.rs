@@ -534,8 +534,8 @@ impl Player {
         self.gave_up = Some(after);
     }
 
-    /// Whether the track asked for has its first frames (`Some(Ok)`), can't be played
-    /// (`Some(Err)`), or is still opening (`None`).
+    /// Whether the deck has begun playing the track (`Some(Ok)`), it can't be played
+    /// (`Some(Err)`), or it hasn't started yet (`None`).
     pub fn outcome(&self, track: Uuid) -> Option<Result<(), String>> {
         let asked = self.asked.as_ref().filter(|asked| asked.track == track);
         let Some(asked) = asked else {
@@ -548,7 +548,9 @@ impl Player {
         if let Some(problem) = asked.stream.failed() {
             return Some(Err(problem));
         }
-        (asked.stream.began.load(Ordering::Acquire) || asked.stream.ready()).then_some(Ok(()))
+        // Buffered frames can still be waiting for the sound callback. A reply sent now
+        // could let another play request replace `asked` before tick records it in `now`.
+        asked.stream.began.load(Ordering::Acquire).then_some(Ok(()))
     }
 
     /// Whether the track is the one asked for, still on its way to be heard: not yet heard, not
@@ -1261,6 +1263,26 @@ mod tests {
         player.refused = Some((track, "No sound output.".to_owned()));
         assert_eq!(player.outcome(track), Some(Err("No sound output.".to_owned())));
         assert_eq!(player.outcome(Uuid::new_v4()), None);
+    }
+
+    #[test]
+    fn a_play_outcome_waits_until_the_deck_has_started_the_track() {
+        let track = Uuid::new_v4();
+        let stream = Arc::new(stream::Shared::new(Duration::ZERO, 48_000));
+        let mut player = Player {
+            asked: Some(Asked { track, stream: stream.clone(), fresh: true, at: Instant::now() }),
+            ..Player::default()
+        };
+        assert_eq!(stream.ring.put(&[[0.0; 2]]), 1);
+        assert!(stream.ready());
+        assert_eq!(player.outcome(track), None, "the deck hasn't played the buffered frame");
+
+        stream.begin();
+        assert_eq!(player.outcome(track), Some(Ok(())));
+        let events = player.tick(|_| "Tone".to_owned());
+        assert!(matches!(events.as_slice(), [Event::Began { track: id, .. }] if *id == track));
+        assert!(player.asked.is_none());
+        assert_eq!(player.now.as_ref().map(|now| now.track), Some(track));
     }
 
     #[test]

@@ -7567,7 +7567,8 @@ fn a_track_slow_to_open_holds_up_neither_the_window_nor_other_commands() {
     );
     assert!(asked >= 2, "status was answered {asked} times while the broken track opened{}", run.context());
     assert!(longest < held_up, "a status waited {longest:?} while the broken track opened{}", run.context());
-    assert_eq!(copy.status()["audio"]["track"], "Tone", "what played goes on");
+    let status = copy.status();
+    assert_eq!(status["audio"]["track"], "Tone", "what played goes on: {}{}", status["audio"], run.context());
     copy.ok(&["audio", "stop"]);
     copy.quit().assert_clean(&run);
     // From the first track asked for on, the window's thread was never busy for long with a

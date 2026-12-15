@@ -10,6 +10,12 @@ license.workspace = true
 rodio.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
+tempfile = "3"
+url = "2"
+
 [target.'cfg(windows)'.dependencies]
 # PDF pages drawn by Windows' own reader come back as PNG files (pdf_windows.rs).
 image.workspace = true
@@ -76,8 +82,8 @@ pollster.workspace = true
 name = "web_window"
 harness = false
 
-# Calls into the system's media frameworks need `unsafe`; this crate alone allows it, and only
-# in the modules listed in AGENTS.md. Every unsafe block says why it is sound.
+# Calls into system frameworks that need `unsafe` are allowed in the modules listed in AGENTS.md.
+# Every unsafe block says why it is sound.
 [lints.rust]
 unsafe_code = "deny"
 

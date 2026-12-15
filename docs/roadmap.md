@@ -79,7 +79,7 @@ feature, but no church on Windows can use the app without them.
 
 ## Media and video
 
-- **A smoother web page engine.** Web pages on slides are drawn by macOS's web view, copied about 30 times a second, which shows moving content (a scrolling ticker, an animation) unevenly. Chromium drawn off-screen, frame by frame with the screens (as broadcast software does it), makes them smooth at 60 frames a second and brings web pages to Windows and Linux; it adds about 200 MB to the app. (started: web pages on slides through macOS's web view) · L · Medium
+- **A smoother web page engine.** Web pages can show moving content (a scrolling ticker, an animation) unevenly when copied about 30 times a second. Drawing them off-screen, frame by frame with the screens (as broadcast software does it), would make them smooth at 60 frames a second. (started: web pages on macOS, Windows and Linux) · L · Medium
 - **Video on Windows and Linux, and AV1 on older Macs.** Every video format plays without installing anything there too; the other systems are L, and AV1 on Macs before M3 needs the dav1d decoder in the FFmpeg build (S). (started: macOS's own player and an LGPL FFmpeg inside the Mac app) · L · High
 - **What follows a video, and timing per item.** What comes after a video (the next, a random, the first or a chosen item), how it ends (stop, hold the last frame, black, clear, fade), looping for a count or a time, and whether clicking it again starts it over. (started: Loop on or off per item, and a media playlist's Play, which goes round it, each picture for the playlist's time or its own, each video to its end or for a time of its own, past the items switched off in it) · S–M · Medium
 - **In and out points, duration and start delay.** · M · Medium

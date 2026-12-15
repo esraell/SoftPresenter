@@ -5455,6 +5455,10 @@ impl App {
             }
             match sp_video::WebPage::open(&url, width, height) {
                 Ok(page) => {
+                    #[cfg(target_os = "linux")]
+                    if self.quiet() {
+                        page.mute();
+                    }
                     applog::event("web", &format!("opened a web page box ({})", web_host(&url)));
                     self.web_pages.push(WebBox {
                         key,
@@ -5977,6 +5981,8 @@ impl App {
     /// Does what Settings › Integrations asked of VoxLive, keeps the connection going, and shows
     /// its state in the window. Says when to look again.
     fn tick_voxlive(&mut self) -> Option<Instant> {
+        #[cfg(target_os = "linux")]
+        let quiet = self.quiet();
         // Testing aid: SOFTPRESENTER_CAPTURE_PREFERENCES=voxlive-look opens the first screen's look
         // once the screens and the look settings have come.
         if let Some(running) = self.running.as_mut()
@@ -6016,14 +6022,20 @@ impl App {
                         running.home_state.voxlive.look = Some(voxlive::LookEdit::of(&screen));
                         self.voxlive_preview =
                             match sp_video::WebPage::open(&voxlive::preview_address(&screen.url), 960, 540) {
-                                Ok(page) => Some(LookPreview {
-                                    page,
-                                    painted: String::new(),
-                                    painted_at: None,
-                                    changed_at: None,
-                                    asked: None,
-                                    strayed: false,
-                                }),
+                                Ok(page) => {
+                                    #[cfg(target_os = "linux")]
+                                    if quiet {
+                                        page.mute();
+                                    }
+                                    Some(LookPreview {
+                                        page,
+                                        painted: String::new(),
+                                        painted_at: None,
+                                        changed_at: None,
+                                        asked: None,
+                                        strayed: false,
+                                    })
+                                }
                                 Err(problem) => {
                                     applog::problem("voxlive", &problem);
                                     if let Some(look) = running.home_state.voxlive.look.as_mut() {
@@ -17131,6 +17143,18 @@ impl ApplicationHandler<AppEvent> for App {
         let box_video_at = self.tick_slide_video();
         let web_at = self.tick_web();
         let voxlive_at = self.tick_voxlive();
+        #[cfg(target_os = "linux")]
+        let gtk_at = {
+            let has_preview = self.voxlive_preview.is_some();
+            let trace = std::env::var_os("SOFTPRESENTER_TRACE_WEB")
+                .is_some()
+                .then_some((|message| applog::event("web", message)) as fn(&str));
+            sp_video::web::poll_gtk(
+                has_preview || !self.web_pages.is_empty(),
+                has_preview || self.web_pages.iter().any(|page| page.shown),
+                trace,
+            )
+        };
         let canva_at = self.tick_canva();
         let catalog_at = self.tick_catalog();
         let songbooks_at = self.tick_free_songbooks();
@@ -17216,6 +17240,8 @@ impl ApplicationHandler<AppEvent> for App {
             (box_video_at, "videos in boxes"),
             (web_at, "web pages"),
             (voxlive_at, "VoxLive"),
+            #[cfg(target_os = "linux")]
+            (gtk_at, "GTK web pages"),
             (canva_at, "Canva"),
             (catalog_at, "the song catalog"),
             (songbooks_at, "songbooks"),
@@ -17570,7 +17596,7 @@ fn main() -> ExitCode {
     let to_documents = if options.list_displays { Vec::new() } else { library_folder::move_to_documents() };
     start_steps::mark("library moved");
     applog::start();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     sp_video::web::log_rule_failures_with(|message| applog::problem("web", message));
     #[cfg(windows)]
     if !options.list_displays {

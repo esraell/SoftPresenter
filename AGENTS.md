@@ -78,6 +78,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_CONTROL_SOCKET=<path>` | Where `sp` and the app meet; a short path for a test copy (a socket file on Windows too) |
 | `SOFTPRESENTER_TRACE_CLI=1` (or a file's path) | In any copy: each run of `sp` says as it ends, in one line (`sp timing: …`) on its standard error, or added to the end of that file (for a script whose shell makes the standard error into something else, as Windows PowerShell 5.1's `2>&1` does), how long each step took: from the program's start to `main` (on Windows only, as Windows noted the start, in steps of its clock's tick, about 16 ms), the console set up, connected to the app, the request sent, the reply read, the reply printed, and the processor time used. Set for the app too, its log says for each command (`[control] timing of …`) how long it waited for the main thread, how long that took to carry it out, and when the reply was written. What started the program (a shell, a script) and its ending are not in the line: a script's own measure less the line's whole is theirs |
 | `SOFTPRESENTER_TEST_ROOT=<folder>` | For test programs built on one computer and run on another (Windows tests built on the Mac): the golden pictures and shipped Bibles are read from that copy of the repository instead of the build's own source folder |
+| `SOFTPRESENTER_TRACE_WEB=1` | Logs web boxes' loading and drawing once a second. On Linux it also logs how often GTK was polled, how many times it dispatched work and how long it spent. Winit polls GTK every 8 ms while a page is shown and every 100 ms while pages rest. It stops one second after the last page closes. Each poll runs non-blocking iterations for up to 2 ms, though one callback can take longer |
 | `--capture-home FILE` | Go to the third slide, save a PNG of the home window, quit |
 | `SOFTPRESENTER_CAPTURE_AFTER=<seconds>` | How long a capture run waits before taking its picture |
 | `SOFTPRESENTER_CAPTURE_*` | Capture a particular view or window instead (`_BIBLE`, `_EDITOR` (`=props` for the props), `_THEMES`, `_SETTINGS`, `_STAGE_LAYOUTS`, `_OUTPUT`…) |
@@ -239,7 +240,8 @@ process, and nextest gives each test a process of its own). One test alone:
   Metal interface, its `cover` part that puts a screen's window on its display and listens for
   the displays changing, and its `drag` part that reads the system's drag pasteboard as file URLs,
   for a file dragged out of another program's own folder, `web_mac` for web pages), `sp-video`'s
-  `web_windows` module (WebView2, Windows Composition and D3D11 frame capture), `sp-ndi`'s
+  `web_windows` module (WebView2, Windows Composition and D3D11 frame capture), its Linux
+  `web_linux` module (destroying a web page's GTK offscreen window), `sp-ndi`'s
   `runtime` module (including macOS SystemConfiguration interface types for the NDI network
   notice), `sp-winapi`'s `windows` module (the few Windows calls the
   app needs: joining the console a command was typed in, asking a monitor for its work area,

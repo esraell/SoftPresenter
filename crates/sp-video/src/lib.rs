@@ -14,8 +14,8 @@
 //! Videos hand their sound to the [`sound`] module's mix as well, for screens that send
 //! sound beside their pictures (NDI). A web page plays its sound through the system's speakers.
 //!
-//! Calls into the system's media frameworks use `unsafe` in `mac`, `web_mac`, and
-//! `web_windows`. Each such call says why it is sound.
+//! Calls into the system's media frameworks use `unsafe` in `mac`, `web_mac`,
+//! `web_windows` and `web_linux`. Each such call says why it is sound.
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
@@ -28,6 +28,10 @@ mod web_mac;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod web_windows;
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod web_linux;
 
 pub mod web;
 pub use web::WebPage;
@@ -1326,7 +1330,7 @@ impl std::fmt::Debug for Frame {
 }
 
 /// Turns premultiplied RGBA into straight RGBA, in place.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 fn unpremultiply(rgba: &mut [u8]) {
     for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = u32::from(pixel[3]);
