@@ -410,7 +410,6 @@ pub(crate) fn resource_allowed(address: &str, opening: Opening) -> bool {
 }
 
 /// A name the web block's probe gives an address, in a test copy.
-#[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TestHost {
     /// Lower case, without a final dot.
@@ -422,9 +421,9 @@ pub(crate) struct TestHost {
 }
 
 /// The names a test copy's probe gives addresses (`outside.test=127.0.0.1!,rebind.test=127.0.0.1`),
-/// for the web boxes' filter to take instead of asking the network, and (on Linux) the names
+/// for the web boxes' proxy to take instead of asking the network, and (on Linux) the names
 /// its certificate is trusted for.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn test_hosts() -> Vec<TestHost> {
     // Testing aid: SOFTPRESENTER_WEB_TEST_HOSTS (test copies only) maps the probe's names.
     crate::testing_aid("SOFTPRESENTER_WEB_TEST_HOSTS").map(|said| parse_test_hosts(&said)).unwrap_or_default()
@@ -433,7 +432,7 @@ pub(crate) fn test_hosts() -> Vec<TestHost> {
 /// `name=address` by commas; `!` after the address counts the name as outside. A name that is an
 /// address, or a local name (`localhost`, `.local`), is left out: nothing but a made-up name can
 /// be counted as outside.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn parse_test_hosts(said: &str) -> Vec<TestHost> {
     said.split(',')
         .filter_map(|entry| {

@@ -2,17 +2,26 @@
 //! local network. The proxy checks the requested host and every IP returned by the resolver,
 //! then dials a checked IP directly so a DNS change cannot redirect that connection.
 //! Loopback HTTP privilege grants access only to loopback destinations among local addresses.
+//!
+//! An address counts as local when the classifier says so, when it is this computer's own (the
+//! address it would send from to reach it: its public or global IPv6 addresses), or when it is
+//! an IPv6 address on the same /64 network as that address (a device on the local network with
+//! a global address). The route is asked of the system without sending anything, so a refused
+//! destination never sees a connection.
+//!
+//! A page loses its privilege when it goes outside. From then on, the connections it opened to
+//! local destinations carry nothing more in either direction, and they close.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub use crate::web::Opening;
-use crate::web::{is_local_host, loopback, parts};
+use crate::web::{TestHost, is_local_host, loopback, parts};
 
 const HEADER_LIMIT: usize = 16 * 1024;
 const CONNECTION_LIMIT: usize = 256;
@@ -52,11 +61,17 @@ pub struct Proxy {
 
 impl Proxy {
     pub fn start(privilege: Privilege, log: fn(&str)) -> io::Result<Self> {
-        Self::start_with(privilege, log, Environment::default())
+        // In a test copy on Windows and Linux, the web block's probe gives its made-up names
+        // their addresses.
+        #[cfg(any(target_os = "linux", windows))]
+        let stand_ins = crate::web::test_hosts();
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let stand_ins = Vec::new();
+        Self::start_with(privilege, log, Environment { stand_ins, ..Environment::default() })
     }
 
     fn start_with(privilege: Privilege, log: fn(&str), environment: Environment) -> io::Result<Self> {
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
         let state = Arc::new(State {
@@ -98,6 +113,11 @@ struct Environment {
     resolve: Resolve,
     now: fn() -> Instant,
     local_ip: fn(IpAddr) -> bool,
+    /// The address this computer would send from to reach an address.
+    source: fn(IpAddr) -> Option<IpAddr>,
+    /// Names given their addresses in a test copy (the probe's); one marked outside skips the
+    /// address checks.
+    stand_ins: Vec<TestHost>,
 }
 
 impl Default for Environment {
@@ -106,6 +126,62 @@ impl Default for Environment {
             resolve: |host, port| Ok((host, port).to_socket_addrs()?.collect()),
             now: Instant::now,
             local_ip: |ip| is_local_host(&ip.to_string()),
+            source: route_source,
+            stand_ins: Vec::new(),
+        }
+    }
+}
+
+/// The address the system would send from to reach `peer`. Connecting a UDP socket only picks
+/// a route; nothing is sent.
+fn route_source(peer: IpAddr) -> Option<IpAddr> {
+    let any = match peer {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    };
+    let socket = UdpSocket::bind((any, 0)).ok()?;
+    socket.connect((peer, 9)).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+/// Whether `peer` is this computer's own address (the one it sends from to reach it), or an
+/// IPv6 address on the same /64 network as that one.
+fn own_network(source: IpAddr, peer: IpAddr) -> bool {
+    match (source.to_canonical(), peer.to_canonical()) {
+        (source, peer) if source == peer => true,
+        (IpAddr::V6(source), IpAddr::V6(peer)) => source.segments()[..4] == peer.segments()[..4],
+        _ => false,
+    }
+}
+
+/// What a destination asks of the page's privilege.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    /// The internet: every page may go there.
+    Outside,
+    /// This computer by its loopback name or address: a page opened on it by plain HTTP may go
+    /// there too.
+    Loopback,
+    /// This computer by another address, or the local network.
+    Local,
+}
+
+impl Reach {
+    fn of_name(host: &str) -> Self {
+        if !is_local_host(host) {
+            Self::Outside
+        } else if host == "::1" || loopback(host) {
+            Self::Loopback
+        } else {
+            Self::Local
+        }
+    }
+
+    fn allowed(self, opening: Opening) -> bool {
+        match self {
+            Self::Outside => true,
+            Self::Loopback => opening != Opening::Outside,
+            Self::Local => opening == Opening::Local,
         }
     }
 }
@@ -185,7 +261,7 @@ impl State {
             return reject(client, "400 Bad Request", "Invalid proxy request.\n");
         };
 
-        let mut upstream = match self.destination(&request) {
+        let (mut upstream, reach) = match self.destination(&request) {
             Ok(upstream) => upstream,
             Err(DestinationError::Local) => {
                 self.log_refusal(request.host);
@@ -201,6 +277,11 @@ impl State {
         if self.stopped() {
             return Ok(());
         }
+        // The page may have gone outside while this connection was being made.
+        if !reach.allowed(self.privilege.get()) {
+            self.log_refusal(request.host);
+            return reject(client, "403 Forbidden", "Local addresses are blocked.\n");
+        }
         for stream in [&client, &upstream] {
             stream.set_read_timeout(Some(POLL))?;
             stream.set_write_timeout(Some(POLL))?;
@@ -210,7 +291,7 @@ impl State {
         } else {
             client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
         }
-        self.relay(&client, &upstream, &bytes[end..], request.forward.is_some() && !request.upgrade);
+        self.relay(&client, &upstream, &bytes[end..], request.forward.is_some() && !request.upgrade, reach);
         Ok(())
     }
 
@@ -240,19 +321,26 @@ impl State {
         None
     }
 
-    fn destination(&self, request: &Request<'_>) -> Result<TcpStream, DestinationError> {
+    fn destination(&self, request: &Request<'_>) -> Result<(TcpStream, Reach), DestinationError> {
         let Request { host, port, .. } = *request;
-        let local_name = is_local_host(host);
-        let check_name = |opening| {
-            if local_name && !allows_local(opening, host) { Err(DestinationError::Local) } else { Ok(()) }
-        };
-        check_name(self.privilege.get())?;
+        let name = Reach::of_name(host);
+        if !name.allowed(self.privilege.get()) {
+            return Err(DestinationError::Local);
+        }
         if port == 0 {
             return Err(DestinationError::Port);
         }
-        let addresses = match host.parse::<IpAddr>() {
-            Ok(ip) => vec![SocketAddr::new(ip, port)],
-            Err(_) => self.resolve(host, port).ok_or(DestinationError::Unavailable)?,
+        let stand_in = self.environment.stand_ins.iter().find(|stand_in| stand_in.name.eq_ignore_ascii_case(host.trim_end_matches('.')));
+        let addresses = match (stand_in, host.parse::<IpAddr>()) {
+            (Some(stand_in), _) => vec![SocketAddr::new(stand_in.address, port)],
+            (None, Ok(ip)) => vec![SocketAddr::new(ip, port)],
+            (None, Err(_)) => self.resolve(host, port).ok_or(DestinationError::Unavailable)?,
+        };
+        // Every address the name has counts, not only the one connected to.
+        let reach = if stand_in.is_some_and(|stand_in| stand_in.outside) {
+            name
+        } else {
+            addresses.iter().map(|address| self.reach(address.ip())).fold(name, Ord::max)
         };
 
         let until = self.now() + DEADLINE;
@@ -260,14 +348,7 @@ impl State {
             if self.stopped() {
                 break;
             }
-            let opening = self.privilege.get();
-            check_name(opening)?;
-            if opening != Opening::Local
-                && addresses.iter().any(|candidate| {
-                    let ip = candidate.ip();
-                    (self.environment.local_ip)(ip) && !allows_local(opening, &ip.to_string())
-                })
-            {
+            if !reach.allowed(self.privilege.get()) {
                 return Err(DestinationError::Local);
             }
             let left = until.saturating_duration_since(self.now());
@@ -275,10 +356,20 @@ impl State {
                 break;
             }
             if let Ok(stream) = TcpStream::connect_timeout(address, left) {
-                return Ok(stream);
+                return Ok((stream, reach));
             }
         }
         Err(DestinationError::Unavailable)
+    }
+
+    fn reach(&self, ip: IpAddr) -> Reach {
+        if (self.environment.local_ip)(ip) {
+            Reach::of_name(&ip.to_string()).max(Reach::Loopback)
+        } else if (self.environment.source)(ip).is_some_and(|source| own_network(source, ip)) {
+            Reach::Local
+        } else {
+            Reach::Outside
+        }
     }
 
     fn resolve(&self, host: &str, port: u16) -> Option<Vec<SocketAddr>> {
@@ -327,7 +418,7 @@ impl State {
         (self.log)(&format!("refused a web page's connection to {host}: local address"));
     }
 
-    fn relay(&self, client: &TcpStream, upstream: &TcpStream, prefix: &[u8], http: bool) {
+    fn relay(&self, client: &TcpStream, upstream: &TcpStream, prefix: &[u8], http: bool, reach: Reach) {
         let active = Mutex::new(self.now());
         let close = || {
             let _ = client.shutdown(Shutdown::Both);
@@ -335,7 +426,7 @@ impl State {
         };
         thread::scope(|scope| {
             let upload = thread::Builder::new().name("web proxy upload".into()).spawn_scoped(scope, || {
-                if self.copy(client, upstream, prefix, &active).is_ok() && http {
+                if self.copy(client, upstream, prefix, &active, reach).is_ok() && http {
                     // An HTTP client can finish sending its request and still read the reply.
                     let _ = upstream.shutdown(Shutdown::Write);
                 } else {
@@ -343,19 +434,26 @@ impl State {
                 }
             });
             if upload.is_ok() {
-                let _ = self.copy(upstream, client, &[], &active);
+                let _ = self.copy(upstream, client, &[], &active, reach);
             }
             close();
         });
     }
 
-    fn copy(&self, mut from: &TcpStream, to: &TcpStream, prefix: &[u8], active: &Mutex<Instant>) -> io::Result<()> {
-        self.forward(to, prefix, active)?;
+    fn copy(
+        &self,
+        mut from: &TcpStream,
+        to: &TcpStream,
+        prefix: &[u8],
+        active: &Mutex<Instant>,
+        reach: Reach,
+    ) -> io::Result<()> {
+        self.forward(to, prefix, active, reach)?;
         let mut buffer = [0; 16 * 1024];
-        while self.relay_active(active) {
+        while self.relay_active(active, reach) {
             match from.read(&mut buffer) {
                 Ok(0) => return Ok(()),
-                Ok(count) => self.forward(to, &buffer[..count], active)?,
+                Ok(count) => self.forward(to, &buffer[..count], active, reach)?,
                 Err(error) if retry(&error) => {}
                 Err(error) => return Err(error),
             }
@@ -363,9 +461,10 @@ impl State {
         Err(io::ErrorKind::TimedOut.into())
     }
 
-    fn forward(&self, mut to: &TcpStream, mut pending: &[u8], active: &Mutex<Instant>) -> io::Result<()> {
+    /// Writes only while the page may still reach the destination: every write asks again.
+    fn forward(&self, mut to: &TcpStream, mut pending: &[u8], active: &Mutex<Instant>, reach: Reach) -> io::Result<()> {
         while !pending.is_empty() {
-            if !self.relay_active(active) {
+            if !self.relay_active(active, reach) {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             match to.write(pending) {
@@ -381,8 +480,10 @@ impl State {
         Ok(())
     }
 
-    fn relay_active(&self, active: &Mutex<Instant>) -> bool {
-        !self.stopped() && self.now().duration_since(*active.lock().unwrap()) < IDLE
+    fn relay_active(&self, active: &Mutex<Instant>, reach: Reach) -> bool {
+        !self.stopped()
+            && reach.allowed(self.privilege.get())
+            && self.now().duration_since(*active.lock().unwrap()) < IDLE
     }
 }
 
@@ -390,10 +491,6 @@ enum DestinationError {
     Local,
     Port,
     Unavailable,
-}
-
-fn allows_local(opening: Opening, host: &str) -> bool {
-    opening == Opening::Local || (opening == Opening::LoopbackHttp && (host == "::1" || loopback(host)))
 }
 
 fn retry(error: &io::Error) -> bool {
@@ -680,6 +777,7 @@ mod tests {
                     Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))])
                 },
                 local_ip: |_| false,
+                source: |_| None,
                 ..Environment::default()
             },
         )
@@ -689,6 +787,113 @@ mod tests {
         let mut upstream = tunnel(&mut stream, &destination);
         echo(&mut stream, &mut upstream);
         assert_eq!(LOOKUPS.load(Ordering::Relaxed), 1);
+    }
+
+    /// Loopback stands in for an address of this computer the classifier doesn't know (a
+    /// public or global IPv6 one): the system's route to it starts at that same address.
+    #[test]
+    fn outside_refuses_this_computers_own_address() {
+        let proxy = Proxy::start_with(
+            Privilege::new(Opening::Outside),
+            |_| {},
+            Environment {
+                resolve: |_, port| Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))]),
+                local_ip: |_| false,
+                ..Environment::default()
+            },
+        )
+        .unwrap();
+        let destination = listener();
+        refused(connect(&proxy, "own.example", &destination), "403");
+        no_connection(&destination);
+    }
+
+    #[test]
+    fn outside_refuses_the_local_networks_ipv6_addresses() {
+        let proxy = Proxy::start_with(
+            Privilege::new(Opening::Outside),
+            |_| {},
+            Environment {
+                resolve: |_, port| Ok(vec![SocketAddr::new("2001:db8:5:6::99".parse().unwrap(), port)]),
+                source: |_| Some("2001:db8:5:6::10".parse().unwrap()),
+                ..Environment::default()
+            },
+        )
+        .unwrap();
+        // Refused before any connection is tried (that would answer 502).
+        refused(connect(&proxy, "printer.example", &listener()), "403");
+    }
+
+    #[test]
+    fn own_network_is_this_computer_or_its_ipv6_network() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        for (source, peer, own) in [
+            ("203.0.113.7", "203.0.113.7", true),
+            ("203.0.113.7", "203.0.113.8", false),
+            ("203.0.113.7", "::ffff:203.0.113.7", true),
+            ("2001:db8:5:6::10", "2001:db8:5:6:a:b:c:d", true),
+            ("2001:db8:5:6::10", "2001:db8:5:7::10", false),
+            ("2001:db8:5:6::10", "203.0.113.7", false),
+        ] {
+            assert_eq!(own_network(ip(source), ip(peer)), own, "{source} {peer}");
+        }
+    }
+
+    #[test]
+    fn going_outside_closes_local_tunnels_before_another_byte() {
+        let (privilege, proxy) = proxy(Opening::Local);
+        let destination = listener();
+        let mut stream = connect(&proxy, "127.0.0.1", &destination);
+        let mut upstream = tunnel(&mut stream, &destination);
+        echo(&mut stream, &mut upstream);
+        privilege.set(Opening::Outside);
+        // Whichever way the page writes next, nothing arrives, and both ends close.
+        let _ = stream.get_mut().write_all(b"after");
+        let mut bytes = [0; 8];
+        assert!(!matches!(upstream.read(&mut bytes), Ok(count) if count > 0), "{bytes:?}");
+        let _ = upstream.write_all(b"reply");
+        assert!(!matches!(stream.read(&mut bytes), Ok(count) if count > 0), "{bytes:?}");
+    }
+
+    #[test]
+    fn going_outside_keeps_outside_tunnels() {
+        let privilege = Privilege::new(Opening::Local);
+        let proxy = Proxy::start_with(
+            privilege.clone(),
+            |_| {},
+            Environment {
+                resolve: |_, port| Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))]),
+                local_ip: |_| false,
+                source: |_| None,
+                ..Environment::default()
+            },
+        )
+        .unwrap();
+        let destination = listener();
+        let mut stream = connect(&proxy, "captions.example", &destination);
+        let mut upstream = tunnel(&mut stream, &destination);
+        privilege.set(Opening::Outside);
+        echo(&mut stream, &mut upstream);
+    }
+
+    #[test]
+    fn a_test_copys_stand_ins_are_outside_only_when_marked() {
+        let proxy = Proxy::start_with(
+            Privilege::new(Opening::Outside),
+            |_| {},
+            Environment {
+                resolve: |host, _| panic!("{host} was looked up"),
+                stand_ins: crate::web::parse_test_hosts("outside.test=127.0.0.1!,rebind.test=127.0.0.1"),
+                ..Environment::default()
+            },
+        )
+        .unwrap();
+        let destination = listener();
+        let mut stream = connect(&proxy, "Outside.Test", &destination);
+        let mut upstream = tunnel(&mut stream, &destination);
+        echo(&mut stream, &mut upstream);
+        refused(connect(&proxy, "rebind.test", &destination), "403");
+        no_connection(&destination);
     }
 
     #[test]
