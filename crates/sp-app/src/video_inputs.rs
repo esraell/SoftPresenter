@@ -542,7 +542,14 @@ fn window_body(
                         no_signal: state.ndi.is_stopped(source),
                         changing: item.is_some(),
                     };
-                    let texture = if ui.is_rect_visible(rect) { thumb(ThumbOf::Input(source)) } else { None };
+                    let texture = if ui.is_rect_visible(rect) {
+                        if crate::ndi_in::is_capture(source) {
+                            state.visible_capture_cards.push(source.clone());
+                        }
+                        thumb(ThumbOf::Input(source))
+                    } else {
+                        None
+                    };
                     if card(ui, rect, source, texture.map(|(texture, _)| texture), look) {
                         picked = Some(source.clone());
                     }

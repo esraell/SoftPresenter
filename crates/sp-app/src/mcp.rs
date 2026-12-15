@@ -130,14 +130,15 @@ impl crate::App {
                 // What it took out goes in the history now, before any later change.
                 self.keep_removed();
                 let changed = answer.ok && kind != policy::Kind::Reads;
-                if let Some(track) = self.audio_reply_due.take() {
-                    // Its reply waits to hear whether the track it asked to play can be played,
-                    // held while the window goes on (`answer_audio`), and logged then.
+                let audio = self.audio_reply_due.take();
+                let capture = self.capture_reply_due.take();
+                if audio.is_some() || capture.is_some() {
+                    // Its reply waits for the track or camera while the window goes on.
                     let logged = kind != policy::Kind::Reads;
                     // Carried out now, for the timing a tester may ask for (`cli_timing`).
                     let mut reply = reply;
                     let wait = reply.waits_for_audio();
-                    if wait {
+                    if wait || capture.is_some() {
                         reply.held_from(std::time::Instant::now());
                     }
                     let send = move |answer: Reply| {
@@ -147,7 +148,11 @@ impl crate::App {
                         }
                         let _ = reply.send(answer);
                     };
-                    self.send_audio_reply(track, answer, wait, send);
+                    if let Some(track) = audio {
+                        self.send_audio_reply(track, answer, wait, send);
+                    } else if let Some(capture) = capture {
+                        self.hold_capture_reply(capture, answer, send);
+                    }
                 } else {
                     // As for `sp`, reading isn't logged: a tool reads several times to find
                     // exactly what it names (before the person is even asked), and an assistant

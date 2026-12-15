@@ -27,11 +27,17 @@ use crate::{Device, Format, How, Matrix, Picture, Pixels, Problem, Read, Source,
 
 /// The reader's name for a device's first stream of pictures.
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-/// The device was taken out (`ERROR_DEVICE_NOT_CONNECTED`, `ERROR_DEVICE_REMOVED` and
-/// `ERROR_NOT_FOUND`, as results).
-const GONE: [HRESULT; 3] = [HRESULT(0x8007_048F_u32 as i32), HRESULT(0x8007_0651_u32 as i32), NOT_FOUND];
 /// `ERROR_NOT_FOUND`, as a result.
 const NOT_FOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
+/// Errors a reader can give when the device was taken out.
+const GONE: [HRESULT; 3] = [HRESULT(0x8007_048F_u32 as i32), HRESULT(0x8007_0651_u32 as i32), NOT_FOUND];
+
+static ERROR_LOGGER: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Sends Media Foundation's camera diagnostics to the application's log.
+pub fn log_errors_with(logger: fn(&str)) {
+    let _ = ERROR_LOGGER.set(logger);
+}
 
 #[derive(Default)]
 pub(crate) struct Windows;
@@ -129,29 +135,38 @@ impl System for Windows {
         if !ready() {
             return Err(Problem::Other("Media Foundation isn't on this computer".to_owned()));
         }
-        open(&device.id).map(|open| Box::new(open) as Box<dyn Source>).map_err(|error| match problem(&error) {
-            Read::Failed(problem) => problem,
-            // Listed a moment ago and gone at the open, or a device with no format to read.
-            _ => Problem::Other(said(&error)),
-        })
+        open(&device.id).map(|open| Box::new(open) as Box<dyn Source>).map_err(|error| open_problem(&error))
     }
 }
 
 /// An error as the log says it: Windows' words and its number.
 fn said(error: &windows::core::Error) -> String {
-    let said = format!("{} ({:#010x})", error.message(), error.code().0);
-    // Seen on Windows 11 with a camera that was there and free: Windows gives a device only to
-    // a program whose file its own services can read, and says "Element not found" otherwise.
-    if error.code() == NOT_FOUND {
-        return format!(
-            "{said}. If the device is connected, Windows may be refusing this program: its file must be \
-             readable by the system (a folder only one user may read is not)"
-        );
-    }
-    said
+    format!("{} ({:#010x})", error.message(), error.code().0)
 }
 
-/// What an error from the device means.
+fn log_error(error: &windows::core::Error) {
+    let message = said(error);
+    if let Some(log) = ERROR_LOGGER.get() {
+        log(&message);
+    } else {
+        eprintln!("[capture] {message}");
+    }
+}
+
+/// What went wrong while opening the device.
+fn open_problem(error: &windows::core::Error) -> Problem {
+    if error.code() == NOT_FOUND {
+        log_error(error);
+        return Problem::DetailsNotFound;
+    }
+    match problem(error) {
+        Read::Failed(problem) => problem,
+        // Listed a moment ago and gone at the open, or a device with no format to read.
+        _ => Problem::Other(said(error)),
+    }
+}
+
+/// What an error while reading the device means.
 fn problem(error: &windows::core::Error) -> Read {
     let code = error.code();
     if code == MF_E_HW_MFT_FAILED_START_STREAMING || code == MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED {
@@ -159,6 +174,9 @@ fn problem(error: &windows::core::Error) -> Read {
     } else if code == E_ACCESSDENIED {
         Read::Failed(Problem::Refused)
     } else if code == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED || code == MF_E_SHUTDOWN || GONE.contains(&code) {
+        if code == NOT_FOUND {
+            log_error(error);
+        }
         Read::Gone
     } else {
         Read::Failed(Problem::Other(said(error)))
@@ -501,6 +519,19 @@ impl Drop for Open {
 mod tests {
     use super::*;
     use windows::Win32::Media::MediaFoundation::{MFNominalRange_16_235, MFNominalRange_Unknown};
+
+    #[test]
+    fn camera_details_not_found_is_an_open_failure() {
+        let error = windows::core::Error::from(NOT_FOUND);
+        assert_eq!(open_problem(&error), Problem::DetailsNotFound);
+        assert!(said(&error).ends_with("(0x80070490)"));
+    }
+
+    #[test]
+    fn camera_details_not_found_while_reading_means_unplugged() {
+        let error = windows::core::Error::from(NOT_FOUND);
+        assert!(matches!(problem(&error), Read::Gone));
+    }
 
     #[test]
     fn media_foundation_matrix_and_range_follow_the_type() {

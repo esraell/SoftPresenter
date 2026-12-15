@@ -1133,7 +1133,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     sending is dark and says NO SIGNAL. A card already shown by a tile in the strip has a tick,
     and can still be picked. One click on a card makes its tile, named after the input ("Camera
     1"), scrolls the strip to it and closes the window. The cards' streams are received only
-    while the window is open. A stream that only a card or a tile shows has a picture taken
+    while the window is open. A stream that only a card or an NDI tile shows has a picture taken
     from it four times a second; one in a slide or on the Media layer has every picture taken. SoftPresenter's own NDI screens are not listed. With nothing found
     it says "No video inputs yet" ("Looking for video inputs…" while it is still looking); without
     NDI it says so, with the Install NDI… key. Close, Cancel and Escape close it. The show runs
@@ -1142,7 +1142,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     Escape, Return, Space, ← and → are the window's own, as under a menu; in a screen's window
     they run the show as always. Find (Command-F) and New Presentation
     (Command-N) do nothing until it is closed.
-  - **An input's tile** shows its live picture while the tile is in sight. Its badge, at the bottom
+  - **An NDI input's tile** shows its live picture while the tile is in sight. Its badge, at the bottom
     left on a dark plate, has a red lamp and NDI, with "· muted" when its sound is off. With no
     picture the tile is dark and the badge says why (Not sending, NDI not installed, Looking…),
     and its hover says it comes back by itself. Its menu has, under This video input, Change
@@ -1171,8 +1171,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   inputs need the DeckLink software, and aren't built).
   - **In the window** its card comes after the network's, with its name and, under it, how it is
     connected and which device: "USB · USB Capture HDMI" (Card, Built in or Camera for the others).
-    The devices are looked for once a second while the window is open or a tile needs one, so
+    The devices are looked for once a second while the window is open or the media bin is visible, so
     one plugged in shows by itself. With NDI not installed they still show.
+  - **When a device opens.** A camera or capture card opens while it is shown on a screen, in the
+    Program preview or on a visible card in Add Video Input. The idle tile shows the device's name. A camera or
+    capture card in a playing media playlist opens when its turn comes.
   - **Picture only.** A device's sound is not read or played (not built): the tile's badge has
     no "· muted", and the card's hover says its picture comes without its sound. The SOUND key
     and the menu's Sound do nothing for such an input.
@@ -1182,14 +1185,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     more), and of those an uncompressed one (YUY2, UYVY, NV12) before JPEG, which Windows then
     decodes. Windows delivers NV12 for the GPU to turn into colours. A Mac hands BGRA buffers
     to Metal without a CPU copy where possible and uses NV12 if Metal can't import them.
-    If the device can only deliver RGB, the app copies those pixels. A tile alone takes one
-    picture four times a second.
+    If the device can only deliver RGB, the app copies those pixels.
   - **Why a tile is dark**, on its badge, with a sentence in its hover: Not connected (taken
     out, or not plugged in yet), No signal (open, with nothing coming), In use elsewhere (another
     program holds it), Not allowed (the hover says where to allow the camera: System Settings,
     Privacy & Security, Camera on a Mac; Settings, Privacy & security, Camera on Windows), or
-    Can't be opened (the log has the system's reason). Each is tried again every second, so the
-    picture comes back by itself. A device taken out and plugged into another socket is still
+    Can't be opened. For a device on the Media layer, the operator gets a notice with the reason
+    and `sp media show` reports an opening failure. The device stays selected and is tried again
+    every second while it is needed. The notice goes away when the picture arrives or the device
+    is no longer needed on the Media layer. A device taken out and plugged into another socket is still
     the tile's, by its name, unless two with that name are connected.
   - **On a Mac** the system asks once whether SoftPresenter may use the camera, the first time
     a device is opened; the app says why in its Info.plist.

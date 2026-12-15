@@ -443,6 +443,8 @@ pub struct HomeState {
     pub ndi_media_tiles: Vec<sp_model::Uuid>,
     /// The window that chooses a video input, while it is open.
     pub choosing_input: Option<crate::video_inputs::Choosing>,
+    /// Cameras whose cards are in sight in Add Video Input.
+    pub visible_capture_cards: Vec<String>,
     /// The video input on the Media layer, for the rows under the preview.
     pub input_live: Option<crate::video_inputs::Live>,
     /// Its stats box is open under the preview: folded at first, then as it was left.
@@ -2446,6 +2448,7 @@ impl Default for HomeState {
             media_unavailable: std::collections::HashMap::new(),
             ndi_media_tiles: Vec::new(),
             choosing_input: None,
+            visible_capture_cards: Vec::new(),
             input_live: None,
             input_stats_open: false,
             media_scroll_to: None,
@@ -3794,6 +3797,7 @@ pub fn home_ui(
     }
     crate::quick_help::set_on(ui.ctx(), state.quick_help);
     state.ndi_media_tiles.clear();
+    state.visible_capture_cards.clear();
     state.ndi_media_discovery = false;
     let commands = home_view(ui, show, state, theme, thumb, preview, canvas);
     // Pictures or videos carried from the media strip and let go where nothing takes them

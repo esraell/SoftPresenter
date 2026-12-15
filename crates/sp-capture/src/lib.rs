@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 pub use convert::{Matrix, Pixels, to_rgba};
 #[cfg(target_os = "macos")]
 pub use mac::Surface;
+#[cfg(windows)]
+pub use windows::log_errors_with;
 
 /// How a device is connected to this computer, as far as the system says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,8 @@ pub enum Problem {
     InUse,
     /// The person, or the computer's settings, doesn't let this app use cameras.
     Refused,
+    /// Windows couldn't find the device's details.
+    DetailsNotFound,
     /// Anything else, as the system says it.
     Other(String),
 }
@@ -374,6 +378,9 @@ impl Incoming {
                     own.rest(retry);
                     continue;
                 };
+                if own.stopped() {
+                    break;
+                }
                 let mut source = match system.open(device) {
                     Ok(source) => source,
                     Err(problem) => {

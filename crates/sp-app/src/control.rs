@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sp_engine::{Command, Layer, SlideRef};
@@ -328,6 +328,7 @@ const MOST_WAITING_FOR_AUDIO: usize = 8;
 struct WaitingReplies {
     status: Arc<AtomicUsize>,
     audio: Arc<AtomicUsize>,
+    media: Arc<AtomicUsize>,
 }
 
 /// One connection fewer waiting, when it is dropped: when its thread ends, or when the thread
@@ -384,9 +385,13 @@ fn waits_for_audio(args: &[String]) -> bool {
         && matches!(word(1).as_deref(), Some("play" | "next" | "previous" | "prev" | "back"))
 }
 
+fn shows_media(args: &[String]) -> bool {
+    args.first().is_some_and(|word| word.eq_ignore_ascii_case("media"))
+        && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("show"))
+}
+
 /// Reads one request from a connection, hands it to the app and writes back its reply. A wait
-/// for a change, and a command whose reply waits to hear whether a track can be played, are
-/// answered on a thread of their own, so the commands after them are answered meanwhile.
+/// for a change, a track or a camera is answered on its own thread, so other commands go on.
 fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
     let taken = std::time::Instant::now();
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -450,16 +455,19 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                         None,
                     )
                 }
-                // With room, a thread waits for the result. Otherwise the app starts opening
-                // the track and replies straight away.
-                _ if waits_for_audio(&request.args) => {
-                    if let Some(leaving) = Leaving::take(&waiting.audio, MOST_WAITING_FOR_AUDIO) {
+                // With room, a thread waits for the result. Audio also has an immediate reply
+                // when there is no room to wait.
+                _ if waits_for_audio(&request.args) || shows_media(&request.args) => {
+                    let audio = waits_for_audio(&request.args);
+                    let (count, limit) =
+                        if audio { (&waiting.audio, MOST_WAITING_FOR_AUDIO) } else { (&waiting.media, MOST_WAITING) };
+                    if let Some(leaving) = Leaving::take(count, limit) {
                         let deliver = deliver.clone();
                         // A thread that can't be started drops the connection unanswered, and
                         // `leaving` with it, as for a wait.
-                        let _ = std::thread::Builder::new().name("control-audio".to_owned()).spawn(move || {
+                        let _ = std::thread::Builder::new().name("control-opening".to_owned()).spawn(move || {
                             let _leaving = leaving;
-                            let (reply, unwritten, turn) = ask(&deliver, request, Duration::from_secs(15), true);
+                            let (reply, unwritten, turn) = ask(&deliver, request, Duration::from_secs(15), audio);
                             write_reply(&stream, reply);
                             say_timing(timing, turn);
                             drop(stream);
@@ -467,7 +475,15 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                         });
                         return;
                     }
-                    ask(deliver, request, Duration::from_secs(15), false)
+                    if audio {
+                        ask(deliver, request, Duration::from_secs(15), false)
+                    } else {
+                        (
+                            Reply::failed("Several media requests are already waiting. Try again in a moment."),
+                            None,
+                            None,
+                        )
+                    }
                 }
                 _ => ask(deliver, request, Duration::from_secs(15), false),
             }
@@ -690,6 +706,36 @@ fn audio_reply_without_wait(mut reply: Reply, name: &str) -> Reply {
         &[("name", name), ("limit", &MOST_WAITING_FOR_AUDIO.to_string())],
     );
     reply
+}
+
+/// A media show reply waiting for the capture thread to start giving pictures or report a failure.
+pub(crate) struct CaptureReply {
+    item: sp_model::Uuid,
+    source: String,
+    until: Instant,
+    showing: Reply,
+    send: Box<dyn FnOnce(Reply)>,
+}
+
+fn capture_show_reply(
+    source: &str,
+    state: Option<&sp_capture::State>,
+    showing: &Reply,
+    still_live: bool,
+    timed_out: bool,
+) -> Option<Reply> {
+    let name = sp_model::ndi_short_name(source);
+    if !still_live {
+        Some(Reply::failed(format!("{name} was taken off the Media layer before it gave a picture.")))
+    } else if let Some(reason) = state.and_then(crate::ndi_in::capture_open_reason) {
+        Some(Reply::failed(crate::ndi_in::capture_retry_notice(source, reason)))
+    } else if state == Some(&sp_capture::State::Receiving) {
+        Some(showing.clone())
+    } else if timed_out {
+        Some(Reply::done(format!("{} {name} hasn't given a picture yet.", showing.text)))
+    } else {
+        None
+    }
 }
 
 /// The parts of a change token, in its order: what `status` says, the playlists, the library.
@@ -2073,6 +2119,7 @@ impl crate::App {
         let held_before = self.held_songs.clone();
         self.last_job = None;
         self.audio_reply_due = None;
+        self.capture_reply_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let args = match playlist_order_words(args) {
             (words, Some(rev)) => {
@@ -2805,6 +2852,42 @@ impl crate::App {
             }
         }
         self.held_audio.iter().map(|held| held.until.min(now + AUDIO_LOOK_EVERY)).min()
+    }
+
+    pub(crate) fn hold_capture_reply(
+        &mut self,
+        (item, source): (sp_model::Uuid, String),
+        showing: Reply,
+        send: impl FnOnce(Reply) + 'static,
+    ) {
+        self.held_capture.push(CaptureReply {
+            item,
+            source,
+            until: Instant::now() + Duration::from_secs(5),
+            showing,
+            send: Box::new(send),
+        });
+    }
+
+    pub(crate) fn answer_capture(&mut self, quitting: bool) -> Option<Instant> {
+        if self.held_capture.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        let live = self.live_ndi_item().and_then(|item| Some((item.id, item.ndi_source()?.to_owned())));
+        for held in std::mem::take(&mut self.held_capture) {
+            let state = self.ndi.capture_state(&held.source);
+            let still_live =
+                !quitting && live.as_ref().is_some_and(|(id, source)| *id == held.item && *source == held.source);
+            if let Some(reply) =
+                capture_show_reply(&held.source, state.as_ref(), &held.showing, still_live, now >= held.until)
+            {
+                (held.send)(reply);
+            } else {
+                self.held_capture.push(held);
+            }
+        }
+        self.held_capture.iter().map(|held| held.until.min(now + Duration::from_millis(33))).min()
     }
 
     /// Whether a `stage` command is one of the newer ones (message, layout).
@@ -3834,11 +3917,22 @@ impl crate::App {
                 let at = crate::control::find_media(self.show.media(), &rest(args, 2))?;
                 // One missing, or that can't be read, isn't shown: said, and the screens stay.
                 let item = &self.show.media()[at];
+                let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
                 if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&item.id)) {
                     return Err(why.refusal(&item.name));
                 }
                 if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.ndi.media_reason(item)) {
+                    if let Some(source) = capture {
+                        let notice = crate::ndi_in::capture_open_notice(source, why);
+                        self.with_state(|state| state.notices.refuse(notice.clone()));
+                        return Err(notice);
+                    }
                     return Err(why.to_owned());
+                }
+                if let Some(source) = capture
+                    && self.capture_media_visible()
+                {
+                    self.capture_reply_due = Some((item.id, source.to_owned()));
                 }
                 self.apply(vec![Command::ShowMedia(at)]);
                 Ok(Reply::done(format!("Showing {}.", self.show.media()[at].name)))
@@ -4800,6 +4894,59 @@ fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -> Result<se
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn media_show_reports_a_camera_open_failure() {
+        use super::{Reply, capture_show_reply};
+        use sp_capture::{Problem, State};
+
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let source = sp_model::capture_source("usb", "USB Camera", "fake");
+            let showing = Reply::done("Showing USB Camera.");
+            assert!(capture_show_reply(&source, Some(&State::Starting), &showing, true, false).is_none());
+            assert!(capture_show_reply(&source, Some(&State::Open), &showing, true, false).is_none());
+            let failure = State::Failed(Problem::DetailsNotFound);
+            let reply = capture_show_reply(&source, Some(&failure), &showing, true, false).expect("failure reply");
+            assert_eq!(
+                serde_json::to_value(reply).unwrap(),
+                serde_json::json!({
+                    "ok": false,
+                    "text": "SoftPresenter couldn't open the camera USB Camera: Windows couldn't find the camera's details. Close other apps using the camera, then unplug it and plug it back in. It stays on the screens and SoftPresenter keeps trying."
+                }),
+            );
+            let refused = State::Failed(Problem::Refused);
+            let reply = capture_show_reply(&source, Some(&refused), &showing, true, false).expect("refusal reply");
+            assert!(!reply.ok && reply.data.is_null());
+            assert!(
+                reply.text.starts_with("SoftPresenter couldn't open the camera USB Camera: Camera access was denied.")
+            );
+            assert!(reply.text.ends_with("It stays on the screens and SoftPresenter keeps trying."));
+            let reply = capture_show_reply(&source, Some(&refused), &showing, false, false)
+                .expect("reply after taking the camera off");
+            assert!(!reply.ok);
+            assert_eq!(reply.text, "USB Camera was taken off the Media layer before it gave a picture.");
+            let reply = capture_show_reply(&source, Some(&State::Receiving), &showing, true, false)
+                .expect("success reply after the first picture");
+            assert!(reply.ok);
+            assert_eq!(reply.text, showing.text);
+        });
+    }
+
+    #[test]
+    fn media_show_timeout_reports_success_when_the_camera_stays_live() {
+        use super::{Reply, capture_show_reply};
+        use sp_capture::State;
+
+        let source = sp_model::capture_source("usb", "USB Camera", "fake");
+        let showing = Reply::done("Showing USB Camera.");
+        let reply = capture_show_reply(&source, Some(&State::Open), &showing, true, true).expect("timeout reply");
+        assert!(reply.ok);
+        assert_eq!(reply.text, "Showing USB Camera. USB Camera hasn't given a picture yet.");
+
+        let reply =
+            capture_show_reply(&source, Some(&State::Open), &showing, false, true).expect("camera was taken off");
+        assert!(!reply.ok);
+    }
+
     /// A reply held for a track says what the command waited to say before: done once the track
     /// is heard, refused with why once it can't be played, and done when nothing is known by the
     /// end of the wait (as the old loop ended its five seconds); it is held only while the track

@@ -6,7 +6,8 @@
 //! source is a string of its own kind (`sp_model::capture_source`), found by `sp_capture`'s
 //! finder beside NDI's and received by `sp_capture`'s receiver in a connection here, so a tile,
 //! the Media layer, the wait for a first picture and the screens treat it as they do an NDI
-//! source. It has one stream, not a light and a full one, and no runtime to install.
+//! source. It has one stream and no runtime to install. Its tile samples that stream while
+//! it is running.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -288,8 +289,7 @@ impl NdiView {
     }
 
     /// Why a capture input gives no picture now, if it gives none: what its receiver says, or,
-    /// with no receiver (a tile out of sight is received only once its device is found), that
-    /// its device isn't connected.
+    /// with no receiver, that its device isn't connected.
     pub fn why(&self, source: &str) -> Option<Why> {
         if !is_capture(source) {
             return None;
@@ -448,17 +448,13 @@ impl Incoming {
             sp_capture::State::NotConnected => Heard::Away(Some(Why::NotConnected)),
             sp_capture::State::Failed(sp_capture::Problem::InUse) => Heard::Away(Some(Why::InUse)),
             sp_capture::State::Failed(sp_capture::Problem::Refused) => Heard::Away(Some(Why::Refused)),
-            sp_capture::State::Failed(sp_capture::Problem::Other(_)) => Heard::Away(Some(Why::Failed)),
+            sp_capture::State::Failed(_) => Heard::Away(Some(Why::Failed)),
         }
     }
 
-    /// Why a capture device can't be opened, as the system says it, for the log.
-    fn failure(&self) -> Option<String> {
+    fn capture_state(&self) -> Option<sp_capture::State> {
         match self {
-            Incoming::Capture(incoming) => match incoming.state() {
-                sp_capture::State::Failed(sp_capture::Problem::Other(said)) => Some(said),
-                _ => None,
-            },
+            Incoming::Capture(incoming) => Some(incoming.state()),
             Incoming::Ndi(_) => None,
         }
     }
@@ -535,7 +531,7 @@ struct Receiving {
     full_picture: bool,
     /// The operator has been told it stopped, and it hasn't come back.
     told: bool,
-    /// Why a capture device couldn't be opened, as last said in the log.
+    /// The lasting notice raised for this receiver's current capture failure.
     logged: Option<String>,
 }
 
@@ -566,6 +562,22 @@ impl Receiving {
         self.told |= tell;
         tell
     }
+
+    fn report_capture_failure(&mut self, state: &sp_capture::State, report: &mut Report) {
+        use sp_capture::State;
+        if self.thumbnail.only.load(Ordering::Relaxed)
+            || *state == State::Receiving
+            || (*state == State::NotConnected && self.had_picture)
+        {
+            report.withdrawn.extend(self.logged.take());
+        } else if let Some(reason) = capture_open_reason(state) {
+            let notice = capture_retry_notice(&self.source, reason);
+            if self.logged.as_ref() != Some(&notice) {
+                report.withdrawn.extend(self.logged.replace(notice.clone()));
+                report.failed.push(notice);
+            }
+        }
+    }
 }
 
 /// The app’s shared NDI finder and receivers.
@@ -580,6 +592,8 @@ pub struct Inputs {
     sounding: Option<(sp_model::Uuid, AudioSlot)>,
     /// Looks for this computer's cameras and capture cards, while an input is wanted or chosen.
     devices: Option<sp_capture::Finder>,
+    #[cfg(test)]
+    connect_fake_capture: Option<fn(&str) -> Connection>,
 }
 
 /// What a look at the sources found, then at what is wanted, brought.
@@ -595,9 +609,10 @@ pub struct Report {
     pub dropped: Vec<String>,
     /// When to look again for discovered sources, or let the finder rest.
     pub discover_at: Option<Instant>,
-    /// Capture devices that couldn't be opened, each with why, as the system says it: for the
-    /// log, once for each reason.
-    pub failed: Vec<(String, String)>,
+    /// Notices for capture devices that couldn't be opened, once for each reason.
+    pub failed: Vec<String>,
+    /// Lasting capture notices to take back.
+    pub withdrawn: Vec<String>,
 }
 
 /// An NDI source as the menu says it: `Camera 1 · STREAM-PC`.
@@ -628,7 +643,7 @@ pub fn wanted_in(objects: &[sp_model::Object], into: &mut Vec<(String, bool)>) {
     }
 }
 
-fn want(source: &str, light: bool, into: &mut Vec<(String, bool)>) {
+pub(crate) fn want(source: &str, light: bool, into: &mut Vec<(String, bool)>) {
     match into.iter_mut().find(|(have, _)| have == source) {
         Some(found) => found.1 &= light,
         None => into.push((source.to_owned(), light)),
@@ -657,10 +672,10 @@ pub fn want_media(source: Option<&str>, into: &mut Vec<(String, bool)>) {
     }
 }
 
-/// The sources whose light picture is wanted: those of the input tiles in sight (`tiles`),
-/// and, while the window that chooses a video input is open, every source found (`cards`),
-/// each for its card. Closed, the cards' sources are wanted no longer, and their streams go.
+/// The sources wanted by visible NDI tiles and by the Add Video Input cards. Camera tiles
+/// can sample an existing connection, but only the cards request one on their own.
 pub fn previews(mut tiles: Vec<String>, cards: Option<&[String]>) -> Vec<String> {
+    tiles.retain(|source| !is_capture(source));
     for source in cards.into_iter().flatten() {
         if !tiles.contains(source) {
             tiles.push(source.clone());
@@ -749,6 +764,40 @@ pub fn stopped_notice(source: &str) -> String {
     )
 }
 
+pub(crate) fn capture_open_notice(source: &str, reason: &str) -> String {
+    tf(
+        "notices.capture.open_failed",
+        "SoftPresenter couldn't open the camera {name}: {reason}",
+        &[("name", ndi_short_name(source)), ("reason", reason)],
+    )
+}
+
+pub(crate) fn capture_retry_notice(source: &str, reason: &str) -> String {
+    let failure = capture_open_notice(source, reason);
+    let retry = t("notices.capture.keep_trying", "It stays on the screens and SoftPresenter keeps trying.");
+    format!("{}. {retry}", failure.trim_end_matches('.'))
+}
+
+pub(crate) fn capture_open_reason(state: &sp_capture::State) -> Option<&str> {
+    use sp_capture::{Problem, State};
+    match state {
+        State::NotConnected => Some(t("media.capture.missing", "Not connected to this computer")),
+        State::Failed(Problem::InUse) => {
+            Some(t("notices.capture.in_use", "Another app is using it. Close that app and try again."))
+        }
+        State::Failed(Problem::Refused) => Some(t(
+            "notices.capture.refused",
+            "Camera access was denied. Allow SoftPresenter to use the camera in your privacy settings.",
+        )),
+        State::Failed(Problem::DetailsNotFound) => Some(t(
+            "notices.capture.details_missing",
+            "Windows couldn't find the camera's details. Close other apps using the camera, then unplug it and plug it back in.",
+        )),
+        State::Failed(Problem::Other(reason)) => Some(reason),
+        _ => None,
+    }
+}
+
 impl Report {
     pub fn notices_for<'a>(&'a self, shown: &'a [(String, bool)]) -> impl Iterator<Item = &'a str> {
         self.stopped_now.iter().filter(|source| shown.iter().any(|(name, _)| name == *source)).map(String::as_str)
@@ -763,7 +812,7 @@ fn in_use(boxes: &[(String, bool)], (live, held, next): MediaSources<'_>) -> InU
     want_media(live, &mut shown);
     want_media(held, &mut shown);
     let mut wanted = shown.clone();
-    want_media(next, &mut wanted);
+    want_media(next.filter(|source| !is_capture(source)), &mut wanted);
     (shown, wanted)
 }
 
@@ -1079,7 +1128,7 @@ impl Inputs {
         // takes only its thumbnails'.
         let used: Vec<String> = wanted.iter().map(|(source, _)| source.clone()).collect();
         for source in previews {
-            // A tile's or a card's device is received while it is on this computer; one taken
+            // A chooser card's device is received while it is on this computer; one taken
             // out is found, and received again, by the finder.
             let there = if is_capture(source) {
                 device_of(source, &devices).is_some()
@@ -1102,7 +1151,7 @@ impl Inputs {
 
         self.let_go_unwanted(&wanted, &mut report);
         for (source, light) in wanted {
-            let preview = previews.contains(&source);
+            let preview = is_capture(&source) || previews.contains(&source);
             let way = Way::for_source(&source, light);
             let light = way.light;
             if let Some(have) = self.receiving.iter_mut().find(|have| have.source == source) {
@@ -1123,7 +1172,7 @@ impl Inputs {
             kept.0.wanted.store(preview, Ordering::Relaxed);
             kept.0.only.store(!used.contains(&source), Ordering::Relaxed);
             sp_render::set_ndi_receiving(&source, true, false);
-            let connection = connect(&source, way, &kept, self.thumbnails.get_or_insert_with(thumbnail_worker).clone());
+            let connection = self.connect_new(&source, way, &kept);
             let (thumbnail, signal) = kept;
             self.receiving.push(Receiving {
                 source,
@@ -1143,17 +1192,14 @@ impl Inputs {
         let mut troubled = Vec::new();
         for receiving in &mut self.receiving {
             let incoming = &receiving.connection.as_ref().expect("connected source").incoming;
-            let heard = incoming.heard();
+            let capture_state = incoming.capture_state();
+            let heard = capture_state.as_ref().map_or_else(|| incoming.heard(), Incoming::heard_of);
             let sending = heard == Heard::Receiving;
             let in_grace = now.duration_since(receiving.since) < GRACE;
             let capture = is_capture(&receiving.source);
             let missing = is_missing(&heard, in_grace, capture || !looked || found.contains(&receiving.source));
-            if capture {
-                let failure = incoming.failure();
-                if failure != receiving.logged {
-                    report.failed.extend(failure.clone().map(|said| (receiving.source.clone(), said)));
-                    receiving.logged = failure;
-                }
+            if let Some(state) = capture_state {
+                receiving.report_capture_failure(&state, &mut report);
             }
             sp_render::set_ndi_receiving(&receiving.source, true, missing);
             if sending && !receiving.had_picture {
@@ -1194,14 +1240,34 @@ impl Inputs {
         (view, report)
     }
 
+    fn connect_new(&mut self, source: &str, way: Way, kept: &Kept) -> Connection {
+        #[cfg(test)]
+        if is_capture(source)
+            && let Some(connect_fake) = self.connect_fake_capture
+        {
+            return connect_fake(source);
+        }
+        connect(source, way, kept, self.thumbnails.get_or_insert_with(thumbnail_worker).clone())
+    }
+
+    pub(crate) fn capture_state(&self, source: &str) -> Option<sp_capture::State> {
+        let have = self.receiving.iter().find(|have| have.source == source)?;
+        have.connection.as_ref()?.incoming.capture_state()
+    }
+
     /// Lets every source go that nothing wants now (a tile scrolled away, the window that
     /// chooses an input closed): its receiver is dropped, and with it its stream.
     fn let_go_unwanted(&mut self, wanted: &[(String, bool)], report: &mut Report) {
         self.receiving.retain_mut(|have| {
             let keep = wanted.iter().any(|(source, _)| *source == have.source);
             if !keep {
+                report.withdrawn.extend(have.logged.take());
                 drop(have.connection.take());
-                sp_render::set_ndi_receiving(&have.source, false, false);
+                if is_capture(&have.source) {
+                    sp_render::forget_ndi(&have.source);
+                } else {
+                    sp_render::set_ndi_receiving(&have.source, false, false);
+                }
                 report.dropped.push(have.source.clone());
             }
             keep
@@ -1821,6 +1887,113 @@ mod tests {
         let third = camera("USB Capture HDMI", "socket 3");
         view.list_devices_as_kept([tile.as_str(), third.as_str()].into_iter());
         assert_eq!(view.devices, [tile, other]);
+    }
+
+    #[test]
+    fn a_camera_tile_opens_only_while_its_camera_is_shown() {
+        let source = camera("Test camera for receiver lifetime", "fake");
+        let mut inputs = Inputs {
+            connect_fake_capture: Some(|source| {
+                connection(Way::for_source(source, false), Arc::new(Mutex::new(true)), |_| sp_capture::Incoming::idle())
+            }),
+            ..Inputs::default()
+        };
+        let empty = (None, None, None);
+        inputs.sync(&[], empty, false, false, &[], &[]);
+        assert!(!inputs.receiving_any(), "startup opens nothing");
+
+        let tiles = previews(vec![source.clone()], None);
+        assert!(tiles.is_empty(), "a camera tile never requests a receiver on its own");
+        let ndi = "PC (Network Camera)".to_owned();
+        assert_eq!(previews(vec![source.clone(), ndi.clone()], None), [ndi]);
+        inputs.sync(&[], empty, true, false, &tiles, &[]);
+        assert!(!inputs.receiving_any(), "a visible camera tile opens nothing");
+
+        inputs.sync(&[], (None, None, Some(&source)), true, false, &tiles, &[]);
+        assert!(!inputs.receiving_any(), "a playlist does not open the next camera ahead of time");
+
+        inputs.sync(&[], (Some(&source), None, None), true, false, &tiles, &[]);
+        assert_eq!(inputs.receiving_sources(), std::slice::from_ref(&source));
+        let open = Arc::clone(&inputs.receiving[0].connection.as_ref().expect("open camera").active);
+        assert!(*open.lock().unwrap());
+
+        let (_, report) = inputs.sync(&[], empty, true, false, &tiles, &[]);
+        assert_eq!(report.dropped, [source]);
+        assert!(!inputs.receiving_any());
+        assert!(!*open.lock().unwrap(), "taking the camera off drops its connection");
+    }
+
+    #[test]
+    fn capture_failure_notice_follows_the_live_receiver() {
+        use sp_capture::{Problem, State};
+
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let source = camera("Camera for a notice", "fake");
+            let mut inputs = Inputs {
+                connect_fake_capture: Some(|source| {
+                    connection(Way::for_source(source, false), Arc::default(), |_| sp_capture::Incoming::idle())
+                }),
+                ..Inputs::default()
+            };
+            inputs.sync(&[], (Some(&source), None, None), false, false, &[], &[]);
+            let receiver = &mut inputs.receiving[0];
+            let failed = State::Failed(Problem::InUse);
+            let mut report = Report::default();
+            receiver.thumbnail.only.store(true, Ordering::Relaxed);
+            receiver.report_capture_failure(&failed, &mut report);
+            assert!(report.failed.is_empty(), "a failure on a chooser card raises no notice");
+
+            receiver.thumbnail.only.store(false, Ordering::Relaxed);
+            receiver.report_capture_failure(&failed, &mut report);
+            receiver.report_capture_failure(&failed, &mut report);
+            let [notice] = report.failed.as_slice() else { panic!("there should be one failure notice") };
+            let notice = notice.clone();
+            assert!(notice.ends_with("It stays on the screens and SoftPresenter keeps trying."));
+            receiver.report_capture_failure(&State::Open, &mut report);
+            assert!(report.withdrawn.is_empty(), "opening again still leaves the notice up");
+            receiver.report_capture_failure(&State::Receiving, &mut report);
+            assert_eq!(report.withdrawn, std::slice::from_ref(&notice));
+
+            let mut report = Report::default();
+            receiver.report_capture_failure(&failed, &mut report);
+            assert_eq!(report.failed, std::slice::from_ref(&notice));
+            receiver.thumbnail.only.store(true, Ordering::Relaxed);
+            receiver.report_capture_failure(&failed, &mut report);
+            assert_eq!(report.withdrawn, std::slice::from_ref(&notice), "the chooser no longer needs the notice");
+
+            let mut report = Report::default();
+            receiver.thumbnail.only.store(false, Ordering::Relaxed);
+            receiver.report_capture_failure(&failed, &mut report);
+            assert_eq!(report.failed, std::slice::from_ref(&notice));
+            inputs.let_go_unwanted(&[], &mut report);
+            assert_eq!(report.withdrawn, std::slice::from_ref(&notice));
+            assert_eq!(report.dropped, [source]);
+        });
+    }
+
+    #[test]
+    fn camera_failure_notices_use_the_locales_voice() {
+        use crate::i18n::{Language, with_language};
+        use sp_capture::{Problem, State};
+
+        let source = camera("USB Camera", "fake");
+        let reason = |problem| capture_open_reason(&State::Failed(problem)).unwrap().to_owned();
+        with_language(Language::German, || {
+            assert!(reason(Problem::InUse).contains("Schließ diese App"));
+            assert!(reason(Problem::Refused).contains("Erlaube SoftPresenter"));
+            let details = reason(Problem::DetailsNotFound);
+            assert!(details.contains("Schließ andere Apps") && details.contains("schließ sie wieder an"));
+        });
+        with_language(Language::Russian, || {
+            let details = reason(Problem::DetailsNotFound);
+            assert!(details.starts_with("Windows не смогла"));
+            assert!(capture_open_notice(&source, &details).starts_with("SoftPresenter не смог открыть"));
+        });
+        with_language(Language::Ukrainian, || {
+            let details = reason(Problem::DetailsNotFound);
+            assert!(details.starts_with("Windows не змогла"));
+            assert!(capture_open_notice(&source, &details).starts_with("SoftPresenter не зміг відкрити"));
+        });
     }
 
     /// What a device's receiver says reaches the tile as a plain reason: held by another

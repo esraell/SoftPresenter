@@ -8080,7 +8080,11 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
         return;
     }
     if let Some(why) = state.ndi.media_reason(item) {
-        state.notices.refuse(why);
+        if let Some(source) = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source)) {
+            state.notices.refuse(crate::ndi_in::capture_open_notice(source, why));
+        } else {
+            state.notices.refuse(why);
+        }
         return;
     }
     match crate::announcements::for_media(state, item) {
@@ -8302,6 +8306,7 @@ pub fn media_strip(
                                 state.ndi_media_tiles.push(item.id);
                             }
                             let texture = if unavailable.is_none() && !dark { thumb(ThumbOf::Media(index)) } else { None };
+                            let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
                             match (unavailable, texture) {
                                 (Some(why), _) => {
                                     ui.painter().text(
@@ -8334,11 +8339,21 @@ pub fn media_strip(
                                 (None, None) => {}
                             }
                             // With no picture it is dimmed, and its badge says why.
-                            if let Some((words, lit)) = &badge {
+                            if let Some((words, lit)) = &badge
+                                && (capture.is_none() || texture.is_some() || capture.and_then(|s| state.ndi.why(s)).is_some())
+                            {
                                 if !lit {
                                     ui.painter().rect_filled(image, RADIUS, Color32::from_gray(0x0c));
                                 }
                                 crate::video_inputs::paint_badge(ui.painter(), image, words, *lit);
+                            }
+                            if let Some(source) = capture
+                                && texture.is_none()
+                            {
+                                let name = spaced_within(
+                                    ui, sp_model::ndi_short_name(source), fixed(12.0), TEXT_DIM, 0.0, image.width() - 12.0,
+                                );
+                                ui.painter().galley(image.center() - name.size() / 2.0, name, TEXT_DIM);
                             }
                             // A video says how long it is in its corner (and before that, in a
                             // media playlist's own view, the time it has of its own there); a

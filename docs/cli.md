@@ -383,7 +383,14 @@ starts); open it with `playlist go` to run through the playlist.
 An NDI item in the media bin can be shown and cleared like other media. While it is on the
 Media layer, `sp status --json` includes its full network name in `media_ndi_source`. A camera
 or a capture card of this computer added as a video input is shown and cleared the same way,
-and `media_ndi_source` has its device's name. `sp` neither lists the devices nor adds an input;
+and `media_ndi_source` has its device's name. For a camera or capture card, `sp media show`
+waits up to five seconds for a picture or an opening error when an output or Program preview
+shows the Media layer. If the wait runs out, the reply confirms the selection and says that
+no picture has arrived yet. An opening error is reported as a failure, and the selected device
+stays on the Media layer and is tried again. A device already known to be unplugged is refused
+before selection. With nowhere showing the Media layer, the command selects an available input
+and replies immediately.
+`sp` neither lists the devices nor adds an input;
 that is done in the Add Video Input window. Media
 playlists use the picture time for NDI items, including any time set for the individual item.
 

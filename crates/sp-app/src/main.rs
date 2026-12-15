@@ -3376,6 +3376,38 @@ struct Running {
     device_id: usize,
 }
 
+impl Running {
+    fn home_picture_visible(&self) -> bool {
+        !self.home_occluded && self.home_window.is_minimized() != Some(true)
+    }
+}
+
+/// Whether the Media layer has a visible Program preview or an active audience output.
+fn capture_media_visible(
+    output_enabled: bool,
+    state: &HomeState,
+    home_visible: bool,
+    screen_active: impl Fn(Uuid) -> bool,
+) -> bool {
+    if !output_enabled || state.test_pattern.is_some() {
+        return false;
+    }
+    let shows_media = |screen: &screens::Screen| {
+        screen.look.media && screen.look.see_through.is_none() && screen.look.key_of.is_none()
+    };
+    let preview = state.preview_painted
+        && !state.preview_stage
+        && home_visible
+        && state.screens.iter().find(|screen| Some(screen.id) == state.preview_screen).is_none_or(shows_media);
+    preview
+        || state.screens.iter().any(|screen| {
+            screen.kind == screens::Kind::Audience
+                && shows_media(screen)
+                && !screen.is_off()
+                && screen_active(screen.id)
+        })
+}
+
 /// Everything what Next would do is worked out from (`App::next_up`), kept to tell when the
 /// line under the preview must be worked out again: where the show is, the window's view, open
 /// item and pick (`at`), the songs taken out, the media playlists, the playlist in front and
@@ -3560,6 +3592,8 @@ struct App {
     /// Set while a command runs whose reply waits for that track (`audio_outcome`), for
     /// `run_control` and `mcp_control` to hold it.
     audio_reply_due: Option<Uuid>,
+    held_capture: Vec<control::CaptureReply>,
+    capture_reply_due: Option<(Uuid, String)>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -5718,19 +5752,44 @@ impl App {
         self.ndi_media_wait.keeps() || self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::keeps)
     }
 
-    /// Keeps one receiver for each source on screen, in the editor, coming next, or in a visible
-    /// media tile. Updates discovery for the inspector and media bin.
+    /// Whether an enabled audience screen or the visible Program preview shows the Media layer.
+    fn capture_media_visible(&self) -> bool {
+        self.running.as_ref().is_some_and(|running| {
+            capture_media_visible(
+                self.show.output_enabled(),
+                &running.home_state,
+                running.home_picture_visible() || self.options.capture_home.is_some(),
+                |screen| {
+                    running.screen_windows.iter().any(|window| {
+                        window.screen == screen && !window.hidden && window.window.is_minimized() != Some(true)
+                    }) || running.ndi_sent.iter().any(|(id, ..)| *id == screen)
+                        || running.decklink_sent.iter().any(|(id, _)| *id == screen)
+                },
+            )
+        })
+    }
+
+    /// Keeps one receiver for each source in use. Updates discovery for the inspector and media bin.
     fn sync_ndi(&mut self) -> ndi_in::Report {
         let mut shown = self.live_ndi_wanted();
-        let live = self.live_ndi_media().map(str::to_owned);
+        let live = self.live_ndi_media();
         let held = self.ndi_media_on_screens.as_deref().filter(|_| self.keeps_media());
+        let capture_visible = live.into_iter().chain(held).any(ndi_in::is_capture) && self.capture_media_visible();
+        let visible = |source: &&str| !ndi_in::is_capture(source) || capture_visible;
+        let live = live.filter(visible).map(str::to_owned);
+        let held = held.filter(visible);
         let next = self.next_in_media_cycle().and_then(MediaItem::ndi_source).map(str::to_owned);
         let Some(running) = self.running.as_mut() else { return ndi_in::Report::default() };
         // The window that chooses a video input looks for sources, and shows each one's picture.
         let cards = running.home_state.choosing_input.is_some();
+        let capture_cards = cards && (running.home_picture_visible() || self.options.capture_home.is_some());
         let mut choosing = running.home_state.ndi_media_discovery || cards;
         if let Some(draft) = running.home_state.editing.as_ref() {
-            ndi_in::wanted_in(&draft.slide.objects, &mut shown);
+            let mut editing = Vec::new();
+            ndi_in::wanted_in(&draft.slide.objects, &mut editing);
+            for (source, light) in editing.into_iter().filter(|(source, _)| !ndi_in::is_capture(source)) {
+                ndi_in::want(&source, light, &mut shown);
+            }
             choosing |= draft.selected_object().is_some_and(|o| matches!(o.kind, sp_model::ObjectKind::Ndi { .. }));
         }
         let previews: Vec<String> = self
@@ -5740,7 +5799,16 @@ impl App {
             .filter(|item| running.home_state.ndi_media_tiles.contains(&item.id))
             .filter_map(|item| item.ndi_source().map(str::to_owned))
             .collect();
-        let offered: Vec<String> = running.home_state.ndi.inputs().cloned().collect();
+        let offered: Vec<String> = running
+            .home_state
+            .ndi
+            .inputs()
+            .filter(|source| {
+                !ndi_in::is_capture(source)
+                    || (capture_cards && running.home_state.visible_capture_cards.contains(source))
+            })
+            .cloned()
+            .collect();
         let previews = ndi_in::previews(previews, cards.then_some(offered.as_slice()));
         if std::mem::take(&mut running.home_state.ndi.look_again) {
             self.ndi.look_again();
@@ -5788,9 +5856,25 @@ impl App {
         }
         for source in &report.dropped {
             applog::event("ndi", &format!("no longer receiving {}", sp_model::ndi_short_name(source)));
+            if ndi_in::is_capture(source) {
+                if self.ndi_card_pictures.remove(source).is_some() {
+                    running.thumbs.forget(video_inputs::card_key(source), &mut running.egui_renderer);
+                }
+                for item in self.show.media().iter().filter(|item| item.ndi_source() == Some(source.as_str())) {
+                    self.ndi_media_thumbnails.remove(&item.id);
+                    running.thumbs.forget(item.id, &mut running.egui_renderer);
+                }
+                running.home_window.request_redraw();
+            }
         }
-        for (source, why) in &report.failed {
-            applog::event("capture", &format!("{} can't be opened: {why}", sp_model::ndi_short_name(source)));
+        for notice in &report.withdrawn {
+            running.home_state.notices.withdraw(notice);
+            running.home_window.request_redraw();
+        }
+        for notice in &report.failed {
+            applog::event("capture", notice);
+            running.home_state.notices.lasting_trouble(notice.clone());
+            running.home_window.request_redraw();
         }
         report
     }
@@ -5921,7 +6005,9 @@ impl App {
             for item in self.show.media().iter().filter(|item| item.ndi.is_some()) {
                 let view = &running.home_state.ndi;
                 if item.ndi_source().is_some_and(|source| view.is_stopped(source)) {
-                    self.ndi_media_thumbnails.remove(&item.id);
+                    if self.ndi_media_thumbnails.remove(&item.id).is_some() {
+                        running.home_window.request_redraw();
+                    }
                     continue;
                 }
                 let picture = item
@@ -5930,6 +6016,12 @@ impl App {
                         running.home_state.ndi_media_tiles.contains(&item.id) && view.media_reason(item).is_none()
                     })
                     .and_then(|source| self.ndi.thumbnail(source));
+                if picture.is_none()
+                    && item.ndi_source().is_some_and(ndi_in::is_capture)
+                    && self.ndi_media_thumbnails.remove(&item.id).is_some()
+                {
+                    running.home_window.request_redraw();
+                }
                 if let Some(new) = picture
                     && self.ndi_media_thumbnails.get(&item.id).is_none_or(|old| !old.same_as(&new))
                 {
@@ -7143,21 +7235,22 @@ impl App {
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
         let changed = reply.ok && !control::only_reads(args);
-        match self.audio_reply_due.take() {
-            // Its reply waits to hear whether the track it asked to play can be played, held
-            // while the window goes on (`answer_audio`), and the log says how it went then.
-            Some(track) => {
-                let (args, from) = (args.to_vec(), from.map(str::to_owned));
-                let send = move |reply: control::Reply| {
-                    log_command(&args, from.as_deref(), reply.ok);
-                    send(reply);
-                };
-                self.send_audio_reply(track, reply, wait_for_audio, send);
-            }
-            None => {
-                log_command(args, from, reply.ok);
+        let audio = self.audio_reply_due.take();
+        let capture = self.capture_reply_due.take();
+        if audio.is_some() || capture.is_some() {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            let send = move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
+            };
+            if let Some(track) = audio {
+                self.send_audio_reply(track, reply, wait_for_audio, send);
+            } else if let Some(capture) = capture {
+                self.hold_capture_reply(capture, reply, send);
             }
+        } else {
+            log_command(args, from, reply.ok);
+            send(reply);
         }
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
@@ -7357,9 +7450,11 @@ impl App {
             .chain(self.web_pages.iter().filter(|web| web.live).map(|web| (web.key.clone(), web.page.frames())))
             .collect();
         let ndi_media = self.live_ndi_media().map(str::to_owned);
+        let waiting_for =
+            ndi_media.as_deref().filter(|source| !ndi_in::is_capture(source) || self.capture_media_visible());
         let now = Instant::now();
         if let Some(running) = self.running.as_mut() {
-            self.ndi_media_wait.select(ndi_media.as_deref(), now, &mut running.home_state.notices);
+            self.ndi_media_wait.select(waiting_for, now, &mut running.home_state.notices);
         }
         self.sync_ndi();
         if let Some(running) = self.running.as_mut() {
@@ -13864,6 +13959,7 @@ impl App {
                             .map(|texture| (texture, false)),
                         // Still being read: a plain dark tile until it is there (the window is
                         // woken then), rather than asking to be drawn again and again.
+                        None if item.ndi_source().is_some_and(ndi_in::is_capture) => None,
                         None if item.ndi.is_some() => thumbs
                             .kept(item.id)
                             .or_else(|| thumbs.waiting(gpu, egui_renderer).map(|texture| (texture, false))),
@@ -15947,6 +16043,7 @@ impl App {
         // A reply held for a track asked to play is sent now, with what is known, rather than
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
         self.answer_audio(true);
+        self.answer_capture(true);
         // Every file handed to the library's writer is written before the app goes (a big import
         // on a slow disk can take minutes), here in the event loop, so the window still answers.
         // Said once, after a moment. A settings change since the quit began is handed over too.
@@ -16345,7 +16442,7 @@ impl ApplicationHandler<AppEvent> for App {
                 let Some(incoming) = self.hold_wait(incoming) else { return };
                 let control::Incoming { request, reply } = incoming;
                 // When the command was carried out, for a reply held after it and sent later (a
-                // track asked to play): the timing a tester may ask for says the hold apart
+                // track or camera asked to play): the timing a tester may ask for says the hold apart
                 // (`cli_timing`). Unset while the command runs, so a reply sent then is no held one.
                 let carried = std::rc::Rc::new(std::cell::Cell::new(None));
                 let held_from = std::rc::Rc::clone(&carried);
@@ -17248,6 +17345,7 @@ impl ApplicationHandler<AppEvent> for App {
         let waiting_at = self.answer_waiting();
         // Replies held for a track asked to play: sent once it is heard or can't be played.
         let audio_replies_at = self.answer_audio(false);
+        let capture_replies_at = self.answer_capture(false);
         // Remote Control: what Settings asked, the state for pages (when something has happened,
         // at most twenty times a second, only while one is connected) and the slides they asked
         // to see.
@@ -17295,6 +17393,7 @@ impl ApplicationHandler<AppEvent> for App {
             (folders_at, "media folders"),
             (waiting_at, "status waits"),
             (audio_replies_at, "audio replies"),
+            (capture_replies_at, "camera replies"),
             (remote_at, "Remote Control"),
             (mirror_at, "phone screens"),
             (looked_at, "the displays"),
@@ -17642,6 +17741,7 @@ fn main() -> ExitCode {
     sp_video::web::log_rule_failures_with(|message| applog::problem("web", message));
     #[cfg(windows)]
     if !options.list_displays {
+        sp_capture::log_errors_with(|message| applog::event("capture", message));
         let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
         sp_video::web::prepare_windows(bible_store::data_dir(), quiet, |message| applog::event("web", message));
     }
@@ -18008,6 +18108,8 @@ fn main() -> ExitCode {
         waiting: Vec::new(),
         held_audio: Vec::new(),
         audio_reply_due: None,
+        held_capture: Vec::new(),
+        capture_reply_due: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,
@@ -18191,6 +18293,51 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_media_visibility_requires_a_program_preview_or_audience_output() {
+        use super::{HomeState, capture_media_visible, props::TestPattern, screens};
+
+        let screen = screens::Screen::new("Room".into(), screens::Output::Window);
+        let id = screen.id;
+        let mut state = HomeState { screens: vec![screen], preview_painted: false, ..HomeState::default() };
+        let visible =
+            |state: &HomeState, home_visible, active| capture_media_visible(true, state, home_visible, |_| active);
+
+        assert!(!visible(&state, true, false), "Program preview hasn't been painted");
+        assert!(visible(&state, false, true), "audience output works with the operator window hidden");
+        state.preview_painted = true;
+        assert!(visible(&state, true, false), "visible Program preview works with no active output");
+        assert!(!visible(&state, false, false), "covered or minimised operator window and no active output");
+        assert!(!capture_media_visible(false, &state, true, |_| true), "audience switched off");
+        state.test_pattern = Some(TestPattern::Grid);
+        assert!(!visible(&state, true, true), "test pattern replaces the Media layer");
+        state.test_pattern = None;
+
+        state.preview_stage = true;
+        assert!(!visible(&state, true, false), "Stage preview does not show the Media layer");
+        state.preview_stage = false;
+        state.preview_screen = Some(id);
+        assert!(visible(&state, true, false), "Program preview follows the selected screen's layers");
+        state.screens[0].look.media = false;
+        assert!(!visible(&state, true, true), "Media layer hidden");
+        state.screens[0].look.media = true;
+        state.screens[0].look.see_through = Some(screens::Alpha::Straight);
+        assert!(!visible(&state, true, true), "see-through screen leaves out media");
+        state.screens[0].look.see_through = None;
+        state.screens[0].look.key_of = Some(sp_model::Uuid::new_v4());
+        assert!(!visible(&state, true, true), "key output leaves out media");
+        state.screens[0].look.key_of = None;
+
+        state.screens[0].on = false;
+        assert!(!visible(&state, false, true), "a switched-off output doesn't count");
+        state.screens[0].on = true;
+        state.screens[0].output = screens::Output::Off;
+        assert!(!visible(&state, false, true), "a screen with nowhere to go doesn't count");
+        state.screens[0].output = screens::Output::Window;
+        state.screens[0].kind = screens::Kind::Stage;
+        assert!(!visible(&state, false, true), "a Stage output doesn't show the Media layer");
+    }
+
     #[test]
     fn slide_box_video_lends_planes_and_keeps_alpha_rows() {
         assert_box_video_formats("slide-box", super::open_slide_box_video);

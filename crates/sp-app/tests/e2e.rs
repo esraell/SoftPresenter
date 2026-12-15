@@ -3234,7 +3234,8 @@ fn a_followed_folders_new_mp4_held_up_leaves_the_mp4_playing_going_round() {
 /// moving pattern, thirty times a second): its tile, set in the bin's file, is shown on the
 /// Media layer; its pictures reach the screen's window, and the log says how long they take
 /// from being taken; taken out, it can't be shown and says why; plugged in again, it shows by
-/// itself. No real camera is listed or opened: a test copy opens none.
+/// itself. An opening failure leaves it selected and its notice goes away when it works again.
+/// No real camera is listed or opened: a test copy opens none.
 #[test]
 fn a_capture_device_shows_is_timed_goes_missing_and_comes_back() {
     let Some(run) = Run::new("a_capture_device_shows_is_timed_goes_missing_and_comes_back") else { return };
@@ -3297,8 +3298,49 @@ fn a_capture_device_shows_is_timed_goes_missing_and_comes_back() {
     let from = run.log().len();
     wait_for_log(&run, from.saturating_sub(400), "receiving Pretend Capture", Duration::from_secs(15));
     copy.ok(&["clear", "media"]);
+    let in_use = says.join("Pretend Capture.in-use");
+    std::fs::write(&in_use, "").expect("another app holds the camera");
+    let retrying = "It stays on the screens and SoftPresenter keeps trying.";
+    copy.refused(&["media", "show", "Pretend Capture"], retrying);
+    assert_eq!(copy.status()["media"], "Pretend Capture", "the failed camera stays selected");
+    let wait_for_failure_notice = |present| {
+        let began = Instant::now();
+        while copy.ok(&["notices"]).data.to_string().contains(retrying) != present {
+            assert!(
+                began.elapsed() < Duration::from_secs(15),
+                "expected failure notice present: {present}{}",
+                run.context()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait_for_failure_notice(true);
+    std::fs::remove_file(in_use).expect("the other app released the camera");
+    wait_for_failure_notice(false);
+    copy.ok(&["clear", "media"]);
     let quitted = copy.quit();
     quitted.assert_clean(&run);
+}
+
+#[test]
+fn media_show_selects_a_camera_with_the_audience_off() {
+    let Some(run) = Run::new("media_show_selects_a_camera_with_the_audience_off") else { return };
+    let devices = run.data.join("pretend-capture");
+    std::fs::create_dir_all(&devices).expect("the made-up device's folder");
+    std::fs::write(devices.join("Quiet Camera.no-signal"), "").expect("the camera sends no pictures");
+    let source = sp_model::capture_source("usb", "Quiet Camera", "pretend:Quiet Camera");
+    let saved = serde_json::json!({
+        "entries": [],
+        "ndi": [{"id": sp_model::Uuid::new_v4(), "position": 0, "source": source}]
+    });
+    std::fs::write(run.data.join("media.json"), saved.to_string()).expect("the bin's file");
+
+    let copy = run.start(&[("SOFTPRESENTER_PRETEND_CAPTURE", "Quiet Camera")]);
+    copy.ok(&["audience", "off"]);
+    let reply = copy.ok(&["media", "show", "Quiet Camera"]);
+    assert_eq!(reply.text, "Showing Quiet Camera.", "the command does not wait for a picture");
+    assert_eq!(copy.status()["media"], "Quiet Camera", "the camera was selected on the Media layer");
+    copy.quit().assert_clean(&run);
 }
 
 #[test]
