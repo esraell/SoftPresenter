@@ -101,15 +101,15 @@ pub struct Reply {
 
 impl Reply {
     pub(crate) fn done(text: impl Into<String>) -> Reply {
-        Reply { ok: true, text: text.into(), ..Reply::default() }
+        Reply { ok: true, text: text.into(), data: serde_json::Value::Null }
     }
 
     pub(crate) fn with(text: impl Into<String>, data: serde_json::Value) -> Reply {
-        Reply { ok: true, text: text.into(), data, ..Reply::default() }
+        Reply { ok: true, text: text.into(), data }
     }
 
     pub(crate) fn failed(text: impl Into<String>) -> Reply {
-        Reply { text: text.into(), ..Reply::default() }
+        Reply { ok: false, text: text.into(), data: serde_json::Value::Null }
     }
 }
 
@@ -1903,10 +1903,10 @@ fn job_reply(job: u64, kept: Option<&Option<Result<String, String>>>, run: &str)
         None => serde_json::json!({"job": job, "run": run}),
     };
     match kept {
-        None => Reply { data: facts(None), ..Reply::failed(format!("There is no job {job}.")) },
+        None => Reply { ok: false, text: format!("There is no job {job}."), data: facts(None) },
         Some(None) => Reply::with(format!("Job {job} is still going."), facts(Some(false))),
         Some(Some(Ok(said))) => Reply::with(said.clone(), facts(Some(true))),
-        Some(Some(Err(problem))) => Reply { data: facts(Some(true)), ..Reply::failed(problem.clone()) },
+        Some(Some(Err(problem))) => Reply { ok: false, text: problem.clone(), data: facts(Some(true)) },
     }
 }
 
