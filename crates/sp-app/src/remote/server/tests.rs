@@ -1102,6 +1102,68 @@ fn hosts_are_the_connections_own_address() {
     assert!(host_allowed("[fe80::1]:4316", v6));
 }
 
+#[test]
+fn on_443_a_host_may_leave_the_port_out() {
+    let https: SocketAddr = "192.168.1.5:443".parse().unwrap();
+    assert!(host_allowed("192.168.1.5", https));
+    assert!(host_allowed("192.168.1.5:443", https));
+    assert!(!host_allowed("192.168.1.5:4316", https));
+    assert!(host_is("k7q2m9.r.example.com", "k7q2m9.r.example.com", 443));
+    assert!(host_is("k7q2m9.r.example.com:443", "k7q2m9.r.example.com", 443));
+    assert!(!host_is("k7q2m9.r.example.com", "k7q2m9.r.example.com", 4316), "the port, off 443");
+    assert!(!host_is("other.r.example.com", "k7q2m9.r.example.com", 443), "a sibling name");
+}
+
+/// The public name: its certificate for that name alone (the one made here for anything else,
+/// with the same key), its Host let in only while it is held, and a sibling name refused.
+#[test]
+fn the_public_name_gets_its_certificate_and_is_let_in_and_a_sibling_isnt() {
+    const NAME: &str = "k7q2m9.r.example.com";
+    let test = start_test("public-name");
+    let token = test.token();
+    let cookie = format!("{COOKIE}={token}");
+    let key = rcgen::KeyPair::try_from(std::fs::read(test.folder.join("key.der")).unwrap().as_slice()).unwrap();
+    let (pem, ca) = crate::remote::name::test_chain(&key, &[NAME], -1, 90);
+    let certs = test.shared.certs().expect("started").clone();
+    let host_at = |host: &str| format!("{host}:{}", test.port);
+    let get_at =
+        |host: &str| test.runtime.block_on(test.http("GET", "/", &[("Host", host), ("Cookie", &cookie)], b"")).status;
+    // Not held yet: the name is another name.
+    assert_eq!(get_at(&host_at(NAME)), 421);
+    certs.set_public(Some(Arc::new(crate::remote::name::check(pem.as_bytes(), certs.key()).expect("checked"))));
+    assert_eq!(get_at(&host_at(NAME)), 200);
+    assert_eq!(get_at(&host_at("other.r.example.com")), 421, "a sibling name");
+    assert_eq!(get_at(&host_at(&format!("x.{NAME}"))), 421);
+    // What each name is presented: the public chain for the name only; both for one key.
+    let presented = |name: &str, trusted: &rustls::pki_types::CertificateDer<'static>| {
+        test.runtime.block_on(async {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(trusted.clone()).unwrap();
+            let config =
+                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
+            let tcp = TcpStream::connect(("127.0.0.1", test.port)).await.unwrap();
+            let name = rustls::pki_types::ServerName::try_from(name).unwrap().to_owned();
+            let stream = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.ok()?;
+            stream.get_ref().1.peer_certificates().map(|chain| chain[0].clone())
+        })
+    };
+    let public = presented(NAME, &ca).expect("the name is presented the public chain");
+    let own = presented("localhost", &test.cert.chain[0]).expect("localhost, the one made here");
+    assert_eq!(own.as_ref(), test.cert.chain[0].as_ref());
+    assert!(presented("other.r.example.com", &ca).is_none(), "another name: not the public chain");
+    let spki = |der: &rustls::pki_types::CertificateDer<'static>| {
+        webpki::EndEntityCert::try_from(der).unwrap().subject_public_key_info().as_ref().to_vec()
+    };
+    assert_eq!(spki(&public), spki(&own), "one key");
+    // Released: the name is refused again.
+    certs.set_public(None);
+    assert_eq!(get_at(&host_at(NAME)), 421);
+}
+
 /// A six-figure code that isn't `code`.
 fn another_code(code: &str) -> String {
     let last = code.as_bytes()[code.len() - 1] - b'0';

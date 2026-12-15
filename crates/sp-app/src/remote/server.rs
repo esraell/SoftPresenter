@@ -427,6 +427,10 @@ pub struct Shared {
     /// The room's code drawn at the computer, if one is: a phone that opens its address while
     /// nothing is on the audience screens is remembered as the room phone.
     room: Mutex<Option<auth::RoomCode>>,
+    /// The certificates the server presents (set as it starts): the one made here, and the
+    /// public one for this computer's public name while one is held (`name`), whose name is
+    /// answered as a Host too.
+    certs: OnceLock<Arc<super::name::Certs>>,
 }
 
 impl Shared {
@@ -462,6 +466,7 @@ impl Shared {
             language: AtomicU8::new(0),
             pairing: Mutex::new(None),
             room: Mutex::new(None),
+            certs: OnceLock::new(),
         }))
     }
 
@@ -569,6 +574,11 @@ impl Shared {
         if let Ok(mut slot) = self.local_name.lock() {
             *slot = name.map(|name| name.to_ascii_lowercase());
         }
+    }
+
+    /// The certificates the server presents, once it has started.
+    pub fn certs(&self) -> Option<&Arc<super::name::Certs>> {
+        self.certs.get()
     }
 
     /// Wrong passwords and pairing codes in the last hour (the guard counts them together), for
@@ -863,7 +873,8 @@ impl Drop for Running {
 
 /// Starts listening (at once, so a port in use is said now) and serving on a thread of its own.
 pub fn start(config: Config, shared: Arc<Shared>) -> Result<Running, String> {
-    if (1..1024).contains(&config.port) {
+    // 443 only as a Room box's own choice (`remote::ROOM_PORT`), never typed.
+    if (1..1024).contains(&config.port) && config.port != HTTPS_PORT {
         return Err("Choose a port from 1024 up.".to_owned());
     }
     let listener = std::net::TcpListener::bind((config.bind, config.port)).map_err(|e| match e.kind() {
@@ -872,7 +883,9 @@ pub fn start(config: Config, shared: Arc<Shared>) -> Result<Running, String> {
     })?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
-    let tls = tls_config(&config.cert)?;
+    let certs = Arc::new(super::name::Certs::new(&config.cert)?);
+    let tls = tls_config(certs.clone())?;
+    let _ = shared.certs.set(certs);
     let (stop_tx, stop_rx) = oneshot::channel();
     let serving = shared.clone();
     let thread = std::thread::Builder::new()
@@ -899,14 +912,14 @@ pub fn start(config: Config, shared: Arc<Shared>) -> Result<Running, String> {
     Ok(Running { stop: Some(stop_tx), thread: Some(thread), shared, local })
 }
 
-/// TLS 1.2 and 1.3 as rustls has them (ring), HTTP/1.1 only.
-fn tls_config(cert: &super::cert::Cert) -> Result<Arc<rustls::ServerConfig>, String> {
+/// TLS 1.2 and 1.3 as rustls has them (ring), HTTP/1.1 only, with the certificate chosen by
+/// the name asked for (`name::Certs`).
+fn tls_config(certs: Arc<super::name::Certs>) -> Result<Arc<rustls::ServerConfig>, String> {
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .with_no_client_auth()
-        .with_single_cert(cert.chain.clone(), cert.key.clone_key())
-        .map_err(|e| format!("The certificate can't be used: {e}"))?;
+        .with_cert_resolver(certs);
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
@@ -1051,10 +1064,11 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         return Err(Box::new(plain(StatusCode::INTERNAL_SERVER_ERROR, "", "Something went wrong.")));
     };
     let host = parts.headers.get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let port = conn.local.port();
     let named = shared.local_name.lock().ok().and_then(|name| name.clone());
-    if !host_allowed(host, conn.local)
-        && !named.is_some_and(|name| host.eq_ignore_ascii_case(&format!("{name}:{}", conn.local.port())))
-    {
+    // The public name, only while a certificate for it is held.
+    let public = shared.certs().and_then(|certs| certs.public()).map(|public| public.about.name.clone());
+    if !host_allowed(host, conn.local) && ![named, public].iter().flatten().any(|name| host_is(host, name, port)) {
         return Err(Box::new(plain(
             StatusCode::MISDIRECTED_REQUEST,
             "",
@@ -1069,7 +1083,13 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
             "This address isn't one SoftPresenter serves.",
         )));
     }
+    // On 443 a browser leaves the port out of Host and Origin: kept so, the Origin check and the
+    // page's policy compare like with like.
     let host = host.to_ascii_lowercase();
+    let host = match host.strip_suffix(":443") {
+        Some(bare) if port == HTTPS_PORT => bare.to_owned(),
+        _ => host,
+    };
     let ip = conn.peer.ip();
     let device = cookie(parts).and_then(|token| {
         let store = shared.store.lock().ok()?;
@@ -1106,8 +1126,8 @@ pub fn local_network(ip: IpAddr) -> bool {
     }
 }
 
-/// Whether a `Host` is the address a connection came in on, with the server's port: the
-/// address as figures (IPv6 in brackets), or `localhost` on this computer.
+/// Whether a `Host` is the address a connection came in on, with the server's port (none needed
+/// on 443): the address as figures (IPv6 in brackets), or `localhost` on this computer.
 pub(super) fn host_allowed(host: &str, local: SocketAddr) -> bool {
     let port = local.port();
     let ip = match local.ip() {
@@ -1115,10 +1135,19 @@ pub(super) fn host_allowed(host: &str, local: SocketAddr) -> bool {
         v4 => v4,
     };
     let figures = match ip {
-        IpAddr::V4(v4) => format!("{v4}:{port}"),
-        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
     };
-    host.eq_ignore_ascii_case(&figures) || (ip.is_loopback() && host.eq_ignore_ascii_case(&format!("localhost:{port}")))
+    host_is(host, &figures, port) || (ip.is_loopback() && host_is(host, "localhost", port))
+}
+
+/// The port HTTPS needs no number for: on it, a Host may leave the port out.
+pub const HTTPS_PORT: u16 = 443;
+
+/// Whether a `Host` is `name` at `port`: `name:port`, or on 443 also `name` alone, as browsers
+/// send it.
+pub(super) fn host_is(host: &str, name: &str, port: u16) -> bool {
+    host.eq_ignore_ascii_case(&format!("{name}:{port}")) || (port == HTTPS_PORT && host.eq_ignore_ascii_case(name))
 }
 
 /// Whether a request's `Origin` is this server's own page.

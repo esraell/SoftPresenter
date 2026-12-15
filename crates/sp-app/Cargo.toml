@@ -59,6 +59,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 ring = "0.17"
+# A public certificate for a Room box's own name (src/remote/name.rs): its dates read with the
+# DER reader rcgen already uses, its name checked with the certificate checker rustls already
+# uses. Both already in Cargo.lock at these versions (the owner's yes, 15 Dec 2026).
+yasna = { version = "0.6.0", default-features = false, features = ["std", "time"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["std"] }
 # The QR code on SoftPresenter Room's waiting screen (src/room_screen.rs): the address a phone
 # opens to join the room. Project Nayuki's QR Code generator, MIT licence, with no crates of its
 # own (docs/licences/room-screen.md).
