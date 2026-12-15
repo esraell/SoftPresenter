@@ -11,6 +11,10 @@
 //!
 //! A page loses its privilege when it goes outside. From then on, the connections it opened to
 //! local destinations carry nothing more in either direction, and they close.
+//!
+//! A plain HTTP request is one exchange: its header and body (by its Content-Length, or its
+//! chunks) go to the destination it names, and a second request on the same connection is
+//! never sent there; the connection closes instead, and the browser asks again on a new one.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -291,7 +295,9 @@ impl State {
         } else {
             client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
         }
-        self.relay(&client, &upstream, &bytes[end..], request.forward.is_some() && !request.upgrade, reach);
+        // A plain HTTP request ends with its body; a CONNECT or WebSocket tunnel carries anything.
+        let one_request = (request.forward.is_some() && !request.upgrade).then_some(request.body);
+        self.relay(&client, &upstream, &bytes[end..], one_request, reach);
         Ok(())
     }
 
@@ -418,7 +424,7 @@ impl State {
         (self.log)(&format!("refused a web page's connection to {host}: local address"));
     }
 
-    fn relay(&self, client: &TcpStream, upstream: &TcpStream, prefix: &[u8], http: bool, reach: Reach) {
+    fn relay(&self, client: &TcpStream, upstream: &TcpStream, prefix: &[u8], one_request: Option<Body>, reach: Reach) {
         let active = Mutex::new(self.now());
         let close = || {
             let _ = client.shutdown(Shutdown::Both);
@@ -426,7 +432,8 @@ impl State {
         };
         thread::scope(|scope| {
             let upload = thread::Builder::new().name("web proxy upload".into()).spawn_scoped(scope, || {
-                if self.copy(client, upstream, prefix, &active, reach).is_ok() && http {
+                let end = one_request.map(BodyEnd::new);
+                if self.copy(client, upstream, prefix, &active, reach, end).is_ok() && one_request.is_some() {
                     // An HTTP client can finish sending its request and still read the reply.
                     let _ = upstream.shutdown(Shutdown::Write);
                 } else {
@@ -434,7 +441,7 @@ impl State {
                 }
             });
             if upload.is_ok() {
-                let _ = self.copy(upstream, client, &[], &active, reach);
+                let _ = self.copy(upstream, client, &[], &active, reach, None);
             }
             close();
         });
@@ -447,18 +454,38 @@ impl State {
         prefix: &[u8],
         active: &Mutex<Instant>,
         reach: Reach,
+        mut end: Option<BodyEnd>,
     ) -> io::Result<()> {
-        self.forward(to, prefix, active, reach)?;
+        self.pass(to, prefix, active, reach, &mut end)?;
         let mut buffer = [0; 16 * 1024];
         while self.relay_active(active, reach) {
             match from.read(&mut buffer) {
                 Ok(0) => return Ok(()),
-                Ok(count) => self.forward(to, &buffer[..count], active, reach)?,
+                Ok(count) => self.pass(to, &buffer[..count], active, reach, &mut end)?,
                 Err(error) if retry(&error) => {}
                 Err(error) => return Err(error),
             }
         }
         Err(io::ErrorKind::TimedOut.into())
+    }
+
+    /// Forwards what may go on: everything, or for a plain HTTP request its body and nothing
+    /// after it (a byte more is a second request, and ends the connection).
+    fn pass(
+        &self,
+        to: &TcpStream,
+        bytes: &[u8],
+        active: &Mutex<Instant>,
+        reach: Reach,
+        end: &mut Option<BodyEnd>,
+    ) -> io::Result<()> {
+        let Some(end) = end else { return self.forward(to, bytes, active, reach) };
+        let body = end.take(bytes).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed chunks"))?;
+        self.forward(to, &bytes[..body], active, reach)?;
+        if body < bytes.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "a second request on one connection"));
+        }
+        Ok(())
     }
 
     /// Writes only while the page may still reach the destination: every write asks again.
@@ -525,11 +552,94 @@ fn reject(mut client: TcpStream, status: &str, body: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// How a request's body ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Body {
+    Length(u64),
+    Chunked,
+}
+
+/// Follows a request body as it passes, to find where it ends.
+#[derive(Clone, Copy, Debug)]
+enum BodyEnd {
+    Length(u64),
+    /// A chunk's size line: the size so far, how many digits it has, and whether an extension
+    /// (after `;`) has begun.
+    Size(u64, u8, bool),
+    SizeLf(u64),
+    Data(u64),
+    DataCr,
+    DataLf,
+    /// A trailer line, and whether it is empty so far (the empty one ends the body).
+    Trailer(bool),
+    TrailerLf(bool),
+    Done,
+}
+
+impl BodyEnd {
+    fn new(body: Body) -> Self {
+        match body {
+            Body::Length(0) => Self::Done,
+            Body::Length(length) => Self::Length(length),
+            Body::Chunked => Self::Size(0, 0, false),
+        }
+    }
+
+    /// How many of these bytes belong to the body (the rest come after it), or `None` when the
+    /// chunks are malformed.
+    fn take(&mut self, bytes: &[u8]) -> Option<usize> {
+        let mut at = 0;
+        while at < bytes.len() {
+            let byte = bytes[at];
+            let available = (bytes.len() - at) as u64;
+            *self = match *self {
+                Self::Done => return Some(at),
+                Self::Length(left) => {
+                    let taken = left.min(available);
+                    at += taken as usize;
+                    *self = if taken == left { Self::Done } else { Self::Length(left - taken) };
+                    continue;
+                }
+                Self::Data(left) => {
+                    let taken = left.min(available);
+                    at += taken as usize;
+                    *self = if taken == left { Self::DataCr } else { Self::Data(left - taken) };
+                    continue;
+                }
+                Self::Size(size, digits, false) if byte.is_ascii_hexdigit() => {
+                    let digit = u64::from((byte as char).to_digit(16)?);
+                    if digits == 15 {
+                        return None;
+                    }
+                    Self::Size((size << 4) | digit, digits + 1, false)
+                }
+                Self::Size(size, digits, _) if byte == b'\r' && digits > 0 => Self::SizeLf(size),
+                Self::Size(size, digits, _) if byte == b';' && digits > 0 => Self::Size(size, digits, true),
+                Self::Size(size, digits, true) if !byte.is_ascii_control() || byte == b'\t' => {
+                    Self::Size(size, digits, true)
+                }
+                Self::SizeLf(0) if byte == b'\n' => Self::Trailer(true),
+                Self::SizeLf(size) if byte == b'\n' => Self::Data(size),
+                Self::DataCr if byte == b'\r' => Self::DataLf,
+                Self::DataLf if byte == b'\n' => Self::Size(0, 0, false),
+                Self::Trailer(empty) if byte == b'\r' => Self::TrailerLf(empty),
+                Self::Trailer(_) if !byte.is_ascii_control() || byte == b'\t' => Self::Trailer(false),
+                Self::TrailerLf(true) if byte == b'\n' => Self::Done,
+                Self::TrailerLf(false) if byte == b'\n' => Self::Trailer(true),
+                _ => return None,
+            };
+            at += 1;
+        }
+        Some(at)
+    }
+}
+
 struct Request<'a> {
     host: &'a str,
     port: u16,
     forward: Option<Vec<u8>>,
     upgrade: bool,
+    body: Body,
 }
 
 impl<'a> Request<'a> {
@@ -560,6 +670,8 @@ impl<'a> Request<'a> {
         let mut headers = Vec::new();
         let mut upgrade = false;
         let mut connection_upgrade = false;
+        let mut length = None;
+        let mut chunked = false;
         while lines.peek().is_some() {
             let line = next_line(&mut lines)?;
             let colon = line.iter().position(|&byte| byte == b':')?;
@@ -579,10 +691,33 @@ impl<'a> Request<'a> {
                 continue;
             }
             upgrade |= name.eq_ignore_ascii_case(b"Upgrade") && !value.trim_ascii().is_empty();
+            if name.eq_ignore_ascii_case(b"Content-Length") {
+                let value = std::str::from_utf8(value.trim_ascii()).ok()?;
+                if value.is_empty() || !value.bytes().all(|digit| digit.is_ascii_digit()) {
+                    return None;
+                }
+                let value = value.parse::<u64>().ok()?;
+                if length.replace(value).is_some_and(|before| before != value) {
+                    return None;
+                }
+            }
+            if name.eq_ignore_ascii_case(b"Transfer-Encoding") {
+                // Chunks are all a browser sends; anything else can't be followed to its end.
+                if chunked || !value.trim_ascii().eq_ignore_ascii_case(b"chunked") {
+                    return None;
+                }
+                chunked = true;
+            }
             headers.extend_from_slice(line);
             headers.extend_from_slice(b"\r\n");
         }
         let upgrade = upgrade && connection_upgrade;
+        let body = match (length, chunked) {
+            // Both at once can be read two ways, so neither is taken.
+            (Some(_), true) => return None,
+            (_, true) => Body::Chunked,
+            (length, false) => Body::Length(length.unwrap_or(0)),
+        };
         let forward = (method != "CONNECT").then(|| {
             let slash = if path.starts_with('/') { "" } else { "/" };
             let mut out = format!("{method} {slash}{path} {version}\r\nHost: {authority}\r\n").into_bytes();
@@ -590,7 +725,7 @@ impl<'a> Request<'a> {
             out.extend_from_slice(if upgrade { b"Connection: Upgrade\r\n\r\n" } else { b"Connection: close\r\n\r\n" });
             out
         });
-        Some(Self { host, port, forward, upgrade })
+        Some(Self { host, port, forward, upgrade, body })
     }
 }
 
@@ -943,6 +1078,75 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_request_is_one_exchange() {
+        let (_, proxy) = proxy(Opening::Local);
+        let destination = listener();
+        let authority = format!("127.0.0.1:{}", port(&destination));
+        let mut stream = client(&proxy);
+        send(&mut stream, &format!("POST http://{authority}/one HTTP/1.1\r\nContent-Length: 5\r\n\r\nhel"));
+        let mut upstream = BufReader::new(accept(&destination));
+        assert_eq!(
+            header(&mut upstream),
+            format!("POST /one HTTP/1.1\r\nHost: {authority}\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
+        );
+        send(&mut stream, "lo");
+        let mut body = [0; 5];
+        upstream.read_exact(&mut body).unwrap();
+        assert_eq!(&body, b"hello");
+        // The destination answers and keeps the connection open, as a server may.
+        send(&mut upstream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        assert_eq!(header(&mut stream), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n");
+        let mut answer = [0; 2];
+        stream.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"ok");
+        // A second request on the connection, for another site, never reaches this one: the
+        // connection ends.
+        send(&mut stream, "GET http://captions.example/two HTTP/1.1\r\n\r\n");
+        let mut rest = Vec::new();
+        upstream.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty(), "{:?}", String::from_utf8_lossy(&rest));
+        stream.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty(), "{:?}", String::from_utf8_lossy(&rest));
+    }
+
+    #[test]
+    fn chunks_go_to_their_end_and_no_further() {
+        let (_, proxy) = proxy(Opening::Local);
+        let destination = listener();
+        let authority = format!("127.0.0.1:{}", port(&destination));
+        let chunks = "5;name=value\r\nhello\r\n0\r\nTrailer: kept\r\n\r\n";
+        let mut stream = client(&proxy);
+        send(
+            &mut stream,
+            &format!("POST http://{authority}/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}GET /two HTTP/1.1\r\n\r\n"),
+        );
+        let mut upstream = BufReader::new(accept(&destination));
+        header(&mut upstream);
+        let mut rest = String::new();
+        upstream.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, chunks);
+    }
+
+    #[test]
+    fn a_body_ends_where_its_framing_says() {
+        let chunked = b"4\r\nwiki\r\n5;ext\r\npedia\r\n0\r\nExpires: never\r\n\r\n";
+        let followed = [chunked.as_slice(), b"GET"].concat();
+        assert_eq!(BodyEnd::new(Body::Chunked).take(&followed), Some(chunked.len()));
+        // Byte by byte, the same end.
+        let mut end = BodyEnd::new(Body::Chunked);
+        let taken: usize = chunked.iter().map(|byte| end.take(&[*byte]).unwrap()).sum();
+        assert_eq!(taken, chunked.len());
+        assert_eq!(end.take(b"G"), Some(0));
+        assert_eq!(BodyEnd::new(Body::Length(3)).take(b"abcdef"), Some(3));
+        assert_eq!(BodyEnd::new(Body::Length(0)).take(b"x"), Some(0));
+        let mut end = BodyEnd::new(Body::Length(4));
+        assert_eq!((end.take(b"ab"), end.take(b"cdef")), (Some(2), Some(2)));
+        for malformed in [&b"x\r\n"[..], b"\r\n", b"5\n", b"5\r\nhelloX", b"1000000000000000\r\n"] {
+            assert_eq!(BodyEnd::new(Body::Chunked).take(malformed), None, "{malformed:?}");
+        }
+    }
+
+    #[test]
     fn next_connection_observes_changed_privilege() {
         let (privilege, proxy) = proxy(Opening::Local);
         let destination = listener();
@@ -973,6 +1177,10 @@ mod tests {
             "GET http://127.0.0.1/ HTTP/1.1\r\nwrong header\r\n\r\n",
             "GET /captions HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
             "GET ftp://127.0.0.1/captions HTTP/1.1\r\n\r\n",
+            "POST http://127.0.0.1/ HTTP/1.1\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "POST http://127.0.0.1/ HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\n",
+            "POST http://127.0.0.1/ HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
+            "POST http://127.0.0.1/ HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
             &oversized,
         ] {
             let mut stream = client(&proxy);
