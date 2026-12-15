@@ -23,7 +23,7 @@ pub mod policy;
 pub mod server;
 pub mod state;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -55,6 +55,13 @@ pub enum ToApp {
     },
     /// A page connected or went.
     Pages,
+}
+
+struct ThumbRequest {
+    slide: Uuid,
+    version: Option<Uuid>,
+    look: String,
+    reply: oneshot::Sender<server::Thumbed>,
 }
 
 /// The server's way to the app: each request wakes the event loop.
@@ -197,7 +204,8 @@ pub struct Remote {
     password_said: Arc<Mutex<Option<Result<String, String>>>>,
     hashing: bool,
     /// Slides waiting to be drawn for pages, a few at a time.
-    pub(crate) thumbs_waiting: VecDeque<(Uuid, Option<Uuid>, String, oneshot::Sender<server::Thumbed>)>,
+    thumbs_waiting: VecDeque<ThumbRequest>,
+    thumbs_reading: Vec<(ThumbRequest, HashSet<String>)>,
     /// When the state was last published, and its seldom-changing parts.
     pub(crate) published: Option<Instant>,
     pub(crate) published_slow: Option<Instant>,
@@ -269,6 +277,7 @@ impl Remote {
             password_said: Arc::default(),
             hashing: false,
             thumbs_waiting: VecDeque::new(),
+            thumbs_reading: Vec::new(),
             published: None,
             published_slow: None,
             stirred: false,
@@ -1310,10 +1319,11 @@ impl crate::App {
                 }
             }
             ToApp::Thumb { slide, version, look, reply } => {
-                if self.remote.thumbs_waiting.len() >= MOST_WAITING_THUMBS {
+                self.remote.thumbs_reading.retain(|(request, _)| !request.reply.is_closed());
+                if self.remote.thumbs_waiting.len() + self.remote.thumbs_reading.len() >= MOST_WAITING_THUMBS {
                     let _ = reply.send(server::Thumbed::Missing);
                 } else {
-                    self.remote.thumbs_waiting.push_back((slide, version, look, reply));
+                    self.remote.thumbs_waiting.push_back(ThumbRequest { slide, version, look, reply });
                 }
             }
             ToApp::Refresh { reply } => {

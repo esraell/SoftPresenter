@@ -409,12 +409,10 @@ impl crate::App {
         let mut video = None;
         let asked = Instant::now();
         if crate::media::is_video(&item.path) {
-            // Its still stands in until the video's first picture comes. On a Mac, with none
-            // read yet, black does (the layer is drawn on black): otherwise the window, drawing
-            // its preview, would read the video's still itself, on its own thread, and the media
-            // bin's readers have none because reading the file is held up (as macOS holds it
-            // while its question about the Documents folder goes unanswered), which would hold
-            // the window too. Elsewhere the still is read for the screens as it was.
+            // Its still stands in until the video's first picture comes. On a Mac, use black
+            // if the media bin has no still yet, as when macOS is waiting for permission to
+            // read Documents. On other systems, the preview and the screens can ask their
+            // picture loaders for a still when the bin has none.
             let still = self.bin_pictures.small(item.id).cloned().or_else(|| {
                 cfg!(target_os = "macos").then(|| sp_render::Picture::from_rgba(1, 1, vec![0, 0, 0, 255])).flatten()
             });

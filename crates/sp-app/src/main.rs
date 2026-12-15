@@ -903,6 +903,8 @@ enum AppEvent {
     BibleRead,
     /// A media bin picture was read on a thread of its own.
     MediaRead,
+    /// A picture or video still used in a slide finished reading on the picture loader.
+    SlidePictureRead(String),
     /// The followed folders were looked at on a thread of their own.
     FoldersRead,
     /// The library was tidied on its own thread: what to tell the operator.
@@ -962,6 +964,7 @@ impl AppEvent {
             AppEvent::PackDone => "PackDone",
             AppEvent::BibleRead => "BibleRead",
             AppEvent::MediaRead => "MediaRead",
+            AppEvent::SlidePictureRead(_) => "SlidePictureRead",
             AppEvent::FoldersRead => "FoldersRead",
             AppEvent::Tidied(_) => "Tidied",
             AppEvent::DeckLink => "DeckLink",
@@ -4195,7 +4198,7 @@ impl App {
             }
         };
         start_steps::mark("thumbnails' painter ready");
-        let (preview, _) = thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &self.theme);
+        let (preview, _) = thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &self.theme, None);
         start_steps::mark("first preview painted");
         // The live preview: two small textures the output thread draws the audience picture
         // into, turn about, for the Program preview to show what the screens show, and two more
@@ -7575,7 +7578,7 @@ impl App {
                 _ => None,
             });
             let layout = stage::theme_for(&template);
-            let (now, before) = running.thumbs.preview_showing(
+            let (now, before) = running.thumbs.preview(
                 &running.gpu,
                 &mut running.egui_renderer,
                 &layers,
@@ -7589,7 +7592,7 @@ impl App {
             running.stage_preview_at = now;
             return;
         }
-        let (now, before) = running.thumbs.preview(&running.gpu, &mut running.egui_renderer, &audience, &theme);
+        let (now, before) = running.thumbs.preview(&running.gpu, &mut running.egui_renderer, &audience, &theme, None);
         running.preview = now;
         running.preview_before = before;
         let now = Instant::now();
@@ -13958,13 +13961,14 @@ impl App {
             static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
             let started = *STARTED.get_or_init(Instant::now);
             let wait = std::env::var("SOFTPRESENTER_CAPTURE_AFTER").ok().and_then(|s| s.parse::<f32>().ok());
-            // The picture waits for the media bin's pictures, read on their own threads, and for
-            // the fade to what was put on screen to end (with a moment for the screens' last
-            // picture of it), so the preview shows it whole: taken at the 30th frame, it often
-            // caught the dissolve part way, the preview's picture dark.
+            // Wait for the window's pictures and for the fade to end, with a moment for the
+            // screens' last picture of it. The canvas is redrawn after this frame if a read
+            // has just invalidated it.
             let faded = running.preview_changed.elapsed().as_secs_f32() >= running.home_state.dissolve_seconds() + 0.25;
             let waited = wait.is_none_or(|seconds| started.elapsed().as_secs_f32() >= seconds)
                 && !self.bin_pictures.any_coming()
+                && !thumbs.pictures_pending()
+                && (running.home_state.editing.is_none() || running.canvas_for.is_some())
                 && faded;
             if running.frames == GO_LIVE_AT {
                 commands.push(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 2 }));
@@ -16021,6 +16025,22 @@ impl App {
     }
 }
 
+/// Invalidates the canvas and asks for a frame if any window drawing was waiting for the arriving
+/// picture. The preview is refreshed immediately when it was waiting.
+fn redraw_after_picture_read(
+    (preview, canvas, thumbnail): (bool, bool, bool),
+    canvas_for: &mut Option<(sp_engine::SlideRef, Slide)>,
+    redraw: impl FnOnce(),
+) -> bool {
+    if canvas {
+        *canvas_for = None;
+    }
+    if preview || canvas || thumbnail {
+        redraw();
+    }
+    preview
+}
+
 impl ApplicationHandler<AppEvent> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.running.is_some() {
@@ -16395,6 +16415,18 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::MediaRead => {
                 self.take_media_read();
+                return;
+            }
+            AppEvent::SlidePictureRead(file) => {
+                self.remote.picture_read(&file);
+                if let Some(running) = self.running.as_mut() {
+                    let affected = running.thumbs.picture_read(&mut running.egui_renderer, &file);
+                    if redraw_after_picture_read(affected, &mut running.canvas_for, || {
+                        running.home_window.request_redraw()
+                    }) {
+                        self.refresh_preview(false);
+                    }
+                }
                 return;
             }
             AppEvent::FoldersRead => {
@@ -17825,6 +17857,12 @@ fn main() -> ExitCode {
         }
     };
     event_loop.set_control_flow(ControlFlow::Wait);
+    let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+    sp_render::set_window_picture_waker(move |file| {
+        if let Ok(proxy) = proxy.lock() {
+            let _ = proxy.send_event(AppEvent::SlidePictureRead(file.to_owned()));
+        }
+    });
     // A menu bar choice wakes the event loop with the item's id.
     #[cfg(target_os = "macos")]
     {
@@ -18227,6 +18265,24 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn slide_picture_event_redraws_the_window_and_refreshes_only_affected_views() {
+        use super::{Slide, redraw_after_picture_read};
+        let canvas = (sp_engine::SlideRef { presentation: 0, slide: 0 }, Slide::new(Vec::new()));
+        for (affected, expected_preview, expected_canvas, expected_redraws) in [
+            ((false, false, false), false, Some(canvas.clone()), 0),
+            ((true, false, false), true, Some(canvas.clone()), 1),
+            ((false, true, false), false, None, 1),
+            ((false, false, true), false, Some(canvas.clone()), 1),
+            ((true, true, true), true, None, 1),
+        ] {
+            let mut canvas_for = Some(canvas.clone());
+            let mut redraws = 0;
+            let preview = redraw_after_picture_read(affected, &mut canvas_for, || redraws += 1);
+            assert_eq!((preview, canvas_for, redraws), (expected_preview, expected_canvas, expected_redraws));
+        }
     }
 
     /// The Program preview's stage picture is a stage screen's own, drawn by the screens'

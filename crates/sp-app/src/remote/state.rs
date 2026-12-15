@@ -6,6 +6,7 @@
 //! video or a track would have been at its start, when the slide on screen goes on by itself.
 //! Nothing that ticks is ever sent: the page works the time shown out for itself.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -271,26 +272,28 @@ impl crate::App {
     /// server, which does so on its own thread. Only when `asked` is the look it has now: any
     /// other look (an old one, or one made up) is answered with the current look and nothing is
     /// drawn, so an address can't make the window's thread work.
-    pub(crate) fn remote_draw(&mut self, id: Uuid, version: Option<Uuid>, asked: &str) -> Thumbed {
+    fn remote_draw(&mut self, id: Uuid, version: Option<Uuid>, asked: &str) -> Result<Thumbed, HashSet<String>> {
         let found = self.show.presentations().iter().enumerate().find_map(|(at, song)| {
             song.slides().find(|(_, slide)| slide.id == id).map(|(_, slide)| (at, slide.clone()))
         });
         let look = match &found {
             Some((at, slide)) => self.slide_look(*at, slide, version),
             None if self.show.media().iter().any(|item| item.id == id) => self.media_look(id),
-            None => return Thumbed::Missing,
+            None => return Ok(Thumbed::Missing),
         };
         if look != asked {
-            return Thumbed::Moved(look);
+            return Ok(Thumbed::Moved(look));
         }
-        match self.draw_for_page(id, version, found) {
-            Some(drawn) => Thumbed::Drawn(drawn),
-            None => Thumbed::Missing,
-        }
+        Ok(self.draw_for_page(id, version, found)?.map_or(Thumbed::Missing, Thumbed::Drawn))
     }
 
     /// The drawing of [`App::remote_draw`], for a look already known to be the current one.
-    fn draw_for_page(&mut self, id: Uuid, version: Option<Uuid>, found: Option<(usize, Slide)>) -> Option<Drawn> {
+    fn draw_for_page(
+        &mut self,
+        id: Uuid,
+        version: Option<Uuid>,
+        found: Option<(usize, Slide)>,
+    ) -> Result<Option<Drawn>, HashSet<String>> {
         let (theme, shown, media) = match &found {
             Some((at, slide)) => {
                 let theme = self.theme_of(*at).clone();
@@ -302,11 +305,13 @@ impl crate::App {
                 (theme, Some(shown), media)
             }
             None => {
-                self.bin_pictures.small(id)?;
+                if self.bin_pictures.small(id).is_none() {
+                    return Ok(None);
+                }
                 (self.theme.clone(), None, Some((id, sp_model::ImageFit::Fill)))
             }
         };
-        let running = self.running.as_mut()?;
+        let Some(running) = self.running.as_mut() else { return Ok(None) };
         let picture = media.and_then(|(media, fit)| Some((self.bin_pictures.small(media)?, fit)));
         // As the window's thumbnails: a box showing a timer shows the time it starts from.
         let shown = shown.as_ref().map(|shown| crate::links::at_rest(shown, &running.home_state.timers));
@@ -322,14 +327,14 @@ impl crate::App {
             ndi_media: None,
             announcement: None,
         };
-        let texture = running.thumbs.draw_alone(&running.gpu, &layers, &theme)?;
+        let Some(texture) = running.thumbs.draw_alone(&running.gpu, &layers, &theme)? else { return Ok(None) };
         let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
-        Some(Drawn {
+        Ok(Some(Drawn {
             read: Box::new(move || {
                 let pixels = sp_render::read_pixels_gently(&device, &queue, &texture, Duration::from_secs(2)).ok()?;
                 Some(Rgba { width: texture.width(), height: texture.height(), pixels })
             }),
-        })
+        }))
     }
 
     /// The state as pages are sent it, part by part, each written as JSON once.
@@ -672,8 +677,16 @@ impl crate::App {
         let state_at = self.publish_remote_state(if force { Pass::Connected } else { Pass::Loop });
         // Slides waiting to be drawn: a few each time round, so the window never waits long.
         for _ in 0..super::DRAW_AT_ONCE {
-            let Some((slide, version, look, reply)) = self.remote.thumbs_waiting.pop_front() else { break };
-            let _ = reply.send(self.remote_draw(slide, version, &look));
+            let Some(request) = self.remote.thumbs_waiting.pop_front() else { break };
+            if request.reply.is_closed() {
+                continue;
+            }
+            match self.remote_draw(request.slide, request.version, &request.look) {
+                Ok(drawn) => {
+                    let _ = request.reply.send(drawn);
+                }
+                Err(pending) => self.remote.thumbs_reading.push((request, pending)),
+            }
         }
         let thumbs_at = (!self.remote.thumbs_waiting.is_empty()).then(|| Instant::now() + Duration::from_millis(5));
         [state_at, thumbs_at].into_iter().flatten().min()
@@ -734,11 +747,69 @@ impl crate::App {
     }
 }
 
+impl super::Remote {
+    /// A remote thumbnail can be drawn once the files it was waiting for have been read.
+    pub(crate) fn picture_read(&mut self, file: &str) {
+        for (request, mut pending) in std::mem::take(&mut self.thumbs_reading) {
+            if request.reply.is_closed() {
+                continue;
+            }
+            pending.remove(file);
+            if pending.is_empty() {
+                self.thumbs_waiting.push_back(request);
+            } else {
+                self.thumbs_reading.push((request, pending));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::i18n::with_language;
     use crate::service::Item;
+
+    #[test]
+    fn parked_remote_thumbnails_rejoin_the_queue_after_their_last_picture() {
+        let mut remote = super::super::Remote::default();
+        let request = || {
+            let (reply, receive) = tokio::sync::oneshot::channel();
+            let slide = Uuid::new_v4();
+            (super::super::ThumbRequest { slide, version: None, look: "usual".to_owned(), reply }, receive)
+        };
+        let (already_waiting, _waiting) = request();
+        let (one, mut one_reply) = request();
+        let (two, mut two_reply) = request();
+        let (closed, closed_reply) = request();
+        let (waiting_id, one_id, two_id) = (already_waiting.slide, one.slide, two.slide);
+        drop(closed_reply);
+        remote.thumbs_waiting.push_back(already_waiting);
+        remote.thumbs_reading.extend([
+            (one, HashSet::from(["first.png".to_owned()])),
+            (two, HashSet::from(["first.png".to_owned(), "second.mp4".to_owned()])),
+            (closed, HashSet::from(["second.mp4".to_owned()])),
+        ]);
+
+        remote.picture_read("unrelated.png");
+        assert_eq!(remote.thumbs_waiting.len(), 1);
+        assert_eq!(remote.thumbs_reading.len(), 2, "the closed request was dropped");
+        remote.picture_read("first.png");
+        assert_eq!(remote.thumbs_waiting.len(), 2);
+        assert_eq!(remote.thumbs_reading.len(), 1);
+        assert_eq!(remote.thumbs_reading[0].0.slide, two_id);
+        assert_eq!(remote.thumbs_reading[0].1, HashSet::from(["second.mp4".to_owned()]));
+        remote.picture_read("first.png");
+        assert_eq!(remote.thumbs_waiting.len(), 2, "a repeated event cannot queue a request twice");
+        remote.picture_read("second.mp4");
+        assert!(remote.thumbs_reading.is_empty());
+        assert_eq!(
+            remote.thumbs_waiting.iter().map(|request| request.slide).collect::<Vec<_>>(),
+            [waiting_id, one_id, two_id]
+        );
+        assert!(matches!(one_reply.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        assert!(matches!(two_reply.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+    }
 
     #[test]
     fn the_app_part_says_the_language_and_how_it_writes_numbers() {

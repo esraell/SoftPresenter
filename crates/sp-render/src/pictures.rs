@@ -13,7 +13,7 @@
 //! grid of thumbnails of full-size pages would fill it with full-size pictures: a 60-page deck
 //! took a gigabyte that way.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{LockResult, Mutex, MutexGuard, OnceLock};
@@ -41,22 +41,82 @@ fn small_name(file: &str) -> String {
     format!("{file}\u{0}small")
 }
 
+/// The pending key for a full-size read queued by the window. Both queues cache full-size
+/// pictures under the file name, but a screen can start its read while the window's is queued.
+fn window_full_name(file: &str) -> String {
+    format!("{file}\u{0}window")
+}
+
 static LOADER: OnceLock<Loader> = OnceLock::new();
 static SMALL_LOADER: OnceLock<SmallLoader> = OnceLock::new();
 static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
 /// Files for the loader thread to read, and what to do once one is read.
-static QUEUE: OnceLock<Mutex<Sender<PictureWork>>> = OnceLock::new();
+static SCREEN_QUEUE: PictureQueue = PictureQueue::new("pictures");
+/// A grid of thumbnails can queue many reads. The screens' reads have their own queue.
+static WINDOW_QUEUE: PictureQueue = PictureQueue::new("window pictures");
 
 enum PictureWork {
-    Read(String),
+    Read { file: String, kind: ReadKind, stamp: u64 },
     ShrinkNdi(String, u64),
 }
+
+#[derive(Clone, Copy)]
+enum ReadKind {
+    Screen,
+    WindowFull,
+    WindowSmall,
+}
+
+impl ReadKind {
+    fn pending_key(self, file: &str) -> String {
+        match self {
+            Self::Screen => file.to_owned(),
+            Self::WindowFull => window_full_name(file),
+            Self::WindowSmall => small_name(file),
+        }
+    }
+}
+
+struct PictureQueue {
+    name: &'static str,
+    sender: OnceLock<Mutex<Sender<PictureWork>>>,
+}
+
+impl PictureQueue {
+    const fn new(name: &'static str) -> Self {
+        Self { name, sender: OnceLock::new() }
+    }
+
+    fn push(&self, work: PictureWork) -> bool {
+        let queue = self.sender.get_or_init(|| {
+            let (tx, rx) = channel();
+            let started = std::thread::Builder::new().name(self.name.to_owned()).spawn(move || {
+                for work in rx {
+                    match work {
+                        PictureWork::Read { file, kind, stamp } => read_into_kept(&file, kind, stamp),
+                        PictureWork::ShrinkNdi(source, revision) => shrink_stopped_ndi(&source, revision),
+                    }
+                }
+            });
+            if let Err(e) = started {
+                eprintln!("could not start the {} loader: {e}", self.name);
+            }
+            Mutex::new(tx)
+        });
+        queue.lock().is_ok_and(|tx| tx.send(work).is_ok())
+    }
+}
+
 type Loaded = Box<dyn Fn() + Send + Sync>;
 static ON_LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
+type WindowLoaded = Box<dyn Fn(&str) + Send + Sync>;
+static WINDOW_LOADED: OnceLock<WindowLoaded> = OnceLock::new();
 
 thread_local! {
     /// Whether this thread only draws pictures already kept (the screens' thread).
     static KEPT_ONLY: Cell<bool> = const { Cell::new(false) };
+    /// Picture files the current window drawing is waiting for.
+    static WINDOW_PENDING: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
     /// How long this thread has waited, in all, for the locks every thread that draws shares
     /// (the pictures kept, the font files read).
     static LOCK_WAITS: Cell<Duration> = const { Cell::new(Duration::ZERO) };
@@ -101,6 +161,26 @@ pub fn set_small_picture_loader(loader: SmallLoader) {
     let _ = SMALL_LOADER.set(loader);
 }
 
+/// Wakes the operator's window when a file read by the picture loader has finished.
+pub fn set_window_picture_waker(wake: impl Fn(&str) + Send + Sync + 'static) {
+    let _ = WINDOW_LOADED.set(Box::new(wake));
+}
+
+/// Draws with cached pictures and queues any missing ones. Returns the files still needed
+/// by the drawing so the window can redraw it when one of those reads finishes.
+pub fn with_async_pictures<R>(draw: impl FnOnce() -> R) -> (R, HashSet<String>) {
+    struct Restore(Option<HashSet<String>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WINDOW_PENDING.with(|pending| pending.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(WINDOW_PENDING.with(|pending| pending.replace(Some(HashSet::new()))));
+    let drawn = draw();
+    let pending = WINDOW_PENDING.with(|pending| pending.take().unwrap_or_default());
+    (drawn, pending)
+}
+
 /// Reads a file's picture for a small copy: at that size if the app says how, else whole and
 /// shrunk, the whole one let go at once.
 fn read_small(file: &str) -> Option<Picture> {
@@ -132,7 +212,7 @@ pub fn read_ahead(slide: &sp_model::Slide) {
                 && !kept.pictures.contains_key(file.as_str())
                 && !kept.live.contains(file.as_str())
             {
-                queue_read(&mut kept, file);
+                queue_read(&mut kept, file, ReadKind::Screen);
             }
         }
     }
@@ -141,60 +221,98 @@ pub fn read_ahead(slide: &sp_model::Slide) {
 /// True while a file's picture is being read by the loader thread (so it is drawn as nothing
 /// for now, not as a picture that can't be read).
 pub(crate) fn coming(file: &str) -> bool {
-    KEPT.get().and_then(|kept| timed_lock(kept).ok()).is_some_and(|kept| kept.reading.contains(file))
+    WINDOW_PENDING.with(|pending| pending.borrow().as_ref().is_some_and(|pending| pending.contains(file)))
+        || KEPT.get().and_then(|kept| timed_lock(kept).ok()).is_some_and(|kept| kept.reading.contains_key(file))
 }
 
 /// Has the loader thread read a file, unless it is reading it already.
-fn queue_read(kept: &mut Kept, file: &str) {
-    if !kept.reading.insert(file.to_owned()) {
-        return;
+fn queue_read(kept: &mut Kept, file: &str, kind: ReadKind) -> bool {
+    // An outstanding full-size read also makes the small copy.
+    if kept.reading.contains_key(file) {
+        return true;
     }
-    if !queue_picture_work(PictureWork::Read(file.to_owned())) {
-        kept.reading.remove(file);
+    let key = kind.pending_key(file);
+    if kept.reading.contains_key(&key)
+        || matches!(kind, ReadKind::WindowSmall) && kept.reading.contains_key(&window_full_name(file))
+    {
+        return true;
     }
-}
-
-fn queue_picture_work(work: PictureWork) -> bool {
-    let queue = QUEUE.get_or_init(|| {
-        let (tx, rx) = channel();
-        let started = std::thread::Builder::new().name("pictures".to_owned()).spawn(move || {
-            for work in rx {
-                match work {
-                    PictureWork::Read(file) => read_into_kept(&file),
-                    PictureWork::ShrinkNdi(source, revision) => shrink_stopped_ndi(&source, revision),
-                }
-            }
-        });
-        if let Err(e) = started {
-            eprintln!("could not start the picture loader: {e}");
-        }
-        Mutex::new(tx)
-    });
-    queue.lock().is_ok_and(|tx| tx.send(work).is_ok())
+    kept.read_stamp += 1;
+    let stamp = kept.read_stamp;
+    let queue = if matches!(kind, ReadKind::Screen) { &SCREEN_QUEUE } else { &WINDOW_QUEUE };
+    if !queue.push(PictureWork::Read { file: file.to_owned(), kind, stamp }) {
+        return false;
+    }
+    kept.reading.insert(key, stamp);
+    true
 }
 
 /// On the loader thread: reads a file, keeps its picture and small copy, and says it is there.
-fn read_into_kept(file: &str) {
-    let read = LOADER.get().and_then(|load| load(file));
-    let small = read.as_ref().map(|full| full.shrunk(SMALL_SIDE));
+fn read_into_kept(file: &str, kind: ReadKind, stamp: u64) {
     let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
-    if let Ok(mut kept) = timed_lock(kept) {
-        kept.reading.remove(file);
-        // A video's newest frame shown in its place meanwhile wins over its still.
-        if !kept.live.contains(file) {
-            if let Some(small) = small {
-                kept.insert(&small_name(file), Some(small));
+    let small_key = small_name(file);
+    let key = kind.pending_key(file);
+    let small = matches!(kind, ReadKind::WindowSmall);
+    if timed_lock(kept).is_ok_and(|kept| kept.reading.get(&key) == Some(&stamp)) {
+        let read = std::panic::catch_unwind(|| {
+            let full = timed_lock(kept).ok().and_then(|mut kept| {
+                // A read may outlast playback. Only a still can be kept as the file's picture.
+                if kept.live.contains(file) { None } else { kept.get(file) }
+            });
+            if small {
+                match full.flatten() {
+                    Some(full) => Some(full.shrunk(SMALL_SIDE)),
+                    None => read_small(file),
+                }
+            } else {
+                full.unwrap_or_else(|| LOADER.get().and_then(|load| load(file)))
             }
-            kept.insert(file, read);
+        })
+        .unwrap_or_default();
+        let copy = if small { None } else { read.as_ref().map(|full| full.shrunk(SMALL_SIDE)) };
+        if let Ok(mut kept) = timed_lock(kept)
+            && kept.reading.get(&key) == Some(&stamp)
+        {
+            kept.reading.remove(&key);
+            // A video's newest frame shown in its place meanwhile wins over its still.
+            if !kept.live.contains(file) {
+                if small {
+                    if read.is_some() || !kept.pictures.contains_key(&small_key) {
+                        kept.insert(&small_key, read);
+                    }
+                } else if read.is_some() || !kept.pictures.contains_key(file) {
+                    if let Some(copy) = copy {
+                        kept.insert(&small_key, Some(copy));
+                    }
+                    kept.insert(file, read);
+                }
+            }
         }
     }
-    if let Some(loaded) = ON_LOADED.lock().ok().as_ref().and_then(|on| on.as_ref()) {
+    if matches!(kind, ReadKind::Screen)
+        && let Some(loaded) = ON_LOADED.lock().ok().as_ref().and_then(|on| on.as_ref())
+    {
         loaded();
+    }
+    if let Some(wake) = WINDOW_LOADED.get() {
+        wake(file);
     }
 }
 
 fn kept_only() -> bool {
     KEPT_ONLY.with(Cell::get)
+}
+
+fn queue_for_window(kept: &mut Kept, file: &str, small: bool) -> bool {
+    WINDOW_PENDING.with(|pending| {
+        let mut pending = pending.borrow_mut();
+        let Some(pending) = pending.as_mut() else { return false };
+        let kind = if small { ReadKind::WindowSmall } else { ReadKind::WindowFull };
+        if queue_read(kept, file, kind) {
+            pending.insert(file.to_owned());
+        }
+        true
+    })
 }
 
 /// The picture a file names: read the first time it is asked for, then kept. A file that
@@ -208,7 +326,10 @@ pub(crate) fn picture(file: &str) -> Option<Picture> {
             return found;
         }
         if kept_only() {
-            queue_read(&mut kept, file);
+            queue_read(&mut kept, file, ReadKind::Screen);
+            return kept.get(&small_name(file)).flatten();
+        }
+        if queue_for_window(&mut kept, file, false) {
             return kept.get(&small_name(file)).flatten();
         }
     }
@@ -237,6 +358,9 @@ pub(crate) fn picture_at(file: &str, drawn_side: f64) -> Option<Picture> {
         if let Some(found) = kept.get(&small) {
             return found;
         }
+        if !kept_only() && queue_for_window(&mut kept, file, true) {
+            return None;
+        }
         // The full picture, if it is kept already, makes the copy without reading the file
         // (the screens' thread draws it as it is rather than spend time shrinking it).
         if let Some(Some(full)) = kept.get(file) {
@@ -248,7 +372,7 @@ pub(crate) fn picture_at(file: &str, drawn_side: f64) -> Option<Picture> {
             return Some(copy);
         }
         if kept_only() {
-            queue_read(&mut kept, file);
+            queue_read(&mut kept, file, ReadKind::Screen);
             return None;
         }
     }
@@ -296,12 +420,15 @@ pub fn show_picture(file: &str, picture: Picture) {
     }
 }
 
-/// Forgets a file's picture, so it is read again the next time it is drawn.
+/// Forgets a file's picture. A still already requested by the screens can finish reading.
 pub fn forget_picture(file: &str) {
     if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {
+        let small = small_name(file);
         kept.remove(file);
-        kept.remove(&small_name(file));
+        kept.remove(&small);
         kept.live.remove(file);
+        kept.reading.remove(&small);
+        kept.reading.remove(&window_full_name(file));
     }
 }
 
@@ -314,7 +441,8 @@ struct Kept {
     /// Files whose picture is shown in place of theirs (see [`show_picture`]).
     live: HashSet<String>,
     /// Files the loader thread is reading.
-    reading: HashSet<String>,
+    reading: HashMap<String, u64>,
+    read_stamp: u64,
 }
 
 fn bytes_of(picture: Option<&Picture>) -> usize {
@@ -323,7 +451,15 @@ fn bytes_of(picture: Option<&Picture>) -> usize {
 
 impl Kept {
     fn new(limit: usize) -> Kept {
-        Kept { limit, bytes: 0, clock: 0, pictures: HashMap::new(), live: HashSet::new(), reading: HashSet::new() }
+        Kept {
+            limit,
+            bytes: 0,
+            clock: 0,
+            pictures: HashMap::new(),
+            live: HashSet::new(),
+            reading: HashMap::new(),
+            read_stamp: 0,
+        }
     }
 
     /// The picture kept for a file (`Some(None)` for one known to be missing), marked as just used.
@@ -388,7 +524,33 @@ mod tests {
         Picture::from_rgba(side, side, vec![0; (side * side * 4) as usize])
     }
 
+    // The callback for the screens belongs to the process, even in tests.
+    static SCREEN_TEST: Mutex<()> = Mutex::new(());
+
+    struct HeldRead {
+        file: &'static str,
+        started: Sender<std::thread::ThreadId>,
+        finish: std::sync::mpsc::Receiver<()>,
+    }
+
+    static HELD_READS: Mutex<Vec<HeldRead>> = Mutex::new(Vec::new());
+
+    fn hold_read(file: &'static str) -> (std::sync::mpsc::Receiver<std::thread::ThreadId>, Sender<()>) {
+        let (started, reading) = channel();
+        let (release, finish) = channel();
+        HELD_READS.lock().unwrap().push(HeldRead { file, started, finish });
+        (reading, release)
+    }
+
     fn wide_picture(file: &str) -> Option<Picture> {
+        let held = {
+            let mut reads = HELD_READS.lock().unwrap();
+            reads.iter().position(|read| read.file == file).map(|i| reads.remove(i))
+        };
+        if let Some(read) = held {
+            read.started.send(std::thread::current().id()).unwrap();
+            read.finish.recv_timeout(Duration::from_secs(5)).expect("the test released the read");
+        }
         file.starts_with("wide").then(|| Picture::from_rgba(1280, 720, vec![255; 1280 * 720 * 4])).flatten()
     }
 
@@ -432,7 +594,9 @@ mod tests {
 
     #[test]
     fn the_screens_thread_never_reads_a_file_itself() {
+        let _screen = SCREEN_TEST.lock().unwrap();
         set_picture_loader(wide_picture);
+        let (_reading, release) = hold_read("wide-screens");
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
         let drawn = std::thread::spawn(move || {
@@ -442,6 +606,7 @@ mod tests {
             // Not kept yet: nothing for now, and it is coming, not missing.
             let first = picture("wide-screens");
             let coming_then = coming("wide-screens");
+            release.send(()).unwrap();
             // Once the loader has read it, it is there, full size; and a small copy too.
             rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the loader said it was read");
             (
@@ -456,6 +621,109 @@ mod tests {
         assert_eq!(after, Some(1280));
         assert_eq!(small, Some(SMALL_SIDE), "the loader made the small copy as well");
         assert!(!coming("wide-screens"));
+    }
+
+    #[test]
+    fn window_full_reads_wake_only_the_window() {
+        let _screen = SCREEN_TEST.lock().unwrap();
+        let within = Duration::from_secs(5);
+        set_picture_loader(wide_picture);
+        let (wake_screen, screen) = channel();
+        std::thread::spawn(move || {
+            draw_kept_only(move || {
+                let _ = wake_screen.send(());
+            });
+        })
+        .join()
+        .unwrap();
+        let (wake_window, window) = channel();
+        set_window_picture_waker(move |file| {
+            if file.starts_with("wide-async-") {
+                let _ = wake_window.send(file.to_owned());
+            }
+        });
+
+        let draw = |file: &str, side| {
+            let (picture, pending) = with_async_pictures(|| picture_at(file, side));
+            assert!(picture.is_none());
+            assert_eq!(pending, HashSet::from([file.to_owned()]));
+        };
+        let stamp = |file: &str, kind: ReadKind| {
+            KEPT.get().unwrap().lock().unwrap().reading.get(&kind.pending_key(file)).copied()
+        };
+
+        const WINDOW: &str = "wide-async-window";
+        let (reading, release) = hold_read(WINDOW);
+        draw(WINDOW, 2560.0);
+        assert_ne!(reading.recv_timeout(within).unwrap(), std::thread::current().id());
+        let first = stamp(WINDOW, ReadKind::WindowFull).unwrap();
+        draw(WINDOW, 1920.0);
+        draw(WINDOW, 320.0);
+        assert_eq!(stamp(WINDOW, ReadKind::WindowFull), Some(first));
+        assert!(stamp(WINDOW, ReadKind::WindowSmall).is_none(), "the full read makes the small copy");
+        assert!(stamp(WINDOW, ReadKind::Screen).is_none());
+        release.send(()).unwrap();
+        assert_eq!(window.recv_timeout(within).unwrap(), WINDOW);
+        assert!(screen.try_recv().is_err(), "a full-size window read must not wake the screens");
+        assert_eq!(picture_at(WINDOW, 2560.0).unwrap().width(), 1280);
+        assert_eq!(picture_at(WINDOW, 320.0).unwrap().width(), SMALL_SIDE);
+    }
+
+    #[test]
+    fn forgetting_a_video_keeps_the_screens_read_and_rejects_the_old_window_read() {
+        let _screen = SCREEN_TEST.lock().unwrap();
+        let within = Duration::from_secs(5);
+        const FILE: &str = "wide-stopping-video";
+        set_picture_loader(wide_picture);
+        let (wake_screen, screen) = channel();
+        std::thread::spawn(move || {
+            draw_kept_only(move || {
+                let _ = wake_screen.send(());
+            });
+        })
+        .join()
+        .unwrap();
+        let slide = sp_model::Slide::new(vec![sp_model::Object::image(FILE.to_owned(), "Video".to_owned(), 16, 9)]);
+        let draw = || {
+            let (picture, pending) = with_async_pictures(|| picture(FILE));
+            assert!(picture.is_none());
+            assert!(pending.contains(FILE));
+        };
+        let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+        let stamp = |kind: ReadKind| kept.lock().unwrap().reading.get(&kind.pending_key(FILE)).copied();
+
+        let (old_reading, old_release) = hold_read(FILE);
+        draw();
+        let window_thread = old_reading.recv_timeout(within).unwrap();
+        let old = stamp(ReadKind::WindowFull).unwrap();
+        forget_picture(FILE);
+        draw();
+        let new = stamp(ReadKind::WindowFull).unwrap();
+        assert!(new > old);
+
+        let (screen_reading, screen_release) = hold_read(FILE);
+        read_ahead(&slide);
+        assert_ne!(screen_reading.recv_timeout(within).unwrap(), window_thread);
+        let screen_stamp = stamp(ReadKind::Screen).unwrap();
+
+        let (new_reading, new_release) = hold_read(FILE);
+        old_release.send(()).unwrap();
+        assert_eq!(new_reading.recv_timeout(within).unwrap(), window_thread);
+        assert_eq!(stamp(ReadKind::WindowFull), Some(new));
+        assert!(!kept.lock().unwrap().pictures.contains_key(FILE), "the forgotten read did not replace the still");
+
+        show_picture(FILE, square(2).unwrap());
+        assert_eq!(picture(FILE).unwrap().width(), 2);
+        forget_picture(FILE);
+        read_ahead(&slide);
+        assert!(coming(FILE));
+        assert_eq!(stamp(ReadKind::Screen), Some(screen_stamp), "no second read was queued");
+        assert!(stamp(ReadKind::WindowFull).is_none());
+        screen_release.send(()).unwrap();
+        screen.recv_timeout(within).expect("the screen read woke the screens");
+        assert!(!coming(FILE));
+        assert_eq!(picture(FILE).unwrap().width(), 1280);
+        new_release.send(()).unwrap();
     }
 
     #[test]
@@ -630,7 +898,7 @@ pub fn set_ndi_receiving(source: &str, receiving: bool, missing: bool) {
         forget_picture(&ndi_key(source));
     }
     if let Some(revision) = stopped {
-        queue_picture_work(PictureWork::ShrinkNdi(source.to_owned(), revision));
+        SCREEN_QUEUE.push(PictureWork::ShrinkNdi(source.to_owned(), revision));
     }
 }
 
