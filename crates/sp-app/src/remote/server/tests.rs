@@ -436,6 +436,35 @@ fn the_page_and_its_files_are_served_with_their_types_to_the_right_people() {
     let licence = test.get("/fonts/OFL.txt", Some(&token));
     assert_eq!((licence.status, licence.header("content-type")), (200, Some("text/plain; charset=utf-8")));
     assert!(licence.text().to_lowercase().contains("open font license"));
+    // The interface's faces and their licences are open, like the style sheet, so the sign-in
+    // page is set in them too.
+    for name in [
+        "InterVariable",
+        "JetBrainsMono-Regular",
+        "JetBrainsMono-Medium",
+        "JetBrainsMono-Bold",
+        "JetBrainsMono-ExtraBold",
+    ] {
+        let path = format!("/fonts/{name}.woff2");
+        let font = test.get(&path, None);
+        assert_eq!((font.status, font.header("content-type")), (200, Some("font/woff2")), "{path}");
+        assert!(font.body.starts_with(b"wOF2"), "{path} is a woff2 file");
+    }
+    for path in ["/fonts/Inter-LICENSE.txt", "/fonts/JetBrainsMono-OFL.txt"] {
+        let licence = test.get(path, None);
+        assert_eq!(
+            (licence.status, licence.header("content-type")),
+            (200, Some("text/plain; charset=utf-8")),
+            "{path}"
+        );
+        assert!(licence.text().to_lowercase().contains("open font license"), "{path}");
+    }
+    // Every font the style sheet names is served.
+    for (at, _) in STYLE_CSS.match_indices("url('fonts/") {
+        let name = &STYLE_CSS[at + "url('fonts/".len()..];
+        let path = format!("/fonts/{}", &name[..name.find('\'').expect("a closed url")]);
+        assert_eq!(test.get(&path, Some(&token)).status, 200, "{path}, named in style.css");
+    }
     // Only these names; nothing is found by a path.
     for path in
         ["/fonts/other.woff2", "/fonts/..%2fapp.js", "/fonts/%2e%2e/app.js", "/fonts/a/b", "/fonts", "/index.html"]
@@ -462,6 +491,7 @@ fn the_old_trial_address_sends_a_bookmark_to_the_same_file_at_the_root() {
         ("/next/style.css", "/style.css"),
         ("/next/fonts/SoftPresenterSans-Bold.woff2", "/fonts/SoftPresenterSans-Bold.woff2"),
         ("/next/fonts/OFL.txt", "/fonts/OFL.txt"),
+        ("/next/fonts/InterVariable.woff2", "/fonts/InterVariable.woff2"),
     ] {
         // Signed in or not, the same answer; the new address does the signing-in check.
         for cookies in [None, Some(cookie.as_str())] {

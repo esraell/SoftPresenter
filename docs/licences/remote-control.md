@@ -49,3 +49,8 @@ lossless pictures, several times larger.
 All can be combined with the GNU GPL version 3, as NOTICE.md's "Other libraries" says;
 `cargo metadata` lists each with its licence. Remote Control's tests also use
 tokio-tungstenite's WebSocket client and futures-util, both already among the crates above.
+
+The page is set in the interface's own two faces, Inter and JetBrains Mono, served as their
+releases' unchanged web files ([interface-fonts.md](interface-fonts.md#on-the-remote-control-page)),
+and draws slides in SoftPresenter Sans ([softpresenter-sans.md](softpresenter-sans.md)). All
+three are under the SIL Open Font License 1.1, and their licences are served beside them.

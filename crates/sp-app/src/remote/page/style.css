@@ -1283,8 +1283,6 @@ button.conn, .conn { order: 0; }
 .pg-ctx .lv-vid { display: flex; align-items: center; gap: 4px; margin: 0; }
 .pg-ctx .vk { width: 26px; height: 26px; flex: none; border-radius: 50%; } .pg-ctx .vk.big { width: 28px; height: 28px; background: var(--ink); color: #111; } .pg-ctx .vk.wide { width: auto; padding: 0 9px; border-radius: 999px; }
 .pg-ctx input[type=range] { flex: 1; min-width: 40px; width: auto; margin: 0 4px; accent-color: #d9d9d3; } .pg-ctx .tm { flex: none; font: 12px var(--mono); color: var(--screen-dim); min-width: 40px; text-align: right; margin-right: 4px; }
-.video-points { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 2px 0; font: 10px var(--mono); color: var(--screen-dim); }
-.video-points b { color: var(--ink); }
 .pg-ctx .lv-line { margin: 0; font-size: 12px; }
 /* focus is a quiet grey ring, not the browser's blue; ticks and sliders are neutral (orange is for what is on screen) */
 :focus { outline: 0; } :focus-visible { outline: 2px solid var(--faint); outline-offset: 1px; }
@@ -1329,13 +1327,7 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: #d9d9
 /* Bible page: the book selector (keypad or lists) and the reading language */
 .bi-lang { gap: 6px; min-width: 76px; justify-content: center; } .bi-lang b { font: 600 12px var(--font); color: var(--faint); }
 #left .sect-h .seg button { padding: 3px 7px; display: grid; place-items: center; } #left .sect-h .seg svg { width: 13px; height: 13px; }
-.bl-head { display: grid; grid-template-columns: minmax(0, 1fr) 46px 46px auto; gap: 4px; align-items: center; padding: 4px 10px 6px; } .bl-head .sp { display: none; }
-.bi-lists { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 46px 46px; gap: 4px; padding: 0 10px 12px; }
-.bl-col { overflow-y: auto; min-height: 0; display: grid; align-content: start; gap: 1px; scrollbar-width: thin; }
-.bl-row { height: 28px; padding: 0 8px; border-radius: 7px; text-align: left; font-size: 13px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .bl-row.has { color: var(--dim); } .bl-row:hover { background: #1f1f1f; color: var(--ink); }
-.bl-row.num { text-align: center; padding: 0; font: 13px var(--mono); } .bl-row.on { background: var(--well); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--sel); }
-.bl-h { padding: 10px 8px 4px; font: 600 10.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); } .bl-h:first-child { padding-top: 2px; }
-.bl-col { position: relative; } .bi-look { flex: none; width: 236px; max-width: none; } .bi-look .field { width: 100%; }      /* room for “От Иоанна 3:16”, and the ‹ › stay clear of it */
+.bi-look { flex: none; width: 236px; max-width: none; } .bi-look .field { width: 100%; }      /* room for “От Иоанна 3:16”, and the ‹ › stay clear of it */
 .bi-head > .btn, .bi-head > .seg, .bi-head > .bi-add { flex: none; }
 
 /* shared by the Screens page */
@@ -1405,10 +1397,7 @@ input[type=checkbox], input[type=radio], input[type=range] { accent-color: #d9d9
 .bi-head { flex-wrap: wrap; column-gap: 6px; row-gap: 8px; }
 .bi-look { flex: 1 0 207px; max-width: 236px; width: auto; }
 .bi-title { position: sticky; top: var(--bi-top, 70px); z-index: 2; background: var(--panel); margin: 0 12px; padding: 10px 0; }
-.bl-head { grid-template-columns: minmax(0, 1fr) 46px 46px; } .bl-head .cap { text-align: center; }
-.bl-hbook { display: flex; align-items: center; gap: 6px; min-width: 0; } .bl-hbook .cap { text-align: left; flex: 1; }
 .bk.on, .bk.has.on { background: var(--sel); color: var(--ink); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
-.bl-h { font-size: 11px; }
 
 /* Kind colours, decided 22 November (the owner: "bible is blueish and songs are purpleish … so we would be on brand"):
    only the brand guide's two tints mark a kind, by where it lives: playlist blue, library violet (and the songs in a
@@ -2431,3 +2420,825 @@ textarea.ed-notes { width: 100%; min-height: 140px; resize: vertical; font: inhe
 .ui-sheet.ra { width: min(520px, 100%); } .ra-kinds { display: grid; grid-template-columns: repeat(3, 1fr); margin-bottom: 2px; } .ra-kinds button { white-space: nowrap; }
 .ra-sent { margin: 0; height: 216px; overflow: auto; padding: 10px 12px; border-radius: 9px; background: var(--well); font-size: 11.5px; line-height: 1.5; color: var(--dim); white-space: pre-wrap; }
 .ra-incl { display: flex; align-items: center; gap: 10px; } .ra-tick { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; } .ra-tick input { width: 16px; height: 16px; accent-color: var(--ink); }
+
+/* ═════════ the tab row with pictures: three looks to choose from (?tabs=a|b|c), 9 December ═════════
+   Nothing here changes a tab's size when it is chosen: only its colour. The orange dot still means "on screen", and sits
+   on the tab's corner so that it takes no room from the name. The column is 300 pt wide at 1100 × 700; every name fits. */
+.tl button, .lv-tabs.tl button { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; position: relative; font-size: 11px; }
+.tl .ti { display: flex; flex: none; } .tl .tn { white-space: nowrap; }
+.tl button i { position: absolute; top: 4px; right: 5px; margin: 0; }
+.lv-by { font: 500 9.5px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+/* A: as it is, with a picture before each name */
+.tl-a button { flex: 1 1 auto; padding: 6px 5px; }
+/* B: one row, the picture over its name, like a phone's tab bar */
+.tl-b { flex-wrap: nowrap; border-radius: 12px; padding: 3px; gap: 0; }
+.tl-b button, .lv-tabs.tl-b button { flex: 1 1 auto; flex-direction: column; gap: 3px; padding: 7px 3px 5px; border-radius: 9px; font-size: 9px; font-weight: 500; }
+.tl-b .ti svg { width: 17px; height: 17px; }
+.tl-b button i { top: 5px; right: auto; left: calc(50% + 8px); }
+/* C: keys cut like the Media … Audio keys and Clear All above them (the owner, 9 December: "styled after the clear all and
+   media buttons"): the same corner, the same 3 pt lower edge, the same capitals, and a press that goes down 3 pt. The chosen
+   tab is a lighter key; orange stays for what is on screen (the dot). */
+.tl-c { background: none; padding: 0 0 3px; gap: 5px; row-gap: 9px; border-radius: 0; }
+.tl-c button, .lv-tabs.tl-c button, .tl-c button:hover { flex: 1 1 auto; height: 38px; padding: 0 6px; gap: 5px; border-radius: var(--r-key); background: var(--key); color: var(--dim);
+  font: 600 10px var(--mono); letter-spacing: .04em; text-transform: uppercase; box-shadow: 0 3px 0 var(--key-edge); transition: transform .05s, box-shadow .05s; }
+.tl-c button:hover { color: var(--ink); }
+.tl-c button.on, .lv-tabs.tl-c button.on, .tl-c button.on:hover { background: var(--sel); color: var(--ink); box-shadow: 0 3px 0 color-mix(in srgb, var(--sel) 55%, #000); }
+.tl-c button:active, .tl-c button.on:active { transform: translateY(3px); box-shadow: none; }
+.tl-c button i { top: 5px; right: 6px; }
+/* D: C with no pictures; the names then have room for the layer keys' own 11 px */
+.tl-noi button, .lv-tabs.tl-noi button, .tl-noi button:hover { font-size: 11px; flex: 1 0 22%; }      /* four and three, as the row has always wrapped */
+
+/* ═════════ how the keys move and light (?lit=a|b), and how the tab's page changes (?page=fade|slide|rise): to choose from ═════════
+   A key goes down fast (0.04 s) and comes back with a little spring (0.16 s), like a keycap on its switch. Its light is always
+   there, dark in its socket; lit, it comes on at once and dies away over 0.3 s, as a lamp does. */
+.tl-lit button, .tl-lit button:hover { transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s, background .12s, color .12s; }
+.tl-lit button:active, .tl-lit button.on:active { transition-duration: .04s; }
+.tl-lit button i { display: block; width: 5px; height: 5px; top: 6px; right: 7px; background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.07); transition: background .3s, box-shadow .3s; }
+.tl-lit button i.lit { background: var(--hot); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hot) 28%, transparent), 0 0 7px 1px color-mix(in srgb, var(--hot) 55%, transparent); transition-duration: .03s; }
+.tl-lit button.on { background: linear-gradient(color-mix(in srgb, var(--sel) 92%, #fff), var(--sel)); }
+/* B: the chosen key also stays down, like a switch that latches; the others stand proud. Down is down whether or not the
+   pointer is over it (it came back up when the pointer left: an earlier rule for the chosen key outweighed this one). */
+#tabs.tl-lit-b button.on, #tabs.tl-lit-b button.on:hover { transform: translateY(2px); box-shadow: 0 1px 0 color-mix(in srgb, var(--sel) 55%, #000); }
+#tabs.tl-lit-b button.on:active { transform: translateY(3px); box-shadow: none; }
+/* C: one piece of equipment (the owner, 9 December: "a physical dashboard", the pressed key "should somehow attach to the
+   window"). The keys sit in a tray let into the panel, the page they choose is a window let into the same tray right under
+   them, and the chosen key is pushed all the way down, flush with the tray, lit, until another is pressed. */
+#tabs.tl-lit-c { background: #0e0e0e; padding: 7px 7px 10px; border-radius: 14px 14px 0 0; box-shadow: inset 0 2px 3px rgba(0,0,0,.7), inset 0 0 0 1px rgba(255,255,255,.03); }
+#tabs.tl-lit-c button { box-shadow: 0 3px 0 #000, 0 4px 3px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.08); }
+#tabs.tl-lit-c button.on, #tabs.tl-lit-c button.on:hover, #tabs.tl-lit-c button.on:active { transform: translateY(2px); background: var(--sel); color: var(--ink);
+  box-shadow: 0 1px 0 #000, inset 0 1px 2px rgba(0,0,0,.28), inset 0 0 0 1px rgba(255,255,255,.1); }      /* down 2 of its 3 pt, a sliver of its edge still showing (the owner: all the way "goes too deep") */
+#tabs.tl-lit-c button:active { transform: translateY(2px); box-shadow: 0 1px 0 #000, inset 0 1px 2px rgba(0,0,0,.28); }
+#tabs.tl-lit-c + .tabbody { margin: 0 10px 10px; padding: 9px 8px 8px; background: #0e0e0e; border-radius: 0 0 14px 14px; border-top: 1px solid rgba(255,255,255,.07);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.03); }
+@media (prefers-reduced-motion: reduce) { .tl-lit button, .tl-lit button i { transition: none; } }
+/* the page under the tabs */
+@keyframes pgFade { from { opacity: 0; } }
+@keyframes pgSlide { from { opacity: 0; transform: translateX(var(--from, 14px)); } }
+@keyframes pgRise { from { opacity: 0; transform: translateY(7px); } }
+.pg-fade { animation: pgFade .12s ease-out; }
+.pg-slide { animation: pgSlide .15s cubic-bezier(.2, .8, .2, 1); }
+.pg-rise > * { animation: pgRise .16s cubic-bezier(.2, .8, .2, 1) backwards; }
+.pg-rise > :nth-child(2) { animation-delay: .02s; } .pg-rise > :nth-child(3) { animation-delay: .04s; } .pg-rise > :nth-child(4) { animation-delay: .06s; }
+.pg-rise > :nth-child(5) { animation-delay: .08s; } .pg-rise > :nth-child(n+6) { animation-delay: .1s; }
+
+/* ═════════ the dashboard, the whole right column (?dash=1|2): proposals but for the tab keys ═════════
+   One language: a PANEL (the column), TRAYS let into it that hold keys, WINDOWS let into it that show things, KEYS that stand
+   3 pt proud of their tray, and LAMPS. A key that does something once springs back; a key that chooses stays down 2 pt until
+   another is pressed. A lamp is dark in its socket, orange for on screen, green for running; colour is light, never paint. */
+/* Media … Audio and Clear All: their size and their look as they were (the owner, 9 December: "keep the same size as before
+   and want to keep the same style just pollish it"): no tray. What is added is the keys' common feel: a hairline of light on
+   the top edge, a soft shadow under the lower edge, the 2 pt press with its spring, and a lamp that dies away. */
+body.dash .layer, body.dash .layer:hover { box-shadow: 0 3px 0 var(--key-edge), 0 4px 3px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.08); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+body.dash .layer.on, body.dash .layer.on:hover { box-shadow: 0 3px 0 color-mix(in srgb, var(--hot) 30%, var(--key-edge)), 0 4px 3px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.1); }
+body.dash .layer:active, body.dash .layer:hover:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--key-edge); transition-duration: .04s; }
+body.dash .layer.on:active, body.dash .layer.on:hover:active { transform: translateY(2px); box-shadow: 0 1px 0 color-mix(in srgb, var(--hot) 30%, var(--key-edge)); transition-duration: .04s; }
+body.dash .layer .led { transition: background .3s, box-shadow .3s; } body.dash .layer.on .led { transition-duration: .03s; box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 7px 1px color-mix(in srgb, var(--hot) 50%, transparent); }
+body.dash .clearall { box-shadow: 0 3px 0 color-mix(in srgb, var(--hot) 60%, #000), 0 4px 3px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.28); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+body.dash .clearall.idle { box-shadow: 0 3px 0 var(--key-edge), 0 4px 3px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.08); }
+body.dash .clearall:active { transform: translateY(2px); box-shadow: 0 1px 0 color-mix(in srgb, var(--hot) 60%, #000); transition-duration: .04s; }
+body.dash .clearall.idle:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--key-edge); transition-duration: .04s; }      /* grey when there is nothing to clear: its edge was orange while pressed */
+body.dash #tabs { margin-top: 10px; }
+/* cards A: each card a plate set in the window, with its lamp, its readout in a small window of its own, and its keys */
+body.dash .tabbody .card { background: linear-gradient(#272727, #222); border-radius: 10px; padding: 7px 8px 7px 11px; gap: 8px; box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 1px 0 #000; }
+body.dash .tabbody .card::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.07); transition: background .3s, box-shadow .3s; }
+body.dash .tabbody .card.run::before { background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 25%, transparent), 0 0 7px 1px color-mix(in srgb, var(--ok) 50%, transparent); transition-duration: .03s; }
+body.dash .tabbody .card.shown::before { background: var(--hot); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hot) 28%, transparent), 0 0 7px 1px color-mix(in srgb, var(--hot) 55%, transparent); transition-duration: .03s; }
+body.dash .tabbody .card .time { padding: 4px 8px 3px; border-radius: 6px; background: #070707; font-size: 16px; font-variant-numeric: tabular-nums; color: var(--faint); box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.06); }
+body.dash .tabbody .card.run .time { color: var(--ok); text-shadow: 0 0 7px color-mix(in srgb, var(--ok) 45%, transparent); }
+body.dash .tabbody .card .iconbtn:not(.lv-more), body.dash .tabbody .card .btn { background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+body.dash .tabbody .card .iconbtn:not(.lv-more):hover, body.dash .tabbody .card .btn:hover { background: var(--key-hi); }
+body.dash .tabbody .card .iconbtn:not(.lv-more):active, body.dash .tabbody .card .btn:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+/* Hide is grey, never the on-screen colour (decided at the review): the card's lamp is what says it is on screen */
+body.dash .tabbody .card.shown .btn, body.dash .tabbody .card.shown .btn:hover { background: var(--sel); color: var(--ink); transform: translateY(1px); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.1); }
+body.dash .tabbody .card .lv-more { background: none; box-shadow: none; color: var(--dim); }
+/* cards B: no plates; each thing a strip across the window with a groove under it, like a channel on a mixer */
+body.dash-card-b .tabbody { gap: 0; }
+body.dash-card-b .tabbody .card { background: none; box-shadow: 0 1px 0 rgba(255,255,255,.06); border-radius: 0; padding: 6px 2px 6px 4px; }
+body.dash-card-b .tabbody .card:last-of-type { box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { body.dash .layer, body.dash .clearall, body.dash .card .btn, body.dash .card .iconbtn { transition: none; } }
+
+/* a timer's settings, folded out under its card: the card grows, as one piece */
+.tm-card { cursor: pointer; }
+.tm-card.over .time { min-width: 9ch; text-align: right; }      /* room for the minus sign, so the name never moves */
+.tm-fold { display: grid; gap: 6px; padding: 9px 10px 10px; margin-top: -7px; background: var(--well); border-radius: 0 0 var(--r-key) var(--r-key); overflow: hidden; }
+.tm-card.open { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.tm-row { display: grid; grid-template-columns: 62px 1fr; align-items: center; gap: 8px; min-height: 28px; } .tm-row .field, .tm-row .sel { width: 100%; min-width: 0; max-width: none; height: 28px; }
+.tm-sw { display: flex; align-items: center; gap: 8px; min-width: 0; } .tm-sw small { color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Runs over: what it is and what it does on the left, a sliding switch on the right. The switch is a small window with a
+   key in it: the key sits left when off, slides right when on, and its lamp lights green (it is about a timer running). */
+.tm-over { grid-template-columns: 1fr auto; padding-top: 3px; }
+.tm-what { display: grid; min-width: 0; } .tm-what b { font-weight: 600; font-size: 12.5px; } .tm-what small { color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tm-switch { position: relative; width: 46px; height: 24px; border-radius: 8px; background: #070707; box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.06); flex: none; }
+.tm-switch i { position: absolute; top: 2px; left: 2px; width: 22px; height: 18px; border-radius: 6px; background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.1); transition: left .12s cubic-bezier(.3, 1.4, .5, 1), background .12s; }
+.tm-switch i::after { content: ''; position: absolute; top: 6px; left: 8px; width: 6px; height: 6px; border-radius: 50%; background: #0c0c0c; transition: background .3s, box-shadow .3s; }
+.tm-switch:hover i { background: var(--key-hi); }
+.tm-switch.on i { left: 22px; background: var(--sel); }
+.tm-switch.on i::after { background: var(--ok); box-shadow: 0 0 6px 1px color-mix(in srgb, var(--ok) 50%, transparent); transition-duration: .03s; }
+@media (prefers-reduced-motion: reduce) { .tm-switch i, .tm-switch i::after { transition: none; } }
+@keyframes tmUnfold { from { max-height: 0; padding-top: 0; padding-bottom: 0; opacity: 0; } to { max-height: 260px; opacity: 1; } }
+.tm-fold.unfold { animation: tmUnfold .16s cubic-bezier(.2, .8, .2, 1); }
+@media (prefers-reduced-motion: reduce) { .tm-fold.unfold { animation: none; } }
+/* in the dashboard the plate simply gets longer: the same face, a groove where the card ended, and each field a small window
+   like the timer's own readout. The switch and Done are keys. */
+body.dash .tabbody .tm-card.open { border-radius: 10px 10px 0 0; box-shadow: inset 0 1px 0 rgba(255,255,255,.06); }
+body.dash .tabbody .tm-fold { background: #222; border-radius: 0 0 10px 10px; border-top: 1px solid rgba(0,0,0,.55); box-shadow: inset 0 1px 0 rgba(255,255,255,.04), 0 1px 0 #000; padding: 10px 11px 11px; gap: 7px; }
+body.dash .tabbody .tm-fold .field, body.dash .tabbody .tm-fold .sel { background: #070707; border-radius: 6px; box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.06); }
+body.dash .tabbody .tm-fold .btn { background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+body.dash .tabbody .tm-fold .btn:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+body.dash .tabbody .tm-fold .btn.onkey { background: var(--sel); color: var(--ink); transform: translateY(1px); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.1); }
+
+/* No dark tray behind the tab keys and their page (the owner, 9 December: "what if we remove that black behind them
+   … so we have more reaslestae"). The keys and the cards take the column's whole width, 14 pt more, and the group is 14 pt
+   shorter. A hairline groove still parts the keys from the page they choose. */
+body.notray #tabs.tl-lit-c { background: none; box-shadow: none; padding: 0 0 3px; border-radius: 0; margin-top: 18px; }      /* clear of Clear All: the keys above change the screens, these choose a page */
+body.notray #tabs.tl-lit-c + .tabbody { margin: 0 10px 10px; padding: 8px 0 0; background: none; box-shadow: none; border-radius: 0; border-top: 0; }      /* no line between the keys and their page */
+
+/* The tab keys are named, in two rows, but 30 pt tall where the layer keys are 44, so they read as a smaller kind of key
+   (approved 9 December; a row of picture keys was drawn and turned down: volunteers who ran services found named keys much
+   easier than pictures). */
+#tabs.tl-small { row-gap: 8px; }
+#tabs.tl-small button, #tabs.tl-small button:hover { height: 30px; border-radius: 9px; font-size: 10px; letter-spacing: .03em; padding: 0 13px 0 5px; }      /* the name keeps clear of the lamp, in the narrowest column too */
+#tabs.tl-small button i { top: 5px; right: 6px; width: 6px; height: 6px; }      /* the lamp: big enough to catch the eye from across the desk when its tab has something on screen */
+#tabs.tl-small button i.lit { box-shadow: 0 0 0 2px color-mix(in srgb, var(--hot) 30%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 60%, transparent); }
+#tabs.tl-small button i { transition: background-color .42s ease-out, box-shadow .42s ease-out; } #tabs.tl-small button i.lit { transition-duration: .11s; transition-timing-function: ease-in; }
+
+/* How a key lights (the owner, 9 December: "more smooth, more like a button would lightup on a physical console"). A lamp
+   behind a key does not snap: it comes up in about a tenth of a second and dies away over four tenths, and while it is lit
+   the key's face glows a little from inside. So the face, the edge, the name and the lamp all change together, quickly on
+   and slowly off; the press keeps its own spring. */
+body.dash .layer, body.dash .layer:hover, body.dash .clearall, body.dash .clearall.idle {
+  transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), background-color .42s ease-out, box-shadow .42s ease-out, color .42s ease-out; }
+body.dash .layer .nm, body.dash .layer .led { transition: color .42s ease-out, background-color .42s ease-out, box-shadow .42s ease-out; }
+body.dash .layer.on, body.dash .layer.on:hover, body.dash .clearall:not(.idle) { transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), background-color .11s ease-in, box-shadow .11s ease-in, color .11s ease-in; }
+body.dash .layer.on .nm, body.dash .layer.on .led { transition-duration: .11s; transition-timing-function: ease-in; }
+body.dash .layer.on, body.dash .layer.on:hover { box-shadow: 0 3px 0 color-mix(in srgb, var(--hot) 30%, var(--key-edge)), 0 4px 3px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.1), inset 0 0 16px color-mix(in srgb, var(--hot) 22%, transparent); }
+body.dash .layer.on .led { box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
+body.dash .clearall:not(.idle) { box-shadow: 0 3px 0 color-mix(in srgb, var(--hot) 60%, #000), 0 4px 3px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.28), 0 0 18px color-mix(in srgb, var(--hot) 22%, transparent); }
+body.dash .layer:active, body.dash .layer.on:active, body.dash .clearall:active, body.dash .clearall.idle:active { transition-duration: .04s; }
+@media (prefers-reduced-motion: reduce) { body.dash .layer, body.dash .layer .nm, body.dash .layer .led, body.dash .clearall { transition: none; } }
+
+/* ── the timer card's parts, revised (the owner, 9 December) ── */
+/* Counts: a field that opens the app's own menu */
+.tm-pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: 28px; padding: 0 9px; text-align: left; cursor: pointer; }
+.tm-pick span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tm-pick svg { flex: none; color: var(--dim); }
+.tm-pick:hover svg { color: var(--ink); }
+/* Runs over: two keys side by side that say OFF and ON. The one in use is held down; ON has a lamp that lights green. */
+.tm-rock { display: flex; gap: 3px; flex: none; }
+.tm-rock button { position: relative; min-width: 44px; height: 26px; padding: 0 9px; border-radius: 7px; background: var(--key); color: var(--dim); font: 600 10px var(--mono); letter-spacing: .05em; text-transform: uppercase;
+  display: flex; align-items: center; justify-content: center; gap: 6px; box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s, background-color .12s, color .12s; }
+.tm-rock button:first-child { border-radius: 7px 3px 3px 7px; } .tm-rock button:last-child { border-radius: 3px 7px 7px 3px; }
+.tm-rock button:hover { color: var(--ink); }
+.tm-rock button.on { transform: translateY(1px); background: var(--sel); color: var(--ink); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.1); }
+.tm-rock button i { width: 6px; height: 6px; border-radius: 50%; background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6); }
+.tm-rock button.on i { background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 25%, transparent), 0 0 7px 1px color-mix(in srgb, var(--ok) 50%, transparent); }
+/* Start/Pause and Reset: the play and pause marks stay (the owner likes them; START and STOP in words were drawn and dropped).
+   What changed is how the key behaves: it is a plain momentary key. It goes down under the press and springs back, its mark
+   changes from play to pause, and it is never left held down, lit or recoloured. What says "running" is the card: its lamp
+   and its readout come up green in 0.11 s and die away over 0.42 s. Reset's mark is a little dimmer. */
+body.dash .tabbody .tm-card [data-a^="timer:reset"] { color: var(--dim); } body.dash .tabbody .tm-card [data-a^="timer:reset"]:hover { color: var(--ink); }
+body.dash .tabbody .card .time { transition: color .42s ease-out, text-shadow .42s ease-out; } body.dash .tabbody .card.run .time { transition-duration: .11s; }
+body.dash .tabbody .card::before { transition: background-color .42s ease-out, box-shadow .42s ease-out; } body.dash .tabbody .card.run::before { transition-duration: .11s; }
+/* the app's menus, in the same language: a plate, rows that light under the pointer, a small lamp for the one in use */
+body.dash #menu { background: linear-gradient(#2a2a2a, #242424); border-radius: 10px; padding: 5px; box-shadow: 0 10px 28px rgba(0,0,0,.55), 0 0 0 1px #000, inset 0 1px 0 rgba(255,255,255,.07); }
+body.dash #menu .ui-mi { border-radius: 6px; min-height: 28px; }
+body.dash #menu .ui-mi:hover, body.dash #menu .ui-mi:focus-visible { background: var(--sel); color: var(--ink); outline: none; }
+body.dash #menu .ui-mi:focus:not(:hover):not(:focus-visible) { background: none; }
+body.dash #menu .ui-sep { background: rgba(0,0,0,.5); box-shadow: 0 1px 0 rgba(255,255,255,.05); }
+body.dash #menu .ui-mi .ck { color: var(--ink); }      /* the tick is white: orange is for what is on screen */
+
+/* a time of day: a field to type in, a key that opens the pad, and the pad */
+.tm-time { display: flex; gap: 5px; min-width: 0; } .tm-time .field { flex: 1; }
+.tm-clock { flex: none; width: 30px; height: 28px; border-radius: 7px; display: grid; place-items: center; background: var(--key); color: var(--dim); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+.tm-clock:hover { color: var(--ink); background: var(--key-hi); } .tm-clock:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+#tmpad { position: fixed; z-index: 60; display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px 9px; border-radius: 12px; background: linear-gradient(#2a2a2a, #242424); box-shadow: 0 10px 28px rgba(0,0,0,.55), 0 0 0 1px #000, inset 0 1px 0 rgba(255,255,255,.07); }
+#tmpad[hidden] { display: none; }
+.tp-col { display: grid; justify-items: center; gap: 5px; }
+.tp-key { width: 58px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: var(--key); color: var(--dim); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+.tp-key:first-child svg { transform: rotate(180deg); }
+.tp-key:hover { color: var(--ink); background: var(--key-hi); } .tp-key:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+.tp-num { width: 58px; padding: 5px 0 4px; text-align: center; border-radius: 7px; background: #070707; color: var(--ink); font-size: 22px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.06); }
+.tp-sep { font-size: 22px; color: var(--faint); padding-top: 33px; }
+.tp-col .cap { font-size: 9px; color: var(--faint); }
+
+/* AM and PM on the time's pad, where the computer's clock is 12-hour: two keys, one above the other, the one in use held down */
+.tp-ap { display: grid; gap: 5px; align-self: center; margin: 0 0 14px 2px; }
+.tp-ap button { width: 40px; height: 26px; border-radius: 7px; background: var(--key); color: var(--dim); font: 600 10px var(--mono); letter-spacing: .05em; box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+.tp-ap button:hover { color: var(--ink); }
+.tp-ap button.on { transform: translateY(1px); background: var(--sel); color: var(--ink); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.1); }
+
+/* A long list in a tab (the owner, 9 December: scrolled, the cards were "cut out on the bottom and top"). The heading stays
+   where it is and the cards pass under it; a soft shadow under the heading says there are cards above. At the foot the last
+   26 pt fade out, only while there is more below, and the list stops 10 pt short of the column's foot, the same space as at
+   its sides. The scroll bar is not drawn: the fade says there is more. */
+body.dash .tabbody { scrollbar-width: none; padding-bottom: 4px; } body.dash .tabbody::-webkit-scrollbar { display: none; }
+body.dash .tabbody > .lv-h:first-child { position: sticky; top: 0; z-index: 3; background: var(--panel); padding-top: 8px; }
+body.notray #tabs.tl-lit-c + .tabbody:has(> .lv-h:first-child) { padding-top: 0; }      /* the heading carries the space above it, so no card shows over it */
+body.dash .tabbody > .lv-h:first-child::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 24px; pointer-events: none; background: linear-gradient(var(--panel), color-mix(in srgb, var(--panel) 55%, transparent) 45%, transparent); opacity: 0; transition: opacity .15s; }
+body.dash .tabbody.more-above > .lv-h:first-child::after { opacity: 1; }
+body.dash .tabbody { --ft: 0px; --fb: 0px; -webkit-mask-image: linear-gradient(transparent, #000 var(--ft), #000 calc(100% - var(--fb)), transparent); mask-image: linear-gradient(transparent, #000 var(--ft), #000 calc(100% - var(--fb)), transparent); }
+body.dash .tabbody.more-below { --fb: 26px; } body.dash .tabbody.more-above.nohead { --ft: 26px; }      /* every tab's list fades the same way at whichever end has more */
+
+/* ── every control in the column, in the dashboard's language (the owner, 9 December: "make all other buttons follow that design") ──
+   Momentary keys are raised and go down 2 pt under the press. Latching keys (a chosen layout, a play mode) stay 1 pt down and
+   lighter. What you type in or read from is a black window. Sliders are a groove with a cap. ⋯ stays flat: it is not a key. */
+body.dash .tabbody .btn, body.dash .tabbody .iconbtn:not(.lv-more), body.dash .tabbody .vk, body.dash .tabbody .lv-run, body.dash .tabbody .lv-pick {
+  background: var(--key); color: var(--ink); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); filter: none; transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+body.dash .tabbody .btn:hover, body.dash .tabbody .iconbtn:not(.lv-more):hover, body.dash .tabbody .vk:hover, body.dash .tabbody .lv-run:hover, body.dash .tabbody .lv-pick:hover { background: var(--key-hi); color: var(--ink); filter: none; }
+body.dash .tabbody .btn:active, body.dash .tabbody .iconbtn:not(.lv-more):active, body.dash .tabbody .vk:active, body.dash .tabbody .lv-run:active, body.dash .tabbody .lv-pick:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+body.dash .tabbody :is(.btn, .iconbtn, .vk):disabled { opacity: .4; transform: none; box-shadow: 0 2px 0 #000; }
+/* the key in the heading row (+) is a small key too */
+body.dash .tabbody > .lv-h .iconbtn:not(.lv-more) { width: 28px; height: 24px; border-radius: 7px; }
+body.dash .tabbody > .lv-h { margin-bottom: 2px; }
+/* latching: held down and lighter */
+body.dash .tabbody .btn.onkey, body.dash .tabbody .btn.onkey:hover, body.dash .tabbody .vk.act, body.dash .tabbody .vk.act:hover, body.dash .tabbody .card.shown .btn, body.dash .tabbody .card.shown .btn:hover {
+  transform: translateY(1px); background: var(--sel); color: var(--ink); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.1); }
+/* the main key of a group (Show on stage, play) is the same key, a little lighter: never a white pill */
+body.dash .tabbody .btn.primary, body.dash .tabbody .vk.big { background: var(--key-hi); color: var(--ink); }
+body.dash .tabbody .btn.primary:hover, body.dash .tabbody .vk.big:hover { background: var(--sel); }
+body.dash .tabbody .vk { border-radius: 8px; width: 34px; height: 30px; } body.dash .tabbody .vk.wide { width: auto; }
+body.dash .tabbody .vk.big { width: 50px; height: 36px; border-radius: 9px; }
+/* a choice: a field that opens the app's menu */
+body.dash .tabbody .lv-pick { width: auto; min-width: 0; height: 26px; padding: 0 8px 0 10px; border-radius: 7px; font-size: 12.5px; }
+/* windows: what is typed or read */
+body.dash .tabbody .field:not(.lv-pick) { background: #070707; box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.06); border-radius: 7px; }
+/* a stage layout is a latching key with a picture on it */
+body.dash .tabbody .lv-lay { background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.07); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+body.dash .tabbody .lv-lay:hover { background: var(--key-hi); } body.dash .tabbody .lv-lay:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+body.dash .tabbody .lv-lay.on { transform: translateY(1px); background: var(--sel); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.12); }
+body.dash .tabbody .lv-lay .nm svg { color: var(--ink); }
+/* sliders: a dark groove, lit as far as the cap, and a cap like a fader's */
+body.dash .lv-audio input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--dim) var(--p, 0%), #070707 var(--p, 0%)); box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.06); }
+body.dash .lv-audio input[type=range]::-webkit-slider-thumb { width: 12px; height: 18px; border-radius: 4px; margin-top: -6px; background: linear-gradient(#5a5a5a, #3c3c3c); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.25), inset 0 -7px 0 -6px rgba(0,0,0,.5); }
+body.dash .lv-audio input[type=range]::-moz-range-track { height: 6px; background: #070707; } body.dash .lv-audio input[type=range]::-moz-range-progress { background: var(--dim); }
+body.dash .lv-audio input[type=range]::-moz-range-thumb { width: 12px; height: 18px; border-radius: 4px; background: #4a4a4a; box-shadow: 0 2px 0 #000; }
+body.dash .tabbody .vk.wide { padding: 0 9px; min-width: 40px; }
+
+/* ── the Stage tab ── the message first, as a plate with a lamp; then the layouts, three across, each a latching key with a lamp */
+body.dash .tabbody .lv-smsg { display: grid; gap: 7px; padding: 9px 10px 10px 10px; } body.dash .tabbody .lv-smsg::before { display: none; }
+.lv-smsg-h { display: flex; align-items: center; gap: 7px; } .lv-smsg-h::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6); transition: background-color .42s ease-out, box-shadow .42s ease-out; }
+.lv-smsg.shown .lv-smsg-h::before { background: var(--hot); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hot) 30%, transparent), 0 0 8px 1px color-mix(in srgb, var(--hot) 55%, transparent); }
+.lv-smsg-on { margin-left: auto; font: 600 9.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--hot); }
+.lv-smsg-k { display: flex; gap: 6px; } .lv-smsg-k .btn { flex: 1; height: 28px; }
+body.dash .tabbody .card.lv-smsg.shown .btn, body.dash .tabbody .card.lv-smsg.shown .btn:hover { transform: none; background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); }      /* both are press keys here */
+body.dash .tabbody .card.lv-smsg.shown .btn:hover { background: var(--key-hi); } body.dash .tabbody .card.lv-smsg.shown .btn:active { transform: translateY(2px); box-shadow: none; }
+body.dash .tabbody .lv-lays { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+body.dash .tabbody .lv-lay { padding: 4px 4px 6px; border-radius: 9px; gap: 5px; align-content: start; }
+body.dash .tabbody .lv-lay .nm { align-items: flex-start; gap: 5px; padding: 0 2px; font-size: 11px; line-height: 1.2; min-height: 26px; }
+body.dash .tabbody .lv-lay .lamp { flex: none; width: 6px; height: 6px; margin-top: 3px; border-radius: 50%; background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6); transition: background-color .42s ease-out, box-shadow .42s ease-out; }
+body.dash .tabbody .lv-lay.on .lamp { background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 25%, transparent), 0 0 7px 1px color-mix(in srgb, var(--ok) 50%, transparent); transition-duration: .11s; }
+
+body.dash .tabbody .btn { justify-content: center; }
+body.dash .tabbody .tm-fold .lv-secs { width: 46px; flex: none; text-align: center; height: 26px; }
+body.dash .tabbody .tm-card .btn { flex: none; }
+body.dash .tabbody .tm-fold .tm-over { display: flex; align-items: center; gap: 8px; } body.dash .tabbody .tm-fold .tm-over .tm-what { flex: 1; min-width: 0; }
+
+/* where a typed message goes: two keys, the one in use held down; each has a lamp, orange while a message is up there */
+.lv-to { display: flex; } .lv-to button { flex: 1; }
+.lv-to button.on i, .lv-to button i { background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6); transition: background-color .42s ease-out, box-shadow .42s ease-out; }
+.lv-to button.lit i { background: var(--hot); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hot) 30%, transparent), 0 0 7px 1px color-mix(in srgb, var(--hot) 55%, transparent); transition-duration: .11s; }
+
+/* stage layouts two across again (the owner: "bigger, like two per row, that way its easier to see what is what") */
+body.dash .tabbody .lv-lays { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+body.dash .tabbody .lv-lay { padding: 6px 6px 8px; border-radius: 10px; } body.dash .tabbody .lv-lay .nm { font-size: 12.5px; min-height: 16px; align-items: center; } body.dash .tabbody .lv-lay .lamp { margin-top: 0; }
+/* a stage layout does not move when clicked or chosen (the owner, 9 December): it is a tile, not a key. The one in use is
+   lighter, with its green lamp and a hairline; nothing shifts. */
+body.dash .tabbody .lv-lay, body.dash .tabbody .lv-lay:active, body.dash .tabbody .lv-lay.on { transform: none; box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.07); transition: background-color .12s; }
+body.dash .tabbody .lv-lay.on { box-shadow: 0 2px 0 #000, inset 0 0 0 1px rgba(255,255,255,.14); }
+
+/* a macro's card opens its steps on a click, as a timer's and a message's do; the arrow key is gone */
+body.dash .tabbody .lv-macro-h[data-a] { cursor: pointer; }
+body.dash .tabbody .lv-steps { background: #222; border-top: 1px solid rgba(0,0,0,.55); box-shadow: inset 0 1px 0 rgba(255,255,255,.04); border-radius: 0 0 10px 10px; }
+body.dash .tabbody .lv-steps .lv-stept { background: #070707; color: var(--ink); border-radius: 6px; box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.06); min-height: 28px; padding: 0 8px 0 10px; }
+body.dash .tabbody .lv-steps .lv-step .iconbtn { background: none; box-shadow: none; color: var(--dim); width: 24px; } body.dash .tabbody .lv-steps .lv-step .iconbtn:hover { background: none; color: var(--ink); } body.dash .tabbody .lv-steps .lv-step .iconbtn:active { transform: none; }
+body.dash .tabbody .lv-atstart .tm-rock { align-self: center; }
+body.dash .tabbody .lv-atstart { display: flex; align-items: center; gap: 10px; } body.dash .tabbody .lv-atstart > span:first-child { flex: 1; min-width: 0; display: grid; gap: 2px; } body.dash .tabbody .lv-atstart .tm-rock { display: flex; flex: none; } body.dash .tabbody .lv-atstart .tm-rock button { width: auto; flex: none; }
+
+body.dash .tabbody .lv-plrow { margin-top: 4px; } body.dash .tabbody .lv-plrow .cap { flex: none; } body.dash .tabbody .lv-plrow .lv-pick { flex: 1; height: 28px; }
+
+/* ── every tab against the timer card (the owner, 9 December: "make sure theyer conssitnat with the timer card view") ──
+   One plate for everything that is a row: the same gradient, corner, top highlight and black edge as a timer's card. */
+body.dash .tabbody .lv-macro, body.dash .tabbody .lv-audio, body.dash .tabbody .lv-track { background: linear-gradient(#272727, #222); border-radius: 10px; box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 1px 0 #000; }
+body.dash .tabbody .lv-macro { display: block; } body.dash .tabbody .lv-macro-h { min-height: 48px; padding: 7px 8px 7px 11px; gap: 8px; align-items: center; }
+body.dash .tabbody .lv-macro b::before { width: 7px; height: 7px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 22%, transparent); }      /* the macro's own colour, drawn as a lamp */
+body.dash .tabbody .lv-audio { margin: 0 0 6px; padding: 11px 12px 12px; }
+/* a track is a slim plate with a lamp where its number is: green while it plays */
+body.dash .tabbody .lv-track { min-height: 34px; padding: 0 4px 0 0; } body.dash .tabbody .lv-track:hover { background: linear-gradient(#2b2b2b, #252525); }
+body.dash .tabbody .lv-track.on, body.dash .tabbody .lv-track.cur { background: linear-gradient(#2b2b2b, #252525); }
+body.dash .tabbody .lv-track .lv-tplay { background: none; box-shadow: none; }
+body.dash .tabbody .lv-track.on .lv-tplay .n { color: var(--ok); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--ok) 60%, transparent)); }
+/* every heading row is the same height, with or without a key in it */
+body.dash .tabbody > .lv-h:first-child { min-height: 36px; box-sizing: border-box; }
+body.dash .tabbody > .lv-h:not(:first-child) { min-height: 28px; margin-top: 4px; }
+/* a note under the cards is plain small text, not capitals */
+body.dash .tabbody > .ui-p.sub { font: 400 12px/1.4 var(--sans, inherit); letter-spacing: 0; text-transform: none; color: var(--faint); padding: 2px 2px 0; }
+/* a macro's colour is a lamp like every other card's: the same size, place and glow, lit in the macro's own colour */
+body.dash .tabbody .lv-macro b::before { content: none; }
+body.dash .tabbody .lv-macro-h::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 28%, transparent), 0 0 7px 1px color-mix(in srgb, var(--c) 55%, transparent); }
+body.dash .tabbody .lv-steps { padding-top: 9px; } body.dash .tabbody .lv-steps .lv-step > .mono { align-self: center; }
+
+/* a macro's name and colour, at the top of its fold */
+.lv-macname { display: flex; gap: 6px; margin-bottom: 8px; } .lv-macname .field { flex: 1; min-width: 0; height: 28px; }
+.lv-swatch { flex: none; width: 30px; height: 28px; border-radius: 7px; display: grid; place-items: center; background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+.lv-swatch:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; } .lv-swatch i { width: 10px; height: 10px; border-radius: 50%; }
+body.dash .tabbody .tm-card .lv-pthumb { flex: none; }
+
+/* ── the Audience and Stage keys in the top bar, as the layer keys are (the owner, 9 December) ──
+   A raised key with its lamp, its name in capitals and ON or OFF. It goes down 2 pt under the press and springs back. On, its
+   face takes a green tint with a glow inside and its lamp is green (green: the output is running; orange stays for what is on
+   screen). It lights in 0.11 s and dies away over 0.42 s. */
+body.dash .out, body.dash .out:hover { height: 32px; padding: 0 12px 0 11px; border-radius: 9px; background: var(--key); font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--dim);
+  box-shadow: 0 3px 0 var(--key-edge, #000), 0 4px 3px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.08); margin-bottom: 3px;
+  transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), background-color .42s ease-out, box-shadow .42s ease-out, color .42s ease-out; }
+body.dash .out:hover { color: var(--ink); }
+body.dash .out .led { background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6); transition: background-color .42s ease-out, box-shadow .42s ease-out; }
+body.dash .out b { font-size: 10px; color: var(--faint); transition: color .42s ease-out; }
+body.dash .out.on, body.dash .out.on:hover { background: color-mix(in srgb, var(--ok) 20%, var(--key)); color: var(--ink);
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--ok) 26%, var(--key-edge, #000)), 0 4px 3px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.1), inset 0 0 16px color-mix(in srgb, var(--ok) 18%, transparent);
+  transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), background-color .11s ease-in, box-shadow .11s ease-in, color .11s ease-in; }
+body.dash .out.on .led { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--ok) 55%, transparent); transition-duration: .11s; }
+body.dash .out.on b { color: var(--ok); transition-duration: .11s; }
+body.dash .out:active, body.dash .out:hover:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--key-edge, #000); transition-duration: .04s; }
+body.dash .out.on:active, body.dash .out.on:hover:active { transform: translateY(2px); box-shadow: 0 1px 0 color-mix(in srgb, var(--ok) 26%, var(--key-edge, #000)), inset 0 0 16px color-mix(in srgb, var(--ok) 18%, transparent); transition-duration: .04s; }
+
+/* ── the top bar, in the dashboard's language (the owner, 9 December) ──
+   Nothing in the bar moves when pressed and nothing has a deep edge, so every piece sits on one line: 32 pt tall. A key is the
+   key face with a highlight on its top edge and a black hairline under it; one that is on is lighter, or tinted green for an
+   output. The clock is a black window. */
+body.dash .out, body.dash .out:hover, body.dash .out.on, body.dash .out.on:hover, body.dash .out:active, body.dash .out:hover:active, body.dash .out.on:active, body.dash .out.on:hover:active { transform: none; margin-bottom: 0; }
+body.dash .out, body.dash .out:hover, body.dash .out:active, body.dash .out:hover:active { box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.08); }
+body.dash .out.on, body.dash .out.on:hover, body.dash .out.on:active, body.dash .out.on:hover:active { box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.1), inset 0 0 16px color-mix(in srgb, var(--ok) 18%, transparent); }
+body.dash .out:active { filter: brightness(.92); }
+/* ? and Settings */
+body.dash .keysbtn, body.dash #gear { width: 32px; height: 32px; border-radius: 9px; background: var(--key); color: var(--dim); box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.08); transition: background-color .12s, color .12s; }
+body.dash .keysbtn:hover, body.dash #gear:hover { background: var(--key-hi); color: var(--ink); } body.dash .keysbtn:active, body.dash #gear:active { filter: brightness(.92); }
+body.dash .keysbtn.onkey, body.dash #gear.on { background: var(--sel); color: var(--ink); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.14); }
+/* the clock: a window */
+body.dash .clock { height: 32px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 12px; border-radius: 8px; background: #070707; box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.07); }
+/* Service, Bible, Edit: the slider stays (the owner: "i liked the older slider idea ... update the slider and whatnot to fit the
+   button asthetic"). Its track is a groove cut into the panel, dark like a window; the one in use is a raised key cap
+   sitting in the groove; the other two are plain words in it. Same place and size as before. */
+body.dash .modes { height: 32px; box-sizing: border-box; padding: 3px; gap: 2px; border-radius: 10px; background: #070707; box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.07); display: flex; align-items: stretch; }
+body.dash .modes button, body.dash .modes button:hover { padding: 0 15px; border-radius: 7px; background: none; color: var(--dim); font-size: 12.5px; font-weight: 500; box-shadow: none; transition: background-color .14s, color .14s, box-shadow .14s; }
+body.dash .modes button:hover { color: var(--ink); }
+body.dash .modes button.on, body.dash .modes button.on:hover { background: linear-gradient(#444, #383838); color: var(--ink); font-weight: 600; box-shadow: 0 1px 0 #000, 0 2px 3px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.14); }
+/* Notices: a named key with a lamp, among the keys at the right */
+body.dash .top-right .note { flex: none; width: auto; height: 32px; contain: none; }
+body.dash .nkey, body.dash .nkey:hover { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 11px; border-radius: 9px; background: var(--key); color: var(--dim); font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.08); transition: background-color .12s, color .12s; }
+body.dash .nkey:hover { background: var(--key-hi); color: var(--ink); } body.dash .nkey.open { background: var(--sel); color: var(--ink); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.14); }
+body.dash .nkey .led { width: 7px; height: 7px; border-radius: 50%; background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6); transition: background-color .42s ease-out, box-shadow .42s ease-out; }
+body.dash .nkey.new .led { background: var(--ink); box-shadow: 0 0 0 3px rgba(255,255,255,.12), 0 0 8px 1px rgba(255,255,255,.3); transition-duration: .11s; }
+body.dash .nkey.warn .led { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); transition-duration: .11s; }
+body.dash .nkey.new, body.dash .nkey.warn { color: var(--ink); } body.dash .nkey b { color: var(--hot); font-size: 11px; }
+body.dash .top-right .note, body.dash .top-right .note.nb { flex: 0 0 auto; width: auto; min-width: max-content; overflow: visible; }
+body.dash .top-mid::after { content: ''; flex: 1 1 0; } body.dash .top-mid .conn { flex: none; }      /* the room the notices key used to hold open */
+.mi-col { display: inline-flex; align-items: center; gap: 9px; } .mi-col i { width: 12px; height: 12px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.25); }
+body.dash .nbtn.nkey { width: auto; border-radius: 9px; position: static; } body.dash .nkey.warn { background: var(--key); } body.dash .nkey.warn:hover { background: var(--key-hi); }
+body.dash .nkey.warn .led { background: var(--next); box-shadow: 0 0 0 3px color-mix(in srgb, var(--next) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--next) 55%, transparent); }
+body.dash .nkey.warn b { background: none; color: var(--next); min-width: 0; height: auto; padding: 0; display: inline; font: 700 11px var(--mono); }
+body.dash .nkey b, body.dash .nkey.warn b { display: inline-block; min-width: 1.3ch; text-align: left; }
+body.dash:not(.showlink) #connBtn { display: none; }      /* not in the product (the owner, 9 December) */
+
+/* ── the Notices key: the lamp's colour says what is waiting (the owner, 9 December) ──
+   red: something went wrong · amber: a warning, or a question to answer · blue: an update is ready · white: something new.
+   The key takes a faint glow of the same colour inside, as a lit layer key does. Orange is not used: it means "on screen". */
+:root { --n-err: #ff3b4e; --n-warn: #ffc400; --n-upd: #3d8bff; }
+body.dash .nkey.err { --n: var(--n-err); } body.dash .nkey.warn { --n: var(--n-warn); } body.dash .nkey.upd { --n: var(--n-upd); }
+body.dash .nkey.err, body.dash .nkey.warn, body.dash .nkey.upd { background: color-mix(in srgb, var(--n) 9%, var(--key)); color: var(--ink); box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.08), inset 0 0 14px color-mix(in srgb, var(--n) 20%, transparent); }
+body.dash .nkey.err:hover, body.dash .nkey.warn:hover, body.dash .nkey.upd:hover { background: color-mix(in srgb, var(--n) 9%, var(--key-hi)); }
+body.dash .nkey.err .led, body.dash .nkey.warn .led, body.dash .nkey.upd .led { background: var(--n); box-shadow: 0 0 0 3px color-mix(in srgb, var(--n) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--n) 55%, transparent); transition-duration: .11s; }
+body.dash .nkey.err b, body.dash .nkey.warn b, body.dash .nkey.upd b { color: var(--n); background: none; }
+.nk.trouble { background: var(--n-err); } .nk.warn { background: var(--n-warn); } .nk.update { background: var(--n-upd); }
+
+/* ── the slider matches the search box again (the owner: "i liked how the search bar and the tab slider matched") ──
+   Both are the same pill: the same height, fill and hairline. The one in use is a raised pill-shaped key cap inside. */
+body.dash .find { height: 32px; }
+body.dash .modes { height: 32px; padding: 3px; gap: 2px; border-radius: 999px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
+body.dash .modes button, body.dash .modes button:hover { border-radius: 999px; padding: 0 14px; }
+body.dash .modes button.on, body.dash .modes button.on:hover { background: linear-gradient(#454545, #393939); box-shadow: 0 1px 0 #000, 0 2px 3px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.14); }
+body.dash .find-k { background: var(--key); box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); }
+body.dash .tabbody [role="button"][data-a]:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* ── above the preview: the Audience / Stage switch and what is around it, in the same language ──
+   The switch is the top bar's slider in small: a pill with a hairline, the one in use a raised pill cap, in sentence-size
+   capitals as before. The arrow beside it is a small key. The dot is a lamp: orange while something is on screen. */
+body.dash .pg-h { gap: 8px; align-items: center; }
+body.dash .pg-h .dot { width: 7px; height: 7px; background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.07); transition: background-color .42s ease-out, box-shadow .42s ease-out; }
+body.dash .program.on .pg-h .dot, body.dash .pg-h.on .dot { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); transition-duration: .11s; }
+body.dash .pg-h .seg { height: 24px; box-sizing: border-box; padding: 2px; gap: 2px; border-radius: 999px; background: #111; box-shadow: inset 0 0 0 1px rgba(255,255,255,.09); display: flex; align-items: stretch; }
+body.dash .pg-h .seg button, body.dash .pg-h .seg button:hover { padding: 0 10px; border-radius: 999px; background: none; color: var(--dim); box-shadow: none; transition: background-color .14s, color .14s; }
+body.dash .pg-h .seg button:hover { color: var(--ink); }
+body.dash .pg-h .seg button.on, body.dash .pg-h .seg button.on:hover { background: linear-gradient(#454545, #393939); color: var(--ink); box-shadow: 0 1px 0 #000, 0 2px 3px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.14); }
+body.dash .pg-h .lv-monpick { width: 26px; height: 24px; border-radius: 7px; background: var(--key); color: var(--dim); box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.08); }
+body.dash .pg-h .lv-monpick:hover { background: var(--key-hi); color: var(--ink); } body.dash .pg-h .lv-monpick.lit { background: var(--sel); color: var(--ink); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.14); }
+
+/* a name typed where it stands (an audio playlist, a track) */
+body.dash .tabbody .lv-namein { flex: 1; min-width: 0; height: 28px; padding: 0 9px; } body.dash .tabbody .lv-trackname { height: 26px; margin-left: -4px; }
+body.dash .tabbody .lv-track:has(.lv-trackname) { grid-template-columns: auto minmax(0, 1fr) auto; } body.dash .tabbody .lv-track:has(.lv-trackname) .lv-tplay { display: flex; gap: 8px; flex: none; width: auto; }
+body.dash .tabbody .lv-foldkey { height: 28px; width: 100%; }
+
+/* tab keys whose names need more room than a quarter of the row: each takes what its word needs, and they wrap as they fall */
+#tabs.tl-small.tl-free { display: flex; flex-wrap: wrap; } #tabs.tl-small.tl-free button, #tabs.tl-small.tl-free button:hover { flex: 1 1 auto; width: auto; min-width: 0; padding: 0 17px 0 9px; }
+body.dash .layer .nm { min-width: 0; }
+#tabs.tl-small.tl-free button, #tabs.tl-small.tl-free button:hover { padding: 0 14px 0 6px; letter-spacing: .02em; }
+body.dash .pg-h .dot { flex: none; } body.dash .pg-h .state { white-space: nowrap; min-width: 0; } body.dash .pg-h .seg { flex: none; } body.dash .pg-h .seg button, body.dash .pg-h .seg button:hover, body.dash .pg-h .seg button:active { padding: 0 8px; transform: none; }
+
+/* ── a short window (under 780 pt tall): the column gives its height to the page under the tab keys ──
+   Nothing is removed. The line under the preview keeps two lines of room, not three; the layer keys and Clear All are a little
+   lower; the gaps close up. At 1100 × 700 the page under the keys goes from 45 pt to about three cards. */
+@media (max-height: 780px) {
+  body.dash .readout { margin-top: 6px; } body.dash .readout .txtline { min-height: 30px; } body.dash .readout .l3:empty { display: none; min-height: 0; }
+  body.dash #pgFoot { min-height: 0; }
+  body.dash .layer { height: 36px; } body.dash .clearall { height: 40px; }
+  body.notray #tabs.tl-lit-c { margin-top: 12px; }
+  body.dash .program { padding-bottom: 8px; }
+}
+
+/* ── lamps for the screens follow the transition (--lamp, set from the transition in use; 0 s for Cut, 2 s at the most) ── */
+body.dash .layer, body.dash .layer:hover, body.dash .layer.on, body.dash .layer.on:hover, body.dash .clearall, body.dash .clearall.idle, body.dash .clearall:not(.idle) {
+  transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), background-color var(--lamp, .3s) linear, box-shadow var(--lamp, .3s) linear, color var(--lamp, .3s) linear; }
+body.dash .layer .nm, body.dash .layer .led, body.dash .layer.on .nm, body.dash .layer.on .led { transition: color var(--lamp, .3s) linear, background-color var(--lamp, .3s) linear, box-shadow var(--lamp, .3s) linear; }
+body.dash .layer:active, body.dash .layer.on:active, body.dash .clearall:active, body.dash .clearall.idle:active { transition: transform .04s, box-shadow .04s, background-color var(--lamp, .3s) linear, color var(--lamp, .3s) linear; }
+body.dash .pg-h .dot, body.dash .program.on .pg-h .dot { transition: background-color var(--lamp, .3s) linear, box-shadow var(--lamp, .3s) linear; }
+body.dash .monitor { transition: box-shadow var(--lamp, .3s) linear; }
+
+body.dash .tabbody .lv-track:has(.lv-trackname) { grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; } body.dash .tabbody .lv-renlen { color: var(--faint); font-size: 12px; padding: 0 4px 0 8px; }
+/* the lamp above the preview is drawn on the header's own box, which is never redrawn, so it can fade (the row inside is drawn anew on every change) */
+body.dash .pg-h .dot { visibility: hidden; } body.dash #pgHead { position: relative; }
+body.dash #pgHead::before { content: ''; position: absolute; left: 3px; top: 50%; width: 7px; height: 7px; margin-top: -7.5px; border-radius: 50%; background: #0c0c0c; box-shadow: inset 0 1px 0 rgba(0,0,0,.6), 0 1px 0 rgba(255,255,255,.07); transition: background-color var(--lamp, .3s) linear, box-shadow var(--lamp, .3s) linear; }
+body.dash .program.on #pgHead::before { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
+@media (prefers-reduced-motion: reduce) { body.dash .layer, body.dash .layer.on, body.dash .layer:hover, body.dash .layer.on:hover, body.dash .layer:active, body.dash .layer.on:active, body.dash .layer .nm, body.dash .layer .led, body.dash .layer.on .nm, body.dash .layer.on .led, body.dash .clearall, body.dash .clearall.idle, body.dash .clearall:not(.idle), body.dash .clearall:active, body.dash .clearall.idle:active, body.dash .monitor, body.dash #pgHead::before { transition: none !important; } }
+
+/* ── the playing video's keys, under the preview, in the dashboard's language (the owner, 9 December) ──
+   Keys on the black of the preview's panel: the key face with a top highlight and a dark edge; momentary keys go down
+   2 pt and spring back; Loop and Sound are latching (held 1 pt down, lighter, while on). Play is the widest. The place in
+   the video is a groove lit as far as a fader cap, as the audio player's is; the time left is in the mono face. */
+body.dash .pg-ctx { height: 32px; margin-top: 4px; } body.dash .pg-ctx .lv-vid { gap: 5px; }
+body.dash .pg-ctx .vk, body.dash .pg-ctx .vk.big { width: 28px; height: 26px; border-radius: 8px; background: var(--key); color: var(--ink); box-shadow: 0 2px 0 #1a1a1a, inset 0 1px 0 rgba(255,255,255,.1); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; margin-bottom: 2px; }
+body.dash .pg-ctx .vk.big { width: 40px; background: var(--key-hi); }
+body.dash .pg-ctx .vk:hover { background: var(--key-hi); } body.dash .pg-ctx .vk.big:hover { background: var(--sel); }
+body.dash .pg-ctx .vk:active, body.dash .pg-ctx .vk.big:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+body.dash .pg-ctx .vk.act, body.dash .pg-ctx .vk.act:hover { background: var(--sel); color: var(--ink); transform: translateY(1px); box-shadow: 0 1px 0 #1a1a1a, inset 0 0 0 1px rgba(255,255,255,.14); }
+body.dash .pg-ctx .vk:not(.act):not(.big) svg { opacity: .8; }
+body.dash .pg-ctx .vk.wide { width: auto; padding: 0 10px; border-radius: 8px; font: 600 10px var(--mono); letter-spacing: .05em; text-transform: uppercase; }
+body.dash .pg-ctx .tm { font: 500 12px var(--mono); font-variant-numeric: tabular-nums; color: var(--screen-dim); min-width: 44px; margin: 0 3px 0 0; }
+body.dash .pg-ctx input[type=range] { -webkit-appearance: none; appearance: none; background: none; height: 20px; margin: 0 5px; accent-color: auto; }
+body.dash .pg-ctx input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, #b9b9b4 var(--p, 0%), #1c1c1c var(--p, 0%)); box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.08); }
+body.dash .pg-ctx input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 18px; border-radius: 4px; margin-top: -6px; background: linear-gradient(#6a6a6a, #474747); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.3), inset 0 -7px 0 -6px rgba(0,0,0,.5); }
+body.dash .pg-ctx input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: #1c1c1c; } body.dash .pg-ctx input[type=range]::-moz-range-progress { height: 6px; border-radius: 3px; background: #b9b9b4; }
+body.dash .pg-ctx input[type=range]::-moz-range-thumb { width: 12px; height: 18px; border: 0; border-radius: 4px; background: #585858; box-shadow: 0 2px 0 #000; }
+body.dash .pg-ctx .lv-line .vk.wide { flex: none; }
+@media (prefers-reduced-motion: reduce) { body.dash .pg-ctx .vk { transition: none; } }
+
+/* ── deeper control of the playing video: three versions to choose from (?video=a|b|c) ── */
+body.dash .pg-ctx .tm.soon, body.dash .vd-t b.soon { color: var(--n-warn, #ffc400); } body.dash .pg-ctx .tm.last, body.dash .vd-t b.last { color: var(--hot); text-shadow: 0 0 8px color-mix(in srgb, var(--hot) 50%, transparent); }
+body.dash .vd { display: grid; gap: 8px; min-width: 0; } body.dash .vd-pre { margin: 8px 2px 2px; padding-top: 9px; border-top: 1px solid #1c1c1c; }
+body.dash .vd-row { display: flex; align-items: center; gap: 6px; min-width: 0; } body.dash .vd .cap { font: 600 9.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--faint); flex: none; min-width: 62px; }
+body.dash .vd-trim .cap { min-width: 0; } body.dash .vd-trim .cap + b { font-size: 12px; color: var(--dim); margin-right: 1px; } body.dash .vd-trim .cap:nth-of-type(2) { margin-left: auto; }
+body.dash .vd .vk, body.dash .vd .vk.big { width: auto; height: 26px; padding: 0 9px; border-radius: 8px; background: var(--key); color: var(--ink); font: 600 10px var(--mono); letter-spacing: .05em; text-transform: uppercase; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.1); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; margin-bottom: 2px; }
+body.dash .vd .vk:hover { background: var(--key-hi); } body.dash .vd .vk:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+body.dash .vd .vk.act, body.dash .vd .vk.act:hover { background: var(--sel); transform: translateY(1px); box-shadow: 0 1px 0 #000, inset 0 0 0 1px rgba(255,255,255,.14); }
+body.dash .vd-keys .vk, body.dash .vd-seg .vk { flex: 1; } body.dash .vd-seg { display: flex; gap: 5px; flex: 1; min-width: 0; }
+body.dash .vd .vk.vd-x { padding: 0 7px; flex: none; }
+body.dash .vd-clock { display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 6px; background: #070707; border-radius: 8px; padding: 6px 10px 7px; box-shadow: inset 0 2px 3px rgba(0,0,0,.8), 0 1px 0 rgba(255,255,255,.05); }
+body.dash .vd-t { display: grid; gap: 1px; } body.dash .vd-t small { font: 600 8.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); } body.dash .vd-t b { font: 500 15px var(--mono); font-variant-numeric: tabular-nums; color: var(--dim); }
+body.dash .vd-t.vd-main { text-align: center; } body.dash .vd-t.vd-main b { font-size: 20px; color: var(--ink); } body.dash .vd-t:last-child { text-align: right; }
+body.dash .vd-pct { font-size: 11px; color: var(--dim); min-width: 34px; text-align: right; }
+body.dash .vd input[type=range] { -webkit-appearance: none; appearance: none; background: none; flex: 1; min-width: 40px; height: 20px; margin: 0 4px; }
+body.dash .vd input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, #b9b9b4 var(--p, 0%), #111 var(--p, 0%)); box-shadow: inset 0 1px 2px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.08); }
+body.dash .vd input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 18px; border-radius: 4px; margin-top: -6px; background: linear-gradient(#6a6a6a, #474747); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.3), inset 0 -7px 0 -6px rgba(0,0,0,.5); }
+body.dash .vd-pre .vd-clock { background: #0e0e0e; }
+/* the Video tab's plate */
+body.dash .tabbody .vd-plate { display: block; padding: 11px; } body.dash .vd-tab { gap: 10px; }
+body.dash .vd-name { display: flex; align-items: center; gap: 8px; min-width: 0; } body.dash .vd-name b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+body.dash .vd-name .lamp { width: 6px; height: 6px; border-radius: 50%; background: #0c0c0c; flex: none; transition: background-color .42s, box-shadow .42s; } body.dash .vd-name .lamp.run { background: var(--ok); box-shadow: 0 0 7px var(--ok); transition-duration: .11s; }
+body.dash .vd-name .cap { min-width: 0; }
+body.dash .vd-tab .vk, body.dash .vd-tab .vk.big { height: 30px; } body.dash .vd-tab .vd-keys:not(.vd-steps) .vk { height: 36px; } body.dash .vd-tab .vk.big { background: var(--key-hi); flex: 1.4; }
+
+/* version a, expanded: the row keeps play, start over, +10, the place, the time left and the sound; More folds the rest out or away */
+body.vid-a .pg-ctx .vd-more { gap: 4px; padding: 0 6px 0 8px; } body.vid-a .pg-ctx .vd-more .sc-chev { display: inline-grid; transition: transform .16s; } body.vid-a .pg-ctx .vd-more.act .sc-chev { transform: rotate(180deg); }
+body.vid-a .pg-ctx .tm { min-width: 40px; }
+/* the place: outside where the video starts and ends the groove is hatched, so the trimmed parts show */
+body.vid-a .pg-ctx input[type=range]::-webkit-slider-runnable-track { background:
+  linear-gradient(to right, #b9b9b4 var(--p, 0%), transparent var(--p, 0%)),
+  linear-gradient(to right, transparent var(--in, 0%), #1c1c1c var(--in, 0%), #1c1c1c var(--out, 100%), transparent var(--out, 100%)),
+  repeating-linear-gradient(135deg, #3a1d14 0 3px, #120a08 3px 6px); }
+body.dash .vd-pre .vd-name b { font-size: 13px; } body.dash .vd-pre { gap: 7px; }
+body.dash .vd .vd-snd { flex: none; gap: 6px; } body.dash .vd .vd-snd .lamp { width: 6px; height: 6px; border-radius: 50%; background: #0c0c0c; } body.dash .vd .vd-snd .lamp.run { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+body.vid-a .pg-ctx .vd-more { display: inline-flex; align-items: center; height: 26px; white-space: nowrap; flex: none; } body.vid-a .pg-ctx .vd-more .sc-chev svg { display: block; }
+
+/* the faders on the black of the preview's panel: the unlit groove must show, or the bar seems to end at its cap */
+body.dash .vd input[type=range]::-webkit-slider-runnable-track { background: linear-gradient(to right, #c4c4be var(--p, 0%), #2e2e2e var(--p, 0%)); box-shadow: inset 0 1px 2px rgba(0,0,0,.8), 0 0 0 1px #3a3a3a; }
+body.dash .vd input[type=range].off::-webkit-slider-runnable-track { background: linear-gradient(to right, #5a5a57 var(--p, 0%), #2e2e2e var(--p, 0%)); }
+body.dash .vd input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: #2e2e2e; box-shadow: 0 0 0 1px #3a3a3a; } body.dash .vd input[type=range]::-moz-range-progress { height: 6px; border-radius: 3px; background: #c4c4be; } body.dash .vd input[type=range].off::-moz-range-progress { background: #5a5a57; }
+body.dash .vd input[type=range]::-moz-range-thumb { width: 12px; height: 18px; border: 0; border-radius: 4px; background: #585858; box-shadow: 0 2px 0 #000; }
+body.dash .pg-ctx input[type=range]::-webkit-slider-runnable-track { box-shadow: inset 0 1px 2px rgba(0,0,0,.8), 0 0 0 1px #3a3a3a; }
+body.dash:not(.vid-a) .pg-ctx input[type=range]::-webkit-slider-runnable-track { background: linear-gradient(to right, #c4c4be var(--p, 0%), #2e2e2e var(--p, 0%)); }
+body.vid-a .pg-ctx input[type=range]::-webkit-slider-runnable-track { background:
+  linear-gradient(to right, #c4c4be var(--p, 0%), transparent var(--p, 0%)),
+  linear-gradient(to right, transparent var(--in, 0%), #2e2e2e var(--in, 0%), #2e2e2e var(--out, 100%), transparent var(--out, 100%)),
+  repeating-linear-gradient(135deg, #5a2a1c 0 3px, #1a0e0b 3px 6px); }
+body.dash .pg-ctx input[type=range]::-moz-range-track { background: #2e2e2e; box-shadow: 0 0 0 1px #3a3a3a; }
+
+/* how the deeper rows are opened, to choose from (?video=a&more=0|1|2): a key that says More, a key that says Controls, or a
+   handle the width of the panel that names the video and says what it opens */
+body.dash .vd-handle { display: flex; align-items: center; gap: 8px; width: calc(100% - 4px); margin: 7px 2px 0; height: 26px; padding: 0 9px; border-radius: 8px; background: #151515; color: var(--dim); box-shadow: inset 0 0 0 1px #262626; cursor: pointer; min-width: 0; }
+body.dash .vd-handle:hover { background: #1c1c1c; color: var(--ink); } body.dash .vd-handle.open { background: #1c1c1c; border-radius: 8px 8px 0 0; }
+body.dash .vd-handle b { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--ink); }
+body.dash .vd-handle span:not(.sc-chev) { font: 600 9.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; flex: none; }
+body.dash .vd-handle .lamp { width: 6px; height: 6px; border-radius: 50%; background: #0c0c0c; flex: none; box-shadow: 0 1px 0 rgba(255,255,255,.08); } body.dash .vd-handle .lamp.run { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+body.dash .vd-handle .sc-chev { display: inline-grid; transition: transform .16s; } body.dash .vd-handle.open .sc-chev { transform: rotate(180deg); }
+body.dash .vd-handle + .vd-pre { margin-top: 0; border-top: 0; padding: 9px 9px 9px; background: #101010; border-radius: 0 0 8px 8px; box-shadow: inset 0 0 0 1px #262626; margin-left: 2px; margin-right: 2px; }
+body.dash .vd-pt { display: grid; gap: 0; flex: none; } body.dash .vd-pt small { font: 600 8.5px var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--faint); } body.dash .vd-pt b { font: 500 13px var(--mono); color: var(--dim); }
+body.dash .vd-trim .vk { flex: 1; } body.dash .vd-trim .vk.vd-x { flex: none; } body.dash .vd-trim .vd-pt:nth-of-type(2) { margin-left: 6px; }
+
+/* the handle, as chosen: what is always there (play, the place, the time left, the sound; the name and what happens at the end
+   on the handle) and what opens (jump, at the end, volume, where it starts and ends) */
+body.dash .pg-ctx .vd-snd { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 26px; } body.dash .pg-ctx .vd-snd .lamp { width: 6px; height: 6px; border-radius: 50%; background: #0c0c0c; } body.dash .pg-ctx .vd-snd .lamp.run { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+body.dash .vd-handle .vd-then { color: var(--faint); padding-right: 8px; border-right: 1px solid #2c2c2c; }
+body.dash .vd-line b { font: 500 13px var(--mono); color: var(--dim); } body.dash .vd-line .vd-r { margin-left: auto; min-width: 0; } body.dash .vd-line .cap { min-width: 62px; } body.dash .vd-line .cap.vd-r { min-width: 0; }
+body.dash .vd-steps .vk { padding: 0 4px; } body.dash .vd-steps .vd-so { flex: 1.2; }
+
+/* the handle does not carry the file's name (it can be any length: the owner, 9 December); the name is the first line inside, cut with … when long */
+body.dash .vd-handle b { font: 600 9.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ink); flex: none; } body.dash .vd-handle .vd-then { margin-right: auto; border-right: 0; padding-right: 0; }
+body.dash .vd-handle .vd-then::before { content: '·'; margin-right: 8px; }
+body.dash .vd-file b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--ink); }
+
+/* the handle's room is kept while no video is on, so a video starting moves nothing below (Clear All never moves) */
+body.dash .vd-room { height: 26px; margin-top: 7px; }
+
+/* the service list's kind pictures, drawn again, a little larger and brighter (approved 10 December; ?list=old shows the old ones) */
+body.li .item .rowbtn .ico { color: var(--dim); margin-left: 0; } body.li .item .rowbtn.on .ico, body.li .item.live .ico { color: var(--ink); }
+/* the slides' dots as lamps, like the lamps in the layer keys (?dots=1|2, 9 December: "changing the dots that are by the
+   slids to be dots just like we have in the clear buttons"). The slide on screen has the lit red lamp, with the same ring and
+   glow. 1: the others keep their group's colour, unlit. 2: the others are dark, as an unlit key's lamp is. */
+body.sdot .strip .dot { width: 7px; height: 7px; margin: 0 2px; transition: background-color var(--lamp, .3s) linear, box-shadow var(--lamp, .3s) linear; }
+body.sdot .slide.live .strip .dot { background: var(--hot); opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
+@media (prefers-reduced-motion: reduce) { body.sdot .strip .dot { transition: none; } }
+/* 3 (the owner: "like ?dots=2 but based if chorus and whatnot then it have that color be shining through"): every slide's lamp
+   is lit in its group's colour, with the key lamp's ring and glow; the slide on screen is the red one. A slide with no group has a dark lamp. */
+body.sdot-3 .slide:not(.live) .strip .dot { background: var(--g, var(--key-edge)); opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--g, transparent) 22%, transparent), 0 0 8px 1px color-mix(in srgb, var(--g, transparent) 50%, transparent); }
+
+/* the media section in the dashboard look (?media=1, a proposal, 9 December): its heading's keys are drawn as the right column's
+   keys are; the chooser and the time are keys with a chevron; the transition is a row of keys, as the slides' is */
+body.md1 .media-h { gap: 8px; row-gap: 7px; flex-wrap: wrap; }
+body.md1 .mh-key { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 7px; font-size: 12.5px; white-space: nowrap; background: var(--key); color: var(--ink); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+body.md1 .mh-key:hover { background: var(--key-hi); } body.md1 .mh-key:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+body.md1 .mh-key[disabled] { opacity: .35; pointer-events: none; }
+body.md1 .mh-pick, body.md1 .mh-time { padding-right: 7px; } body.md1 .mh-pick > svg, body.md1 .mh-time > svg { color: var(--dim); flex: none; }
+body.md1 .mh-more { width: 26px; height: 26px; margin-left: -4px; color: var(--dim); } body.md1 .mh-more:hover { color: var(--ink); }
+body.md1 .mh-seg button, body.md1 .mh-seg button:hover, body.md1 .mh-seg button:active { padding: 4px 9px; font-size: 12px; min-height: 22px; transform: none; }
+body.md1 .mh-time { margin-left: -2px; font-variant-numeric: tabular-nums; }
+body.md1 .vlen.mh-v { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px 2px 5px; border-radius: 5px; font-size: 10px; background: rgba(0,0,0,.78); }
+body.md1 .vlen.mh-v svg:last-child { width: 10px; height: 10px; margin-left: 1px; }
+/* ?media=2: the slides' row is two keys and undo */
+body.md2 .foot { gap: 8px; }
+/* ?media=3: one row. The slides' row is gone and its keys sit at the right of the media heading; Add is the strip's last tile. */
+body.md3 .media-h { flex-wrap: nowrap; gap: 8px; }
+/* ?ndisrc: an NDI source as a media tile. Its badge has a lamp while it sends; a source that isn't sending is dimmed and says so. */
+.vlen.ndi-b { left: 6px; right: auto; display: inline-flex; align-items: center; gap: 5px; font-size: 10px; padding: 2px 6px; border-radius: 5px; background: rgba(0,0,0,.78); }
+.vlen.ndi-b i { width: 6px; height: 6px; border-radius: 50%; background: var(--hot); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 7px 1px color-mix(in srgb, var(--hot) 55%, transparent); }
+.clip.ndi-off .pic::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: rgba(0,0,0,.6); } .clip.ndi-off .vlen.ndi-b { color: #c9c9c9; }
+/* The Add tile after the last media item (as in the app: studio.rs media_add_tile): a picture's size and corners, a dashed
+   edge, a plus and "Add" inside, and no name under it. Brighter under the pointer; nothing moves. */
+.clip.sh-addtile .pic { display: grid; place-items: center; background: rgba(255,255,255,.025); box-shadow: inset 0 0 0 1px var(--line); color: var(--faint); transition: color .15s, background .15s, box-shadow .15s; }
+.clip.sh-addtile .nm { color: var(--faint); transition: color .15s; }
+.clip.sh-addtile:hover .pic, .clip.sh-addtile:focus-visible .pic { color: var(--ink); background: rgba(255,255,255,.06); box-shadow: inset 0 0 0 1px var(--faint); } .clip.sh-addtile:hover .nm, .clip.sh-addtile:focus-visible .nm { color: var(--ink); }
+/* ?ndisrc: the window that chooses a video input. One grid of cards, four across. A card is a key: a picture with a lamp at
+   its top left while it has one and a tick at its top right when it is already in use; under it the name and one line saying
+   how it comes in and from where. The window keeps its size whatever is found (room for two rows). */
+.ui-sheet.ndi-sheet { width: min(760px, 100%); } .ndi-sheet .ui-sb { gap: 14px; padding: 8px 20px 14px; align-content: start; min-height: 384px; }
+.ndi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ndi-card { display: grid; gap: 2px; padding: 7px 7px 9px; border-radius: 10px; text-align: left; background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+.ndi-card:hover, .ndi-card:focus-visible { background: var(--key-hi); } .ndi-card:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+.ndi-card.on { box-shadow: 0 0 0 2px var(--hot), 0 2px 0 #000; }
+.ndi-pic { display: block; aspect-ratio: 16 / 9; border-radius: 6px; position: relative; margin-bottom: 7px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); }
+.ndi-pic > i { position: absolute; z-index: 1; font-style: normal; }
+.ndi-tick { right: 6px; top: 6px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: rgba(0,0,0,.78); color: #fff; } .ndi-tick svg { width: 10px; height: 10px; }
+.ndi-nosig { inset: 0; display: grid; place-items: center; font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
+.ndi-nm { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 3px; } .ndi-nm b { font: 700 11.5px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ndi-nm .lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #0c0c0c; box-shadow: 0 1px 0 rgba(255,255,255,.08); } .ndi-nm .lamp.run { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
+.ndi-sub { padding-left: 18px; }
+/* the window itself in the dashboard's look: a dark module, its title in the headings' type, Close and Cancel as keys */
+.ui-sheet.ndi-sheet { background: #151515; border-radius: var(--r-mod); box-shadow: 0 0 0 1px #2a2a2a, 0 30px 80px rgba(0,0,0,.6); }
+.ndi-sheet .ui-sh { padding-bottom: 10px; } .ndi-sheet .ui-sh b { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .1em; color: var(--dim); }
+.ndi-sheet .ui-sh .iconbtn, .ndi-sheet .ui-sf .btn, .ndi-line .btn { background: var(--key); color: var(--ink); border-radius: 8px; box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+.ndi-sheet .ui-sh .iconbtn:hover, .ndi-sheet .ui-sf .btn:hover, .ndi-line .btn:hover { background: var(--key-hi); } .ndi-sheet .ui-sh .iconbtn:active, .ndi-sheet .ui-sf .btn:active, .ndi-line .btn:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+.ndi-sheet .ui-sf .btn { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; padding: 0 16px; height: 32px; }
+.ndi-sheet .ui-sf .sub { font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
+.ndi-line, .ndi-lost { background: #0e0e0e; box-shadow: inset 0 0 0 1px #222; }
+.ndi-sub { font-size: 11.5px; line-height: 15px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ndi-empty { display: grid; justify-items: center; align-content: center; gap: 8px; min-height: 300px; text-align: center; } .ndi-empty b { font-size: 15px; } .ndi-empty span { color: var(--dim); max-width: 400px; }
+.ndi-line { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 9px 9px 12px; border-radius: 9px; background: var(--well, #151515); color: var(--dim); font-size: 12.5px; }
+.ndi-lost { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 9px; background: var(--well, #151515); color: var(--dim); } .ndi-lost b { color: var(--ink); }
+/* a stand-in for an input's live picture, in the chooser's cards and on an NDI tile: a lit room with someone moving in it,
+   each input at its own pace, so the cards read as live and differ from each other. Still with reduce motion. */
+.ndi-mov { overflow: hidden; position: relative; }
+.ndi-mov::before { content: ""; position: absolute; inset: -20%; background: radial-gradient(40% 55% at 30% 35%, rgba(255,255,255,.16), transparent 70%), radial-gradient(30% 40% at 75% 70%, rgba(255,255,255,.07), transparent 70%); animation: ndi-pan 9s ease-in-out infinite alternate; }
+.ndi-fig { position: absolute; left: 44%; bottom: -8%; width: 16%; height: 62%; border-radius: 45% 45% 12% 12% / 30% 30% 8% 8%; background: linear-gradient(#0009, #000c); animation: ndi-walk 7s ease-in-out infinite alternate; }
+.ndi-fig::before { content: ""; position: absolute; left: 22%; top: -30%; width: 56%; aspect-ratio: 1; border-radius: 50%; background: #000b; }
+.ndi-mov1::before { animation-duration: 13s; animation-direction: alternate-reverse; } .ndi-mov1 .ndi-fig { left: 30%; animation-duration: 11s; }
+.ndi-mov2::before { animation-duration: 6s; } .ndi-mov2 .ndi-fig { left: 60%; width: 11%; height: 44%; animation-duration: 4.5s; }
+@keyframes ndi-pan { from { transform: translate(-6%, -3%) scale(1); } to { transform: translate(7%, 4%) scale(1.12); } }
+@keyframes ndi-walk { 0% { transform: translateX(-70%) scaleX(1); } 45% { transform: translateX(10%) scaleX(.94); } 100% { transform: translateX(90%) scaleX(1); } }
+@media (prefers-reduced-motion: reduce) { .ndi-mov::before, .ndi-fig { animation: none; } }
+/* a video input on screen: its row and its stats under the preview, in the playing video's two rows */
+body.dash .pg-ctx .in-row { gap: 9px; }
+body.dash .vd-handle .lamp.in-lamp.run { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
+.in-meter { flex: 1; min-width: 30px; display: grid; gap: 4px; align-content: center; height: 26px; padding: 0 2px; }
+/* One bar a channel, left over right, each with its letter. The colours belong to the scale, not to the level: green
+   to 70% of the bar, amber to 90%, red past it, and the level only uncovers them. So a quiet channel is a short green
+   bar, and red is seen only when that channel is that loud. */
+.in-meter i { display: block; height: 6px; margin-left: 12px; border-radius: 3px; background: #2e2e2e; box-shadow: inset 0 0 0 1px #3a3a3a; position: relative; }
+.in-meter i::before { content: "L"; position: absolute; left: -12px; top: 50%; transform: translateY(-50%); font: 600 8px/1 var(--mono); letter-spacing: 0; color: var(--faint); }
+.in-meter i:last-child::before { content: "R"; }
+.in-meter.on i::before { color: var(--dim); }
+.in-meter.on i::after { content: ""; position: absolute; inset: 0; border-radius: 3px; background: linear-gradient(90deg, var(--ok) 0 70%, #ffc400 70% 90%, var(--hot) 90%); clip-path: inset(0 50% 0 0); animation: in-lvl 2.6s ease-in-out infinite; }
+.in-meter.on i:last-child::after { animation-name: in-lvl-r; animation-duration: 3.1s; }
+@keyframes in-lvl { 0% { clip-path: inset(0 68% 0 0); } 14% { clip-path: inset(0 41% 0 0); } 28% { clip-path: inset(0 55% 0 0); } 42% { clip-path: inset(0 24% 0 0); } 56% { clip-path: inset(0 47% 0 0); } 70% { clip-path: inset(0 7% 0 0); } 84% { clip-path: inset(0 38% 0 0); } 100% { clip-path: inset(0 68% 0 0); } }
+@keyframes in-lvl-r { 0% { clip-path: inset(0 60% 0 0); } 18% { clip-path: inset(0 48% 0 0); } 34% { clip-path: inset(0 33% 0 0); } 50% { clip-path: inset(0 58% 0 0); } 66% { clip-path: inset(0 19% 0 0); } 82% { clip-path: inset(0 44% 0 0); } 100% { clip-path: inset(0 60% 0 0); } }
+@media (prefers-reduced-motion: reduce) { .in-meter.on i::after { animation: none; clip-path: inset(0 50% 0 0); } }
+body.dash .in-deep .in-stat b { font-size: 11.5px; font-weight: 500; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the readout's figure keeps one width, so its words start at the same place for a slide, a video and a live input */
+.readout.ro-fix .big { flex: none; min-width: 64px; }
+/* media dragged onto a song: a line at a slide's edge (it goes in there as a slide), or the whole slide ringed with a word (it goes behind that slide's words) */
+.slide.dropping.drop-into { box-shadow: none !important; } .slide.dropping.drop-into .thumb { box-shadow: 0 0 0 3px var(--ink); position: relative; }
+.slide.dropping.drop-into .thumb::after { content: "Behind this slide"; position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); padding: 3px 9px; border-radius: 6px; background: var(--ink); color: #000; font: 700 10px var(--mono); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; z-index: 5; }
+.slide.sl-new .thumb { animation: sl-new 1.4s ease-out; } @keyframes sl-new { 0%, 40% { box-shadow: 0 0 0 3px var(--ink); } 100% { box-shadow: 0 0 0 3px transparent; } }
+@media (prefers-reduced-motion: reduce) { .slide.sl-new .thumb { animation: none; } }
+/* a sheet in the dashboard's look (New Song first): a dark module, its title in the headings' type, its buttons as keys, its fields as wells */
+.ui-sheet.dk-sheet { background: #151515; border-radius: var(--r-mod); box-shadow: 0 0 0 1px #2a2a2a, 0 30px 80px rgba(0,0,0,.6); }
+.dk-sheet .ui-sh { padding-bottom: 10px; } .dk-sheet .ui-sh b { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .1em; color: var(--dim); }
+.dk-sheet .ui-sh .iconbtn, .dk-sheet .ui-sf .btn { background: var(--key); color: var(--ink); border-radius: 8px; box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+.dk-sheet .ui-sh .iconbtn:hover, .dk-sheet .ui-sf .btn:hover:not(:disabled) { background: var(--key-hi); } .dk-sheet .ui-sh .iconbtn:active, .dk-sheet .ui-sf .btn:active:not(:disabled) { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+.dk-sheet .ui-sf .btn { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; min-width: 96px; height: 32px; justify-content: center; }
+.dk-sheet .ui-sf .btn.primary { background: var(--hot); color: #fff; box-shadow: 0 2px 0 color-mix(in srgb, var(--hot) 45%, #000), inset 0 1px 0 rgba(255,255,255,.22); } .dk-sheet .ui-sf .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--hot) 88%, #fff); }
+.dk-sheet .ui-sf .btn.primary:disabled { background: var(--key); color: var(--faint); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); opacity: 1; }
+.dk-sheet .field, .dk-sheet .sel, .dk-sheet .ui-ta { background: #0c0c0c; box-shadow: inset 0 0 0 1px #262626; border-radius: 8px; } .dk-sheet .field:focus, .dk-sheet .sel:focus, .dk-sheet .ui-ta:focus { box-shadow: inset 0 0 0 1.5px var(--dim); }
+.dk-sheet .cap { font: 600 10px var(--mono); text-transform: uppercase; letter-spacing: .09em; color: var(--dim); }
+.ui-sheet.np-sheet { width: min(636px, 100%); }
+.np-rows { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 10px 12px; align-items: center; } .np-rows:empty { display: none; } .np-rows + .np-rows { margin-top: 10px; }
+.np-rows .field, .np-rows .sel { width: 100%; height: 34px; } .np-names { display: grid; }
+.np-sw { display: block; margin: 16px 0 8px; }
+.np-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; } .np-cards.two { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 12px; }
+.np-card { display: grid; align-content: start; gap: 7px; height: 96px; padding: 12px 14px; text-align: left; border-radius: 10px; background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; overflow: hidden; }
+.np-card:hover { background: var(--key-hi); } .np-card:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
+.np-card b { display: flex; align-items: center; gap: 8px; font: 700 11.5px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--ink); }
+.np-card span { font-size: 12px; line-height: 1.35; color: var(--dim); }
+.np-card .lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #0c0c0c; box-shadow: 0 1px 0 rgba(255,255,255,.08); }
+.np-card.on { background: var(--key-hi); box-shadow: 0 2px 0 #000, inset 0 0 0 2px var(--ink); } .np-card.on .lamp { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
+.np-under { height: 284px; margin-top: 14px; } .np-sheet .ui-ta { display: block; min-height: 0; height: 128px; font: 13px/1.5 var(--mono); resize: none; } .np-sheet .ui-ta::placeholder { color: var(--faint); }
+.np-note { margin: 8px 0 12px; font-size: 11px; line-height: 1.45; color: var(--dim); } [data-np="blank"] .np-note, [data-np="files"] .np-note { margin-top: 12px; }
+.np-seg { width: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; } .np-sheet [hidden] { display: none !important; }
+
+
+/* Where a dragged thing will land among the slide tiles: one bar in the middle of the gap between two slides, as tall
+   as their pictures. The slides themselves don't light up (the owner, 11 December). */
+.slide.dropping:not(.drop-into) .thumb, .slide.dropping.drop-after:not(.drop-into) .thumb { box-shadow: none; }
+.slide.dropping:not(.drop-into)::before { content: ""; position: absolute; top: 0; left: -8.5px; width: 3px; height: 0; padding-bottom: 56.25%; box-sizing: border-box; border-radius: 2px; background: var(--ink); z-index: 6; pointer-events: none; }
+.slide.dropping.drop-after:not(.drop-into)::before { left: auto; right: -8.5px; }
+/* The interface's two faces are carried with the page and the app (the owner, 11 December), so every computer draws the
+   same letters at the same height in a key. Before, each computer's own faces were used, and they differed.
+   ?face=old shows that. */
+@font-face { font-family: 'SP UI'; src: url('fonts/InterVariable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: block; }
+/* The fixed-width face is drawn thinner than the one a Mac has, weight for weight, so its two heavy cuts are each one
+   step up: what the page asks for at 600 is its Bold, and at 700 its ExtraBold. 400 and 500 are its own. */
+@font-face { font-family: 'SP Mono'; src: url('fonts/JetBrainsMono-Regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: 'SP Mono'; src: url('fonts/JetBrainsMono-Medium.woff2') format('woff2'); font-weight: 500; font-style: normal; font-display: block; }
+@font-face { font-family: 'SP Mono'; src: url('fonts/JetBrainsMono-Bold.woff2') format('woff2'); font-weight: 600; font-style: normal; font-display: block; }
+@font-face { font-family: 'SP Mono'; src: url('fonts/JetBrainsMono-ExtraBold.woff2') format('woff2'); font-weight: 700 900; font-style: normal; font-display: block; }
+body:not(.face-old) { --font: 'SP UI', system-ui, sans-serif; --mono: 'SP Mono', ui-monospace, monospace; }
+
+/* The Bible view's books as lists, as the app draws them (bible_page.rs `lists`): the heading row with Book and the
+   keypad | lists switch where the keypad has it; under it three lists side by side, each scrolling on its own. The
+   books take the room left; chapters and verses are 46 wide, 4 apart. Rows are 28 tall, 1 apart, corners 7. A book is
+   words on the panel; a number is in the mono face, centred, on a well. The one chosen is a lighter well with a faint
+   inner ring and heavier words. (These were .bl-*; the Bible layout window took those names and broke them.) */
+.bkl { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 12px; }
+.bkl-lists { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 46px 46px; gap: 4px; }
+.bkl-col { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 1px; padding-bottom: 8px; scrollbar-width: none; position: relative; }
+.bkl-col::-webkit-scrollbar { display: none; }
+.bkl-nums { display: flex; flex-direction: column; min-height: 0; } .bkl-nums .bkl-col { flex: 1; }
+.bkl-h { flex: none; height: 18px; padding: 0 8px 4px; display: flex; align-items: flex-end; font: 600 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); white-space: nowrap; overflow: hidden; }
+.bkl-h.new { height: 28px; } .bkl-nums > .bkl-h { justify-content: center; padding: 0 0 4px; }
+.bkl-row { flex: none; height: 28px; padding: 0 8px; border-radius: 7px; text-align: left; font: 13px var(--font); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bkl-row.has { color: var(--dim); } .bkl-row:hover { background: #1f1f1f; color: var(--ink); }
+.bkl-row.num { text-align: center; padding: 0; font: 13px var(--mono); background: var(--well); } .bkl-row.num:hover { background: var(--key); }
+.bkl-row.on, .bkl-row.num.on { background: var(--sel); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+
+/* The Bible view, proposed 11 December (on by default; ?bible=old for the view as it was). */
+/* The passage's title stays put over the page as it scrolls: a plate the page's full width, and what goes under it fades out, not cut. */
+.reader .bi-title { margin: 0; padding: 10px 12px; }
+.bi-title::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 14px; background: linear-gradient(var(--panel), transparent); pointer-events: none; }
+.bi-title .bn-swap { display: inline-flex; align-items: center; gap: 5px; width: auto; padding: 0 8px; white-space: nowrap; font-size: 12px; }
+
+/* Slide Options, one window (proposed 11 December): each choice a lamp key, the slides beside them */
+.ui-sheet.bo-sheet { width: min(840px, calc(100vw - 40px)); max-width: none; }
+.bo-grid { display: grid; grid-template-columns: minmax(0, 1fr) 232px; gap: 22px; align-items: start; min-height: 338px; }      /* one size, whether the passage is one verse (one slide drawn) or more */
+.bo-rows { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 12px 12px; align-items: start; } .bo-rows > .cap { padding-top: 10px; }
+.bo-keys { display: grid; gap: 6px; } .bo-keys.two { grid-template-columns: repeat(2, minmax(0, 1fr)); } .bo-keys.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.bo-key { height: 34px; padding: 0 10px; display: flex; align-items: center; gap: 8px; min-width: 0; border-radius: 8px; background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); text-align: left; }
+.bo-key b { font: 700 10.5px var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bo-key .lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #0c0c0c; box-shadow: 0 1px 0 rgba(255,255,255,.08); }
+.bo-key:hover:not(:disabled) { background: var(--key-hi); } .bo-key:active:not(:disabled) { transform: translateY(2px); box-shadow: none; }
+.bo-key.on b { color: var(--ink); } .bo-key.on .lamp { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
+.bo-key:disabled { opacity: .45; cursor: default; } .bo-key.plain { justify-content: center; flex: none; padding: 0 14px; } .bo-key.plain b { color: var(--ink); }
+.bo-line { display: flex; gap: 6px; min-width: 0; } .bo-line .sel { flex: 1; min-width: 0; height: 34px; }
+.bo-rule { height: 1px; background: #262626; margin: 2px 0; }
+.bo-prev { display: grid; gap: 6px; align-content: start; } .bo-prev .thumb { border-radius: 6px; box-shadow: 0 0 0 1px #2a2a2a; } .bo-prev .cap + .thumb + .cap { margin-top: 8px; }
+.bo-ref { font: 500 11px var(--mono); color: var(--faint); margin-top: 4px; }
+
+/* A choice of one (a joined strip) and an on/off key (a lamp) are drawn apart in Slide Options */
+.bo-seg { height: 34px; padding: 3px; border-radius: 9px; background: #0c0c0c; box-shadow: inset 0 0 0 1px #262626; gap: 2px; }
+.bo-seg button { height: 28px; padding: 0 6px; border-radius: 6px; font: 600 12px var(--font); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bo-seg button:hover:not(:disabled):not(.on) { color: var(--ink); background: #1c1c1c; } .bo-seg button:disabled { opacity: .4; cursor: default; }
+.bo-seg button.on { background: var(--key-hi); color: var(--ink); box-shadow: 0 1px 0 #000, inset 0 1px 0 rgba(255,255,255,.12); }
+/* Theme and Layout, in the dark window's look (11 December): the same parts, tidied. A chosen theme or layout is ringed
+   (a choice of one: no lamp); the slide's boxes carry their number and what is in them; one line per box under it. */
+.ui-sheet.bl2 { width: min(880px, calc(100vw - 40px)); }
+:is(.bl2, .bo-lay) .bl-grid { grid-template-columns: 216px minmax(0, 1fr); gap: 24px; }
+:is(.bl2, .bo-lay) .bl-col > .cap { color: var(--dim); } :is(.bl2, .bo-lay) .bl-c2 { margin-top: 14px; }
+:is(.bl2, .bo-lay) .bl-list { gap: 6px; }
+:is(.bl2, .bo-lay) .bl-item { min-height: 36px; padding: 4px 10px; background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); color: var(--dim); }
+:is(.bl2, .bo-lay) .bl-item:hover { background: var(--key-hi); } :is(.bl2, .bo-lay) .bl-item.on { background: var(--key-hi); color: var(--ink); box-shadow: 0 2px 0 #000, inset 0 0 0 2px var(--ink); }
+:is(.bl2, .bo-lay) .bl-tpl { min-height: 44px; } :is(.bl2, .bo-lay) .bl-mini { width: 53px; height: 30px; border-radius: 4px; box-shadow: 0 0 0 1px #333; } :is(.bl2, .bo-lay) .bl-mini .tx { border-color: #8a8a84; }
+:is(.bl2, .bo-lay) .ed-tag { font: 600 9.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+:is(.bl2, .bo-lay) .bl-sub { font: 600 10px var(--mono); text-transform: uppercase; letter-spacing: .09em; color: var(--faint); margin: 8px 0 0; }
+:is(.bl2, .bo-lay) .bl-canvas { max-width: none; border-radius: 10px; box-shadow: 0 0 0 1px #2a2a2a; }
+:is(.bl2, .bo-lay) .bl-box { border: 1px dashed #5c5c57; border-radius: 6px; background: rgba(255,255,255,.03); }
+:is(.bl2, .bo-lay) .bl-box.has { border: 1px solid #8f8f88; background: rgba(255,255,255,.07); } :is(.bl2, .bo-lay) .bl-box.hot { border-color: var(--hot); background: color-mix(in srgb, var(--hot) 20%, transparent); }
+:is(.bl2, .bo-lay) .bl-n { width: 18px; height: 18px; border-radius: 5px; background: #e9e9e2; color: #111; font: 700 10.5px var(--mono); }
+:is(.bl2, .bo-lay) .bl-box .bl-n { left: 5px; top: 5px; border-radius: 5px; } :is(.bl2, .bo-lay) .bl-in { font: 600 12px var(--font); padding: 0 28px; }
+:is(.bl2, .bo-lay) .bl-rows { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; max-width: none; margin-top: 12px; }
+:is(.bl2, .bo-lay) .bl-row { height: 38px; grid-template-columns: 18px minmax(0, 1fr) 150px; padding: 0 5px 0 10px; background: #0c0c0c; box-shadow: inset 0 0 0 1px #262626; }
+:is(.bl2, .bo-lay) .bl-row.hot { box-shadow: inset 0 0 0 1.5px var(--hot); } :is(.bl2, .bo-lay) .bl-row b { font: 600 12.5px var(--font); color: var(--ink); }
+:is(.bl2, .bo-lay) .bl-row .sel { width: 150px; height: 28px; font-size: 12.5px; background-color: var(--key); box-shadow: none; }
+:is(.bl2, .bo-lay) .bl-say { max-width: none; font-size: 12.5px; color: var(--faint); margin-top: 10px; } :is(.bl2, .bo-lay) .bl-say.warn { color: #ffc400; }
+:is(.bl2, .bo-lay) .ui-sf .btn:first-of-type:not(:only-of-type) { margin-right: auto; }
+
+/* Slide Options and Theme and Layout in place of the page (11 December; ?opts=popup for the windows) */
+.bo-page { padding: 4px 12px 0; }
+.bo-ph { display: flex; align-items: center; gap: 8px; height: 46px; margin-bottom: 10px; border-bottom: 1px solid #262626; }
+.bo-ph > b { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .1em; color: var(--dim); } .bo-ph .sp { flex: 1; }
+.bo-done { background: var(--hot); box-shadow: 0 2px 0 color-mix(in srgb, var(--hot) 45%, #000), inset 0 1px 0 rgba(255,255,255,.22); min-width: 84px; } .bo-done:hover:not(:disabled) { background: var(--hot); filter: brightness(1.08); } .bo-done b { color: #fff; }
+.bo-page .bo-grid { grid-template-columns: minmax(380px, 460px) minmax(0, 1fr); gap: 28px; min-height: 0; }
+.bo-page .cap { font: 600 10px var(--mono); text-transform: uppercase; letter-spacing: .09em; color: var(--dim); }
+.bo-page .sel { background: #0c0c0c; box-shadow: inset 0 0 0 1px #262626; border-radius: 8px; }
+.bo-all { display: grid; gap: 10px; align-content: start; min-width: 0; } .bo-all > .cap { padding-top: 10px; }
+.bo-slides { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; } .bo-slides .thumb { border-radius: 6px; box-shadow: 0 0 0 1px #2a2a2a; }
+.bo-lay .bl-grid { grid-template-columns: 216px minmax(0, 1fr); gap: 24px; } .bo-lay .bl-pick { max-height: none; }
+.bo-page .bo-grid { grid-template-columns: 400px minmax(0, 1fr); }
+.bo-page .bo-rows { grid-template-columns: minmax(0, 1fr); gap: 6px; } .bo-page .bo-rows > .cap { padding-top: 12px; } .bo-page .bo-rule { display: none; }
+.bo-lay .bl-rows { grid-template-columns: minmax(0, 1fr); } .bo-lay .bl-row { grid-template-columns: 18px minmax(0, 1fr) 190px; } .bo-lay .bl-row .sel { width: 190px; }
+.bo-page .bo-seg button { padding: 0 2px; font-size: 11.5px; text-overflow: clip; }
+
+/* The chooser's Add songs part (13 December): two keys in the rows' own shape, so they line up with the lists above, but
+   raised as keys are, since they do something and choose nothing. The line under the name may wrap (other languages). */
+.sh-get { display: grid; gap: 8px; padding: 4px 8px 2px; }
+.sh-getb { display: flex; align-items: center; gap: 11px; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--r-key); background: var(--key); color: var(--ink); text-align: left; cursor: pointer; box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); font: inherit; }
+.sh-getb:hover { background: var(--key-hi); } .sh-getb:active { background: var(--sel); }
+.sh-getb .sh-mark { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; background: rgba(0,0,0,.3); color: var(--ink); }
+.sh-getb .sh-nm .t { font-weight: 500; font-size: 13.5px; } .sh-getb .sh-nm .meta { white-space: normal; line-height: 1.3; font-size: 11.5px; color: var(--dim); }
+
+/* The backdrop (approved 13 December): its card in Settings › Screens, the window to choose it, and a picture's tag */
+.bd-card { margin-top: 18px; } .bd-row { display: flex; gap: 16px; align-items: flex-start; padding: 4px 0 12px; }
+.bd-thumb { flex: none; width: 192px; aspect-ratio: 16/9; border-radius: 8px; background: #000; box-shadow: inset 0 0 0 1px var(--line); display: grid; place-items: center; }
+.bd-thumb.none span { font: 600 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.bd-info { flex: 1; min-width: 0; display: grid; gap: 6px; } .bd-name { font-size: 14px; font-weight: 600; color: var(--ink); }
+.bd-where { font-size: 12px; line-height: 1.45; color: var(--dim); max-width: 60ch; } .bd-keys { display: flex; gap: 8px; margin-top: 6px; }
+.bd-sheet .bd-lead { margin: 0 0 14px; font-size: 13px; color: var(--dim); max-width: 62ch; } .bd-sheet .bd-cap { margin: 0 0 8px; color: var(--faint); }
+.bd-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 12px; max-height: 340px; overflow: auto; padding: 2px; }
+.bd-tile { display: grid; gap: 6px; padding: 0; border: 0; background: none; color: var(--dim); text-align: left; cursor: pointer; font: inherit; }
+.bd-tile .pic { display: block; aspect-ratio: 16/9; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--line); }
+.bd-tile:hover .pic { box-shadow: inset 0 0 0 2px var(--sel); } .bd-tile.on .pic { box-shadow: inset 0 0 0 2px var(--hot); } .bd-tile.on { color: var(--ink); }
+.bd-tile .nm { font: 600 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vlen.bd-tag { left: 6px; right: auto; background: var(--ink); color: #000; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+
+/* The backdrop's card in the dashboard's own parts (13 December): a dark well, small capital captions, raised keys */
+.bd2 { margin-top: 18px; padding: 16px 18px 18px; border-radius: 14px; background: var(--well); box-shadow: inset 0 0 0 1px var(--line); }
+.bd2 .bd-h { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; } .bd2 .bd-h .cap { color: var(--ink); font-size: 11.5px; } .bd2 .bd-sub { font-size: 12px; color: var(--faint); }
+.bd2 .bd-row { padding: 0; } .bd2 .bd-thumb { box-shadow: 0 0 0 1px #000, 0 0 0 2px #2c2c2c; } .bd2 .bd-keys { margin-top: 8px; }
+.bd2 .bd-opts { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 14px 12px; align-items: start; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.bd2 .bd-opts > .cap { padding-top: 10px; color: var(--faint); } .bd2 .bd-opt { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.bd2 .bd-opt .bo-seg { width: 300px; flex: none; } .bd2 .bd-opt .bo-key { flex: none; } .bd2 .bd-note { font-size: 12px; color: var(--dim); }
+
+.bd-bar { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; } .bd-bar .bd-pls { width: auto; flex: 0 1 auto; grid-auto-columns: minmax(96px, max-content); max-width: 62%; overflow: auto; } .bd-bar .bd-pls button { padding: 0 12px; }
+.bd-bar .bd-find { width: 200px; height: 34px; } .bd-sheet .bd-tiles { height: 320px; max-height: 320px; align-content: start; } .bd-tile[hidden] { display: none; }
+
+/* the card's keys stand on the picture's bottom edge, the name on its top edge (the owner, 13 December: "the "choose a picture" is not allinged to the "black" screen thing") */
+.bd2 .bd-row { align-items: stretch; } .bd2 .bd-info { display: flex; flex-direction: column; gap: 5px; } .bd2 .bd-name { line-height: 1.15; } .bd2 .bd-keys { margin-top: auto; padding-top: 8px; padding-bottom: 2px; }
+
+/* Size and After quitting as one table (the owner, 13 December: "looks kinda clumbsy but buttons ui look good"): three columns, the
+   caption, the control, what it does now; every row one line, centred on its control; the two controls the same width */
+.bd2 .bd-opts { grid-template-columns: 116px 280px minmax(0, 1fr); gap: 10px 16px; align-items: center; margin-top: 16px; padding-top: 14px; }
+.bd2 .bd-opts > .cap { padding-top: 0; } .bd2 .bd-opts .bo-seg { width: 100%; } .bd2 .bd-opts .bo-key { width: 100%; justify-content: flex-start; }
+.bd2 .bd-opts .bd-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* one left edge for everything beside the picture: the captions' column is the picture's width, so the name, Change / Remove,
+   the strip and the lamp key start on the same line; Change and Remove are small keys, 28 tall (the owner, 13 December) */
+.bd2 .bd-opts { grid-template-columns: 192px 280px minmax(0, 1fr); column-gap: 16px; }
+.bd2 .bd-keys .bo-key { height: 28px; padding: 0 12px; border-radius: 7px; } .bd2 .bd-keys .bo-key b { font-size: 10px; }
+
+/* A narrow column (a tablet held upright, the remote page): the video handle's keys go on to a second line in place of running
+   off the column's edge, and the clock leaves the top bar as it does in the first look. Where a row fits, nothing changes. */
+body.dash .vd-seg, body.dash .vd-keys, body.dash .vd-trim { flex-wrap: wrap; row-gap: 4px; }
+@media (max-width: 900px) { body.dash .clock { display: none; } }

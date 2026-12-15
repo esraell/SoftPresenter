@@ -349,6 +349,7 @@ const DOC = {
       { id: newId('it'), kind: 'song', song: 'gone', title: 'Old Hymn 41' },
     ] },
   ],
+  backdrop: null,      // the picture that stands where black is (approved 13 December): { id, name, bg, poster, fit, keep }
   media: [
     { id: 'm1', name: 'Graphite.png', bg: MEDIA_BG.graphite, scaling: 'Scale to Fill' },
     { id: 'm2', name: 'Grid.png', bg: MEDIA_BG.grid, scaling: 'Scale to Fill' },
@@ -506,6 +507,16 @@ function renderNote() {
   const el = $('note'); if (!el) return;
     const asks = openAsks(), unseen = NOTES.filter(n => !n.seen), bad = asks.length + unseen.filter(n => n.kind === 'trouble').length, info = unseen.length - unseen.filter(n => n.kind === 'trouble').length;
     el.className = 'note nb';
+    // In the dashboard look it is a key that says what it is, NOTICES, with a lamp, and it sits with the other keys at the right
+    // of the bar (the owner, 9 December: "hard to understand what that button is at first glance and its just in an awkwared
+    // stop"). The lamp is dark with nothing new, white with something new, orange with a number when something needs you.
+    if (state.tabLook) { const home = document.querySelector('.top-right'); if (home && el.parentNode !== home) home.insertBefore(el, $('outAudience'));
+      // The lamp's colour says what kind is waiting, the most pressing first: red, something went wrong; amber, a warning or a
+      // question that needs an answer; blue, an update is ready; white, something new to read. Dark: nothing new.
+      const has = k => unseen.some(n => n.kind === k), lvl = has('trouble') ? 'err' : asks.length || has('warn') ? 'warn' : has('update') ? 'upd' : unseen.length ? 'new' : '';
+      const n = asks.length + unseen.filter(x => x.kind === 'trouble' || x.kind === 'warn').length, say = { err: 'Something went wrong: click to see', warn: asks.length ? 'A question is waiting: click to answer it' : 'A warning: click to see', upd: 'An update is ready', new: 'New notices', '': 'Notices' }[lvl];
+      put(el, html`<button class="nbtn nkey ${lvl} ${state.notesOpen ? 'open' : ''}" data-a="notesOpen" aria-label="Notices${lvl ? ': ' + say : ''}" title="${say}"><i class="led"></i><span>Notices</span><b class="mono">${n ? (asks.length && n === asks.length ? '?' : n) : ''}</b></button>`); }      // the number's room is always kept, so the key never changes width
+    else
     put(el, html`<button class="nbtn ${bad ? 'warn' : info ? 'new' : ''} ${state.notesOpen ? 'open' : ''}" data-a="notesOpen" aria-label="Notices${bad ? `: ${bad} need${bad === 1 ? 's' : ''} you` : info ? ': new' : ''}" title="${asks.length ? 'A question is waiting: click to answer it' : bad ? 'Something went wrong: click to see' : info ? 'New notices' : 'Notices'}">${svg('M3 4.500h7M3 7h7M3 9.500h4.500', 1.3)}${bad ? html`<b>${asks.length && !unseen.some(n => n.kind === 'trouble') ? '?' : bad}</b>` : info ? html`<i class="nd"></i>` : ''}</button>`);
     renderNotesPanel();
 }
@@ -956,6 +967,15 @@ const isLive = (key, s) => !!state.live && !!state.on && state.live.deck === key
 /* ───────── the show ───────── */
 Object.defineProperty(state, 'layers_slide', { get: () => !!state.on });
 const layerOn = k => ({ slide: !!state.on, media: !!state.mediaOn, props: state.propsOn.length > 0, messages: !!state.message, audio: state.audio.playing, announcements: !!state.ann })[k];
+/* The backdrop (approved 13 December; the owner: "a photo that alwyas stays up even when media or clearall is hit, so that
+   image is basicly the same as the "black" on the screen, its unphased by anything"). One picture under every layer, where
+   black is. It is not a layer: nothing clears it, no lamp lights for it, and "anything on screen" stays false with only it
+   up. It shows on an audience screen that shows media and is not see-through or a key (a keyed screen sends words over a
+   camera; a picture under them would cover it). ?backdrop=old draws the page without it. */
+const backdrop = () => state.bdOld ? null : DOC.backdrop || null;
+const bdShows = scr => !scr || (scr.kind === 'Audience' && !scr.keyOf && scr.bgMode !== 'clear' && (!scr.layers || scr.layers.includes('media')));
+const bdIs = m => !!backdrop() && !!m && backdrop().id === m.id;
+const bdStyle = b => b.poster ? `background:#000 url('${b.poster}') center/${b.fit === 'fit' ? 'contain' : 'cover'} no-repeat` : `background:${b.bg}`;
 const anythingOn = () => ['slide', 'media', 'props', 'messages', 'audio', 'announcements'].some(layerOn);
 const videoOn = () => { const m = state.mediaOn && mediaById(state.mediaOn); return m && m.video ? m : null; };
 // The announcements layer plays a song's slides in turn, or a picture or video from the media strip (as built, 24 November).
@@ -1081,6 +1101,9 @@ function nextWhat() {
   if (cueHere() && !state.on) return '';
   if (state.on && !state.vox && state.build < buildSteps(state.on.slide).length) return '';
   const start = x => x.slides ? `${x.title}, slide 1` : x.kind === 'media' && x.media ? x.media.name : x.mp ? x.mp.name : '';
+  /* A picture or video on screen by itself (the owner, 10 December): no "Next:", since nothing is waiting behind it. Only a
+     media playlist, which moves on by its own timer, names what its timer brings. */
+  if (!state.on && state.mediaOn && !(!state.mediaPl && (mediaById(state.mediaOn) || {}).end === 'next')) { const mp = state.mediaPl && byId(DOC.mediaPlaylists, state.mediaPl.id), nm = mp && mp.items.length > 1 && mediaById(mp.items[(state.mediaPl.n + 1) % mp.items.length]); return nm ? mediaLabel(nm) : ''; }
   const aim = cueHere() ? null : aimed(1); if (aim) return start(aim);
   const d = state.live && deckByKey(state.live.deck);
   if (!d || !d.slides) { if (state.mode === 'bible') return ''; const s = decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem) && x.slides) || decks().find(x => x.slides && x.slides.length); return s ? start(s) : ''; }
@@ -1099,6 +1122,7 @@ function clear(layer) {
     if (k === 'media') { mediaActsLeave(state.mediaOn, null); state.mediaOn = null; state.mediaPl = null; }
     if (k === 'props') state.propsOn = [];
     if (k === 'messages') state.message = null;
+    if (layer === 'all') state.stageMsg = '';      // Clear All clears all: the message on the stage too (the owner, 9 December: "clear all should litterly clear all")
     if (k === 'audio') { state.audio.playing = false; if (typeof syncAudio === 'function') syncAudio(); }
     if (k === 'announcements') { state.ann = null; state.annOffSlides = false; }
   }
@@ -1107,7 +1131,7 @@ function clear(layer) {
 function showMedia(id, quiet) {
   const m = mediaById(id); if (!m) return;
   mediaActsLeave(state.mediaOn, m); if (state.mediaOn !== id) (m.starts || []).forEach(runStep);
-  state.mediaOn = id; if (!quiet) state.mediaPl = null;
+  state.mediaOn = id; if (!quiet) state.mediaPl = null; if (m.input) state.inputAt = Date.now();
   Object.assign(state.video, { pos: 0, playing: true, loop: !!m.loop });
   if (!quiet) render();
 }
@@ -1155,6 +1179,7 @@ function screenHTML(scr, inner) {
   const theme = scr && scr.theme, on = state.on, m = !clear && state.mediaOn && mediaById(state.mediaOn);
   const h = [clear ? (inner ? '' : html`<div class="bg lv-clear"></div>`) : html`<div class="bg" style="background:${(scr && scr.colour) || '#000'}"></div>`];
   if (state.test !== 'off') return html`${h}<div class="bg lv-test ${state.test}"></div>`;
+  if (backdrop() && !clear && bdShows(scr)) h.push(html`<div class="bg lv-bd" style="${bdStyle(backdrop())}"></div>`);
   if (m && has('media') && !(m.url && m.video && !scr)) h.push(html`<div class="bg" style="background:${m.bg}"></div>`);
   if (on && has('slide')) {
     const song = on.songId ? songById(on.songId) : null, ctx = { song, kind: on.kind, raw: on.raw, bg: on.bg, theme: theme || on.theme, noBg: true, noMedia: true, version: state.version && state.version.id };
@@ -1227,7 +1252,7 @@ function renderTop() {
   renderNote();      // a song changed outside waits in the notice slot for an answer
 }
 const BRAND = 'SoftPresenter';
-A.mode = ([m]) => { if (m !== state.mode) state.cue = null;
+A.mode = ([m]) => { if (m !== state.mode) { state.cue = null; state.bibleAt = null; if (state.bible) state.bible.optsOpen = null; }
   if (m === 'settings') m = state.mode === 'settings' ? 'show' : 'settings';
   if (m === 'edit') return enterEdit();
   if (m === 'themes') { state.sels = []; state.reflow = false; }
@@ -1330,10 +1355,21 @@ function renderShowLeft() {
     <div class="sect-h sh-second"><span class="cap">Song libraries</span><span class="sh-what">every song you keep</span><button class="iconbtn" data-a="newLibrary" title="New library">${I.plus}</button></div>
     ${src('lib', 'all', 'All Songs', plural(DOC.songs.length, 'song'))}
     ${DOC.libraries.map(l => src('lib', l.id, l.name, plural(l.songs.length, 'song'), dots('lib', l.id)))}
-    ${catOn() ? html`<div class="sect-h sh-second"><span class="cap">Song catalog</span><span class="sh-what">free songs to find</span></div>${src('cat', 'wla', CATALOG.name, `${fmtN(catCount())} songs`)}` : ''}</div>`;
+    ${catOn() ? html`<div class="sect-h sh-second"><span class="cap">Song catalog</span><span class="sh-what">free songs to find</span></div>${src('cat', 'wla', CATALOG.name, `${fmtN(catCount())} songs`)}` : ''}
+    ${state.getOld ? '' : html`<div class="sect-h sh-second"><span class="cap">Add songs</span></div>
+    <div class="sh-get">${[['importFolder', 'Import Folder…', 'Folders become libraries', html`<path d="M1.75 12V4.4c0-.6.5-1.1 1.100-1.100h2.900l1.500 1.600h5.900c.6 0 1.100.5 1.100 1.100V12c0 .6-.5 1.100-1.100 1.100H2.850c-.6 0-1.100-.5-1.100-1.100z"/><path d="M8 7.200v3.600M6.300 9.200 8 10.900l1.700-1.700"/>`],
+      ['freeSongbooks', 'Free Songbooks…', 'Shared by churches', html`<path d="M4.200 2.250h7.600c.6 0 1.100.5 1.100 1.100v9.300c0 .6-.5 1.100-1.100 1.100H4.600c-.8 0-1.500-.7-1.500-1.500V3.350c0-.6.5-1.100 1.100-1.100zM5.700 2.250v11.500"/><path d="M9.300 5.700v3.800M7.700 8l1.600 1.600L10.900 8"/>`]].map(([a, t, sub, d]) =>
+      html`<button class="sh-getb" data-a="${a}"><span class="sh-mark"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${d}</svg></span><span class="sh-nm"><span class="t">${t}</span><span class="meta">${sub}</span></span></button>`)}</div>`}</div>`;
   let rows = '', add = '';
   if (state.src.type === 'pl') {
     let n = 0; const ic = { passage: I.book, media: I.film, mediaPlaylist: I.loop, placeholder: I.slot };
+    /* The list's kind pictures, drawn again (approved 10 December; the owner, 9 December: "i like the original better, but
+       on original i would update the icons beside the thing like the vidoe icon and loop icon and so on") */
+    if (state.listLook === 'i') { const g = b => html`<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${b}</svg>`, fr = html`<rect x="1.75" y="3.25" width="12.5" height="9.5" rx="2.2"/>`;
+      Object.assign(ic, { media: g(html`${fr}<path d="M6.7 5.9v4.2l3.5-2.1z" fill="currentColor" stroke-width="1"/>`), picture: g(html`${fr}<circle cx="5.3" cy="6.4" r="1"/><path d="M2.3 11.4l3.2-2.8 2.1 1.8 2.5-2.7 3.5 3.5"/>`),
+        mediaPlaylist: g(html`<path d="M2.6 7.4V6.5A2.5 2.5 0 0 1 5.1 4h7.3M10.6 2.2 12.5 4l-1.9 1.8M13.4 8.6v.9a2.5 2.5 0 0 1-2.5 2.5H3.6M5.4 13.8 3.5 12l1.9-1.8"/>`),
+        passage: g(html`<path d="M8 4.4C6.6 3.4 4.4 3.1 2 3.5v8.3c2.4-.4 4.6-.1 6 .9 1.400-1 3.600-1.300 6-.9V3.500c-2.400-.4-4.600-.1-6 .9zM8 4.400v8.300"/>`),
+        placeholder: g(html`<rect x="2.5" y="2.5" width="11" height="11" rx="2.4" stroke-dasharray="2.1 2.3"/><path d="M8 5.900v4.200M5.900 8h4.200"/>`) }); }
     rows = decks().map(d => {
       const pk = itemSel(), multi = pk.length > 1, rowCls = multi ? (pk.includes(d.key) ? (state.openItem === d.key ? 'on' : 'pickd') : state.openItem === d.key ? 'opn' : '') : state.openItem === d.key ? 'on' : '';
       if (d.kind === 'header') return hit(d.title) ? html`<button class="sh-hrow cap ${multi && pk.includes(d.key) ? 'pickd' : ''}" data-a="openItem:${d.key}" data-m="item:${d.key}" draggable="true" data-drag="item:${d.key}"><span class="hn">${d.title}</span><span class="sh-rowmore" data-a="menu:item,${d.key}" title="More">${I.more}</span></button>` : '';
@@ -1341,7 +1377,7 @@ function renderShowLeft() {
       const live = state.live && state.live.deck === d.key && !!state.on, ver = d.item && d.item.version && byId(DOC.versions, d.item.version);
       return html`<div class="item ${live ? 'live' : ''} ${state.dropped === d.key ? 'dropped' : ''} ${d.kind === 'missing' || (d.kind === 'media' && !d.media) ? 'gone' : ''}"><button class="rowbtn ${rowCls}" data-a="openItem:${d.key}" data-m="item:${d.key}" draggable="true" data-drag="item:${d.key}">
         <span class="num mono">${two(n)}${ver ? html`<i class="sh-vbadge ${verLive(d) ? 'on' : ''}" title="Shows with the ${ver.name} version">${I.theme}</i>` : ''}</span><span class="t"><span class="tt">${d.title}</span>${d.slot ? html`<i class="sh-slot">${d.slot}</i>` : ''}${d.kind === 'missing' ? html` <i class="sh-slot">missing</i>` : ''}</span>
-        ${ic[d.kind] ? html`<span class="ico">${ic[d.kind]}</span>` : ''}<span class="sh-rowmore" data-a="menu:item,${d.key}" title="More">${I.more}</span></button></div>`;
+        ${ic[d.kind] ? html`<span class="ico" title="${{ passage: 'A Bible passage', media: d.media && !d.media.video ? 'A picture' : 'A video', mediaPlaylist: 'A media playlist, played in turn', placeholder: 'An empty place' }[d.kind]}">${d.kind === 'media' && d.media && !d.media.video && ic.picture || ic[d.kind]}</span>` : ''}<span class="sh-rowmore" data-a="menu:item,${d.key}" title="More">${I.more}</span></button></div>`;
     });
     add = html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>`;
   } else if (state.src.type === 'lib') {
@@ -1351,7 +1387,7 @@ function renderShowLeft() {
     rows = listed.length ? listed.map(s =>
       html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${s.slides.length || ''}</span><span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span></button></div>`)
       : html`<div class="sh-none">${f ? 'No songs match' : 'No songs here yet. Make one, import some, or drag songs onto this library’s name.'}</div>`;
-    add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div><button class="btn sh-add" data-a="newSong">${I.plus} New song</button>`;
+    add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div><button class="btn sh-add" data-a="newSong" title="New Presentation: from words, blank slides or files">${I.plus} New</button>`;
   } else if (state.src.type === 'cat') ({ rows, add } = catLeft(hit));
   else rows = html`<div class="sh-none">The church’s VoxLive screens, one slide each. Click one to put its live captions on the screens.</div>`;
   put('left', html`<div class="sect items"><div class="sect-h"><span class="cap">${state.src.type === 'pl' ? 'Playlist' : state.src.type === 'vox' ? 'Integration' : state.src.type === 'cat' ? 'Song catalog' : 'Library'}</span><button class="iconbtn" data-a="menu:importMenu" title="Import songs or slides">${svg('M6.500 2v6.500M4 6l2.500 2.500L9 6M2.500 10.500h8')}</button></div>
@@ -1403,6 +1439,12 @@ function fitTitles(root) {
 let refitting = 0;
 addEventListener('resize', () => { if (!refitting) refitting = requestAnimationFrame(() => { refitting = 0; if (state.mode === 'show') { fitTitles(document.getElementById('left')); sizeTail(); } }); });
 A.srcMenu = () => { state.srcMenu = !state.srcMenu; renderShowLeft(); };
+/* The chooser's last part (drawn 13 December; the owner: "at the very bottom there are two buttons "import folder" "free
+   songboooks", we need to make those buttons look good"). The app has them as two bare keys under the libraries: the one
+   way in the window to File › Import Folder… and File › Free Songbooks… on Windows and Linux. Here they are their own part,
+   "Add songs", as two keys in the chooser's own shape: a mark, the name, and a line saying what comes of it. */
+A.importFolder = () => { state.srcMenu = false; renderShowLeft(); toast('The computer asks for a folder; each folder in it becomes a library'); };
+A.freeSongbooks = () => { state.srcMenu = false; state.mode = 'settings'; state.setTab = 'integrations'; state.integ = 'wla'; render(); };
 A.songOrder = ([o]) => { state.songOrder = o; renderShowLeft(); };
 A.emptyAdd = ([what]) => { const it = M.addItem().find(x => x.t.startsWith({ song: 'A song', passage: 'A Bible', header: 'A header' }[what])); if (it) it.f(); };
 A.src = ([type, id]) => {
@@ -1519,17 +1561,68 @@ function songText(s) {
   s.slides.forEach((sl, k) => { if (k > 0) out += '\n'; if (sl.group !== last) out += `[${sl.group}]\n`; last = sl.group; const tr = slideWords(sl, 'translation'); out += slideWords(sl) + '\n' + (sl.objects.some(o => o.role === 'translation') && tr ? `--\n${tr}\n` : ''); });
   return out;
 }
-A.newSong = () => openSheet({ title: 'New song', wide: true,
-  body: html`${field('Title', html`<input class="field" id="nsTitle" placeholder="Song title">`)}${field('Theme', html`<select class="sel" id="nsTheme">${options([['', 'The songs theme'], ...DOC.themes.map(t => [t.id, t.name])], '')}</select>`)}${field('Words', html`<textarea class="ui-ta" id="nsWords" placeholder="[Verse 1]&#10;First line&#10;Second line&#10;&#10;[Chorus]&#10;…"></textarea>`)}`,
-  note: '[Group] starts a group · a blank line starts a slide · -- starts the translation',
-  buttons: [{ t: 'Cancel' }, { t: 'Make the song', primary: true, f: () => {
-    const title = $('nsTitle').value.trim(); if (!title) return false;
-    const drafts = parseSongText($('nsWords').value), theme = $('nsTheme').value || null;
-    mutate(() => { const s = song(title, []); s.theme = theme; s.slides = drafts.length ? slidesFromDrafts(drafts) : [slide('Verse 1', '', '')]; DOC.songs.push(s);
+/* New Presentation, as the app's window (home/new_sheet.rs on int/dev35), in the dashboard's look. The owner, 11 December: "the app
+   updated the command n feature, it nolonger imports as song its now multiple, and were now going form the perspective of
+   presentation becuse song is not alwyas needed to be made". The app's parts, words and behaviour:
+   - 600 pt wide. Name, filled with a name nothing has ("New Presentation", "New Presentation 2") and selected.
+   - "Start with": three cards of one size, the one chosen ringed. Words / Blank slides / Files.
+   - Under them a part of one fixed height (284 pt), so the window never changes size:
+     Words: the words (seven rows), the line about the format, Theme; Author and CCLI song number only once there are words.
+     Blank slides: Theme, Template (a switch while there are four or fewer, a menu otherwise; none with one template), a line.
+     Files: Theme, two cards that each open the file window, a line. The name is then the file's unless one is typed; no Create.
+   - Theme: Blank, a line, Main Theme (where it starts), then the themes.
+   - Cancel and Create (96 pt), Create idle with no name. Enter in the name creates; Escape cancels. Command-N opens it.
+   The look: the dark module, headings' type for the title and labels, dark wells, the cards as keys with a lamp, Create in orange. */
+const NP_STARTS = [['words', 'Words', 'Type or paste them. They are split into slides and parts, as a song’s are', 'Start from words you type or paste.'],
+  ['blank', 'Blank slides', 'An empty slide to lay out yourself', 'Start with one empty slide.'],
+  ['files', 'Files', 'Pictures, a PDF or a presentation file: each one becomes a slide', 'Start from pictures, a PDF or a presentation file.']];
+const npTemplates = theme => { if (theme === 'blank') return [];      // the Blank theme has no templates to pick: an empty slide is an empty slide
+  const th = themeFor(null, theme || null); return (th ? th.templates : []).filter(t => t.for !== 'bible' && !t.version); };
+const npThemeRow = n => html`<label class="cap" for="npTheme${n}">Theme</label><select class="sel np-theme" id="npTheme${n}" title="The theme the new presentation is drawn with."><option value="blank">Blank</option><hr><option value="" selected>Main Theme</option>${DOC.themes.map(t => html`<option value="${t.id}">${t.name}</option>`)}</select>`;
+const npTemplateRow = () => { const p = state.newP, tp = npTemplates(p.theme), now = tp.some(t => t.id === p.template) ? p.template : tp[0] && tp[0].id;
+  return tp.length < 2 ? '' : html`<span class="cap">Template</span>${tp.length <= 4 ? html`<div class="seg np-seg">${tp.map(t => html`<button class="${t.id === now ? 'on' : ''}" data-a="npTemplate:${t.id}" title="The template the new presentation’s first slide is drawn with.">${t.name}</button>`)}</div>` : html`<select class="sel" id="npTpl">${tp.map(t => html`<option value="${t.id}" ${{ selected: t.id === now }}>${t.name}</option>`)}</select>`}`; };
+A.npTemplate = ([id]) => { state.newP.template = id; put('npTplRow', npTemplateRow()); };
+A.npStart = ([k]) => { const p = state.newP; p.start = k;
+  if (!p.themeSet) { p.theme = k === 'blank' ? 'blank' : ''; for (const o of document.querySelectorAll('#sheet .np-theme')) o.value = p.theme; put('npTplRow', npTemplateRow()); }      // until a theme is picked by hand: Blank for blank slides, Main Theme for words and files
+  for (const c of document.querySelectorAll('#sheet .np-card')) { const on = c.dataset.a === `npStart:${k}`; c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); }
+  for (const e of document.querySelectorAll('#sheet [data-np]')) e.hidden = !e.dataset.np.split(' ').includes(k);
+  const create = $('npCreate'); if (create) { create.hidden = k === 'files'; create.disabled = !$('npName').value.trim(); } if (k !== 'files') $('npName').focus(); };
+A.npFiles = ([kind]) => { const p = state.newP, name = $('npFile').value.trim(); state.newFiles = { name: name || null, theme: p.theme || null }; closeSheet(); if (kind === 'pictures') A.importDo(['pictures']); else A.importPres(); };
+A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let title = 'New Presentation'; for (let n = 2; taken(title); n++) title = `New Presentation ${n}`;
+  const p = state.newP = { start: 'words', theme: '', template: null };
+  const make = () => {
+    const title = $('npName').value.trim(); if (!title || p.start === 'files') return false;
+    const words = p.start === 'words' ? $('npWords').value : '', drafts = parseSongText(words), blank = p.theme === 'blank', theme = blank ? (DOC.themes.find(t => t.builtIn) || {}).id || null : p.theme || null;
+    const tp = npTemplates(p.theme), tpl = tp.some(t => t.id === p.template) ? p.template : tp[0] ? tp[0].id : null;
+    mutate(() => { const s = song(title, []); s.theme = theme; if (blank) s.blankTheme = true;
+      if (p.start === 'blank') { s.slides = [slide('', '', '', { template: tpl, objects: [] })]; s.plain = true; }      // not a song: no words, no parts
+      else { s.slides = drafts.length ? slidesFromDrafts(drafts) : [slide('Verse 1', '', '')]; if (words.trim()) { s.info.author = $('npAuthor').value.trim(); s.info.ccli = $('npCcli').value.trim(); } }
+      DOC.songs.push(s);
       if (state.src.type === 'lib' && state.src.id !== 'all') byId(DOC.libraries, state.src.id).songs.push(s.id);
-      if (state.src.type === 'pl') { playlist().items.push({ id: newId('it'), kind: 'song', song: s.id }); state.openItem = playlist().items[playlist().items.length - 1].id; } else state.openSong = s.id; });
-    
-  } }] });
+      if (state.src.type === 'pl') { const items = playlist().items, at = state.openItem ? items.indexOf(byId(items, state.openItem)) : -1, it = { id: newId('it'), kind: 'song', song: s.id }; items.splice(at < 0 ? items.length : at + 1, 0, it); state.openItem = it.id; } else state.openSong = s.id; });      // into the playlist listed, right after its open item
+  };
+  openSheet({ title: 'New Presentation', cls: 'dk-sheet np-sheet',
+    body: html`<div class="np-rows"><label class="cap" for="npName">Name</label><span class="np-names"><input class="field" id="npName" data-np="words blank" value="${title}" title="The new presentation’s name."><input class="field" id="npFile" data-np="files" hidden placeholder="The file’s name, unless you type one here" title="A name for the presentation made from the files; without one it takes the file’s name."></span></div>
+      <span class="cap np-sw">Start with</span>
+      <div class="np-cards">${NP_STARTS.map(([k, t, line, hint]) => html`<button class="np-card ${k === 'words' ? 'on' : ''}" data-a="npStart:${k}" aria-pressed="${k === 'words'}" title="${hint}"><b><i class="lamp"></i>${t}</b><span>${line}</span></button>`)}</div>
+      <div class="np-under">
+        <div data-np="words"><textarea class="ui-ta" id="npWords" rows="7" title="The song’s words, if you have them: a blank line starts a new slide." placeholder="[Verse 1]&#10;The first slide's lines&#10;&#10;The next slide&#10;&#10;[Chorus]&#10;…"></textarea>
+          <p class="np-note">A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.</p>
+          <div class="np-rows">${npThemeRow('W')}<label class="cap" for="npAuthor" data-nw hidden>Author</label><input class="field" id="npAuthor" data-nw hidden title="Who wrote the song, for its copyright line."><label class="cap" for="npCcli" data-nw hidden>CCLI song number</label><input class="field" id="npCcli" data-nw hidden inputmode="numeric" title="The song’s number in the CCLI catalogue, for its copyright line."></div></div>
+        <div data-np="blank" hidden><div class="np-rows">${npThemeRow('B')}</div><div class="np-rows" id="npTplRow">${npTemplateRow()}</div>
+          <p class="np-note">It starts with one slide. Add more, and what goes on them, in the Edit view.</p></div>
+        <div data-np="files" hidden><div class="np-rows">${npThemeRow('F')}</div>
+          <div class="np-cards two"><button class="np-card" data-a="npFiles:pictures" title="Choose pictures: together they become one presentation."><b>Pictures as slides</b><span>Pictures chosen together become one presentation, a slide each, in the order their names number them</span></button>
+            <button class="np-card" data-a="npFiles:presentation" title="Choose a presentation file or a PDF to make slides from."><b>A presentation</b><span>A .pptx, .ppsx, .key, .odp, .ppt or .pps file, or a PDF</span></button></div>
+          <p class="np-note">Either opens a window to choose the files in. A name typed above is used when one presentation is made.</p></div>
+      </div>`,
+    buttons: [{ t: 'Cancel' }, { t: 'Create', primary: true, f: make }] });
+  const sh = $('sheet'), t = $('npName'), create = [...sh.querySelectorAll('.ui-sf .btn')].pop(); create.id = 'npCreate'; create.title = 'Make the presentation and open its slides.'; t.select();
+  t.addEventListener('input', () => { create.disabled = !t.value.trim(); });
+  t.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && t.value.trim()) { e.preventDefault(); create.click(); } });
+  $('npWords').addEventListener('input', () => { const has = !!$('npWords').value.trim(); for (const e of sh.querySelectorAll('[data-nw]')) e.hidden = !has; });
+  for (const th of sh.querySelectorAll('.np-theme')) th.addEventListener('change', () => { p.theme = th.value; p.themeSet = true; for (const o of sh.querySelectorAll('.np-theme')) o.value = th.value; put('npTplRow', npTemplateRow()); });      // one theme, whichever start shows it
+  for (const f of sh.querySelectorAll('input, select, textarea')) f.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSheet(); } }); };      // Escape cancels from inside a field too, as in the app
 A.songInfo = ([id]) => { const s = songById(id), i = s.info; openSheet({ title: `${s.title} · details`,
   body: html`${catInfo(s)}${[['artist', 'Artist'], ['author', 'Author'], ['publisher', 'Publisher'], ['year', 'Year'], ['ccli', 'CCLI Song #']].map(([k, l]) => field(l, html`<input class="field" id="si-${k}" value="${i[k] == null ? '' : i[k]}">`))}<p class="ui-p sub" style="margin-top:10px">${copyrightLine(s) || 'The copyright line is built from these'}</p>`,
   buttons: [{ t: 'Cancel' }, { t: 'Save', primary: true, f: () => mutate(() => { for (const k of Object.keys(i)) i[k] = $('si-' + k).value.trim(); }) }] }); };
@@ -1645,7 +1738,7 @@ function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangemen
   const first = at ? at.prev !== sl.group : s === 0 || d.slides[s - 1].group !== sl.group, name = [sl.group, sl.label].filter(Boolean).join(' · ');
   const picked = state.picked.deck === d.key && state.picked.set.includes(s);
   const badges = [sl.check ? html`<i class="sh-b chk" title="${sl.check}. Its menu has Mark as Checked">Check</i>` : '', sl.hotkey ? html`<i class="sh-b key">${sl.hotkey}</i>` : '', sl.advance ? html`<i class="sh-b">${sl.advance}s</i>` : '', sl.actions && sl.actions.length ? html`<i class="sh-b">${sl.actions.length} act</i>` : '', sl.transition ? html`<i class="sh-b">${sl.transition.kind}</i>` : ''];
-  const colour = sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group), cued = isCued(d.key, q, s), cls = `${(q >= 0 ? !!state.live && !!state.on && state.live.deck === d.key && state.live.q === q : isLive(d.key, s)) ? 'live' : ''} ${cued ? 'cued' : ''} ${again ? 'again' : ''} ${at && at.out ? 'out' : ''} ${picked ? 'pickd' : ''} ${sl.enabled === false ? 'off' : ''} ${first || !d.song ? '' : 'cont'}`;
+  const colour = sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group), cued = isCued(d.key, q, s), cls = `${(q >= 0 ? !!state.live && !!state.on && state.live.deck === d.key && state.live.q === q : isLive(d.key, s)) ? 'live' : ''} ${cued ? 'cued' : ''} ${again ? 'again' : ''} ${at && at.out ? 'out' : ''} ${picked ? 'pickd' : ''} ${sl.enabled === false ? 'off' : ''} ${first || !d.song ? '' : 'cont'} ${state.flash === sl.id ? 'sl-new' : ''}`;
   const drag = d.song && !again && !d.key.startsWith('cat-'), a = { 'data-a': again ? `goAt:${d.key},${q}` : `go:${d.key},${s}`, 'data-m': `slide:${d.key},${s}`, draggable: drag ? 'true' : null, 'data-drag': drag ? `slide:${d.key},${s}` : null }, v = DOC.settings.view;
   if (v === 'easy') return html`<button class="sh-easy ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><i class="dot"></i><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="g">${name}</span><span class="edit" data-a="menu:slide,${d.key},${s}" title="More">${I.more}</span></button>`;
   if (v === 'table') return html`<button class="sh-trow ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><span class="g"><i class="dot"></i>${name}</span><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="nt">${sl.notes || ''}</span></button>`;
@@ -1683,9 +1776,47 @@ function deckHTML(d) {
   const askHere = s && state.changedOutside === s.id ? html`<div class="sh-ask"><i class="nk ask">?</i><span>This song was changed outside SoftPresenter. Read it again from its file, or keep SoftPresenter’s version?</span><button class="btn sm primary" data-a="outside:reload">Reload</button><button class="btn sm" data-a="outside:keep">Keep mine</button></div>` : '';
   return html`${at}<div class="grp-h" ${open} ${m}><b>${d.title}</b>${tools}<span class="sp"></span></div>${catHere ? catBar(d) : catLine(s)}${askHere}${chips}${body}`;
 }
+/* The media section's heading in the dashboard look (?media=1, a proposal, 9 December). Left: which media the strip shows, as
+   a chooser key, and beside it ⋯ for managing media playlists (new, rename, follow a folder, delete), so choosing and managing
+   are apart. Right: how media goes on screen, as the same row of keys the slides have (Cut, Dissolve, Fade) with the time
+   beside it; then Add and Hide, as words. */
+const urKeys = () => html`<button class="iconbtn ui-ur" data-a="undo" aria-label="Undo" ${undoStack.length ? { title: `Undo (${keyText('⌘Z')})` } : { disabled: true, title: 'Nothing to undo' }}>${I.undo}</button><button class="iconbtn ui-ur" data-a="redo" aria-label="Redo" ${redoStack.length ? { title: `Redo (${keyText('⇧⌘Z')})` } : { disabled: true, title: 'Nothing to redo' }}>${I.redo}</button>`;
+/* ?media=3 (the owner, 9 December: "i would simplify it even more, i dont like how theres two rows of stuff"): one row. The
+   slides' own row is gone; its keys sit at the right of the media heading (without the theme-version key: the owner, 11
+   December, "whats the point of having theme in the media bin?", "lets remove it"). Left: the chooser (which also holds playing the
+   playlist and its housekeeping, under a heading) and Hide, so the row is the same seven keys whatever is chosen. Add is the last tile of the strip. */
+const mediaHead3 = mv => html`<div class="media-h mh mh3">
+  <button class="mh-key mh-pick" data-a="menu:mediaSrc" title="${mv && mv.follow ? `Follows the folder ${mv.follow}. ` : ''}Choose which media the strip shows" aria-haspopup="menu"><span>${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')}</span>${I.chev}</button>
+  <button class="mh-key sh-mhide" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${keepWidthOf(mediaHid() ? 'Show' : 'Hide', ['Show', 'Hide'])}</button>
+  <span class="sp"></span>${urKeys()}
+  <button class="mh-key mh-pick" data-a="menu:transAll" aria-haspopup="menu" title="How slides and media go on screen"><span>Transitions</span>${I.chev}</button>
+  <button class="mh-key mh-pick" data-a="menu:slideView" aria-haspopup="menu" title="How the slides are drawn here"><span>View</span>${I.chev}</button></div>`;
+const mediaHead = (mv, mt) => state.mediaLook === 3 ? mediaHead3(mv) : html`<div class="media-h mh"><span class="cap">Media</span>
+  <button class="mh-key mh-pick" data-a="menu:mediaSrc" title="Choose which media the strip shows" aria-haspopup="menu"><span>${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')}</span>${I.chev}</button><button class="iconbtn mh-more" data-a="menu:mediaMng" aria-label="Media playlists: new, rename, delete" title="Media playlists: new, rename, delete">${I.more}</button>
+  ${mv ? html`<button class="mh-key" data-a="playMp:${mv.id}">${I.play} Play</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}<span class="sp"></span>
+${state.mediaLook >= 2 ? '' : html`  <div class="seg mh-seg" role="group" aria-label="How media goes on screen" title="How media goes on screen">${['Cut', 'Dissolve', 'Fade'].map(k => html`<button class="${mt.kind === k ? 'on' : ''}" data-a="mediaKind:${k}">${k}</button>`)}</div><button class="mh-key mh-time" data-a="menu:mediaTime" aria-haspopup="menu" title="How long it takes" ${{ disabled: mt.kind === 'Cut' }}><span>${keepWidthOf(`${mt.kind === 'Cut' ? MEDIA_TIMES[1] : mt.time} s`, MEDIA_TIMES.map(t => `${t} s`))}</span>${I.chev}</button>`}
+  <button class="mh-key" data-a="addMedia" title="Add pictures or videos">${I.plus} Add</button><button class="mh-key sh-mhide" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${keepWidthOf(mediaHid() ? 'Show' : 'Hide', ['Show', 'Hide'])}</button></div>`;
+/* ?media=2 (the owner, 9 December: "the cut desolve and other buttons faders sliders in that row just adds a lot of things to
+   subcontiously track"): what is set once leaves the rows. One key, Transitions, holds how slides and how media go on screen and
+   what Next does at a song's end; one key, View, holds how the slides are drawn and how large. Neither key's words change. */
+M.transAll = () => { const st = DOC.settings, tr = st.transition, mt = DOC.mediaTransition, other = tr.kind !== 'Cut' && tr.kind !== 'Dissolve'; return [
+  { head: 'Slides go on with' }, { t: 'Cut', on: tr.kind === 'Cut', f: () => A.trans(['Cut']) }, { t: 'Dissolve', on: tr.kind === 'Dissolve', f: () => A.trans(['Dissolve']) }, { t: other ? `${tr.kind}, and Others…` : 'Another…', on: other, f: () => A.transSheet() },
+  { head: 'Media goes on with' }, ...[['Cut', 0], ['Dissolve', .4], ['Dissolve', 1], ['Fade', 1]].map(([kind, time]) => ({ t: kind === 'Cut' ? 'Cut' : `${kind}, ${time} s`, on: mt.kind === kind && mt.time === time, f: () => mutate(() => { DOC.mediaTransition = { kind, time }; }) })),
+  { head: 'At the end of a song, Next' }, { t: 'Goes On to the Next Song', on: st.continuous, f: () => { if (!st.continuous) A.continuous(); } }, { t: 'Stays on the Last Slide', on: !st.continuous, f: () => { if (st.continuous) A.continuous(); } }]; };
+M.slideView = () => { const st = DOC.settings, size = n => () => { st.size = n; render(); }; return [
+  { head: 'Show the slides as' }, ...[['grid', 'Pictures'], ['easy', 'Words Only'], ['table', 'A Table']].map(([k, t]) => ({ t, on: st.view === k, f: () => A.view([k]) })),
+  { head: 'Size' }, ...[['Small', 150], ['Medium', 210], ['Large', 280]].map(([t, n]) => ({ t, on: Math.abs(st.size - n) < 30, f: size(n) }))]; };
+const MEDIA_TIMES = [.2, .4, .5, 1, 2];
+A.mediaKind = ([kind]) => mutate(() => { const t = DOC.mediaTransition; DOC.mediaTransition = { kind, time: kind === 'Cut' ? 0 : t.time || .4 }; });
+M.mediaTime = () => MEDIA_TIMES.map(time => ({ t: `${time} s`, on: DOC.mediaTransition.time === time, f: () => mutate(() => { DOC.mediaTransition = { kind: DOC.mediaTransition.kind, time }; }) }));
+M.mediaMng = () => { const mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), all = M.mediaSrc(), pick = p => all.find(x => x && x.t && x.t.startsWith(p)); return [
+  pick('New Media Playlist'), { head: mv ? `“${mv.name}”` : 'Choose a media playlist to change it' },
+  mv ? { t: 'Rename', f: () => renameAt('[data-a="menu:mediaSrc"] span', mv.name, v => mutate(() => { mv.name = v; }), 'Rename') } : { t: 'Rename', dim: true, f: () => {} },
+  mv ? pick('Follow a Folder') || pick('Stop Following') : { t: 'Follow a Folder…', dim: true, f: () => {} },
+  mv ? pick('Delete') : { t: 'Delete', dim: true, f: () => {} }, pick('Add the Sample') && { sep: true }, pick('Add the Sample')]; };
 function renderShowCentre() {
   const st = DOC.settings, tr = st.transition, mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView);
-  $('media').hidden = false; $('foot').hidden = false;
+  $('media').hidden = false; $('foot').hidden = state.mediaLook === 3;
   $('slides').className = 'slides';
   document.documentElement.style.setProperty('--tile', st.size + 'px');
   const ds = decks();
@@ -1694,19 +1825,30 @@ function renderShowCentre() {
         <div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button><button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button><button class="btn" data-a="emptyAdd:header">Add a header</button><button class="btn" data-a="importSheet">Import…</button></div></div>`
     : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div><button class="btn primary" data-a="newSong">${I.plus} New song</button><button class="btn" data-a="importSheet">Import…</button></div></div>`);
   sizeTail();
-  put('foot', html`<div class="seg"><button class="${tr.kind === 'Cut' ? 'on' : ''}" data-a="trans:Cut">Cut</button><button class="${tr.kind === 'Dissolve' ? 'on' : ''}" data-a="trans:Dissolve">Dissolve</button>
+  if (state.mediaLook === 3) put('foot', '');
+  else if (state.mediaLook === 2) put('foot', html`<button class="mh-key mh-pick" data-a="menu:transAll" aria-haspopup="menu" title="How slides and media go on screen"><span>Transitions</span>${I.chev}</button>
+    ${DOC.versions.length ? html`<button class="btn sh-vbtn ${state.version ? 'lit' : ''}" data-a="menu:version" title="Theme version: ${state.version ? `the ${versionName(state.version.id)} version is on` : 'the usual look'}" aria-label="Theme version">${I.theme}<i class="chev">▾</i></button>` : ''}<span class="sp"></span>
+    <button class="iconbtn ui-ur" data-a="undo" aria-label="Undo" ${undoStack.length ? { title: `Undo (${keyText('⌘Z')})` } : { disabled: true, title: 'Nothing to undo' }}>${I.undo}</button><button class="iconbtn ui-ur" data-a="redo" aria-label="Redo" ${redoStack.length ? { title: `Redo (${keyText('⇧⌘Z')})` } : { disabled: true, title: 'Nothing to redo' }}>${I.redo}</button>
+    <button class="mh-key mh-pick" data-a="menu:slideView" aria-haspopup="menu" title="How the slides are drawn here"><span>View</span>${I.chev}</button>`);
+  else put('foot', html`<div class="seg"><button class="${tr.kind === 'Cut' ? 'on' : ''}" data-a="trans:Cut">Cut</button><button class="${tr.kind === 'Dissolve' ? 'on' : ''}" data-a="trans:Dissolve">Dissolve</button>
       <button class="${tr.kind !== 'Cut' && tr.kind !== 'Dissolve' ? 'on' : ''}" data-a="transSheet" title="Every other transition">${keepWidthOf(tr.kind !== 'Cut' && tr.kind !== 'Dissolve' ? tr.kind : 'Advanced', ['Advanced', ...TRANSITIONS.filter(k => k !== 'Cut' && k !== 'Dissolve')], 'sh-trk')} ▾</button></div>
     <i class="sh-div"></i><button class="btn ${st.continuous ? 'onkey' : ''}" data-a="continuous" title="Next at the end of a song goes on to the next song">Continuous</button>
     ${DOC.versions.length ? html`<button class="btn sh-vbtn ${state.version ? 'lit' : ''}" data-a="menu:version" title="Theme version: ${state.version ? `the ${versionName(state.version.id)} version is on` : 'the usual look'}. Choose a version, such as ${DOC.versions[0].name}, for every screen whose theme has it" aria-label="Theme version">${I.theme}<i class="chev">▾</i></button>` : ''}
     <i class="sh-div sh-urdiv"></i><button class="iconbtn ui-ur" data-a="undo" aria-label="Undo" ${undoStack.length ? { title: `Undo (${keyText('⌘Z')})` } : { disabled: true, title: 'Nothing to undo' }}>${I.undo}</button><button class="iconbtn ui-ur" data-a="redo" aria-label="Redo" ${redoStack.length ? { title: `Redo (${keyText('⇧⌘Z')})` } : { disabled: true, title: 'Nothing to redo' }}>${I.redo}</button><span class="sp"></span>
     <div class="seg">${[['grid', I.grid, 'Grid'], ['easy', I.easy, 'Words only'], ['table', I.table, 'Table']].map(([k, ic, t]) => html`<button class="${st.view === k ? 'on' : ''}" data-a="view:${k}" title="${t}">${ic}</button>`)}</div>
     <input type="range" min="130" max="340" value="${st.size}" data-i="size" aria-label="Slide size">`);
+  renderMediaStrip();
+}
+// The media strip under the slides, and under the Bible page (which draws it too, so its Hide and Show work there).
+function renderMediaStrip() {
+  const st = DOC.settings, tr = st.transition, mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), ds = decks();
   const list = (mv ? mv.items.map(mediaById).filter(Boolean) : DOC.media).filter(m => !m.deck), mt = DOC.mediaTransition;
-  put('media', html`${mediaRowsOn() && !state.mediaHidden ? html`<div class="media-grip" data-grip="media" title="Drag to give the media more rows, or fewer" aria-label="Drag to give the media more rows, or fewer"></div>` : ''}<div class="media-h"><span class="cap">Media</span><kbd class="kh">${keyText('⇧⌘M')} then 1–9</kbd><button class="pill" data-a="menu:mediaSrc">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')} ▾</button>
+  put('media', html`${mediaRowsOn() && !mediaHid() ? html`<div class="media-grip" data-grip="media" title="Drag to give the media more rows, or fewer" aria-label="Drag to give the media more rows, or fewer"></div>` : ''}${state.mediaLook ? mediaHead(mv, mt) : html`<div class="media-h"><span class="cap">Media</span><kbd class="kh">${keyText('⇧⌘M')} then 1–9</kbd><button class="pill" data-a="menu:mediaSrc">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')} ▾</button>
       ${mv ? html`<button class="btn sm" data-a="playMp:${mv.id}">${I.play} Play this playlist</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}
-      <span class="sp"></span><button class="pill" data-a="menu:mediaTr">${keepWidthOf(mt.kind === 'Cut' ? 'Cut' : `${mt.kind} ${mt.time}s`, M.mediaTr().map(x => x.t))} ▾</button><button class="iconbtn" data-a="addMedia" title="Add pictures or videos">${I.plus}</button><button class="iconbtn sh-mhide ${state.mediaHidden ? 'up' : ''}" data-a="mediaHide" title="${state.mediaHidden ? 'Show the media strip' : 'Hide the media strip'}" aria-label="${state.mediaHidden ? 'Show the media strip' : 'Hide the media strip'}">${I.chev}</button></div>
-    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!state.mediaHidden, style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length ? list.map(m => html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''}" data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
-      <div class="pic" style="background:${m.bg}">${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${m.video ? html`<span class="vlen">${lenText(m.length || 0)}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`) : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
+      <span class="sp"></span><button class="pill" data-a="menu:mediaTr">${keepWidthOf(mt.kind === 'Cut' ? 'Cut' : `${mt.kind} ${mt.time}s`, M.mediaTr().map(x => x.t))} ▾</button><button class="iconbtn" data-a="addMedia" title="Add pictures or videos">${I.plus}</button><button class="iconbtn sh-mhide ${mediaHid() ? 'up' : ''}" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}" aria-label="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${I.chev}</button></div>`}
+    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && !mi.live ? 'ndi-off' : ''}" ${mi ? { title: mi.live ? `${mi.plug}: ${mi.from}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
+      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${lenText(m.length || 0)}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${lenText(m.length || 0)}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.plug}${m.mute ? ' · muted' : ''}` : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(!mv || state.mediaLook === 3 ? [html`<button class="clip sh-addtile" data-a="addMedia" title="Add pictures or videos from this computer" aria-label="Add pictures or videos"><div class="pic"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v12M3 9h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div><div class="nm">${state.ndiMedia ? 'Add Media' : 'Add'}</div></button>`,
+      state.ndiMedia ? html`<button class="clip sh-addtile" data-a="addInput" aria-haspopup="menu" title="Add a live video input: a camera or computer sending over NDI" aria-label="Add a video input"><div class="pic"><svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="10" rx="2.2"/><path d="M14 8.1l5-2.700v7.200l-5-2.700"/></svg></div><div class="nm">Add Video Input</div></button>` : ''] : [])      /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
 }
 A.trans = ([kind]) => mutate(() => { DOC.settings.transition = { kind, time: kind === 'Cut' ? 0 : .5, dir: 'Left' }; });
 A.transSheet = () => { const t = DOC.settings.transition; openSheet({ title: 'Transition for all slides',
@@ -1721,9 +1863,54 @@ A.media = ([id], el, ev) => { if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey
   if (state.annLast === id) return playAnnMedia(id);      // what played on the announcements layer plays there again, every time
   showMedia(id); };
 A.playMp = ([id]) => playMediaPlaylist(id);
+/* Video inputs in the media strip (approved 11 December; built 10 and 11 December). The owner: "we need to make the ui better to be
+   albe to add ndi sources and the selecting of it needs to be better than it is rightnow"; "its not only ndi but also input
+   video via decklink and other input cards". In the app, Add NDI Source makes an empty item whose source is chosen afterwards
+   in the tile's menu. Here an input is any live picture coming in: over the network (NDI), or through a capture card or USB
+   device on this computer. Adding and choosing are one step, in one window, and a media item made from one has `input`: its id. */
+const CARD_INPUTS = [      /* the sample's capture inputs; the app lists what its cards report */
+  { id: 'card:decklink-duo2:1', kind: 'card', name: 'DeckLink 1', from: 'Duo 2 · Input 1', plug: 'SDI', fmt: '1080p59.94', live: true },
+  { id: 'card:decklink-duo2:2', kind: 'card', name: 'DeckLink 2', from: 'Duo 2 · Input 2', plug: 'SDI', fmt: '', live: false },
+  { id: 'card:usb:1', kind: 'card', name: 'USB Capture', from: 'USB Capture HDMI', plug: 'USB', fmt: '1080p60', live: true }];
+const NDI_BG = ['linear-gradient(160deg,#2b3a4a,#11161c 70%)', 'linear-gradient(200deg,#4a3a2b,#1c1611 70%)', 'linear-gradient(140deg,#2b4a3c,#111c17 70%)', 'linear-gradient(170deg,#3d2b4a,#16111c 70%)', 'linear-gradient(150deg,#4a2b33,#1c1114 70%)', 'linear-gradient(190deg,#2b424a,#11181c 70%)'];
+const ndiFound = () => ndiState() === 'found' && !state.ndiEmpty ? NDI_SOURCES.filter(n => !n.own && !(state.ndiLost || []).includes(n.id)) : [];
+const cardInputs = () => state.noCards ? [] : CARD_INPUTS;
+/* every input there is now, in one shape: { id, kind: 'ndi' | 'card', name, from, plug, fmt, live, look } */
+const videoInputs = () => [...ndiFound().map(n => ({ id: n.id, kind: 'ndi', name: n.name, from: n.host, plug: 'NDI', fmt: ['1080p59.94', '1080p29.97', '720p60'][NDI_SOURCES.indexOf(n) % 3], live: true })), ...cardInputs()].map(x => ({ ...x, look: inputLook(x.id) }));
+const inputLook = id => { const n = [...NDI_SOURCES.map(x => x.id), ...CARD_INPUTS.map(x => x.id)].indexOf(id); return Math.max(0, n) % NDI_BG.length; };
+/* a media item's input as it is now; an NDI one that left the network, or a card pulled out, is still named, with gone: why */
+const inputOf = m => { if (!m || !m.input) return null; const x = videoInputs().find(v => v.id === m.input); if (x) return x; const nd = !m.input.startsWith('card:'), was = nd ? ndiSource(m.input) : CARD_INPUTS.find(c => c.id === m.input);
+  return { id: m.input, kind: nd ? 'ndi' : 'card', name: was ? was.name : m.input, from: was ? was.host || was.from : '', plug: nd ? 'NDI' : was ? was.plug : '', fmt: '', live: false, look: inputLook(m.input), gone: nd ? (ndiState() === 'none' ? 'NDI isn’t installed on this computer' : 'It isn’t sending now') : 'Its card isn’t connected' }; };
+const inputUsed = id => DOC.media.some(m => m.input === id);
+const addInput = id => { const x = videoInputs().find(v => v.id === id); if (!x) return; const m = { id: newId('m'), name: x.name, input: id, bg: NDI_BG[x.look], scaling: 'Scale to Fill' };
+  mutate(() => { DOC.media.push(m); const mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView); if (mv) mv.items.push(m.id); }); const t = document.querySelector(`.clip[data-a="media:${m.id}"]`); if (t) t.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
+const setInput = (m, id) => mutate(() => { const was = inputOf(m), x = videoInputs().find(v => v.id === id); if (!x) return; if (!was || m.name === was.name) m.name = x.name; m.input = id; m.bg = NDI_BG[x.look]; });
+/* Two Add tiles (the owner, 10 December: "i do like how instantly we can click on the add and it opens the search finder to
+   import video, so im thinking maybe two boxes, one add media other add video input"). Add Media opens the file picker at
+   once, as before. Add Video Input opens the window below; a click on an input makes its tile. */
 A.addMedia = () => pickFiles('image/*,video/*', addMediaFiles);
+/* The window that chooses a video input (the owner: "can we make the ndi select for dropdown better?", "ok i like the popup",
+   "can you preview the sources?", "can we polish the popup", "can we make the video input screen popup clenaer? i dont rly
+   like how we break up netwrok and capture cards"). One grid of every input there is, four across, however it comes in. A
+   card is its live picture (a moving stand-in here; the light stream in the app) with a lamp while it has a picture, its
+   name with a lamp beside it as the layer keys have (lit while it has a picture), and one line saying how it comes in and from where ("NDI · STREAM-PC", "SDI · DeckLink Duo 2, Input 1"). An input
+   already in the strip has a tick on its picture. One click uses it and closes the window. NDI not being installed is one
+   quiet line under the grid, with its key. With id, the same window changes that tile's input. */
+const inputSheet = id => { const m = id && mediaById(id), now = inputOf(m), st = ndiState(), all = videoInputs();
+  const card = x => { const on = !!m && m.input === x.id, used = !m && inputUsed(x.id); return html`<button class="ndi-card ${on ? 'on' : ''}" data-a="inputPick:${x.id}" title="${m ? `Show ${x.name} in this tile` : `Add ${x.name} to the media strip`}${x.fmt ? ` (${x.fmt})` : ''}${used ? '. It is already in the strip' : ''}">
+      <span class="ndi-pic ${x.live ? 'ndi-mov ndi-mov' + x.look % 3 : 'ndi-dark'}" style="background:${x.live ? NDI_BG[x.look] : '#0c0c0c'}">${x.live ? html`<i class="ndi-fig"></i>` : html`<i class="ndi-nosig">No signal</i>`}${on || used ? html`<i class="ndi-tick" title="${on ? 'This tile shows it' : 'Already in the strip'}">${I.check}</i>` : ''}</span>
+      <span class="ndi-nm"><i class="lamp ${x.live ? 'run' : ''}" title="${x.live ? 'It has a picture now' : 'No picture now'}"></i><b>${x.name}</b></span><span class="ndi-sub">${x.plug} · ${x.from.replace(' · ', ', ')}</span></button>`; };
+  openSheet({ key: 'inputPick', wide: true, cls: 'ndi-sheet', inputFor: id || null, title: m ? `Choose the input for “${m.name}”` : 'Add a video input',
+    body: html`${now && now.gone ? html`<div class="ndi-lost"><i class="nk ask">!</i><span><b>${now.name}</b>: ${now.gone.charAt(0).toLowerCase() + now.gone.slice(1)}. The tile shows it again as soon as it is back; or choose another.</span></div>` : ''}
+      ${all.length ? html`<div class="ndi-grid">${all.map(card)}</div>` : html`<div class="ndi-empty"><b>${st === 'looking' ? 'Looking for video inputs…' : 'No video inputs yet'}</b><span>A camera or computer sending over NDI, a capture card or a USB capture device shows here as soon as it is there.</span></div>`}
+      ${st === 'none' ? html`<div class="ndi-line"><span>NDI isn’t installed, so cameras and computers on the network don’t show here.</span><button class="btn sm" data-a="ndiIn:open">Install NDI…</button></div>` : ''}`,
+    note: all.length ? (st === 'looking' ? 'Still looking on the network…' : 'New inputs show here by themselves') : '', buttons: [{ t: 'Cancel' }] }); };
+A.addInput = () => inputSheet(null);
+A.inputPick = ([id]) => { const m = state.sheet && state.sheet.inputFor && mediaById(state.sheet.inputFor); closeSheet(); if (m) setInput(m, id); else addInput(id); };
 // The media strip folds away to its heading and back (it was View › Media Bin in the Mac menu); ⇧⌘M opens it again to number what is in it
-A.mediaHide = () => { state.mediaHidden = !state.mediaHidden; render(); };
+// The Bible view keeps its own word on the media strip, and starts with it put away: the page is for reading (the proposal of 11 December).
+const bibleOwnStrip = () => state.mode === 'bible' && !!state.bibleNew, mediaHid = () => bibleOwnStrip() ? !state.bible.mediaShown : !!state.mediaHidden;
+A.mediaHide = () => { if (bibleOwnStrip()) state.bible.mediaShown = !state.bible.mediaShown; else state.mediaHidden = !state.mediaHidden; render(); };
 // Media in rows (the owner, 28 November: "it should stack in rows instead of being one big row, one big row isnt rly optimal to
 // find things quickly"). Tiles keep their size and wrap; the section shows a row and a half unless changed (his: "so the media bar
 // dosent take up all the space for slides"), up to three and a half, and scrolls up and down for the rest. Its top edge drags to give it more rows or fewer, a row at a time; remembered on this
@@ -1761,8 +1948,16 @@ const mediaShown = () => { const L = mediaOrder(); return (L ? L.map(mediaById).
 M.media = ([id]) => { const m = mediaById(id), d = decks().find(x => x.key === state.openItem && x.song) || decks().find(x => x.song); return [
   { t: 'Show', f: () => showMedia(id) },
   { t: 'Play on Announcements Layer', f: () => playAnnMedia(id) },
+  m.input && { t: 'Change Input…', f: () => inputSheet(m.id) },
+  m.input && { t: 'Sound', on: !m.mute, f: () => mutate(() => { m.mute = !m.mute; }) },
+  m.input && { t: 'Rename…', f: () => ask('Rename', 'Name', m.name, v => mutate(() => { m.name = v; })) },
   { t: 'Scaling', sub: ['Scale to Fill', 'Scale to Fit', 'Stretch to Fill'].map(s => ({ t: s, on: m.scaling === s, f: () => mutate(() => { m.scaling = s; }) })) },
+  !m.video && !m.input && !state.bdOld && { t: bdIs(m) ? 'Stop Using as Backdrop' : 'Use as Backdrop', on: bdIs(m), f: () => bdIs(m) ? A.bdClear() : A.bdSet([m.id]) },
   m.video && { t: 'Loop', on: m.loop, f: () => mutate(() => { m.loop = !m.loop; }) },
+  m.video && state.vidLook === 'c' && { t: 'At the End', sub: VID_ENDS.map(([e, name, why]) => ({ t: `${name}: ${why.toLowerCase()}`, on: (m.end || (m.loop ? 'loop' : 'stop')) === e, f: () => mutate(() => { m.end = e; m.loop = e === 'loop'; if (state.mediaOn === m.id) state.video.loop = m.loop; }) })) },
+  m.video && state.vidLook === 'c' && state.mediaOn === m.id && { t: `Start Here Every Time (${mmss(state.video.pos)})`, f: () => A.vidMark(['in']) },
+  m.video && state.vidLook === 'c' && state.mediaOn === m.id && { t: `End Here Every Time (${mmss(state.video.pos)})`, f: () => A.vidMark(['out']) },
+  m.video && state.vidLook === 'c' && (m.in || m.out) && { t: `Play the Whole Video (now ${mmss(m.in || 0)} to ${mmss(m.out || m.length)})`, f: () => mutate(() => { m.in = 0; m.out = 0; }) },
   !(typeof REMOTE_MODE !== 'undefined' && REMOTE_MODE) && { t: `When It Starts and Ends…${(m.starts || []).length + (m.ends || []).length ? ` (${(m.starts || []).length + (m.ends || []).length})` : ''}`, f: () => mediaActsSheet(id) },
   state.src.type === 'pl' && { t: `Add to Playlist “${playlist().name}”`, f: () => addItem({ kind: 'media', media: id }) },
   d && { t: `Add to “${d.song.title}” as a Slide`, f: () => mutate(() => { d.song.slides.push(slide('', '', '', { media: id, label: m.name, objects: [] })); }) },
@@ -1792,6 +1987,17 @@ M.mediaSrc = () => { const mv = state.mediaView && byId(DOC.mediaPlaylists, stat
   mv && (mv.follow ? { t: 'Stop Following the Folder', f: () => mutate(() => { mv.follow = null; }) } : { t: 'Follow a Folder…', f: () => ask('Follow a folder', 'Folder', 'Announcements export', v => mutate(() => { mv.follow = v; }), { note: 'Pictures and videos put in it join the playlist as they appear' }) }),
   mv && { t: 'Rename…', f: () => ask('Rename', 'Name', mv.name, v => mutate(() => { mv.name = v; })) },
   mv && { t: 'Delete', f: () => mutate(() => { DOC.mediaPlaylists.splice(DOC.mediaPlaylists.indexOf(mv), 1); state.mediaView = null; }) }]; };
+/* In the proposal the chooser only chooses (and makes a new one), and a tile's menu is sorted under three headings: putting it
+   on screen, using it somewhere, and its own settings; a video's Loop becomes At the End, the same four choices as under the preview. */
+{ const src = M.mediaSrc, tile = M.media;
+  M.mediaSrc = () => { const all = src().filter(Boolean); if (!state.mediaLook || mediaMngAsk) return all; const cut = all.findIndex(x => x.sep), choose = [...all.slice(0, cut + 1), all.find(x => x.t && x.t.startsWith('New Media Playlist'))]; if (state.mediaLook !== 3) return choose; const mng = M.mediaMng().slice(1), play = all.find(x => x.t && x.t.startsWith('Play This Playlist')); return [...choose, ...(state.mediaView && byId(DOC.mediaPlaylists, state.mediaView) ? [mng[0], play, ...mng.slice(1)] : mng.filter(x => x && x.t && x.t.startsWith('Add the Sample')).flatMap(x => [{ sep: true }, x]))]; };
+  M.mediaMng = (f => () => { mediaMngAsk = true; try { return f(); } finally { mediaMngAsk = false; } })(M.mediaMng);
+  M.media = a => { const all = tile(a).filter(Boolean); if (!state.mediaLook) return all; const m = mediaById(a[0]), pick = p => all.find(x => x.t && x.t.startsWith(p)), last = all.map(x => !!x.sep).lastIndexOf(true);
+    return [{ head: 'Put it on screen' }, pick('Show'), pick('Play on Announcements'), { head: 'Use it in' }, pick('Add to Playlist'), pick('Add to “'), pick('Media Playlists'),
+      { head: m.video ? 'This video' : m.input ? 'This video input' : 'This picture' }, pick('Change Input'), pick('Sound'), pick('Rename'), pick('Scaling'), pick('Use as Backdrop') || pick('Stop Using as Backdrop'),
+      m.video && { t: 'At the End', sub: VID_ENDS.map(([e, name, why]) => ({ t: `${name}: ${why.toLowerCase()}`, on: (m.end || (m.loop ? 'loop' : 'stop')) === e, f: () => mutate(() => { m.end = e; m.loop = e === 'loop'; if (state.mediaOn === m.id) state.video.loop = m.loop; }) })) },
+      pick('When It Starts'), { sep: true }, pick('Move Earlier') || pick('Move Left'), pick('Move Later') || pick('Move Right'), ...all.slice(last)]; }; }
+let mediaMngAsk = false;
 M.mediaTr = () => [['Cut', 0], ['Dissolve', .4], ['Dissolve', 1], ['Fade', 1]].map(([kind, time]) => ({ t: kind === 'Cut' ? 'Cut' : `${kind} ${time}s`, on: DOC.mediaTransition.kind === kind && DOC.mediaTransition.time === time, f: () => mutate(() => { DOC.mediaTransition = { kind, time }; }) }));
 
 /* ───────── bringing songs in and sending them out (the file part is the app's; this shows what happens) ───────── */
@@ -1870,6 +2076,44 @@ function exportSheet(name, songIds) {
     buttons: [{ t: 'Cancel' }, { t: 'Export', primary: true, f: () => toast(`${name}.sppack was made${$('exVideos').checked ? '' : ' without its videos'}`) }] });
 }
 
+/* ───────── the backdrop (approved 13 December): set from a picture's menu, or in Settings › Screens ───────── */
+const bdPictures = () => DOC.media.filter(m => !m.video && !m.input && !m.deck);
+A.bdSet = ([id]) => { const m = mediaById(id), was = DOC.backdrop || {}; if (!m) return; closeSheet();
+  mutate(() => { DOC.backdrop = { id: m.id, name: m.name, bg: m.bg, poster: m.poster || '', fit: was.fit || 'fill', keep: was.keep ?? true }; }); toast(`${bareName(m.name)} is the backdrop: the screens show it where they were black`); };
+A.bdClear = () => { if (!DOC.backdrop) return; mutate(() => { DOC.backdrop = null; }); toast('No backdrop: the screens are black when nothing is showing'); };
+A.bdFit = ([v]) => mutate(() => { DOC.backdrop.fit = v; });
+A.bdKeep = () => mutate(() => { DOC.backdrop.keep = !DOC.backdrop.keep; });
+A.bdFile = () => pickFiles('image/*', files => { const f = files[0], was = DOC.backdrop || {}; if (!f) return; closeSheet();
+  mutate(() => { DOC.backdrop = { id: '', name: f.name, bg: '#000', poster: URL.createObjectURL(f), fit: was.fit || 'fill', keep: was.keep ?? true }; }); });
+/* The window lists every picture in SoftPresenter's media (never videos or inputs), all of them to begin with. With many, two
+   ways to get to one (the owner, 13 December: "dose it display all iamges in sp or bansed on playlists? and what happens hwen
+   theres a lot of media?"): the media playlists as a strip over the tiles, and a box to type part of a name. The tiles
+   scroll inside the window, which keeps its size. */
+const bdShown = () => { const pl = state.bdPl && byId(DOC.mediaPlaylists, state.bdPl); return bdPictures().filter(m => !pl || pl.items.includes(m.id)); };
+const bdTiles = () => { const list = bdShown(); return list.length ? list.map(m => html`<button class="bd-tile ${bdIs(m) ? 'on' : ''}" data-a="bdSet:${m.id}" data-n="${bareName(m.name).toLowerCase()}"><span class="pic" style="${bdStyle(m)}"></span><span class="nm">${bareName(m.name)}</span></button>`) : html`<p class="st-inote">${state.bdPl ? 'No pictures in this media playlist.' : 'No pictures in the media bin yet.'}</p>`; };
+A.bdPl = ([id]) => { state.bdPl = id || ''; put('bdTiles', bdTiles()); document.querySelectorAll('.bd-pls button').forEach(x => { const on = (x.dataset.a.split(':')[1] || '') === state.bdPl; x.classList.toggle('on', on); x.setAttribute('aria-checked', on); }); bdFind(($('bdFind') || {}).value || ''); };
+function bdFind(v) { const f = v.trim().toLowerCase(); let n = 0; document.querySelectorAll('#bdTiles .bd-tile').forEach(t => { const hit = !f || t.dataset.n.includes(f); t.hidden = !hit; if (hit) n++; }); const none = $('bdNone'); if (none) none.hidden = n > 0 || !document.querySelector('#bdTiles .bd-tile'); }
+A.bdChoose = () => { state.bdPl = ''; const pls = DOC.mediaPlaylists.filter(p => p.items.some(id => bdPictures().some(m => m.id === id)));
+  openSheet({ key: 'bd', title: 'Choose a Backdrop', wide: true, cls: 'dk-sheet bd-sheet',
+  body: html`<p class="bd-lead">One picture that stays up where the screens would be black. Slides, media and props go over it; Clear All comes back to it.</p>
+    <div class="bd-bar">${pls.length ? html`<div class="seg np-seg bo-seg bd-pls" role="radiogroup" aria-label="Which media">${[['', 'All Media'], ...pls.map(p => [p.id, p.name])].map(([v, t]) => html`<button class="${v === '' ? 'on' : ''}" role="radio" aria-checked="${v === ''}" data-a="bdPl:${v}">${t}</button>`)}</div>` : ''}<span class="sp"></span><input class="field bd-find" id="bdFind" data-i="bdFind" placeholder="Find a picture" aria-label="Find a picture by name"></div>
+    <div class="bd-tiles" id="bdTiles">${bdTiles()}</div><p class="st-inote" id="bdNone" hidden>No picture has that in its name.</p>`,
+  note: 'Pictures only', buttons: [{ t: 'From This Computer…', f: () => { A.bdFile(); return false; } }, { t: 'Cancel' }] }); };
+function backdropCard() { const b = backdrop(), aud = DOC.screens.filter(s => s.kind === 'Audience' && !s.keyOf), yes = aud.filter(bdShows), no = aud.filter(s => !bdShows(s));
+  const where = html`${yes.length ? `Shows on ${yes.map(s => s.name).join(', ')}.` : 'No audience screen shows it.'}${no.length ? ` Not on ${no.map(s => `${s.name} (${s.bgMode === 'clear' ? 'see-through' : 'no media layer'})`).join(', ')}.` : ''} Never on a stage screen.`;
+  /* In the dashboard's own parts (the owner, 13 December: "can we make those parts like the new ui? that way were making that
+     transition to new ui buttons and desing slowly"): raised keys with small capitals, a joined strip for the choice of one,
+     a lamp key for the on/off, small capital captions; no On/Off word key and no flat buttons. */
+  const strip = html`<div class="seg np-seg bo-seg" role="radiogroup" aria-label="Size">${[['fill', 'Fill the screen'], ['fit', 'Fit inside it']].map(([v, t]) => html`<button class="${b && b.fit === v ? 'on' : ''}" role="radio" aria-checked="${!!b && b.fit === v}" data-a="bdFit:${v}">${t}</button>`)}</div>`;
+  return html`<section class="bd-card bd2"><div class="bd-h"><span class="cap">Backdrop</span><span class="bd-sub">What the audience screens show when nothing is showing</span></div>
+    <div class="bd-row"><div class="bd-thumb ${b ? '' : 'none'}" style="${b ? bdStyle(b) : ''}">${b ? '' : html`<span>Black</span>`}</div>
+      <div class="bd-info">${b ? html`<b class="bd-name">${bareName(b.name)}</b><span class="bd-where">${where}</span>
+          <span class="bd-keys"><button class="bo-key plain" data-a="bdChoose"><b>Change…</b></button><button class="bo-key plain" data-a="bdClear"><b>Remove</b></button></span>`
+        : html`<b class="bd-name">No backdrop</b><span class="bd-where">The screens are black when nothing is showing. A backdrop is one picture that stands there instead.</span>
+          <span class="bd-keys"><button class="bo-key plain" data-a="bdChoose"><b>Choose a Picture…</b></button></span>`}</div></div>
+    ${b ? html`<div class="bd-opts"><span class="cap">Size</span>${strip}<span class="bd-note">${b.fit === 'fit' ? 'All of it, with black at the sides.' : 'No black; the edges may be cut.'}</span>
+      <span class="cap">After quitting</span><button class="bo-key ${b.keep ? 'on' : ''}" data-a="bdKeep" aria-pressed="${!!b.keep}"><i class="lamp"></i><b>Always stays up</b></button><span class="bd-note">${b.keep ? 'Still here the next time you open.' : 'Gone the next time you open.'}</span></div>` : ''}</section>`; }
+
 /* ═════════ live.js ═════════ */
 // The right column: what is on screen, the layers and their clears, and the live tools. It is the same in every mode.
 'use strict';
@@ -1920,7 +2164,7 @@ let mediaCountdownTimer;
 function paintMediaCountdown() {
   clearTimeout(mediaCountdownTimer);
   const readout = $('mediaCountdown');
-  if (!readout) return;
+  if (!readout || typeof REMOTE === 'undefined') return;
   const advanceAt = REMOTE.parts.media?.media_playlist?.advance_at;
   const left = advanceAt == null ? 0 : advanceAt - serverNow();
   const seconds = Math.ceil(left / 1000);
@@ -1929,116 +2173,313 @@ function paintMediaCountdown() {
   readout.textContent = mmss(seconds);
   mediaCountdownTimer = setTimeout(paintMediaCountdown, left - (seconds - 1) * 1000);
 }
-// The video's end action and points under its row, as the design shows them: what happens at the end, never while a media
-// playlist runs the video (the handle's "Then stops", nothing in a playlist), and where it starts and ends only when a point is
-// set (the groove's hatching). Its words are in the page's tables (CLEAR there is the end action's, not the head's).
-const VIDEO_POINT_WORDS = { atEnd: 'AT THE END', starts: 'STARTS AT', ends: 'ENDS AT',
-  actions: { stop: 'STOP', clear: 'CLEAR', loop: 'LOOP', next: 'NEXT' } };
 function renderRight() {
-  const on = anythingOn(), s = state.on, rv = rowVideo(), v = rv ? rv.v : state.video, vm = rv && rv.m, vk = rv ? rv.key : 'video', m = state.mediaOn && mediaById(state.mediaOn);
+  document.body.style.setProperty('--lamp', lampTime() + 's');      // before any key is switched, so this change runs at this pace
+  const on = anythingOn(), s = state.on, rv = rowVideo(), v = rv ? rv.v : state.video, vm = rv && rv.m, vk = rv ? rv.key : 'video', m = state.mediaOn && mediaById(state.mediaOn), ri = !vm && m && m.input ? { m, x: inputOf(m) } : null;      /* ri: a video input on screen (a camera over NDI, a capture card) */
   // In the Edit view the column is the inspector alone, from the top (the owner, 25 November: "Remove it entirely"; the app, e4713a6)
   document.querySelector('.right').classList.toggle('editing', state.mode === 'edit' || state.mode === 'themes');
   document.querySelector('.right').classList.toggle('inspnew', state.inspNew !== false);
   $('program').className = 'program' + (on ? ' on' : '');
   const mp = state.mediaPl && byId(DOC.mediaPlaylists, state.mediaPl.id);
-  const countdown = m && REMOTE.parts.media?.media_playlist?.advance_at != null;
+  const countdown = m && typeof REMOTE !== 'undefined' && REMOTE.on && REMOTE.parts.media?.media_playlist?.advance_at != null;      // a media playlist's item has a time to go (the app's)
   const videoCountdown = countdown && vk === 'video' && vm;
   put('pgHead', html`<div class="pg-h"><i class="dot"></i>${seg(['Audience', 'Stage'], state.monitor, 'monitor')}${DOC.screens.length > 2 ? html`<button class="iconbtn lv-monpick ${monScreen() ? 'lit' : ''}" data-a="menu:monPick" title="Look at one screen" aria-label="Look at one screen"><span class="sc-chev">${I.chev}</span></button>` : ''}<span class="state">${on ? 'ON SCREEN' : 'CLEAR'}</span></div>`);
   renderMonitor();
-  const from = v.startsAt ?? 0, until = v.endsAt ?? vm?.length;
-  const points = vk === 'video' && vm ? [v.endAction && VIDEO_POINT_WORDS.actions[v.endAction] ? [VIDEO_POINT_WORDS.atEnd, VIDEO_POINT_WORDS.actions[v.endAction]] : null,
-    ...(v.trimmed ? [[VIDEO_POINT_WORDS.starts, mmss(from)], [VIDEO_POINT_WORDS.ends, v.endsAt == null ? '–' : mmss(v.endsAt)]] : [])].filter(Boolean) : [];
-  put('pgFoot', html`<div class="readout" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small></span>
-      <span class="txtline"><span class="l1">${s ? html`<b>${s.group || ''}</b> · ${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : 'Nothing on screen'}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : '')(nextWhat())}</span></span></div>
-    <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button><button class="vk" data-a="${vk}:restart" title="Start over">${I.prev}</button><button class="vk" data-a="${vk}:fwd" title="Forward 10 seconds">${I.fwd}</button>
-        <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="${from}" max="${until}" step="any" value="${v.pos}" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(Math.max(0, until - v.pos))}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
-        <button class="vk ${v.loop ? 'act' : ''}" data-a="${vk}:loop" title="Loop">${I.loop}</button><button class="vk ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="Sound">${v.mute ? I.mute : I.sound}</button>${mp ? html`<button class="vk wide" data-a="clear:media" title="Stop the media playlist ${mp.name}">Stop</button>` : ''}</div>`
-      : typeof state.ndiMuted === 'boolean' ? html`<div class="lv-vid"><button class="vk ${state.ndiMuted ? '' : 'act'}" data-a="video:mute" title="Sound" aria-label="${state.ndiMuted ? 'Unmute' : 'Mute'}">${state.ndiMuted ? I.mute : I.sound}</button>${mp ? html`<button class="vk wide" data-a="clear:media">Stop</button>` : ''}</div>`
+  /* The readout while media is on screen by itself (approved 11 December; the owner: "how can we utilize the number
+     thing above and the naming space above that all? becuse it is empty while any media plays"). The big figure, which is the
+     slide's number when a slide is on, becomes the one number that matters for the media: a video's time left, a live input's
+     time on screen, a media playlist's place. Its line of words goes where a slide's "Next:" line goes, so the
+     words sit exactly where they do under a slide, and the figure has no word beside it (the owner: "it should alling like when
+     any slide is up", "the live text i think is unessisary"). A picture has no number. */
+  const ro = !state.ndiMedia || s || !m || (state.ann && annName()) ? null
+    : mp ? { big: html`${two(state.mediaPl.n + 1)}<small>/${two(mp.items.length)}</small>`, l2: `Media playlist${vm ? '' : ' · changes by itself'}` }
+    : vm ? { big: html`<span id="roBig">${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>`, l2: `${mmss(vidEndAt(vm) - (vm.in || 0))} long · ${({ stop: 'then stops', clear: 'then clears', loop: 'loops', next: 'then the next item' })[vidEnd(vm, v)]}` }
+    : ri ? { big: ri.x.live ? html`<span id="roBig">${mmss(inputSecs())}</span>` : html`--`, l2: ri.x.live ? ri.x.fmt : ri.x.gone || 'Nothing is coming in' }
+    : { big: html`--<small>/--</small>`, l2: m.scaling || '' };
+  put('pgFoot', html`<div class="readout ${state.ndiMedia ? 'ro-fix' : ''}" ${s ? { 'data-a': 'goLiveSlide', title: 'Go to the slide on screen', role: 'button', tabindex: '0' } : {}}><span class="big">${ro ? ro.big : html`${s ? two(s.n) : '--'}<small>/${s ? two(s.total) : '--'}</small>`}</span>
+      <span class="txtline"><span class="l1">${s ? html`<b>${s.group || ''}</b> · ${s.title}` : state.ann && annName() ? html`<b>Announcements</b> · ${annName()}` : state.mediaOn && mediaById(state.mediaOn) ? html`<b>${mp ? mp.name : mediaById(state.mediaOn).video ? 'Video' : mediaById(state.mediaOn).input ? 'Video input' : 'Picture'}</b> · ${mediaLabel(mediaById(state.mediaOn))}` : backdrop() && state.monitor !== 'Stage' ? html`<b>Backdrop</b> · ${bareName(backdrop().name)}` : 'Nothing on screen'}</span><span class="l2">${[s && s.hidden ? 'Words hidden' : '', monScreen() ? 'Looking at ' + monScreen().name : '', s && buildSteps(s.slide).length ? `build ${state.build}/${buildSteps(s.slide).length}` : ''].filter(Boolean).join(' · ')}${state.advanceLeft ? html`${monScreen() || (s && buildSteps(s.slide).length) ? ' · ' : ''}next in <span id="lvAdv">${state.advanceLeft}</span>s` : ''}</span><span class="l3" id="lvNext">${(nx => nx ? `Next: ${nx}` : ro ? ro.l2 : '')(nextWhat())}</span></span></div>
+    <div class="pg-ctx">${vm ? html`<div class="lv-vid"><button class="vk big" data-a="${vk}:play" title="${v.playing ? 'Pause' : 'Play'}" aria-label="${v.playing ? 'Pause' : 'Play'}">${v.playing ? I.pause : I.play}</button>${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:restart" title="Start over">${I.prev}</button>`}${state.vidLook === 'a' ? '' : html`<button class="vk" data-a="${vk}:fwd" title="Forward 10 seconds">${I.fwd}</button>`}
+        <span class="tm" id="vGone" hidden>${mmss(v.pos)}</span><input type="range" id="vSeek" data-i="vseek" min="0" max="${vm.length}" value="${v.pos}" style="--p:${vm.length ? v.pos / vm.length * 100 : 0}%;--in:${vm.length ? (vm.in || 0) / vm.length * 100 : 0}%;--out:${vm.length ? vidEndAt(vm) / vm.length * 100 : 100}%" aria-label="Place in the video"><span class="tm" id="vLeft" ${{ hidden: !!videoCountdown }}>-${mmss(Math.max(0, vidEndAt(vm) - v.pos))}</span>${videoCountdown ? html`<span class="tm" id="mediaCountdown" hidden></span>` : ''}
+        ${state.vidLook === 'a' ? '' : html`<button class="vk ${v.loop ? 'act' : ''}" data-a="${vk}:loop" title="Loop">${I.loop}</button>`}${state.vidLook === 'a' ? html`<button class="vk wide vd-snd ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="The video's sound, on or off"><i class="lamp ${v.mute ? '' : 'run'}"></i>Sound</button>` : html`<button class="vk ${v.mute ? '' : 'act'}" data-a="${vk}:mute" title="Sound">${v.mute ? I.mute : I.sound}</button>`}${mp ? html`<button class="vk wide" data-a="clear:media" title="Stop the media playlist ${mp.name}">Stop</button>` : ''}${state.vidLook === 'a' && state.vidMore !== 2 ? html`<button class="vk wide vd-more ${state.vidOpen ? 'act' : ''}" data-a="vidFold" title="More control of the video" aria-expanded="${!!state.vidOpen}">${state.vidMore === 1 ? 'Controls' : 'More'}<span class="sc-chev">${I.chev}</span></button>` : ''}</div>`
+      : ri ? html`<div class="lv-vid in-row"><span class="in-meter ${ri.x.live && !ri.m.mute ? 'on' : ''}" title="${ri.x.live ? (ri.m.mute ? 'Its sound is off' : 'How loud its sound is now') : ''}" aria-hidden="true"><i></i><i></i></span>
+          <button class="vk wide vd-snd ${ri.m.mute ? '' : 'act'}" data-a="inMute" title="This input’s sound, on or off"><i class="lamp ${ri.m.mute ? '' : 'run'}"></i>Sound</button></div>`
       : mp ? html`<div class="lv-line"><span>Playing <b>${mp.name}</b> · ${state.mediaPl.n + 1} of ${mp.items.length}</span><button class="vk wide" data-a="clear:media">Stop</button></div>`
       : state.test !== 'off' ? html`<div class="lv-line"><span>Test pattern: <b>${({ bars: 'Colour bars', grid: 'Grid', white: 'White' })[state.test]}</b></span><button class="vk wide" data-a="test:off">Off</button></div>`
+      : typeof state.ndiMuted === 'boolean' ? html`<div class="lv-vid"><button class="vk wide vd-snd ${state.ndiMuted ? '' : 'act'}" data-a="video:mute" title="This input’s sound, on or off"><i class="lamp ${state.ndiMuted ? '' : 'run'}"></i>Sound</button>${mp ? html`<button class="vk wide" data-a="clear:media">Stop</button>` : ''}</div>`      /* a network source from the app: its sound key, as a video input's */
       : state.identify ? html`<div class="lv-line"><span>Identifying the screens: <b>the room sees it</b></span><button class="vk wide" data-a="identify" title="Take each screen’s name and colour off it">Stop</button></div>` : ''}
-      ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span>${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>
-    ${points.length ? html`<div class="video-points">${points.map(([words, value]) => html`<span>${words} <b>${value}</b></span>`)}</div>` : ''}`);      // Identify can be stopped from anywhere
+      ${countdown && !videoCountdown ? html`<div class="lv-line" hidden><span>${m.name}</span><span class="tm" id="mediaCountdown"></span></div>` : ''}</div>${rv && state.vidLook === 'a' && state.vidMore === 2 ? html`<button class="vd-handle ${state.vidOpen ? 'open' : ''}" data-a="vidFold" aria-expanded="${!!state.vidOpen}"><i class="lamp ${rv.v.playing ? 'run' : ''}"></i><b>Video</b>${state.mediaPl ? '' : html`<span class="vd-then">${({ stop: 'Then stops', clear: 'Then clears', loop: 'Loops', next: 'Then next' })[vidEnd(rv.m, rv.v)]}</span>`}<span>${state.vidOpen ? 'Hide' : 'Controls'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${ri && state.vidLook === 'a' ? html`<button class="vd-handle ${state.inOpen ? 'open' : ''}" data-a="inFold" aria-expanded="${!!state.inOpen}"><i class="lamp in-lamp ${ri.x.live ? 'run' : ''}"></i><b>${ri.x.live ? 'Live' : ri.x.gone ? 'Gone' : 'No signal'}</b><span class="vd-then">${ri.x.plug} · ${ri.x.from.replace(' · ', ', ')}</span><span>${state.inOpen ? 'Hide' : 'Stats'}</span><span class="sc-chev">${I.chev}</span></button>` : ''}${!rv && !ri && state.vidLook === 'a' && state.vidMore === 2 ? html`<div class="vd-room"></div>` : ''}${ri && state.vidLook === 'a' && state.inOpen ? inputDeep(ri) : ''}${rv && state.vidLook === 'a' && state.vidOpen ? vidDeep(rv, 'pre') : ''}`);      // Identify can be stopped from anywhere
   paintMediaCountdown();
 
   // in the order the screens stack them, from the back (the app, 58a7d95); audio is heard, not seen, so it comes last
   { const e = $('lvNext'); if (e) e.title = e.scrollWidth > e.clientWidth ? e.textContent : ''; }      // the whole line on hover, only when it is cut
   const keys = [['media', 'Media'], ['slide', 'Slide'], ['announcements', 'Announce'], ['props', 'Props'], ['messages', 'Messages'], ['audio', 'Audio']];
-  put('layers', keys.map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}" title="${layerOn(k) ? 'Clear it' : 'Nothing showing'}"><i class="led"></i><span class="nm">${nm}</span></button>`),
-    html`<button class="clearall ${on ? '' : 'idle'}" data-a="clear:all">Clear All</button>`);
+  // The keys are drawn once and then only switched (their classes), never drawn again: a key that is replaced cannot fade,
+  // spring back or keep the pointer's press, and these light and go dark gradually.
+  { const box = $('layers'), have = box.querySelectorAll('.layer');
+    if (have.length === keys.length && box.querySelector('.clearall')) { keys.forEach(([k], n) => { const b = have[n], lit = layerOn(k); b.classList.toggle('on', lit); const say = lit ? 'Clear it' : 'Nothing showing'; if (b.hasAttribute('title')) b.title = say; else b.dataset.hint = say; });
+      box.querySelector('.clearall').classList.toggle('idle', !(on || state.stageMsg)); }
+    else put('layers', keys.map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}" title="${layerOn(k) ? 'Clear it' : 'Nothing showing'}"><i class="led"></i><span class="nm">${nm}</span></button>`),
+      html`<button class="clearall ${on || state.stageMsg ? '' : 'idle'}" data-a="clear:all">Clear All</button>`); }
   put('transport', html`<button class="tbtn" data-a="step:-1">${I.prev} Previous</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
   put('mobilebar', html`<button class="tbtn" data-a="step:-1">${I.prev} Prev</button><button class="tbtn clr ${on ? '' : 'idle'}" data-a="clear:all">Clear All</button><button class="tbtn nextbtn" data-a="step:1">Next ${I.next}</button>`);
 
   if (state.mode === 'edit' || state.mode === 'themes') return renderInspector();
-  const tabs = ['Timers', 'Messages', 'Props', 'Macros', 'Stage', 'Audio', ...(voxReady() ? ['VoxLive'] : [])];
+  if (state.vidLook === 'b') { if (rv && !state.vidTabWas) { state.vidTabWas = state.tab || 'Timers'; state.tab = 'Video'; } if (!rv && state.vidTabWas) { if (state.tab === 'Video') state.tab = state.vidTabWas; state.vidTabWas = null; } }      /* the Video tab opens by itself, and gives the tab back when the video is taken off */
+  const tabs = ['Timers', 'Messages', 'Props', 'Macros', 'Stage', 'Audio', ...(voxReady() ? ['VoxLive'] : []), ...(state.vidLook === 'b' && rv ? ['Video'] : [])];
   if (!tabs.includes(state.tab)) state.tab = 'Timers';
-  const dots = { Timers: DOC.timers.some(t => t.run), Messages: !!state.message, Props: state.propsOn.length > 0, Audio: state.audio.playing, VoxLive: !!state.vox };
-  $('tabs').className = 'tabs lv-tabs';
-  put('tabs', tabs.map((t, n) => html`<button class="${t === state.tab ? 'on' : ''}" data-a="tab:${t}" title="${t} (${keyText('⌥' + (n + 1))}, then 1 to 9 for what is in it)">${t}${dots[t] ? html`<i></i>` : ''}<kbd class="kh">${keyText('⌥' + (n + 1))}</kbd></button>`));
+  const dots = { Timers: DOC.timers.some(t => t.run), Messages: !!state.message || !!state.stageMsg, Props: state.propsOn.length > 0, Audio: state.audio.playing, VoxLive: !!state.vox, Video: !!(rv && rv.v.playing) };
+  // The tab row with a picture for each tab, and VoxLive's tab named for what it does (the owner, 9 December: "change it from
+  // voxlive into translation", "add some icons by each thing like timer"). Looks to choose from, ?tabs=a|b|c, and d (c with no pictures); without
+  // the flag the row is as it was. The tab's own name (tab:VoxLive) is unchanged, only what is written on it.
+  const look = state.tabLook, nm = t => look ? tabName(t) : t;
+  $('tabs').className = 'tabs lv-tabs' + (look ? ' tl tl-' + (look === 'd' ? 'c tl-noi' : look) : '') + (state.tabLit ? ' tl-lit tl-lit-' + state.tabLit : '') + (state.tabLit === 'c' ? ' tl-small' : '');
+  { const box = $('tabs'), have = [...box.querySelectorAll('button')];      // the same: switched, not drawn again, once they are the right keys
+    const drawn = `${look}/${state.tabLit}`;      // …and drawn in this look: the first drawing comes before the look is known
+    if (state.tabLit && box.dataset.look === drawn && have.length === tabs.length && have.every((b, n) => b.dataset.a === 'tab:' + tabs[n])) have.forEach((b, n) => { b.classList.toggle('on', tabs[n] === state.tab); const i = b.querySelector('i'); if (i) i.classList.toggle('lit', !!dots[tabs[n]]); });
+    else { put('tabs', tabs.map((t, n) => html`<button class="${t === state.tab ? 'on' : ''}" data-a="tab:${t}" title="${nm(t)} (${keyText('⌥' + (n + 1))}, then 1 to 9 for what is in it)">${look ? html`${look === 'd' ? '' : html`<span class="ti">${TAB_ICON[t]}</span>`}<span class="tn">${nm(t)}</span>` : t}${state.tabLit ? html`<i class="${dots[t] ? 'lit' : ''}"></i>` : dots[t] ? html`<i></i>` : ''}<kbd class="kh">${keyText('⌥' + (n + 1))}</kbd></button>`));; box.dataset.look = drawn; } }
+  keyFit();
+  if (state.keepCards) return;
   put('tabbody', TAB[state.tab]());
   fitAll($('tabbody'));
+  tabCut();
 }
 A.monitor = ([w]) => { state.monitor = w; state.monScreen = null; renderRight(); };
 M.monPick = () => { const pick = sc => ({ t: sc.name + (sc.disconnected ? ' · not connected' : !sc.on ? ' · off' : ''), on: state.monScreen === sc.id, f: () => { state.monScreen = sc.id; state.monitor = sc.kind === 'Stage' ? 'Stage' : 'Audience'; renderRight(); } });
   const au = DOC.screens.filter(s => s.kind !== 'Stage'), sg = stageScreens();
   return [{ head: 'Audience' }, { t: 'What the room sees', on: !state.monScreen && state.monitor === 'Audience', f: () => A.monitor(['Audience']) }, ...au.map(pick), { sep: true }, { head: 'Stage' }, ...(sg.length > 1 ? [{ t: 'The first stage screen', on: !state.monScreen && state.monitor === 'Stage', f: () => A.monitor(['Stage']) }] : []), ...sg.map(pick)]; };
-A.tab = ([t]) => { state.tab = t; renderRight(); };
+// The lamps that speak for the screens (the layer keys, Clear All, the lamp and the ring of the preview) change at the pace
+// of the transition in use, so the desk does what the screen does (the owner, 9 December): Cut, at once; a dissolve of
+// 0.4 s, over 0.4 s; of 1 s, over 1 s. Never slower than LAMP_MAX: past that a lamp half-lit for seconds would leave the
+// operator unsure whether a key press was taken. The words (ON SCREEN, CLEAR) change at once, whatever the transition.
+const LAMP_MAX = 2;
+const lampTime = () => { const t = (state.on && state.on.tr) || (state.lastOff && state.lastOff.tr) || DOC.settings.transition || {}; return !t.kind || t.kind === 'Cut' ? 0 : Math.max(0, Math.min(LAMP_MAX, +t.time || 0)); };
+// Names that do not fit their key (another language: "Temporizadores", "Сообщения"). The tab keys keep their four-and-three
+// while every name fits; when one does not, the keys take the width their words need and wrap as they fall (three and
+// four, say), never cutting a name. A layer key's name shrinks a little, to 8.5 pt at the least. Run after every drawing
+// and whenever the words change (the language tool swaps them after the drawing).
+const keyFit = () => { const tabs = $('tabs'); if (!tabs || !tabs.classList.contains('tl-small')) return;
+  const cut = () => [...tabs.querySelectorAll('button')].some(b => { const t = b.querySelector('.tn'), i = b.querySelector('i'); if (!t) return false; const r = document.createRange(); r.selectNodeContents(t); const a = r.getBoundingClientRect(), k = b.getBoundingClientRect(); return a.left < k.left + 3 || a.right > (i ? i.getBoundingClientRect().left - 2 : k.right - 3); });
+  tabs.classList.remove('tl-free'); if (cut()) tabs.classList.add('tl-free');
+  document.querySelectorAll('#layers .layer .nm').forEach(n => { n.style.fontSize = ''; let s = parseFloat(getComputedStyle(n).fontSize); while (n.scrollWidth > n.clientWidth + 0.5 && s > 8.5) { s -= 0.5; n.style.fontSize = s + 'px'; } }); };
+{ let due = 0; const later = () => { if (!due) due = requestAnimationFrame(() => { due = 0; keyFit(); }); }; addEventListener('resize', later);
+  addEventListener('DOMContentLoaded', () => { for (const id of ['tabs', 'layers']) { const e = $(id); if (e) new MutationObserver(later).observe(e, { childList: true, characterData: true, subtree: true }); } later(); }); }
+// Where the cards go on above or below what shows, the list says so: its heading stays put and the cards pass under it, and at
+// the foot they fade out over the last 26 pt rather than being sliced through. The classes say which ends have more.
+const tabCut = () => { const b = $('tabbody'); if (!b) return; if (!b.dataset.cut) { b.dataset.cut = '1'; b.addEventListener('scroll', tabCut, { passive: true }); addEventListener('resize', tabCut); }
+  b.classList.toggle('nohead', !(b.firstElementChild && b.firstElementChild.matches('.lv-h')));      // no heading to pass under: the top fades as the foot does
+  b.classList.toggle('more-above', b.scrollTop > 1); b.classList.toggle('more-below', b.scrollTop + b.clientHeight < b.scrollHeight - 1); };
+A.tab = ([t]) => { const order = ['Timers', 'Messages', 'Props', 'Macros', 'Stage', 'Audio', 'VoxLive', 'Video'], was = order.indexOf(state.tab), now = order.indexOf(t), same = t === state.tab;
+  state.tab = t; renderRight();
+  // how what is under the tabs changes (?page=fade|slide|rise, to choose from): started by the click alone, over in 0.15 s,
+  // and never in the way of the next click; not at all when the computer is set to reduce motion
+  const b = $('tabbody'); if (!state.pageAnim || same || !b || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  b.classList.remove('pg-fade', 'pg-slide', 'pg-rise'); b.style.setProperty('--from', (now > was ? 14 : -14) + 'px'); void b.offsetWidth; b.classList.add('pg-' + state.pageAnim); };
+const tabName = t => t === 'VoxLive' ? 'Translation' : t;
+const TAB_ICON = { Timers: svg('M6.500 3.300a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM6.500 5.300v2l1.400 1M5.200 1.500h2.600', 1.2), Messages: svg('M2 2.500h9v6.500H6.200L3.700 11.200V9H2z', 1.2), Props: I.layers,
+  Macros: svg('M7.300 1.500L3 7.300h3.200l-.600 4.200 4.400-5.800H6.800z', 1.2), Stage: I.monitor, Audio: I.note,
+  VoxLive: svg('M1.500 3.500h5M4 2v1.500M5.600 3.500c-.400 2-1.800 3.600-3.800 4.600M2.600 5.200c.600 1.200 1.700 2.200 3 2.800M6.800 11.500l2.300-5.500 2.300 5.500M7.600 9.800h3', 1.2) };
 A.clear = ([k]) => clear(k);
 A.step = ([d]) => step(+d);
 A.test = ([k]) => { state.test = k; render(); };
 A.toScreens = () => { state.mode = 'settings'; state.section = 'Screens'; render(); };      // where Option-Command-1, “Set up screens…” and the Screens menu now land
 A.annVideo = ([what]) => { const r = rowVideo(); if (r && r.key === 'annVideo') videoDo(r.v, r.m, what); renderRight(); };      // a video announcement's own player
-const videoDo = (v, m, what) => { if (what === 'play') { if (!v.playing && v.pos >= m.length) v.pos = 0; v.playing = !v.playing; }
-  if (what === 'restart') v.pos = 0; if (what === 'fwd') v.pos = Math.min(m.length, v.pos + 10); if (what === 'loop' || what === 'mute') v[what] = !v[what]; };
-A.video = ([what]) => { const v = state.video, m = videoOn(); if (!m) return;
-  if (what === 'play') { if (!v.playing && v.pos >= m.length) v.pos = 0; v.playing = !v.playing; }
-  if (what === 'restart') v.pos = 0; if (what === 'fwd') v.pos = Math.min(m.length, v.pos + 10);
-  if (what === 'loop' || what === 'mute') v[what] = !v[what];
-  syncVideo(); renderRight(); };
+let TAB_VIDEO;
+const vidEndAt = m => m.out || m.length;
+const videoDo = (v, m, what) => { const lo = m.in || 0, hi = vidEndAt(m), to = d => { v.pos = Math.max(lo, Math.min(hi, v.pos + d)); };
+  if (what === 'play') { if (!v.playing && v.pos >= hi) v.pos = lo; v.playing = !v.playing; }
+  if (what === 'restart') v.pos = lo; if (what === 'fwd') to(10); if (what === 'back10') to(-10); if (what === 'fwd1') to(1); if (what === 'back1') to(-1);
+  if (what === 'loop') { v.loop = !v.loop; m.end = v.loop ? 'loop' : 'stop'; } if (what === 'mute') v.mute = !v.mute; };
+A.video = ([what]) => { const v = state.video, m = videoOn(); if (!m) return; videoDo(v, m, what); syncVideo(); renderRight(); };
+
+// Deeper control of the playing video, three versions to choose from (?video=a|b|c; the owner, 9 December: "i will decide in
+// the web desing versions you make"). All three add: the time left turns amber in the last 30 s and orange in the last 10;
+// what happens at the end (Stop on the last picture, Clear the screen, Loop, go to the Next item); steps of 1 and 10 s both ways;
+// the video's volume; and where it starts and ends (set from the place it is at).
+//   a: more rows under the preview, only while a video plays (what is under them moves down)
+//   b: a Video tab that opens by itself while a video plays; the row under the preview stays as it is
+//   c: the row stays as it is; the settings are in the media's own menu
+const VID_ENDS = [['stop', 'Stop', 'Stay on the last picture'], ['clear', 'Clear', 'Take the video off the screen'], ['loop', 'Loop', 'Start again from the beginning'], ['next', 'Next', 'Go to the next item']];
+const vidEnd = (m, v) => m.end || (v.loop ? 'loop' : 'stop');
+A.vidEnd = ([e]) => { const r = rowVideo(); if (!r) return; mutate(() => { r.m.end = e; }); r.v.loop = e === 'loop'; syncVideo(); renderRight(); };
+A.vidFold = () => { state.vidOpen = !state.vidOpen; renderRight(); };      /* the operator folds the deeper rows away or out; it stays as left */
+A.vidMark = ([w]) => { const r = rowVideo(); if (!r) return; mutate(() => { const m = r.m, at = Math.round(r.v.pos); if (w === 'in') m.in = at >= vidEndAt(m) ? 0 : at; if (w === 'out') m.out = at <= (m.in || 0) ? 0 : at; if (w === 'none') { m.in = 0; m.out = 0; } }); renderRight(); };
+const vidDeep = (r, where) => { const { m, v, key } = r, end = state.mediaPl ? null : vidEnd(m, v), lvl = DOC.settings.sound.video.level, big = where === 'tab';
+  return html`<div class="vd vd-${where}">
+    ${!big && state.vidMore === 2 ? html`<div class="vd-row vd-file"><span class="cap">File</span><b title="${m.name}">${m.name}</b></div>` : html`<div class="vd-name"><i class="lamp ${v.playing ? 'run' : ''}"></i><b>${m.name}</b><span class="cap">${v.playing ? 'Playing' : v.pos >= vidEndAt(m) ? 'Ended' : 'Paused'}</span></div>`}
+    ${!big && state.vidMore === 2 ? html`<div class="vd-row vd-line"><span class="cap">Gone</span><b class="mono" id="vGoneD">${mmss(Math.max(0, v.pos - (m.in || 0)))}</b><span class="cap vd-r">Length</span><b class="mono">${mmss(vidEndAt(m) - (m.in || 0))}</b></div>` : html`<div class="vd-clock"><span class="vd-t"><small>Gone</small><b class="mono" id="vGoneD">${mmss(Math.max(0, v.pos - (m.in || 0)))}</b></span><span class="vd-t vd-main"><small>Left</small><b class="mono" id="vLeftD">-${mmss(vidEndAt(m) - v.pos)}</b></span><span class="vd-t"><small>Length</small><b class="mono">${mmss(vidEndAt(m) - (m.in || 0))}</b></span></div>`}
+    ${big ? html`<div class="vd-row vd-keys"><button class="vk wide" data-a="${key}:restart">Start over</button><button class="vk big wide" data-a="${key}:play">${v.playing ? I.pause : I.play}<span>${v.playing ? 'Pause' : 'Play'}</span></button><button class="vk wide ${v.mute ? '' : 'act'}" data-a="${key}:mute">Sound ${v.mute ? 'off' : 'on'}</button></div>` : ''}
+    ${end ? html`<div class="vd-row"><span class="cap">At the end</span><span class="vd-seg">${VID_ENDS.map(([e, name, why]) => html`<button class="vk wide ${end === e ? 'act' : ''}" data-a="vidEnd:${e}" title="${why}">${name}</button>`)}</span></div>` : ''}
+    <div class="vd-row vd-keys vd-steps"><span class="cap">Jump</span>${!big && state.vidMore === 2 ? html`<button class="vk wide vd-so" data-a="${key}:restart" title="Back to where the video starts">Start</button>` : ''}<button class="vk wide" data-a="${key}:back10">−10 s</button><button class="vk wide" data-a="${key}:back1">−1 s</button><button class="vk wide" data-a="${key}:fwd1">+1 s</button><button class="vk wide" data-a="${key}:fwd">+10 s</button></div>
+    <div class="vd-row">${big || state.vidMore === 2 ? html`<span class="cap">Volume</span>` : html`<button class="vk wide vd-snd ${v.mute ? '' : 'act'}" data-a="${key}:mute" title="The video's sound, on or off"><i class="lamp ${v.mute ? '' : 'run'}"></i>Sound</button>`}<input type="range" class="${v.mute ? 'off' : ''}" data-i="soundLevel" min="0" max="100" value="${lvl}" style="--p:${lvl}%" aria-label="The video's volume"><span class="mono vd-pct" id="soundPct">${lvl}%</span></div>
+    <div class="vd-row vd-trim"><span class="vd-pt"><small>Starts at</small><b class="mono">${mmss(m.in || 0)}</b></span><button class="vk wide" data-a="vidMark:in" title="Start the video from where it is now, every time">Start here</button><span class="vd-pt"><small>Ends at</small><b class="mono">${mmss(vidEndAt(m))}</b></span><button class="vk wide" data-a="vidMark:out" title="End the video where it is now, every time">End here</button>${m.in || m.out ? html`<button class="vk wide vd-x" data-a="vidMark:none" title="The whole video again" aria-label="The whole video again">${I.x || '×'}</button>` : ''}</div>
+  </div>`; };
+/* A video input on screen (the owner, 11 December: "can it display something in the video preview below section? ... for ndi
+   or video input i think it be better to have stats display so if needed they can click dropdown and see stats"). The same
+   two fixed rows a playing video has: a row with how loud its sound is, as wide as the row allows, and a SOUND key; and a handle that says LIVE with
+   the red lamp (the owner: "can we move the live into where the light and input is at? that way we save on space and give
+   more room for the audio bars") and opens what the app knows about the feed. Nothing to play, pause or seek: it is live. */
+const INPUT_FPS = f => +((f || '').split('p')[1] || 0), INPUT_SIZE = f => ({ 1080: '1920 × 1080', 720: '1280 × 720', 2160: '3840 × 2160' })[(f || '').split('p')[0]] || '';
+const inputSecs = () => Math.max(0, Math.floor((Date.now() - (state.inputAt || Date.now())) / 1000));
+const inputFrames = x => `${Math.round(inputSecs() * INPUT_FPS(x.fmt)).toLocaleString('en-US')} received · 0 dropped`;
+A.inFold = () => { state.inOpen = !state.inOpen; renderRight(); };
+A.inMute = () => { const m = state.mediaOn && mediaById(state.mediaOn); if (m) mutate(() => { m.mute = !m.mute; }); };
+const inputDeep = ({ m, x }) => { const lvl = DOC.settings.sound.video.level, row = (cap, val, id) => html`<div class="vd-row in-stat"><span class="cap">${cap}</span><b class="mono" ${id ? { id } : null}>${val}</b></div>`;
+  return html`<div class="vd vd-pre in-deep">
+    ${row('Source', x.kind === 'ndi' ? x.id : `${x.from.replace(' · ', ', ')} (${x.plug})`)}
+    ${row('Signal', x.live ? `${INPUT_SIZE(x.fmt)} · ${INPUT_FPS(x.fmt)} a second` : x.gone || 'No signal: nothing is plugged in, or the camera is off')}
+    ${x.live ? html`${row('On screen', mmss(inputSecs()), 'inTime')}${row('Pictures', inputFrames(x), 'inFrames')}
+      ${x.kind === 'ndi' ? row('Network', '38 ms behind · 92 Mbit a second') : row('Colour', '10-bit 4:2:2')}
+      ${row('Sound', '2 channels · 48 kHz')}` : ''}
+    <div class="vd-row"><span class="cap">Volume</span><input type="range" class="${m.mute ? 'off' : ''}" data-i="soundLevel" min="0" max="100" value="${lvl}" style="--p:${lvl}%" aria-label="This input’s volume"><span class="mono vd-pct" id="soundPct">${lvl}%</span></div>
+  </div>`; };
+TAB_VIDEO = () => { const r = rowVideo(); return html`<div class="lv-h"><span class="cap">Video</span></div>${r ? html`<div class="card vd-plate">${vidDeep(r, 'tab')}</div>` : html`<div class="empty">No video is playing.</div>`}`; };
 
 /* ───────── the tabs ───────── */
-const TAB = {};
+const TAB = {}; TAB.Video = () => TAB_VIDEO();
 const head = (label, action, extra = '') => html`<div class="lv-h"><span class="cap">${label}</span>${extra}<button class="iconbtn" data-a="${action}" title="New">${I.plus}</button></div>`;
 const more = (kind, id) => html`<button class="iconbtn lv-more" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
 
-const timerSays = t => t.kind === 'down' ? `Counts down from ${fmt(t.start).replace(/^00:/, '')}` : t.kind === 'to' ? t.description || `Counts down to ${t.at}` : 'Counts up';
-TAB.Timers = () => html`${head('Timers', 'timerEdit')}${DOC.timers.map(t => html`<div class="card ${t.run ? 'run' : ''}"><div class="t" title="${timerSays(t)}"><b>${t.name}</b></div>
-  <span class="time mono" data-time="${t.id}">${fmt(t.left)}</span><button class="iconbtn" data-a="timer:reset,${t.id}" aria-label="Reset">${I.reset}</button><button class="iconbtn" data-a="timer:run,${t.id}" aria-label="Start or stop">${t.run ? I.pause : I.play}</button>${more('timer', t.id)}</div>`)}`;
-A.timer = ([what, id]) => { const t = byId(DOC.timers, id); if (what === 'run') t.run = !t.run; else { t.left = t.kind === 'down' ? t.start : t.kind === 'to' ? secondsTo(t.at) : 0; t.run = false; } renderRight(); };
+// The computer's clock decides how a time of day is shown and read: 24-hour (19:15) or 12-hour (7:15 PM). ?clock=12 or
+// ?clock=24 shows either on any computer. A time is kept as 24-hour HH:MM whichever way it is shown.
+const clock12 = () => { const c = new URLSearchParams(location.search).get('clock'); return c ? c === '12' : !!new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12; };
+const tmShow = at => { const [h, m] = String(at || '11:00').split(':').map(Number); return clock12() ? `${h % 12 || 12}:${two(m)} ${h < 12 ? 'AM' : 'PM'}` : `${two(h)}:${two(m)}`; };
+const timerSays = t => t.kind === 'down' ? `Counts down from ${fmt(t.start).replace(/^00:/, '')}` : t.kind === 'to' ? t.description || `Counts down to ${tmShow(t.at)}` : 'Counts up';
+// A click on a timer's card opens its settings under it, and a second click folds them away (the app, dev.33; the owner again,
+// 9 December: "clicking on the plate should bring the drop down to edit the timer"). The card's own keys (Reset, Start, ⋯)
+// do only their own thing. One timer open at a time. The rows are the app's own (live_tabs.rs, timer_settings): Name, Counts,
+// then Length, or Time, or From and Stops at, then Runs over. No Done key (the owner, 9 December: a click on the card folds them away). What is typed is kept as it is typed; there is no Save.
+const tmSecs = v => String(v).split(':').map(x => parseInt(x, 10) || 0).reduce((a, x) => a * 60 + x, 0);
+const timerHome = t => t.kind === 'down' ? t.start || 0 : t.kind === 'to' ? secondsTo(t.at || '11:00') : t.from || 0;
+// The heading and its + stay (the owner tried the tab without them, with an add card at the end, and put them back: "it looks better").
+TAB.Timers = () => html`${head('Timers', 'timerEdit')}${DOC.timers.map(t => { const open = state.timerOpen === t.id, set = k => `timerSet:${t.id},${k}`;
+  const row = (cap, inner, hint) => html`<label class="tm-row" title="${hint}"><span class="cap">${cap}</span>${inner}</label>`;
+  return html`<div class="card tm-card ${t.run ? 'run' : ''} ${open ? 'open' : ''} ${t.over ? 'over' : ''}" data-a="timerOpen:${t.id}" role="button" tabindex="0" aria-expanded="${open}"><div class="t" title="${timerSays(t)}"><b>${t.name}</b></div>
+  <span class="time mono" data-time="${t.id}">${fmt(t.left)}</span><button class="iconbtn" data-a="timer:reset,${t.id}" aria-label="Reset">${I.reset}</button><button class="iconbtn" data-a="timer:run,${t.id}" aria-label="Start or stop">${t.run ? I.pause : I.play}</button>${more('timer', t.id)}</div>${open ? html`<div class="tm-fold ${state.timerAnim === t.id ? 'unfold' : ''}">
+    ${row('Name', html`<input class="field" data-c="${set('name')}" value="${t.name}">`, 'This timer’s name, as messages and the stage use it.')}
+    <div class="tm-row" title="How this timer counts: down from a time, down to a time of day, or up."><span class="cap">Counts</span><button class="field tm-pick" data-a="menu:timerKind,${t.id}" aria-haspopup="menu"><span>${TIMER_KINDS.find(k => k[0] === t.kind)[1]}</span>${I.chev}</button></div>
+    ${t.kind === 'down' ? row('Length', html`<input class="field mono" data-c="${set('start')}" value="${fmt(t.start || 0)}" placeholder="00:05:00">`, 'How long it counts down for: hours, minutes and seconds.')
+      : t.kind === 'to' ? html`<div class="tm-row" title="The time of day it counts down to."><span class="cap">Time</span><span class="tm-time"><input class="field mono" data-c="${set('at')}" value="${tmShow(t.at)}" placeholder="${tmShow('11:00')}" aria-label="Time"><button class="tm-clock" data-a="timerClock:${t.id}" aria-label="Choose the time" aria-haspopup="dialog">${I.addLinked}</button></span></div>`
+      : html`${row('From', html`<input class="field mono" data-c="${set('from')}" value="${fmt(t.from || 0)}" placeholder="00:00:00">`, 'The time it starts counting up from.')}${row('Stops at', html`<input class="field mono" data-c="${set('end')}" value="${t.end == null ? '' : fmt(t.end)}" placeholder="Never">`, 'The time it stops at. Empty, it never stops.')}`}
+    <div class="tm-row tm-over" title="Go on counting past the end, so a running-over shows."><span class="tm-what"><b>Runs over</b><small>Counts on past the end</small></span><span class="tm-rock" role="group" aria-label="Runs over"><button class="${t.over ? '' : 'on'}" data-a="timerOver:${t.id},off" aria-pressed="${!t.over}">Off</button><button class="${t.over ? 'on' : ''}" data-a="timerOver:${t.id},on" aria-pressed="${!!t.over}"><i></i>On</button></span></div></div>` : ''}`; })}`;
+A.timerOpen = ([id]) => { const opening = state.timerOpen !== id; state.timerOpen = opening ? id : null; state.timerAnim = opening ? id : null; renderRight(); state.timerAnim = null; };
+A.timerOver = ([id, to]) => mutate(() => { const t = byId(DOC.timers, id); t.over = to ? to === 'on' : !t.over; });
+// A time of day, typed any sensible way (10:30, 1030, 10.30, 7 pm, 7:15pm), kept as 24-hour HH:MM; nonsense is not taken.
+const tmAt = v => { const m = /^\s*(\d{1,2})(?:[:.]?(\d{2}))?\s*([ap])?\.?m?\.?\s*$/i.exec(String(v)); if (!m) return null; let h = +m[1]; const mi = +(m[2] || 0);
+  if (m[3]) { if (h < 1 || h > 12) return null; h = h % 12 + (/p/i.test(m[3]) ? 12 : 0); } return h > 23 || mi > 59 ? null : `${two(h)}:${two(mi)}`; };
+// The time's own pad, in place of the system's time picker (the owner, 9 December: "that dropdown needs to be customized to
+// look good"): a small plate under the field with the hour and the minute each in a window, and a key above and below each
+// to step it (the minute by five). Every step is kept at once. A click elsewhere or Escape puts it away.
+const tmPadEl = () => document.getElementById('tmpad') || (() => { const e = document.createElement('div'); e.id = 'tmpad'; e.hidden = true; e.setAttribute('role', 'dialog'); e.setAttribute('aria-label', 'Time'); document.body.appendChild(e); return e; })();
+const tmPadDraw = () => { const e = tmPadEl(), t = byId(DOC.timers, state.timerPad); if (!t || state.timerOpen !== t.id || t.kind !== 'to') { state.timerPad = null; e.hidden = true; return; }
+  const [h, m] = (t.at || '11:00').split(':'), tw = clock12(), col = (part, v, what) => html`<span class="tp-col"><button class="tp-key" data-a="timerPad:${part},1" aria-label="${what} up">${I.chev}</button><span class="tp-num mono">${v}</span><button class="tp-key" data-a="timerPad:${part},-1" aria-label="${what} down">${I.chev}</button><span class="cap">${what}</span></span>`;
+  // on a 12-hour clock the hour reads 1 to 12, and AM and PM are two keys, the one in use held down
+  put(e, col('h', tw ? String(+h % 12 || 12) : h, 'Hour'), html`<span class="tp-sep mono">:</span>`, col('m', m, 'Minute'),
+    tw ? html`<span class="tp-ap" role="group" aria-label="AM or PM"><button class="${+h < 12 ? 'on' : ''}" data-a="timerPad:ap,am" aria-pressed="${+h < 12}">AM</button><button class="${+h >= 12 ? 'on' : ''}" data-a="timerPad:ap,pm" aria-pressed="${+h >= 12}">PM</button></span>` : '');
+  const f = document.querySelector('.tm-time'); if (!f) { state.timerPad = null; e.hidden = true; return; }
+  e.hidden = false; const r = f.getBoundingClientRect(), w = e.offsetWidth, ht = e.offsetHeight;
+  e.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px'; e.style.top = (r.bottom + 6 + ht > innerHeight - 8 ? r.top - ht - 6 : r.bottom + 6) + 'px'; };
+A.timerClock = ([id]) => { state.timerPad = state.timerPad === id ? null : id; tmPadDraw(); };
+A.timerPad = ([part, d]) => { const t = byId(DOC.timers, state.timerPad); if (!t) return; let [h, m] = (t.at || '11:00').split(':').map(Number);
+  if (part === 'ap') h = h % 12 + (d === 'pm' ? 12 : 0); else if (part === 'h') h = (h + +d + 24) % 24; else { m = +d > 0 ? Math.floor(m / 5) * 5 + 5 : Math.ceil(m / 5) * 5 - 5; if (m >= 60) { m = 0; h = (h + 1) % 24; } if (m < 0) { m = 55; h = (h + 23) % 24; } }
+  C.timerSet(`${two(h)}:${two(m)}`, [t.id, 'at']); tmPadDraw(); };
+document.addEventListener('mousedown', e => { if (state.timerPad && !e.target.closest('#tmpad, .tm-clock')) { state.timerPad = null; tmPadEl().hidden = true; } }, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && state.timerPad) { state.timerPad = null; tmPadEl().hidden = true; } }, true);
+// Every choice in the column is made the same way as Counts: a field with a chevron that opens the app's own menu under it,
+// the one in use ticked. The system's drop-down is not used anywhere in the column (the owner, 9 December).
+const PICKS = {};
+const lvPick = (name, label, list, now) => { const opts = list.map(x => Array.isArray(x) ? x : [x, x]); PICKS[name] = { opts, now };
+  const cur = opts.find(o => String(o[0]) === String(now)) || opts[0]; return html`<button class="field tm-pick lv-pick" data-a="menu:lvPick,${name}" data-pick="${name}" data-v="${cur ? cur[0] : ''}" aria-label="${label}" aria-haspopup="menu"><span>${cur ? cur[1] : ''}</span>${I.chev}</button>`; };
+M.lvPick = ([name]) => PICKS[name].opts.map(([v, t]) => ({ t: String(t), on: String(v) === String(PICKS[name].now), f: () => { C[name](String(v)); renderRight(); } }));
+// Counts is the app's own menu, not the system's drop-down (the owner, 9 December): it opens under its field, ticks the kind in use.
+const TIMER_KINDS = [['down', 'Down from a length'], ['to', 'Down to a time of day'], ['up', 'Up']];
+M.timerKind = ([id]) => TIMER_KINDS.map(([v, name]) => ({ t: name, on: byId(DOC.timers, id).kind === v, f: () => C.timerSet(v, [id, 'kind']) }));
+C.timerSet = (v, [id, key]) => mutate(() => { const t = byId(DOC.timers, id); if (!t) return;
+  if (key === 'name') { if (v.trim()) t.name = v.trim(); return; }
+  if (key === 'kind') { if (t.kind === v) return; t.kind = v; if (v === 'down' && !t.start) t.start = 300; if (v === 'to' && !t.at) t.at = '11:00'; t.run = false; t.left = timerHome(t); return; }      // a new kind starts from its beginning, stopped, as the app resets it
+  if (key === 'at') t.at = tmAt(v) || t.at || '11:00'; else if (key === 'end') t.end = v.trim() ? tmSecs(v) : null; else t[key] = tmSecs(v);
+  if (!t.run && key !== 'end') t.left = timerHome(t); });
+// Start, Pause and Reset change their own card where it stands: the key that was pressed is still the same key when it comes
+// back up (so it springs back, and does not blink), its mark changes, and the card's lamp and readout light or go dark
+// gradually. The rest of the column is brought up to date around it; only the cards are not drawn again.
+A.timer = ([what, id], el) => { const t = byId(DOC.timers, id); if (what === 'run') t.run = !t.run; else { t.left = timerHome(t); t.run = false; }
+  const card = el && el.closest && el.closest('.tm-card'), go = card && card.querySelector('[data-a^="timer:run"]'), time = card && card.querySelector('.time');
+  if (!card || !go || !time) return renderRight();
+  card.classList.toggle('run', !!t.run); put(go, t.run ? I.pause : I.play); time.textContent = fmt(t.left);
+  state.keepCards = true; renderRight(); state.keepCards = false; };
 const secondsTo = at => { const [h, m] = at.split(':').map(Number), now = new Date(), then = new Date(now); then.setHours(h, m, 0, 0); return Math.max(0, Math.round((then - now) / 1000)); };
-A.timerEdit = ([id]) => { const t = id ? byId(DOC.timers, id) : { name: '', kind: 'down', start: 300, at: '10:30' };
-  openSheet({ title: id ? 'Timer' : 'New timer', body: html`${field('Name', html`<input class="field" id="tmName" value="${t.name}" placeholder="Sermon">`)}${
-      field('Kind', html`<select class="sel" id="tmKind">${options([['down', 'Count down'], ['to', 'Count down to a time of day'], ['up', 'Count up']], t.kind)}</select>`)}${
-      field('From (minutes:seconds)', html`<input class="field" id="tmStart" value="${mmss(t.start || 0)}">`)}${field('To a time of day', html`<input class="field" id="tmAt" type="time" value="${t.at || '10:30'}">`)}`,
-    buttons: [{ t: 'Cancel' }, { t: 'Save', primary: true, f: () => { const name = $('tmName').value.trim(); if (!name) return false;
-      mutate(() => { const [mm, ss] = $('tmStart').value.split(':').map(Number), kind = $('tmKind').value, start = (mm || 0) * 60 + (ss || 0), at = $('tmAt').value || '10:30';
-        const data = { name, kind, start, at, left: kind === 'down' ? start : kind === 'to' ? secondsTo(at) : 0, run: false };
-        if (id) Object.assign(t, data); else DOC.timers.push({ id: newId('tm'), ...data }); }); } }] }); };
-M.timer = ([id]) => [{ t: 'Edit…', f: () => A.timerEdit([id]) }, { t: 'Delete', f: () => mutate(() => { DOC.timers = DOC.timers.filter(t => t.id !== id); }) }];
+// + and ⋯ › Edit… open the same fold; the window that used to ask for a timer's name and length is gone (the owner, 9 December:
+// "that edit popup shoudnt exist, it should be the dropdown, that should be the edit"). A new timer is made at once, named
+// Timer, Timer 2, … as the app names it, counting down from five minutes, with its fold open and its name ready to type over.
+A.timerEdit = ([id]) => { if (id) return A.timerOpen([id]);
+  const taken = n => DOC.timers.some(t => t.name === n); let name = 'Timer'; for (let n = 2; taken(name); n++) name = `Timer ${n}`;
+  const t = { id: newId('tm'), name, kind: 'down', start: 300, left: 300, run: false };
+  mutate(() => { DOC.timers.push(t); }); state.timerOpen = t.id; state.timerAnim = t.id; renderRight(); state.timerAnim = null;
+  const f = document.querySelector('.tm-fold input'); if (f) { f.focus(); f.select(); } };
+// ⋯ on a card holds only what is done to the whole item and is not on the card or in its fold: Duplicate and Delete, plus at
+// most one thing that belongs nowhere else (the owner, 9 December: "some have too much things and it makes it complext").
+M.timer = ([id]) => { const t = byId(DOC.timers, id); return [{ t: 'Duplicate', f: () => mutate(() => { DOC.timers.push({ ...clone(t), id: newId('tm'), name: t.name + ' copy', run: false }); }) },
+  { t: 'Delete', f: () => mutate(() => { DOC.timers = DOC.timers.filter(t => t.id !== id); if (state.timerOpen === id) state.timerOpen = null; }) }]; };
 
-TAB.Messages = () => html`${head('Messages', 'messageEdit', html`<button class="btn sm" data-a="messageOnce">Words once…</button>`)}${DOC.messages.map(m => html`<div class="card ${state.message === m.id ? 'shown' : ''}"><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? ` · leaves after ${m.leaves}s` : ''} · ${m.look}</span></div>
-  <button class="btn" data-a="message:${m.id}">${sw(state.message === m.id, 'Hide', 'Show')}</button>${more('message', m.id)}</div>`)}`;
+// Messages. First a plate to type a message and show it, there and then (the owner, 9 December: "dont we the operatiors just
+// want to type the message?"). Under it the saved ones, for the few that come back every week; a click on a saved card folds
+// its settings out below it, as a timer's do ("it should dropdown to edit the text, there should be no popup for edit").
+const MSG_LOOKS = ['Band', 'Box', 'Lower third'];
+const quickMsg = () => DOC.messages.find(m => m.quick);
+TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm.id, saved = DOC.messages.filter(m => !m.quick);
+  const row = (cap, inner, hint) => html`<label class="tm-row" title="${hint}"><span class="cap">${cap}</span>${inner}</label>`;
+  const card = m => { const open = state.msgOpen === m.id, set = k => `messageSet:${m.id},${k}`;
+    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `messageOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? ` · leaves after ${m.leaves}s` : ''} · ${m.look}</span></div>
+  <button class="btn" data-a="message:${m.id}">${sw(state.message === m.id, 'Hide', 'Show')}</button>${more('message', m.id)}</div>${open ? html`<div class="tm-fold ${state.msgAnim === m.id ? 'unfold' : ''}">
+    ${row('Name', html`<input class="field" data-c="${set('name')}" value="${m.name}">`, 'This message’s name, in the list and in macros.')}
+    ${row('Words', html`<input class="field" data-c="${set('text')}" value="${m.text}">`, 'What the screens say. {clock} is the time; {timer:Name} is a timer.')}
+    <div class="tm-row" title="How the message is drawn on the screens."><span class="cap">Look</span><button class="field tm-pick" data-a="menu:messageLook,${m.id}" aria-haspopup="menu"><span>${m.look}</span>${I.chev}</button></div>
+    <div class="tm-row tm-over" title="Take the message off by itself after some seconds. Off, it stays until you hide it."><span class="tm-what"><b>Leaves by itself</b><small>${m.leaves ? 'After these seconds' : 'Stays until you hide it'}</small></span>${m.leaves ? html`<input class="field mono lv-secs" data-c="${set('leaves')}" value="${m.leaves}" aria-label="Seconds">` : ''}<span class="tm-rock" role="group" aria-label="Leaves by itself"><button class="${m.leaves ? '' : 'on'}" data-a="messageLeaves:${m.id},off" aria-pressed="${!m.leaves}">Off</button><button class="${m.leaves ? 'on' : ''}" data-a="messageLeaves:${m.id},on" aria-pressed="${!!m.leaves}"><i></i>On</button></span></div></div>` : ''}`; };
+  if (!state.tabLook) return html`${head('Messages', 'messageEdit')}${saved.map(card)}`;
+  // one plate, two places it can go: the screens, or the stage. Each keeps its own message, and both can be up together;
+  // the lamp on each of the two keys says which is up.
+  const st = state.msgTo === 'stage', on = st ? !!state.stageMsg : qOn, anyStage = stageScreens().length > 0;
+  return html`<div class="card lv-smsg ${on ? 'shown' : ''}"><div class="lv-smsg-h"><span class="cap">Message</span><span class="lv-smsg-on">${on ? (st ? 'On stage' : 'On screen') : ''}</span></div>
+      ${anyStage ? html`<div class="tm-rock lv-to" role="group" aria-label="Where the message goes"><button class="${st ? '' : 'on'} ${qOn ? 'lit' : ''}" data-a="msgTo:screens" aria-pressed="${!st}"><i></i>Screens</button><button class="${st ? 'on' : ''} ${state.stageMsg ? 'lit' : ''}" data-a="msgTo:stage" aria-pressed="${st}"><i></i>Stage</button></div>` : ''}
+      ${st ? html`<input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg}" data-enter="stageMsg:show">` : html`<input class="field" id="quickMsg" placeholder="Type a message for the screens" value="${qOn ? qm.text : state.quickDraft || ''}" data-enter="messageQuick:show">`}
+      <div class="lv-smsg-k"><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:show">${sw(on, 'Change it', 'Show')}</button><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:clear" ${{ disabled: !on }}>Take off</button></div></div>
+    ${head('Saved', 'messageEdit')}${saved.map(card)}`; };
 A.message = ([id]) => { if (state.message === id) { state.message = null; render(); } else showMessage(id); };
-A.messageOnce = () => ask('Show words once', 'Words', '', v => { const m = { id: newId('msg'), name: 'Once', text: v, leaves: 15, look: 'Band', once: true }; DOC.messages.push(m); showMessage(m.id); }, { note: 'Leaves by itself after 15 seconds and is not kept' });
-A.messageEdit = ([id]) => { const m = id ? byId(DOC.messages, id) : { name: '', text: '', leaves: 0, look: 'Band' };
-  openSheet({ title: id ? 'Message' : 'New message', body: html`${field('Name', html`<input class="field" id="mgName" value="${m.name}">`)}${field('Words', html`<input class="field" id="mgText" value="${m.text}">`)}${
-      field('Leaves by itself after (seconds, 0 stays)', html`<input class="field" id="mgLeaves" type="number" min="0" value="${m.leaves}">`)}${field('Look', html`<select class="sel" id="mgLook">${options(['Band', 'Box', 'Lower third'], m.look)}</select>`)}`,
-    note: `{clock} is the time · {timer:${DOC.timers[0] ? DOC.timers[0].name : 'Name'}} is a timer`,
-    buttons: [{ t: 'Cancel' }, { t: 'Save', primary: true, f: () => { const name = $('mgName').value.trim(); if (!name) return false;
-      mutate(() => { const data = { name, text: $('mgText').value, leaves: +$('mgLeaves').value || 0, look: $('mgLook').value }; if (id) Object.assign(m, data); else DOC.messages.push({ id: newId('msg'), ...data }); }); } }] }); };
-M.message = ([id]) => { const m = byId(DOC.messages, id); return [{ t: 'Edit…', f: () => A.messageEdit([id]) },
-  { t: 'Duplicate', f: () => mutate(() => { DOC.messages.push({ ...clone(m), id: newId('msg'), name: m.name + ' copy' }); }) },
-  { t: 'Copy', f: () => { state.clip = { type: 'message', m: clone(m) }; toast('Message copied'); } }, { t: 'Paste', dim: !state.clip || state.clip.type !== 'message', f: () => mutate(() => { DOC.messages.push({ ...clone(state.clip.m), id: newId('msg') }); }) },
+// the typed message: shown as it stands in the field, kept only until the next one is typed
+A.messageQuick = ([what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; let m = quickMsg();
+  if (what === 'clear') { if (m && state.message === m.id) state.message = null; state.quickDraft = ''; return render(); }
+  if (!text) return; if (!m) { m = { id: newId('msg'), name: 'Typed message', text, leaves: 0, look: 'Band', quick: true }; DOC.messages.push(m); } else m.text = text;
+  state.quickDraft = ''; showMessage(m.id); };
+A.msgTo = ([to]) => { state.msgTo = to; renderRight(); const f = $(to === 'stage' ? 'stageMsg' : 'quickMsg'); if (f) f.focus(); };
+A.messageOpen = ([id]) => { const opening = state.msgOpen !== id; state.msgOpen = opening ? id : null; state.msgAnim = opening ? id : null; renderRight(); state.msgAnim = null; };
+C.messageSet = (v, [id, key]) => mutate(() => { const m = byId(DOC.messages, id); if (!m) return;
+  if (key === 'name') m.name = v.trim() || m.name; if (key === 'text') m.text = v; if (key === 'leaves') m.leaves = Math.max(1, Math.round(+v) || m.leaves || 15); });
+A.messageLeaves = ([id, to]) => mutate(() => { const m = byId(DOC.messages, id); m.leaves = to === 'on' ? m.leaves || 15 : 0; });
+M.messageLook = ([id]) => MSG_LOOKS.map(l => ({ t: l, on: byId(DOC.messages, id).look === l, f: () => mutate(() => { byId(DOC.messages, id).look = l; }) }));
+// + makes a message at once and opens its settings with the name ready to type over; with an id it opens that one's settings
+A.messageEdit = ([id]) => { if (id) return A.messageOpen([id]);
+  const taken = n => DOC.messages.some(m => m.name === n); let name = 'Message'; for (let n = 2; taken(name); n++) name = `Message ${n}`;
+  const m = { id: newId('msg'), name, text: '', leaves: 0, look: 'Band' }; mutate(() => { DOC.messages.push(m); }); state.msgOpen = m.id; state.msgAnim = m.id; renderRight(); state.msgAnim = null;
+  const f = document.querySelector('.tm-fold input'); if (f) { f.focus(); f.select(); } };
+M.message = ([id]) => { const m = byId(DOC.messages, id); return [{ t: 'Duplicate', f: () => mutate(() => { DOC.messages.push({ ...clone(m), id: newId('msg'), name: m.name + ' copy' }); }) },
   { t: 'Delete', f: () => mutate(() => { DOC.messages = DOC.messages.filter(x => x.id !== id); if (state.message === id) state.message = null; }) }]; };
 
-TAB.Props = () => html`${head('Props', 'propNew')}${DOC.props.map(p => html`<div class="card ${state.propsOn.includes(p.id) ? 'shown' : ''}"><div class="lv-pthumb thumb">${slideHTML({ objects: p.objects }, { raw: true })}</div><div class="t"><b>${p.name}</b><span>${p.clears ? `Clears itself after ${p.clears}s` : 'Stays until taken off'}</span></div>
-  <button class="btn" data-a="prop:${p.id}">${sw(state.propsOn.includes(p.id), 'Hide', 'Show')}</button>${more('prop', p.id)}</div>`)}`;
+TAB.Props = () => html`${head('Props', 'propNew')}${DOC.props.map(p => { const open = state.propOpen === p.id, on = state.propsOn.includes(p.id);
+  return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${on ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `propOpen:${p.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="lv-pthumb thumb">${slideHTML({ objects: p.objects }, { raw: true })}</div><div class="t"><b>${p.name}</b><span>${p.clears ? `Clears itself after ${p.clears}s` : 'Stays until taken off'}</span></div>
+  <button class="btn" data-a="prop:${p.id}">${sw(on, 'Hide', 'Show')}</button>${more('prop', p.id)}</div>${open ? html`<div class="tm-fold ${state.propAnim === p.id ? 'unfold' : ''}">
+    <label class="tm-row" title="This prop’s name, in the list and in macros."><span class="cap">Name</span><input class="field" data-c="propSet:${p.id},name" value="${p.name}"></label>
+    <div class="tm-row" title="A prop is drawn like a slide, in the editor."><span class="cap">Design</span><button class="btn lv-foldkey" data-a="propEdit:${p.id}">Open in the editor</button></div>
+    <div class="tm-row" title="Make the prop from a picture in the media, without the editor."><span class="cap">Picture</span><button class="field tm-pick" data-a="menu:propPic,${p.id}" aria-haspopup="menu"><span>${(p.objects.length === 1 && p.objects[0].kind === 'image' && (byId(DOC.media, p.objects[0].media) || {}).name) || 'Made in the editor'}</span>${I.chev}</button></div>
+    <div class="tm-row tm-over" title="Take the prop off by itself after some seconds. Off, it stays until you hide it."><span class="tm-what"><b>Clears itself</b><small>${p.clears ? 'After these seconds' : 'Stays until you hide it'}</small></span>${p.clears ? html`<input class="field mono lv-secs" data-c="propSet:${p.id},clears" value="${p.clears}" aria-label="Seconds">` : ''}<span class="tm-rock" role="group" aria-label="Clears itself"><button class="${p.clears ? '' : 'on'}" data-a="propClears:${p.id},off" aria-pressed="${!p.clears}">Off</button><button class="${p.clears ? 'on' : ''}" data-a="propClears:${p.id},on" aria-pressed="${!!p.clears}"><i></i>On</button></span></div></div>` : ''}`; })}`;
+A.propOpen = ([id]) => { const opening = state.propOpen !== id; state.propOpen = opening ? id : null; state.propAnim = opening ? id : null; renderRight(); state.propAnim = null; };
+C.propSet = (v, [id, key]) => mutate(() => { const p = byId(DOC.props, id); if (!p) return; if (key === 'name') p.name = v.trim() || p.name; if (key === 'clears') p.clears = Math.max(1, Math.round(+v) || p.clears || 30); });
+A.propClears = ([id, to]) => mutate(() => { const p = byId(DOC.props, id); p.clears = to === 'on' ? p.clears || 30 : 0; });
+M.propPic = ([id]) => { const p = byId(DOC.props, id), pics = DOC.media.filter(m => !m.video && !m.deck); return pics.length ? pics.map(m => ({ t: m.name, on: p.objects.length === 1 && p.objects[0].media === m.id, f: () => mutate(() => { p.objects = [obj('image', m.name, { media: m.id, frame: { x: 1420, y: 60, w: 440, h: 248 } })]; }) })) : [{ t: 'No pictures yet', dim: true, f: () => {} }]; };
 A.prop = ([id]) => { const p = byId(DOC.props, id); state.propsOn.includes(id) ? state.propsOn.splice(state.propsOn.indexOf(id), 1) : state.propsOn.push(id); p.left = p.clears || 0; render(); };
-A.propNew = () => ask('New prop', 'Name', '', v => { mutate(() => { DOC.props.push({ id: newId('prop'), name: v, clears: 0, objects: [obj('text', 'Text', { text: v, frame: { x: 120, y: 860, w: 900, h: 140 }, style: { size: 60, align: 'left' } })] }); }); editOther('prop', DOC.props[DOC.props.length - 1].id); }, { placeholder: 'Lower third', note: 'It opens in the editor, where a prop is made like a slide' });
+A.propNew = () => { const name = freshName(DOC.props, 'Prop'), p = { id: newId('prop'), name, clears: 0, objects: [obj('text', 'Text', { text: name, frame: { x: 120, y: 860, w: 900, h: 140 }, style: { size: 60, align: 'left' } })] };
+  mutate(() => { DOC.props.push(p); }); state.propOpen = p.id; state.propAnim = p.id; renderRight(); state.propAnim = null; nameReady('.tm-fold input'); };
+A.propEdit = ([id]) => editOther('prop', id);
 M.prop = ([id]) => { const p = byId(DOC.props, id); return [{ t: 'Edit in the Editor', f: () => editOther('prop', id) },
-  { t: 'Use a Picture', sub: DOC.media.filter(m => !m.video && !m.deck).map(m => ({ t: m.name, f: () => mutate(() => { p.objects = [obj('image', m.name, { media: m.id, frame: { x: 1420, y: 60, w: 440, h: 248 } })]; }) })) },
-  { t: 'Clears Itself', sub: [0, 10, 30, 60].map(t => ({ t: t ? `After ${t} seconds` : 'Never', on: (p.clears || 0) === t, f: () => mutate(() => { p.clears = t; }) })) },
-  { t: 'Rename…', f: () => ask('Rename prop', 'Name', p.name, v => mutate(() => { p.name = v; })) },
+  { t: 'Duplicate', f: () => mutate(() => { DOC.props.push({ ...clone(p), id: newId('prop'), name: p.name + ' copy' }); }) },
   { t: 'Delete', f: () => mutate(() => { DOC.props = DOC.props.filter(x => x.id !== id); state.propsOn = state.propsOn.filter(x => x !== id); }) }]; };
 
 const macroChoices = () => [...['all', 'slide', 'media', 'props', 'messages', 'audio', 'announcements'].map(w => ({ do: 'clear', what: w })), ...DOC.messages.map(x => ({ do: 'message', what: 'show', name: x.name })), { do: 'message', what: 'hide' },
@@ -2050,14 +2491,18 @@ const brokenFile = k => !!(DOC.settings.broken && DOC.settings.broken[k]);
 const brokenCard = (title, file, line) => html`<div class="lv-broken"><b>${title}</b><span>${file} couldn’t be read, so it is left as it was: nothing in it is lost.</span><span>${line}</span><button class="btn sm" data-a="say:The file is shown in its folder">Show the File</button></div>`;
 A.macroBroken = () => refuse('Macros can’t be added until SoftPresenter starts again: its macros file couldn’t be read');
 TAB.Macros = () => brokenFile('macros') ? html`${head('Macros', 'macroBroken')}${brokenCard('Your macros couldn’t be read', 'macros.json', 'Until SoftPresenter starts again, macros can’t be run, added or changed here.')}` : html`${head('Macros', 'macroNew')}${DOC.macros.map(m => { const open = state.macroOpen === m.id, steps = m.appSteps ? m.appSteps.map(t => ({ text: t })) : m.steps.map(s => ({ text: stepText(s), gone: stepGone(s), why: stepWhy(s), unknown: s.do === 'unknown' }));
-  return html`<div class="lv-macro ${open ? 'open' : ''}" style="--c:${m.color}"><div class="lv-macro-h"><div class="t"><b>${m.name}</b><span>${steps.length} step${steps.length === 1 ? '' : 's'}${m.atStart ? ' · when SoftPresenter opens' : ''}</span></div>
-      <button class="btn lv-run" data-a="macro:${m.id}" title="Run this macro now">${I.play} Run</button><button class="iconbtn" data-a="macroOpen:${m.id}" title="Its steps" aria-label="Steps"><span class="sc-chev">${I.chev}</span></button>${more('macro', m.id)}</div>
-    ${!open ? '' : html`<div class="lv-steps"><div class="lv-atstart"><span><b>Run when SoftPresenter opens</b><span class="sub">Audience screens off here takes effect before any screen draws, so the audience screens never flash on</span></span>${onoff(m.atStart, `macroAtStart:${m.id}`)}</div>${steps.length ? steps.map((s, n) => m.appSteps ? html`<div class="lv-step"><span class="mono sub">${n + 1}</span><span class="t">${s.text}</span></div>` : html`<div class="lv-step" draggable="true" data-drag="step:${m.id},${n}"><span class="mono sub">${n + 1}</span>${s.unknown ? html`<span class="t lv-stept gone lv-stepnew"><span class="lv-steptx"><span>${s.text}</span><span class="lv-stepwhy">${s.why}</span></span></span>` : html`<button class="t lv-stept ${s.gone ? 'gone' : ''}" data-a="menu:stepPick,${m.id},${n}" data-m="stepPick:${m.id},${n}" title="Change what this step does · drag to move it"><span class="lv-steptx"><span>${s.text}</span>${s.why ? html`<span class="lv-stepwhy">${s.why}</span>` : ''}</span>${I.chev}</button>`}<button class="iconbtn" data-a="macroStepDel:${m.id},${n}" aria-label="Remove">${I.x}</button></div>`) : html`<p class="ui-p sub">No steps yet</p>`}
+  return html`<div class="lv-macro ${open ? 'open' : ''}" style="--c:${m.color}"><div class="lv-macro-h" ${state.tabLook ? { 'data-a': `macroOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${steps.length} step${steps.length === 1 ? '' : 's'}${m.atStart ? ' · when SoftPresenter opens' : ''}</span></div>
+      <button class="btn lv-run" data-a="macro:${m.id}" title="Run this macro now">${I.play} Run</button>${state.tabLook ? '' : html`<button class="iconbtn" data-a="macroOpen:${m.id}" title="Its steps" aria-label="Steps"><span class="sc-chev">${I.chev}</span></button>`}${more('macro', m.id)}</div>
+    ${!open ? '' : html`<div class="lv-steps">${state.tabLook && !m.appSteps ? html`<div class="lv-macname"><input class="field" data-c="macroName:${m.id}" value="${m.name}" aria-label="Name" title="This macro’s name"><button class="lv-swatch" data-a="menu:macroColour,${m.id}" aria-label="Colour" title="This macro’s colour" aria-haspopup="menu"><i style="background:${m.color}"></i></button></div>` : ''}${state.tabLook ? '' : html`<div class="lv-atstart"><span><b>Run when SoftPresenter opens</b><span class="sub">Audience screens off here takes effect before any screen draws, so the audience screens never flash on</span></span>${state.tabLook ? html`<span class="tm-rock" role="group" aria-label="Run when SoftPresenter opens"><button class="${m.atStart ? '' : 'on'}" data-a="macroAtStart:${m.id},off" aria-pressed="${!m.atStart}">Off</button><button class="${m.atStart ? 'on' : ''}" data-a="macroAtStart:${m.id},on" aria-pressed="${!!m.atStart}"><i></i>On</button></span>` : onoff(m.atStart, `macroAtStart:${m.id}`)}</div>`}${steps.length ? steps.map((s, n) => m.appSteps ? html`<div class="lv-step"><span class="mono sub">${n + 1}</span><span class="t">${s.text}</span></div>` : html`<div class="lv-step" draggable="true" data-drag="step:${m.id},${n}"><span class="mono sub">${n + 1}</span>${s.unknown ? html`<span class="t lv-stept gone lv-stepnew"><span class="lv-steptx"><span>${s.text}</span><span class="lv-stepwhy">${s.why}</span></span></span>` : html`<button class="t lv-stept ${s.gone ? 'gone' : ''}" data-a="menu:stepPick,${m.id},${n}" data-m="stepPick:${m.id},${n}" title="Change what this step does · drag to move it"><span class="lv-steptx"><span>${s.text}</span>${s.why ? html`<span class="lv-stepwhy">${s.why}</span>` : ''}</span>${I.chev}</button>`}<button class="iconbtn" data-a="macroStepDel:${m.id},${n}" aria-label="Remove">${I.x}</button></div>`) : html`<p class="ui-p sub">No steps yet</p>`}
       ${m.appSteps ? html`<p class="ui-p sub">Steps are changed in the app</p>` : html`<button class="btn sm lv-stepadd" data-a="menu:stepAdd,${m.id}">${I.plus} Add a step</button>`}</div>`}</div>`; })}`;
 A.macro = ([id]) => { const m = byId(DOC.macros, id); m.steps.forEach(runStep); render();  };
-A.macroAtStart = ([id]) => mutate(() => { const m = byId(DOC.macros, id); m.atStart = !m.atStart; });      // any number can; they run in list order
+A.macroAtStart = ([id, to]) => mutate(() => { const m = byId(DOC.macros, id); m.atStart = to ? to === 'on' : !m.atStart; });      // any number can; they run in list order
 A.macroOpen = ([id]) => { state.macroOpen = state.macroOpen === id ? null : id; renderRight(); };
-A.macroNew = () => ask('New macro', 'Name', '', v => { mutate(() => { DOC.macros.push({ id: newId('mac'), name: v, color: SWATCHES[4], atStart: false, steps: [] }); state.macroOpen = DOC.macros[DOC.macros.length - 1].id; }); });
+// + makes the thing at once, with a name of its own, opens it and puts the name ready to type over. Nothing asks in a window
+// (the owner, 9 December: "the popups should be removed and transfered into a better way").
+const freshName = (list, base, key = 'name') => { let n = base; for (let k = 2; list.some(x => x[key] === n); k++) n = `${base} ${k}`; return n; };
+const nameReady = sel => { const f = document.querySelector(sel); if (f) { f.focus(); f.select(); } };
+A.macroNew = () => { const m = { id: newId('mac'), name: freshName(DOC.macros, 'Macro'), color: SWATCHES[4], atStart: false, steps: [] }; mutate(() => { DOC.macros.push(m); }); state.macroOpen = m.id; renderRight(); nameReady('.lv-macro.open .lv-macname input'); };
 const macroSheet = id => { state.tab = 'Macros'; state.macroOpen = id; renderRight(); };
 C.macroStepAdd = (v, [id]) => { if (v === '') return; const c = macroChoices()[+v]; mutate(() => { byId(DOC.macros, id).steps.push(c); }); };
 // Steps are changed after they are added (the step's own menu, the same choices as Add, in groups) and dragged to reorder
@@ -2087,20 +2532,25 @@ M.stepPick = ([mid, n]) => { const m = byId(DOC.macros, mid); return [{ head: 'C
 M.stepAdd = ([mid]) => [{ head: 'Add a step' }, ...stepMenu(c => mutate(() => { byId(DOC.macros, mid).steps.push(clone(c)); }))];
 A.macroStepDel = ([id, n]) => mutate(() => { byId(DOC.macros, id).steps.splice(+n, 1); });
 A.macroStepMove = ([id, n, by]) => mutate(() => { const st = byId(DOC.macros, id).steps, x = st.splice(+n, 1)[0]; st.splice(+n + +by, 0, x); });
-M.macro = ([id]) => { const m = byId(DOC.macros, id); return [{ t: 'Edit Steps…', f: () => macroSheet(id) }, { t: 'Colour', sub: SWATCHES.slice(2).map(c => ({ t: c, on: m.color === c, f: () => mutate(() => { m.color = c; }) })) },
-  { t: 'Run When SoftPresenter Opens', on: m.atStart, f: () => mutate(() => { m.atStart = !m.atStart; }) }, { t: 'Rename…', f: () => ask('Rename macro', 'Name', m.name, v => mutate(() => { m.name = v; })) },
+C.macroName = (v, [id]) => mutate(() => { const m = byId(DOC.macros, id); m.name = v.trim() || m.name; });
+// colours are shown and named, never given as codes (the owner, 9 December: "humans cant read hex codes")
+const COLOUR_NAMES = { '#ffffff': 'White', '#000000': 'Black', '#d2cec6': 'Grey', '#ff4a1a': 'Orange', '#ffc400': 'Yellow', '#34c56b': 'Green', '#4285f4': 'Blue', '#cc4eb4': 'Pink' };
+M.macroColour = ([id]) => { const m = byId(DOC.macros, id); return SWATCHES.slice(2).map(c => ({ t: html`<span class="mi-col"><i style="background:${c}"></i>${COLOUR_NAMES[c] || 'Colour'}</span>`, on: m.color === c, f: () => mutate(() => { m.color = c; }) })); };
+M.macro = ([id]) => { const m = byId(DOC.macros, id); return [{ t: 'Run When SoftPresenter Opens', on: m.atStart, f: () => mutate(() => { m.atStart = !m.atStart; }) },
+  { t: 'Duplicate', f: () => mutate(() => { DOC.macros.push({ ...clone(m), id: newId('mac'), name: m.name + ' copy', atStart: false }); }) },
   { t: 'Delete', f: () => mutate(() => { DOC.macros = DOC.macros.filter(x => x.id !== id); }) }]; };
 
 // Stage: what the stage sees, then every layout as a tile to click (one click switches), then the message for the people on stage.
 TAB.Stage = () => { const all = stageScreens();
   if (!all.length) return html`<div class="lv-h"><span class="cap">Stage</span></div><p class="ui-p sub">No stage screens yet.</p><button class="btn" data-a="toScreens">Set up screens…</button>`;
   const sel = stageSel(), targets = sel === 'all' ? all : all.filter(s => s.id === sel), shown = targets[0], live = state.stage && shown.on, same = targets.every(s => s.layout === shown.layout);
-  return html`${all.length > 1 ? html`<div class="lv-h"><span class="cap">Which stage screen</span><select class="sel sm" data-c="stageSel" aria-label="Which stage screen">${options([['all', 'All stage screens'], ...all.map(s => [s.id, s.name])], sel)}</select></div>` : ''}
+  // The Stage tab chooses what the stage sees, nothing else. A message for the stage is typed in the Messages tab (the owner, 9 December).
+  return html`${all.length > 1 ? html`<div class="lv-h"><span class="cap">${state.tabLook ? 'Stage' : 'Which stage screen'}</span>${lvPick('stageSel', 'Which stage screen', [['all', 'All stage screens'], ...all.map(s => [s.id, s.name])], sel)}</div>` : ''}
     ${live ? '' : html`<div class="lv-stoff">${state.stage ? 'This stage screen is switched off' : 'The stage screens are off'} · the layout still changes, ready for when it is on</div>`}
-    <div class="lv-h lv-layh"><span class="cap">${all.length > 1 ? 'Layout' : shown.name + ' · layout'}</span><button class="btn sm" data-a="editLayouts">Edit layouts…</button></div>
-    <div class="lv-lays lv-stage">${DOC.stageLayouts.map(lay => { const on = same && shown.layout === lay.id; return html`<button class="lv-lay ${on ? 'on' : ''}" data-a="stageLay:${lay.id}" title="Switch the stage to ${lay.name}"><span class="thumb">${stageHTML(lay.id)}</span><span class="nm">${on ? I.check : ''}${lay.name}</span></button>`; })}</div>
-    <span class="cap" style="margin-top:6px">Stage message${state.stageMsg ? ' · showing' : ''}</span><input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg}">
-    <div style="display:flex;gap:6px"><button class="btn ${state.stageMsg ? '' : 'primary'}" data-a="stageMsg:show">${sw(state.stageMsg, 'Change it', 'Show on stage')}</button><button class="btn" data-a="stageMsg:clear" ${{ disabled: !state.stageMsg }}>Clear</button></div>`; };
+    <div class="lv-h lv-layh"><span class="cap">${all.length > 1 ? 'Layout' : state.tabLook ? 'Stage' : shown.name + ' · layout'}</span><button class="btn sm" data-a="editLayouts">Edit layouts…</button></div>
+    <div class="lv-lays lv-stage">${DOC.stageLayouts.map(lay => { const on = same && shown.layout === lay.id; return html`<button class="lv-lay ${on ? 'on' : ''}" data-a="stageLay:${lay.id}" title="Switch the stage to ${lay.name}"><span class="thumb">${stageHTML(lay.id)}</span><span class="nm">${state.tabLook ? html`<i class="lamp"></i>` : on ? I.check : ''}<span>${lay.name}</span></span></button>`; })}</div>
+    ${state.tabLook ? '' : html`<span class="cap" style="margin-top:6px">Stage message${state.stageMsg ? ' · showing' : ''}</span><input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg}">
+    <div style="display:flex;gap:6px"><button class="btn ${state.stageMsg ? '' : 'primary'}" data-a="stageMsg:show">${sw(state.stageMsg, 'Change it', 'Show on stage')}</button><button class="btn" data-a="stageMsg:clear" ${{ disabled: !state.stageMsg }}>Clear</button></div>`}`; };
 // which stage screens the layout tiles act on: the one chosen, or all of them (the usual case) when nothing is chosen
 const stageSel = () => { const all = stageScreens(); return state.stageSel && all.some(s => s.id === state.stageSel) ? state.stageSel : all.length > 1 ? 'all' : (all[0] || {}).id; };
 A.stageLay = ([id]) => mutate(() => { const all = stageScreens(), sel = stageSel(); (sel === 'all' ? all : all.filter(s => s.id === sel)).forEach(s => { s.layout = id; });  });
@@ -2119,11 +2569,13 @@ TAB.Audio = () => { const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[
         <button class="vk wide" data-a="audio:fwd" title="Forward 15 seconds">+15</button><button class="vk" data-a="audio:next" title="Next track">${I.next}</button></div>
       <div class="lv-vol"><button class="iconbtn ${a.muted ? 'lit' : ''}" data-a="audio:mute" title="${a.muted ? 'Sound back on' : 'Mute'}" aria-label="Mute">${a.muted ? I.mute : I.sound}</button><input type="range" min="0" max="100" value="${a.volume}" data-i="volume" aria-label="Volume" style="--p:${a.volume}%"><span class="tm mono" id="aVol">${a.muted ? 'Muted' : a.volume + '%'}</span></div>
       <div class="lv-opts"><button class="btn sm ${a.through ? 'onkey' : ''}" data-a="audio:through" title="When a track ends, go on to the next">Play through</button><button class="btn sm ${a.shuffle ? 'onkey' : ''}" data-a="audio:shuffle" title="Play the tracks in a random order">Shuffle</button><button class="btn sm ${a.loop ? 'onkey' : ''}" data-a="audio:loop" title="Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)">Loop</button></div>
-      <div class="lv-opts"><span class="cap">Crossfade</span><select class="sel sm" data-c="crossfade" aria-label="Crossfade" title="How long one track fades into the next">${options([0, 1, 3, 5, 10].map(n => [n, n ? `${n} s` : 'Off']), a.crossfade)}</select></div></div>`;
+      <div class="lv-opts"><span class="cap">Crossfade</span>${lvPick('crossfade', 'Crossfade', [0, 1, 3, 5, 10].map(n => [n, n ? `${n} s` : 'Off']), a.crossfade)}</div></div>`;
   const list = pl ? html`<div class="lv-h lv-listh"><span class="cap">${pl.tracks.length} track${pl.tracks.length === 1 ? '' : 's'}${total ? html` · ${mmss(total)}` : ''}</span><button class="btn sm" data-a="audio:add">${I.plus} Add tracks</button></div>${
-      pl.tracks.length ? pl.tracks.map((t, n) => html`<div class="lv-track ${n === a.track ? 'cur' : ''} ${n === a.track && a.playing ? 'on' : ''}" draggable="true" data-drag="track:${pl.id},${n}" data-m="track:${n}"><button class="lv-tplay" data-a="audio:track,${n}" title="Play this track"><span class="mono n">${n === a.track && a.playing ? I.play : two(n + 1)}</span><span class="t">${t.name}</span><span class="mono len">${t.length ? mmss(t.length) : ''}</span></button>${more('track', n)}</div>`)
+      pl.tracks.length ? pl.tracks.map((t, n) => html`<div class="lv-track ${n === a.track ? 'cur' : ''} ${n === a.track && a.playing ? 'on' : ''}" draggable="true" data-drag="track:${pl.id},${n}" data-m="track:${n}"><button class="lv-tplay" data-a="audio:track,${n}" title="Play this track"><span class="mono n">${n === a.track && a.playing ? I.play : two(n + 1)}</span>${state.audioName === String(n) ? '' : html`<span class="t">${t.name}</span><span class="mono len">${t.length ? mmss(t.length) : ''}</span>`}</button>${state.audioName === String(n) ? html`<input class="field lv-namein lv-trackname" id="audioName" data-c="audioName" value="${t.name}" aria-label="Track name"><span class="mono len lv-renlen">${t.length ? mmss(t.length) : ''}</span>` : ''}${more('track', n)}</div>`)
         : html`<div class="sh-none">No tracks yet. Add music files from this computer.</div>`}` : '';
-  return html`${head('Audio', 'audioNew', html`<select class="sel sm" data-c="audioPl" aria-label="Audio playlist">${options(DOC.audio.map(p => [p.id, p.name]), pl && pl.id)}</select>${pl ? more('audioPl', pl.id) : ''}`)}${player}${list}`; };
+  // the heading is the name and + only, as on every tab (the owner, 9 December); which playlist plays is chosen in its own row above the tracks
+  const which = html`${state.audioName === 'pl' && pl ? html`<input class="field lv-namein" id="audioName" data-c="audioName" value="${pl.name}" aria-label="Playlist name">` : lvPick('audioPl', 'Audio playlist', DOC.audio.map(p => [p.id, p.name]), pl && pl.id)}${pl ? more('audioPl', pl.id) : ''}`;
+  return state.tabLook ? html`${head('Audio', 'audioNew')}${player}<div class="lv-h lv-plrow"><span class="cap">Playlist</span>${which}</div>${list}` : html`${head('Audio', 'audioNew', which)}${player}${list}`; };
 // A track has ended (the app, 9bc1cc6). Play through goes on to the next and stops after the last; with Loop it starts
 // again from the first (shuffled: a fresh order each pass, never the same track twice across the wrap). Loop with Play
 // through off plays this track again.
@@ -2143,19 +2595,21 @@ A.audio = ([what, n]) => { const a = state.audio, pl = audioPl(); if (!pl) retur
 // a track's own menu, and the playlist's
 function trackMove(pl, from, to) { const a = state.audio, cur = pl.tracks[a.track], t = pl.tracks.splice(from, 1)[0]; pl.tracks.splice(to, 0, t); a.track = Math.max(0, pl.tracks.indexOf(cur)); }
 M.track = ([n]) => { const pl = audioPl(), a = state.audio; n = +n; return [
-  { t: 'Play', f: () => A.audio(['track', n]) }, { sep: true },
-  { t: 'Move Up', dim: n === 0, f: () => mutate(() => trackMove(pl, n, n - 1)) }, { t: 'Move Down', dim: n === pl.tracks.length - 1, f: () => mutate(() => trackMove(pl, n, n + 1)) },
-  { t: 'Rename…', f: () => ask('Rename track', 'Name', pl.tracks[n].name, v => mutate(() => { pl.tracks[n].name = v; })) },
+  { t: 'Rename', f: () => A.audioRename([String(n)]) },
   { t: 'Remove', f: () => mutate(() => { const cur = pl.tracks[a.track]; pl.tracks.splice(n, 1); if (n === a.track) { a.playing = false; a.pos = 0; a.track = Math.min(n, Math.max(0, pl.tracks.length - 1)); } else a.track = pl.tracks.indexOf(cur); syncAudio(); }) }]; };
 M.audioPl = ([id]) => { const pl = byId(DOC.audio, id); return [
-  { t: 'Rename…', f: () => ask('Rename audio playlist', 'Name', pl.name, v => mutate(() => { pl.name = v; })) },
-  { t: 'New Audio Playlist…', f: () => A.audioNew() },
+  { t: 'Rename', f: () => A.audioRename(['pl']) },
   { t: 'Delete…', dim: DOC.audio.length === 1, f: () => undoable(`Delete “${pl.name}”?`, 'Its tracks leave the list; the files stay on the computer.', 'Delete', () => mutate(() => { DOC.audio.splice(DOC.audio.indexOf(pl), 1); Object.assign(state.audio, { pl: DOC.audio[0].id, track: 0, pos: 0, playing: false }); syncAudio(); })) }]; };
-A.audioNew = () => { const p = { id: newId('au'), name: 'New Audio Playlist', tracks: [] }; mutate(() => { DOC.audio.push(p); state.audio.pl = p.id; state.audio.track = 0; }); ask('Name the audio playlist', 'Name', p.name, v => mutate(() => { p.name = v; })); };      // made with its default name, the name ready to type
+A.audioNew = () => { const p = { id: newId('au'), name: freshName(DOC.audio, 'Playlist'), tracks: [] }; mutate(() => { DOC.audio.push(p); state.audio.pl = p.id; state.audio.track = 0; }); state.audioName = 'pl'; renderRight(); nameReady('#audioName'); };
+// A playlist's or a track's name is typed where it stands: ⋯ › Rename turns the name into a field; Enter or leaving it keeps it, Escape leaves it as it was
+A.audioRename = ([what]) => { state.audioName = what; renderRight(); nameReady('#audioName'); };
+C.audioName = v => { const what = state.audioName; state.audioName = null; const pl = audioPl(), name = v.trim(); if (!what || !name) return renderRight();
+  mutate(() => { if (what === 'pl') pl.name = name; else if (pl.tracks[+what]) pl.tracks[+what].name = name; }); };
+document.addEventListener('keydown', e => { if (e.target.id !== 'audioName') return; if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); state.audioName = null; renderRight(); } }, true);
 C.audioPl = v => { Object.assign(state.audio, { pl: v, track: 0, pos: 0, playing: false }); render(); };
 C.crossfade = v => { state.audio.crossfade = +v; };
 
-TAB.VoxLive = () => html`<div class="lv-h"><span class="cap">VoxLive screens</span></div>${DOC.voxlive.screens.map(v => html`<div class="card ${state.vox === v.id ? 'shown' : ''}"><div class="t"><b>${v.name}</b><span>${v.lang} · ${v.mode}</span></div>
+TAB.VoxLive = () => html`<div class="lv-h"><span class="cap">${state.tabLook ? 'Translation' : 'VoxLive screens'}</span>${state.tabLook ? html`<span class="lv-by">from VoxLive</span>` : ''}</div>${DOC.voxlive.screens.map(v => html`<div class="card ${state.vox === v.id ? 'shown' : ''}"><div class="t"><b>${v.name}</b><span>${v.lang} · ${v.mode}</span></div>
   <button class="btn" data-a="vox:${v.id}">${sw(state.vox === v.id, 'On screen', 'Show')}</button></div>`)}<p class="ui-p sub">Live captions take the place of the slide. Click a verse or a slide to bring it back.</p>`;
 A.vox = ([id]) => { if (state.vox === id) return clear('slide'); const n = DOC.voxlive.screens.findIndex(v => v.id === id); go('vox', n); };
 
@@ -2233,14 +2687,15 @@ function renderBibleLeft() {
     return;
   }
   const lang = readLang(), ru = lang === 'ru', lists = DOC.settings.bibleBooks === 'lists';
-  const pick = html`<span class="sp"></span>${seg([['keypad', I.grid], ['lists', I.list]], lists ? 'lists' : 'keypad', 'bibleBooks')}`;
-  if (lists) {       // the app's scrolling lists, restyled: book, chapter and verse side by side, each scrolling on its own
-    const row = (cls, a, text, on, has = true, title = '') => html`<button class="bl-row ${cls} ${on ? 'on' : ''} ${has ? 'has' : ''}" data-a="${a}" ${{ title: title || null }}>${String(text)}</button>`;
-    const bl = BOOKS.map((x, n) => [n === 0 ? html`<span class="bl-h">Old Testament</span>` : n === 39 ? html`<span class="bl-h">New Testament</span>` : '', row('', `bibleBook:${x.code}`, ru ? RU_FULL[n] : x.name, x.name === r.book, !!BIBLE_DATA.text.kjv[x.name])]);
-    const cl = Array.from({ length: book.chapters }, (_, n) => n + 1).map(c => row('num', `bibleChapter:${c}`, ru && r.book === 'Psalm' ? c - 1 || c : c, c === r.chapter, hasText(r.book, c)));
-    const vl = chapterVerses(r.book, r.chapter).map(v => row('num', `bibleVerse:${v}`, v, v >= r.from && v <= r.to, true, 'Shift-click another to take the passage between them'));
-    put('left', tabs, html`<div class="sect-h bl-head"><span class="bl-hbook"><span class="cap">Book</span>${pick}</span><span class="cap">Ch</span><span class="cap">Verse</span></div><div class="bi-lists"><div class="bl-col bl-books">${bl}</div><div class="bl-col">${cl}</div><div class="bl-col">${vl}</div></div>`);
-    for (const col of document.querySelectorAll('.bl-col')) { const on = col.querySelector('.on'); if (on) col.scrollTop = on.offsetTop - col.clientHeight / 2 + on.offsetHeight / 2; }      // each list shows its chosen row
+  const pick = html`<span class="sp"></span>${seg(state.bibleNew ? [['keypad', 'Keys'], ['lists', 'Lists']] : [['keypad', I.grid], ['lists', I.list]], lists ? 'lists' : 'keypad', 'bibleBooks')}`;
+  if (lists) {       // the app's scrolling lists (bible_page.rs `lists`): book, chapter and verse side by side, each scrolling on its own
+    const row = (cls, a, text, on, has = true, title = '') => html`<button class="bkl-row ${cls} ${on ? 'on' : ''} ${has ? 'has' : ''}" data-a="${a}" ${{ title: title || null }}>${String(text)}</button>`;
+    const bl = BOOKS.map((x, n) => { const name = ru ? RU_FULL[n] : x.name; return [n === 0 ? html`<span class="bkl-h">Old Testament</span>` : n === 39 ? html`<span class="bkl-h new">New Testament</span>` : '', row('', `bibleBook:${x.code}`, name, x.name === r.book, !!BIBLE_DATA.text.kjv[x.name], name)]; });
+    const cl = Array.from({ length: book.chapters }, (_, n) => n + 1).map(c => row('num', `bibleChapter:${c}`, ru && r.book === 'Psalm' ? c - 1 || c : c, c === r.chapter, true, 'Open this chapter.'));
+    const vl = chapterVerses(r.book, r.chapter).map(v => row('num', `bibleVerse:${v}`, v, v >= r.from && v <= r.to, true, 'Click to pick. Double-click to put it on screen. Shift-click another for a passage.'));
+    put('left', tabs, html`<div class="sect bkl"><div class="sect-h"><span class="cap">Book</span>${pick}</div>
+      <div class="bkl-lists"><div class="bkl-col bkl-books">${bl}</div><div class="bkl-nums"><span class="bkl-h">Ch</span><div class="bkl-col">${cl}</div></div><div class="bkl-nums"><span class="bkl-h">Verse</span><div class="bkl-col">${vl}</div></div></div></div>`);
+    for (const col of document.querySelectorAll('.bkl-col')) { const on = col.querySelector('.on'); if (on) col.scrollTop = Math.round((on.offsetTop - col.clientHeight / 2 + on.offsetHeight / 2) / 29) * 29; }      // each list opens on its chosen row, a whole row at its top
     return;
   }
   const books = BOOKS.map((x, n) => html`${n === 39 ? html`<i class="gap"></i>` : ''}<button class="bk ${BIBLE_DATA.text.kjv[x.name] ? 'has' : ''} ${x.name === r.book ? 'on' : ''}" data-a="bibleBook:${x.code}" title="${ru ? RU_FULL[n] : x.name}">${ru ? RU_SHORT[n] : x.code[0] + x.code.slice(1).toLowerCase()}</button>`);
@@ -2254,14 +2709,15 @@ A.bibleSide = ([s]) => { B().side = s; renderBibleLeft(); };
 A.bibleLists = () => { B().lists = !B().lists; render(); };
 A.bibleBook = ([code]) => { const b = BOOKS.find(x => x.code === code), r = parseRef(b.name); return r && !r.missing ? lookUp(r) : refuse(`This sample only has ${BIBLE_SAMPLE}`); };
 A.bibleChapter = ([c]) => { const r = parseRef(`${B().ref.book} ${c}`); return r && !r.missing ? lookUp(r) : refuse(`This sample only has ${BIBLE_SAMPLE}`); };
-A.bibleVerse = ([v], el, ev) => { const r = B().ref; v = +v; lookUp(ev && ev.shiftKey ? { ...r, from: Math.min(r.from, v), to: Math.max(r.from, v) } : { ...r, from: v, to: v }); };
+A.bibleVerse = ([v], el, ev) => { const r = B().ref; v = +v; lookUp(ev && ev.shiftKey ? { ...r, from: Math.min(r.from, v), to: Math.max(r.from, v) } : { ...r, from: v, to: v });
+  if (ev && ev.detail === 2 && !ev.shiftKey && state.cue && state.cue.deck === 'bible') A.go(['bible', String(state.cue.s)]); };      // the second click of a double-click puts the verse on screen, as in the app
 A.bibleHist = ([n]) => lookUp(B().history[+n].ref);
 A.bibleHistClear = () => { B().history = []; renderBibleLeft(); };
 
 /* ───────── middle ───────── */
 function renderBibleCentre() {
   const b = B(), r = b.ref, rows = b.rows;
-  $('media').hidden = false; $('foot').hidden = true;
+  $('media').hidden = false; $('foot').hidden = true; if (state.bibleNew) renderMediaStrip();
   $('slides').className = 'reader';
   const short = id => id === 'none' ? 'None' : (allBibles().find(x => x.id === id) || { short: '?' }).short;
   const table = b.fold ? html`<div class="bi-tr"><span class="cap">Translations</span>${rows.map(x => html`<span class="pill" title="Verse in ${x.verse}, reference in ${x.ref}">${short(x.bible)}</span>`)}<button class="btn sm" data-a="bibleFold">Change</button></div>`
@@ -2271,6 +2727,7 @@ function renderBibleCentre() {
         <button class="iconbtn" data-a="bibleRowDel:${n}" title="Take this translation off" ${{ disabled: rows.length === 1 }}>${I.x}</button></div>`)}
       <div class="bi-rowf">${rows.length < 4 ? html`<button class="btn sm" data-a="bibleRowAdd">${I.plus} Another translation</button>` : html`<span class="sub">Four is the most</span>`}<button class="btn sm" data-a="biblesSheet">Manage Bibles…</button><span class="sp"></span><button class="btn sm primary" data-a="bibleFold">Done</button></div></div>`;
   const pl = state.src.type === 'pl' ? playlist() : DOC.playlists[0];
+  if (state.bibleNew && b.optsOpen && boInPlace()) { put('slides', bibleNewHead(pl), boPage()); fitAll($('boBody')); if (b.optsOpen === 'layout') blWire($('boBody')); return; }
   if (state.bibleNew) { put('slides', bibleNewHead(pl), html`<div id="bBody"></div>`); return renderBibleBody(); }
   put('slides', html`<div class="reader-h bi-head"><div class="bi-look"><input class="field" id="bRef" data-i="bref" placeholder="John 3:16-18 · Пс 22 · or words to search" value="${refTitle(r, bibleIn(readLang()))}" autocomplete="off" spellcheck="false"><div class="bi-hint" id="bHint" hidden></div></div>
       ${b.lists ? '' : html`<button class="btn" data-a="bibleLists" title="Bring the book, chapter and verse lists back">Books</button>`}<button class="btn sq" data-a="bibleGrow:-1" title="A verse longer at the start">‹</button><button class="btn sq" data-a="bibleGrow:1" title="A verse longer at the end">›</button>
@@ -2279,7 +2736,9 @@ function renderBibleCentre() {
     ${table}<div id="bBody"></div>`);
   renderBibleBody();
 }
-function renderBibleBody(search) { drawBibleBody(search); const b = $('bBody'); if (b) fitAll(b); }
+function renderBibleBody(search) { drawBibleBody(search); const b = $('bBody'); if (b) fitAll(b);
+  // the page and the slides open on the passage: on first sight, and when Page and Slides are switched (it opened at the chapter's top)
+  const r = B().ref, key = `${B().view}|${r.book}|${r.chapter}|${r.from}|${state.mode}`; if (b && !search && state.bibleAt !== key) { state.bibleAt = key; requestAnimationFrame(() => { const el = b.querySelector('.cued') || b.querySelector('.inrange'); if (el) el.scrollIntoView({ block: 'center' }); }); } }
 function drawBibleBody(search) {
   const b = B(), r = b.ref, d = bibleDeck(), lang = readLang(), avail = b.rows.filter(x => x.bible !== 'none' && BIBLE_DATA.text[x.bible]).sort((x, y) => (bibleLang(y.bible) === lang) - (bibleLang(x.bible) === lang)), first = avail[0], second = avail[1];      // the language read first
   const body = $('bBody'); if (!body) return;
@@ -2305,7 +2764,7 @@ function drawBibleBody(search) {
 }
 A.bibleOpen = ([book, ch, from, to]) => { const vs = chapterVerses(book, +ch); lookUp({ book, chapter: +ch, from: +from, to: Math.min(+to, vs[vs.length - 1]) }); };
 A.bibleFold = () => { B().fold = !B().fold; render(); };
-A.bibleView = ([v]) => { B().view = v; render(); };
+A.bibleView = ([v]) => { B().view = v; B().optsOpen = null; render(); };
 A.bibleGrow = ([d]) => { const r = B().ref, vs = chapterVerses(r.book, r.chapter); if (+d < 0 && r.from > vs[0]) r.from--; if (+d > 0 && r.to < vs[vs.length - 1]) r.to++; render(); };
 C.bibleRow = (v, [n, prop]) => { B().rows[+n][prop] = v; render(); };
 A.bibleRowAdd = () => { const used = B().rows.map(r => r.bible), next = ['web', 'bsb', 'kjv', 'syn'].find(x => !used.includes(x)) || 'none'; B().rows.push({ bible: next, verse: 'verse2', ref: 'none' }); render(); };
@@ -2322,6 +2781,8 @@ M.bibleAdd = () => { const front = state.src.type === 'pl' ? playlist() : DOC.pl
 // The field follows what is typed a moment after typing stops; nothing goes on screen until a verse is clicked.
 let brefTimer;
 function typedRef(text) {
+  { const pg = document.querySelector('#slides .bo-page');      // typing leaves Slide Options at once, the field and what was typed kept (the owner, 11 December: "so if they need to lockin realquick they can")
+    if (pg) { B().optsOpen = null; state.bibleAt = null; const d = document.createElement('div'); d.id = 'bBody'; pg.replaceWith(d); const k = document.querySelector('.bn-moreb'); if (k) { k.classList.remove('onkey'); k.setAttribute('aria-pressed', 'false'); } renderBibleBody(); } }
   clearTimeout(brefTimer); noteTyped(text);
   const hint = $('bHint'), hints = bookHints(text), ref = parseRef(text);
   B().hint = hints;
@@ -2341,6 +2802,43 @@ A.bibleHint = ([n]) => { const h = B().hint[+n], f = $('bRef'); f.value = h.name
    A choice that can't apply is greyed and says why. One click on a verse always shows it. */
 const BN_PLACE = ['On top', 'Below', 'Third', 'Fourth'];
 const bnBox = n => ({ verse: n ? 'verse2' : 'verse1', ref: n ? 'ref2' : 'ref1' });
+/* Slide Options as one window (the owner, 11 December: "maybe make it a popup? or something easier to navigate and quickly
+   do what you need"). It was a menu with three more menus inside it. Now every choice is a key in plain sight, one click
+   each, and the slides beside them change as a key is pressed. Nothing to confirm: Done only closes it. */
+const BO_REF = [['every', 'Each verse', 'Each slide names its own verses: John 3:16, then John 3:17'], ['passage-every', 'Whole passage', 'Each slide names the whole passage: John 3:16-18'], ['last', 'Last slide', 'Only the last slide names the passage'], ['none', 'None', 'No reference on the slides']];
+function boBody(page) { if (B().opts.per !== 'verse') A.boSet(['per', 'verse']);      // a slide is one verse here: the whole passage on one slide is no longer offered (the owner, 11 December)
+  const b = B(), o = b.opts, r = b.ref, per = o.per === 'verse', none = o.refAt === 'none', sl = passageSlides(r), ctx = { kind: 'bible', theme: o.theme }, use = langsInUse(), set = DOC.settings.bibleLang || 'auto';
+  const key = (on, act, t, hint, off) => html`<button class="bo-key ${on ? 'on' : ''}" data-a="${act}" aria-pressed="${!!on}" ${{ disabled: !!off, title: hint || null }}><i class="lamp"></i><b>${t}</b></button>`;
+  // Two kinds of control, drawn apart (the owner, 11 December: a choice and an on/off key "look identical with slightly different
+  // functions"). One of several: a joined strip, the chosen part raised, as Page | Slides is. On or off: a key of its own with a lamp.
+  const strip = (list, now, act, label) => html`<div class="seg np-seg bo-seg" role="radiogroup" aria-label="${label}">${list.map(([v, t, h, off]) => html`<button class="${now === v ? 'on' : ''}" role="radio" aria-checked="${now === v}" data-a="${act}${v}" ${{ disabled: !!off, title: h || null }}>${t}</button>`)}</div>`;
+  return html`<div class="bo-grid"><div class="bo-rows">
+      <span class="cap">Reference</span>${strip(BO_REF, o.refAt, 'boSet:refAt,', 'Reference')}
+      <span class="cap">Also show</span><div class="bo-keys two">${key(!!o.numbers, 'boFlip:numbers', 'Verse numbers', 'Put each verse’s number before its words')}${key(!!o.name && !none, 'boFlip:name', 'Bible’s name', none ? 'It follows the reference, which isn’t shown' : 'Put the Bible’s short name after the reference: John 3:16 KJV', none)}</div>
+      <span class="cap">Theme</span><div class="bo-line"><select class="sel" data-c="boTheme" aria-label="Theme">${options(DOC.themes.map(t => [t.id, t.id === DOC.mainTheme ? `${t.name} (the main theme)` : t.name]), bnTheme().id)}</select><button class="bo-key plain" data-a="bnBoxes:back" title="Which of the theme’s layouts draws the slides, and which Bible goes in each box"><b>Layout…</b></button></div>
+      <i class="bo-rule"></i><i class="bo-rule"></i>
+      <span class="cap">Read the page in</span>${strip([['auto', 'Auto', `Follows what you type and the Bibles in use: ${LANG_NAMES[readLang()]} now`], ...['en', 'ru', 'uk'].map(l => [l, LANG_CODES[l], use.includes(l) ? LANG_NAMES[l] : `${LANG_NAMES[l]}: no Bible in use`, !use.includes(l)])], set, 'boLang:', 'Read the page in')}
+    </div>
+    ${page ? html`<div class="bo-all"><span class="cap">${refTitle(r)} · ${sl.length} ${sl.length === 1 ? 'slide' : 'slides'}, as they will show</span><div class="bo-slides">${sl.map(x => thumb(x, ctx))}</div></div>`
+      : html`<div class="bo-prev"><span class="cap">${sl.length > 1 ? 'First slide' : 'The slide'}</span>${thumb(sl[0], ctx)}${sl.length > 1 ? html`<span class="cap">Last of ${sl.length}</span>${thumb(sl[sl.length - 1], ctx)}` : ''}<span class="bo-ref">${refTitle(r)}</span></div>`}</div>`; }
+const boAgain = () => { bnAgain(); if (state.sheet && $('boBody')) { put('boBody', boBody()); fitAll($('boBody')); } };
+/* In place of the popup (the owner, 11 December: "would it be better insted of the popup it would take over the slide/passages
+   screen and use that to display and do the editing?"; a popup blocks the verses just the same). Slide Options and Theme and
+   Layout draw where the page and the slides are, under the same top line, with every slide of the passage beside the keys.
+   ?opts=popup keeps the windows, to compare. */
+const boInPlace = () => !!state.bibleNew && !state.boPopup;
+A.boClose = () => { B().optsOpen = null; state.bibleAt = null; render(); };
+function boPage() { const lay = B().optsOpen === 'layout';
+  return html`<div class="bo-page ${lay ? 'bo-lay' : ''}"><div class="bo-ph"><b>${lay ? 'Theme and Layout' : 'Slide Options'}</b><span class="sp"></span>${lay ? html`<button class="bo-key plain" data-a="bnEditTheme" title="Change the boxes themselves: their place, size, font and colour"><b>Edit This Layout…</b></button><button class="bo-key plain bo-done" data-a="bnOptions:open"><b>Back</b></button>`
+      : html`<button class="bo-key plain bo-done" data-a="boClose" title="Back to the passage"><b>Done</b></button>`}</div>
+    <div id="boBody">${lay ? blBody() : boBody(true)}</div></div>`; }
+A.bnOptions = ([open] = []) => { if (boInPlace()) { const b = B(); b.optsOpen = b.optsOpen === 'options' && !open ? null : 'options'; state.bibleAt = null; return render(); }
+  openSheet({ key: 'bo', title: 'Slide Options', wide: true, cls: 'dk-sheet bo-sheet', body: html`<div id="boBody">${boBody()}</div>`,
+  buttons: [{ t: 'Done', primary: true }] }); };
+A.boSet = ([k, v]) => { B().opts[k] = v; boAgain(); };
+A.boFlip = ([k]) => { B().opts[k] = !B().opts[k]; boAgain(); };
+A.boLang = ([l]) => { DOC.settings.bibleLang = l; render(); if (state.sheet && $('boBody')) put('boBody', boBody()); };
+C.boTheme = v => { const o = B().opts; o.theme = v === DOC.mainTheme ? null : v; o.tpl = null; bnPlace(); boAgain(); };
 function bibleNewHead(pl) {
   // Two calm lines (the owner, 26 November: no "how it shows", "its honestly a mess up there"). The first is for finding and
   // adding: the reference, a verse more at either end, Page or Slides, Add. The second is how it shows, with no box round it
@@ -2352,13 +2850,13 @@ function bibleNewHead(pl) {
   return html`<div class="bn-top"><div class="reader-h bi-head bn-head"><div class="bi-look"><input class="field" id="bRef" data-i="bref" placeholder="John 3:16-18 · Пс 22 · or words to search" value="${refTitle(r, bibleIn(readLang()))}" autocomplete="off" spellcheck="false"><div class="bi-hint" id="bHint" hidden></div></div>
       ${b.lists ? '' : html`<button class="btn" data-a="bibleLists" title="Bring the book, chapter and verse lists back">Books</button>`}
       ${seg([['page', 'Page'], ['slides', 'Slides']], b.view, 'bibleView')}<span class="sp"></span>
-      <button class="btn bn-moreb" data-a="menu:bnMore" title="What each slide shows, the reference, verse numbers, the theme and layout, the page’s language, get Bibles">Slide Options<i class="chev">▾</i></button>
-      <button class="btn primary bn-addb" data-a="bibleAdd:${pl.id}" data-m="bibleAdd" title="Add ${refTitle(r)} to “${pl.name}”, to show again as it looks now. Right-click for another playlist">${I.plus} Add to Playlist</button></div></div>`;
+      <button class="btn bn-moreb ${b.optsOpen ? 'onkey' : ''}" data-a="bnOptions" aria-pressed="${!!b.optsOpen}" title="What each slide shows, the reference, verse numbers, the theme and layout, the page’s language, get Bibles">Slide Options</button>
+      <button class="btn bn-addb" data-a="bibleAdd:${pl.id}" data-m="bibleAdd" title="Add ${refTitle(r)} to “${pl.name}”, to show again as it looks now. Right-click for another playlist">${I.plus} Add to Playlist</button></div></div>`;
 }
 // The Bibles on the slides, beside the passage's title (where the page already named them): the first is on top. A click on
 // one chooses another or takes it off; ⇄ trades the two; + shows one more.
 function bnBibs() { const rows = B().rows, bib = id => allBibles().find(q => q.id === id) || { short: 'None', name: 'None' };
-  return html`<span class="bn-bibs">${rows.map((x, n) => html`${n === 1 ? html`<button class="bn-swap" data-a="bnSwap" title="Swap: ${bib(rows[1].bible).short} goes on top" aria-label="Swap the two Bibles">⇄</button>` : ''}<button class="bn-pick" data-a="menu:bnBible,${n}" title="${BN_PLACE[n]}: ${bib(x.bible).name}. Click to choose another, or take it off" aria-label="The Bible ${BN_PLACE[n].toLowerCase()}"><b>${bib(x.bible).short}</b><i class="chev">▾</i></button>`)}${rows.length < 4 ? html`<button class="bn-swap" data-a="bnAdd" title="Show another translation with ${rows.length > 1 ? 'them' : 'it'}" aria-label="Another Bible">${I.plus}</button>` : ''}</span>`; }
+  return html`<span class="bn-bibs">${rows.map((x, n) => html`${n === 1 ? html`<button class="bn-swap" data-a="bnSwap" title="Swap: ${bib(rows[1].bible).short} goes on top" aria-label="Swap the two Bibles">⇄ Swap</button>` : ''}<button class="bn-pick" data-a="menu:bnBible,${n}" title="${BN_PLACE[n]}: ${bib(x.bible).name}. Click to choose another, or take it off" aria-label="The Bible ${BN_PLACE[n].toLowerCase()}"><b>${bib(x.bible).short}</b><i class="chev">▾</i></button>`)}${rows.length < 4 ? html`<button class="bn-swap bn-addbib" data-a="menu:bnAdd" aria-haspopup="menu" title="Show another Bible beside ${rows.length > 1 ? 'these' : 'this one'}, or get more Bibles for this computer" aria-label="Add a Bible">${I.plus} Add Bible</button>` : html`<button class="bn-swap bn-addbib" data-a="biblesSheet" title="Download more Bibles for this computer">Get Bibles…</button>`}</span>`; }
 // The reference's menu: where it goes, and whether the Bible's name follows it
 M.bnRef = () => { const o = B().opts, per = o.per === 'verse', none = o.refAt === 'none';
   return [{ head: 'The reference' }, ...(per ? [['every', 'On every slide'], ['passage-every', 'The whole passage’s, on every slide'], ['last', 'The whole passage’s, on the last slide'], ['none', 'Not shown']] : [['every', 'Shown'], ['none', 'Not shown']])
@@ -2377,10 +2875,16 @@ C.bnOpt = (v, [k]) => { B().opts[k] = v; bnAgain(); };
 M.bnBible = ([n]) => { const rows = B().rows, me = rows[+n];
   return [{ head: `The Bible ${BN_PLACE[+n].toLowerCase()}` }, ...allBibles().map(q => { const at = rows.findIndex(y => y.bible === q.id);
     return { t: `${q.short} · ${q.name}${at >= 0 && at !== +n ? ` (now ${BN_PLACE[at].toLowerCase()}: they swap)` : ''}`, on: q.id === me.bible, f: () => { if (at >= 0 && at !== +n) rows[at].bible = me.bible; me.bible = q.id; bnAgain(); } }; }),
-    { sep: true }, rows.length > 1 && { t: `Take ${(allBibles().find(q => q.id === me.bible) || {}).short || 'It'} Off`, f: () => { rows.splice(+n, 1); bnAgain(); } }, { t: 'Get Bibles…', f: () => A.biblesSheet() }]; };
+    { sep: true }, rows.length > 1 && { t: `Take ${(allBibles().find(q => q.id === me.bible) || {}).short || 'It'} Off`, f: () => { rows.splice(+n, 1); bnAgain(); } }, { t: 'Get More Bibles…', f: () => A.biblesSheet() }]; };
 A.bnSwap = () => { const r = B().rows; [r[0].bible, r[1].bible] = [r[1].bible, r[0].bible]; bnAgain(); };
-A.bnAdd = () => { const rows = B().rows, used = rows.map(r => r.bible), next = ['web', 'bsb', 'kjv', 'syn'].find(x => !used.includes(x)) || allBibles().map(q => q.id).find(x => !used.includes(x)); if (!next) return refuse('Every Bible on this computer is in use. Get Bibles… has more');
-  rows.push({ bible: next, ...bnBox(rows.length) }); bnAgain(); };      // a Bible added shows at once: it has its boxes
+/* Add Bible answers both things "add a Bible" can mean (the owner, 11 December: "how would people know that pressing on slide
+   options you can add bibles?"): the Bibles on this computer not shown yet, one click to show one, and under them the way to
+   get more. Getting Bibles is no longer inside Slide Options. */
+M.bnAdd = () => { const rows = B().rows, used = rows.map(r => r.bible), free = allBibles().filter(q => !used.includes(q.id));
+  return [{ head: 'Show another Bible' }, ...(free.length ? free.map(q => ({ t: `${q.short} · ${q.name}`, f: () => A.bnAdd([q.id]) })) : [{ t: 'Every Bible on this computer is shown', dim: true, f: () => {} }]),
+    { sep: true }, { head: 'More Bibles' }, { t: 'Get More Bibles…', f: () => A.biblesSheet() }]; };
+A.bnAdd = ([id]) => { const rows = B().rows; if (rows.length >= 4 || rows.some(r => r.bible === id)) return;
+  rows.push({ bible: id, ...bnBox(rows.length) }); bnAgain(); };      // a Bible added shows at once: it has its boxes
 // One click on a verse always shows it: in a whole passage, a verse outside it becomes the passage
 A.bnShow = ([v]) => { const r = B().ref; lookUp({ ...r, from: +v, to: +v }); go('bible', 0); };
 // Theme and Layout (the owner, 26 November: "a popup with the themes, the theme selected for it and linking bible verse and
@@ -2404,26 +2908,32 @@ function bnPlace() { const boxes = bnBoxesOf(bnTpl()), free = new Set(boxes.map(
   B().rows.forEach(r => { for (const part of ['verse', 'ref']) {      // one Bible whole before the next: its verse, then its reference
     const mine = [...free].filter(k => String(k).startsWith(part)), any = [...free].filter(k => !named(k)).map(k => boxes.find(o => o.role === k)).sort((x, y) => (part === 'verse' ? -1 : 1) * (bnArea(x) - bnArea(y))).map(o => o.role);
     const pick = free.has(r[part]) && (String(r[part]).startsWith(part) || !named(r[part])) ? r[part] : mine[0] || any[0] || 'none'; r[part] = pick; free.delete(pick); } }); }
-A.bnBoxes = () => { const th = bnTheme(), own = bnTpls(th), others = th.templates.filter(t => !t.version && !own.includes(t)), tpl = byId(th.templates, B().opts.tpl) || own[0] || th.templates[0], boxes = bnBoxesOf(tpl), parts = bnParts(), rows = B().rows;
+A.bnBoxes = ([back] = []) => { if (back === 'back') state.blBack = true; else if (!state.sheet || state.sheet.key !== 'bnboxes') state.blBack = false;
+  const th = bnTheme(), own = bnTpls(th), others = th.templates.filter(t => !t.version && !own.includes(t)), tpl = byId(th.templates, B().opts.tpl) || own[0] || th.templates[0], boxes = bnBoxesOf(tpl), parts = bnParts(), rows = B().rows;
   const at = role => parts.find(p => rows[p.n][p.part] === role), left = parts.filter(p => !boxes.some(x => x.role === rows[p.n][p.part]));
   const pos = x => { const f = x.frame || { x: 0, y: 0, w: 1920, h: 1080 }; return `left:${f.x / 19.2}%;top:${f.y / 10.8}%;width:${f.w / 19.2}%;height:${f.h / 10.8}%`; };
   const mini = t => html`<span class="bl-mini" style="background:${th.bg || '#000'}">${t.objects.map(x => html`<i class="${x.kind === 'text' ? 'tx' : 'sh'}" style="${pos(x)}"></i>`)}</span>`;
   const tplKey = t => html`<button class="bl-item bl-tpl ${t === tpl ? 'on' : ''}" role="radio" aria-checked="${t === tpl ? 'true' : 'false'}" data-a="bnTpl:${t.id}">${mini(t)}<b>${t.name}</b></button>`;
-  openSheet({ key: 'bnboxes', title: 'Bible slides: theme and layout', wide: true, cls: 'bl', body: html`<div class="bl-grid">
-    <div class="bl-col bl-pick"><span class="cap">1 · Theme</span><div class="bl-list" role="radiogroup" aria-label="Theme">${DOC.themes.map(t => html`<button class="bl-item ${t === th ? 'on' : ''}" role="radio" aria-checked="${t === th ? 'true' : 'false'}" data-a="bnTheme:${t.id}"><i class="led ${t === th ? 'on' : ''}"></i><b>${t.name}</b>${t.id === DOC.mainTheme ? html`<span class="ed-tag">Main</span>` : ''}</button>`)}</div>
-      <span class="cap bl-c2">2 · Layout</span><div class="bl-list" role="radiogroup" aria-label="Layout">${own.map(tplKey)}${own.length ? '' : html`<p class="bl-none">${th.name} has no layout made for the Bible. Any of its layouts can be used:</p>`}
+  const bodyOf = () => html`<div class="bl-grid">
+    <div class="bl-col bl-pick"><span class="cap">Theme</span><div class="bl-list" role="radiogroup" aria-label="Theme">${DOC.themes.map(t => html`<button class="bl-item ${t === th ? 'on' : ''}" role="radio" aria-checked="${t === th ? 'true' : 'false'}" data-a="bnTheme:${t.id}"><b>${t.name}</b>${t.id === DOC.mainTheme ? html`<span class="ed-tag">Main</span>` : ''}</button>`)}</div>
+      <span class="cap bl-c2">Layout</span><div class="bl-list" role="radiogroup" aria-label="Layout">${own.map(tplKey)}${own.length ? '' : html`<p class="bl-none">${th.name} has no layout made for the Bible. Any of its layouts can be used:</p>`}
         ${others.length ? html`${own.length ? html`<span class="bl-sub">Its other layouts</span>` : ''}${others.map(tplKey)}` : ''}</div></div>
-    <div class="bl-col"><span class="cap">3 · What goes in each box</span>
+    <div class="bl-col"><span class="cap">What goes in each box</span>
       <div class="bl-canvas" style="background:${th.bg || '#000'}">${tpl.objects.map(x => x.kind !== 'text' ? html`<i class="bl-shape" style="${pos(x)};background:${x.fill || '#333'};opacity:${x.opacity == null ? 1 : x.opacity}"></i>` : '')}
         ${boxes.map((x, i) => { const now = at(x.role); return html`<span class="bl-box ${now ? 'has' : ''}" style="${pos(x)}" data-box="${i}"><i class="bl-n">${i + 1}</i><span class="bl-in">${now ? now.t : ''}</span></span>`; })}</div>
       <div class="bl-rows">${boxes.length ? boxes.map((x, i) => { const now = at(x.role); return html`<label class="bl-row" data-box="${i}"><i class="bl-n">${i + 1}</i><b>${x.name}</b><select class="sel" data-c="bnBox:${x.role}" aria-label="What goes in ${x.name}">${options([...parts.map(p => [`${p.n},${p.part}`, p.t]), ['', 'Nothing']], now ? `${now.n},${now.part}` : '')}</select></label>`; }) : html`<p class="bl-none">This layout has no box for words. Choose another, or add one in Edit › Themes.</p>`}</div>
-      <p class="bl-say ${left.length ? 'warn' : ''}">${left.length ? `Not on the slide: ${left.map(p => p.t).join(', ')}. This layout has ${boxes.length} ${boxes.length === 1 ? 'box' : 'boxes'} for words.` : boxes.length ? 'Everything has a box.' : ''}</p></div></div>`,
-    note: html`<button class="btn sm" data-a="bnEditTheme" title="Change the boxes themselves: their place, size, font and colour">Edit This Layout…</button>`, buttons: [{ t: 'Done', primary: true }] });
-  // pointing at a line lights its box, and the other way about
-  const sh = $('sheet'); sh.querySelectorAll('[data-box]').forEach(e => { const on = v => sh.querySelectorAll(`[data-box="${e.dataset.box}"]`).forEach(x => x.classList.toggle('hot', v)); e.addEventListener('pointerenter', () => on(true)); e.addEventListener('pointerleave', () => on(false)); e.addEventListener('focusin', () => on(true)); e.addEventListener('focusout', () => on(false)); }); };
+      <p class="bl-say ${left.length ? 'warn' : ''}">${left.length ? `Not on the slide: ${left.map(p => p.t).join(', ')}. This layout has ${boxes.length} ${boxes.length === 1 ? 'box' : 'boxes'} for words.` : boxes.length ? 'Everything has a box.' : ''}</p></div></div>`;
+  if (back === 'body') return bodyOf();
+  if (boInPlace() && state.mode === 'bible') { B().optsOpen = 'layout'; return render(); }
+  openSheet({ key: 'bnboxes', title: 'Theme and Layout', wide: true, cls: 'bl dk-sheet bl2', body: bodyOf(),
+    buttons: [{ t: 'Edit This Layout…', f: () => { A.bnEditTheme(); return false; } }, state.blBack ? { t: 'Back', primary: true, f: () => { A.bnOptions(); return false; } } : { t: 'Done', primary: true }] });
+  blWire($('sheet')); };
+const blBody = () => A.bnBoxes(['body']);
+// pointing at a line lights its box, and the other way about
+function blWire(sh) { if (sh) sh.querySelectorAll('[data-box]').forEach(e => { const on = v => sh.querySelectorAll(`[data-box="${e.dataset.box}"]`).forEach(x => x.classList.toggle('hot', v)); e.addEventListener('pointerenter', () => on(true)); e.addEventListener('pointerleave', () => on(false)); e.addEventListener('focusin', () => on(true)); e.addEventListener('focusout', () => on(false)); }); }
 A.bnTheme = ([id]) => { const o = B().opts; o.theme = id === DOC.mainTheme ? null : id; o.tpl = null; bnPlace(); bnAgain(); A.bnBoxes(); };
 A.bnTpl = ([id]) => { B().opts.tpl = id; bnPlace(); bnAgain(); A.bnBoxes(); };
-A.bnEditTheme = () => { closeSheet(); toast(`${bnTheme().name} › ${bnTpl().name} opens in Edit › Themes`); };
+A.bnEditTheme = () => { if (state.sheet) closeSheet(); toast(`${bnTheme().name} › ${bnTpl().name} opens in Edit › Themes`); };
 // A box takes a Bible's verse or reference; what the box had goes where that came from (or off the slide)
 C.bnBox = (v, [role]) => { const rows = B().rows, was = bnParts().find(p => rows[p.n][p.part] === role);
   if (v) { const [n, part] = v.split(','), old = rows[+n][part]; rows[+n][part] = role; if (was && !(was.n === +n && was.part === part)) rows[was.n][was.part] = bnBoxesOf(bnTpl()).some(x => x.role === old) ? old : 'none'; }
@@ -3649,8 +4159,8 @@ function renderSettings() {
       ${reportsSee()}`))(reportsSet())]; }
   if (sec === 'Phone remote') { const r = rmSet(), on = !!st.remote, addr = `https://${r.name}:${r.port}`, pairs = r.fingerprint.split(':'), changing = !r.password || state.rmChange;
     body = [card('Remote Control', '', html`
-      ${stLine('Turn on Remote Control', onoff(on, 'rmOn'), 'Run the show from another computer, a tablet or a phone on the church’s network: open the address below in its browser and sign in with the password. Each device is remembered until you forget it here.', r.password || on ? '' : 'Set a password first')}
-      ${on ? stLine('Open', html`<span class="st-key mono st-rmaddr">${r.local ? `https://localhost:${r.port}` : addr}</span><button class="btn" data-a="say:Address copied">Copy</button>`, r.local ? 'Only this computer can open it. Phones, tablets and other computers can’t.' : `By address: https://${r.ip}:${r.port}. The browser warns again if the computer’s address changes; the name above doesn’t.`) : ''}
+      ${stLine('Turn on Remote Control', onoff(on, 'rmOn'), r.local ? 'Run the show from a program on this computer, such as the Stream Deck app. Phones, tablets and other computers can’t connect while Who can connect is This Computer Only.' : 'Run the show from another computer, a tablet or a phone on the church’s network: open the address below in its browser and sign in with the password. Each device is remembered until you forget it here.', r.password || on ? '' : 'Set a password first')}
+      ${on ? stLine('Open', html`<span class="st-key mono st-rmaddr">${r.local ? `https://127.0.0.1:${r.port}` : addr}</span><button class="btn" data-a="say:Address copied">Copy</button>`, r.local ? 'Only this computer can open it. Phones, tablets and other computers can’t.' : `By address: https://${r.ip}:${r.port}. The browser warns again if the computer’s address changes; the name above doesn’t.`) : ''}
       ${stLine('Who can connect', html`<button class="btn ${r.local ? '' : 'onkey'}" data-a="rmLocal:0">The Network</button><button class="btn ${r.local ? 'onkey' : ''}" data-a="rmLocal:1">This Computer Only</button>`, r.local ? 'Only programs on this computer, such as the Stream Deck app. For a church whose only remote is a Stream Deck plugged into this computer.' : 'Any phone, tablet or computer on the church’s network, with the password or a pairing code.')}
       <details class="st-fold st-rmmore"><summary>Port and certificate</summary>
         ${stLine('Port', html`<input class="field st-rmport" id="rmPort" value="${r.port}" inputmode="numeric" aria-label="Port"><button class="btn" data-a="rmPort">Use</button>`, 'A port is a number from 1024 to 65535.')}
@@ -4173,7 +4683,7 @@ A.rmPort = () => { const v = (($('rmPort') || {}).value || '').trim(), n = +v;
 A.rmDrop = ([id]) => mutate(() => { const r = rmSet(); r.pages = r.pages.filter(g => String(g.id) !== id); });
 A.rmForget = ([id]) => mutate(() => { const r = rmSet(), d = r.devices.find(x => x.id === id); r.devices = r.devices.filter(x => x.id !== id); if (d) r.pages = r.pages.filter(g => g.name !== d.name); });
 A.rmLocal = ([v]) => { const r = rmSet(), to = v === '1'; if (!!r.local === to) return; const go = () => mutate(() => { r.local = to; if (to) r.pages = []; });
-  if (to && DOC.settings.remote && r.pages.length) return confirmDo('Listen on this computer only?', `${r.pages.length === 1 ? 'The page connected now is' : `The ${r.pages.length} pages connected now are`} disconnected, and a Companion on another computer can’t connect until this is set back.`, 'This Computer Only', go); go(); };
+  if (to && DOC.settings.remote && r.pages.length) return confirmDo('Listen on this computer only?', `${r.pages.length === 1 ? 'The device connected now is' : `The ${r.pages.length} devices connected now are`} disconnected, and a Companion on another computer can’t connect until this is set back.`, 'This Computer Only', go); go(); };
 A.rmForgetAll = () => mutate(() => { const r = rmSet(); r.devices = []; r.pages = []; });
 A.rmNewCert = () => toast('A new certificate and key: devices see a new fingerprint and a warning again.');
 
@@ -4551,7 +5061,7 @@ function scrCardsHTML(top) {
     <div class="sc1-meta"><div class="sc1-t"><i class="sc-chip" style="background:${x.tint}"></i><b>${x.name}</b><span class="sp"></span>${onoff(x.on, `scrOn:${x.id}`)}</div>
       <span class="sc-st ${s.tone}"><i></i><span>${s.t}</span></span><span class="sc1-what">${purposeName(purposeOf(x))}${purposeDiff(x).length ? html` <i class="sc-chg" title="Fine-tune has changed it: ${purposeDiff(x).join(', ')}">changed</i>` : ''} · ${destName(x)}</span>${DOC.settings.scrDetails ? html`<span class="sc1-tech">${scrTech(x).map(l => html`<span>${l}</span>`)}</span>` : ''}${s.fix ? html`<button class="btn sm sc-fix" data-a="${s.fix[1]}">${s.fix[0].startsWith('Take it') ? 'Take it' : s.fix[0]}</button>` : ''}</div></div>`; };
   return html`${top}<div class="sc1-allsw"><span class="sub">All audience screens</span>${onoff(state.audience, 'out:audience')}<span class="sub">All stage screens</span>${onoff(state.stage, 'out:stage')}<span class="sp"></span><span class="sub" title="A technical line on every card: the output in full, its format and keyer, see-through or key, theme, layers, edges">Details</span>${onoff(DOC.settings.scrDetails, 'scrDetails')}</div>
-    <div class="sc1-grid">${order().map(card)}<button class="sc1-add" data-a="scrAddAsk"><span>${I.plus}</span><b>Add a screen</b><span class="sub">Choose what it is for and where it goes</span></button></div>`;
+    <div class="sc1-grid">${order().map(card)}<button class="sc1-add" data-a="scrAddAsk"><span>${I.plus}</span><b>Add a screen</b><span class="sub">Choose what it is for and where it goes</span></button></div>${state.bdOld ? '' : backdropCard()}`;
 }
 A.scrFine = (_, el, ev) => { if (ev) ev.preventDefault(); state.scrFine = !state.scrFine; render(); };
 A.scrAddAsk = () => A.scrAdd(['Audience']);      // what it is for (stage included) is the setup's first question
@@ -4997,7 +5507,16 @@ function dropFor(el, e = {}) {      // what dropping here would do, or null
   if (k === 'track' && over && over.kind === 'track' && over.args[0] === dragging.args[0] && over.el !== dragging.el) return { el: over.el, what: 'moveTrack', to: +over.args[1], after: farHalf(over.el, e) };
   if (k === 'song' && src) { const [type, id] = src.dataset.a.slice(4).split(','); if (type === 'pl' || (type === 'lib' && id !== 'all')) return { el: src, what: 'songTo', type, id }; }
   if (k === 'media') {
-    if (over && over.kind === 'slide' && deckByKey(over.args[0]).song) return { el: over.el, what: 'mediaOnSlide', key: over.args[0], s: +over.args[1] };
+    // Onto a song (the owner, 11 December: "i should be able to drag any media in media bin into a slide/song and it should add it as
+    // a slide or should be able to place it anywyere in the song"). Near a slide's edge it goes in as a slide of its own, there: a
+    // line shows the place, as when a slide is moved. On a slide's middle it goes behind that slide's words, as before. In the
+    // room after the last slide it becomes the last slide.
+    if (over && over.kind === 'slide' && deckByKey(over.args[0]).song) { const r = over.el.getBoundingClientRect(), across = over.el.classList.contains('slide'), f = across ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height;
+      return f < .3 || f > .7 ? { el: over.el, what: 'mediaSlideAt', key: over.args[0], s: +over.args[1], after: f > .5, across } : { el: over.el, what: 'mediaOnSlide', key: over.args[0], s: +over.args[1] }; }
+    { const room = !over && el.closest('#slides .grid, #slides .sh-list, #slides .sh-tbl'), tiles = room ? [...room.querySelectorAll('[data-drag^="slide:"]')] : []; let best = null, bd = Infinity;      // between two slides, or past the last: the nearest slide and the side of it the pointer is on decide
+      for (const c of tiles) { const r = c.getBoundingClientRect(), dist = Math.hypot((e.clientX || 0) - (r.left + r.width / 2), ((e.clientY || 0) - (r.top + r.height / 2)) * (c.classList.contains('slide') ? 3 : 1)); if (dist < bd) { bd = dist; best = c; } }
+      const bo = best && dragOf(best);
+      if (bo && deckByKey(bo.args[0]).song) { const across = best.classList.contains('slide'); return { el: best, what: 'mediaSlideAt', key: bo.args[0], s: +bo.args[1], after: farHalf(best, e, across), across }; } }
     if (over && over.kind === 'item') return { el: over.el, what: 'mediaAfterItem', to: over.args[0] };
     if (slot) return { el: slot, what: 'mediaInSlot', id: slot.dataset.a.split(':')[1] };
     if (bar) { const d = deckByKey(bar.id.slice(5)); if (d && d.song) return { el: bar, what: 'mediaAsSlide', key: d.key }; }
@@ -5052,6 +5571,8 @@ document.addEventListener('drop', e => {
       else { const l = byId(DOC.libraries, t.id); ids.forEach(id => { if (!l.songs.includes(id)) l.songs.push(id); }); toast(ids.length > 1 ? `Added ${ids.length} songs to ${l.name}.` : `Added ${songById(ids[0]).title} to ${l.name}.`); }
       state.songPick = []; }
     if (t.what === 'mediaOnSlide') targets(t.key, t.s).forEach(i => { deckByKey(t.key).song.slides[i].media = d.args[0]; });
+    if (t.what === 'mediaSlideAt') { const m = mediaById(d.args[0]), sl = deckByKey(t.key).song.slides, by = sl[t.s], ns = slide(by.group, '', '', { media: m.id, label: mediaLabel(m), objects: [] });      // it joins the group of the slide it lands beside, so an arrangement sings it there
+      sl.splice(t.s + (t.after ? 1 : 0), 0, ns); state.picked = { deck: null, set: [] }; state.flash = ns.id; setTimeout(() => { if (state.flash === ns.id) { state.flash = null; render(); } }, 1400); }
     if (t.what === 'mediaAfterItem') { const items = playlist().items; items.splice(items.indexOf(byId(items, t.to)) + 1, 0, { id: newId('it'), kind: 'media', media: d.args[0] }); }
     if (t.what === 'mediaInSlot') { const it = byId(playlist().items, t.id); it.kind = 'media'; it.media = d.args[0]; delete it.song; }
     if (t.what === 'mediaAsSlide') { const m = mediaById(d.args[0]); deckByKey(t.key).song.slides.push(slide('', '', '', { media: m.id, label: m.name, objects: [] })); }
@@ -7333,6 +7854,9 @@ function remoteTimes() {
     if (v.loop && endsAt > startsAt && pos >= endsAt) pos = startsAt + (pos - startsAt) % (endsAt - startsAt);
     Object.assign(state.video, { playing: !!v.playing, pos: Math.min(endsAt ?? Infinity, Math.max(startsAt, pos)),
       loop: !!v.loop, mute: !!v.mute, startsAt, endsAt, trimmed, endAction: v.end_action });
+    // The design draws the points on the media item itself: the groove's hatching (in, out) and the handle's “Then …” (end)
+    const on = state.mediaOn && mediaById(state.mediaOn);
+    if (on && on.video) { if (length != null) on.length = length; on.in = trimmed ? startsAt : 0; on.out = trimmed && endsAt != null && length != null && endsAt < length - 0.001 ? endsAt : 0; on.end = ['stop', 'clear', 'loop', 'next'].includes(v.end_action) ? v.end_action : null; }
     DOC.settings.sound.video.level = v.volume ?? 100;
   } else {
     Object.assign(state.video, { startsAt: null, endsAt: null, trimmed: false, endAction: null });
@@ -7378,6 +7902,8 @@ function remoteSliders() { if (remoteSliders.done) return; remoteSliders.done = 
     paintClock();
     settle('vseek', () => { if (item && item === state.mediaOn) remoteSend(['video', 'seek', String(+v)]); });
   };
+  const soundLevel = TYPED.soundLevel;
+  TYPED.soundLevel = (v, el) => { if (!REMOTE.on) return soundLevel(v, el); renderRight(); refuse('The volume videos play at is set at the computer for now.'); };      // the app has no command for it yet; the slider goes back
   TYPED.volume = (v, el) => { volume(v, el); if (REMOTE.on) settle('volume', () => remoteSend(['audio', 'volume', String(Math.round(+v))])); };
   C.crossfade = v => REMOTE.on ? remoteSend(['audio', 'crossfade', String(+v)]) : cross(v); }
 
@@ -7468,16 +7994,25 @@ remoteWrapA('timer', (orig, [what, id]) => { const t = byId(DOC.timers, id); if 
 remoteWrapA('message', (orig, [id]) => { const m = byId(DOC.messages, id); if (m) remoteSend(state.message === id ? ['message', 'hide'] : ['message', 'show', m.name]); });
 remoteWrapA('prop', (orig, [id]) => { const p = byId(DOC.props, id); if (p) remoteSend(['prop', state.propsOn.includes(id) ? 'hide' : 'show', p.name]); });
 remoteWrapA('macro', (orig, [id]) => { const m = byId(DOC.macros, id); if (m) remoteSend(['macro', 'run', m.name]); });
+const REMOTE_JUMP = { fwd: 10, fwd1: 1, back1: -1, back10: -10 };      // the handle's jumps, kept between the video's points
 remoteWrapA('video', (orig, [what]) => { const v = state.video;
   if (what === 'mute' && typeof state.ndiMuted === 'boolean') return remoteSend(['video', 'mute', state.ndiMuted ? 'off' : 'on']);
-  remoteSend(what === 'play' ? ['video', v.playing ? 'pause' : 'play'] : what === 'restart' ? ['video', 'restart'] : what === 'fwd' ? ['video', 'seek', Math.min(v.endsAt ?? videoOn()?.length ?? Infinity, v.pos + 10)] : what === 'loop' || what === 'mute' ? ['video', what, v[what] ? 'off' : 'on'] : ['video', what]); });
-remoteWrapA('stageMsg', () => refuse('Stage messages come to the remote page with the next step. Use the computer for now.'));
+  remoteSend(what === 'play' ? ['video', v.playing ? 'pause' : 'play'] : what === 'restart' ? ['video', 'restart'] : REMOTE_JUMP[what] ? ['video', 'seek', String(Math.max(v.startsAt ?? 0, Math.min(v.endsAt ?? videoOn()?.length ?? Infinity, v.pos + REMOTE_JUMP[what])))] : what === 'loop' || what === 'mute' ? ['video', what, v[what] ? 'off' : 'on'] : ['video', what]); });
+// The video handle's deeper rows: what happens at the end, and its start and end points, are the app's own commands
+remoteWrapA('vidEnd', (orig, [e]) => remoteSend(['video', 'end', e]));
+remoteWrapA('vidMark', (orig, [w]) => w === 'in' ? remoteSend(['video', 'starts-at', 'here']) : w === 'out' ? remoteSend(['video', 'ends-at', 'here']) : remoteSend(['video', 'starts-at', 'reset']).then(() => remoteSend(['video', 'ends-at', 'reset'])));
+// The Messages plate's own message: for the stage (the app's `stage message`), or typed for the screens (its quick message)
+remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') return remoteSend(['stage', 'message', 'clear']); if (!text) return refuse('Type the message first.'); remoteSend(['stage', 'message', text]); });
+remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') return remoteSend(['message', 'hide']); if (!text) return refuse('Type the message first.'); remoteSend(['message', 'show', '--text', text]); });
+remoteWrapA('addInput', () => refuse('Video inputs are added at the computer for now.'));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
 for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'newSong', 'importSheet', 'audioNew', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
+// The backdrop is set at the computer (the app keeps its command from pages: it can name a file on the computer), and a folder is imported there
+for (const name of ['bdSet', 'bdClear', 'bdChoose', 'bdFile', 'bdFit', 'bdKeep']) remoteWrapA(name, () => refuse('The backdrop is set at the computer for now: Settings › Screens.'));
+remoteWrapA('importFolder', () => refuse('Importing a folder of songs is done at the computer for now.'));
 remoteWrapA('addMedia', () => refuse('Adding pictures and videos from here comes with the next step. Add them at the computer for now.'));
 remoteWrapA('sampleBackgrounds', () => refuse('The sample backgrounds are added at the computer for now: the media bin’s list, Add the Sample Backgrounds.'));
 // A message shown once: the app keeps it as "Quick message"
-remoteWrapA('messageOnce', () => ask('Show a message', 'Words', '', v => remoteSend(['message', 'show', '--text', v]), { placeholder: 'The car with the lights on, please', ok: 'Show' }));
 remoteWrapA('continuous', () => remoteSend(['continuous', DOC.settings.continuous ? 'off' : 'on']));
 remoteWrapA('notesOpen', orig => { const closing = state.notesOpen; orig([]); if (closing) remoteSend(['notices', 'seen'], true); });
 remoteWrapA('notesClear', () => remoteSend(['notices', 'clear']));
@@ -7544,7 +8079,11 @@ class FixtureSocket extends EventTarget {
       this.emit(JSON.stringify(first ? (es ? first.snapshotSpanish : first.snapshot) : es && F.snapshotSpanish ? F.snapshotSpanish : F.snapshot)); if (m.preview) this.picture(); return; }
     if (m.type !== 'command') return;
     const a = m.args, reply = r => this.emit(JSON.stringify({ type: 'reply', id: m.id, reply: r }));
-    if (a[0] === 'audio' && AU.snapshotAudio) { const then = (r, change) => { reply(r.reply); if (change) this.emit(JSON.stringify(AU[change])); };
+    // The app publishes its state right after a command, so a change often reaches the page before the command's reply
+    // (dev.31). ?changefirst=1 plays them in that order; the page must behave the same either way, since it draws from
+    // changes alone and a reply only answers the question asked.
+    const changeFirst = new URLSearchParams(location.search).get('changefirst') === '1';
+    if (a[0] === 'audio' && AU.snapshotAudio) { const then = (r, change) => { if (change && changeFirst) this.emit(JSON.stringify(AU[change])); reply(r.reply); if (change && !changeFirst) this.emit(JSON.stringify(AU[change])); };
       if (a.length === 1) return then(AU.replyAudioList);
       if (a[1] === 'loop' && a[2] === 'on') return then(AU.replyLoopOn, 'changeAfterLoopOn');
       if (a[1] === 'seek') return a[2] === '+15' ? then(AU.replySeekPlus15, 'changeAfterSeek') : +a[2] > 40 ? then(AU.replySeekPastEnd) : reply({ ok: true, text: 'Done.' });
@@ -7575,6 +8114,10 @@ document.addEventListener('error', e => { if (e.target && e.target.matches && e.
 'use strict';
 
 /* ───────── clicks and menus ───────── */
+// A card that opens on a click opens from the keyboard too: Enter or Space while it has the focus (not while a key or field inside it has)
+document.addEventListener('keydown', e => { const c = e.target; if ((e.key === 'Enter' || e.key === ' ') && c.matches && c.matches('[role="button"][data-a]') && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); const a = c.dataset.a; act(a, c, e); flushRender(); const again = document.querySelector(`[role="button"][data-a="${a}"]`); if (again) again.focus(); } }, true);
+// Enter in a field marked data-enter does that field's main action (the stage message: show it)
+document.addEventListener('keydown', e => { const f = e.target.closest && e.target.closest('input[data-enter]'); if (f && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); act(f.dataset.enter, f, e); flushRender(); } });
 document.addEventListener('click', e => {
   if (e.target.closest && e.target.closest('.renaming')) return;      // a click inside a name being retyped places the caret, nothing else
   const el = e.target.closest('[data-a]'), inMenu = e.target.closest('#menu');
@@ -7608,11 +8151,12 @@ const TYPED = {
   find: () => renderFind(),
   filter: (v, el) => { state.filter = v; renderShowLeft(); const f = document.querySelector('[data-i="filter"]'); f.focus(); f.setSelectionRange(v.length, v.length); },
   size: v => { DOC.settings.size = +v; document.documentElement.style.setProperty('--tile', v + 'px'); },
-  vseek: v => { const r = rowVideo(); if (r) r.v.pos = +v; syncVideo(); paintClock(); },
+  vseek: v => { const r = rowVideo(); if (r) r.v.pos = +v; syncVideo(); paintClock(); const e = $('vSeek'); if (e && r) e.style.setProperty('--p', (r.m.length ? +v / r.m.length * 100 : 0) + '%'); },
   volume: v => { const a = state.audio; a.volume = +v; if (+v > 0) a.muted = false; syncAudio(); document.querySelectorAll('[data-i="volume"]').forEach(e => { e.style.setProperty('--p', v + '%'); if (e !== document.activeElement) e.value = v; }); for (const id of ['aVol', 'soundPctM']) if ($(id)) $(id).textContent = v + '%'; },
-  soundLevel: v => { DOC.settings.sound.video.level = +v; const e = document.querySelector('[data-i="soundLevel"]'); if (e) e.style.setProperty('--p', v + '%'); if ($('soundPct')) $('soundPct').textContent = v + '%'; syncVideo(); },
+  soundLevel: v => { DOC.settings.sound.video.level = +v; document.querySelectorAll('[data-i="soundLevel"]').forEach(e => e.style.setProperty('--p', v + '%')); if ($('soundPct')) $('soundPct').textContent = v + '%'; syncVideo(); },
   seek: v => { const a = state.audio; a.pos = +v; syncAudio(); paintAudio(); },
   bref: v => typedRef(v),
+  bdFind: v => bdFind(v),
   biblesFilter: v => { put('biblesList', biblesList(v)); }, bbFind: v => { bbState().q = v; bbDraw(); },
   fontFind: v => { put('fontList', fontRows(v)); },
   timelyCode: v => { const b = $('timelyGo'), t = timelySt(); if (b) b.disabled = !(timelyFits(v) && !t.pairing && !t.wait); },      // Connect is greyed until what is typed is as long as a pairing code
@@ -7683,6 +8227,8 @@ document.addEventListener('keydown', e => {
   // The show's keys go by their place on the keyboard, not the letter it types, so they work with any layout (C is the chorus
   // with a Russian layout too, where it types "с"); typing a reference in Bible still takes the letter typed.
   const pk = /^Key[A-Z]$/.test(e.code || '') ? e.code.slice(3).toLowerCase() : e.code === 'Slash' ? '/' : /^Digit[0-9]$/.test(e.code || '') ? e.code.slice(5) : k;
+  // Command-N opens New Presentation, wherever the keyboard is not in a field (the app's rule). A browser keeps Command-N for its own new window, so in a browser tab this page never hears it: there Control-N does it, and the New key over the list
+  if (cmd && pk === 'n' && !e.shiftKey && !e.altKey && !state.sheet && !state.menu && state.mode !== 'settings' && !(el.matches && el.matches('input, textarea, select, [contenteditable]'))) { e.preventDefault(); return A.newSong(); }
   if (state.menu) {       // a menu is open: the arrows move in it, Enter chooses, Esc closes
     const items = [...document.querySelectorAll('#menu .ui-mi:not(.dim)')], at = items.indexOf(document.activeElement);
     if (k === 'Escape') { e.preventDefault(); return closeMenu(); }
@@ -7716,6 +8262,7 @@ document.addEventListener('keydown', e => {
   if (el.matches && el.matches('input:not([type=range]), textarea, select')) { if (k === 'Enter' && state.sheet && el.tagName === 'INPUT') { const b = $('sheet').querySelector('.btn.primary'); if (b) b.click(); } return; }
   if (state.sheet) { if (k === 'Escape') closeSheet(); else if (k === 'Enter' && $('sheet').querySelector('.ui-choice.on:not([disabled])')) { e.preventDefault(); $('sheet').querySelector('.ui-choice.on').click(); } return; }      // Enter takes the choice ringed
   if (k === 'Escape' && state.notesOpen) { e.preventDefault(); return A.notesOpen(); }      // Escape closes the list of notices, and clears nothing
+  if (state.mode === 'bible' && k === 'Escape' && state.bible.optsOpen && !state.sheet && !state.menu) { e.preventDefault(); return A.boClose(); }      // Escape leaves Slide Options, as it leaves a window
   if (k === 'Escape' && state.mode === 'show' && state.srcMenu) { e.preventDefault(); state.srcMenu = false; return renderShowLeft(); }      // Escape closes the chooser; it never clears the screens then
   if (k === 'Escape' && state.mode === 'edit' && state.reflow) { e.preventDefault(); state.reflow = false; return render(); }      // and the words editor
   if (cmd && !e.altKey && cmdKey(e.code, e.shiftKey)) return e.preventDefault();
@@ -7809,7 +8356,7 @@ let chordTimer = 0;
 function startChord(kind) { endChord(); state.chord = { kind }; document.body.classList.add('chord-' + kind); chordTimer = setTimeout(endChord, 4000); }
 function endChord() { clearTimeout(chordTimer); state.chord = null; document.body.classList.remove('chord-tab', 'chord-media'); }
 function chordPick(n) {       // after Option-1…7 or Option-M, a number does that thing: start a timer, show a message, run a macro, show a picture
-  const kind = state.chord.kind, sel = kind === 'media' ? '#media .clip' : { Timers: '[data-a^="timer:run"]', Messages: '.card [data-a^="message:"]', Props: '.card [data-a^="prop:"]', Macros: '.lv-run', Stage: '.lv-lay', Audio: '[data-a^="audio:track"]', VoxLive: '.card [data-a^="vox:"]' }[state.tab];
+  const kind = state.chord.kind, sel = kind === 'media' ? '#media .clip[data-drag]' : { Timers: '[data-a^="timer:run"]', Messages: '.card [data-a^="message:"]', Props: '.card [data-a^="prop:"]', Macros: '.lv-run', Stage: '.lv-lay', Audio: '[data-a^="audio:track"]', VoxLive: '.card [data-a^="vox:"]' }[state.tab];
   const el = sel && [...document.querySelectorAll(kind === 'media' ? sel : '#tabbody ' + sel)][n - 1];
   if (el) el.click(); startChord(kind);
 }
@@ -7820,7 +8367,7 @@ function cmdKey(code, shift) {
   if (shift) switch (code) {
     case 'Digit1': A.out(['audience']); return true;
     case 'Digit2': A.out(['stage']); return true;
-    case 'KeyM': if (state.mode === 'show' || state.mode === 'bible') { state.mediaHidden = false; render(); startChord('media'); } return true;
+    case 'KeyM': if (state.mode === 'show' || state.mode === 'bible') { if (state.mode === 'bible' && state.bibleNew) state.bible.mediaShown = true; else state.mediaHidden = false; render(); startChord('media'); } return true;
     default: return false;
   }
   switch (code) {
@@ -7861,13 +8408,14 @@ A.showKeys = () => { DOC.settings.showKeys = !DOC.settings.showKeys; render(); i
 const QH_HINTS = {
   find: 'Find a song, a line of its words, or a Bible verse. Press / to start typing.',
   openItem: 'Open this item. Its slides show in the middle; nothing changes on screen.',
+  inputPick: 'Use this video input.', inFold: 'Show or hide what is known about this input’s feed.', inMute: 'Turn this input’s sound on or off.', addInput: 'Add a live video input from the network.',
   go: 'Put this slide on screen.', goAt: 'Put this slide on screen.',
   media: 'Show this picture or video on the media layer, behind the words.',
   fillSlot: 'Choose what goes in this empty place in the playlist.',
-  playMp: 'Play this media playlist’s items one after another, on the media layer.',
+  mediaKind: 'How pictures and videos go on screen.', playMp: 'Play this media playlist’s items one after another, on the media layer.',
   'trans:Cut': 'Change slides at once, with no fade.', 'trans:Dissolve': 'Fade from one slide to the next.', trans: 'How one slide changes to the next.',
   monitor: 'Which screens this preview shows: the audience’s or the stage’s.',
-  'timer:run': 'Start this timer, or stop it.', 'timer:reset': 'Put this timer back to its full time.', timer: 'This timer’s controls.',
+  'timer:run': 'Start this timer, or stop it.', 'timer:reset': 'Put this timer back to its full time.', timer: 'This timer’s controls.', timerOpen: 'This timer. Click to open its settings under it; click again to fold them away.', timerSet: 'Change this timer. It is kept as you type.', timerClock: 'Choose the time with keys, an hour or five minutes at a step.', timerPad: 'Step the time. It is kept at once.', timerKind: 'How this timer counts: down from a length, down to a time of day, or up.', timerOver: 'Go on counting past the end, so a running-over shows.',
   tab: 'Show this list in the right column.', mode: 'Go to this part of SoftPresenter.', 'mode:settings': 'Open Settings.',
   clear: 'Take this layer off the screens.', 'clear:all': 'Take everything off the screens.',
   bibleSide: 'What the left column shows: the books, the passages shown before, or nothing.',
@@ -7899,7 +8447,7 @@ const QH_HINTS = {
   rmDrop: 'Close this device’s connection. It stays remembered.', rmForget: 'Forget this device. It signs in, or pairs, again.', rmForgetAll: 'Forget every device.',
   deckPair: 'Show a one-time code to pair a Stream Deck or Companion.', quickHelp: 'Quick Help: switch it on, then point at anything to see what it does. For every key, press ?',
   keysSheet: 'The list of every key.', sheetClose: 'Close this window.', sheetBtn: null,
-  messageOnce: 'Type words to show once, without keeping them as a message.', message: 'Show this message on the screens, or take it off.',
+  lvPick: 'Choose one. The one in use is ticked.', propOpen: 'Open or close this prop’s settings.', propSet: 'Change this prop. It is kept as you leave the field.', propClears: 'Whether the prop goes away by itself after some seconds.', propPic: 'Make the prop from a picture, without the editor.', macroName: 'This macro’s name.', macroColour: 'This macro’s colour.', propEdit: 'Open this prop in the editor, where it is drawn like a slide.', audioRename: 'Type a new name where the name stands.', audioName: 'The name. Enter keeps it; Escape leaves it as it was.', vidFold: 'Show or put away the deeper control of the video.', vidEnd: 'What the video does when it ends.', vidMark: 'Start or end the video at the place it is at now, every time it plays.', msgTo: 'Where the typed message goes: the audience screens, or the stage. A lit lamp means one is up there.', messageQuick: 'Show what is typed in the field on the screens, or take it off.', messageOpen: 'Open or close this message’s settings.', messageSet: 'Change this message. It is kept as you leave the field.', messageLeaves: 'Whether the message goes away by itself after some seconds.', messageLook: 'How the message is drawn on the screens.', message: 'Show this message on the screens, or take it off.',
   'setPick:copyrightAt,first': 'Show the copyright line on a song’s first slide.', 'setPick:copyrightAt,last': 'Show the copyright line on a song’s last slide.',
   'setPick:copyrightAt,every': 'Show the copyright line on every slide of a song.', 'setPick:copyrightAt,none': 'Never show the copyright line.', setPick: 'Use this choice.',
   'setVal:ccliLicence': 'Your church’s CCLI licence number, shown in the copyright line.', setVal: 'Change this value.',
@@ -7911,6 +8459,7 @@ const QH_HINTS = {
   edThemeOf: 'Edit the theme layout this slide uses.',
   'test:off': 'Take the test picture off the screens.', test: 'Put a test picture on the screens, for lining them up.',
   scrDetails: 'A technical line on every card: its output in full, format, key and theme.', scrAddAsk: 'Add a screen, starting from what it is for.',
+  bdChoose: 'Choose the picture the audience screens show where they would be black.', bdClear: 'Take the backdrop away. The screens are black again when nothing is showing.', bdFit: 'Fill the screen with the backdrop, or show all of it.', bdKeep: 'Lit, the backdrop is here every time SoftPresenter opens. Dark, it goes when SoftPresenter quits.', bdSet: 'Use this picture as the backdrop.', bdPl: 'Show every picture, or only this media playlist’s.',
   mirrorOn: 'Let a phone, iPad or Mac show its screen through SoftPresenter.',
   soundMain: 'Make this the main sound output.', sound: 'Choose where this sound plays.', volume: 'How loud the music plays.', soundLevel: 'How loud a video’s sound plays.', 'i:volume': 'How loud the music plays.', 'i:soundLevel': 'How loud a video’s sound plays.',
   'soundStream:music': 'Send music to the stream. Off keeps walk-in music out of it.', 'soundStream:video': 'Send a video’s sound to the stream.',
@@ -7948,9 +8497,10 @@ document.addEventListener('mouseover', e => { const el = e.target.closest && e.t
   const hint = el.dataset.hint || qhFind(el); if (!hint) return qhHide();
   const greyed = el.disabled || el.matches('.na, [aria-disabled="true"]'), cut = el.scrollWidth > el.clientWidth + 1, always = greyed || cut || el.dataset.always === '1';
   if (qhOn() && QH_PANEL && !always) { qhHide(); return qhSay(el, hint); }
-  // a key drawn as a picture alone always says its name (a name is a label, not help); what it does shows only with Quick Help on
-  const picName = !el.textContent.trim() && el.getAttribute('aria-label');
-  if (qhOn() || always) qhTip(el, hint); else if (picName) qhTip(el, picName); else qhHide(); }, true);
+  // No key says what it is on hover unless ? is lit (the owner, 9 December: "when hovering over any button it shoudnt say what
+  // it is, only if the question mark button in the top right is turned on, thats for any button"). Before, a key drawn as a
+  // picture alone always said its name. What still shows without ?: why a greyed key is greyed, and a name that is cut off.
+  if (qhOn() || always) qhTip(el, hint); else qhHide(); }, true);
 document.addEventListener('mouseout', e => { const el = e.target.closest && e.target.closest('[data-hint], button, select, input, summary, [data-a], [data-c]'); if (el && !el.contains(e.relatedTarget)) { qhHide(); if (QH_PANEL && qhOn()) qhSay(null); } }, true);
 document.addEventListener('mousedown', qhHide, true);
 A.quickHelp = () => { DOC.settings.quickHelp = !qhOn(); qhPaint(); };
@@ -8030,7 +8580,8 @@ function paintClock() {
   for (const t of DOC.timers) { const el = document.querySelector(`[data-time="${CSS.escape(t.id)}"]`); if (el) el.textContent = fmt(t.left); }
   const run = DOC.timers.find(t => t.run), rt = $('runTimer'); rt.hidden = !run; if (run) rt.textContent = `${run.name} ${fmt(run.left)}`;
   const r = rowVideo(), m = r && r.m, v = r ? r.v : state.video;
-  if (m && $('vSeek')) { if (document.activeElement !== $('vSeek')) $('vSeek').value = v.pos; $('vGone').textContent = mmss(Math.max(0, v.pos - (v.startsAt ?? 0))); $('vLeft').textContent = '-' + mmss(Math.max(0, (v.endsAt ?? m.length) - v.pos)); }
+  if (m && $('vSeek')) { if (document.activeElement !== $('vSeek')) $('vSeek').value = v.pos; $('vSeek').style.setProperty('--p', (m.length ? v.pos / m.length * 100 : 0) + '%'); $('vGone').textContent = mmss(v.pos); const left = Math.max(0, vidEndAt(m) - v.pos); $('vLeft').textContent = '-' + mmss(left);
+    const soon = state.vidLook && v.playing && vidEnd(m, v) !== 'loop' && left <= 30, last = soon && left <= 10; for (const id of ['vLeft', 'vLeftD']) { const e = $(id); if (e) { e.textContent = '-' + mmss(left); e.classList.toggle('soon', !!soon && !last); e.classList.toggle('last', !!last); } } if ($('vGoneD')) $('vGoneD').textContent = mmss(Math.max(0, v.pos - (m.in || 0))); }
   const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[a.track];
   paintAudio();
   if ($('lvAdv')) $('lvAdv').textContent = state.advanceLeft;
@@ -8039,10 +8590,10 @@ function paintClock() {
 function tick() {
   if (typeof REMOTE !== 'undefined' && REMOTE.on) return remoteTick();      // the app keeps the time: nothing is worked out here but the clocks
   let changed = false;
-  for (const t of DOC.timers) { if (!t.run || LINK.on) continue; /* linked, the app keeps the time */ if (t.kind === 'up') t.left++; else if (t.kind === 'to') t.left = secondsTo(t.at); else if (t.left > 0) t.left--; if (t.kind !== 'up' && t.left === 0) { t.run = false; changed = true; } }
+  for (const t of DOC.timers) { if (!t.run || LINK.on) continue; /* linked, the app keeps the time */ if (t.kind === 'up') { t.left++; if (t.end != null && !t.over && t.left >= t.end) { t.run = false; changed = true; } } else { if (t.kind === 'to') t.left = secondsTo(t.at); else if (t.left > 0 || t.over) t.left--; if (t.left <= 0 && !(t.over && t.kind === 'down')) { t.left = 0; t.run = false; changed = true; } } }      // Runs over: a count down goes on below zero, a count up goes on past Stops at
   const m = videoOn(), v = state.video;
   if (m && m.url && v.playing && !$('monVideo').hidden) { const el = $('monVideo'); v.pos = Math.floor(el.currentTime); if (el.ended) { if (state.mediaPl) state.mediaPl.left = 0; else { v.playing = false; changed = true; } } }
-  else if (m && v.playing) { v.pos++; if (v.pos >= m.length) { if (state.mediaPl) { v.pos = m.length; state.mediaPl.left = 0; } else if (v.loop) v.pos = 0; else { v.pos = m.length; v.playing = false; changed = true; } } }
+  else if (m && v.playing) { v.pos++; const hi = vidEndAt(m); if (v.pos >= hi) { const e = vidEnd(m, v); if (state.mediaPl) { v.pos = m.length; state.mediaPl.left = 0; } else if (e === 'loop') v.pos = m.in || 0; else { v.pos = hi; v.playing = false; changed = true; if (e === 'clear' || e === 'next') clear('media'); if (e === 'next') step(1); } } }
   if (state.mediaPl) { const mp = byId(DOC.mediaPlaylists, state.mediaPl.id), cur = mp && mediaById(mp.items[state.mediaPl.n]);
     if (!mp) state.mediaPl = null; else { if (!cur || !cur.video) state.mediaPl.left--; if (state.mediaPl.left <= 0) { state.mediaPl.n = (state.mediaPl.n + 1) % mp.items.length; state.mediaPl.left = 8; showMedia(mp.items[state.mediaPl.n], true); changed = true; } } }
   if (state.ann && state.ann.media) { const am = annMedia(), av = state.annVideo; if (!am) state.ann = null;
@@ -8055,6 +8606,8 @@ function tick() {
   else if (a.playing && pl && pl.tracks[a.track]) { a.pos++; if (a.pos >= pl.tracks[a.track].length) { audioEnded(a, pl); changed = true; } }
   if (state.advanceLeft > 0 && state.on && --state.advanceLeft === 0) return step(1);
   const typing = document.activeElement && document.activeElement.matches('input, textarea, select, [contenteditable]');
+  { const b = $('roBig'), im = state.mediaOn && mediaById(state.mediaOn), rv = rowVideo(); if (b) b.textContent = rv ? mmss(Math.max(0, vidEndAt(rv.m) - rv.v.pos)) : im && im.input ? mmss(inputSecs()) : b.textContent; }
+  { const e = $('inTime'), im = state.mediaOn && mediaById(state.mediaOn); if (e && im && im.input) { e.textContent = mmss(inputSecs()); const f = $('inFrames'), x = inputOf(im); if (f && x) f.textContent = inputFrames(x); } }      /* a live input's stats count on */
   if (changed && !typing && !state.menu && !drag) render(); else paintClock();
 }
 
@@ -8130,6 +8683,34 @@ const DEMOS = {
   dbg: () => { const sc = document.createElement('script'); sc.src = 'dbg.js'; document.body.appendChild(sc); },
   identify: () => { state.mode = 'settings'; state.identify = true; render(); }, ann: () => { state.ann = { song: DOC.songs[5].id, q: 0, left: 8 }; render(); },
 };
+// the dashboard look, all of it at one address: ?dash=1 (cards as plates) or ?dash=2 (cards as strips). The tab keys were
+// approved on 9 December (no pictures, the chosen key held down, the page under them changing at once); the layer keys in
+// their tray and the cards are proposals.
+// Since 9 December it is how the prototype looks ("can we add this the current desing into the site that way we can then
+// continue working off of that"); ?dashold=1 shows the column as it was, for comparison.
+if (!q.get('dashold') && !q.get('tabs')) { state.tabLook = 'd'; state.tabLit = 'c'; document.body.classList.add('dash', 'dash-card-a', 'notray'); /* The playing video's controls: the handle (the owner's choice, 9 December) is the look; ?video=b|c show the two he turned down, ?video=old the row alone.
+   Any ?video= value also puts a sample video on, to look at; ?open=1 starts with the controls open. */
+  /* Video inputs (approved 11 December: "ok amazing, add this stuff to the defualt view now"): the two Add tiles, the window that
+     chooses an input, an input's tile, its row and stats under the preview, and the readout used while media is on by itself.
+     ?ndisrc=old shows the page without them; the other values are states to look at. */
+  if (q.get('ndisrc') !== 'old') { state.ndiMedia = true; const w = q.get('ndisrc') || '1';      /* states to look at: none, looking, empty, lost, nocards, nothing */
+    if (w === 'none' || w === 'looking') state.ndi = w; if (w === 'empty') state.ndiEmpty = true; if (w === 'nocards' || w === 'nothing') state.noCards = true; if (w === 'nothing') state.ndiEmpty = true;
+    if (w === 'lost') { DOC.media.push({ id: 'm-ndi', name: 'Camera 1', input: 'STREAM-PC (Camera 1)', bg: 'linear-gradient(160deg,#2b3a4a,#11161c 70%)', scaling: 'Scale to Fill' }); state.ndiLost = ['STREAM-PC (Camera 1)']; } }
+  /* Approved on 10 December ("add ?media=3&list=i&dots=3 to the normal look"): the slides' dots as lamps in their group's colour,
+     one row of keys over the media strip in place of two, and the service list's redrawn icons. ?dots=old, ?media=old and
+     ?list=old each show that part as it was, for comparison. */
+  if (q.get('dots') !== 'old') document.body.classList.add('sdot', 'sdot-3');
+  if (q.get('bible') !== 'old' && !q.has('selftest')) state.bibleNew = true;      // PROPOSED, 11 December: the Bible view's simpler top line, Show key and reading room (?bible=old for the view as it was)
+  if (q.get('opts') === 'popup') state.boPopup = true;
+  if (q.get('get') === 'old') state.getOld = true;
+  if (q.get('backdrop') === 'old') state.bdOld = true;      // the page without the backdrop (approved 13 December)      // the chooser without its Add songs part
+  if (q.get('face') === 'old') document.body.classList.add('face-old');      // the computer's own faces, as before 11 December (?face=old)
+  if (q.get('media') !== 'old') { state.mediaLook = 3; document.body.classList.add('md1', 'md2', 'md3'); }
+  if (q.get('list') !== 'old') { state.listLook = 'i'; document.body.classList.add('li'); }
+  { const vq = q.get('video'); state.vidLook = vq === 'old' ? null : /^[bc]$/.test(vq || '') ? vq : 'a'; state.vidMore = q.get('more') ? +q.get('more') : state.vidLook === 'a' ? 2 : 0; if (state.vidLook) document.body.classList.add('vid-' + state.vidLook); if (q.get('open')) state.vidOpen = true;
+    if (vq) { const m = DOC.media.find(x => x.video); if (m) { state.mediaOn = m.id; state.video.pos = 52; state.video.loop = false; m.end = 'stop'; } } } if (q.get('link')) document.body.classList.add('showlink'); /* ?notice=error|warn|update|new puts one sample notice of that kind in the list, to see the Notices key's lamp */ if (q.get('notice')) { const k = { error: ['trouble', 'The second screen stopped answering'], warn: ['warn', 'The disk is nearly full'], update: ['update', 'SoftPresenter 0.9.1 is ready to install'], new: ['info', 'Added to Sunday morning'] }[q.get('notice')]; if (k) NOTES.unshift({ kind: k[0], text: k[1], time: new Date() }); } /* the Sample data key is the prototype's own, not the product's: hidden unless ?link=1 */ }
+render();      // the first drawing came before these were read
+if (/^[abcd]$/.test(q.get('tabs') || '')) state.tabLook = q.get('tabs'); if (/^(a|b|c)$/.test(q.get('lit') || '')) state.tabLit = q.get('lit'); if (/^(fade|slide|rise)$/.test(q.get('page') || '')) state.pageAnim = q.get('page');      // the tab row's three looks, to choose from
 if (q.get('mediarow')) state.mediaRowsOff = true; if (q.get('boxold')) state.boxNew = false; if (q.get('animold')) state.animNew = false;      // the Box tab as it was, for comparison
 qhPaint();
 if (DEMOS[q.get('demo')]) DEMOS[q.get('demo')]();

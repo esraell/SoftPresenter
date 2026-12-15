@@ -23,6 +23,22 @@ SHA-256 of the files:
 - `InterVariable.ttf`: `4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf`
 - `JetBrainsMono[wght].ttf`: `662a196d58f1183bf2d77428b6d5283fe3f45161ab021bea4036bc98e5cac016`
 
+## On the Remote Control page
+
+The phone page is set in the same two faces. Remote Control serves their web files, from the
+same two releases and unchanged, in
+[`crates/sp-app/src/remote/page/fonts`](../../crates/sp-app/src/remote/page/fonts):
+`InterVariable.woff2` (the release's `web/InterVariable.woff2`) and `JetBrainsMono-Regular`,
+`-Medium`, `-Bold` and `-ExtraBold.woff2` (its `fonts/webfonts/`). The page's address
+`/fonts/Inter-LICENSE.txt` and `/fonts/JetBrainsMono-OFL.txt` serve the licences beside the
+window's own files. SHA-256:
+
+- `InterVariable.woff2`: `693b77d4f32ee9b8bfc995589b5fad5e99adf2832738661f5402f9978429a8e3`
+- `JetBrainsMono-Regular.woff2`: `a9cb1cd82332b23a47e3a1239d25d13c86d16c4220695e34b243effa999f45f2`
+- `JetBrainsMono-Medium.woff2`: `086c48dfbea9ddaff1320f7e09399b8e2924e88ce67453721255db3bdbb5a353`
+- `JetBrainsMono-Bold.woff2`: `c503cc5ec5f8b2c7666b7ecda1adf44bd45f2e6579b2eba0fc292150416588a2`
+- `JetBrainsMono-ExtraBold.woff2`: `88097a36a292c145a14394f1fd5133f76b9a3d6fdb133834b2c94a3db61dd39a`
+
 ## The licence
 
 Inter is copyright 2016 the Inter Project Authors. JetBrains Mono is copyright 2020 the JetBrains

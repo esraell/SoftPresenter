@@ -163,6 +163,22 @@ fn page_file(path: &str) -> Option<(&'static str, &'static [u8], Who)> {
             signed_in("x.woff2", include_bytes!("page/fonts/SoftPresenterSans-BoldItalic.woff2"))
         }
         "/fonts/OFL.txt" => signed_in("OFL.txt", include_bytes!("page/fonts/OFL.txt")),
+        // The interface's two faces, as the window has them (docs/licences/interface-fonts.md):
+        // the web files of the same releases, with their licences from beside the window's own.
+        // Open to anyone, like the style sheet, so the sign-in page is set in them too.
+        "/fonts/InterVariable.woff2" => anyone("x.woff2", include_bytes!("page/fonts/InterVariable.woff2")),
+        "/fonts/JetBrainsMono-Regular.woff2" => {
+            anyone("x.woff2", include_bytes!("page/fonts/JetBrainsMono-Regular.woff2"))
+        }
+        "/fonts/JetBrainsMono-Medium.woff2" => {
+            anyone("x.woff2", include_bytes!("page/fonts/JetBrainsMono-Medium.woff2"))
+        }
+        "/fonts/JetBrainsMono-Bold.woff2" => anyone("x.woff2", include_bytes!("page/fonts/JetBrainsMono-Bold.woff2")),
+        "/fonts/JetBrainsMono-ExtraBold.woff2" => {
+            anyone("x.woff2", include_bytes!("page/fonts/JetBrainsMono-ExtraBold.woff2"))
+        }
+        "/fonts/Inter-LICENSE.txt" => anyone("x.txt", include_bytes!("../../fonts/Inter-LICENSE.txt")),
+        "/fonts/JetBrainsMono-OFL.txt" => anyone("x.txt", include_bytes!("../../fonts/JetBrainsMono-OFL.txt")),
         _ => None,
     }
 }
@@ -1047,6 +1063,13 @@ async fn moved(State(shared): State<Arc<Shared>>, request: Request) -> Response<
         "/next/fonts/SoftPresenterSans-Italic.woff2" => "/fonts/SoftPresenterSans-Italic.woff2",
         "/next/fonts/SoftPresenterSans-BoldItalic.woff2" => "/fonts/SoftPresenterSans-BoldItalic.woff2",
         "/next/fonts/OFL.txt" => "/fonts/OFL.txt",
+        "/next/fonts/InterVariable.woff2" => "/fonts/InterVariable.woff2",
+        "/next/fonts/JetBrainsMono-Regular.woff2" => "/fonts/JetBrainsMono-Regular.woff2",
+        "/next/fonts/JetBrainsMono-Medium.woff2" => "/fonts/JetBrainsMono-Medium.woff2",
+        "/next/fonts/JetBrainsMono-Bold.woff2" => "/fonts/JetBrainsMono-Bold.woff2",
+        "/next/fonts/JetBrainsMono-ExtraBold.woff2" => "/fonts/JetBrainsMono-ExtraBold.woff2",
+        "/next/fonts/Inter-LICENSE.txt" => "/fonts/Inter-LICENSE.txt",
+        "/next/fonts/JetBrainsMono-OFL.txt" => "/fonts/JetBrainsMono-OFL.txt",
         _ => return plain(StatusCode::NOT_FOUND, &gate.host, "Not here."),
     };
     only_get(&parts, &gate.host).unwrap_or_else(|| {
