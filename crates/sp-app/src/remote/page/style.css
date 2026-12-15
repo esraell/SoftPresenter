@@ -4108,6 +4108,8 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
 @media (max-width: 720px) {
   body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) .program > .monitor, body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .readout { display: none !important; }
 }
-
-/* A real iPhone takes two quick taps on a key (Next, Next) as double-tap-to-zoom; pinch zoom stays. */
+/* Two quick taps on a key (Next, Next) must not zoom an iPhone in: Safari takes them as double-tap-to-zoom (the app session,
+   15 December, from the owner's iPhone). Pinching still zooms. Every field a phone can focus stays at 16 px or more, for the
+   same reason: Safari zooms into a smaller one and stays zoomed. */
 html { touch-action: manipulation; }
+@media (max-width: 720px) { input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, select { font-size: max(16px, 1em); } }
