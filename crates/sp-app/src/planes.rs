@@ -18,6 +18,7 @@
 //! before, and so is this one when the card can't be taken (another program is drawing on it).
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
@@ -66,6 +67,29 @@ static VIDEO: OnceLock<Option<VideoRooms>> = OnceLock::new();
 /// The card's memory for videos' pictures, once a screen is on a display and it could be made.
 pub(crate) fn video_rooms() -> Option<&'static VideoRooms> {
     VIDEO.get()?.as_ref()
+}
+
+/// Whether a video that starts now would be shown from the card's memory by a screen, as the
+/// screens' thread last saw it (`Output::say_video_road`): one that fills the slide, and one
+/// fitted inside it. Until that thread has said, it would.
+static VIDEO_ROAD: [AtomicBool; 2] = [AtomicBool::new(true), AtomicBool::new(true)];
+
+/// Says whether a video that starts now would be shown from the card's memory by any screen:
+/// `filling` for one that fills the slide, `fitted` for one fitted inside it. True when
+/// either is news.
+pub(crate) fn say_video_road(filling: bool, fitted: bool) -> bool {
+    let was_filling = VIDEO_ROAD[0].swap(filling, Ordering::Relaxed);
+    let was_fitted = VIDEO_ROAD[1].swap(fitted, Ordering::Relaxed);
+    (was_filling, was_fitted) != (filling, fitted)
+}
+
+/// Whether a video fitted so, starting now, is to be read into the card's memory: there is
+/// such memory, and a screen would show the video from it. A video no screen would show so
+/// (it would lie over a picture or a colour, or the screens are see-through or keyed) is
+/// better asked of FFmpeg as ready pixels, which the painter draws from as they are.
+pub(crate) fn video_onto_planes(fit: sp_model::ImageFit) -> bool {
+    let fitted = usize::from(matches!(fit, sp_model::ImageFit::Fit));
+    video_rooms().is_some() && VIDEO_ROAD[fitted].load(Ordering::Relaxed)
 }
 
 impl VideoRooms {

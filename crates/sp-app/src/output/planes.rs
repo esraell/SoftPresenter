@@ -12,6 +12,13 @@
 //! shows and touches no pixel. Two slides fading over the video are mixed on the processor
 //! into the upper plane's buffer at each step.
 //!
+//! How a video's pictures are read is chosen as the video starts (`say_video_road`): into the
+//! display's memory when a screen would show it from there with what the screens show then,
+//! and as the ready pixels the painter draws from when none would (the video would not be all
+//! that is seen behind the slide, or every screen is see-through or keyed). What changes while
+//! it plays changes only how its pictures are shown: planes that must be painted after all
+//! are turned into colours here, which costs more than ready pixels do.
+//!
 //! Anything the planes can't show so is painted whole and shown on one plane, so the picture
 //! is always the one a window would show: a slide over a video by the processor's painter,
 //! with the video's newest picture, as any other slide is; anything else into the screen's
@@ -305,6 +312,46 @@ impl Output {
             && self.fade_cache
             && !self.round.slow
             && self.steady_allowed(target.id, frame)
+    }
+
+    /// Says, for the video that starts next, whether a screen would show it from the display's
+    /// memory with what the screens show now (`crate::planes::video_onto_planes`): at each
+    /// whole drawing. A video that no screen would show so is asked of FFmpeg as ready pixels,
+    /// which cost the painter less than planes it must turn into colours itself. (What changes
+    /// while a video plays changes how its pictures reach the screens, not how they are read:
+    /// that is chosen again when the next video starts.)
+    pub(super) fn say_video_road(&mut self, frame: &Frame) {
+        if self.targets.is_empty() || crate::planes::video_rooms().is_none() {
+            return;
+        }
+        let (mut filling, mut fitted) = (false, false);
+        for index in 0..self.targets.len() {
+            let target = &self.targets[index];
+            let (id, w, h) = (target.id, target.config.width, target.config.height);
+            // (The colours most videos are in stand for the video's, which nobody knows yet.)
+            let takes = matches!(&target.onto, Onto::Planes(planes)
+                if !planes.video_refused && planes.screen.takes_video(sp_kms::Encoding::Bt709, false));
+            let has_keys = (0..self.targets.len())
+                .any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
+            if !takes || has_keys || self.is_stage(id) || self.key_of(id).is_some() || self.see_through(id).is_some() {
+                continue;
+            }
+            let under = self.show_with(id, frame, |_, layers, theme| sp_render::under_of(layers, theme, w, h));
+            filling |= under.alone_under(sp_model::ImageFit::Fill);
+            fitted |= under.alone_under(sp_model::ImageFit::Fit);
+        }
+        if crate::planes::say_video_road(filling, fitted) {
+            let words =
+                |onto: bool| if onto { "read into the display's own memory" } else { "asked of FFmpeg as pixels" };
+            crate::applog::event(
+                "output",
+                &format!(
+                    "A video that starts from now on is {} when it fills the slide, and {} when it is fitted inside it",
+                    words(filling),
+                    words(fitted)
+                ),
+            );
+        }
     }
 
     /// True when the video's next picture need go into no texture: every screen is on planes

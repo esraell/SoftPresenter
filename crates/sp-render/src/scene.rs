@@ -143,13 +143,16 @@ impl UnderOf {
     /// on a display plane of its own is.) `None` for any other lower part.
     pub fn media_alone(&self) -> Option<ImageFit> {
         let (_, fit) = self.media?;
+        (self.ndi.is_none() && self.theme_picture.is_none() && self.alone_under(fit)).then_some(fit)
+    }
+
+    /// Whether media fitted so would be the lower part alone on black
+    /// ([`UnderOf::media_alone`]), were it the media: asked before a video starts, of what is
+    /// shown then. (The theme's own picture and an NDI picture that is the media now are not
+    /// asked about: the media takes their place.)
+    pub fn alone_under(&self, fit: ImageFit) -> bool {
         let hidden = matches!(fit, ImageFit::Fill | ImageFit::Stretch);
-        let alone = self.backdrop_picture.is_none()
-            && self.ndi.is_none()
-            && self.theme_picture.is_none()
-            && plain_black(self.backdrop)
-            && (hidden || plain_black(self.colour));
-        alone.then_some(fit)
+        self.backdrop_picture.is_none() && plain_black(self.backdrop) && (hidden || plain_black(self.colour))
     }
 }
 
@@ -2571,6 +2574,46 @@ mod tests {
     use sp_model::parse_song_text;
 
     use super::*;
+
+    /// Media is the lower part alone only on black: under no Backdrop picture or colour, and
+    /// over a theme colour only when it hides it; never an NDI picture. The same is said of
+    /// media that is not there yet, whatever the theme's own picture or the NDI picture, which
+    /// it would take the place of.
+    #[test]
+    fn media_is_the_lower_part_alone_only_on_black() {
+        let black = Rgba { r: 0, g: 0, b: 0, a: 255 };
+        let red = Rgba { r: 200, ..black };
+        let none = UnderOf {
+            size: (1920, 1080),
+            backdrop: None,
+            backdrop_picture: None,
+            colour: None,
+            ndi: None,
+            media: None,
+            theme_picture: None,
+        };
+        assert_eq!(none.media_alone(), None, "no media");
+        assert!(none.alone_under(ImageFit::Fit) && none.alone_under(ImageFit::Fill));
+        let themed = UnderOf { theme_picture: Some("picture".to_owned()), ..none.clone() };
+        assert!(themed.alone_under(ImageFit::Fit), "media takes the theme picture's place");
+        for fit in [ImageFit::Fill, ImageFit::Fit, ImageFit::Stretch] {
+            let hides = fit != ImageFit::Fit;
+            let plain = UnderOf { media: Some((7, fit)), backdrop: Some(black), ..none.clone() };
+            assert_eq!(plain.media_alone(), Some(fit));
+            for (other, alone) in [
+                (UnderOf { colour: Some(red), ..plain.clone() }, hides),
+                (UnderOf { backdrop: Some(red), ..plain.clone() }, false),
+                (UnderOf { backdrop_picture: Some((3, ImageFit::Fill)), ..plain.clone() }, false),
+            ] {
+                assert_eq!(other.media_alone(), alone.then_some(fit), "{other:?}");
+                assert_eq!(other.alone_under(fit), alone, "{other:?}");
+            }
+            // An NDI picture as the media is not media alone; a video that starts takes its place.
+            let camera = UnderOf { ndi: Some("camera".to_owned()), ..plain.clone() };
+            assert_eq!(camera.media_alone(), None);
+            assert!(camera.alone_under(fit));
+        }
+    }
     use sp_model::Role;
 
     #[test]

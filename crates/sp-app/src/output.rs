@@ -6203,6 +6203,10 @@ impl Output {
             self.steady_before = std::mem::take(&mut self.steady);
             self.draw_when_faded = false;
         }
+        #[cfg(target_os = "linux")]
+        if which == Which::All {
+            self.say_video_road(&frame);
+        }
         // How far a fade already under way has got, before the clock is started again.
         let amount = self.fading.map(|(started, look)| fade_amount(started, look.duration()));
         self.windows_behind = Some(Behind { new_picture, amount });

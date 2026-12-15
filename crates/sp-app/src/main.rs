@@ -2715,12 +2715,15 @@ static SLIDES_ON_PROCESSOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new
 
 /// How the video behind the slide lends its pictures: as planes the GPU turns into colours,
 /// or, where slides are painted on the processor, as rows, which that painter draws from.
-/// Where a display shows a video's planes itself (`planes::VideoRooms`), always as planes.
-fn lend_behind() -> sp_video::Lend {
+/// Where a display shows a video's planes itself (`planes::VideoRooms`), as planes when a
+/// screen would show this video so, fitted as `fit` says (`planes::video_onto_planes`).
+fn lend_behind(fit: sp_model::ImageFit) -> sp_video::Lend {
     #[cfg(target_os = "linux")]
-    if planes::video_rooms().is_some() {
+    if planes::video_onto_planes(fit) {
         return sp_video::Lend::Planes;
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = fit;
     if SLIDES_ON_PROCESSOR.get().copied().unwrap_or(false) { sp_video::Lend::Rows } else { sp_video::Lend::Planes }
 }
 
@@ -5407,7 +5410,7 @@ impl App {
         // and the system's player reads its file on a thread of its own (which the system has
         // kept waiting for minutes); each says in the log how long it took (`tick_video`).
         let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-        match sp_video::Player::open(&item.path, lend_behind(), begin) {
+        match sp_video::Player::open(&item.path, lend_behind(item.fit), begin) {
             Ok(mut player) => {
                 let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
@@ -6540,7 +6543,7 @@ impl App {
                 let quiet = self.quiet();
                 let running = self.running.as_mut()?;
                 let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-                match sp_video::Player::open_with_ffmpeg(&item.path, lend_behind(), begin) {
+                match sp_video::Player::open_with_ffmpeg(&item.path, lend_behind(item.fit), begin) {
                     Ok(mut fallback) => {
                         applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
                         let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);

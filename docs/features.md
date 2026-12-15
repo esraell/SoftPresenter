@@ -3324,7 +3324,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   the plane over it: a new picture of the video changes which buffer is shown and touches no
   pixel, and a new slide or a dissolve between two slides changes only the upper plane. That
   holds for a video alone on black behind the slide, in BT.601, BT.709 or BT.2020 colours
-  (its pictures are at most 1920 x 1080, as everywhere, and the display scales them). A phone page's preview of such a screen is a small still put
+  (its pictures are at most 1920 x 1080, as everywhere, and the display scales them). How a video's pictures are read is chosen as it starts, from what the screens show
+  then: one that no screen would show from the display's memory is asked of FFmpeg as ready
+  pixels, which the painter draws from as they are. A phone page's preview of such a screen is a small still put
   together from the video and the slide, twice a second at most. Anything the planes can't show
   that way (a see-through screen or a key, a fade through white, the fade in which a video
   starts or stops, a video over a picture or a colour, slides painted on the GPU) is painted
