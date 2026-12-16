@@ -653,9 +653,15 @@ impl Output {
     /// nothing with it: 100 to 150 ms on a Raspberry Pi 4 from its decoder's memory, at every
     /// start. Should something paint with it after all, it is sent then (`video_into_texture`).
     pub(super) fn video_goes_onto_planes(&self) -> bool {
+        self.frame.video.is_some() && self.video_would_go_onto_planes()
+    }
+
+    /// [`Output::video_goes_onto_planes`], for a video the frame does not hold yet: one that is
+    /// opening, and would come to what is shown now.
+    pub(super) fn video_would_go_onto_planes(&self) -> bool {
         let keeps = |target: &Target| {
             matches!(&target.onto, Onto::Planes(planes) if !planes.video_refused)
-                && self.steady_allowed_with_picture(target.id, &self.frame)
+                && self.steady_allowed_with_video(target.id, &self.frame)
         };
         !self.targets.is_empty()
             && self.fade_cache

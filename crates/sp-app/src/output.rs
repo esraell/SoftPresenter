@@ -483,6 +483,11 @@ pub enum OutputMsg {
     PictureRead,
     /// A capture input's new picture has come (`sp_render::on_taken_picture`): looked for now.
     InputPicture,
+    /// A video is opening for the Media layer and has given no picture yet (true), or is no
+    /// longer waited for (false). The frames sent meanwhile do not hold it (the screens keep
+    /// what they showed until its first picture comes), so nothing else tells the screens'
+    /// thread of it. Nothing is drawn for this: see `Output::paint_next_ahead`.
+    VideoOpening(bool),
     /// Send a screen over NDI under this name, at this many pictures a second, or stop with
     /// `None`. Sent again with another name or rate, the source starts again with them.
     SetNdi {
@@ -2895,6 +2900,9 @@ struct Output {
     /// whether drawings are no longer put off for that (until the next slide).
     waits_wasted: u8,
     no_waiting: bool,
+    /// A video is opening for the Media layer, and the frame does not hold it yet
+    /// (`OutputMsg::VideoOpening`).
+    video_opening: bool,
     fonts: Fonts,
     frame: Frame,
     targets: Vec<Target>,
@@ -3556,6 +3564,7 @@ impl Output {
             owed: None,
             waits_wasted: 0,
             no_waiting: false,
+            video_opening: false,
             fonts: Fonts::new(),
             frame: Frame {
                 media: None,
@@ -3925,6 +3934,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         | OutputMsg::Uncovered
                         | OutputMsg::PictureRead
                         | OutputMsg::InputPicture
+                        | OutputMsg::VideoOpening(_)
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
             match msg {
@@ -4025,6 +4035,12 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 OutputMsg::InputPicture => {
                     INPUT_PICTURE_SAID.store(false, std::sync::atomic::Ordering::Release);
                     input_picture = true;
+                }
+                OutputMsg::VideoOpening(opening) => {
+                    output.video_opening = opening;
+                    if opening && output.painter.paints_on_worker() {
+                        output.paint_next_ahead();
+                    }
                 }
                 OutputMsg::SetNdi { id, name, rate } => output.set_ndi(id, name, rate),
                 OutputMsg::NdiSilent(silent) => {
@@ -5336,8 +5352,13 @@ impl Output {
 
     /// [`Output::steady_allowed`], once the video has a picture.
     fn steady_allowed_with_picture(&self, id: Uuid, frame: &Frame) -> bool {
+        frame.video.is_some() && self.steady_allowed_with_video(id, frame)
+    }
+
+    /// [`Output::steady_allowed_with_picture`], once the frame holds a video (one that is
+    /// opening is not in it yet).
+    fn steady_allowed_with_video(&self, id: Uuid, frame: &Frame) -> bool {
         frame.enabled
-            && frame.video.is_some()
             && frame.slide_video.is_empty()
             && frame.ndi.is_empty()
             && frame.ndi_media.is_none()
@@ -6361,8 +6382,21 @@ impl Output {
     /// finished when the operator goes on to it: whole, or, where the slide on screen is kept
     /// over a playing video, the part of the next that will be kept over it. Not while the
     /// slide on screen still moves by itself.
+    ///
+    /// On a display's planes, while a video is opening (`OutputMsg::VideoOpening`: the frame
+    /// does not hold it yet, and no other video plays), the part of the slide on screen that
+    /// will be kept over the video is painted there too: the video's first picture then finds
+    /// it finished. Painted when that picture came, it kept the picture waiting 125 ms on a
+    /// Raspberry Pi 4.
     fn paint_next_ahead(&mut self) {
-        let Some(next) = self.frame.next.clone() else { return };
+        let next = self.frame.next.clone();
+        #[cfg(target_os = "linux")]
+        let opening = self.video_opening && self.video_picture.is_none() && self.video_would_go_onto_planes();
+        #[cfg(not(target_os = "linux"))]
+        let opening = false;
+        if next.is_none() && !opening {
+            return;
+        }
         if self.owed.is_some() || self.no_waiting || !self.frame.enabled {
             return;
         }
@@ -6370,7 +6404,7 @@ impl Output {
             return;
         }
         let asking = Instant::now();
-        let frame = Frame { slide: Some(next), next: None, build_step: 0, end_mark: None, ..self.frame.clone() };
+        let frame = Frame { slide: next.clone(), next: None, build_step: 0, end_mark: None, ..self.frame.clone() };
         // Each place: its screen, its size, whether it is see-through, and whether a fade under
         // way there ends with its slide kept over the video.
         let over = |fade: &Option<Fade>| fade.as_ref().is_some_and(|fade| fade.over.is_some());
@@ -6385,6 +6419,19 @@ impl Output {
         }
         let over_video = self.plays_video() || self.video_picture.is_some();
         self.painter.prepare_anew(true);
+        if opening {
+            let shown = self.frame.clone();
+            let screens: Vec<(Uuid, u32, u32)> =
+                self.targets.iter().map(|target| (target.id, target.config.width, target.config.height)).collect();
+            for (id, w, h) in screens {
+                let over = self.over_part(id, &shown, w, h);
+                self.painter.prepare_ahead(&over, w, h, true);
+            }
+        }
+        if next.is_none() {
+            self.held.since(Part::Scene, For::Nothing, asking);
+            return;
+        }
         for (id, w, h, see_through, over) in places {
             if !over_video {
                 let scene = self.scene_for(id, &frame, w, h);

@@ -3842,6 +3842,9 @@ struct App {
     /// keep what they showed until it comes, for at most `video_wait::LIMIT` (`None` for a video
     /// ready at once, or none).
     video_wait: Option<video_wait::FirstPicture>,
+    /// Whether the screens' thread was last told that a video is opening
+    /// (`OutputMsg::VideoOpening`).
+    video_opening_said: bool,
     /// A video in a box on the slide on screen, by the file the box names, playing.
     slide_videos: Vec<(String, sp_video::Player)>,
     /// Box videos neither the system nor FFmpeg could play, so they aren't tried again.
@@ -7710,6 +7713,7 @@ impl App {
             self.ndi_media_wait.check(now, |source| ndi.ready_for_screens(source), &mut running.home_state.notices);
         }
         let waits = self.keeps_media();
+        let opening = self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::keeps);
         // Keep these names in the frame so a preview that becomes visible can draw new
         // camera pictures as soon as the receiver starts.
         let mut ndi: Vec<String> = self.live_ndi_sources(false).into_iter().map(|(source, _)| source).collect();
@@ -7796,6 +7800,12 @@ impl App {
             self.frame_sent = Some(frame.clone());
             if !output.send(OutputMsg::Show(frame)) {
                 running.home_state.output_has_stopped();
+            }
+            // After the frame, which it is said of: the screens are kept from a video that is
+            // opening until its first picture comes, and may make ready for it meanwhile.
+            if opening != self.video_opening_said {
+                self.video_opening_said = opening;
+                output.send(OutputMsg::VideoOpening(opening));
             }
         }
         drop(let_go);
@@ -18659,6 +18669,7 @@ fn main() -> ExitCode {
         song_history,
         live_song_report: None,
         video_wait: None,
+        video_opening_said: false,
         slide_videos: Vec::new(),
         slide_video_refused: std::collections::HashSet::new(),
         document_copies: HashMap::new(),
