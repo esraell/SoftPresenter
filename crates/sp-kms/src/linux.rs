@@ -658,7 +658,9 @@ struct Flips {
     video_fbs: Vec<(usize, (u32, u32), framebuffer::Handle)>,
     /// The display refused a video's picture that came by itself: said to the screens' thread
     /// when it next asks for a video.
-    video_error: Option<io::Error>,
+    /// (Kept with the video whose picture it was: a refusal of one video's picture is not
+    /// told of the next video.)
+    video_error: Option<(Option<u64>, io::Error)>,
     /// When the video's last pictures reached the display, until asked for; how many did in
     /// all, and how many were passed over (a third came while two waited) or refused.
     reached: VecDeque<Reached>,
@@ -771,7 +773,11 @@ impl Flips {
             self.held_up[0] += 1;
             // (Still taking the commit before: the next picture is tried as it comes.)
             if e.raw_os_error() != Some(16) {
-                self.video_error = Some(e);
+                let feed = match look.bottom.0 {
+                    Below::Video { feed, .. } => feed,
+                    Below::Whole(_) => None,
+                };
+                self.video_error = Some((feed, e));
             }
         }
         if matches!(self.shown, Some(Look { bottom: (Below::Whole(_), _), .. })) {
@@ -1257,7 +1263,7 @@ impl Screen {
         let card = &self.card;
         let mut state = self.stage.lock();
         if let Below::Video { feed, .. } = look.bottom.0 {
-            if let Some(e) = state.video_error.take() {
+            if let Some(e) = refusal_of(state.video_error.take(), feed) {
                 return Err(e);
             }
             // The video's own pictures are on the plane under this very look already (its
@@ -1518,6 +1524,13 @@ impl VideoTap {
         state.pump(&card);
         Some(followed)
     }
+}
+
+/// The refusal kept of a player's own picture (`Flips::video_error`), for a look that shows the
+/// video `feed`: told only when it was a picture of that video. One of an earlier video's is
+/// let go: told of the next video, it had that one painted for a picture it never showed.
+fn refusal_of<E>(kept: Option<(Option<u64>, E)>, feed: Option<u64>) -> Option<E> {
+    kept.filter(|(of, _)| *of == feed).map(|(_, error)| error)
 }
 
 /// Lets a screen's buffers go.
