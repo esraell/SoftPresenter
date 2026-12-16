@@ -708,6 +708,10 @@ impl crate::App {
         // in or not.
         let language = crate::i18n::current();
         shared.set_language(language);
+        // The room's name, which the join page shows to anyone and a room phone's page is told.
+        if let Some(running) = self.running.as_ref() {
+            shared.set_room_name(&running.home_state.room_name);
+        }
         if shared.page_count() == 0 && pass != Pass::Connected {
             return None;
         }

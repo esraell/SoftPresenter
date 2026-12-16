@@ -1017,13 +1017,9 @@ impl Remote {
     /// connection go within seconds, and is still the one running the room). Never a phone not
     /// heard from since this copy started: a box started overnight is nobody's.
     pub fn room_hold(&self, now: Instant) -> Option<(auth::Device, RoomHold)> {
-        let shared = self.shared()?;
-        let (phone, connected) = self.room_phone()?;
-        if connected {
-            shared.room_present(&phone.id, now);
-        }
-        let hold = room_hold(connected, shared.room_last(&phone.id), now)?;
-        Some((phone, hold))
+        // The server's own reading of the hold, which its join answers by too.
+        let (phone, hold) = self.shared()?.room_phone_hold(now)?;
+        Some((phone, hold?))
     }
 
     /// Closes the room's code, if one is drawn.
@@ -1038,12 +1034,13 @@ impl Remote {
         self.shared().is_some_and(|shared| shared.room_code().is_some())
     }
 
-    /// `sp remote room release`: forgets the room phone, closing its pages; its id, if one was
+    /// `sp remote room release`: forgets the room phone, closing its pages with
+    /// [`server::close::RELEASED`] (its page says the room was let go); its id, if one was
     /// remembered.
     pub fn release_room(&mut self) -> Option<String> {
         let id = self.store.as_ref()?.lock().ok()?.forget_room()?;
         if let Some(shared) = self.shared() {
-            shared.sign_out(&id);
+            shared.release(&id);
         }
         crate::applog::event("remote", &format!("Released the room phone {id} at the computer."));
         Some(id)

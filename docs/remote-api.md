@@ -190,7 +190,12 @@ no es correcta."` and `"Demasiadas contraseñas incorrectas. Inténtalo de nuevo
 Show it as it comes; `wait` is the seconds as a number, for a page that counts down itself.
 
 `POST /api/logout` (same Origin rule) forgets this device: its pages close, and the cookie is
-cleared.
+cleared. From the room phone, this is Leave: the room is let go, and its screen draws the room's
+code again within a second.
+
+A sign-in from the room phone (its cookie sent with the right password) forgets the room phone
+once the new device is remembered, as Leave does: the room is let go, and its other pages close
+with `4401`.
 
 A device stays signed in until it is **forgotten** (Settings › Phone remote › Forget, Forget
 All, or `sp remote forget`), the **password changes** (which forgets every device), or it signs
@@ -405,13 +410,16 @@ code up, so the address the QR code opens spends nothing:
 | `200 {"ok": true}` and `Set-Cookie: __Host-sp_device=<token>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000` (a form: `303` to `/` with the cookie) | The code is right, and nothing is on the audience screens. The phone is remembered as the **room phone**, in the Room role, and the code is spent: a new one is drawn in its place, so the address scanned works no more. The room phone before it is forgotten, and its pages close with [`4409`](#close-codes): the last phone to scan runs the room |
 | `200 {"ok": true}`, no cookie (a form: `303` to `/`) | The request carries a signed-in device's cookie already: nothing is spent and its cookie stays as it is (a Control page stays Control) |
 | `403 {"ok": false, "text": "This code doesn't work. Ask whoever is running the screens for the room's code."}` | A wrong code, one used already, or none drawn: one answer for all. It counts toward the address's waits as a wrong password does |
-| `409 {"ok": false, "text": "The screens are in use; ask whoever is running them."}` | The code is right, but a slide, media, props, a message or an announcement is on the audience screens (asked of the app at that moment, as its layer keys show it). The code isn't spent, and it isn't counted as wrong |
+| `409 {"ok": false, "text": "Someone is running this room now. Its code comes back on the screen when they leave."}` | On a box that runs its screens only, while its room phone holds the room (a page of it is connected, or it was here less than 10 minutes ago). No code is drawn then, so whatever was sent gets this answer: it isn't tried and isn't counted |
+| `409 {"ok": false, "text": "The screens are in use; ask whoever is running them."}` | The code is right, but a slide, media, props, a message or an announcement is on the audience screens (asked of the app at that moment, as its layer keys show it). The code isn't spent, and it isn't counted as wrong. On a box whose room phone has been gone 10 minutes or more, a right code is let in over whatever is showing: the phone before isn't coming back to clear it. With no room phone remembered, the screens must be clear. On a box with no code drawn and the room not held (a moment after a start or a hold's end), any code gets this answer, untried and uncounted |
 | `429 {"ok": false, "text": "Too many wrong tries. Try again in 4 s.", "wait": 4}` and `Retry-After` | The address must wait (as for wrong passwords and pairing codes: the same guard); its code isn't even looked at |
 | `403` text | No `Origin`, or another site's (`Origin: null` too) |
 | `415`, `400`, `405`, `413` | Not JSON or a form; no `code`; not a POST; over 4 KB |
 | `503` | The app didn't say within 5 s whether the screens are in use, or the device couldn't be kept (50 remembered already, or the file couldn't be written): the code works again |
 
-A form is told the same in plain text. Each `text` is in the app's language. The log says when a
+A form is answered with the join page (HTML, the same status) saying the same, its sentence chosen
+by the server from what came of the join, never taken from the request. Each `text` is in the
+app's language. The log says when a
 phone joined (its name and address) and each wrong code by address; never a code.
 
 **The room phone.** One at a time, kept apart from the other devices (`room` in
@@ -548,13 +556,15 @@ page last had. The answer is a snapshot, or (resuming) a change with exactly wha
 ### snapshot
 
     {"type": "snapshot", "epoch": "Hk3…", "version": 41, "now": 1795370000123,
-     "you": {"client": 3, "device": "Safari on an iPad", "role": "control"},
+     "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
      "parts": {"app": {…}, "live": {…}, "playlist": {…}, "playlists": […], "library": {…}, "bin": {…},
                "media": {…}, "audio": {…}, "timers": […], "messages": […], "props": […],
                "macros": […], "screens": {…}, "notices": […], "versions": {…}}}
 
 `now` is the server's clock in milliseconds since 1970 when it was sent ([times](#times)).
-`you` is who this page is ([roles](#roles-and-who-you-are)).
+`you` is who this page is ([roles](#roles-and-who-you-are)). Its `room` is the room's name as
+the room's screen shows it (`sp settings set room_name=…`, or the computer's name until one is
+set): a room phone's page shows whose screens it runs.
 
 ### Changes and versions
 
@@ -682,12 +692,13 @@ browser answers pings by itself) for 45 seconds.
 
 | Code | Why | The page should |
 |---|---|---|
-| 4401 | Signed out: the device was forgotten, or the password changed | go to `/login` (a paired program: say it must be paired again) |
+| 4401 | Signed out: the device was forgotten, or the password changed | go to `/login` (a paired program: say it must be paired again; the room phone: say it isn't running the room any more, or that it left, if it just asked to) |
 | 4000 | Disconnected at the computer (Settings › Phone remote › Disconnect) | stay disconnected until the person asks to connect again |
 | 1001 | Remote Control was switched off | reconnect with the usual pauses |
 | 4008 | Too slow to take what it was sent, silent too long, or no hello in time | reconnect and resume |
 | 1013 | Too many pages connected | try again later |
 | 4409 | Another phone joined the room: this room phone is forgotten | say so, and offer nothing to reconnect; the person scans the room's code to join again |
+| 4410 | The room was let go at the computer (`sp remote room release`): this room phone is forgotten | say so, and offer nothing to reconnect; the room's code is on its screen again |
 
 ## The state, part by part
 

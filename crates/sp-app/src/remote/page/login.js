@@ -549,6 +549,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "beim Öffnen von SoftPresenter",
    "Run": "Ausführen",
    "Stays until taken off": "Bis zum Entfernen",
+   "Play This Playlist": "Diese Liste abspielen",
+   "Muted": "Stumm",
+   "Sound back on": "Ton wieder ein",
+   "Run this macro now": "Dieses Makro jetzt ausführen",
+   "On stage": "Auf der Bühne",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -580,6 +585,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "SoftPresenter wird gesteuert als {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "verschwindet nach {1} s",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -1267,6 +1277,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "al abrir SoftPresenter",
    "Run": "Ejecutar",
    "Stays until taken off": "Hasta que se quite",
+   "Play This Playlist": "Reproducir esta lista",
+   "Muted": "Silenciado",
+   "Sound back on": "Volver a activar el sonido",
+   "Run this macro now": "Ejecutar esta macro ahora",
+   "On stage": "En el escenario",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -1298,6 +1313,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Usando SoftPresenter como {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "se quita a los {1} s",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -1985,6 +2005,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "при запуске SoftPresenter",
    "Run": "Запустить",
    "Stays until taken off": "Пока не уберут",
+   "Play This Playlist": "Воспроизвести этот список",
+   "Muted": "Без звука",
+   "Sound back on": "Включить звук",
+   "Run this macro now": "Запустить этот макрос сейчас",
+   "On stage": "На сцене",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -2016,6 +2041,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Вы управляете SoftPresenter с устройства {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "уберётся через {1} с",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -2703,6 +2733,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "під час запуску SoftPresenter",
    "Run": "Запустити",
    "Stays until taken off": "Доки не приберуть",
+   "Play This Playlist": "Відтворити цей список",
+   "Muted": "Без звуку",
+   "Sound back on": "Увімкнути звук",
+   "Run this macro now": "Запустити цей макрос зараз",
+   "On stage": "На сцені",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -2734,6 +2769,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Ви керуєте SoftPresenter із пристрою {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "зникне через {1} с",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",

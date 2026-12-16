@@ -1850,7 +1850,14 @@ fn a_join_on_a_box_its_phone_holds_draws_no_code() {
     let token = test.joined_token(&code);
     assert_eq!(test.shared.room_code(), None, "no new code");
     assert!(!test.shared.room_drawn(), "none at all");
-    assert_eq!(test.join(&code).status, 403, "the code scanned works no more");
+    // While its phone holds the room, any code is told so, the one scanned before too: untried
+    // and uncounted.
+    let held = test.join(&code);
+    assert_eq!(held.status, 409, "{}", held.text());
+    assert_eq!(
+        said(&held)["text"],
+        "Someone is running this room now. Its code comes back on the screen when they leave."
+    );
     let id = test.room()[0].id.clone();
     let joined = test.shared.room_last(&id).expect("here, from its join");
     assert!(joined >= before);
@@ -1974,11 +1981,16 @@ fn the_join_takes_only_its_own_pages_post_and_works_as_a_form_without_script() {
     assert_eq!(joined.header("referrer-policy"), Some("no-referrer"));
     assert!(joined.header("set-cookie").is_some_and(|cookie| cookie.contains("SameSite=Strict")));
     assert_eq!(test.room().len(), 1);
-    // A wrong code by the form is told so in plain words.
+    // A wrong code by the form is answered with the page to type the code, saying why.
     let wrong = send("POST", &[form, ("Origin", origin.as_str())]);
     assert_eq!(wrong.status, 403);
-    assert_eq!(wrong.header("content-type"), Some("text/plain; charset=utf-8"));
-    assert_eq!(wrong.text(), "This code doesn't work. Ask whoever is running the screens for the room's code.");
+    assert_eq!(wrong.header("content-type"), Some("text/html; charset=utf-8"));
+    let page = wrong.text();
+    assert!(
+        page.contains("This code doesn&#39;t work. Ask whoever is running the screens for the room&#39;s code."),
+        "{page}"
+    );
+    assert!(page.contains("<input class=\"field lg-code\" id=\"code\" name=\"code\""), "{page}");
 }
 
 #[test]

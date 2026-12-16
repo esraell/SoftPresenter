@@ -125,6 +125,23 @@ pub mod close {
     /// Another phone joined the room (scanned its code), and this room phone is forgotten: the
     /// last to scan runs the room. Scan the room's code again to take it back.
     pub const TAKEN_OVER: u16 = 4409;
+    /// The room was let go at the computer (`sp remote room release`), and this room phone is
+    /// forgotten: its code is on the room's screen again.
+    pub const RELEASED: u16 = 4410;
+}
+
+/// Whether the room phone holds the room now (the same rule as `Remote::room_hold`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomHolding {
+    /// It does: a page of it is connected, or it was here less than
+    /// [`super::ROOM_HELD_FOR`] ago.
+    Held,
+    /// A room phone is remembered, but it has been gone that long or more (or hasn't been heard
+    /// from since this copy started): on a box, the next phone may take the room over whatever
+    /// is showing.
+    Lapsed,
+    /// No room phone is remembered.
+    Nobody,
 }
 
 const LOGIN_HTML: &str = include_str!("page/login.html");
@@ -431,6 +448,9 @@ pub struct Shared {
     /// public one for this computer's public name while one is held (`name`), whose name is
     /// answered as a Host too.
     certs: OnceLock<Arc<super::name::Certs>>,
+    /// The room's name as it is set (`room_name`), set by the app: the join page and the room
+    /// phone's page show it as the TV does ([`crate::room_screen::name_shown`]).
+    room_name: Mutex<String>,
 }
 
 impl Shared {
@@ -467,7 +487,22 @@ impl Shared {
             pairing: Mutex::new(None),
             room: Mutex::new(None),
             certs: OnceLock::new(),
+            room_name: Mutex::new(String::new()),
         }))
+    }
+
+    /// The room's name as it is set now (from the app's main thread, on each pass).
+    pub fn set_room_name(&self, set: &str) {
+        if let Ok(mut name) = self.room_name.lock()
+            && *name != set
+        {
+            set.clone_into(&mut name);
+        }
+    }
+
+    /// The room's name as the TV shows it: the one set, or until one is, the computer's own.
+    pub fn room_name(&self) -> String {
+        crate::room_screen::name_shown(&self.room_name.lock().map(|name| name.clone()).unwrap_or_default())
     }
 
     /// The language the app's words are in now (from the app's main thread, which sets it as
@@ -525,6 +560,12 @@ impl Shared {
     /// Closes the connections of a device that was forgotten.
     pub fn sign_out(&self, device: &str) {
         self.kick_where(|page| page.device == device, close::SIGNED_OUT);
+    }
+
+    /// Closes the pages of the room phone let go at the computer (it was forgotten), with
+    /// [`close::RELEASED`], so its page can say why.
+    pub fn release(&self, device: &str) {
+        self.kick_where(|page| page.device == device, close::RELEASED);
     }
 
     /// Closes every connection, every device having been forgotten, and the pairing open. A
@@ -673,6 +714,39 @@ impl Shared {
     /// When the room phone `id` was last here, since this server started.
     pub fn room_last(&self, id: &str) -> Option<Instant> {
         self.room_last.lock().ok()?.as_ref().filter(|(phone, _)| phone == id).map(|(_, at)| *at)
+    }
+
+    /// The room phone, if one is remembered, and how it holds the room now, if it does: while a
+    /// page of it is connected (which notes it as here now) or it was last here less than
+    /// [`super::ROOM_HELD_FOR`] ago. The one rule for the hold: `Remote::room_hold`, the join
+    /// and [`Shared::room_holding`] all read it here.
+    pub fn room_phone_hold(&self, now: Instant) -> Option<(auth::Device, Option<super::RoomHold>)> {
+        // The store is looked at and let go, then the pages: never both held at once.
+        let phone = self.store.lock().ok()?.room_phone().cloned()?;
+        let connected =
+            self.pages.lock().is_ok_and(|pages| pages.iter().any(|c| c.active() && c.page.device == phone.id));
+        if connected {
+            self.room_present(&phone.id, now);
+        }
+        let hold = super::room_hold(connected, self.room_last(&phone.id), now);
+        Some((phone, hold))
+    }
+
+    /// Whether the room phone holds the room now, has let it lapse, or none is remembered.
+    pub fn room_holding(&self, now: Instant) -> RoomHolding {
+        match self.room_phone_hold(now) {
+            None => RoomHolding::Nobody,
+            Some((_, Some(_))) => RoomHolding::Held,
+            Some((_, None)) => RoomHolding::Lapsed,
+        }
+    }
+
+    /// Whether a phone with the room's code may take the room over whatever is on the screens
+    /// now: on a box that runs its screens only, once the room phone before has let its hold
+    /// lapse (the owner, 15 December). With no room phone remembered (an admin running the
+    /// screens with the password), or on a copy with a window, the screens must be clear.
+    pub fn room_free_over_content(&self, now: Instant) -> bool {
+        self.is_room_box() && self.room_holding(now) == RoomHolding::Lapsed
     }
 
     /// How long a room join from `ip` is refused for, after too many wrong room codes.
@@ -1423,16 +1497,32 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
     drop(permit);
     let store = shared.store.clone();
     let (ip, named) = (gate.ip, name.clone());
+    // The room phone signing in with the password (Sign In with the Password on its page): it
+    // runs the room no more once it is signed in, so it is forgotten, as when it leaves. The
+    // room is let go and its code comes back on the TV, which would otherwise stay black for a
+    // phone that is now a Control device.
+    let room_phone = gate.device.as_ref().filter(|(_, _, role)| *role == Role::Room).map(|(id, _, _)| id.clone());
+    let leaving = room_phone.clone();
     let remembered = tokio::task::spawn_blocking(move || {
         let mut store = store.lock().map_err(|_| "busy".to_owned())?;
         // Now the password is known, so is whether it is long enough (Settings says if not).
         store.note_password_length(&verified, typed_chars);
-        store.remember(&named, ip, &verified)
+        let kept = store.remember(&named, ip, &verified)?;
+        if let Some(phone) = &leaving {
+            store.forget(phone);
+        }
+        Ok(kept)
     })
     .await
     .unwrap_or_else(|_| Err("Could not remember the device.".to_owned()));
     match remembered {
         Ok((token, id)) => {
+            if let Some(phone) = &room_phone {
+                shared.sign_out(phone);
+                shared
+                    .backend
+                    .log(&format!("The room phone ({phone}) signed in with the password, and let the room go."));
+            }
             shared.backend.log(&format!("{name} ({id}) signed in from {}.", gate.ip));
             let mut answer = json(StatusCode::OK, host, serde_json::json!({"ok": true, "device": name}));
             let cookie = format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000");
@@ -1607,36 +1697,94 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     }
 }
 
-/// The script of the room's join page: it sends the code in the page to `POST /api/join` at
-/// once, and opens the remote page once the phone is let in; otherwise it shows why, in the words
-/// the server sends. Served from here, not from `page/`, so the page needs no script of its own
-/// in it (none could run: the policy lets in only this server's script files). Its words are
-/// all the server's.
+/// The script of the room's join page. Its words are all the server's: the page's own, the
+/// `data-` words on its answer line, and each answer's `text`.
+/// - After a scan (a hidden `code` in the form), it sends that code to `POST /api/join` at
+///   once. Refused, the page becomes the page to type the code, with the refusal said.
+/// - The field shows what is typed or pasted as the TV shows the code: capitals, a dash after
+///   the fourth, anything not a letter or a figure dropped. Join waits for eight.
+/// - Let in, it opens the remote page. Refused, it says why in red and selects the field; told
+///   to wait, it keeps Join resting that long.
+///
+/// Served from here, not from `page/`, so the page needs no script of its own in it (none
+/// could run: the policy lets in only this server's script files).
 const JOIN_JS: &str = r#""use strict";
 (function () {
   var form = document.getElementById("join");
   var said = document.getElementById("said");
   var go = document.getElementById("joinGo");
-  if (!form || !said || !go) { return; }
-  var field = form.elements.namedItem("code");
-  function join() {
+  var field = document.getElementById("code");
+  if (!form || !said || !go || !field) { return; }
+  var scan = form.querySelector("input[type=hidden][name=code]");
+  var resting = 0, timer = 0;
+  function clean(v) { return String(v).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8); }
+  function shown(v) { return v.length > 4 ? v.slice(0, 4) + "-" + v.slice(4) : v; }
+  function tell(text, bad) {
+    said.textContent = text || "";
+    said.classList.toggle("bad", !!bad);
+    field.setAttribute("aria-invalid", bad ? "true" : "false");
+  }
+  function ready() { go.disabled = !!scan || clean(field.value).length !== 8 || Date.now() < resting; }
+  function rest(seconds) {
+    resting = Date.now() + seconds * 1000;
+    clearTimeout(timer);
+    timer = setTimeout(ready, seconds * 1000 + 50);
+  }
+  // A scan that didn't get in: the page to type the code that is on the screen now.
+  function typed() {
+    if (scan && scan.parentNode) { scan.parentNode.removeChild(scan); }
+    scan = null;
+    ["head", "codeLabel", "code", "hint", "joinGo", "note"].forEach(function (id) {
+      var part = document.getElementById(id);
+      if (part) { part.hidden = false; }
+    });
+    var head = document.getElementById("scanHead");
+    if (head) { head.hidden = true; }
+  }
+  function refused(text, wait) {
+    if (scan) { typed(); }
+    tell(text, true);
+    if (wait > 0) { rest(wait); }
+    ready();
+    field.focus();
+    field.select();
+  }
+  function join(code) {
+    if (!scan) { tell(said.getAttribute("data-sending"), false); }
     go.disabled = true;
     fetch("/api/join", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: field ? field.value : "" }),
+      body: JSON.stringify({ code: code }),
       credentials: "same-origin",
       cache: "no-store"
     }).then(function (answer) {
       return answer.json().catch(function () { return {}; }).then(function (body) {
         if (answer.ok && body.ok) { window.location.replace("/"); return; }
-        said.textContent = typeof body.text === "string" ? body.text : "";
-        go.disabled = false;
+        var text = typeof body.text === "string" && body.text ? body.text : said.getAttribute("data-no-answer");
+        refused(text, typeof body.wait === "number" ? body.wait : 0);
       });
-    }).catch(function () { go.disabled = false; });
+    }).catch(function () { refused(said.getAttribute("data-no-answer"), 0); });
   }
-  form.addEventListener("submit", function (event) { event.preventDefault(); join(); });
-  if (field && field.type === "hidden") { join(); }
+  field.addEventListener("input", function () {
+    var end = field.selectionStart === field.value.length;
+    var v = shown(clean(field.value));
+    if (field.value !== v) {
+      field.value = v;
+      if (end) { field.setSelectionRange(v.length, v.length); }
+    }
+    if (said.classList.contains("bad") && Date.now() >= resting) { tell(""); }
+    ready();
+  });
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (scan) { join(scan.value); return; }
+    ready();
+    if (!go.disabled) { join(shown(clean(field.value))); }
+  });
+  if (scan) { join(scan.value); return; }
+  ready();
+  if (said.textContent) { field.focus(); field.select(); }
 })();
 "#;
 
@@ -1675,6 +1823,14 @@ fn screens_in_use_said(shared: &Shared) -> &'static str {
     shared.said(|| t("remote.room.in_use", "The screens are in use; ask whoever is running them."))
 }
 
+/// What a phone is told when it sent a code while the room phone holds the room (on a box,
+/// where no code is drawn then): whatever it sent.
+fn room_held_said(shared: &Shared) -> &'static str {
+    shared.said(|| {
+        t("remote.room.held", "Someone is running this room now. Its code comes back on the screen when they leave.")
+    })
+}
+
 /// GET /join/{code}: the page the room's QR code opens. It spends nothing (a link preview or a
 /// browser fetching ahead can't use the code up): it is a small page, made here in the app's
 /// language, whose script sends the code to `POST /api/join` at once, from this server's own
@@ -1700,39 +1856,52 @@ async fn join_page(State(shared): State<Arc<Shared>>, request: Request) -> Respo
     if !code_shaped(code) {
         return plain(StatusCode::NOT_FOUND, host, room_code_refused(&shared));
     }
-    let page = join_html(&shared, Some(code));
-    let response = Response::builder()
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(Body::from(page))
-        .unwrap_or_default();
-    finish(response, host)
+    html(StatusCode::OK, host, join_html(&shared, Some(code), None))
 }
 
-/// The join page: with the code from the QR in it (sent at once by its script), or, with none,
-/// a field to type the code shown under it, and a way to the password for the box's admin.
-fn join_html(shared: &Shared, code: Option<&str>) -> String {
+/// The join page, in the app's language. With the code from the QR in it (`code`), it says only
+/// that it is joining, and its script sends the code at once; the page to type the code is in it
+/// too, hidden, for the script to show if that join is refused. With none, it is the page to
+/// type the code shown on the room's screen, and a way to the password for the box's admin.
+/// `said` is what the last join was told, for a form sent with scripts off: always one of the
+/// server's own sentences, chosen by the join's outcome, never words from the request.
+fn join_html(shared: &Shared, code: Option<&str>, said: Option<&str>) -> String {
     let language = shared.language().code();
-    let (title, joining, button, typed, password) = shared.said(|| {
+    let room = shared.room_name();
+    let (title, joining, heading, label, hint, button, sending, no_answer, password) = shared.said(|| {
         (
             t("remote.room.title", "Join the room"),
             t("remote.room.joining", "Joining the room's screens…"),
+            t("remote.room.type_heading", "Type the room's code"),
+            t("remote.room.code_label", "Room code"),
+            t("remote.room.code_hint", "It is on the room's screen, under the square code."),
             t("remote.room.join", "Join"),
-            t("remote.room.type_code", "Type the code shown on the screen"),
+            t("remote.room.sending", "Joining…"),
+            t("remote.room.no_answer", "The room didn't answer. Try again."),
             t("remote.room.password_instead", "Sign in with the password"),
         )
     });
-    let (what, field, note) = match code {
-        Some(code) => {
-            (joining, format!("<input type=\"hidden\" name=\"code\" value=\"{}\">\n", escaped(code)), String::new())
-        }
-        None => (
-            typed,
-            "<input class=\"field\" id=\"code\" name=\"code\" type=\"text\" inputmode=\"text\" \
-             autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" \
-             placeholder=\"K7M2-Q9XW\" required autofocus>\n"
-                .to_owned(),
-            format!("<p class=\"lg-note\"><a href=\"/login\">{}</a></p>\n", escaped(password)),
+    // The page to type the code is hidden while a scan's code is sent; its field is then
+    // neither named nor required, so the form sent with scripts off carries the scan's code
+    // alone and isn't stopped by an empty field nobody sees.
+    let (scan, typed, field_named, button_hidden, noscript) = match code {
+        Some(code) => (
+            format!("<h1 class=\"lg-h\" id=\"scanHead\">{}</h1>\n", escaped(joining)),
+            " hidden",
+            String::new(),
+            " hidden",
+            format!(
+                "<input type=\"hidden\" name=\"code\" value=\"{}\">\n<noscript><button class=\"btn primary lg-go\" \
+                 type=\"submit\">{}</button></noscript>\n",
+                escaped(code),
+                escaped(button)
+            ),
         ),
+        None => (String::new(), "", " name=\"code\" required autofocus".to_owned(), "", String::new()),
+    };
+    let (said_class, said) = match said {
+        Some(said) => (" bad", escaped(said)),
+        None => ("", String::new()),
     };
     format!(
         "<!doctype html>\n<html lang=\"{language}\">\n<head>\n<meta charset=\"utf-8\">\n\
@@ -1740,17 +1909,41 @@ fn join_html(shared: &Shared, code: Option<&str>) -> String {
          <meta name=\"referrer\" content=\"no-referrer\">\n<title>{title}</title>\n\
          <link rel=\"stylesheet\" href=\"/style.css\">\n</head>\n<body class=\"login\">\n<main class=\"lg-card\">\n\
          <div class=\"lg-brand\"><span class=\"mark\"></span><b>SoftPresenter</b></div>\n\
-         <p class=\"lg-what\">{what}</p>\n\
+         <p class=\"lg-what\"><span class=\"rm-content\">{room}</span></p>\n\
+         {scan}<h1 class=\"lg-h\" id=\"head\"{typed}>{heading}</h1>\n\
          <form id=\"join\" class=\"lg-form\" method=\"post\" action=\"/api/join\">\n\
-         {field}\
-         <button class=\"btn primary lg-go\" type=\"submit\" id=\"joinGo\">{button}</button>\n\
-         <p id=\"said\" class=\"lg-said\" role=\"status\"></p>\n</form>\n{note}</main>\n\
+         {noscript}\
+         <label class=\"ui-f\" for=\"code\" id=\"codeLabel\"{typed}><span class=\"cap\">{label}</span></label>\n\
+         <input class=\"field lg-code\" id=\"code\"{field_named} type=\"text\" inputmode=\"text\" autocomplete=\"off\" \
+         autocapitalize=\"characters\" autocorrect=\"off\" spellcheck=\"false\" maxlength=\"9\" placeholder=\"XXXX-XXXX\" \
+         aria-describedby=\"hint\"{typed}>\n\
+         <p class=\"lg-hint\" id=\"hint\"{typed}>{hint}</p>\n\
+         <button class=\"btn primary lg-go\" type=\"submit\" id=\"joinGo\"{button_hidden}>{button}</button>\n\
+         <p id=\"said\" class=\"lg-said{said_class}\" role=\"status\" data-sending=\"{sending}\" \
+         data-no-answer=\"{no_answer}\">{said}</p>\n</form>\n\
+         <p class=\"lg-note\" id=\"note\"{typed}><a href=\"/login\">{password}</a></p>\n</main>\n\
          <script src=\"/join.js\"></script>\n</body>\n</html>\n",
         language = escaped(language),
         title = escaped(title),
-        what = escaped(what),
+        room = escaped(&room),
+        heading = escaped(heading),
+        label = escaped(label),
+        hint = escaped(hint),
         button = escaped(button),
+        sending = escaped(sending),
+        no_answer = escaped(no_answer),
+        password = escaped(password),
     )
+}
+
+/// A page made here (the join page) as an answer.
+fn html(status: StatusCode, host: &str, page: String) -> Response<Body> {
+    let response = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(Body::from(page))
+        .unwrap_or_default();
+    finish(response, host)
 }
 
 /// GET /join: on a room box, the page to type the room's code (the line under the QR, typed on
@@ -1768,11 +1961,7 @@ async fn join_typed(State(shared): State<Arc<Shared>>, request: Request) -> Resp
     if gate.device.is_some() {
         return see_other(host, "/");
     }
-    let response = Response::builder()
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(Body::from(join_html(&shared, None)))
-        .unwrap_or_default();
-    finish(response, host)
+    html(StatusCode::OK, host, join_html(&shared, None, None))
 }
 
 /// GET /join.js: the join page's script, for anyone who can reach the server.
@@ -1824,7 +2013,8 @@ impl Drop for Spending {
 /// room code has nothing in it a form encodes, so the word is taken as it comes.
 fn form_code(body: &[u8]) -> Option<String> {
     let body = std::str::from_utf8(body).ok()?;
-    body.split('&').find_map(|pair| pair.strip_prefix("code=")).map(str::to_owned)
+    // A space typed in the field comes as `+`, which no code has.
+    body.split('&').find_map(|pair| pair.strip_prefix("code=")).map(|code| code.replace('+', " "))
 }
 
 /// Whether a request's body is a form, as a page's form without its script sends it.
@@ -1837,11 +2027,13 @@ fn is_form(parts: &Parts) -> bool {
 /// POST /api/join `{"code": "…"}` (or the same as a form, from the join page with scripts off):
 /// the room's code spent, and the phone that sent it remembered as the room phone, given its
 /// token as a cookie as a sign-in is, in place of the room phone before (whose pages close with
-/// [`close::TAKEN_OVER`]). Only while nothing is on the audience screens, asked of the app now.
-/// No password is asked (Remote Control is on, so one is set). `Origin` must be this server's.
-/// A wrong, spent or missing code is counted by the guard that counts wrong passwords. A
-/// device signed in already spends nothing and keeps its cookie. JSON answers JSON; a form is
-/// sent on to `/`, or told why not in plain words.
+/// [`close::TAKEN_OVER`]). Only while nothing is on the audience screens, asked of the app now,
+/// unless on a box the room phone before has let its hold lapse
+/// ([`Shared::room_free_over_content`]). On a box while its phone holds the room, any code is
+/// told so, untried and uncounted. No password is asked (Remote Control is on, so one is set).
+/// `Origin` must be this server's. A wrong, spent or missing code is counted by the guard that
+/// counts wrong passwords. A device signed in already spends nothing and keeps its cookie. JSON
+/// answers JSON; a form is sent on to `/`, or answered with the join page saying why not.
 async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
     let (parts, body) = request.into_parts();
     let gate = match gate(&shared, &parts) {
@@ -1859,9 +2051,11 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     if !form && !is_json(&parts) {
         return plain(StatusCode::UNSUPPORTED_MEDIA_TYPE, host, "Send JSON.");
     }
+    // A form (scripts off) is answered with the page to type the code, saying why: always one of
+    // the server's own sentences, chosen here by what came of the join.
     let refuse = |status: StatusCode, text: &str| {
         if form {
-            plain(status, host, text)
+            html(status, host, join_html(&shared, None, Some(text)))
         } else {
             json(status, host, serde_json::json!({"ok": false, "text": text}))
         }
@@ -1878,7 +2072,7 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         };
         if form {
             let seconds = wait.as_secs().max(1);
-            let mut answer = plain(StatusCode::TOO_MANY_REQUESTS, host, &said(seconds));
+            let mut answer = html(StatusCode::TOO_MANY_REQUESTS, host, join_html(&shared, None, Some(&said(seconds))));
             if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
                 answer.headers_mut().insert(header::RETRY_AFTER, value);
             }
@@ -1917,6 +2111,19 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     if let Some(wait) = shared.room_wait(gate.ip, now) {
         return refuse_wait(wait);
     }
+    // On a box that runs its screens only, no code can be right while its phone holds the room
+    // (none is drawn then): any code is told that someone is running the room, untried and
+    // uncounted, so the answer says nothing of what was sent. With none drawn and the room not
+    // held (a moment after a start, or after a hold ends), the screens are said to be in use,
+    // untried and uncounted too. A copy with a window answers as before.
+    if shared.is_room_box() {
+        if shared.room_holding(now) == RoomHolding::Held {
+            return refuse(StatusCode::CONFLICT, room_held_said(&shared));
+        }
+        if !shared.room_drawn() {
+            return refuse(StatusCode::CONFLICT, screens_in_use_said(&shared));
+        }
+    }
     let Some(pass) = shared.try_room(&code, gate.ip, now) else {
         // Counted already: past the first few, the address now waits, as for a password.
         if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, now)) {
@@ -1926,18 +2133,26 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     };
     let spending = Spending { shared: shared.clone(), code: Some(code) };
     // Only while nothing is on the audience screens, as the app has them now. No answer in time
-    // lets nobody in. Whichever way the join ends here, the code works again.
-    let in_use = tokio::time::timeout(SCREENS_ANSWER_WITHIN, shared.backend.screens_in_use()).await;
-    match in_use {
-        Ok(Ok(false)) => {}
-        Ok(Ok(true)) => {
-            drop(spending);
-            shared.backend.log(&format!("A phone from {} wasn't let into the room: the screens are in use.", gate.ip));
-            return refuse(StatusCode::CONFLICT, screens_in_use_said(&shared));
-        }
-        _ => {
-            drop(spending);
-            return refuse(StatusCode::SERVICE_UNAVAILABLE, shared.said(|| t("remote.busy", "Busy.")));
+    // lets nobody in. Whichever way the join ends here, the code works again. On a box whose
+    // room phone has been gone its ten minutes, the next phone takes the room over whatever is
+    // showing (the owner, 15 December): the phone before isn't coming back to clear it.
+    if shared.room_free_over_content(Instant::now()) {
+        shared.backend.log(&format!("A phone from {} takes the room the phone before let lapse.", gate.ip));
+    } else {
+        let in_use = tokio::time::timeout(SCREENS_ANSWER_WITHIN, shared.backend.screens_in_use()).await;
+        match in_use {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => {
+                drop(spending);
+                shared
+                    .backend
+                    .log(&format!("A phone from {} wasn't let into the room: the screens are in use.", gate.ip));
+                return refuse(StatusCode::CONFLICT, screens_in_use_said(&shared));
+            }
+            _ => {
+                drop(spending);
+                return refuse(StatusCode::SERVICE_UNAVAILABLE, shared.said(|| t("remote.busy", "Busy.")));
+            }
         }
     }
     let code = spending.keep();
@@ -2339,8 +2554,11 @@ pub fn reply_message(id: &serde_json::Value, reply: &Reply) -> String {
     )
 }
 
-fn snapshot_message(hub: &Hub, caller: &Caller) -> String {
-    let you = serde_json::json!({"client": caller.client, "device": caller.name, "role": caller.role.word()});
+fn snapshot_message(hub: &Hub, caller: &Caller, room: &str) -> String {
+    // `room`: the room's name as its TV shows it, for a room phone's page to say whose screens
+    // it runs.
+    let you =
+        serde_json::json!({"client": caller.client, "device": caller.name, "role": caller.role.word(), "room": room});
     format!(
         "{{\"type\":\"snapshot\",\"epoch\":{},\"version\":{},\"now\":{},\"you\":{},\"parts\":{}}}",
         serde_json::to_string(hub.epoch()).unwrap_or_default(),
@@ -2417,6 +2635,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                 let reason = match code {
                     close::SIGNED_OUT => "Signed out.",
                     close::TAKEN_OVER => "Another phone joined the room.",
+                    close::RELEASED => "The room was let go at the computer.",
                     _ => "Disconnected at the computer.",
                 };
                 close_with(&mut socket, code, reason).await;
@@ -2469,13 +2688,14 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     close_with(&mut socket, close::SIGNED_OUT, "Signed out.").await;
                     break;
                 }
+                let room = shared.room_name();
                 let out = {
                     let Ok(hub) = shared.hub.lock() else { break };
                     let had = state.version.unwrap_or(0);
                     let out = match hub.since(&state.epoch, had) {
                         Some(parts) if parts.is_empty() => None,
                         Some(parts) => Some(change_message(hub.version(), &parts)),
-                        None => Some(snapshot_message(&hub, &caller)),
+                        None => Some(snapshot_message(&hub, &caller, &room)),
                     };
                     state.version = Some(hub.version());
                     state.epoch = hub.epoch().to_owned();
@@ -2567,10 +2787,11 @@ async fn take_message(
             let resume = message
                 .get("resume")
                 .and_then(|resume| Some((resume.get("epoch")?.as_str()?.to_owned(), resume.get("version")?.as_u64()?)));
+            let room = shared.room_name();
             let hub = shared.hub.lock().ok()?;
             let out = match resume.and_then(|(epoch, version)| hub.since(&epoch, version)) {
                 Some(parts) => change_message(hub.version(), &parts),
-                None => snapshot_message(&hub, caller),
+                None => snapshot_message(&hub, caller, &room),
             };
             state.version = Some(hub.version());
             state.epoch = hub.epoch().to_owned();

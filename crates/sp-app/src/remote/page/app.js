@@ -486,6 +486,19 @@ let toastTimer;
 const NOTES = []; let noteSeq = 0;      // the list, newest first
 function toast(text, o = {}) { NOTES.unshift({ id: ++noteSeq, kind: o.kind || 'info', text, time: new Date(), seen: false, action: o.action || null }); if (NOTES.length > 40) NOTES.length = 40; renderNote(); }
 const trouble = (text, o = {}) => toast(text, { ...o, kind: 'trouble' });
+// Saved sign-ins macOS kept from the app (a Mac only; drawn for dev.37, not approved). The owner, 15 December: "One notice,
+// send to design". After an update macOS asks once for each saved sign-in whether SoftPresenter may read it; a Cancel there is
+// a Deny. One amber notice names every one that was kept back, with one key. It is one entry that is rewritten in place: when
+// some come back it names the ones left, and when none are left it goes, with nothing said. Two whole sentences, one for a
+// single name and one for several, so each translates as one string; the names are brands and are never translated.
+const KEYCHAIN_HOW = 'Nothing is lost. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password.';
+const keychainWords = names => names.length === 1 ? `macOS kept SoftPresenter from reading the saved sign-in for ${names[0]}. ${KEYCHAIN_HOW}`
+  : `macOS kept SoftPresenter from reading these saved sign-ins: ${names.join(', ')}. ${KEYCHAIN_HOW} It asks once for each.`;
+function keychainNote(names) { const i = NOTES.findIndex(n => n.key === 'keychain'); state.keychain = names;
+  if (!names.length) { if (i >= 0) NOTES.splice(i, 1); }
+  else if (i >= 0) NOTES[i].text = keychainWords(names);
+  else NOTES.unshift({ id: ++noteSeq, key: 'keychain', kind: 'warn', text: keychainWords(names), time: new Date(), seen: false, action: ['Try Again', 'keychainRetry'] });
+  renderNote(); }
 // A refusal (why nothing happened): a brief cue under what was clicked, or under the preview's readout when it was a key
 let lastAct = { rect: null, at: 0 };
 function refuse(text) {
@@ -1246,7 +1259,7 @@ function dropFlash(id) { state.dropped = id; clearTimeout(dropFlash.t); dropFlas
 function scrollToDeck(id, smooth) {
   const box = $('slides'), mark = $('at-' + id); if (!mark) return false;
   const top = mark.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-  box.scrollTo({ top, behavior: smooth === false || state.smooth === false ? 'auto' : 'smooth' });
+  box.scrollTo({ top, behavior: smooth === false || state.smooth === false || top < 1 || (typeof phApp === 'function' && phApp()) ? 'auto' : 'smooth' });      // WebKit does nothing for a smooth scroll to the very top; and a phone opens the page fresh, so there is nothing to glide from
   return true;
 }
 
@@ -2455,7 +2468,7 @@ const quickMsg = () => DOC.messages.find(m => m.quick);
 TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm.id, saved = DOC.messages.filter(m => !m.quick);
   const row = (cap, inner, hint) => html`<label class="tm-row" title="${hint}"><span class="cap">${cap}</span>${inner}</label>`;
   const card = m => { const open = state.msgOpen === m.id, set = k => `messageSet:${m.id},${k}`;
-    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `messageOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? ` · leaves after ${m.leaves}s` : ''} · <i class="say" data-say>${m.look}</i></span></div>
+    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `messageOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? html` · <i class="say" data-say>${'leaves after ' + m.leaves + 's'}</i>` : ''} · <i class="say" data-say>${m.look}</i></span></div>
   <button class="btn" data-a="message:${m.id}">${sw(state.message === m.id, 'Hide', 'Show')}</button>${more('message', m.id)}</div>${open ? html`<div class="tm-fold ${state.msgAnim === m.id ? 'unfold' : ''}">
     ${row('Name', html`<input class="field" data-c="${set('name')}" value="${m.name}">`, 'This message’s name, in the list and in macros.')}
     ${row('Words', html`<input class="field" data-c="${set('text')}" value="${m.text}">`, 'What the screens say. {clock} is the time; {timer:Name} is a timer.')}
@@ -2469,6 +2482,7 @@ TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm
       ${anyStage ? html`<div class="tm-rock lv-to" role="group" aria-label="Where the message goes"><button class="${st ? '' : 'on'} ${qOn ? 'lit' : ''}" data-a="msgTo:screens" aria-pressed="${!st}"><i></i>Screens</button><button class="${st ? 'on' : ''} ${state.stageMsg ? 'lit' : ''}" data-a="msgTo:stage" aria-pressed="${st}"><i></i>Stage</button></div>` : ''}
       ${st ? html`<input class="field" id="stageMsg" placeholder="A note for the people on stage" value="${state.stageMsg || state.stageDraft || ''}" data-i="stageDraft" data-enter="stageMsg:show">` : html`<input class="field" id="quickMsg" placeholder="Type a message for the screens" value="${qOn ? qm.text : state.quickDraft || ''}" data-i="quickDraft" data-enter="messageQuick:show">`}
       <div class="lv-smsg-k"><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:show">${sw(on, 'Change it', 'Show')}</button><button class="btn" data-a="${st ? 'stageMsg' : 'messageQuick'}:clear" ${{ disabled: !on }}>Take off</button></div></div>
+    ${state.stageMsg && !st ? html`<div class="card tm-card shown lv-stage-up"><div class="t"><b data-say>On stage</b><span>${state.stageMsg}</span></div><button class="btn" data-a="stageMsg:clear">Take off</button></div>` : ''}
     ${head('Saved', 'messageEdit')}${saved.map(card)}`; };
 A.message = ([id]) => { if (state.message === id) { state.message = null; render(); } else showMessage(id); };
 // the typed message: shown as it stands in the field, kept only until the next one is typed
@@ -6262,6 +6276,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "beim Öffnen von SoftPresenter",
    "Run": "Ausführen",
    "Stays until taken off": "Bis zum Entfernen",
+   "Play This Playlist": "Diese Liste abspielen",
+   "Muted": "Stumm",
+   "Sound back on": "Ton wieder ein",
+   "Run this macro now": "Dieses Makro jetzt ausführen",
+   "On stage": "Auf der Bühne",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -6293,6 +6312,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "SoftPresenter wird gesteuert als {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "verschwindet nach {1} s",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -6980,6 +7004,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "al abrir SoftPresenter",
    "Run": "Ejecutar",
    "Stays until taken off": "Hasta que se quite",
+   "Play This Playlist": "Reproducir esta lista",
+   "Muted": "Silenciado",
+   "Sound back on": "Volver a activar el sonido",
+   "Run this macro now": "Ejecutar esta macro ahora",
+   "On stage": "En el escenario",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7011,6 +7040,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Usando SoftPresenter como {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "se quita a los {1} s",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -7698,6 +7732,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "при запуске SoftPresenter",
    "Run": "Запустить",
    "Stays until taken off": "Пока не уберут",
+   "Play This Playlist": "Воспроизвести этот список",
+   "Muted": "Без звука",
+   "Sound back on": "Включить звук",
+   "Run this macro now": "Запустить этот макрос сейчас",
+   "On stage": "На сцене",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -7729,6 +7768,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Вы управляете SoftPresenter с устройства {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "уберётся через {1} с",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -8416,6 +8460,11 @@ const REMOTE_WORDS = {
    "when SoftPresenter opens": "під час запуску SoftPresenter",
    "Run": "Запустити",
    "Stays until taken off": "Доки не приберуть",
+   "Play This Playlist": "Відтворити цей список",
+   "Muted": "Без звуку",
+   "Sound back on": "Увімкнути звук",
+   "Run this macro now": "Запустити цей макрос зараз",
+   "On stage": "На сцені",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -8447,6 +8496,11 @@ const REMOTE_WORDS = {
     "re": "^Running SoftPresenter as (.+)$",
     "to": "Ви керуєте SoftPresenter із пристрою {1}",
     "key": "page.conn.as"
+   },
+   {
+    "re": "^leaves after (\\d+(?:\\.\\d+)?)s$",
+    "to": "зникне через {1} с",
+    "key": "page.message.leaves_after"
    },
    {
     "re": "^Clears itself after (\\d+)s$",
@@ -8726,9 +8780,9 @@ function remoteStart(mode = REMOTE_MODE) {
 }
 function remoteConnect() {
   const ws = REMOTE.mode === 'fixture' ? new FixtureSocket() : new WebSocket('wss://' + location.host + '/api/ws');
-  REMOTE.socket = ws; ws.binaryType = 'blob';
+  REMOTE.socket = ws; ws.binaryType = 'blob'; let opened = false;
   ws.addEventListener('open', () => {
-    REMOTE.retry = 500; REMOTE.lastBeat = Date.now();
+    opened = true; REMOTE.retry = 500; REMOTE.lastBeat = Date.now();
     const hello = { type: 'hello', preview: true };
     if (REMOTE.epoch) hello.resume = { epoch: REMOTE.epoch, version: REMOTE.version };
     ws.send(JSON.stringify(hello));
@@ -8742,13 +8796,59 @@ function remoteConnect() {
     if (REMOTE.socket !== ws) return;
     for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected.' });
     REMOTE.waiting.clear(); REMOTE.socket = null;
-    if (e.code === 4401) { REMOTE.status = 'off'; return location.replace('/login'); }      // signed out: the device was forgotten, or the password changed
+    if (REMOTE.out) return;      // this page is signed out of the room already: nothing to reconnect
+    // The room phone's own codes: another phone joined (4409), the room was let go at the computer (4410). Only a room phone is sent them.
+    if (e.code === 4409 || e.code === 4410) return remoteRoomOut(e.code === 4409 ? 'taken' : 'released');
+    if (e.code === 4401) {      // signed out: the device was forgotten, or the password changed
+      if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving ? 'left' : 'out');      // a room phone is told so on its card, not sent to the password
+      REMOTE.status = 'off'; return location.replace('/login'); }
     if (e.code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
     REMOTE.status = 'lost'; renderTop();
     if (REMOTE.hold) return;      // ?away=lost: the look of a lost connection, held to be looked at
-    setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped') remoteConnect(); }, REMOTE.retry);
-    REMOTE.retry = Math.min(REMOTE.retry * 2, 8000);
+    const again = () => { setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, REMOTE.retry);
+      REMOTE.retry = Math.min(REMOTE.retry * 2, 8000); };
+    // A room phone coming back whose connection never opened: the app may have forgotten it while it was away (its WebSocket is
+    // refused before it opens, so no code says why). The page's own address tells: a browser the app no longer knows is sent on
+    // elsewhere, one it knows is given the page. Not reached at all, or known: try again as usual.
+    if (!opened && REMOTE_MODE === 'app' && remoteRoomPage()) return remoteRoomRefused().then(out => out ? remoteRoomOut(out) : again());
+    again();
   });
+}
+/* ───────── the room phone ───────── */
+// How long the app keeps the room for a phone that went (the app's ROOM_HELD_FOR): back within it, a phone is let in again.
+const ROOM_HELD_MS = 10 * 60 * 1000;
+const remoteRoomPage = () => typeof isRoom === 'function' && isRoom();
+// Refused on a return: away longer than the app holds the room ('away', another phone could join meanwhile), or not ('out').
+// Measured from the last word this page had from the app, which a locked phone's frozen page can't move on.
+function remoteRoomRefused() {
+  return fetch('/', { redirect: 'manual', cache: 'no-store', credentials: 'same-origin' })
+    .then(r => r.type === 'opaqueredirect' ? (Date.now() - REMOTE.lastBeat > ROOM_HELD_MS ? 'away' : 'out') : null, () => null);
+}
+// This phone runs the room no more: the whole page gives way to one card saying why (main.js, phRoomDraw), and nothing reconnects.
+// Only a room phone is sent 4409 and 4410, so a page closed with them is a room page even if its snapshot hadn't come.
+function remoteRoomOut(why) {
+  REMOTE.out = true; REMOTE.status = 'off'; clearInterval(REMOTE.watch);
+  if (!remoteRoomPage()) REMOTE.you = { ...(REMOTE.you || {}), role: 'room' };
+  if (state.sheet) closeSheet();
+  state.roomState = why; phRoomDraw(); renderTop();
+}
+// Leave This Room: said at once, then the app forgets this phone (POST /api/logout), which closes this page with 4401 and lets the
+// room go (its code is on its screen again within a second). If the app can't be told, this phone still runs the room: the card
+// goes and the page says so.
+function remoteRoomLeave() {
+  REMOTE.leaving = true; state.roomState = 'left'; phRoomDraw();
+  fetch('/api/logout', { method: 'POST', credentials: 'same-origin', cache: 'no-store' }).then(r => {
+    if (!r.ok) throw new Error('not signed out');
+    remoteRoomOut('left'); const ws = REMOTE.socket; REMOTE.socket = null; if (ws) ws.close();
+  }).catch(() => { if (REMOTE.out) return; REMOTE.leaving = false; state.roomState = ''; phRoomDraw(); refuse('This phone couldn’t leave the room. Try again.'); });
+}
+// What the app counts as on the audience screens as a phone joins the room (Remote::audience_screens_in_use): a slide, media,
+// props, a message or announcements, but not sound. Read from the app's own word for its layers, not from this page's copy of them,
+// which leaves out a message or a prop it couldn't match by name; so a phone never leaves unasked over something showing.
+function remoteOnAudience() {
+  const L = REMOTE.parts.live || {}, y = L.layers;
+  if (y && typeof y === 'object') return !!(y.slides || y.media || y.props || y.messages || y.announcements);
+  return !!L.live || !!(REMOTE.parts.media || {}).showing || (Array.isArray(L.props) && L.props.length > 0) || !!L.message || !!L.announcements;
 }
 function remoteTake(m) {
   if (typeof m.now === 'number') REMOTE.offset = m.now - Date.now();
@@ -9055,8 +9155,6 @@ remoteWrap('go', (orig, key, q, s) => {
   const aim = aimOf(key), none = (!d.song || d.song.loaded) && !d.slides.length;      // a presentation with no slides: no slide number to send, and the app puts nothing on screen
   const n = none ? [] : [(q >= 0 ? d.seq[q] : s) + 1];
   state.cue = null;
-  // The tapped slide's item becomes the open one, as the page's own go does: Next and Previous aim at it.
-  if (key !== 'bible' && key !== 'vox') state.openItem = key;
   if (aim) return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)]);
   if (d.song && (d.song.appId || d.song.num)) return remoteSend(['go', d.song.appId || d.song.num, ...n]);
   refuse('That can’t be put on screen from here yet.');
@@ -9265,12 +9363,21 @@ A.nav = () => document.body.classList.toggle('nav-open');
 const phApp = () => document.body.classList.contains('ph-app') && document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches;
 const PH3 = !/[?&]phonenav=four/.test(location.search) && !/[?&]phone=old/.test(location.search);
 // PROPOSED, 15 December (the owner: "lets work on the room role and other roles"). The app has three roles (remote/policy.rs):
-// Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that scanned a
-// room's code: everything Control may for the presentation, but not settings, deleting what is kept or quitting; the owner,
-// 15 December). The sample takes the role from ?role=room|buttons; the real page must be told it by the app. A role only ever
-// hides: what a role may not send is not on its page. Room sees what Control sees but Settings, and has its room key.
-const ROLE = (/[?&]role=(room|buttons)\b/.exec(location.search) || [])[1] || 'control', ROOM = ROLE === 'room';
-const ROOM_NAME = decodeURIComponent((/[?&]room=([^&]+)/.exec(location.search) || [])[1] || 'Youth Room');
+// Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that typed or
+// scanned a room's code). Room was narrow at first; the owner widened it the same day: "i think it should be able to display
+// media and so on, only i think it shouldnt be able to edit the settings but everything else people need for presentation i
+// think it should be avalible". So a room phone has Control's page, less Settings; deleting what is kept on the box needs the
+// password too. A role only hides. Served by the app, the page is told its role and the room's name by the snapshot (you.role,
+// you.room); the sample takes them from ?role=room|buttons and ?room=. Both are read at each drawing, so the page follows the
+// app's word when it comes.
+const pageRole = () => REMOTE_MODE === 'app' ? (REMOTE.you && /^(room|buttons)$/.test(REMOTE.you.role) ? REMOTE.you.role : 'control')
+  : (/[?&]role=(room|buttons)\b/.exec(location.search) || [])[1] || 'control';
+const isRoom = () => pageRole() === 'room';
+const roomName = () => REMOTE_MODE === 'app' ? (REMOTE.you && typeof REMOTE.you.room === 'string' ? REMOTE.you.room.trim() : '')
+  : decodeURIComponent((/[?&]room=([^&]+)/.exec(location.search) || [])[1] || 'Youth Room');
+// Where the room's two ways lead: the app's own addresses, or the sample's pages.
+const roomJoinAt = () => REMOTE_MODE === 'app' ? '/join' : 'join.html?room=' + encodeURIComponent(roomName());
+const roomLoginAt = () => REMOTE_MODE === 'app' ? '/login' : 'login.html';
 const PH_TABS = PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
 const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
 const PH_HOME = PH3 ? 'remote' : 'slides';
@@ -9280,34 +9387,51 @@ A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(
 // Reordering and removing a service's items, editing a slide's words, and the Bible, each as a phone page of its own. None of
 // it is offered on the remote page until the app takes these from a page: there each key says so at once.
 const phAtComputer = why => typeof REMOTE !== 'undefined' && REMOTE.on ? (refuse(why || 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.'), true) : false;
-// The Room phone. Its top row names the room, after the screen switches; the name is a key: Hand Over to Another Phone (this phone shows a code the next one scans, so a song need not be cleared to change
-// hands) and Leave This Room. Two states take the keys away and say why: another phone took the room; the main desk has it.
-//   ?role=room&roomstate=taken|desk shows each.
+// The Room phone (PROPOSED, 15 December, second drawing; not approved). It is Control's page with two differences. On Screen,
+// where Control has Settings and This Device, it has one row with the room's name: Leave This Room, and the way to the password
+// for whoever needs settings. And when this phone stops being the room's phone, the page says so on one plain card and offers
+// the one way back, the room's code. Why it stopped is said as the app tells it (remote.js, remoteRoomOut); in the sample:
+//   ?role=room&roomstate=taken     another phone joined (the app closes the connection with 4409)
+//   ?role=room&roomstate=released  the room's admin let the room go (4410)
+//   ?role=room&roomstate=away      the app refused this phone on its return, after more than ten minutes away
+//   ?role=room&roomstate=left      this phone left (it asked, and the app closed it with 4401)
+//   ?role=room&roomstate=out       the app said only that this phone is signed out (4401, or refused on a return within ten minutes)
+//   ?role=room&roomstate=desk      the main desk has the room (not built in the app yet): the keys rest under a band
+const ROOM_OUT = {
+  taken: ['Another phone is running this room now', 'This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.'],
+  released: ['This phone was signed out of the room', 'The room’s admin let the room go. Its code is on the room’s screen again.'],
+  away: ['The room was let go', 'This phone was away for more than 10 minutes, so another phone could join with the room’s code.'],
+  left: ['You left the room', 'To come back, use the code on the room’s screen.'],
+  out: ['This phone isn’t running the room any more', 'To run it again, use the code on the room’s screen.'] };
 function phRoomDraw() {
-  if (!ROOM) return; document.body.classList.add('role-room');
-  let k = $('phRoomKey'); if (!k) { k = document.createElement('button'); k.id = 'phRoomKey'; k.className = 'ph-roomkey'; k.dataset.a = 'phRoom'; document.querySelector('.top-right').append(k); }
-  put(k, html`<span class="rm-content">${ROOM_NAME}</span><i>Room</i>`);
-  const st = state.roomState || (/[?&]roomstate=(taken|desk|left)/.exec(location.search) || [])[1] || ''; document.body.dataset.room = st;
+  const room = isRoom(), name = roomName(); document.body.classList.toggle('role-room', room);
+  if (!room) { for (const id of ['phRoomOut', 'roomKeyWide']) { const e = $(id); if (e) e.remove(); } return; }
+  const st = state.roomState || (REMOTE_MODE === 'app' ? '' : (/[?&]roomstate=(taken|released|away|left|out|desk)/.exec(location.search) || [])[1] || ''); document.body.dataset.room = st;
   let band = $('phRoomBand'); if (!band) { band = document.createElement('div'); band.id = 'phRoomBand'; band.className = 'ph-roomband'; band.setAttribute('role', 'status'); document.querySelector('.main').prepend(band); }
-  put(band, st === 'taken' ? html`<b>Another phone has this room now</b><span>To take it back, scan the code on the room’s screen when nothing is showing, or ask for a hand-over.</span>`
-    : st === 'desk' ? html`<b>The main desk has this room</b><span>You can watch. The keys come back when the desk lets go.</span>`
-    : st === 'left' ? html`<b>You left this room</b><span>To come back, scan the code on the room’s screen when nothing is showing.</span>` : '');
+  put(band, st === 'desk' ? html`<b>The main desk has this room</b><span>You can watch. The keys come back when the desk lets go.</span>` : '');
+  // at a laptop's width the room's name is a key in the top bar, where Settings is for Control; it opens the same sheet
+  { let k = $('roomKeyWide'); const home = document.querySelector('.top-right'); if (!k && home) { k = document.createElement('button'); k.id = 'roomKeyWide'; k.className = 'nbtn nkey room-key'; k.dataset.a = 'phRoom'; home.append(k); } if (k) put(k, html`<span class="rm-content">${name}</span><b class="mono">Room</b>`); }
+  let out = $('phRoomOut'); const said = ROOM_OUT[st];
+  if (!said) { if (out) out.remove(); return; }
+  if (!out) { out = document.createElement('div'); out.id = 'phRoomOut'; out.className = 'ph-roomout'; out.setAttribute('role', 'alertdialog'); out.setAttribute('aria-labelledby', 'phRoomOutT'); document.body.append(out); }
+  put(out, html`<main class="lg-card"><div class="lg-brand"><span class="mark"></span><b>SoftPresenter</b></div><p class="lg-what"><span class="rm-content">${name}</span></p>
+    <h1 id="phRoomOutT" class="lg-h">${said[0]}</h1><p class="lg-p">${said[1]}</p>
+    <a class="btn primary lg-go" href="${roomJoinAt()}">Type the Room’s Code</a></main>`);
 }
-A.phRoom = () => openSheet({ title: ROOM_NAME, body: html`<div class="ui-cards ph-room-cards">
-    <button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>Shows a code for the next phone to scan. Yours stops when theirs starts</span></button>
-    <button class="ui-card" data-a="phRoomLeave"><b>Leave This Room</b><span>This phone forgets the room. What is on the screen stays</span></button></div>`, buttons: [{ t: 'Close' }] });
-// a stand-in for the code: the app draws the real one (a one-time join code, dead once it is used)
-const phRoomCode = () => { let seed = 7; const bit = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) & 0x10000; const n = 21, eye = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex && x < ex + 7 && y >= ey && y < ey + 7 && (x === ex || x === ex + 6 || y === ey || y === ey + 6 || (x > ex + 1 && x < ex + 5 && y > ey + 1 && y < ey + 5)));
-  const near = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex - 1 && x < ex + 8 && y >= ey - 1 && y < ey + 8);
-  return html`<svg class="ph-qr" viewBox="0 0 ${n} ${n}" role="img" aria-label="A code to scan (a sample)"><rect width="${n}" height="${n}" fill="#fff"/>${Array.from({ length: n * n }, (_, i) => { const x = i % n, y = (i / n) | 0, on = near(x, y) ? eye(x, y) : !!bit(); return on ? html`<rect x="${x}" y="${y}" width="1" height="1" fill="#000"/>` : ''; })}</svg>`; };
-A.phRoomHand = () => openSheet({ title: 'Hand Over', body: html`<div class="ph-hand">${phRoomCode()}<p class="ui-p">The next phone scans this with its camera. The code works once. Your phone keeps the room until theirs has it.</p></div>`, buttons: [{ t: 'Cancel' }] });
-// Leaving with something showing would lock the room: its code shows only on a clear screen. So the phone clears first, or hands over.
-const phRoomShowing = () => anythingOn();
-A.phRoomLeave = () => { const go = () => { state.roomState = 'left'; phRoomDraw(); };
-  if (!phRoomShowing()) { closeSheet(); return go(); }
-  openSheet({ title: 'Something is on the screen', body: html`<p class="ui-p">The room’s code shows only when the screen is clear. If you leave now, nobody can take the room until someone clears it.</p>
-    <div class="ui-cards ph-room-cards"><button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>What is on the screen stays</span></button></div>`,
-    buttons: [{ t: 'Cancel' }, { t: 'Clear All and Leave', primary: true, f: () => { A.clear(['all']); go(); } }] }); };
+A.phRoom = () => openSheet({ title: roomName(), body: html`<p class="ui-p">This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.</p><div class="ui-cards ph-room-cards">
+    <button class="ui-card" data-a="phRoomLeave"><b>Leave This Room</b><span>This device stops running the room, and the room’s code comes back on its screen</span></button>
+    <a class="ui-card" href="${roomLoginAt()}"><b>Sign In with the Password</b><span>For the room’s admin: everything, with settings</span></a></div>`, buttons: [{ t: 'Close' }] });
+// Leaving with something showing would lock the room: the app lets a phone join only while nothing is on the screens, so nobody
+// could take the room until an admin clears it (or the phone has been gone ten minutes). So the phone asks, and can clear first.
+// What counts is what the app counts as it lets a phone join (remote.js, remoteOnAudience); the sample counts its own layers.
+const phRoomShowing = () => REMOTE_MODE === 'app' ? remoteOnAudience() : anythingOn();
+A.phRoomLeave = () => { const go = () => { closeSheet(); if (REMOTE_MODE === 'app') return remoteRoomLeave(); state.roomState = 'left'; phRoomDraw(); };
+  if (!phRoomShowing()) return go();
+  openSheet({ title: 'Something is on the screen', body: html`<p class="ui-p">Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.</p>`,
+    buttons: [{ t: 'Cancel' }, { t: 'Clear All and Leave', primary: true, f: () => {
+      if (REMOTE_MODE !== 'app') { A.clear(['all']); go(); return; }
+      // the page's usual Clear All, and its answer waited for: a phone leaves only once the screens are clear
+      remoteSend(['clear', 'all']).then(r => { if (r.ok) go(); }); } }] }); };
 // Settings on the phone: the sections as a list (reached from Screen), each opening as a page, with a way back in the top row.
 // The pages are the computer's own, laid out for a narrow screen.
 function phSetBackKey() { const b = document.querySelector('.ph-back-svc button'); if (!b) return; const set = document.body.classList.contains('ph-set'), page = set && state.phTab === 'slides';
@@ -9452,7 +9576,7 @@ function phFree() { const first = [document.querySelector('.top-mid .findwrap'),
 addEventListener('resize', phFree);
 function phRemoteDraw() {
   phFree();
-  phRoomDraw(); document.body.classList.toggle('role-buttons', ROLE === 'buttons');
+  phRoomDraw(); document.body.classList.toggle('role-buttons', pageRole() === 'buttons');
   document.body.classList.toggle('ph-app', typeof REMOTE !== 'undefined' && !!REMOTE.on);      // on the remote page what the app cannot take from a page yet is not shown at all
   if (document.body.classList.contains('ph-set')) phSetMark();
   if (state.phTab === 'bible' && $('phBible') && !$('phBible').contains(document.activeElement)) phBibleDraw();
@@ -9497,8 +9621,9 @@ function phLiveDraw() {
   put('phLive', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
     return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
-    html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
-    typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '');
+    isRoom() ? html`<button class="ph-row-key ph-device ph-roomrow" data-a="phRoom"><span class="rm-content">${roomName()}</span><i>Room</i>${I.next}</button>`
+    : [html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
+    typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '']);
 }
 A.phSec = ([t]) => { state.phSec = t; state.tab = t; renderRight(); const r = document.querySelector('.right'); if (r) r.scrollTop = 0; };
 A.phBack = () => { state.phSec = null; renderRight(); };
@@ -9949,11 +10074,13 @@ function findAdd() {
 }
 A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes on screen until Enter
   $('find').value = ''; $('found').hidden = true; $('find').blur(); state.mode = 'show'; deckCache = null;
-  if (document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && typeof phGo === 'function') requestAnimationFrame(() => phGo('slides'));      // on the phone the song found opens, with the slide marked
+  const onPhone = document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && typeof phGo === 'function';      // on the phone the song found opens, with the slide marked
   let d = decks().find(x => x.song && x.song.id === id);
   if (!d) { state.src = { type: 'lib', id: 'all' }; state.openSong = id; deckCache = null; d = decks()[0]; } else if (state.src.type === 'lib') state.openSong = id; else state.openItem = d.key;
   setCue(d.key, null, +k); render();
-  const el = document.querySelector('#slides .cued'); if (el) el.scrollIntoView({ block: 'center' });
+  const show = () => { const el = document.querySelector('#slides .cued'); if (el) el.scrollIntoView({ block: 'center' }); };
+  if (onPhone) return requestAnimationFrame(() => { phGo('slides'); show(); requestAnimationFrame(show); });      // the list is hidden until its page shows, and a hidden list cannot be scrolled (the app session's fourth pass, 15 December)
+  show();
 };
 
 /* ───────── the clock: it changes only the text it owns, and redraws the rest only when something really changed ───────── */
@@ -10096,7 +10223,7 @@ if (!q.get('dashold') && !q.get('tabs')) { state.tabLook = 'd'; state.tabLit = '
   if (q.get('media') !== 'old') { state.mediaLook = 3; document.body.classList.add('md1', 'md2', 'md3'); }
   if (q.get('list') !== 'old') { state.listLook = 'i'; document.body.classList.add('li'); }
   { const vq = q.get('video'); state.vidLook = vq === 'old' ? null : /^[bc]$/.test(vq || '') ? vq : 'a'; state.vidMore = q.get('more') ? +q.get('more') : state.vidLook === 'a' ? 2 : 0; if (state.vidLook) document.body.classList.add('vid-' + state.vidLook); if (q.get('open')) state.vidOpen = true;
-    if (vq) { const m = DOC.media.find(x => x.video); if (m) { state.mediaOn = m.id; state.video.pos = 52; state.video.loop = false; m.end = 'stop'; } } } if (q.get('link')) document.body.classList.add('showlink'); /* ?notice=error|warn|update|new puts one sample notice of that kind in the list, to see the Notices key's lamp */ if (q.get('notice')) { const k = { error: ['trouble', 'The second screen stopped answering'], warn: ['warn', 'The disk is nearly full'], update: ['update', 'SoftPresenter 0.9.1 is ready to install'], new: ['info', 'Added to Sunday morning'] }[q.get('notice')]; if (k) NOTES.unshift({ kind: k[0], text: k[1], time: new Date() }); } /* the Sample data key is the prototype's own, not the product's: hidden unless ?link=1 */ }
+    if (vq) { const m = DOC.media.find(x => x.video); if (m) { state.mediaOn = m.id; state.video.pos = 52; state.video.loop = false; m.end = 'stop'; } } } if (q.get('link')) document.body.classList.add('showlink'); /* ?keychain=3|2|1 shows the one notice for saved sign-ins macOS kept back: Try Again brings all but the last back, then the last */ if (q.get('keychain')) keychainNote(['VoxLive', 'TimelyChurch', 'Canva Sync'].slice(0, Math.max(1, Math.min(3, +q.get('keychain') || 3)))); /* ?notice=error|warn|update|new puts one sample notice of that kind in the list, to see the Notices key's lamp */ if (q.get('notice')) { const k = { error: ['trouble', 'The second screen stopped answering'], warn: ['warn', 'The disk is nearly full'], update: ['update', 'SoftPresenter 0.9.1 is ready to install'], new: ['info', 'Added to Sunday morning'] }[q.get('notice')]; if (k) NOTES.unshift({ kind: k[0], text: k[1], time: new Date() }); } /* the Sample data key is the prototype's own, not the product's: hidden unless ?link=1 */ }
 render();      // the first drawing came before these were read
 if (/^[abcd]$/.test(q.get('tabs') || '')) state.tabLook = q.get('tabs'); if (/^(a|b|c)$/.test(q.get('lit') || '')) state.tabLit = q.get('lit'); if (/^(fade|slide|rise)$/.test(q.get('page') || '')) state.pageAnim = q.get('page');      // the tab row's three looks, to choose from
 if (q.get('mediarow')) state.mediaRowsOff = true; if (q.get('boxold')) state.boxNew = false; if (q.get('animold')) state.animNew = false;      // the Box tab as it was, for comparison
@@ -10306,3 +10433,7 @@ for (const k of ['messageOpen', 'propOpen', 'timerOpen', 'macroOpen']) { const o
 { const left = document.getElementById('left'); if (left && typeof MutationObserver === 'function') new MutationObserver(() => { if (document.body.classList.contains('ph2') && !document.getElementById('phSvc')) requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } }); }).observe(left, { childList: true }); }
 // A playlist or library picked on the phone closes the chooser, as picking from a list does.
 { const src = A.src; A.src = a => { const r = src(a); if (document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && state.srcMenu) { state.srcMenu = false; render(); } return r; }; }
+
+// Try Again on the saved sign-ins notice: the app asks macOS for each one again. Here, to show a part coming back: all but the last
+// return at the first press, and the last at the second.
+A.keychainRetry = () => { const left = state.keychain || []; keychainNote(left.length > 1 ? left.slice(-1) : []); };
