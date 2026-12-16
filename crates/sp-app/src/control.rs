@@ -5482,6 +5482,7 @@ mod tests {
             ("menu", true),
             ("front", true),
             ("remote", true),
+            ("room", true),
             ("mirror", true),
             ("notices", true),
             ("reports", true),
