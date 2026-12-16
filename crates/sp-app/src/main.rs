@@ -7479,12 +7479,7 @@ impl App {
     ) {
         // Who asked, for a Room box's rules while a main computer drives it (`room::follow`): `sp`
         // here is the room's admin; a page is as its role says, and none known is no admin.
-        let asker = match (self.remote_call, self.remote_role) {
-            (false, _) => crate::room::follow::Asker::Admin,
-            (true, role) => {
-                role.map_or(crate::room::follow::Asker::Phone, |role| crate::room::follow::Asker::of(Some(role)))
-            }
-        };
+        let asker = self.room_asker();
         let own_before = self.room_own_show_before(args, asker);
         let reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.

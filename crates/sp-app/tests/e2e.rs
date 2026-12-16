@@ -11136,6 +11136,11 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     const PASSWORD: &str = "a password for this test";
     const IN_CONTROL: &str = "The main computer is in control of this room.";
     let room_run = run.beside();
+    // AI assistants let in at the box, the screens too (Settings › AI assistants), for the
+    // assistant's part below.
+    std::fs::create_dir_all(&room_run.data).expect("the box's data folder");
+    std::fs::write(room_run.data.join("ai-assistants.json"), r#"{"allowed": true, "screens": true}"#)
+        .expect("the assistants' switches");
     let boxed = room_run.start_with(&["--screens-only"], &[]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
@@ -11309,6 +11314,40 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         main.ok(&["go", "Room Hymn", "2"]);
         main.ok(&["go", "Room Hymn", "1"]);
         wait_until(&run, "the main back after the video", Duration::from_secs(20), || {
+            followed(&boxed, "Morning has broken")
+        });
+    }
+    // An AI assistant set up at the box is the room's admin too, by the same rule (owner, 16
+    // Dec): its preparing leaves the main's picture, its slide takes the screens. Sent as `sp mcp`
+    // sends it, over the box's own socket, marked as the assistant's, after the person's yes.
+    #[cfg(unix)]
+    {
+        use std::io::BufRead;
+        let assistant = |tool: &str, args: &[&str]| -> Value {
+            let mut stream = std::os::unix::net::UnixStream::connect(&room_run.socket).expect("the box's socket");
+            let request = serde_json::json!({ "v": 2, "args": args, "mcp": { "tool": tool, "asked": true } });
+            stream.write_all(format!("{request}\n").as_bytes()).expect("sent");
+            let mut line = String::new();
+            std::io::BufReader::new(stream).read_line(&mut line).expect("answered");
+            serde_json::from_str(line.trim()).expect("a reply")
+        };
+        let made = assistant("create_playlist", &["playlist", "new", "Assistant Sunday"]);
+        assert_eq!(made["ok"], true, "{made}");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            followed(&boxed, "Morning has broken"),
+            "the assistant's preparing took the screens: {}",
+            at_box(&boxed)
+        );
+        let shown = assistant("show_song", &["go", "Sample song", "1"]);
+        assert_eq!(shown["ok"], true, "{shown}");
+        wait_until(&run, "the assistant's slide on the screens", Duration::from_secs(20), || {
+            at_box(&boxed)["following"] == false
+        });
+        boxed.assert_live("Sample song", 1);
+        main.ok(&["go", "Room Hymn", "2"]);
+        main.ok(&["go", "Room Hymn", "1"]);
+        wait_until(&run, "the main back after the assistant", Duration::from_secs(20), || {
             followed(&boxed, "Morning has broken")
         });
     }

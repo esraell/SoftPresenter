@@ -3401,7 +3401,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   stays attached until the main is forgotten at the box. While the main is connected, the room
   phone only watches: what it sends that changes the show, looks, themes, stage and identify
   among it, is refused with "The main computer is in control of this room." The room's admin
-  (`sp` at the box, or a page signed in with its password) always acts: what it puts on the
+  (`sp` at the box, an AI assistant set up there, or a page signed in with its password) always acts: what it puts on the
   screens or takes off them (a slide, Clear, media, a message, a prop, a timer started, the
   video played or paused, the main theme or a look chosen) shows the box's own show until the main's next
   change, while preparing a song or a playlist leaves the main's picture where it is. The room

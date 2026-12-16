@@ -480,7 +480,7 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   the screens' looks (`version use`, `version off`), `identify`, `stage` and themes among them,
   with `"main_in_control": true` in the reply's `data`; reading stays open (`status`'s `room`
   part has `connected`). The room phone's page leaves the room then without clearing
-  (`/api/logout`), and says the main computer keeps the screens. A page signed in with the password, and `sp` at the box, are the room's
+  (`/api/logout`), and says the main computer keeps the screens. A page signed in with the password, `sp` at the box and an AI assistant set up there are the room's
   admin and always act: a command of theirs that changes what the box's own show puts on the
   screens, or one that puts something on them or takes it off (a slide, `clear`, media, a
   message, a prop, an announcement, the backdrop, the audience switch, a timer started, stopped

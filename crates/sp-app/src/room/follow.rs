@@ -18,9 +18,11 @@
 //!   while its on"). Who asked decides the rest ([`Asker`]):
 //!   - a room phone (or a program paired to run the show) only watches: its commands that change
 //!     the show are refused, in words that say why ([`refused_while_main_drives`]);
-//!   - an admin, `sp` at the box or a page signed in with its password, always acts ("there
-//!     should be admin override to box even if main is connected"): its command that changes what
-//!     the box's own show puts on the screens (as `status` says it, before and after), or clears
+//!   - an admin, `sp` at the box, an AI assistant set up there or a page signed in with its
+//!     password, always acts ("there should be admin override to box even if main is connected"),
+//!     by one rule ([`Asker::of_call`], used by `run_control` and `mcp_control`): its command
+//!     that changes what the box's own show puts on the screens (as `status` says it, before and
+//!     after), or clears
 //!     a layer, starts a timer, plays or pauses the video, or chooses the main theme or a look,
 //!     puts the box's own show back on the screens, and the main's next change takes them again
 //!     ([`takes_the_screens`]). Preparing (a song made, a playlist added to) leaves the
@@ -272,8 +274,9 @@ fn shows(args: &[String]) -> bool {
 /// box are ignored only if its coming from admin" read as: an admin's always act).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asker {
-    /// `sp` at the box, or a page signed in with its password (Control: so is a program paired
-    /// with editing allowed, which only the admin can pair).
+    /// `sp` at the box, an AI assistant set up there (`sp mcp`, within Settings › AI
+    /// assistants' own rules), or a page signed in with its password (Control: so is a program
+    /// paired with editing allowed, which only the admin can pair).
     Admin,
     /// A phone that joined with the room's code (Room), or a program paired to run the show
     /// (Buttons).
@@ -286,6 +289,18 @@ impl Asker {
         match role {
             None | Some(Role::Control) => Asker::Admin,
             Some(Role::Room | Role::Buttons | Role::Main) => Asker::Phone,
+        }
+    }
+
+    /// Who asked for the command being carried out: a remote page's (`remote_call`) is as its
+    /// role says, and one with no role known is no admin; anything else came over the box's own
+    /// socket, from `sp` at the box or an AI assistant set up there (`sp mcp`), and is the room's
+    /// admin (owner, 16 Dec: "AI assistants at the box count as admin").
+    pub fn of_call(remote_call: bool, remote_role: Option<Role>) -> Asker {
+        match (remote_call, remote_role) {
+            (false, _) => Asker::Admin,
+            (true, None) => Asker::Phone,
+            (true, role) => Asker::of(role),
         }
     }
 }
@@ -369,6 +384,12 @@ impl crate::App {
         }
         output.send_followed(OutputMsg::Show(frame));
         output.send_followed(OutputMsg::Overlay(overlay));
+    }
+
+    /// Who asked for the command being carried out now ([`Asker::of_call`]): `run_control` and
+    /// `mcp_control` both ask here, so `sp` at the box and an assistant there get one rule.
+    pub(crate) fn room_asker(&self) -> Asker {
+        Asker::of_call(self.remote_call, self.remote_role)
     }
 
     /// Whether the main desk is connected and drives this box's screens now.
@@ -636,6 +657,20 @@ mod tests {
         assert_eq!(Asker::of(Some(Role::Room)), Asker::Phone);
         assert_eq!(Asker::of(Some(Role::Buttons)), Asker::Phone);
         assert_eq!(Asker::of(Some(Role::Main)), Asker::Phone);
+    }
+
+    /// The command being carried out: over the box's own socket (`sp`, or an AI assistant set up
+    /// at the box) it is the admin's, whatever role was left over; from a page, as its role says,
+    /// and no admin when none is known.
+    #[test]
+    fn the_box_socket_is_the_admin_and_a_page_is_its_role() {
+        assert_eq!(Asker::of_call(false, None), Asker::Admin, "sp or an assistant at the box");
+        assert_eq!(Asker::of_call(false, Some(Role::Room)), Asker::Admin, "not a page's call");
+        assert_eq!(Asker::of_call(true, None), Asker::Phone, "a page, its role unknown");
+        assert_eq!(Asker::of_call(true, Some(Role::Control)), Asker::Admin);
+        for role in [Role::Room, Role::Buttons, Role::Main] {
+            assert_eq!(Asker::of_call(true, Some(role)), Asker::Phone, "{role:?}");
+        }
     }
 
     /// Rule 2 and 3 (owner, 16 Dec): while the main is connected, a room phone's command that
