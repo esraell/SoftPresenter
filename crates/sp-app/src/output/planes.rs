@@ -95,6 +95,9 @@ fn plane_alpha(visible: f32) -> u16 {
 struct Reached {
     /// Smoothed, in seconds.
     smoothed: Option<f64>,
+    /// The first [`REACHED_FIRST`] pictures' figures, whose lower median is the smoothed one
+    /// until there are so many.
+    first: Vec<f64>,
     /// The second's: how many, their sum, the least and the most, in seconds; and when it began.
     count: u32,
     sum: f64,
@@ -103,12 +106,28 @@ struct Reached {
     since: Option<Instant>,
 }
 
+/// How many pictures' figures the smoothed one starts from ([`Reached::add`]), and how much
+/// later than it one picture counts at most, in seconds.
+const REACHED_FIRST: usize = 8;
+const REACHED_MOST_OVER: f64 = 0.010;
+
 impl Reached {
     /// A picture reached the display `after` (seconds, less than 0 for one shown before it was
     /// due) its time; the smoothed figure after it.
     fn add(&mut self, after: f64) -> f64 {
-        // About half a second of pictures at 60 a second.
-        let smoothed = self.smoothed.map_or(after, |smoothed| smoothed + (after - smoothed) / 32.0);
+        let smoothed = if self.first.len() < REACHED_FIRST {
+            self.first.push(after);
+            let mut sorted = self.first.clone();
+            sorted.sort_by(f64::total_cmp);
+            sorted[(sorted.len() - 1) / 2]
+        } else {
+            // About half a second of pictures at 60 a second. A picture that came much later
+            // than the rest was held on its way (the first of a video waits for the screens'
+            // thread to paint its start, some hundreds of ms on a Raspberry Pi 4); counted
+            // whole, it would put every picture of the next seconds out early for the sound.
+            let smoothed = self.smoothed.unwrap_or(after);
+            smoothed + (after.min(smoothed + REACHED_MOST_OVER) - smoothed) / 32.0
+        };
         self.smoothed = Some(smoothed);
         if self.count == 0 {
             (self.least, self.most) = (after, after);
@@ -1059,13 +1078,31 @@ mod tests {
         let start = Instant::now();
         assert_eq!(reached.said(start, "Screen 1", true), None, "the second begins");
         assert_eq!(reached.add(0.040), 0.040);
-        let smoothed = reached.add(0.072);
-        assert!((smoothed - 0.041).abs() < 1e-9, "{smoothed}");
+        // The first pictures: the lower median of those so far.
+        assert_eq!(reached.add(0.072), 0.040);
         assert_eq!(reached.said(start + Duration::from_millis(500), "Screen 1", true), None);
         let words = reached.said(start + Duration::from_secs(1), "Screen 1", true).expect("a second gone");
         assert!(words.contains("2 pictures reached the display 56.0 ms after their sender stamped them"), "{words}");
-        assert!(words.contains("least 40.0, most 72.0; smoothed 41.0"), "{words}");
+        assert!(words.contains("least 40.0, most 72.0; smoothed 40.0"), "{words}");
         assert_eq!(reached.said(start + Duration::from_secs(3), "Screen 1", true), None, "none since");
+    }
+
+    #[test]
+    fn a_picture_held_on_its_way_hardly_moves_when_pictures_reach_the_display() {
+        // A video's start: its first picture waited 458 ms for the screens' thread, the rest
+        // reached the display 16 ms after they were put out.
+        let mut reached = Reached::default();
+        assert_eq!(reached.add(0.458), 0.458);
+        let mut smoothed = 0.0;
+        for _ in 0..REACHED_FIRST {
+            smoothed = reached.add(0.016);
+        }
+        assert_eq!(smoothed, 0.016, "the start's picture is left out at once");
+        // Later, another held one counts as 10 ms over at most; one sooner counts whole.
+        let after = reached.add(0.300);
+        assert!((after - (0.016 + 0.010 / 32.0)).abs() < 1e-12, "{after}");
+        let sooner = reached.add(0.008);
+        assert!(sooner < after && (sooner - (after + (0.008 - after) / 32.0)).abs() < 1e-12, "{sooner}");
     }
 
     #[test]
