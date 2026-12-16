@@ -1376,6 +1376,39 @@ impl Screen {
         video_alpha: u16,
     ) -> io::Result<()> {
         let (bottom, picture) = self.video_below(&video)?;
+        let at = self.mixed(from, to, mix)?;
+        self.post(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, Some(picture))
+    }
+
+    /// Whether the lower plane shows a video's picture (or is about to).
+    pub fn shows_video(&self) -> bool {
+        self.video_shown().is_some()
+    }
+
+    /// What the lower plane shows of a video, as the look last asked for has it: `None` when
+    /// that is a whole picture, or no picture of the video has reached the plane.
+    fn video_shown(&self) -> Option<Below> {
+        let state = self.stage.lock();
+        let look = state.wanted.as_ref().map(|(look, _)| look).or(state.shown.as_ref())?;
+        let coming = state.wanted.as_ref().is_some_and(|(_, picture)| picture.is_some());
+        (matches!(look.bottom.0, Below::Video { .. }) && (coming || state.on_plane.is_some())).then_some(look.bottom.0)
+    }
+
+    /// Shows a step of a fade from a slide over a video to a picture without that video
+    /// (`plan::over_video` gives `mix` and `video_alpha`; `to` is the new picture whole, solid),
+    /// with the picture of the video that the lower plane shows left there under the mix: the
+    /// video has been taken off or has ended, and no new picture of it is asked for. (One its
+    /// player still puts out goes onto the plane as before.) An error when the lower plane
+    /// shows no video ([`Screen::shows_video`]). The fade ends with [`Screen::show`].
+    pub fn mix_over_last(&mut self, from: Pixels<'_>, to: Pixels<'_>, mix: Mix, video_alpha: u16) -> io::Result<()> {
+        let bottom = self.video_shown().ok_or_else(|| other("no video is on the lower plane".to_owned()))?;
+        let at = self.mixed(from, to, mix)?;
+        self.post(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, None)
+    }
+
+    /// Mixes two pictures of the display's size into a buffer the display does not show, for
+    /// the upper plane; which buffer.
+    fn mixed(&mut self, from: Pixels<'_>, to: Pixels<'_>, mix: Mix) -> io::Result<usize> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         if from.bytes.len() != w * h * 4 || to.bytes.len() != w * h * 4 {
             return Err(other("a slide is not this display's size".to_owned()));
@@ -1393,7 +1426,7 @@ impl Screen {
         let mut map = self.card.0.node.map_dumb_buffer(&mut scanout.buffer)?;
         plan::mix_rows(from.bytes, to.bytes, &mut map, plan::Rows { w, h, pitch, swap: self.format.swap }, mix);
         drop(map);
-        self.post(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, Some(picture))
+        Ok(at)
     }
 
     /// A video's picture as the lower plane shows it, held from now until it has left the

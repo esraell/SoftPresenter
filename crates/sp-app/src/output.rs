@@ -2237,6 +2237,10 @@ struct Fade {
     to: vello::Scene,
     cache: Option<(sp_render::CachedSide, sp_render::CachedSide)>,
     over: Option<OverVideo>,
+    /// On a display's planes, a fade in which the video on its own plane goes
+    /// (`Output::video_leaves_plane`): the slide that was kept over it, and the new picture
+    /// whole. `None` everywhere else.
+    leaves: Option<(sp_render::CachedSide, sp_render::CachedSide)>,
 }
 
 /// The two slides of a fade over a playing video, each kept in a texture above the video.
@@ -2285,6 +2289,13 @@ enum Draw<'a> {
         sp_render::Weights,
         #[cfg_attr(not(target_os = "linux"), expect(dead_code))] &'a sp_render::UnderOf,
     ),
+    /// A step of a fade from a slide kept over a video on a display's plane to a whole picture
+    /// without that video (`Fade::leaves`): only a screen on planes is given one.
+    Leave(
+        #[cfg_attr(not(target_os = "linux"), expect(dead_code))] &'a sp_render::CachedSide,
+        &'a sp_render::CachedSide,
+        #[cfg_attr(not(target_os = "linux"), expect(dead_code))] sp_render::Weights,
+    ),
 }
 
 impl Fade {
@@ -2305,6 +2316,9 @@ impl Fade {
         if let Some(over) = &self.over {
             let weights = sp_render::blend_weights(look.kind, amount)?;
             return Some(Draw::Over(&over.from, &over.to.side, weights, &over.to.under));
+        }
+        if let Some((from, to)) = &self.leaves {
+            return Some(Draw::Leave(from, to, sp_render::blend_weights(look.kind, amount)?));
         }
         self.blend(look, amount).map(|(from, to, weights)| Draw::Blend(from, to, weights))
     }
@@ -6281,7 +6295,15 @@ impl Output {
                 Some(Fade { over: Some(over), .. }) if new_picture => Some(&over.to),
                 _ => self.steady.iter().find(|steady| steady.id == id && steady.size == (w, h)),
             };
-            if kept.is_some_and(|from| fades_over_video(self.over_video_road(id, frame, from, w, h))) {
+            // (On a display's planes, a fade in which the video goes from its plane keeps the
+            // slide that was over it and paints only the new picture: `video_leaves_plane`.)
+            #[cfg(target_os = "linux")]
+            let leaves = self.targets[index].fade.is_none() && self.video_leaves(index, frame, kept);
+            #[cfg(not(target_os = "linux"))]
+            let leaves = false;
+            if leaves {
+                wanted.push(Wanted { scene, w, h, see_through: false });
+            } else if kept.is_some_and(|from| fades_over_video(self.over_video_road(id, frame, from, w, h))) {
                 wanted.push(Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true });
             } else if self.sides_kept(see_through) {
                 let target = &self.targets[index];
@@ -6450,7 +6472,7 @@ impl Output {
                     let sides = Sides { from: &from, painted: None, to: &scene };
                     self.cache_sides(For::Preview, self.see_through(looking).is_some(), sides, w, h)
                 };
-                self.preview_fade = Some(Fade { from, to: scene, cache, over });
+                self.preview_fade = Some(Fade { from, to: scene, cache, over, leaves: None });
                 self.step_live_preview(Some(0.0));
             }
             // A picture that was not painted is not the one the preview shows.
@@ -6527,6 +6549,8 @@ impl Output {
                 }
             }
             Draw::Over(from, to, weights, _) => self.paint_over_video(from, to, weights, &target, For::Preview),
+            // (Never the preview's: its fades keep nothing for a display's planes.)
+            Draw::Leave(_, to, _) => self.paint(to.scene(), &view, w, h, false, For::Preview),
         };
         if let Err(e) = painted {
             self.preview_state.failed(&e);
@@ -6695,14 +6719,23 @@ impl Output {
                 Some(from) if fades => {
                     let see_through = self.see_through(id).is_some();
                     let kept = kept.or_else(|| self.take_steady_before(id, w, h));
-                    let over = self.sides_over_video(For::Window(id), id, &frame, kept, w, h);
-                    let cache = if over.is_some() {
+                    // On a display's planes, a video that goes in the fade stays on its own
+                    // plane until the fade has ended, under the two pictures of the fade, kept.
+                    #[cfg(target_os = "linux")]
+                    let (kept, leaves) = self.video_leaves_plane(index, &frame, kept, &scene);
+                    #[cfg(not(target_os = "linux"))]
+                    let leaves = None;
+                    let over = match leaves {
+                        Some(_) => None,
+                        None => self.sides_over_video(For::Window(id), id, &frame, kept, w, h),
+                    };
+                    let cache = if over.is_some() || leaves.is_some() {
                         None
                     } else {
                         let sides = Sides { from: &from, painted: painted.as_ref(), to: &scene };
                         self.cache_sides(For::Window(id), see_through, sides, w, h)
                     };
-                    self.targets[index].fade = Some(Fade { from, to: scene, cache, over });
+                    self.targets[index].fade = Some(Fade { from, to: scene, cache, over, leaves });
                     fading = true;
                 }
                 // A picture that could not be painted was never shown: the next fade starts
@@ -7442,7 +7475,8 @@ impl Output {
                 let sides = Sides { from: &from, painted: None, to: &to };
                 self.cache_sides(For::Ndi(of), self.see_through(of).is_some(), sides, w, h)
             };
-            self.ndi_fades.push(NdiFade { of, fade: Fade { from, to, cache, over }, built: self.video_moves });
+            let fade = Fade { from, to, cache, over, leaves: None };
+            self.ndi_fades.push(NdiFade { of, fade, built: self.video_moves });
         }
         !self.ndi_fades.is_empty()
     }
@@ -7622,7 +7656,8 @@ impl Output {
         let Some((started, look)) = self.fading else { return };
         self.panic_aid(PanicPlace::Fade);
         let amount = fade_amount(started, look.duration());
-        let cached = self.targets.iter().any(|target| target.fade.as_ref().is_some_and(|fade| fade.cache.is_some()))
+        let kept = |fade: &Fade| fade.cache.is_some() || fade.leaves.is_some();
+        let cached = self.targets.iter().any(|target| target.fade.as_ref().is_some_and(kept))
             || self.ndi_fades.iter().any(|fading| fading.fade.cache.is_some());
         let over = self.targets.iter().any(|target| target.fade.as_ref().is_some_and(|fade| fade.over.is_some()))
             || self.ndi_fades.iter().any(|fading| fading.fade.over.is_some());
@@ -7649,8 +7684,11 @@ impl Output {
                 };
                 // Two slides kept over the video stay as they are: its new picture is painted
                 // under them by the step below, and nothing of either slide is drawn again.
+                // So do the two pictures of a fade in which the video before goes from its
+                // plane: the new video's first pictures wait for the fade's end.
                 let holds = (self.targets[index].fade.as_ref().and_then(|fade| fade.over.as_ref()))
-                    .is_some_and(|over| self.over_holds(over, &frame));
+                    .is_some_and(|over| self.over_holds(over, &frame))
+                    || self.targets[index].fade.as_ref().is_some_and(|fade| fade.leaves.is_some());
                 if self.targets[index].fade.is_some() && !holds {
                     let fresh = self.scene_for(id, &frame, w, h);
                     // On a display's planes, a video that comes in a dissolve goes onto its own
@@ -7904,6 +7942,10 @@ impl Output {
             (None, Draw::Over(from, to, weights, _)) => {
                 let texture = self.targets[index].texture.clone();
                 self.paint_over_video(from, to, weights, &texture, For::Window(id))
+            }
+            // The planes would not show the step: the new picture, whole, at once.
+            (None, Draw::Leave(_, to, _)) => {
+                self.paint(to.scene(), &view, w, h, see_through.is_some(), For::Window(id))
             }
         };
         let until = self.windows_until();

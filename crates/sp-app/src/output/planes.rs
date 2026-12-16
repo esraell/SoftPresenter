@@ -43,7 +43,9 @@ use std::time::{Duration, Instant};
 use sp_model::Uuid;
 use sp_render::{PaintError, Solid, SolidPass, target_texture, wgpu};
 
-use super::{Draw, For, Frame, Held, Onto, Output, OverVideo, Part, Shown, Target, copies_preview, into_texture};
+use super::{
+    Draw, For, Frame, Held, Onto, Output, OverVideo, Part, Shown, Steady, Target, copies_preview, into_texture,
+};
 
 /// A display's planes, as a screen is shown on them.
 pub(super) struct OnPlanes {
@@ -278,11 +280,14 @@ impl Output {
                 }
                 (Draw::Blend(from, to, weights), _) => self.blend_on_planes(index, from, to, *weights),
                 (Draw::Over(from, to, weights, under), _) => self.over_on_planes(index, from, to, *weights, under),
+                (Draw::Leave(from, to, weights), _) => self.leave_on_planes(index, from, to, *weights),
             }
         };
         let target = &mut self.targets[index];
         if let Onto::Planes(planes) = &mut target.onto {
-            let on_plane = shown.is_ok() && (laid || matches!(draw, Draw::Over(..)));
+            // (A fade in which the video goes ends with the new picture whole.)
+            let leaving = matches!(draw, Draw::Leave(_, _, weights) if weights.to < 1.0);
+            let on_plane = shown.is_ok() && (laid || leaving || matches!(draw, Draw::Over(..)));
             // The log says when a video goes onto its plane and when it leaves, not each picture.
             if on_plane && !planes.video_on_plane {
                 let words = "the video is shown from the display's own memory, on a plane under the slide's";
@@ -532,6 +537,66 @@ impl Output {
         Some(OverVideo { from, to })
     }
 
+    /// On a display's planes, a fade in which the video goes (it is taken off, it ends, or
+    /// another takes its place): the video's last picture stays on its own plane, and each step
+    /// mixes the slide that was kept over it with the new picture, whole, into the upper plane's
+    /// buffer (`leave_on_planes`), which lets through as much of the video as the fade still
+    /// shows of the old slide. With the new picture solid, `(1 - a) * (slide + (1 - slide's
+    /// alpha) * video) + a * new` is the mix `(1 - a) * slide + a * new`, whose alpha is
+    /// `1 - (1 - a) * (1 - slide's alpha)`, laid over the whole video.
+    ///
+    /// Before, the picture the fade started from was painted whole, video and all, which the
+    /// processor's painter can't do for a video whose pictures are only in the display's memory:
+    /// the GPU painted each step and it was read back, about a second a step on a Raspberry
+    /// Pi 4.
+    ///
+    /// Gives back the kept slide with `None` where the fade goes on as before: no video on the
+    /// screen's plane, a fade that is not a sum of its two pictures, slides painted on the GPU,
+    /// a new picture in which something moves (but a video that has given no picture yet: its
+    /// first pictures wait for the end of the fade), or one the processor can't paint.
+    pub(super) fn video_leaves_plane(
+        &mut self,
+        index: usize,
+        frame: &Frame,
+        kept: Option<Steady>,
+        to: &sp_render::vello::Scene,
+    ) -> (Option<Steady>, Option<(sp_render::CachedSide, sp_render::CachedSide)>) {
+        if !self.video_leaves(index, frame, kept.as_ref()) {
+            return (kept, None);
+        }
+        let target = &self.targets[index];
+        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let made =
+            self.cache_with(For::Window(id), |painter, device, queue| painter.cache_whole(device, queue, to, w, h));
+        match (made, kept) {
+            (Some(to), Some(kept)) if self.painter.side_pixels(&to).is_some() => (None, Some((kept.side, to))),
+            (_, kept) => (kept, None),
+        }
+    }
+
+    /// Whether a fade that starts now on a screen, from the slide `kept` over the video, is one
+    /// in which the video goes from its plane (`video_leaves_plane`, which says when not).
+    pub(super) fn video_leaves(&self, index: usize, frame: &Frame, kept: Option<&Steady>) -> bool {
+        let target = &self.targets[index];
+        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let on_plane = matches!(&target.onto, Onto::Planes(planes)
+            if planes.video_on_plane && !planes.video_refused && planes.screen.shows_video());
+        let from_here = kept
+            .is_some_and(|kept| kept.id == id && kept.size == (w, h) && self.painter.over_pixels(&kept.side).is_some());
+        let still = frame.ndi_media.is_none()
+            && frame.slide_video.is_empty()
+            && frame.ndi.is_empty()
+            && !self.announcement.as_ref().is_some_and(|shown| shown.video.is_some())
+            && self.video_picture.is_none();
+        on_plane
+            && from_here
+            && still
+            && self.fade_cache
+            && !self.round.slow
+            && self.see_through(id).is_none()
+            && sp_render::blend_weights(self.look.kind, 0.5).is_some()
+    }
+
     /// Says, for the video that starts next, whether a screen would show it from the display's
     /// memory with what the screens show now (`crate::planes::video_onto_planes`): at each
     /// whole drawing. A video that no screen would show so is asked of FFmpeg as ready pixels,
@@ -753,6 +818,50 @@ impl Output {
         self.held.since(Part::Present, For::Window(id), showing);
         self.picture_reached(index);
         self.video_shown(index, shown, &to_pixels, video.placed)
+    }
+
+    /// A step of a fade from the slide kept over a video on its plane to a picture without
+    /// that video (`video_leaves_plane`): the two mixed into the upper plane's buffer, over the
+    /// picture of the video that the lower plane shows; and at its end the new picture whole.
+    fn leave_on_planes(
+        &mut self,
+        index: usize,
+        from: &sp_render::CachedSide,
+        to: &sp_render::CachedSide,
+        weights: sp_render::Weights,
+    ) -> Result<std::io::Result<()>, &'static str> {
+        let target = &self.targets[index];
+        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let (Some(from_pixels), Some(to_pixels)) = (self.painter.over_pixels(from), self.painter.side_pixels(to))
+        else {
+            return Err("the fade's two pictures are kept on the GPU");
+        };
+        if from.size() != (w, h) || to.size() != (w, h) {
+            return Err("the fade's two pictures are not the display's size");
+        }
+        let Some((mix, video_alpha)) = sp_kms::plan::over_video(weights.from, weights.to, weights.plus) else {
+            return Err("this kind of fade is not a mix of its two slides");
+        };
+        let ended = weights == sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
+        let Onto::Planes(planes) = &mut self.targets[index].onto else { return Err("it is a window") };
+        if !ended && !planes.screen.shows_video() {
+            return Err("the video has left its plane");
+        }
+        let showing = Instant::now();
+        let (from_held, to_held) = (from_pixels.held(), to_pixels.held());
+        let to_plane = sp_kms::Pixels { bytes: to_pixels.bytes(), held: &to_held };
+        let shown = if ended {
+            planes.screen.show(to_plane)
+        } else {
+            let from_plane = sp_kms::Pixels { bytes: from_pixels.bytes(), held: &from_held };
+            planes.screen.mix_over_last(from_plane, to_plane, mix, video_alpha)
+        };
+        self.held.since(Part::Present, For::Window(id), showing);
+        // (The phone pages' preview shows whole pictures only: the new one, as the fade ends.)
+        if shown.is_ok() && ended {
+            self.preview_pixels(index, &to_pixels, w, h);
+        }
+        Ok(shown)
     }
 
     /// What became of a video's picture asked for on a plane. A display that would not take
