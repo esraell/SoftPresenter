@@ -474,6 +474,8 @@ struct Connection {
     active: Arc<Mutex<bool>>,
     audio: Option<AudioSlot>,
     capture_source: Option<Arc<str>>,
+    /// Its pictures go to the source's [`LiveSource`], as a video's planes (`Way::planes`).
+    planes: bool,
 }
 
 impl Drop for Connection {
@@ -487,11 +489,19 @@ impl Drop for Connection {
     }
 }
 
-/// How a source is received: the light stream or the full one, and with its sound or not.
+/// How a source is received: the light stream or the full one, and with its sound or not; and
+/// whether its pictures go to the screens as a video's do (`planes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Way {
     light: bool,
     sound: bool,
+    /// The screens are on a display's planes (a box with no window system) and the source is
+    /// the Media layer's alone, in no box: it is asked of NDI as it is sent (4:2:2), each picture
+    /// turned into a video's two planes straight into the display's own memory
+    /// ([`LiveSource`]), and the screens show it as a playing video, on a plane of its own
+    /// under the slide. Everywhere else (a window, a box on a slide, a tile), pictures are RGBA
+    /// as before.
+    planes: bool,
 }
 
 impl Way {
@@ -501,15 +511,36 @@ impl Way {
     /// layer's, live and unmuted, is heard (`Inputs::sync_sound`). The light stream a tile (and
     /// boxes that all ask for it) takes has no sound.
     fn of(light: bool) -> Way {
-        Way { light, sound: !light }
+        Way { light, sound: !light, planes: false }
     }
 
-    /// How `source` is received when the light stream would do (`light`). A capture device has
-    /// one stream, whatever shows it, so it is never connected again for another; and its
-    /// picture comes without sound.
-    fn for_source(source: &str, light: bool) -> Way {
-        if is_capture(source) { Way { light: false, sound: false } } else { Way::of(light) }
+    /// How `source` is received when the light stream would do (`light`), its pictures as a
+    /// video's planes where `planes` ([`Way::on_planes`]). A capture device has one stream,
+    /// whatever shows it, so it is never connected again for another; and its picture comes
+    /// without sound, never as planes.
+    fn for_source(source: &str, light: bool, planes: bool) -> Way {
+        if is_capture(source) {
+            Way { light: false, sound: false, planes: false }
+        } else {
+            Way::on_planes(light, planes)
+        }
     }
+
+    /// As [`Way::of`], with its pictures as a video's planes where `planes` (`Way::planes`):
+    /// only ever a full stream.
+    fn on_planes(light: bool, planes: bool) -> Way {
+        Way { planes: planes && !light, ..Way::of(light) }
+    }
+}
+
+/// A source's pictures as a video's two planes, for the screens to take as a playing video's
+/// (`Way::planes`): kept for the source whatever it is connected as, so connecting again is the
+/// same video to the screens.
+#[derive(Default)]
+struct LiveSource {
+    frames: sp_video::LiveFrames,
+    /// The newest picture came as planes (a source with alpha comes as RGBA, painted as before).
+    now: AtomicBool,
 }
 
 /// The Media layer's NDI sources: live, held while the next one's first picture comes, and next
@@ -533,6 +564,8 @@ struct Receiving {
     told: bool,
     /// The lasting notice raised for this receiver's current capture failure.
     logged: Option<String>,
+    /// Its pictures as a video's planes, while it is received so (`Way::planes`).
+    live: Arc<LiveSource>,
 }
 
 impl Receiving {
@@ -554,7 +587,7 @@ impl Receiving {
     /// How it is connected now, if it is.
     fn way(&self) -> Option<Way> {
         let connection = self.connection.as_ref()?;
-        Some(Way { light: self.light, sound: connection.audio.is_some() })
+        Some(Way { light: self.light, sound: connection.audio.is_some(), planes: connection.planes })
     }
 
     fn stopped_now(&mut self, shown: bool) -> bool {
@@ -916,15 +949,16 @@ fn thumbnail_worker() -> SyncSender<ThumbnailJob> {
     send
 }
 
-/// What a receiver writes as its source comes in: its thumbnails and what its stream says.
-type Kept = (Arc<Thumbnail>, Arc<Mutex<Signal>>);
+/// What a receiver writes as its source comes in: its thumbnails, what its stream says, and its
+/// pictures as a video's planes when it is received so.
+type Kept = (Arc<Thumbnail>, Arc<Mutex<Signal>>, Arc<LiveSource>);
 
 /// Keeps wanted capture frames in the format the screens upload, with a separate sample
 /// for the media tiles and editor.
 fn connect_capture(
     source: &str,
     input: sp_model::CaptureInput<'_>,
-    (thumbnail, signal): &Kept,
+    (thumbnail, signal, _): &Kept,
     worker: SyncSender<ThumbnailJob>,
 ) -> Connection {
     let active = Arc::new(Mutex::new(true));
@@ -969,7 +1003,7 @@ fn connect_capture(
             }
         }
     };
-    let mut connected = connection(Way::for_source(source, false), active, |_| {
+    let mut connected = connection(Way::for_source(source, false, false), active, |_| {
         sp_capture::Incoming::start(input.id, input.name, on_video)
     });
     connected.capture_source = Some(source_name);
@@ -980,13 +1014,17 @@ fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>
     if let Some(input) = sp_model::capture_input(source) {
         return connect_capture(source, input, kept, worker);
     }
-    let (thumbnail, signal) = kept;
+    let (thumbnail, signal, live) = kept;
     let active = Arc::new(Mutex::new(true));
     let enabled = Arc::clone(&active);
     let thumbnail = Arc::clone(thumbnail);
+    let live = Arc::clone(live);
     let (seen, heard) = (Arc::clone(signal), Arc::clone(signal));
     let name = source.to_owned();
     let mut sampled: Option<Instant> = None;
+    let mut rows = Vec::new();
+    let trace = Arc::new(Mutex::new(SyncTrace::default()));
+    let traced = Arc::clone(&trace);
     let on_video = move |video: &sp_ndi::Video<'_>| {
         // Only tried: the window reading it never holds a picture up.
         if let Ok(mut signal) = seen.try_lock() {
@@ -998,6 +1036,39 @@ fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>
         if thumbnail.only.load(Ordering::Relaxed) && !due {
             return;
         }
+        if video.layout == sp_ndi::Layout::Uyvy {
+            // (Asked so only on planes, `Way::planes`.) The picture as a video's two planes,
+            // written straight into the display's memory; and four times a second a small one
+            // in colours, which says to the rest of the app that the source sends (the wait for
+            // its first picture, a stop) and is its thumbnail.
+            let (w, h) = (video.width, video.height);
+            let colours = sp_video::Colours {
+                matrix: if h >= 720 { sp_video::Matrix::Bt709 } else { sp_video::Matrix::Bt601 },
+                full_range: false,
+            };
+            live.frames.put_planes(w, h, colours, |luma, chroma| {
+                uyvy_into_nv12(video.rows, video.bytes_per_row, (w as usize, h as usize), luma, chroma, &mut rows);
+            });
+            live.now.store(true, Ordering::Relaxed);
+            if let Ok(mut trace) = trace.try_lock() {
+                trace.picture(video.timestamp, now);
+            }
+            if !due {
+                return;
+            }
+            let Some(small) = uyvy_small(video, colours.matrix) else { return };
+            if let Ok(enabled) = enabled.lock()
+                && *enabled
+            {
+                sampled = Some(now);
+                if thumbnail.wanted.load(Ordering::Relaxed) {
+                    let _ = worker.try_send(ThumbnailJob::Ndi(Arc::clone(&thumbnail), small.clone()));
+                }
+                sp_render::show_ndi(&name, small);
+            }
+            return;
+        }
+        live.now.store(false, Ordering::Relaxed);
         let Some(picture) = sp_render::Picture::from_rows(
             video.width,
             video.height,
@@ -1021,10 +1092,15 @@ fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>
             sp_render::show_ndi(&name, picture);
         }
     };
+    let asked = if way.planes { sp_ndi::Asked::Yuv } else { sp_ndi::Asked::Rgba };
     connection(way, active, |audio| match audio {
         Some(slot) => {
             let slot = slot.clone();
-            sp_ndi::Incoming::start_with_audio(source, on_video, move |frame| {
+            sp_ndi::Incoming::start_with_audio_as(source, asked, on_video, move |frame| {
+                if let Ok(mut trace) = traced.try_lock() {
+                    let block = frame.channels().next().map_or(0, <[f32]>::len) as f64 / f64::from(frame.rate.max(1));
+                    trace.sound(frame.timestamp(), block * 1000.0);
+                }
                 if let Ok(mut signal) = heard.try_lock() {
                     let peaks = peaks_of(frame.channels());
                     signal.sound = Some((frame.channels().count(), frame.rate));
@@ -1051,7 +1127,135 @@ fn connection<I: Into<Incoming>>(
 ) -> Connection {
     let audio: Option<AudioSlot> = way.sound.then(|| Arc::new(Mutex::new(None)));
     let incoming = start(audio.as_ref()).into();
-    Connection { incoming, active, audio, capture_source: None }
+    Connection { incoming, active, audio, capture_source: None, planes: way.planes }
+}
+
+/// Whether the screens are on a display's planes, with the display's memory to write a video's
+/// pictures into (a box with no window system): the only place an NDI source's pictures go as a
+/// video's planes (`Way::planes`).
+fn planes_route() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::planes::video_rooms().is_some();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// A 4:2:2 picture as NDI sends it (`rows`, `stride` bytes apart; each two pixels side by side as
+/// their blue difference, the first's brightness, their red difference, the second's brightness)
+/// as a video's two planes (`sp_video::Planes`): `luma`, a byte a pixel, and `chroma`, the blue
+/// and red difference of each square of four pixels side by side, the mean of the square's two
+/// rows. Each row is made in `scratch` and copied whole into the planes, which may be a
+/// display's memory: written a byte at a time, or read, that memory is slow.
+pub(crate) fn uyvy_into_nv12(
+    rows: &[u8],
+    stride: usize,
+    (w, h): (usize, usize),
+    luma: &mut [u8],
+    chroma: &mut [u8],
+    scratch: &mut Vec<u8>,
+) {
+    let pairs = w.div_ceil(2);
+    let chroma_row = pairs * 2;
+    if w == 0
+        || h == 0
+        || stride < pairs * 4
+        || rows.len() < stride * (h - 1) + pairs * 4
+        || luma.len() < w * h
+        || chroma.len() < chroma_row * h.div_ceil(2)
+    {
+        return;
+    }
+    scratch.resize(pairs * 2 + chroma_row, 0);
+    let (bright, colour) = scratch.split_at_mut(pairs * 2);
+    let line = |row: usize| &rows[row * stride..][..pairs * 4];
+    for row in 0..h {
+        let this = line(row).as_chunks::<4>().0;
+        for (two, pixels) in bright.as_chunks_mut::<2>().0.iter_mut().zip(this) {
+            *two = [pixels[1], pixels[3]];
+        }
+        luma[row * w..][..w].copy_from_slice(&bright[..w]);
+        if row % 2 == 0 {
+            // (The last row of an odd height has no row under it: its own colour.)
+            let under = line((row + 1).min(h - 1)).as_chunks::<4>().0;
+            for ((pair, upper), lower) in colour.as_chunks_mut::<2>().0.iter_mut().zip(this).zip(under) {
+                let mean = |a: u8, b: u8| ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
+                *pair = [mean(upper[0], lower[0]), mean(upper[2], lower[2])];
+            }
+            chroma[row / 2 * chroma_row..][..chroma_row].copy_from_slice(colour);
+        }
+    }
+}
+
+/// A 4:2:2 picture made small in colours (a quarter of its width and height, each pixel the
+/// one nearest its middle), as the stand-in [`sp_render::show_ndi`] is given while the screens
+/// show the source's pictures as a video's (`Way::planes`): it says the source sends, and is
+/// its thumbnail.
+fn uyvy_small(video: &sp_ndi::Video<'_>, matrix: sp_video::Matrix) -> Option<sp_render::Picture> {
+    let (w, h) = (video.width as usize, video.height as usize);
+    let (small_w, small_h) = (w.div_ceil(4), h.div_ceil(4));
+    let matrix = match matrix {
+        sp_video::Matrix::Bt709 => sp_render::YuvMatrix::Bt709,
+        _ => sp_render::YuvMatrix::Bt601,
+    };
+    let whole = sp_render::YuvColours { matrix, full_range: false }.whole();
+    let mut pixels = vec![0u8; small_w * small_h * 4];
+    for (row, out) in pixels.chunks_exact_mut(small_w * 4).enumerate() {
+        let line = video.rows.get(row * 4 * video.bytes_per_row..)?;
+        for (column, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let at = column * 4 / 2 * 4;
+            let pair = line.get(at..at + 4)?;
+            let (cb, y, cr) = (pair[0], pair[1], pair[2]);
+            let [red, green, blue] = whole.rgb(y, whole.of_colour(cb, cr));
+            *pixel = [red, green, blue, 255];
+        }
+    }
+    sp_render::Picture::from_rows(
+        small_w as u32,
+        small_h as u32,
+        &pixels,
+        small_w * 4,
+        sp_render::PixelOrder::Rgba,
+        true,
+    )
+}
+
+/// Testing aid (`SOFTPRESENTER_TRACE_SYNC`, read by sp-video): once a second, how long after
+/// the sender's own stamp the newest picture and the newest block of sound reached this
+/// computer. Both stamps are the sender's clock, so the difference between the two says
+/// whether they arrive in step; where each then waits is said by the screens (`sync live
+/// picture taken …`) and the sound's writer (`sync live sound …`).
+#[derive(Default)]
+struct SyncTrace {
+    /// The newest picture: this computer's time less its stamp, in milliseconds.
+    picture: Option<f64>,
+    said: Option<Instant>,
+}
+
+impl SyncTrace {
+    /// This computer's time now less a stamp (100 ns since 1970), in milliseconds.
+    fn late(stamp: Option<i64>) -> Option<f64> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some((now.as_nanos() as f64 / 100.0 - stamp? as f64) / 10_000.0)
+    }
+
+    fn picture(&mut self, stamp: Option<i64>, _now: Instant) {
+        if sp_video::sync_tracing() {
+            self.picture = Self::late(stamp);
+        }
+    }
+
+    fn sound(&mut self, stamp: Option<i64>, block: f64) {
+        if !sp_video::sync_tracing() || self.said.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        let (Some(sound), Some(picture)) = (Self::late(stamp), self.picture) else { return };
+        self.said = Some(Instant::now());
+        sp_video::trace_sync(format!(
+            "sync live arrived: sound {sound:.1} ms after its stamp (a block of {block:.1} ms), the newest picture \
+             {picture:.1} ms after its; sound {:+.1} ms on the picture",
+            sound - picture
+        ));
+    }
 }
 
 impl Inputs {
@@ -1174,9 +1378,14 @@ impl Inputs {
         );
 
         self.let_go_unwanted(&wanted, &mut report);
+        // Pictures as a video's planes, for the Media layer's source alone, on planes only.
+        let on_planes = planes_route();
+        let (on_media, held_media, next_media) = media;
         for (source, light) in wanted {
             let preview = is_capture(&source) || previews.contains(&source);
-            let way = Way::for_source(&source, light);
+            let media_only = [on_media, held_media, next_media].contains(&Some(source.as_str()))
+                && !boxes.iter().any(|(name, _)| *name == source);
+            let way = Way::for_source(&source, light, on_planes && media_only);
             let light = way.light;
             if let Some(have) = self.receiving.iter_mut().find(|have| have.source == source) {
                 have.thumbnail.wanted.store(preview, Ordering::Relaxed);
@@ -1184,7 +1393,7 @@ impl Inputs {
                 if have.way() != Some(way) {
                     let in_a_box = boxes.iter().any(|(name, _)| *name == source);
                     let worker = self.thumbnails.get_or_insert_with(thumbnail_worker).clone();
-                    let kept = (Arc::clone(&have.thumbnail), Arc::clone(&have.signal));
+                    let kept = (Arc::clone(&have.thumbnail), Arc::clone(&have.signal), Arc::clone(&have.live));
                     if let Ok(mut signal) = have.signal.lock() {
                         *signal = Signal::default();
                     }
@@ -1197,7 +1406,7 @@ impl Inputs {
             kept.0.only.store(!used.contains(&source), Ordering::Relaxed);
             sp_render::set_ndi_receiving(&source, true, false);
             let connection = self.connect_new(&source, way, &kept);
-            let (thumbnail, signal) = kept;
+            let (thumbnail, signal, live) = kept;
             self.receiving.push(Receiving {
                 source,
                 light,
@@ -1209,6 +1418,7 @@ impl Inputs {
                 full_picture: false,
                 told: false,
                 logged: None,
+                live,
             });
         }
 
@@ -1329,6 +1539,16 @@ impl Inputs {
     /// it is connected now, and it is still sending. A tile clicked is connected again at full
     /// quality, and its light picture, kept meanwhile, would show frozen until then; so the
     /// screens keep what they showed (`MediaWait`) until the full picture comes.
+    /// The source's pictures as a playing video's, for the screens to show as one (on a plane of
+    /// its own under the slide): while it is received so (`Way::planes`) and its newest picture
+    /// came that way. `None` everywhere else: the screens then show it as an NDI picture.
+    pub fn live_frames(&self, source: &str) -> Option<sp_video::Frames> {
+        let have = self.receiving.iter().find(|have| have.source == source)?;
+        let planes = have.connection.as_ref().is_some_and(|connection| connection.planes);
+        (planes && have.live.now.load(Ordering::Relaxed) && have.live.frames.has_picture())
+            .then(|| sp_video::Frames::Live(have.live.frames.clone()))
+    }
+
     pub fn ready_for_screens(&self, source: &str) -> bool {
         self.receiving.iter().any(|have| have.source == source && have.full_picture)
             && if is_capture(source) {
@@ -1373,6 +1593,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_4_2_2_picture_becomes_a_videos_two_planes() {
+        // 4 x 3, rows of 10 bytes (two of padding): each two pixels are U Y0 V Y1.
+        let rows: Vec<u8> = [
+            [10, 1, 20, 2, 30, 3, 40, 4, 99, 99],
+            [12, 5, 22, 6, 32, 7, 42, 8, 99, 99],
+            [50, 9, 60, 10, 70, 11, 80, 12, 99, 99],
+        ]
+        .concat();
+        let (mut luma, mut chroma, mut scratch) = (vec![0u8; 12], vec![0u8; 8], Vec::new());
+        uyvy_into_nv12(&rows, 10, (4, 3), &mut luma, &mut chroma, &mut scratch);
+        assert_eq!(luma, (1..=12).collect::<Vec<u8>>(), "each pixel's brightness, in order");
+        // Each square's blue then red difference, the mean of its two rows (rounded half up);
+        // the last row, with none under it, its own.
+        assert_eq!(chroma, [11, 21, 31, 41, 50, 60, 70, 80]);
+        // An odd width: the last pixel has a pair of its own.
+        let odd: Vec<u8> = [10, 1, 20, 2, 30, 3, 40, 0].to_vec();
+        let (mut luma, mut chroma) = (vec![0u8; 3], vec![0u8; 4]);
+        uyvy_into_nv12(&odd, 8, (3, 1), &mut luma, &mut chroma, &mut scratch);
+        assert_eq!((luma, chroma), (vec![1, 2, 3], vec![10, 20, 30, 40]));
+        // Too short to hold what it says: nothing is written.
+        let mut luma = vec![7u8; 12];
+        uyvy_into_nv12(&rows[..20], 10, (4, 3), &mut luma, &mut [0u8; 8], &mut scratch);
+        assert_eq!(luma, [7; 12]);
+    }
+
+    #[test]
+    fn only_a_full_stream_goes_to_the_screens_as_a_videos_planes() {
+        assert_eq!(Way::on_planes(false, true), Way { light: false, sound: true, planes: true });
+        assert_eq!(Way::on_planes(true, true), Way::of(true), "a tile's light stream never");
+        assert_eq!(Way::on_planes(false, false), Way::of(false));
+    }
+
+    #[test]
     fn only_the_unmuted_item_on_the_media_layer_can_sound() {
         use sp_engine::Command;
 
@@ -1400,14 +1653,14 @@ mod tests {
 
         // The receivers. A tile's alone gets the light stream without sound: it has no slot for
         // the speakers (`connect`), so nothing it receives can be heard, whatever the item says.
-        assert_eq!(Way::of(true), Way { light: true, sound: false });
+        assert_eq!(Way::of(true), Way { light: true, sound: false, planes: false });
         // The same source on the Media layer (live, held, or next in a playlist) takes the full
         // stream, with its sound, even while its tile is shown (`want` makes it full).
         let mut wanted = Vec::new();
         want(source, true, &mut wanted);
         want_media(Some(source), &mut wanted);
         assert_eq!(wanted, [(source.to_owned(), false)]);
-        assert_eq!(Way::of(false), Way { light: false, sound: true });
+        assert_eq!(Way::of(false), Way { light: false, sound: true, planes: false });
     }
 
     /// A source shown in a box, going on the Media layer (live, held, or next in a playing
@@ -1433,6 +1686,7 @@ mod tests {
             full_picture: true,
             told: false,
             logged: None,
+            live: Arc::default(),
         };
         for media in [(Some(source), None, None), (None, Some(source), None), (None, None, Some(source))] {
             let now = ways(&boxed, media);
@@ -1465,6 +1719,7 @@ mod tests {
             full_picture: !way.light,
             told: false,
             logged: None,
+            live: Arc::default(),
         };
         let slot = |inputs: &Inputs| inputs.receiving[0].connection.as_ref().and_then(|c| c.audio.clone());
         inputs.receiving.push(receiving(Way::of(true)));
@@ -1501,6 +1756,7 @@ mod tests {
             full_picture: true,
             told: false,
             logged: None,
+            live: Arc::default(),
         });
         let slot = inputs.receiving[0].connection.as_ref().and_then(|c| c.audio.clone()).expect("a slot");
         inputs.sync_sound(Some((id, source)));
@@ -1547,6 +1803,7 @@ mod tests {
             full_picture: false,
             told: false,
             logged: None,
+            live: Arc::default(),
         };
         // Its receiver's thread has a picture on its way, as `connect`'s callback publishes one:
         // while it holds the connection's switch.
@@ -1588,6 +1845,7 @@ mod tests {
             full_picture: false,
             told: false,
             logged: None,
+            live: Arc::default(),
         });
         sp_render::set_ndi_receiving(source, true, false);
         sp_render::show_ndi(source, sp_render::Picture::from_rgba(1, 1, vec![9, 9, 9, 255]).unwrap());
@@ -1648,6 +1906,7 @@ mod tests {
             full_picture: false,
             told: false,
             logged: None,
+            live: Arc::default(),
         };
         let mut inputs = Inputs::default();
         inputs.receiving.extend([receiving(&tile), receiving(&card)]);
@@ -1684,6 +1943,7 @@ mod tests {
                 full_picture: false,
                 told: false,
                 logged: None,
+                live: Arc::default(),
             });
         }
         let mut reply = crate::control::Reply::with("Status", serde_json::json!({"media_ndi_source": live}));
@@ -1775,6 +2035,7 @@ mod tests {
             full_picture: false,
             told: false,
             logged: None,
+            live: Arc::default(),
         };
         assert!(!receiving.stopped_now(false), "the tile alone raises no notice");
         assert!(!receiving.told, "the tile did not spend the live notice");
@@ -1918,7 +2179,9 @@ mod tests {
         let source = camera("Test camera for receiver lifetime", "fake");
         let mut inputs = Inputs {
             connect_fake_capture: Some(|source| {
-                connection(Way::for_source(source, false), Arc::new(Mutex::new(true)), |_| sp_capture::Incoming::idle())
+                connection(Way::for_source(source, false, false), Arc::new(Mutex::new(true)), |_| {
+                    sp_capture::Incoming::idle()
+                })
             }),
             ..Inputs::default()
         };
@@ -1955,7 +2218,7 @@ mod tests {
             let source = camera("Camera for a notice", "fake");
             let mut inputs = Inputs {
                 connect_fake_capture: Some(|source| {
-                    connection(Way::for_source(source, false), Arc::default(), |_| sp_capture::Incoming::idle())
+                    connection(Way::for_source(source, false, false), Arc::default(), |_| sp_capture::Incoming::idle())
                 }),
                 ..Inputs::default()
             };

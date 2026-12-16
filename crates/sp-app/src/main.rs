@@ -5945,6 +5945,21 @@ impl App {
         }
     }
 
+    /// Whether the Media layer's NDI source has come to be received as a video's planes, or
+    /// stopped being, since the screens were last told (`ndi_in::Inputs::live_frames`): they are
+    /// then told again, to show it the other way.
+    fn ndi_live_changed(&self) -> bool {
+        let Some(source) = self.ndi_media_on_screens.as_deref() else { return false };
+        let live = self.ndi.live_frames(source);
+        let sent = self.frame_sent.as_ref().and_then(|frame| frame.video.as_ref());
+        match (live, sent) {
+            (Some(live), Some(sent)) => !live.same(sent),
+            (Some(_), None) => true,
+            (None, Some(sent)) => sent.is_live(),
+            (None, None) => false,
+        }
+    }
+
     fn keeps_media(&self) -> bool {
         self.ndi_media_wait.keeps() || self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::keeps)
     }
@@ -6180,6 +6195,8 @@ impl App {
         if let Some(running) = self.running.as_mut()
             && self.ndi_media_wait.check(now, |source| ndi.ready_for_screens(source), &mut running.home_state.notices)
         {
+            self.refresh_output();
+        } else if self.ndi_live_changed() {
             self.refresh_output();
         }
         let changes = sp_render::ndi_changes();
@@ -7709,6 +7726,16 @@ impl App {
         );
         (self.media_on_screens.0, self.media_on_screens.1, self.ndi_media_on_screens, self.ndi_media_on_screens_item) =
             shown;
+        // On a display's planes, the Media layer's NDI source received as a video's planes goes
+        // to the screens as a playing video does, onto a plane of its own under the slide
+        // (`ndi_in::Inputs::live_frames`); everywhere else, as an NDI picture.
+        let (video, ndi_media) = match (video, ndi_media) {
+            (None, Some(source)) => match self.ndi.live_frames(&source) {
+                Some(live) => (Some(live), None),
+                None => (None, Some(source)),
+            },
+            other => other,
+        };
         let next_media = next.as_deref().and_then(home::media_of);
         // The audience comes first: tell the output before drawing anything for the operator.
         if let Some(output) = running.output.as_ref() {

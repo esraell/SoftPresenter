@@ -109,6 +109,14 @@ impl Room {
         }
     }
 
+    /// A room lent for a picture's planes, if a lender lends one now; `Err(())` where planes are
+    /// read into ordinary memory (no lender), `Ok(None)` where one lends but has none free.
+    pub(crate) fn lent_only(len: usize) -> Result<Option<Room>, ()> {
+        let lender = LENDER.get().ok_or(())?;
+        let lent = lender.lend(len).filter(|room| room.bytes().len() >= len);
+        Ok(lent.map(|room| Room { plain: Vec::new(), lent: Some((room, len)) }))
+    }
+
     /// Which of the lender's rooms this is, if it is lent.
     pub(crate) fn lent(&self) -> Option<usize> {
         self.lent.as_ref().map(|(room, _)| room.number())

@@ -45,6 +45,23 @@ pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info,
 mod room;
 pub use room::{Lender, LentRoom, lend_planes_from};
 
+mod live;
+pub use live::LiveFrames;
+
+/// Whether the sync trace is on (`SOFTPRESENTER_TRACE_SYNC`, in any copy): once a second, how
+/// far the sound and the pictures have got, to check they keep in step.
+pub fn sync_tracing() -> bool {
+    ffmpeg::tracing()
+}
+
+/// Says a line of the sync trace on the standard error, without waiting for it to be written
+/// (see [`sync_tracing`]): for live sources, whose sound and pictures the app plays itself.
+pub fn trace_sync(line: String) {
+    if ffmpeg::tracing() {
+        ffmpeg::trace(line);
+    }
+}
+
 /// The largest picture FFmpeg is asked for: a larger video's pictures are made to fit within it.
 pub const LARGEST_PICTURE: (u32, u32) = (ffmpeg::MAX_W, ffmpeg::MAX_H);
 
@@ -200,6 +217,8 @@ fn dark(frame: &Frame) -> bool {
 pub enum Frames {
     Video(VideoFrames),
     Web(web::WebFrames),
+    /// A live source's pictures, handed in from outside (see the `live` module).
+    Live(LiveFrames),
 }
 
 /// Where a playing video's pictures are taken from: whichever engine plays it now, the same
@@ -222,8 +241,14 @@ impl Frames {
         match (self, other) {
             (Frames::Video(a), Frames::Video(b)) => Arc::ptr_eq(&a.0, &b.0),
             (Frames::Web(a), Frames::Web(b)) => a.same(b),
+            (Frames::Live(a), Frames::Live(b)) => a.same(b),
             _ => false,
         }
+    }
+
+    /// True for a live source's pictures ([`LiveFrames`]).
+    pub fn is_live(&self) -> bool {
+        matches!(self, Frames::Live(_))
     }
 
     /// The picture to show now, if there is a new one since the last was taken.
@@ -237,6 +262,7 @@ impl Frames {
                 Source::Ffmpeg(frames) => frames.next(),
             },
             Frames::Web(frames) => frames.next(),
+            Frames::Live(frames) => frames.next(),
         }
     }
 
@@ -253,7 +279,7 @@ impl Frames {
                 Source::Opening => GpuNext::Nothing,
                 Source::Ffmpeg(_) => GpuNext::Unavailable,
             },
-            Frames::Web(_) => GpuNext::Unavailable,
+            Frames::Web(_) | Frames::Live(_) => GpuNext::Unavailable,
         }
     }
 
@@ -272,6 +298,7 @@ impl Frames {
                 Source::Ffmpeg(frames) => frames.lend_again(),
             },
             Frames::Web(frames) => frames.lend_again(),
+            Frames::Live(frames) => frames.lend_again(),
         }
     }
 
@@ -301,6 +328,7 @@ impl Frames {
                 Source::Ffmpeg(frames) => frames.next_with(show),
             },
             Frames::Web(frames) => frames.next_with(|lent| show(Lending::Rows(lent))),
+            Frames::Live(frames) => frames.next_with(show),
         }
     }
 }

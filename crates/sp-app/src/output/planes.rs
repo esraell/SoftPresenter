@@ -58,6 +58,8 @@ pub(super) struct OnPlanes {
     video_on_plane: bool,
     /// How many pictures in a row were, for the log.
     video_pictures: u64,
+    /// How many of the video's pictures went onto its plane since the minute's line in the log.
+    minute_pictures: u64,
     /// The display would not take a video's picture on a plane: they are painted from then on.
     video_refused: bool,
     /// A picture was shown with no texture since the GPU was last handed the thread's work
@@ -96,6 +98,7 @@ impl Output {
                 direct: false,
                 video_on_plane: false,
                 video_pictures: 0,
+                minute_pictures: 0,
                 video_refused: false,
             })),
             pass: None,
@@ -181,7 +184,9 @@ impl Output {
                 let words = format!("the video's plane showed {pictures} pictures; this one is not on it");
                 crate::applog::event("output", &format!("\"{}\": {words}", target.name));
             }
-            planes.video_pictures += u64::from(on_plane && matches!(shown, Ok(Ok(()))));
+            let shown_on_plane = u64::from(on_plane && matches!(shown, Ok(Ok(()))));
+            planes.video_pictures += shown_on_plane;
+            planes.minute_pictures += shown_on_plane;
             planes.video_on_plane = on_plane;
         }
         match shown {
@@ -227,6 +232,20 @@ impl Output {
                 ),
             );
         }
+    }
+
+    /// How many of a video's pictures went onto a screen's video plane since this was last
+    /// asked with `reset`, the most of any screen's; `None` with no screen on planes. For the
+    /// minute's line in the log.
+    pub(super) fn plane_pictures(&mut self, reset: bool) -> Option<u64> {
+        let mut most = None;
+        for target in &mut self.targets {
+            if let Onto::Planes(planes) = &mut target.onto {
+                let pictures = if reset { std::mem::take(&mut planes.minute_pictures) } else { planes.minute_pictures };
+                most = Some(most.unwrap_or(0).max(pictures));
+            }
+        }
+        most
     }
 
     /// Hands the thread's work to the GPU at the end of a drawing in which a screen was shown
@@ -361,6 +380,7 @@ impl Output {
             let shown = self.laid_on_planes(index);
             if let (Ok(Ok(())), Onto::Planes(planes)) = (shown, &mut self.targets[index].onto) {
                 planes.video_pictures += 1;
+                planes.minute_pictures += 1;
             }
         }
     }

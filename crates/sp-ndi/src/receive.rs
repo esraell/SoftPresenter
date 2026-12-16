@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::runtime;
 
 /// One received picture, lent for the length of the call it is handed to.
-pub use runtime::{AudioRef as Audio, VideoRef as Video};
+pub use runtime::{Asked, AudioRef as Audio, Layout, VideoRef as Video};
 
 /// What a [`Finder`] is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +146,7 @@ impl Incoming {
     /// picture as it arrives, and should only copy what it needs and return; pictures that arrive
     /// while it works are not kept.
     pub fn start(source: &str, light: bool, on_video: impl FnMut(&Video<'_>) + Send + 'static) -> Incoming {
-        Self::start_inner(source, light, on_video, None)
+        Self::start_inner(source, light, Asked::Rgba, on_video, None)
     }
 
     /// Starts receiving the full stream including sound.
@@ -155,12 +155,23 @@ impl Incoming {
         on_video: impl FnMut(&Video<'_>) + Send + 'static,
         on_audio: impl FnMut(&Audio<'_>) + Send + 'static,
     ) -> Incoming {
-        Self::start_inner(source, false, on_video, Some(Box::new(on_audio)))
+        Self::start_with_audio_as(source, Asked::Rgba, on_video, on_audio)
+    }
+
+    /// Starts receiving the full stream including sound, its pictures as `asked` says.
+    pub fn start_with_audio_as(
+        source: &str,
+        asked: Asked,
+        on_video: impl FnMut(&Video<'_>) + Send + 'static,
+        on_audio: impl FnMut(&Audio<'_>) + Send + 'static,
+    ) -> Incoming {
+        Self::start_inner(source, false, asked, on_video, Some(Box::new(on_audio)))
     }
 
     fn start_inner(
         source: &str,
         light: bool,
+        asked: Asked,
         mut on_video: impl FnMut(&Video<'_>) + Send + 'static,
         mut on_audio: Option<Box<runtime::OnAudio>>,
     ) -> Incoming {
@@ -179,8 +190,8 @@ impl Incoming {
             }
         };
         let _ = std::thread::Builder::new().name("ndi-receive".to_owned()).spawn(move || {
-            let receiver =
-                runtime::get().and_then(|runtime| runtime::Receiver::new(runtime, &source, light, on_audio.is_some()));
+            let receiver = runtime::get()
+                .and_then(|runtime| runtime::Receiver::new(runtime, &source, light, on_audio.is_some(), asked));
             let receiver = match receiver {
                 Ok(receiver) => receiver,
                 Err(problem) => return set_state(&own, IncomingState::Failed(problem)),
