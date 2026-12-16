@@ -21,5 +21,17 @@ pub mod plan;
 #[cfg(target_os = "linux")]
 mod linux;
 
+/// A Raspberry Pi 4's own H.264 decoder, through V4L2: the only `unsafe` code of the crate is
+/// its ioctls and the mapping of its buffers, in `v4l2` (AGENTS.md lists it). Each block says
+/// why it is sound.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod v4l2;
+
+#[cfg(target_os = "linux")]
+mod chip;
+
+#[cfg(target_os = "linux")]
+pub use chip::{ChipDecoder, ChipPicture, Layout, chip_decoder_path};
 #[cfg(target_os = "linux")]
 pub use linux::{Card, Display, Encoding, Pixels, Room, Screen, Video, VideoBuffer, Watch};

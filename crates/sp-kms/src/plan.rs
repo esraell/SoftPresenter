@@ -306,6 +306,11 @@ fn mix_band(from: &[u8], to: &[u8], into: &mut [u8], rows: Rows, mix: Mix) {
 pub struct Shown(Vec<std::sync::atomic::AtomicU32>);
 
 impl Shown {
+    /// For `count` buffers, none shown.
+    pub fn new(count: usize) -> Shown {
+        Shown((0..count).map(|_| std::sync::atomic::AtomicU32::new(0)).collect())
+    }
+
     /// A display shows the buffer from now on, or no longer does.
     pub fn show(&self, buffer: usize, on: bool) {
         use std::sync::atomic::Ordering::AcqRel;
@@ -318,7 +323,8 @@ impl Shown {
         }
     }
 
-    fn is(&self, buffer: usize) -> bool {
+    /// Whether a display shows the buffer.
+    pub fn is(&self, buffer: usize) -> bool {
         self.0.get(buffer).is_some_and(|shown| shown.load(std::sync::atomic::Ordering::Acquire) > 0)
     }
 }
@@ -335,7 +341,7 @@ pub struct Shelf<T> {
 impl<T> Shelf<T> {
     /// The buffers are numbered as they come.
     pub fn new(buffers: Vec<T>) -> Shelf<T> {
-        let shown = Shown(buffers.iter().map(|_| std::sync::atomic::AtomicU32::new(0)).collect());
+        let shown = Shown::new(buffers.len());
         Shelf { free: std::sync::Mutex::new(buffers.into_iter().enumerate().collect()), shown: shown.into() }
     }
 

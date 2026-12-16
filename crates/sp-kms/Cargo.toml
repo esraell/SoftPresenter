@@ -9,11 +9,18 @@ license.workspace = true
 # old PC) shows them through the display hardware's own planes: Linux's KMS, by atomic commits.
 # `drm` is the safe binding to those calls (with its own drm-ffi, drm-fourcc and drm-sys, which
 # brings linux-raw-sys 0.9: constants only); nix, already in the tree, polls the card and hears
-# the kernel say that a display was plugged in or out. docs/licences/display-planes.md.
+# the kernel say that a display was plugged in or out, and makes the ioctls and maps the buffers
+# of a Raspberry Pi 4's H.264 decoder (V4L2; `ioctl` and `mman` are features of nix, no new
+# crate). docs/licences/display-planes.md.
 [target.'cfg(target_os = "linux")'.dependencies]
 drm = "0.15"
 drm-ffi = "0.9"
-nix = { version = "0.32", features = ["poll", "socket"] }
+nix = { version = "0.32", features = ["ioctl", "mman", "poll", "socket"] }
 
-[lints]
-workspace = true
+# The H.264 decoder's ioctls and mapped buffers need `unsafe`, in the `v4l2` module only
+# (AGENTS.md). Every unsafe block says why it is sound.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

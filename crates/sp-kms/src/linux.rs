@@ -15,6 +15,7 @@ use drm::control::{
     crtc, framebuffer, property,
 };
 
+use crate::chip::{CHIP_SLOTS, ChipSlots};
 use crate::plan::{self, Alphas, Mix, ModeFacts, Placed, SOLID, Shown, WholeFormat};
 
 /// How many buffers a screen has. Two may be on the display (the two pictures of a fade) while
@@ -27,7 +28,7 @@ const BUFFERS: usize = 4;
 const FLIP_WAIT: Duration = Duration::from_millis(100);
 
 /// The card's device file.
-struct Node(File);
+pub(crate) struct Node(File);
 
 impl AsFd for Node {
     fn as_fd(&self) -> BorrowedFd<'_> {
@@ -38,8 +39,8 @@ impl AsFd for Node {
 impl drm::Device for Node {}
 impl drm::control::Device for Node {}
 
-struct Shared {
-    node: Node,
+pub(crate) struct Shared {
+    pub(crate) node: Node,
     /// The CRTCs and planes the screens open now use, by id.
     taken: Mutex<Vec<u32>>,
     /// The CRTCs whose last commit has reached the display and whose screen has not yet
@@ -48,11 +49,15 @@ struct Shared {
     flipped: Mutex<Vec<(u32, Duration)>>,
     /// The card's stamps on this program's clock.
     clock: Mutex<plan::FlipClock>,
+    /// The framebuffers made of video decoders' pictures (`chip.rs`), and which of them the
+    /// screens show.
+    pub(crate) chip: Mutex<ChipSlots>,
+    pub(crate) chip_shown: Arc<plan::Shown>,
 }
 
 /// The graphics card that drives the displays. Copies share the one open device.
 #[derive(Clone)]
-pub struct Card(Arc<Shared>);
+pub struct Card(pub(crate) Arc<Shared>);
 
 /// A connected display, and the mode it is driven at (`plan::choose_mode`).
 #[derive(Clone, Debug, PartialEq)]
@@ -90,7 +95,9 @@ impl Card {
                 Ok(_) => match node.acquire_master_lock() {
                     Ok(()) => {
                         let (taken, flipped, clock) = (Mutex::default(), Mutex::default(), Mutex::default());
-                        return Ok(Card(Arc::new(Shared { node, taken, flipped, clock })));
+                        let chip = Mutex::new(ChipSlots::new());
+                        let chip_shown = Arc::new(plan::Shown::new(CHIP_SLOTS));
+                        return Ok(Card(Arc::new(Shared { node, taken, flipped, clock, chip, chip_shown })));
                     }
                     Err(e) => why = other(format!("another program is drawing on the displays of {path} ({e})")),
                 },
@@ -306,14 +313,29 @@ impl PlanarBuffer for Nv12 {
 /// are: which one it is, for a screen that is to show it.
 #[derive(Clone, Copy)]
 pub struct VideoBuffer {
-    buffer: DumbBuffer,
+    memory: Memory,
     index: usize,
 }
 
+/// Where a [`VideoBuffer`]'s picture is.
+#[derive(Clone, Copy)]
+enum Memory {
+    /// One of the card's buffers of bytes ([`Card::video_rooms`]): a screen makes a
+    /// framebuffer of it for the size of the picture in it.
+    Dumb(DumbBuffer),
+    /// A video decoder's buffer, a framebuffer already ([`Card::chip_buffer`]).
+    Made(framebuffer::Handle),
+}
+
 impl VideoBuffer {
-    /// Its number among the card's ([`Card::video_rooms`]).
+    /// Its number among the card's ([`Card::video_rooms`]), or among its decoder buffers
+    /// ([`Card::chip_buffer`]).
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    pub(crate) fn made(fb: framebuffer::Handle, index: usize) -> VideoBuffer {
+        VideoBuffer { memory: Memory::Made(fb), index }
     }
 }
 
@@ -350,7 +372,7 @@ impl Card {
             let buffer = node.create_dumb_buffer((size.0, size.1 + size.1.div_ceil(2)), DrmFourcc::R8, 8)?;
             let kept: &'static mut DumbBuffer = Box::leak(Box::new(buffer));
             let map = node.map_dumb_buffer(kept)?;
-            rooms.push(Room { map, buffer: VideoBuffer { buffer, index } });
+            rooms.push(Room { map, buffer: VideoBuffer { memory: Memory::Dumb(buffer), index } });
         }
         Ok(rooms)
     }
@@ -755,6 +777,8 @@ impl Screen {
         // commit a display never answered too: it is not waited for twice.)
         if let Some((shown, buffer)) = self.leaving.take() {
             shown.show(buffer, false);
+            // (A video decoder's picture that no one holds any longer goes now.)
+            self.card.chip_sweep();
         }
     }
 
@@ -891,6 +915,12 @@ impl Screen {
             .ok_or_else(|| other("the display's plane does not know the video's colours".to_owned()))?;
         let index = video.buffer.index;
         let node = &self.card.0.node;
+        let buffer = match video.buffer.memory {
+            Memory::Made(fb) => {
+                return Ok(Below::Video { fb: fb.into(), buffer: index, placed: video.placed, colours });
+            }
+            Memory::Dumb(buffer) => buffer,
+        };
         let made = self.video_fbs.iter().position(|(buffer, ..)| *buffer == index);
         let fb = match made {
             Some(at) if self.video_fbs[at].1 == video.size => self.video_fbs[at].2,
@@ -900,7 +930,7 @@ impl Screen {
                 if let Some(at) = made {
                     let _ = node.destroy_framebuffer(self.video_fbs.swap_remove(at).2);
                 }
-                let fb = node.add_planar_framebuffer(&Nv12(video.buffer.buffer, video.size), FbCmd2Flags::empty())?;
+                let fb = node.add_planar_framebuffer(&Nv12(buffer, video.size), FbCmd2Flags::empty())?;
                 self.video_fbs.push((index, video.size, fb));
                 fb
             }
@@ -1092,6 +1122,7 @@ impl Drop for Screen {
         for (shown, buffer) in self.leaving.take().into_iter().chain(self.video_shown.take()) {
             shown.show(buffer, false);
         }
+        self.card.chip_sweep();
         let _ = node.destroy_property_blob(self.mode_blob);
         let mut taken = self.card.0.taken.lock().unwrap_or_else(PoisonError::into_inner);
         let mine = [u32::from(self.crtc), self.bottom.id, self.top.as_ref().map_or(0, |top| top.id)];

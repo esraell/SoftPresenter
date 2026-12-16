@@ -268,7 +268,9 @@ process, and nextest gives each test a process of its own). One test alone:
   `Win32_Networking_WinSock`) for the NDI network notice,
   reading the timer's resolution for the log (`NtQueryTimerResolution`), holding the timer finer and letting it go again (`timeBeginPeriod` and `timeEndPeriod`), in its `security` part, reading and setting who owns and may open the
   control socket's folder and finding the user the app runs as, and, in its `credentials` part,
-  reading, writing and removing the user's entries in Credential Manager, where keys are kept) and
+  reading, writing and removing the user's entries in Credential Manager, where keys are kept),
+  `sp-kms`'s `v4l2` module (a Raspberry Pi 4's own H.264 decoder, through V4L2: its ioctls, and
+  mapping its buffers into the app; the owner agreed to that on 2026-12-16) and
   `sp-decklink`'s `ffi`
   module, and every block says why it is sound. `web_mac` also calls two web view settings outside Apple's published interface
   (window occlusion detection and the page background), only when the web view answers to them;
