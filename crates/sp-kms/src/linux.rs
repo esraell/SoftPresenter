@@ -43,8 +43,11 @@ struct Shared {
     /// The CRTCs and planes the screens open now use, by id.
     taken: Mutex<Vec<u32>>,
     /// The CRTCs whose last commit has reached the display and whose screen has not yet
-    /// heard (the card says so for all its screens through the one device).
-    flipped: Mutex<Vec<u32>>,
+    /// heard (the card says so for all its screens through the one device), each with the
+    /// card's stamp of the refresh it reached it at.
+    flipped: Mutex<Vec<(u32, Duration)>>,
+    /// The card's stamps on this program's clock.
+    clock: Mutex<plan::FlipClock>,
 }
 
 /// The graphics card that drives the displays. Copies share the one open device.
@@ -86,7 +89,8 @@ impl Card {
                 Ok(resources) if resources.connectors().is_empty() => {}
                 Ok(_) => match node.acquire_master_lock() {
                     Ok(()) => {
-                        return Ok(Card(Arc::new(Shared { node, taken: Mutex::default(), flipped: Mutex::default() })));
+                        let (taken, flipped, clock) = (Mutex::default(), Mutex::default(), Mutex::default());
+                        return Ok(Card(Arc::new(Shared { node, taken, flipped, clock })));
                     }
                     Err(e) => why = other(format!("another program is drawing on the displays of {path} ({e})")),
                 },
@@ -188,12 +192,20 @@ impl Card {
             return;
         }
         let Ok(events) = node.receive_events() else { return };
+        let heard = Instant::now();
         let mut flipped = self.0.flipped.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut clock = self.0.clock.lock().unwrap_or_else(PoisonError::into_inner);
         for event in events {
             if let drm::control::Event::PageFlip(flip) = event {
-                flipped.push(flip.crtc.into());
+                flipped.push((flip.crtc.into(), flip.duration));
+                clock.heard(heard, flip.duration);
             }
         }
+    }
+
+    /// When a flip the card stamped `stamp` was, on this program's clock.
+    fn flip_instant(&self, stamp: Duration) -> Option<Instant> {
+        self.0.clock.lock().unwrap_or_else(PoisonError::into_inner).instant(stamp)
     }
 }
 
@@ -472,6 +484,9 @@ pub struct Screen {
     shown: Option<Look>,
     /// When the commit that has not yet reached the display was made.
     in_flight: Option<Instant>,
+    /// The commits that reached the display, counted, and when the last of them did.
+    flips: u64,
+    flipped_at: Option<Instant>,
     request: Request,
     /// The framebuffers made on the card's video buffers, each for the size of the picture
     /// the buffer last held here: (the buffer's number, the size, the framebuffer).
@@ -688,6 +703,8 @@ impl Screen {
             buffers,
             shown: None,
             in_flight: None,
+            flips: 0,
+            flipped_at: None,
             video_fbs: Vec::new(),
             leaving: None,
             video_shown: None,
@@ -710,15 +727,20 @@ impl Screen {
         let crtc = u32::from(self.crtc);
         let said = |card: &Card| {
             let mut flipped = card.0.flipped.lock().unwrap_or_else(PoisonError::into_inner);
-            let before = flipped.len();
-            flipped.retain(|&flipped| flipped != crtc);
-            flipped.len() != before
+            let stamp = flipped.iter().rev().find(|(flipped, _)| *flipped == crtc).map(|(_, stamp)| *stamp);
+            flipped.retain(|(flipped, _)| *flipped != crtc);
+            stamp
         };
         let Some(since) = self.in_flight.take() else { return };
         // What the card has said already is taken in first, however long ago the commit was:
         // left unread, it would be taken for the word on the next commit.
         self.card.hear(Duration::ZERO);
-        while !said(&self.card) {
+        loop {
+            if let Some(stamp) = said(&self.card) {
+                self.flips += 1;
+                self.flipped_at = self.card.flip_instant(stamp);
+                break;
+            }
             let left = FLIP_WAIT.saturating_sub(since.elapsed());
             if left.is_zero() {
                 break;
@@ -730,6 +752,12 @@ impl Screen {
         if let Some((shown, buffer)) = self.leaving.take() {
             shown.show(buffer, false);
         }
+    }
+
+    /// How many commits have reached the display so far, and when the last of them did (heard
+    /// as the next commit is made): what the display showed when.
+    pub fn flipped(&self) -> (u64, Option<Instant>) {
+        (self.flips, self.flipped_at)
     }
 
     /// Whether a step of a fade can be shown by the planes' alphas here.

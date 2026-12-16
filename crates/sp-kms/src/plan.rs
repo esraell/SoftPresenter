@@ -327,9 +327,68 @@ impl<T> Shelf<T> {
     }
 }
 
+/// When each commit reached its display, on this program's clock. The card stamps each flip
+/// with the time of the refresh it took effect at (the kernel's monotonic clock, `stamp`),
+/// which this program's [`std::time::Instant`] can't be made from directly; so each flip heard
+/// is noted with the moment it was heard, and the flip heard soonest after its refresh (a
+/// thread waiting for it) ties the two clocks together. Any later flip is then that one plus
+/// the time between their stamps.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FlipClock {
+    /// The flip heard soonest after its stamp: when it was heard, and its stamp.
+    tie: Option<(std::time::Instant, std::time::Duration)>,
+}
+
+impl FlipClock {
+    /// A flip stamped `stamp` was heard at `heard`.
+    pub fn heard(&mut self, heard: std::time::Instant, stamp: std::time::Duration) {
+        // A flip heard sooner after its stamp than the one tied to: `heard - tie.0` is less
+        // than `stamp - tie.1`.
+        let sooner = self.tie.is_none_or(|(at, tied)| match stamp.checked_sub(tied) {
+            Some(later) => heard.saturating_duration_since(at) < later,
+            None => at.saturating_duration_since(heard) > tied - stamp,
+        });
+        if sooner {
+            self.tie = Some((heard, stamp));
+        }
+    }
+
+    /// When a flip stamped `stamp` was, on this program's clock.
+    pub fn instant(&self, stamp: std::time::Duration) -> Option<std::time::Instant> {
+        let (at, tied) = self.tie?;
+        match stamp.checked_sub(tied) {
+            Some(later) => at.checked_add(later),
+            None => at.checked_sub(tied - stamp),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flip_is_put_on_this_programs_clock_by_the_flip_heard_soonest() {
+        use std::time::{Duration, Instant};
+        let ms = Duration::from_millis;
+        let mut clock = FlipClock::default();
+        assert_eq!(clock.instant(ms(1000)), None);
+        // The card's clock reads 1000 ms at `zero` on this program's: a flip stamped 2000 ms
+        // was at `zero + 1000 ms`.
+        let zero = Instant::now();
+        // Heard 5 ms after it was, then one heard 1 ms after, then one heard 9 ms after.
+        clock.heard(zero + ms(1005), ms(2000));
+        assert_eq!(clock.instant(ms(2000)), Some(zero + ms(1005)));
+        clock.heard(zero + ms(1018), ms(2017));
+        assert_eq!(clock.instant(ms(2017)), Some(zero + ms(1018)));
+        assert_eq!(clock.instant(ms(2000)), Some(zero + ms(1001)), "tied to the one heard soonest");
+        clock.heard(zero + ms(1059), ms(2050));
+        assert_eq!(clock.instant(ms(2050)), Some(zero + ms(1051)), "the late one moves nothing");
+        // One stamped before the tie, heard sooner after its stamp, ties the clocks instead.
+        let soon = Duration::from_micros(300);
+        clock.heard(zero + ms(1000) + soon, ms(2000));
+        assert_eq!(clock.instant(ms(2017)), Some(zero + ms(1017) + soon));
+    }
 
     #[test]
     fn a_video_is_placed_where_the_painter_draws_it() {
