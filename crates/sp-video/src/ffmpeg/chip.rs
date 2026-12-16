@@ -57,9 +57,6 @@ pub(super) fn command(ffmpeg: &Path, path: &Path, from: f64, goes_round: bool, l
 
 /// What a run's picture thread is given, as the pipe's reader is (see `Direct::start_at`).
 pub(super) struct ChipRun {
-    pub(super) drained: JoinHandle<()>,
-    pub(super) first_error: Arc<Mutex<String>>,
-    pub(super) problem: Arc<Mutex<Option<String>>>,
     pub(super) hardware_failed: Arc<AtomicBool>,
     pub(super) stop: Arc<AtomicBool>,
     pub(super) ended: Arc<AtomicBool>,
@@ -124,35 +121,32 @@ enum End {
 impl Pictures {
     fn go(self, units: Receiver<Result<Unit, String>>) {
         let end = self.pictures(&units);
-        let ChipRun {
-            drained, first_error, problem, hardware_failed, stop, ended, ran_out, clock, limit, looping, ..
-        } = self.run;
-        let (shown, why) = match end {
-            End::Stopped => return,
-            End::Stream(shown) => (shown, None),
-            End::Failed(shown, why) => (shown, Some(why)),
-        };
+        // The reader stops at its next unit, and FFmpeg once its pipe is closed.
+        drop(units);
+        let ChipRun { hardware_failed, stop, ended, ran_out, clock, limit, looping, .. } = self.run;
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        if shown == 0 {
-            // Not one picture: the decoder couldn't take the video (FFmpeg itself would have
-            // said why it stopped). FFmpeg's own decoder is asked instead, as for a hardware
-            // decoder that fails to start; it says what's wrong with the file, if anything is.
-            let _ = drained.join();
-            if let Some(why) =
-                why.or_else(|| first_error.lock().ok().map(|said| said.clone()).filter(|said| !said.is_empty()))
-                && tracing()
-            {
-                trace(format!("chip decoder gave no picture: {why}"));
+        let shown = match end {
+            End::Stopped => return,
+            End::Stream(shown) => shown,
+            End::Failed(shown, why) => {
+                // The decoder couldn't take the video, or couldn't go on with it: FFmpeg's own
+                // decoder is asked instead, from where the video is (see `start_again_from`),
+                // as for a graphics chip's decoder that fails to start. It says what's wrong
+                // with the file, if anything is.
+                if tracing() {
+                    trace(format!("the computer's own H.264 decoder stopped after {shown} pictures: {why}"));
+                }
+                hardware_failed.store(true, Ordering::Relaxed);
+                return;
             }
+        };
+        if shown == 0 {
+            // Not one picture to show (FFmpeg stopped at once, or the place asked for is past
+            // the last): FFmpeg's own decoder is asked, and says what's wrong, if anything is.
             hardware_failed.store(true, Ordering::Relaxed);
             return;
-        }
-        if let Some(why) = why
-            && let Ok(mut problem) = problem.lock()
-        {
-            *problem = Some(format!("The computer's own H.264 decoder stopped part way: {why}"));
         }
         if let Some(limit) = limit {
             // The clock (and the sound) can still have part of the last picture left.

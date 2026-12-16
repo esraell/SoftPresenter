@@ -102,7 +102,8 @@ fn drm_decoder(codec: Codec, override_value: Option<&str>, available: impl FnOnc
 /// The computer's own H.264 decoder for a video, where a display shows its pictures from its
 /// own memory (`planes`: a Room box on its planes, the pictures asked for as planes) and the
 /// app has such a decoder (`available`): an H.264 video of 8-bit 4:2:0 pictures, not
-/// interlaced, no larger than 1920 x 1088 (the Raspberry Pi 4's decoder's limit). A 1080p60
+/// interlaced, no larger than 1920 x 1088 (the Raspberry Pi 4's decoder's limit), a multiple of
+/// 32 pixels wide. A 1080p60
 /// video decoded on the Pi 4's processor showed 823 of its 874 pictures in 15 s.
 /// `SOFTPRESENTER_VIDEO_HWACCEL=off` keeps it on the processor.
 #[cfg(target_os = "linux")]
@@ -115,7 +116,14 @@ fn chip_decoder(
     if override_value.is_some_and(|value| value.trim().eq_ignore_ascii_case("off")) {
         return None;
     }
-    let fits = info.width <= 1920 && info.height <= 1088 && info.planar_420 && !info.interlaced;
+    // Its lines are padded to 32 bytes, which the app's readers of a picture's planes don't
+    // take (a 1366-wide picture's lines are 1376 bytes): those sizes are FFmpeg's.
+    let fits = info.width <= 1920
+        && info.height <= 1088
+        && info.width.is_multiple_of(32)
+        && info.height.is_multiple_of(2)
+        && info.planar_420
+        && !info.interlaced;
     (planes && info.codec == Codec::H264 && info.colours.is_some() && fits && available()).then_some(CHIP)
 }
 
@@ -2095,9 +2103,6 @@ impl Direct {
         let picture_out_v = picture_out.clone();
         if let Some(colours) = decoded_here {
             let run_of = chip::ChipRun {
-                drained,
-                first_error,
-                problem,
                 hardware_failed,
                 stop: stop_v,
                 ended: ended_v,
@@ -2450,7 +2455,9 @@ impl Direct {
         // FFmpeg stopped before its first picture, asked to decode on the graphics chip: asked
         // again, from the same place, with its own decoder.
         if let Some(run) = self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed)) {
-            let from = run.from;
+            // From where it is: the computer's own H.264 decoder can stop part way (its clock
+            // started with its first picture); any other stops before its first, at its start.
+            let from = if run.clock.elapsed().is_some() { self.position() } else { run.from };
             let decoder = self.hardware.take().unwrap_or_default();
             // Only a video that has given no picture with the chip's decoder: one that has (a
             // seek since) shows the decoder works for its kind.
@@ -2459,7 +2466,7 @@ impl Direct {
             }
             self.note = Some(if decoder == CHIP {
                 format!(
-                    "The computer's own H.264 decoder ({decoder}) gave no picture of {}; FFmpeg decodes it on the \
+                    "The computer's own H.264 decoder ({decoder}) couldn't decode {}; FFmpeg decodes it on the \
                      processor instead",
                     shown_name(&self.path)
                 )
@@ -3466,6 +3473,8 @@ mod tests {
             ("High 10", video("h264", 1920, 1080, "yuv420p10le", "progressive")),
             ("4:2:2", video("h264", 1920, 1080, "yuv422p", "progressive")),
             ("larger than 1080p", video("h264", 2560, 1440, "yuv420p", "progressive")),
+            ("lines the decoder pads", video("h264", 1366, 768, "yuv420p", "progressive")),
+            ("SD lines the decoder pads", video("h264", 720, 576, "yuv420p", "progressive")),
             ("taller than 1088", video("h264", 1080, 1920, "yuv420p", "progressive")),
             ("interlaced", video("h264", 1920, 1080, "yuv420p", "tt")),
             ("HEVC", video("hevc", 1920, 1080, "yuv420p", "progressive")),
