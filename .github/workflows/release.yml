@@ -14,7 +14,9 @@ name: Release
 #    on past red checks, and only with a reason written in, which goes into the draft's notes.
 # 2. The three downloads, side by side, each built clean (no cache from other runs):
 #    - SoftPresenter-<version>-mac.zip, universal for Apple silicon and Intel
-#      (scripts/macos-app.sh), signed ad hoc for now;
+#      (scripts/macos-app.sh), signed ad hoc here (no key is kept on GitHub): before the draft
+#      is published, the maintainer signs it with the Developer ID and notarizes it on their
+#      own Mac (scripts/macos-sign-notarize.sh) and puts that zip on the draft in its place;
 #    - SoftPresenter-<version>-windows.zip (scripts/windows-package.sh), cross-built on a Mac
 #      with mingw-w64 as on the maintainer's, with the project's published FFmpeg for Windows;
 #    - softpresenter_<version with ~>_amd64.deb (linux-package.yml, which also installs, tries
@@ -148,12 +150,12 @@ jobs:
       - name: Build the app
         run: scripts/macos-app.sh
       # ------------------------------------------------------------------------------------
-      # DEVELOPER ID, LATER: signing with the owner's Developer ID goes here, once its
-      # certificate and an App Store Connect key are in this repository's secrets. Import the
-      # certificate into a keychain made for this run, sign with SOFTPRESENTER_SIGN_IDENTITY set
-      # to it (in the step above, with --options runtime and --timestamp; see macos-app.sh),
-      # then notarize the zip with notarytool and staple the app. Until then the app is signed
-      # ad hoc, and the release notes say how to open it past macOS's warning.
+      # The Developer ID signature isn't made here: neither the certificate's key nor the
+      # notary key is kept on GitHub. This zip is signed ad hoc; the maintainer downloads it
+      # from the draft, runs scripts/macos-sign-notarize.sh on it on the Mac that holds the
+      # Developer ID (signed again inside out with the hardened runtime and
+      # packaging/macos/SoftPresenter.entitlements, notarized, stapled, checked as a download),
+      # and replaces the draft's Mac zip with the result before publishing.
       # ------------------------------------------------------------------------------------
       - name: Check the app
         run: |

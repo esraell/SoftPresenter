@@ -49,8 +49,9 @@ give your Mac a code-signing identity of its own, once; the script uses one name
     rm key.pem cert.pem local.p12
 
 It signs only what you build on that Mac; it isn't trusted anywhere else and needs no Apple
-account. Never commit a key or certificate: `.gitignore` refuses the usual file types. Builds
-for others will be signed with a proper Developer ID when there are any.
+account. Never commit a key or certificate: `.gitignore` refuses the usual file types. The
+builds the project shares are signed with its Developer ID and notarized afterwards, on the
+maintainer's Mac (`scripts/macos-sign-notarize.sh`); you don't need one.
 
 ## Sending a change
 

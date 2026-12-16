@@ -422,6 +422,14 @@ matter most:
   checks (up to 90 minutes), and stops if one is red. It then builds the Mac zip (universal,
   signed ad hoc), the Windows zip and the Linux .deb on GitHub's machines, and makes a draft
   pre-release for the tag with the three files and that CHANGELOG section as its notes.
+- **The Mac zip is signed with the Developer ID afterwards.** GitHub's build is signed ad hoc,
+  as no key is kept there. Before publishing, the maintainer runs
+  `scripts/macos-sign-notarize.sh` on the draft's Mac zip, on the Mac that holds the Developer
+  ID: it signs the app again from the inside out (hardened runtime, secure timestamp,
+  `packaging/macos/SoftPresenter.entitlements`), has Apple notarize it, staples the ticket,
+  zips it in the same layout and checks it as macOS checks a download; that zip replaces the
+  draft's. A new entitlement is added only when something stops working without it, with the
+  reason beside it in that file.
 - **A person publishes it,** by hand on the Releases page, after reading and editing the notes
   and trying the downloads. The workflow never publishes, and leaves alone a release already
   made for the tag.

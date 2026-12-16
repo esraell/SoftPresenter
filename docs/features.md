@@ -9,7 +9,12 @@ SoftPresenter is young: some of this is rough, and file formats may still change
 feature changes, this page changes in the same commit.
 
 On a Mac it runs on macOS 11 (Big Sur) and later, on Apple silicon and on Intel: one app, built
-for both (`scripts/macos-app.sh --universal`).
+for both (`scripts/macos-app.sh --universal`). A build the project shares is signed with its
+Developer ID and notarized by Apple (`scripts/macos-sign-notarize.sh`), so macOS opens a
+downloaded copy without a warning. macOS asks once before SoftPresenter uses a camera, controls
+Keynote or PowerPoint for an import, or uses the local network. On a Mac that ran an earlier
+build, macOS asks for each of these once more after the first Developer ID build, and once for
+each sign-in SoftPresenter kept in the Keychain.
 
 One copy runs per library. Starting SoftPresenter again while it runs (a second click on its
 icon, or several while an update installs) opens no second copy: the copy running comes to the
