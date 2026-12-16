@@ -1877,15 +1877,19 @@ function renderShowCentre() {
   renderMediaStrip();
 }
 // The media strip under the slides, and under the Bible page (which draws it too, so its Hide and Show work there).
+// The two Add tiles after the last item: Add Media opens the file picker at once, Add Video Input the window that chooses one. A
+// phone on the real page has them too (the owner, 16 December: "shouldnt i be able to add media and add ndi inputs to display via phone?").
+const binAddTiles = () => [html`<button class="clip sh-addtile" data-a="addMedia" title="Add pictures or videos from this computer" aria-label="Add pictures or videos"><div class="pic"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v12M3 9h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div><div class="nm">${state.ndiMedia ? 'Add Media' : 'Add'}</div></button>`,
+      state.ndiMedia ? html`<button class="clip sh-addtile" data-a="addInput" aria-haspopup="menu" title="Add a live video input: a camera or computer sending over NDI" aria-label="Add a video input"><div class="pic"><svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="10" rx="2.2"/><path d="M14 8.1l5-2.700v7.200l-5-2.700"/></svg></div><div class="nm">Add Video Input</div></button>` : ''];
 function renderMediaStrip() {
-  const st = DOC.settings, tr = st.transition, mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), ds = decks();
+  const st = DOC.settings, tr = st.transition, mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), ds = decks()
   const list = (mv ? mv.items.map(mediaById).filter(Boolean) : DOC.media).filter(m => !m.deck), mt = DOC.mediaTransition;
   put('media', html`${mediaRowsOn() && !mediaHid() ? html`<div class="media-grip" data-grip="media" title="Drag to give the media more rows, or fewer" aria-label="Drag to give the media more rows, or fewer"></div>` : ''}${state.mediaLook ? mediaHead(mv, mt) : html`<div class="media-h"><span class="cap">Media</span><kbd class="kh">${keyText('⇧⌘M')} then 1–9</kbd><button class="pill" data-a="menu:mediaSrc">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')} ▾</button>
       ${mv ? html`<button class="btn sm" data-a="playMp:${mv.id}">${I.play} Play this playlist</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}
       <span class="sp"></span><button class="pill" data-a="menu:mediaTr">${keepWidthOf(mt.kind === 'Cut' ? 'Cut' : `${mt.kind} ${mt.time}s`, M.mediaTr().map(x => x.t))} ▾</button><button class="iconbtn" data-a="addMedia" title="Add pictures or videos">${I.plus}</button><button class="iconbtn sh-mhide ${mediaHid() ? 'up' : ''}" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}" aria-label="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${I.chev}</button></div>`}
     <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && !mi.live ? 'ndi-off' : ''}" ${mi ? { title: mi.live ? `${mi.plug}: ${mi.from}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
-      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.plug}${m.mute ? ' · muted' : ''}` : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(!mv || state.mediaLook === 3 ? [html`<button class="clip sh-addtile" data-a="addMedia" title="Add pictures or videos from this computer" aria-label="Add pictures or videos"><div class="pic"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v12M3 9h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div><div class="nm">${state.ndiMedia ? 'Add Media' : 'Add'}</div></button>`,
-      state.ndiMedia ? html`<button class="clip sh-addtile" data-a="addInput" aria-haspopup="menu" title="Add a live video input: a camera or computer sending over NDI" aria-label="Add a video input"><div class="pic"><svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="10" rx="2.2"/><path d="M14 8.1l5-2.700v7.200l-5-2.700"/></svg></div><div class="nm">Add Video Input</div></button>` : ''] : [])      /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : typeof phApp === 'function' && phApp() ? html`<p class="ph-empty">${mv ? 'This media playlist is empty' : 'No pictures or videos yet'}</p>`      /* a phone on the real page: it says so, and offers no Add */
+      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.plug}${m.mute ? ' · muted' : ''}` : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(!mv || state.mediaLook === 3 ? binAddTiles() : [])
+           /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : typeof phApp === 'function' && phApp() ? (mv && state.mediaLook !== 3 ? html`<p class="ph-empty">This media playlist is empty</p>` : binAddTiles())      /* a phone on the real page: the two Add tiles, as the desktop page draws them */
       : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
 }
 A.trans = ([kind]) => mutate(() => { DOC.settings.transition = { kind, time: kind === 'Cut' ? 0 : .5, dir: 'Left' }; });
@@ -1914,7 +1918,7 @@ const NDI_BG = ['linear-gradient(160deg,#2b3a4a,#11161c 70%)', 'linear-gradient(
 const ndiFound = () => ndiState() === 'found' && !state.ndiEmpty ? NDI_SOURCES.filter(n => !n.own && !(state.ndiLost || []).includes(n.id)) : [];
 const cardInputs = () => state.noCards ? [] : CARD_INPUTS;
 /* every input there is now, in one shape: { id, kind: 'ndi' | 'card', name, from, plug, fmt, live, look } */
-const videoInputs = () => [...ndiFound().map(n => ({ id: n.id, kind: 'ndi', name: n.name, from: n.host, plug: 'NDI', fmt: ['1080p59.94', '1080p29.97', '720p60'][NDI_SOURCES.indexOf(n) % 3], live: true })), ...cardInputs()].map(x => ({ ...x, look: inputLook(x.id) }));
+const videoInputs = () => [...ndiFound().map(n => ({ id: n.id, kind: 'ndi', name: n.name, from: n.host, plug: 'NDI', fmt: typeof REMOTE !== 'undefined' && REMOTE.on ? '' : ['1080p59.94', '1080p29.97', '720p60'][NDI_SOURCES.indexOf(n) % 3], live: true }))      /* the real page has no format: the app sends names only */, ...cardInputs()].map(x => ({ ...x, look: inputLook(x.id) }));
 const inputLook = id => { const n = [...NDI_SOURCES.map(x => x.id), ...CARD_INPUTS.map(x => x.id)].indexOf(id); return Math.max(0, n) % NDI_BG.length; };
 /* a media item's input as it is now; an NDI one that left the network, or a card pulled out, is still named, with gone: why */
 const inputOf = m => { if (!m || !m.input) return null; const x = videoInputs().find(v => v.id === m.input); if (x) return x; const nd = !m.input.startsWith('card:'), was = nd ? ndiSource(m.input) : CARD_INPUTS.find(c => c.id === m.input);
@@ -8904,6 +8908,27 @@ function songObject(key, title, more) {
   return { id: key, title, info: { artist: '', author: '', publisher: '', year: '', ccli: '' }, notes: '', theme: null, transition: null, loop: false, arrangements: [], arrangement: null,
     slides: cached ? cached.slides : [], loaded: !!cached, ...more };
 }
+// The video inputs the app finds (parts.inputs, 16 December): its NDI sources, by name only (no picture of each comes to the
+// page), each with the app's page id for it, which is all a page sends back. The sample's sources and capture cards go; a tile's
+// source the app doesn't find now is still named, from the bin. A camera or capture card on the app's computer isn't offered.
+function remoteInputs() {
+  const X = REMOTE.parts.inputs || {}, found = (Array.isArray(X.sources) ? X.sources : []).filter(x => x && okId(x.id));
+  NDI_SOURCES.length = 0; CARD_INPUTS.length = 0;
+  for (const x of found) NDI_SOURCES.push({ id: x.id, name: String(x.name || x.source || ''), host: String(x.computer || '') });
+  for (const m of DOC.media) if (m.input && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
+  state.ndi = X.ndi === 'none' ? 'none' : X.ndi === 'found' ? 'found' : 'looking';
+  state.ndiEmpty = false; state.noCards = true;
+  state.ndiLost = state.ndi === 'found' ? DOC.media.filter(m => m.input && !found.some(x => x.id === m.input)).map(m => m.input) : [];
+  if (state.sheet && state.sheet.key === 'inputPick') inputSheet(state.sheet.inputFor);
+}
+// The window that chooses a video input asks the app to look (`media input sources`), and again every few seconds while it is
+// open: the app looks for a while each time it is asked, and its sources come in parts.inputs.
+let remoteInputsT = 0;
+function remoteLookForInputs() {
+  clearTimeout(remoteInputsT);
+  remoteSend(['media', 'input', 'sources'], true).then(r => { if (r.ok && r.data && typeof r.data === 'object') { REMOTE.parts.inputs = r.data; remoteInputs(); } });
+  remoteInputsT = setTimeout(() => { if (state.sheet && state.sheet.key === 'inputPick') remoteLookForInputs(); }, 5000);
+}
 function remoteApply(all, changed = []) {
   if (all && DOC.voxlive) { DOC.voxlive.connected = false; DOC.voxlive.screens = []; }      // the sample's VoxLive is not the app's: no Translation tab until the app sends its own
   const P = REMOTE.parts, has = k => all || changed.includes(k);
@@ -8911,9 +8936,11 @@ function remoteApply(all, changed = []) {
   if (has('app') && P.app && typeof UI === 'object') UI.set(P.app.language, P.app.format);
   if (has('bin')) {
     REMOTE.mediaById = !!(P.bin || {}).by_id;
-    DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill' }));
+    DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill',
+      ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), bg: NDI_BG[0] } : {}) }));      /* a video input: the app's page id for its source (16 December) */
     DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null }));      // the app sends each playlist's items (15 December)
   }
+  if (has('inputs') || has('bin')) remoteInputs();
   if (has('timers')) DOC.timers = (P.timers || []).filter(t => okId(t.id)).map(t => { const k = t.kind || {};
     return { id: t.id, name: t.name, kind: k.type === 'countdown' ? 'down' : k.type === 'countdown_to' ? 'to' : 'up', start: k.type === 'countdown' ? k.seconds || 0 : k.type === 'elapsed' ? k.start || 0 : 0,
       at: k.type === 'countdown_to' ? `${two(k.hour)}:${two(k.minute)}` : '10:30', left: 0, run: !!t.running, description: t.description, app: t }; });
@@ -9202,7 +9229,12 @@ remoteWrapA('vidMark', (orig, [w]) => w === 'in' ? remoteSend(['video', 'starts-
 // The Messages plate's own message: for the stage (the app's `stage message`), or typed for the screens (its quick message)
 remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); remoteSend(['stage', 'message', text]); });
 remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = ''; return remoteSend(['message', 'hide']); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]); });      // the words stay in the field until the app says they are up
-remoteWrapA('addInput', () => refuse('Video inputs are added at the computer for now.'));
+// Video inputs (16 December): Add Video Input opens the window with the app's own sources, and a click adds one, as the window's
+// chooser does (`media input add ID`). A tile's input is changed at the computer (that is a change, refused as one), and NDI is
+// installed there.
+remoteWrapA('addInput', orig => { orig(); remoteLookForInputs(); });
+remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputFor) return orig([id]); closeSheet(); if (okId(id)) remoteSend(['media', 'input', 'add', id]); });
+remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
 for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'newSong', 'importSheet', 'audioNew', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
 // The backdrop is set at the computer (the app keeps its command from pages: it can name a file on the computer), and a folder is imported there

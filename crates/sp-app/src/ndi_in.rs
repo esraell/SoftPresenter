@@ -207,6 +207,19 @@ pub fn is_capture(source: &str) -> bool {
     sp_model::capture_input(source).is_some()
 }
 
+/// How long the finder looks for sources after `media input sources` asks (a page asks again
+/// every few seconds while its chooser is open).
+pub const ASKED_LOOKS: Duration = Duration::from_secs(15);
+
+/// What a page calls a source: a short word of letters and digits made from its name, which a
+/// page can put in an action and send back whatever the name holds (commas, colons, slashes).
+pub fn page_id(source: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    ("video input", source).hash(&mut hasher);
+    format!("in{:016x}", hasher.finish())
+}
+
 /// A device found, as its source.
 fn device_source(device: &sp_capture::Device) -> String {
     let how = match device.how {

@@ -6013,11 +6013,17 @@ impl App {
         let live = live.filter(visible).map(str::to_owned);
         let held = held.filter(visible);
         let next = self.next_in_media_cycle().and_then(MediaItem::ndi_source).map(str::to_owned);
+        // A page connected looks for the bin's NDI sources, as the window's open strip does, so
+        // its tiles say rightly whether each one sends.
+        let page_tiles = self.remote.page_count() > 0
+            && self.show.media().iter().filter_map(MediaItem::ndi_source).any(|source| !ndi_in::is_capture(source));
         let Some(running) = self.running.as_mut() else { return ndi_in::Report::default() };
         // The window that chooses a video input looks for sources, and shows each one's picture.
         let cards = running.home_state.choosing_input.is_some();
         let capture_cards = cards && (running.home_picture_visible() || self.options.capture_home.is_some());
-        let mut choosing = running.home_state.ndi_media_discovery || cards;
+        // A page choosing a video input (`media input sources`) has it look too, names only.
+        let asked = running.home_state.ndi_asked_until.is_some_and(|until| until > Instant::now());
+        let mut choosing = running.home_state.ndi_media_discovery || cards || asked || page_tiles;
         if let Some(draft) = running.home_state.editing.as_ref() {
             let mut editing = Vec::new();
             ndi_in::wanted_in(&draft.slide.objects, &mut editing);

@@ -1150,7 +1150,10 @@ pub fn only_reads(args: &[String]) -> bool {
         "" | "help" | "status" | "slides" | "playlists" | "libraries" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "groups" | "displays" | "decklink" | "bibles" | "search" | "job"
         | "songbooks" => true,
-        "media" | "settings" | "menu" | "backdrop" => alone,
+        // `media input sources` lists what the network has (a page asks every few seconds while
+        // its chooser is open).
+        "media" => alone || (args.len() == 3 && word(1) == "input" && word(2) == "sources"),
+        "settings" | "menu" | "backdrop" => alone,
         "media-playlist" => alone || word(1) == "items",
         "version" => alone || (args.len() == 2 && word(1) == "list"),
         "audio" => alone || (args.len() == 2 && word(1) == "playlists"),
@@ -1580,6 +1583,7 @@ Running the show
 Layers and controls
   media show ITEM | media add FILE… | media samples | media delete ITEM --yes
   media move ITEM earlier|later | media move ITEM to N
+  media input sources | media input add SOURCE
   backdrop                     the picture the screens show where they would be black
   backdrop set PICTURE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear
   media-playlist play NAME | media-playlist stop
@@ -2032,6 +2036,25 @@ pub(crate) fn numbered(names: &[String]) -> String {
 /// Words joined back up, for names with spaces typed without quotes.
 fn rest(args: &[String], from: usize) -> String {
     args.get(from..).map(|words| words.join(" ")).unwrap_or_default()
+}
+
+/// The source `media input add` names among those found: by its page id, its whole name (in
+/// any case), or its short name (`Camera 1` of `STREAM-PC (Camera 1)`) when only one source has
+/// it. Never a camera or capture card on this computer, whatever the words.
+fn find_input(sources: &[String], asked: &str) -> Option<String> {
+    let asked = asked.trim();
+    let network = || sources.iter().filter(|source| !crate::ndi_in::is_capture(source));
+    if let Some(found) = network().find(|source| crate::ndi_in::page_id(source) == asked || *source == asked) {
+        return Some(found.clone());
+    }
+    if let Some(found) = network().find(|source| source.eq_ignore_ascii_case(asked)) {
+        return Some(found.clone());
+    }
+    let mut short = network().filter(|source| sp_model::ndi_short_name(source).eq_ignore_ascii_case(asked));
+    match (short.next(), short.next()) {
+        (Some(one), None) => Some(one.clone()),
+        _ => None,
+    }
 }
 
 /// An item a remote page has open, named in `next|previous|go --aim ITEM [--rev REV]`: the
@@ -3963,11 +3986,137 @@ impl crate::App {
         self.show.media().iter().map(|item| item.name.clone()).collect()
     }
 
+    /// The NDI sources this computer finds now, as `media input sources` lists them and pages
+    /// get them (the `inputs` part): whether NDI can look (`ndi`: `found` once it has had time
+    /// to, `looking` before, `none` without NDI, `failed` when its finder can't run), and each
+    /// source by its page id, its whole name, its short name and its computer. Names only: no
+    /// source is received to show its picture. A camera or capture card on this computer isn't
+    /// listed: a page adds only what comes over the network.
+    pub(crate) fn media_inputs(&self) -> serde_json::Value {
+        let Some(view) = self.running.as_ref().map(|r| &r.home_state.ndi) else {
+            return serde_json::json!({"ndi": "looking", "sources": []});
+        };
+        let ndi = if view.not_installed() {
+            "none"
+        } else if view.finder_failure.is_some() {
+            "failed"
+        } else if view.looked {
+            "found"
+        } else {
+            "looking"
+        };
+        let sources: Vec<serde_json::Value> = view
+            .sources
+            .iter()
+            .filter(|source| !crate::ndi_in::is_capture(source))
+            .map(|source| {
+                serde_json::json!({
+                    "id": crate::ndi_in::page_id(source),
+                    "source": source,
+                    "name": sp_model::ndi_short_name(source),
+                    "computer": sp_model::ndi_computer(source),
+                })
+            })
+            .collect();
+        serde_json::json!({"ndi": ndi, "sources": sources})
+    }
+
+    /// `media input sources` and `media input add SOURCE`: the NDI sources found now, and one
+    /// of them added to the media bin as the window's chooser adds it (named after it, at the
+    /// bin's end). SOURCE is its page id, its whole name, or its short name when only one has
+    /// it. Either has this computer look for sources for a while, which a page asks again for.
+    fn media_input(&mut self, args: &[String]) -> Result<Reply, String> {
+        let until = Instant::now() + crate::ndi_in::ASKED_LOOKS;
+        self.with_state(|state| state.ndi_asked_until = Some(until));
+        match args.get(2).map(|w| w.to_lowercase()).as_deref() {
+            None | Some("sources") => {
+                let data = self.media_inputs();
+                let names: Vec<&str> = data["sources"]
+                    .as_array()
+                    .map(|sources| sources.iter().filter_map(|s| s["source"].as_str()).collect())
+                    .unwrap_or_default();
+                let text = match data["ndi"].as_str() {
+                    Some("none") => crate::i18n::t(
+                        "remote.input.no_ndi",
+                        "NDI isn't installed on this computer, so it finds no video inputs on the network.",
+                    )
+                    .to_owned(),
+                    _ if !names.is_empty() => names.join("\n"),
+                    Some("found") => {
+                        crate::i18n::t("remote.input.none", "No video inputs are on the network now.").to_owned()
+                    }
+                    _ => crate::i18n::t("remote.input.looking", "Looking for video inputs on the network…").to_owned(),
+                };
+                Ok(Reply::with(text, data))
+            }
+            Some("add") => {
+                let asked = rest(args, 3);
+                if asked.trim().is_empty() {
+                    return Err(crate::i18n::t("remote.input.which", "Add which video input?").to_owned());
+                }
+                let Some(view) = self.running.as_ref().map(|r| &r.home_state.ndi) else {
+                    return Err(
+                        crate::i18n::t("remote.input.none", "No video inputs are on the network now.").to_owned()
+                    );
+                };
+                let Some(source) = find_input(&view.sources, &asked) else {
+                    let said = if view.not_installed() {
+                        crate::i18n::t(
+                            "remote.input.no_ndi",
+                            "NDI isn't installed on this computer, so it finds no video inputs on the network.",
+                        )
+                        .to_owned()
+                    } else if let Some(why) = &view.finder_failure {
+                        why.clone()
+                    } else if !view.looked {
+                        crate::i18n::t(
+                            "remote.input.still_looking",
+                            "Still looking for video inputs on the network. Try again in a moment.",
+                        )
+                        .to_owned()
+                    } else {
+                        crate::i18n::tf(
+                            "remote.input.not_found",
+                            "No video input called {name} is on the network now.",
+                            &[("name", &asked)],
+                        )
+                    };
+                    return Err(said);
+                };
+                let before = self.show.media().len();
+                self.with_state(|state| {
+                    state.media_request = Some(crate::home::MediaRequest::AddInput(source.clone()));
+                });
+                self.handle_media_request();
+                let Some((at, item)) = self
+                    .show
+                    .media()
+                    .iter()
+                    .enumerate()
+                    .skip(before)
+                    .find(|(_, item)| item.ndi_source() == Some(source.as_str()))
+                else {
+                    return Err(
+                        crate::i18n::t("remote.input.not_added", "The video input couldn't be added.").to_owned()
+                    );
+                };
+                let name = item.name.clone();
+                let data = serde_json::json!({"id": item.id, "number": at + 1, "name": name, "source": source});
+                Ok(Reply::with(
+                    crate::i18n::tf("remote.media.added", "Added {name} to the media bin.", &[("name", &name)]),
+                    data,
+                ))
+            }
+            _ => Err("media input sources | media input add SOURCE".to_owned()),
+        }
+    }
+
     fn ctl_media(&mut self, args: &[String]) -> Result<Reply, String> {
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("next") => return self.media_step(true),
             Some("previous" | "prev" | "back") => return self.media_step(false),
             Some("set") => return self.media_set(args.get(2..).unwrap_or_default()),
+            Some("input") => return self.media_input(args),
             _ => {}
         }
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
@@ -5546,6 +5695,34 @@ mod tests {
 
     use super::*;
 
+    /// `media input add` finds a source among those found by its page id, its whole name or a
+    /// short name only one has; a name with a page's own separators in it (commas, colons,
+    /// slashes) is found by its page id, which has none; a camera of this computer never.
+    #[test]
+    fn a_video_input_is_found_by_its_page_id_its_name_or_its_short_name() {
+        let odd = "STUDIO/1 (Cam, left: wide)";
+        let camera = "\u{1}capture\u{1}usb\u{1}Camera 1\u{1}uid-1".to_owned();
+        assert!(crate::ndi_in::is_capture(&camera));
+        let sources: Vec<String> = ["STREAM-PC (Camera 1)", "LOBBY-MAC (Camera 1)", "STREAM-PC (Pulpit)", odd]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .chain([camera.clone()])
+            .collect();
+        let id = crate::ndi_in::page_id(odd);
+        assert!(id.chars().all(|c| c.is_ascii_alphanumeric()) && id.len() <= 64, "{id}");
+        assert_eq!(id, crate::ndi_in::page_id(odd), "the same name has the same id");
+        assert_ne!(id, crate::ndi_in::page_id("STREAM-PC (Pulpit)"));
+        assert_eq!(find_input(&sources, &id).as_deref(), Some(odd));
+        assert_eq!(find_input(&sources, odd).as_deref(), Some(odd));
+        assert_eq!(find_input(&sources, "stream-pc (pulpit)").as_deref(), Some("STREAM-PC (Pulpit)"));
+        assert_eq!(find_input(&sources, "Pulpit").as_deref(), Some("STREAM-PC (Pulpit)"));
+        // Two computers have a Camera 1: the short name alone is not enough.
+        assert_eq!(find_input(&sources, "Camera 1"), None);
+        assert_eq!(find_input(&sources, "Gone (Camera 9)"), None);
+        assert_eq!(find_input(&sources, &camera), None);
+        assert_eq!(find_input(&sources, &crate::ndi_in::page_id(&camera)), None);
+    }
+
     #[test]
     fn a_media_item_is_named_by_its_id_its_number_or_its_name() {
         let bin: Vec<sp_model::MediaItem> = ["Blue.png", "Green.png", "Red.png"]
@@ -5682,6 +5859,7 @@ mod tests {
             "help song",
             "bible text John 3:16",
             "bible search valley",
+            "media input sources",
         ] {
             assert!(only_reads(&words(read)), "{read} only reads");
         }
@@ -5694,6 +5872,7 @@ mod tests {
             "slide delete River 2",
             "slide media River 2",
             "media show 1",
+            "media input add Camera 1",
             "media-playlist play Loop",
             "audio play Welcome",
             "settings set columns=4",

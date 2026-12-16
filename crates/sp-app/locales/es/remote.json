@@ -176,5 +176,13 @@
   "remote.device.main": "(computadora principal)",
   "remote.pair.main": "Manejará las pantallas de esta sala, y nada más.",
   "remote.pair.main_open": ["La conexión está abierta durante {n} minuto: en la computadora principal, escribe el código {code} y la comprobación de clave {check}.", "La conexión está abierta durante {n} minutos: en la computadora principal, escribe el código {code} y la comprobación de clave {check}."],
-  "remote.refused.main": "La computadora principal conectada a esta sala maneja sus pantallas por su propio enlace; no envía comandos."
+  "remote.refused.main": "La computadora principal conectada a esta sala maneja sus pantallas por su propio enlace; no envía comandos.",
+  "remote.input.looking": "Buscando entradas de vídeo en la red…",
+  "remote.input.no_ndi": "NDI no está instalado en este ordenador, así que no encuentra entradas de vídeo en la red.",
+  "remote.input.none": "Ahora mismo no hay entradas de vídeo en la red.",
+  "remote.input.not_added": "No se pudo añadir la entrada de vídeo.",
+  "remote.input.not_found": "Ahora mismo no hay ninguna entrada de vídeo llamada {name} en la red.",
+  "remote.input.still_looking": "Todavía se están buscando entradas de vídeo en la red. Inténtalo de nuevo en un momento.",
+  "remote.input.which": "¿Qué entrada de vídeo quieres añadir?",
+  "remote.media.added": "Se añadió {name} a la mediateca."
 }

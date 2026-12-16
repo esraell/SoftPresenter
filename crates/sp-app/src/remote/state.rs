@@ -356,6 +356,7 @@ impl crate::App {
             ("macros", self.ctl_macros().data),
             ("screens", self.remote_screens()),
             ("notices", self.remote_notices()),
+            ("inputs", self.media_inputs()),
         ];
         if slow {
             parts.extend([
@@ -479,21 +480,30 @@ impl crate::App {
         self.remote.published = None;
     }
 
-    /// The media bin, each item with its poster's address, and the media playlists.
+    /// The media bin, each item with its poster's address, and the media playlists. A video
+    /// input (an NDI source, or a camera or capture card on this computer) has `input` (its page
+    /// id, short name and computer) and no poster: it has no picture of its own to draw.
     fn remote_bin(&mut self) -> Value {
-        let items: Vec<(Uuid, String, sp_model::ImageFit, bool, bool)> = self
+        let items: Vec<(Uuid, String, sp_model::ImageFit, bool, bool, Option<String>)> = self
             .show
             .media()
             .iter()
-            .map(|item| (item.id, item.name.clone(), item.fit, item.looping, crate::media::is_video(&item.path)))
+            .map(|item| {
+                let video = crate::media::is_video(&item.path);
+                (item.id, item.name.clone(), item.fit, item.looping, video, item.ndi_source().map(str::to_owned))
+            })
             .collect();
         let entries: Vec<Value> = items
             .into_iter()
             .enumerate()
-            .map(|(at, (id, name, fit, looping, video))| {
-                let poster = format!("/thumb/{id}/usual/{}.jpg", self.media_look(id));
+            .map(|(at, (id, name, fit, looping, video, input))| {
+                let poster = input.is_none().then(|| format!("/thumb/{id}/usual/{}.jpg", self.media_look(id)));
+                let input = input.map(|source| {
+                    json!({"id": crate::ndi_in::page_id(&source), "name": sp_model::ndi_short_name(&source),
+                           "computer": sp_model::ndi_computer(&source)})
+                });
                 json!({"number": at + 1, "id": id, "name": name, "kind": if video { "video" } else { "picture" },
-                       "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster})
+                       "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster, "input": input})
             })
             .collect();
         // Membership comes from files. The per-file settings only hold exceptions, such as

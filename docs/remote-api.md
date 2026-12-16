@@ -562,7 +562,7 @@ page last had. The answer is a snapshot, or (resuming) a change with exactly wha
     {"type": "snapshot", "epoch": "Hk3…", "version": 41, "now": 1795370000123,
      "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
      "parts": {"app": {…}, "live": {…}, "playlist": {…}, "playlists": […], "library": {…}, "bin": {…},
-               "media": {…}, "audio": {…}, "timers": […], "messages": […], "props": […],
+               "inputs": {…}, "media": {…}, "audio": {…}, "timers": […], "messages": […], "props": […],
                "macros": […], "screens": {…}, "notices": […], "versions": {…}}}
 
 `now` is the server's clock in milliseconds since 1970 when it was sent ([times](#times)).
@@ -791,7 +791,7 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
-"loop", "poster": "/thumb/<id>/usual/<look>.jpg"}], "playlists": [{"id", "name", "items":
+"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null}], "playlists": [{"id", "name", "items":
 ["<item id>"], "seconds", "off": ["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`.
 A media playlist's `items` array contains its bin item IDs in playlist order, including
 switched-off items. An empty playlist has `items: []`. Its `seconds` is how
@@ -806,6 +806,22 @@ another order, and a page's list can be a moment behind, so a number could name 
 by the time it arrives. An app without `by_id` (an older one) takes only the number or the name.
 An id of an item no longer in the bin is refused. The part is sent at once when the bin's order
 changes or an item leaves it.
+A video input in the bin (an NDI source, or a camera or capture card on the computer) has
+`"poster": null` and `"input": {"id", "name", "computer"}`: `id` is the input's id as `inputs`
+gives it, `name` its own name without the computer's, `computer` the computer it comes from
+(`""` for one on this computer). No picture of an input is sent.
+
+**`inputs`** — the video inputs on the network that a page may add to the bin:
+`{"ndi": "found|looking|none|failed", "sources": [{"id": "in0f3a…", "source": "STREAM-PC (Camera 1)",
+"name": "Camera 1", "computer": "STREAM-PC"}]}`. Only NDI sources on the network are listed; a
+camera or capture card on the computer is added at the computer. `ndi` is `none` when NDI isn't
+installed, `failed` when its finder couldn't start, `looking` for the first seconds of a search
+(the list may still grow), `found` after. The computer looks for sources while a page has asked
+in the last 15 seconds (`["media", "input", "sources"]`, which also answers with the list in its
+`data`), and while a page is connected and the bin has an NDI input in it, so a page's list and
+its tiles stay current. Add one with `["media", "input", "add", "<id>"]` (or its full or short
+name): the reply's `data` is `{"id", "number", "name", "source"}` of the new bin item. Names
+only: a source's name never becomes a path, and no picture of it is sent.
 
 **`media`** — what plays on the media layer:
 

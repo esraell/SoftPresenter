@@ -3996,6 +3996,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   itself: those are refused in words, and are done at the computer; a sub-command added later
   stays closed to pages until it is listed. Any path in what a page is sent is cut to its file
   name.
+- **NDI sources from the phone.** Add Video Input on the page lists the NDI sources on the
+  network, by name, and adds the one chosen to the media bin, as the window's list does. A
+  camera or capture card on the computer is added at the computer.
 - **In the window's language.** The page is sent the language the app speaks, with how it writes
   numbers and quotation marks, and is told at once when the operator changes it (Settings ›
   Language, the setup's first step, `sp settings set language=…`), in the same change

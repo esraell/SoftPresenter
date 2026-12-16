@@ -174,7 +174,9 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
             "keep",
         ],
     ),
-    ("media", &["", "show", "move", "delete", "next", "previous", "prev", "back", "set"]),
+    // `media input sources|add`: the NDI sources this computer finds, and one added to the bin as
+    // the window's chooser adds it. A camera or capture card on the computer isn't offered.
+    ("media", &["", "show", "move", "delete", "next", "previous", "prev", "back", "set", "input"]),
     // The page's status button mirrors the app's: the list, seen, Clear All, and a question's
     // own answers (which the app checks against the question).
     ("notices", &["", "seen", "clear", "answer"]),
@@ -980,6 +982,21 @@ mod tests {
         }
     }
 
+    /// A video input found on the network is added from a page that runs the show (Control) and
+    /// from a room phone, never from a device paired for buttons; an AI assistant's list is its
+    /// own (`mcp::policy`), and doesn't have it.
+    #[test]
+    fn video_inputs_are_added_from_control_and_room_only() {
+        for line in
+            ["media input sources", "media input add STREAM-PC (Camera 1)", "media input add in0123456789abcdef"]
+        {
+            let args = words(line);
+            assert_eq!(refusal(Role::Control, &args), None, "{line}");
+            assert_eq!(refusal(Role::Room, &args), None, "{line}");
+            assert!(refusal(Role::Buttons, &args).is_some(), "{line}");
+        }
+    }
+
     #[test]
     fn song_reports_are_readable_by_control_only() {
         for line in ["songs report", "songs report --from 2026-11-01 --to 2026-11-30 --csv"] {
@@ -1207,6 +1224,7 @@ mod tests {
         "song new X",
         "song rename X Y",
         "slide style X 1 1 weight=bold",
+        "media input add Camera 1",
         "playlist add X",
         "playlist remove 2",
         "playlist new Y",
@@ -1653,6 +1671,8 @@ mod tests {
         "clear announcements",
         // Media and the sound.
         "media show 2",
+        "media input sources",
+        "media input add STREAM-PC (Camera 1)",
         "media next",
         "media-playlist play Walk-in",
         "video pause",

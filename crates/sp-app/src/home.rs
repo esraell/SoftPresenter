@@ -455,6 +455,8 @@ pub struct HomeState {
     pub media_scroll_to: Option<sp_model::Uuid>,
     /// The open media strip has NDI items, or an NDI source menu is open.
     pub ndi_media_discovery: bool,
+    /// `media input sources` asked (a page choosing a video input): the finder looks until then.
+    pub ndi_asked_until: Option<std::time::Instant>,
     pub media_anchor: Option<usize>,
     /// The items of the playlist in front picked out (several with Command or Shift).
     pub item_picks: ItemPicks,
@@ -2459,6 +2461,7 @@ impl Default for HomeState {
             input_stats_open: false,
             media_scroll_to: None,
             ndi_media_discovery: false,
+            ndi_asked_until: None,
             media_anchor: None,
             item_picks: ItemPicks::default(),
             removed: Vec::new(),

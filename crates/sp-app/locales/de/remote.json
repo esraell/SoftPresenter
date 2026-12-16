@@ -176,5 +176,13 @@
   "remote.device.main": "(Hauptcomputer)",
   "remote.pair.main": "Er steuert die Bildschirme dieses Raums und sonst nichts.",
   "remote.pair.main_open": ["Das Verbinden ist {n} Minute lang offen: Gib am Hauptcomputer den Code {code} und die Schlüsselprüfung {check} ein.", "Das Verbinden ist {n} Minuten lang offen: Gib am Hauptcomputer den Code {code} und die Schlüsselprüfung {check} ein."],
-  "remote.refused.main": "Der mit diesem Raum verbundene Hauptcomputer steuert seine Bildschirme über eine eigene Verbindung; er sendet keine Befehle."
+  "remote.refused.main": "Der mit diesem Raum verbundene Hauptcomputer steuert seine Bildschirme über eine eigene Verbindung; er sendet keine Befehle.",
+  "remote.input.looking": "Suche nach Videoeingängen im Netzwerk …",
+  "remote.input.no_ndi": "NDI ist auf diesem Computer nicht installiert, daher findet er keine Videoeingänge im Netzwerk.",
+  "remote.input.none": "Im Netzwerk sind gerade keine Videoeingänge.",
+  "remote.input.not_added": "Der Videoeingang konnte nicht hinzugefügt werden.",
+  "remote.input.not_found": "Im Netzwerk ist gerade kein Videoeingang namens {name}.",
+  "remote.input.still_looking": "Die Suche nach Videoeingängen im Netzwerk läuft noch. Versuche es gleich noch einmal.",
+  "remote.input.which": "Welchen Videoeingang möchtest du hinzufügen?",
+  "remote.media.added": "{name} wurde zur Mediathek hinzugefügt."
 }

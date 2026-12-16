@@ -396,13 +396,16 @@ says where the device stays selected, on the screens or only in the
 Program preview. SoftPresenter keeps trying while the device is needed. A device already known
 to be unplugged is refused before selection. With nowhere showing the Media layer, the command selects an available input
 and replies immediately.
-`sp` neither lists the devices nor adds an input;
-that is done in the Add Video Input window. Media
+`sp media input sources` lists the NDI sources on the network and `sp media input add SOURCE`
+adds one, as the Add Video Input window's NDI list does; cameras and capture cards on this
+computer are added in that window only. Media
 playlists use the picture time for NDI items, including any time set for the individual item.
 
 | Command | Does |
 |---|---|
 | `media add FILE…` | Adds pictures or videos to the media bin, as dropping them on the window does |
+| `media input sources` | Lists the NDI sources on the network by their full names (with `--json`, `{"ndi": "found\|looking\|none\|failed", "sources": [{"id", "source", "name", "computer"}]}`). Asking starts the computer looking for 15 seconds, so the first answer may be "Looking for video inputs on the network…" |
+| `media input add SOURCE` | Adds an NDI source to the media bin, as choosing it in the Add Video Input window does. `SOURCE` is its full name (`STREAM-PC (Camera 1)`), its id from `media input sources`, or its short name (`Camera 1`) when only one source has it |
 | `media samples` | Adds the sample backgrounds the bin hasn't got (six pictures and a looping video that come with the app), copied into the library's Media folder and gathered in a media playlist called Sample Backgrounds, which opens in the bin; run again, it puts back only the missing ones, into the same playlist. `sp undo` takes the whole add away. Not from the remote page |
 | `media show ITEM`, `media next`, `media previous` | A picture or video behind the words; the next or previous one in the bin (it wraps around). `ITEM`, here, in the other media commands and in a macro's `media` and `announce media` steps, is its number in `sp media`, its name, or its id (what the remote page sends, since numbers change when the bin is put in another order) |
 | `media set ITEM scaling=fit\|fill\|stretch loop=on\|off` | How an item fills the screen, and whether a video loops |
