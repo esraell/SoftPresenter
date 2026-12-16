@@ -62,7 +62,7 @@ ring = "0.17"
 # Remote Control announcing itself on the network while it listens there (remote/announce.rs),
 # so a program can list this computer: the same responder, at the same version, that
 # softpresenter-mirror uses, so no crate is new.
-mdns-sd = { version = "=0.22.0", default-features = false }
+mdns-sd = { version = "=0.23.0", default-features = false }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 # Get interface addresses and flags for NDI's network notice, using the nix already in Cargo.lock.

@@ -21,7 +21,7 @@ path = "src/main.rs"
 # (src/plists.rs).
 plist = { version = "=1.10.4", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 # Being found by phones (DNS-SD over multicast DNS), the same way on a Mac, Windows and Linux.
-mdns-sd = { version = "=0.22.0", default-features = false }
+mdns-sd = { version = "=0.23.0", default-features = false }
 # The video's cipher (AES-128 in CTR mode); ring has no CTR mode.
 aes = "=0.8.4"
 ctr = "=0.9.2"
