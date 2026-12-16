@@ -482,6 +482,8 @@ pub struct Screen {
     /// What the display shows (or will, once the commit in flight reaches it); `None` until
     /// the first commit, which also sets the mode.
     shown: Option<Look>,
+    /// What the display shows until the commit in flight reaches it.
+    on_glass: Option<Look>,
     /// When the commit that has not yet reached the display was made.
     in_flight: Option<Instant>,
     /// The commits that reached the display, counted, and when the last of them did.
@@ -702,6 +704,7 @@ impl Screen {
             top,
             buffers,
             shown: None,
+            on_glass: None,
             in_flight: None,
             flips: 0,
             flipped_at: None,
@@ -747,6 +750,7 @@ impl Screen {
             }
             self.card.hear(left);
         }
+        self.on_glass = None;
         // The video buffer that commit took off the display may be read into again. (After a
         // commit a display never answered too: it is not waited for twice.)
         if let Some((shown, buffer)) = self.leaving.take() {
@@ -841,27 +845,42 @@ impl Screen {
         mix: Mix,
         video_alpha: u16,
     ) -> io::Result<()> {
-        self.settle();
         let bottom = self.video_below(&video)?;
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         if from.bytes.len() != w * h * 4 || to.bytes.len() != w * h * 4 {
             return Err(other("a slide is not this display's size".to_owned()));
         }
-        // Not a buffer that holds one of the two slides whole, where another is free: the
-        // fade ends on one of them, which is then shown with nothing copied.
-        let free = |at: &usize| !self.shown.is_some_and(|look| look.has(*at));
-        let kept = |at: &usize| self.buffers[*at].has(&from) || self.buffers[*at].has(&to);
-        let at = (0..self.buffers.len())
-            .filter(free)
-            .min_by_key(kept)
-            .ok_or_else(|| other("no display buffer is free".to_owned()))?;
+        // Mixed while the step before is still on its way to the display, into a buffer that
+        // neither it nor the picture it takes the place of is in: the mix and the wait for the
+        // display's refresh overlap, and this step is committed as soon as that one is on the
+        // display. (Waited for first, the two took a 1920 x 1080 step past one refresh of 60
+        // on a Raspberry Pi 4: a step every other refresh, 30 a second, as often as a 30 fps
+        // video's pictures come, and one of them was lost now and then at each change.) With
+        // no such buffer (two pictures of two planes each), the step before is waited for.
+        let at = match self.free_for_mix(&from, &to) {
+            Some(at) => at,
+            None => {
+                self.settle();
+                self.free_for_mix(&from, &to).ok_or_else(|| other("no display buffer is free".to_owned()))?
+            }
+        };
         let scanout = &mut self.buffers[at];
         scanout.holds = None;
         let pitch = scanout.buffer.pitch() as usize;
         let mut map = self.card.0.node.map_dumb_buffer(&mut scanout.buffer)?;
         plan::mix_rows(from.bytes, to.bytes, &mut map, plan::Rows { w, h, pitch, swap: self.format.swap }, mix);
         drop(map);
+        self.settle();
         self.commit(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, Some(video))
+    }
+
+    /// A buffer a step of a fade can be mixed into now ([`Screen::mix_over`]): one the display
+    /// neither shows nor is about to, and not one that holds one of the two slides whole where
+    /// another is free (the fade ends on one of them, which is then shown with nothing copied).
+    fn free_for_mix(&self, from: &Pixels<'_>, to: &Pixels<'_>) -> Option<usize> {
+        let showing = |at: usize| [self.shown, self.on_glass].iter().flatten().any(|look| look.has(at));
+        let kept = |at: &usize| self.buffers[*at].has(from) || self.buffers[*at].has(to);
+        (0..self.buffers.len()).filter(|at| !showing(*at)).min_by_key(kept)
     }
 
     /// A video's picture as the lower plane shows it: through a framebuffer of the picture's
@@ -1011,7 +1030,8 @@ impl Screen {
         if let Some(top) = top {
             top.sent = above;
         }
-        *shown = Some(look);
+        let before = shown.replace(look);
+        self.on_glass = before.filter(|_| !first);
         self.in_flight = (!first).then(Instant::now);
         // The card's video buffer the display shows from now on is not to be read into, and
         // the one it showed is free again once this commit has reached the display (`settle`).
