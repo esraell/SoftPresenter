@@ -428,32 +428,154 @@ fn remember_decoder_failed(memory: &DecoderFailures, kind: DecoderKind) {
     }
 }
 
-/// Linux's chip decoders that couldn't be set up at all on this computer (FFmpeg said it could
-/// make no device for them, and stopped before any picture): later videos, of any kind, are
-/// decoded on the processor at once while the app runs. The device is missing (no driver, no
-/// render node, no right to open it), and no later video changes that. Other systems' decoders
-/// are remembered by kind only, after two failures ([`DECODER_FAILED`]).
-static DEVICE_FAILED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-
-/// Whether `decoder` couldn't be set up on this computer before (see [`DEVICE_FAILED`]).
-fn device_failed_before(memory: &Mutex<Vec<&'static str>>, decoder: &str) -> bool {
-    memory.lock().unwrap_or_else(PoisonError::into_inner).contains(&decoder)
+/// What is remembered of Linux's chip decoders that FFmpeg could make no device for (see
+/// [`DEVICE_FAILED`]).
+struct DeviceFailures {
+    /// Decoders whose device isn't there: not asked for again while the app runs.
+    missing: Vec<&'static str>,
+    /// Decoders whose device couldn't be made for a reason that can pass, with how many times in
+    /// a row (a video that got its device since starts the count again).
+    in_a_row: Vec<(&'static str, u32)>,
 }
 
-/// Remembers that `decoder` couldn't be set up on this computer, if it is one of Linux's.
-fn remember_device_failed(memory: &Mutex<Vec<&'static str>>, decoder: &'static str) {
-    let mut failed = memory.lock().unwrap_or_else(PoisonError::into_inner);
-    if linux_decoder::DECODERS.contains(&decoder) && !failed.contains(&decoder) {
-        failed.push(decoder);
+impl DeviceFailures {
+    const fn new() -> Self {
+        Self { missing: Vec::new(), in_a_row: Vec::new() }
     }
 }
 
-/// Whether a line FFmpeg wrote says it could make no device for the chip's decoder, so it
-/// can't decode on the chip at all (fftools' `hw_device_init_from_string` and
-/// `hw_device_setup_for_decode`): "Device creation failed: -22.", "No device available for
-/// decoder: device type vaapi needed for codec h264."
-fn no_device(line: &str) -> bool {
-    line.contains("Device creation failed") || line.contains("No device available for decoder")
+/// Linux's chip decoders FFmpeg could make no device for (it said so, and stopped before any
+/// picture). One whose device isn't there (no driver, no render node, no right to open one; see
+/// [`NoDevice::Missing`]) isn't asked for again while the app runs: later videos, of any kind,
+/// are decoded on the processor at once, as no later video changes that. One whose device
+/// couldn't be made this time ([`NoDevice::ForNow`]: NVIDIA's memory taken by other videos or
+/// programs, or a reason not known) is asked for again by the next video, and is given up only
+/// after [`DEVICE_TRIES`] such failures in a row. Other systems' decoders are remembered by kind
+/// only, after two failures ([`DECODER_FAILED`]).
+static DEVICE_FAILED: Mutex<DeviceFailures> = Mutex::new(DeviceFailures::new());
+
+/// How many failures in a row to make a device for a reason that can pass give a decoder up for
+/// the rest of the run (see [`DEVICE_FAILED`]): a reason read wrongly then costs three videos a
+/// restart each, not every video.
+const DEVICE_TRIES: u32 = 3;
+
+/// Whether `decoder`'s device was given up on this computer (see [`DEVICE_FAILED`]).
+fn device_failed_before(memory: &Mutex<DeviceFailures>, decoder: &str) -> bool {
+    memory.lock().unwrap_or_else(PoisonError::into_inner).missing.contains(&decoder)
+}
+
+/// Remembers that FFmpeg could make no device for `decoder`, if it is one of Linux's, and why.
+/// Says whether the decoder is now given up for the rest of the run.
+fn remember_device_failed(memory: &Mutex<DeviceFailures>, decoder: &'static str, why: NoDevice) -> bool {
+    let mut failed = memory.lock().unwrap_or_else(PoisonError::into_inner);
+    if !linux_decoder::DECODERS.contains(&decoder) {
+        return false;
+    }
+    let given_up = match why {
+        NoDevice::Missing => true,
+        NoDevice::ForNow => {
+            let tries = match failed.in_a_row.iter_mut().find(|(failed, _)| *failed == decoder) {
+                Some((_, tries)) => {
+                    *tries += 1;
+                    *tries
+                }
+                None => {
+                    failed.in_a_row.push((decoder, 1));
+                    1
+                }
+            };
+            tries >= DEVICE_TRIES
+        }
+    };
+    if given_up && !failed.missing.contains(&decoder) {
+        failed.missing.push(decoder);
+    }
+    given_up
+}
+
+/// Remembers that a video got `decoder`'s device: failures that can pass count from none again.
+fn remember_device_worked(memory: &Mutex<DeviceFailures>, decoder: &str) {
+    memory.lock().unwrap_or_else(PoisonError::into_inner).in_a_row.retain(|(failed, _)| *failed != decoder);
+}
+
+/// Why FFmpeg could make no device for the chip's decoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoDevice {
+    /// The device isn't there: no driver, no render node, no right to open it.
+    Missing,
+    /// It couldn't be made this time, for a reason that can pass (NVIDIA's memory full, as when
+    /// another 4K video or another program holds it) or one not known.
+    ForNow,
+}
+
+/// What FFmpeg says (at `-loglevel error`, the line before "Device creation failed") when a
+/// chip's device isn't there: VA-API's render node missing or not to be opened, or no driver for
+/// it; NVIDIA's driver library missing; CUDA's errors for no device, a driver that doesn't
+/// match, or a chip it can't use. The `CUDA_ERROR_` names are followed by a colon in FFmpeg's
+/// line ("… failed -> CUDA_ERROR_INVALID_DEVICE: invalid device ordinal"). Out of memory
+/// (`CUDA_ERROR_OUT_OF_MEMORY`) isn't here: it passes once the memory is given back.
+const MISSING_WORDS: [&str; 11] = [
+    "No VA display found",
+    "Failed to initialise VAAPI connection",
+    "Cannot load libcuda",
+    "Could not dynamically load CUDA",
+    "CUDA_ERROR_NO_DEVICE:",
+    "CUDA_ERROR_INVALID_DEVICE:",
+    "CUDA_ERROR_INSUFFICIENT_DRIVER:",
+    "CUDA_ERROR_SYSTEM_DRIVER_MISMATCH:",
+    "CUDA_ERROR_COMPAT_NOT_SUPPORTED_ON_DEVICE:",
+    "CUDA_ERROR_NOT_SUPPORTED:",
+    "CUDA_ERROR_DEVICE_NOT_LICENSED:",
+];
+
+/// The codes "Device creation failed: N." gives (FFmpeg's `AVERROR` of Linux's error numbers)
+/// that say the device isn't there: EPERM (NVIDIA's driver library couldn't be loaded), ENOENT,
+/// EIO (VA-API's driver couldn't start), ENXIO, EACCES, ENODEV, EINVAL (no VA-API display for
+/// the render node asked), ENOSYS. FFmpeg's "external library" error (-542398533) is CUDA's for
+/// any failure, out of memory too, so it says nothing by itself.
+const MISSING_CODES: [i64; 8] = [-1, -2, -5, -6, -13, -19, -22, -38];
+
+/// FFmpeg's code for running out of memory (`AVERROR(ENOMEM)` on Linux).
+const OUT_OF_MEMORY: i64 = -12;
+
+/// What FFmpeg's pictures program said of the chip's device, line by line (see
+/// [`DeviceWords::read`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DeviceWords {
+    /// It could make no device for the chip's decoder (fftools' `hw_device_init_from_string`
+    /// and `hw_device_setup_for_decode`): "Device creation failed: -22.", "No device available
+    /// for decoder: device type vaapi needed for codec h264."
+    failed: bool,
+    /// The code "Device creation failed" gave.
+    code: Option<i64>,
+    /// A line said the device isn't there ([`MISSING_WORDS`]).
+    missing: bool,
+}
+
+impl DeviceWords {
+    /// Takes in one line FFmpeg wrote.
+    fn read(&mut self, line: &str) {
+        if let Some((_, code)) = line.split_once("Device creation failed:") {
+            self.failed = true;
+            self.code = self.code.or_else(|| code.trim().trim_end_matches('.').parse().ok());
+        }
+        if line.contains("No device available for decoder") {
+            self.failed = true;
+        }
+        if MISSING_WORDS.iter().any(|words| line.contains(words)) {
+            self.missing = true;
+        }
+    }
+
+    /// Why `decoder` got no device, from what was said; `None` if FFmpeg didn't say it got none.
+    /// VA-API's device is made from its render node alone, so only running out of memory passes
+    /// there; CUDA's, only what says the device isn't there is taken as missing.
+    fn no_device(self, decoder: &str) -> Option<NoDevice> {
+        let missing = self.missing
+            || self.code.is_some_and(|code| MISSING_CODES.contains(&code))
+            || (decoder == "vaapi" && self.code != Some(OUT_OF_MEMORY));
+        self.failed.then_some(if missing { NoDevice::Missing } else { NoDevice::ForNow })
+    }
 }
 
 /// Why the chip's decoder isn't asked for a video it otherwise would be.
@@ -470,16 +592,27 @@ enum Refused {
 /// couldn't be set up on this computer before, or repeatedly failed on playback of the same kind
 /// before; then `None`, with why.
 fn decoder_for(hardware: Option<&'static str>, info: &Info, still: bool) -> (Option<&'static str>, Option<Refused>) {
+    decoder_for_in(hardware, info, still, (&DEVICE_FAILED, &DECODER_FAILED))
+}
+
+/// [`decoder_for`], with what is remembered of decoders' failures given (the app's own, or a
+/// test's).
+fn decoder_for_in(
+    hardware: Option<&'static str>,
+    info: &Info,
+    still: bool,
+    (devices, kinds): (&Mutex<DeviceFailures>, &DecoderFailures),
+) -> (Option<&'static str>, Option<Refused>) {
     let hardware = match hardware {
         Some(MACHINE) => linux_decoder::for_video(info.codec, DecoderKind::size_of(info), still),
         other => other,
     };
     let Some(decoder) = hardware else { return (None, None) };
-    if device_failed_before(&DEVICE_FAILED, decoder) {
+    if device_failed_before(devices, decoder) {
         return (None, Some(Refused::Device(decoder)));
     }
     let kind = DecoderKind::of(decoder, info);
-    if decoder_failed_before(&DECODER_FAILED, kind) {
+    if decoder_failed_before(kinds, kind) {
         return (None, Some(Refused::Kind(kind)));
     }
     (Some(decoder), None)
@@ -1872,8 +2005,8 @@ struct Run {
     /// FFmpeg stopped before its first picture, asked to decode on the graphics chip: most
     /// likely the chip's decoder couldn't be set up, so the player asks again without it.
     hardware_failed: Arc<AtomicBool>,
-    /// FFmpeg said it could make no device for the chip's decoder (see [`no_device`]).
-    no_device: Arc<AtomicBool>,
+    /// What FFmpeg said of the chip decoder's device (see [`DeviceWords`]).
+    device: Arc<Mutex<DeviceWords>>,
     /// Present on runs that use the Direct3D 11 scaler.
     scale_start: Option<Arc<Mutex<ScaleStart>>>,
     /// FFmpeg said it went on decoding without the graphics chip, and why (see
@@ -2033,7 +2166,7 @@ impl Direct {
         let ended = Arc::new(AtomicBool::new(false));
         let ran_out = Arc::new(AtomicBool::new(false));
         let hardware_failed = Arc::new(AtomicBool::new(false));
-        let device_missing = Arc::new(AtomicBool::new(false));
+        let device_words: Arc<Mutex<DeviceWords>> = Arc::default();
         let planes = self.planes.map(|colours| (PlaneLayout::for_run(&self.info, self.hardware), colours));
         let on_chip = scale_on_chip(cfg!(windows), &self.info, self.hardware, planes, || {
             if self.scale_on_chip == Some(false) || !patched_ffmpeg(&ffmpeg) {
@@ -2058,7 +2191,7 @@ impl Direct {
             ended: ended.clone(),
             ran_out: ran_out.clone(),
             hardware_failed: hardware_failed.clone(),
-            no_device: device_missing.clone(),
+            device: device_words.clone(),
             scale_start: scale_start.clone(),
             fallback: fallback.clone(),
             said: first_error.clone(),
@@ -2090,7 +2223,7 @@ impl Direct {
         // errors would fill the pipe and stop FFmpeg, and the video.
         let kept_error = first_error.clone();
         let (scale_errors, stop_errors) = (scale_start.clone(), stop.clone());
-        let no_device_seen = device_missing;
+        let device_said = device_words;
         let drained = std::thread::spawn(move || {
             let mut errors = std::io::BufReader::new(errors);
             let (mut line, mut previous) = (Vec::new(), String::new());
@@ -2114,9 +2247,7 @@ impl Direct {
                     {
                         kept.get_or_insert(why);
                     }
-                    if no_device(&said) {
-                        no_device_seen.store(true, Ordering::Relaxed);
-                    }
+                    device_said.lock().unwrap_or_else(PoisonError::into_inner).read(&said);
                     previous.clear();
                     previous.push_str(said.trim());
                 }
@@ -2417,17 +2548,25 @@ impl Direct {
         if let Some(run) = self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed)) {
             let from = run.from;
             let decoder = self.hardware.take().unwrap_or_default();
+            // A decoder of Linux's that FFmpeg could make no device for: why (see
+            // `DEVICE_FAILED`). That says nothing of videos of this kind.
+            let no_device = linux_decoder::DECODERS
+                .contains(&decoder)
+                .then(|| run.device.lock().unwrap_or_else(PoisonError::into_inner).no_device(decoder))
+                .flatten();
             // Only a video that has given no picture with the chip's decoder: one that has (a
             // seek since) shows the decoder works for its kind.
-            if self.first.get().is_none() {
+            if self.first.get().is_none() && no_device.is_none() {
                 self.fell_back = Some(DecoderKind::of(decoder, &self.info));
             }
-            // A decoder of Linux's that FFmpeg could make no device for isn't asked for again.
-            let missing = run.no_device.load(Ordering::Relaxed) && linux_decoder::DECODERS.contains(&decoder);
-            if missing {
-                remember_device_failed(&DEVICE_FAILED, decoder);
-            }
-            let later = if missing { ", and so do later videos while the app runs" } else { "" };
+            let later = match no_device.map(|why| (why, remember_device_failed(&DEVICE_FAILED, decoder, why))) {
+                Some((_, true)) => ", and so do later videos while the app runs",
+                Some((NoDevice::ForNow, false)) => {
+                    " (its device couldn't be made this time, as when the chip's memory is full: the next video asks \
+                     for it again)"
+                }
+                _ => "",
+            };
             self.note = Some(format!(
                 "FFmpeg couldn't decode {} on the graphics chip ({decoder}); it decodes on the processor instead{later}",
                 shown_name(&self.path)
@@ -2703,6 +2842,11 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         }
         if !said_first && let Some(came) = direct.first.get() {
             said_first = true;
+            // The chip's decoder had its device: failures to make one that can pass count from
+            // none again (see `DEVICE_FAILED`).
+            if let Some(decoder) = direct.hardware {
+                remember_device_worked(&DEVICE_FAILED, decoder);
+            }
             let note = format!(
                 "the first picture of {} came {:.0} ms after the video was asked for",
                 shown_name(&path),
@@ -3802,42 +3946,109 @@ mod tests {
         }
     }
 
-    /// What FFmpeg says when it can make no device for the chip's decoder (9.0.2 on r1: a CUDA
-    /// device that isn't there, a VA-API render node that isn't, one it may not open) is read as
-    /// such; a decoder of Linux's that couldn't be set up is then not asked for again, by any
-    /// kind of video, and other systems' decoders are left to the memory by kind.
+    /// What FFmpeg says when it can make no device for the chip's decoder, as 9.0.2 wrote it on r1
+    /// (a CUDA device that isn't there, a VA-API render node that isn't, one it may not open, and
+    /// plain VA-API with no render node it may open), is read as a device that isn't there. CUDA
+    /// out of memory (the line as FFmpeg's `cuda_check.h` and `hwcontext_cuda.c` write it, not
+    /// provoked: r1's card also draws its desktop), and CUDA's failures FFmpeg says no more of,
+    /// are read as passing.
     #[test]
-    fn a_linux_decoder_that_can_make_no_device_is_not_asked_for_again() {
-        for line in [
-            "Device creation failed: -542398533.",
-            "Device creation failed: -22.",
-            "[vist#0:0/h264 @ 0x5733b6007c80] [dec:h264 @ 0x5733b6064700] No device available for decoder: device \
-             type cuda needed for codec h264.",
+    fn what_ffmpeg_says_of_a_missing_device_is_told_from_one_that_can_pass() {
+        let read = |lines: &[&str]| {
+            let mut words = DeviceWords::default();
+            for line in lines {
+                words.read(line);
+            }
+            words
+        };
+        let after = "[vist#0:0/hevc @ 0x5d80424c6b80] [dec:hevc @ 0x5d804246cb80] No device available for decoder: \
+                     device type cuda needed for codec hevc.";
+        let missing: [(&str, &[&str]); 5] = [
+            (
+                "cuda",
+                &[
+                    "[CUDA @ 0x5d804246bb40] cu->cuDeviceGet(&hwctx->internal->cuda_device, device_idx) failed -> \
+                 CUDA_ERROR_INVALID_DEVICE: invalid device ordinal",
+                    "Device creation failed: -542398533.",
+                    after,
+                ],
+            ),
+            (
+                "vaapi",
+                &[
+                    "[VAAPI @ 0x614c72541b40] No VA display found for device /dev/dri/renderD999.",
+                    "Device creation failed: -22.",
+                ],
+            ),
+            ("vaapi", &["Device creation failed: -542398533.", after]),
+            ("cuda", &["[AVHWDeviceContext @ 0x1] Cannot load libcuda.so.1", "Device creation failed: -1."]),
+            ("cuda", &["Device creation failed: -22."]),
+        ];
+        for (decoder, lines) in missing {
+            assert_eq!(read(lines).no_device(decoder), Some(NoDevice::Missing), "{decoder}: {lines:?}");
+        }
+        let for_now: [(&str, &[&str]); 4] = [
+            (
+                "cuda",
+                &[
+                    "[CUDA @ 0x5c39096f0b40] cu->cuCtxCreate(&hwctx->cuda_ctx, desired_flags, \
+                 hwctx->internal->cuda_device) failed -> CUDA_ERROR_OUT_OF_MEMORY: out of memory",
+                    "Device creation failed: -542398533.",
+                    after,
+                ],
+            ),
+            ("cuda", &["Device creation failed: -542398533.", after]),
+            ("cuda", &[after]),
+            ("vaapi", &["Device creation failed: -12."]),
+        ];
+        for (decoder, lines) in for_now {
+            assert_eq!(read(lines).no_device(decoder), Some(NoDevice::ForNow), "{decoder}: {lines:?}");
+        }
+        for lines in [
+            &["[h264 @ 1] Failed setup for format cuda: hwaccel initialisation returned error."][..],
+            &["[h264 @ 1] Invalid NAL unit size."],
+            &[""],
         ] {
-            assert!(no_device(line), "{line}");
+            assert_eq!(read(lines).no_device("cuda"), None, "{lines:?}");
         }
-        for line in [
-            "[h264 @ 1] Failed setup for format cuda: hwaccel initialisation returned error.",
-            "[VAAPI @ 0x5c87f44d9c00] No VA display found for device /dev/dri/renderD999.",
-            "",
-        ] {
-            assert!(!no_device(line), "{line}");
+    }
+
+    /// A decoder of Linux's whose device isn't there is given up at once, for every kind of video;
+    /// one whose device couldn't be made this time is asked for again by the next video, and given
+    /// up only after [`DEVICE_TRIES`] such failures in a row: a video that got the device starts
+    /// the count again. Other systems' decoders are left to the memory by kind. The test keeps its
+    /// own memory, so later tests of the chip's decoder (`SOFTPRESENTER_VIDEO_HWACCEL=cuda` on
+    /// r1) still ask for it.
+    #[test]
+    fn a_linux_decoder_whose_device_is_missing_is_not_asked_for_again_but_one_that_can_pass_is() {
+        let (devices, kinds) = (Mutex::new(DeviceFailures::new()), Mutex::new(Vec::new()));
+        let memory = (&devices, &kinds);
+        assert!(!remember_device_failed(&devices, "d3d11va", NoDevice::Missing));
+        assert!(!remember_device_failed(&devices, "no-such-decoder", NoDevice::Missing));
+        assert!(!device_failed_before(&devices, "d3d11va"), "other systems' decoders by kind only");
+        assert!(remember_device_failed(&devices, "vaapi", NoDevice::Missing));
+        assert!(remember_device_failed(&devices, "vaapi", NoDevice::Missing));
+        assert!(device_failed_before(&devices, "vaapi") && !device_failed_before(&devices, "cuda"));
+        assert_eq!(devices.lock().unwrap().missing.len(), 1, "once");
+        let other = Info { width: 1280, height: 720, codec: Codec::Hevc, ..large_h264() };
+        for info in [large_h264(), other] {
+            assert_eq!(decoder_for_in(Some("vaapi"), &info, false, memory), (None, Some(Refused::Device("vaapi"))));
+            assert_eq!(decoder_for_in(Some("vaapi"), &info, true, memory), (None, Some(Refused::Device("vaapi"))));
         }
-        let memory = Mutex::new(Vec::new());
-        remember_device_failed(&memory, "d3d11va");
-        remember_device_failed(&memory, "no-such-decoder");
-        assert!(!device_failed_before(&memory, "d3d11va"), "other systems' decoders by kind only");
-        remember_device_failed(&memory, "vaapi");
-        remember_device_failed(&memory, "vaapi");
-        assert!(device_failed_before(&memory, "vaapi") && !device_failed_before(&memory, "cuda"));
-        assert_eq!(memory.lock().unwrap().len(), 1, "once");
-        // The app's own memory: every kind of video is then refused the decoder.
-        remember_device_failed(&DEVICE_FAILED, "cuda");
-        for info in [large_h264(), Info { width: 1280, height: 720, codec: Codec::Hevc, ..large_h264() }] {
-            assert_eq!(decoder_for(Some("cuda"), &info, false), (None, Some(Refused::Device("cuda"))));
-            assert_eq!(decoder_for(Some("cuda"), &info, true), (None, Some(Refused::Device("cuda"))));
+        // CUDA out of memory, twice: the next video asks for the chip again each time.
+        for _ in 1..DEVICE_TRIES {
+            assert!(!remember_device_failed(&devices, "cuda", NoDevice::ForNow));
+            assert_eq!(decoder_for_in(Some("cuda"), &large_h264(), false, memory), (Some("cuda"), None));
         }
-        assert_eq!(decoder_for(Some("vaapi"), &large_h264(), false), (Some("vaapi"), None));
+        // A video got the device: the count starts again.
+        remember_device_worked(&devices, "cuda");
+        for _ in 1..DEVICE_TRIES {
+            assert!(!remember_device_failed(&devices, "cuda", NoDevice::ForNow));
+        }
+        assert_eq!(decoder_for_in(Some("cuda"), &large_h264(), false, memory), (Some("cuda"), None));
+        // The third in a row gives it up.
+        assert!(remember_device_failed(&devices, "cuda", NoDevice::ForNow));
+        assert_eq!(decoder_for_in(Some("cuda"), &large_h264(), false, memory), (None, Some(Refused::Device("cuda"))));
     }
 
     /// The log says how a video FFmpeg plays was decoded, once, with the chip's decoder asked

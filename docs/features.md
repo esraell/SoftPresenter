@@ -985,8 +985,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   it can't decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the
   processor, and the log says so; once FFmpeg's own decoder has given its first picture, later
   videos (and stills) of the same codec and size go to the processor at once while the app
-  runs, and the log says why; on Linux, a decoder FFmpeg could make no device for (no driver,
-  no render node it may open) isn't asked for again by any video while the app runs. With the patched FFmpeg build on Windows, limited-range videos decoded on
+  runs, and the log says why; on Linux, a decoder whose device isn't there (no driver, no
+  render node it may open) isn't asked for again by any video while the app runs, and one whose
+  device couldn't be made this time (NVIDIA's memory full, say) is asked for again by the next
+  video, and given up only after three such failures in a row. With the patched FFmpeg build on Windows, limited-range videos decoded on
   the graphics chip and sent as NV12 planes are also shrunk there when larger than
   1920 × 1080. If the scaler fails at startup, FFmpeg switches back to shrinking that
   file on the processor. A moment after each video's first picture, the log says how FFmpeg decoded it,

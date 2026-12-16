@@ -39,9 +39,10 @@ pub const NVIDIA: u32 = 0x10de;
 pub const INTEL: u32 = 0x8086;
 pub const AMD: u32 = 0x1002;
 
-/// The decoders chosen here. A decoder of theirs that can't be set up at all on this computer
-/// isn't asked for again while the app runs (see `DEVICE_FAILED` in `ffmpeg.rs`): its device is
-/// missing (no driver, no render node, no right to open it), which no later video changes.
+/// The decoders chosen here. A decoder of theirs whose device isn't there on this computer (no
+/// driver, no render node, no right to open it) isn't asked for again while the app runs, as no
+/// later video changes that; one whose device couldn't be made this time (NVIDIA's memory full)
+/// is asked for again by the next video (see `DEVICE_FAILED` in `ffmpeg.rs`).
 pub const DECODERS: [&str; 2] = ["cuda", "vaapi"];
 
 /// The decoder asked for, and the device FFmpeg opens it on (`-hwaccel_device`); with none, its
