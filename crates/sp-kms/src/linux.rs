@@ -43,8 +43,11 @@ struct Shared {
     /// The CRTCs and planes the screens open now use, by id.
     taken: Mutex<Vec<u32>>,
     /// The CRTCs whose last commit has reached the display and whose screen has not yet
-    /// heard (the card says so for all its screens through the one device).
-    flipped: Mutex<Vec<u32>>,
+    /// heard (the card says so for all its screens through the one device), each with the
+    /// card's stamp of the refresh it reached it at.
+    flipped: Mutex<Vec<(u32, Duration)>>,
+    /// The card's stamps on this program's clock.
+    clock: Mutex<plan::FlipClock>,
 }
 
 /// The graphics card that drives the displays. Copies share the one open device.
@@ -86,7 +89,8 @@ impl Card {
                 Ok(resources) if resources.connectors().is_empty() => {}
                 Ok(_) => match node.acquire_master_lock() {
                     Ok(()) => {
-                        return Ok(Card(Arc::new(Shared { node, taken: Mutex::default(), flipped: Mutex::default() })));
+                        let (taken, flipped, clock) = (Mutex::default(), Mutex::default(), Mutex::default());
+                        return Ok(Card(Arc::new(Shared { node, taken, flipped, clock })));
                     }
                     Err(e) => why = other(format!("another program is drawing on the displays of {path} ({e})")),
                 },
@@ -188,12 +192,20 @@ impl Card {
             return;
         }
         let Ok(events) = node.receive_events() else { return };
+        let heard = Instant::now();
         let mut flipped = self.0.flipped.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut clock = self.0.clock.lock().unwrap_or_else(PoisonError::into_inner);
         for event in events {
             if let drm::control::Event::PageFlip(flip) = event {
-                flipped.push(flip.crtc.into());
+                flipped.push((flip.crtc.into(), flip.duration));
+                clock.heard(heard, flip.duration);
             }
         }
+    }
+
+    /// When a flip the card stamped `stamp` was, on this program's clock.
+    fn flip_instant(&self, stamp: Duration) -> Option<Instant> {
+        self.0.clock.lock().unwrap_or_else(PoisonError::into_inner).instant(stamp)
     }
 }
 
@@ -470,8 +482,13 @@ pub struct Screen {
     /// What the display shows (or will, once the commit in flight reaches it); `None` until
     /// the first commit, which also sets the mode.
     shown: Option<Look>,
+    /// What the display shows until the commit in flight reaches it.
+    on_glass: Option<Look>,
     /// When the commit that has not yet reached the display was made.
     in_flight: Option<Instant>,
+    /// The commits that reached the display, counted, and when the last of them did.
+    flips: u64,
+    flipped_at: Option<Instant>,
     request: Request,
     /// The framebuffers made on the card's video buffers, each for the size of the picture
     /// the buffer last held here: (the buffer's number, the size, the framebuffer).
@@ -687,7 +704,10 @@ impl Screen {
             top,
             buffers,
             shown: None,
+            on_glass: None,
             in_flight: None,
+            flips: 0,
+            flipped_at: None,
             video_fbs: Vec::new(),
             leaving: None,
             video_shown: None,
@@ -710,26 +730,38 @@ impl Screen {
         let crtc = u32::from(self.crtc);
         let said = |card: &Card| {
             let mut flipped = card.0.flipped.lock().unwrap_or_else(PoisonError::into_inner);
-            let before = flipped.len();
-            flipped.retain(|&flipped| flipped != crtc);
-            flipped.len() != before
+            let stamp = flipped.iter().rev().find(|(flipped, _)| *flipped == crtc).map(|(_, stamp)| *stamp);
+            flipped.retain(|(flipped, _)| *flipped != crtc);
+            stamp
         };
         let Some(since) = self.in_flight.take() else { return };
         // What the card has said already is taken in first, however long ago the commit was:
         // left unread, it would be taken for the word on the next commit.
         self.card.hear(Duration::ZERO);
-        while !said(&self.card) {
+        loop {
+            if let Some(stamp) = said(&self.card) {
+                self.flips += 1;
+                self.flipped_at = self.card.flip_instant(stamp);
+                break;
+            }
             let left = FLIP_WAIT.saturating_sub(since.elapsed());
             if left.is_zero() {
                 break;
             }
             self.card.hear(left);
         }
+        self.on_glass = None;
         // The video buffer that commit took off the display may be read into again. (After a
         // commit a display never answered too: it is not waited for twice.)
         if let Some((shown, buffer)) = self.leaving.take() {
             shown.show(buffer, false);
         }
+    }
+
+    /// How many commits have reached the display so far, and when the last of them did (heard
+    /// as the next commit is made): what the display showed when.
+    pub fn flipped(&self) -> (u64, Option<Instant>) {
+        (self.flips, self.flipped_at)
     }
 
     /// Whether a step of a fade can be shown by the planes' alphas here.
@@ -783,10 +815,23 @@ impl Screen {
     /// Ask [`Screen::takes_video`] first. A new picture of the video under the same slide
     /// changes one framebuffer and copies nothing.
     pub fn show_over(&mut self, video: Video<'_>, slide: Pixels<'_>) -> io::Result<()> {
+        self.show_over_faded(video, slide, SOLID)
+    }
+
+    /// As [`Screen::show_over`], with the video's plane at `video_alpha` (from 0, clear, to
+    /// [`SOLID`]) where the plane has an alpha ([`Screen::fades_video`]): under the slide, the
+    /// video fades to the black behind the planes. Solid where it has none.
+    pub fn show_over_faded(&mut self, video: Video<'_>, slide: Pixels<'_>, video_alpha: u16) -> io::Result<()> {
         self.settle();
         let bottom = self.video_below(&video)?;
         let at = self.buffer_with(slide, None)?;
-        self.commit(Look { bottom: (bottom, SOLID), top: Some((at, SOLID)), see_through: true }, Some(video))
+        let video_alpha = if self.fades_video() { video_alpha } else { SOLID };
+        self.commit(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, Some(video))
+    }
+
+    /// Whether the video's plane has an alpha, so a video under a slide can be faded out.
+    pub fn fades_video(&self) -> bool {
+        self.bottom.alpha.is_some()
     }
 
     /// Shows a step of a fade between two slides over a video's picture (`plan::over_video`
@@ -800,27 +845,42 @@ impl Screen {
         mix: Mix,
         video_alpha: u16,
     ) -> io::Result<()> {
-        self.settle();
         let bottom = self.video_below(&video)?;
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         if from.bytes.len() != w * h * 4 || to.bytes.len() != w * h * 4 {
             return Err(other("a slide is not this display's size".to_owned()));
         }
-        // Not a buffer that holds one of the two slides whole, where another is free: the
-        // fade ends on one of them, which is then shown with nothing copied.
-        let free = |at: &usize| !self.shown.is_some_and(|look| look.has(*at));
-        let kept = |at: &usize| self.buffers[*at].has(&from) || self.buffers[*at].has(&to);
-        let at = (0..self.buffers.len())
-            .filter(free)
-            .min_by_key(kept)
-            .ok_or_else(|| other("no display buffer is free".to_owned()))?;
+        // Mixed while the step before is still on its way to the display, into a buffer that
+        // neither it nor the picture it takes the place of is in: the mix and the wait for the
+        // display's refresh overlap, and this step is committed as soon as that one is on the
+        // display. (Waited for first, the two took a 1920 x 1080 step past one refresh of 60
+        // on a Raspberry Pi 4: a step every other refresh, 30 a second, as often as a 30 fps
+        // video's pictures come, and one of them was lost now and then at each change.) With
+        // no such buffer (two pictures of two planes each), the step before is waited for.
+        let at = match self.free_for_mix(&from, &to) {
+            Some(at) => at,
+            None => {
+                self.settle();
+                self.free_for_mix(&from, &to).ok_or_else(|| other("no display buffer is free".to_owned()))?
+            }
+        };
         let scanout = &mut self.buffers[at];
         scanout.holds = None;
         let pitch = scanout.buffer.pitch() as usize;
         let mut map = self.card.0.node.map_dumb_buffer(&mut scanout.buffer)?;
         plan::mix_rows(from.bytes, to.bytes, &mut map, plan::Rows { w, h, pitch, swap: self.format.swap }, mix);
         drop(map);
+        self.settle();
         self.commit(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, Some(video))
+    }
+
+    /// A buffer a step of a fade can be mixed into now ([`Screen::mix_over`]): one the display
+    /// neither shows nor is about to, and not one that holds one of the two slides whole where
+    /// another is free (the fade ends on one of them, which is then shown with nothing copied).
+    fn free_for_mix(&self, from: &Pixels<'_>, to: &Pixels<'_>) -> Option<usize> {
+        let showing = |at: usize| [self.shown, self.on_glass].iter().flatten().any(|look| look.has(at));
+        let kept = |at: &usize| self.buffers[*at].has(from) || self.buffers[*at].has(to);
+        (0..self.buffers.len()).filter(|at| !showing(*at)).min_by_key(kept)
     }
 
     /// A video's picture as the lower plane shows it: through a framebuffer of the picture's
@@ -970,7 +1030,8 @@ impl Screen {
         if let Some(top) = top {
             top.sent = above;
         }
-        *shown = Some(look);
+        let before = shown.replace(look);
+        self.on_glass = before.filter(|_| !first);
         self.in_flight = (!first).then(Instant::now);
         // The card's video buffer the display shows from now on is not to be read into, and
         // the one it showed is free again once this commit has reached the display (`settle`).

@@ -1043,6 +1043,11 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
 #[derive(Default)]
 struct Clock {
     state: Mutex<ClockState>,
+    /// Where the sound card's delay is known (a Room box): how far the clock was past the sound
+    /// handed to the card as the card took each block of it, smoothed, in microseconds, with
+    /// `handed_known` set once it has been (see [`SoundSource::note_block`]).
+    handed_behind: std::sync::atomic::AtomicI64,
+    handed_known: AtomicBool,
 }
 
 #[derive(Default)]
@@ -1064,6 +1069,13 @@ impl Clock {
                 state.paused_at = Some(now);
             }
         }
+    }
+
+    /// How far the clock is past the sound handed to the card when the card takes a block of
+    /// it (less than zero: more sound has been handed over than the clock has counted), where
+    /// that is measured (see [`SoundSource::note_block`]).
+    fn handed_behind(&self) -> Option<f64> {
+        self.handed_known.load(Ordering::Relaxed).then(|| self.handed_behind.load(Ordering::Relaxed) as f64 / 1e6)
     }
 
     /// True while paused.
@@ -1202,6 +1214,24 @@ impl Sound {
     }
 }
 
+/// How much later than the clock says a picture is put out for the screens, in seconds: where
+/// the sound card's own delay is known (`heard_after`, a Room box, from when the card takes a
+/// block), the sound is heard that long after the card takes it, which is `handed_behind` after
+/// the clock counts it (see [`SoundSource::note_block`]); the picture reaches the display
+/// `shown_after` after it is put out, as the screens last measured (`None` before they have).
+/// So the picture waits for the difference, and both arrive together. Where the sound is heard
+/// sooner than the picture can be shown, the picture goes out that much early (less than zero):
+/// the clock counts this computer's time and the card plays at its own, and the two part (on a
+/// Raspberry Pi 4 the sound ran 52 ms further ahead of the clock in 36 minutes of a looping
+/// video, and with no picture going out early it was heard 47 ms before its picture).
+/// Nothing waits elsewhere, where the card's delay isn't known, nor by more than a quarter of
+/// a second either way.
+fn picture_wait(heard_after: Option<Duration>, handed_behind: Option<f64>, shown_after: Option<Duration>) -> f64 {
+    let Some(heard_after) = heard_after else { return 0.0 };
+    let shown_after = shown_after.unwrap_or(Duration::ZERO).as_secs_f64();
+    (heard_after.as_secs_f64() + handed_behind.unwrap_or(0.0) - shown_after).clamp(-0.25, 0.25)
+}
+
 /// How long a run's sound waits for its first picture at most (see [`sound_may_start`]).
 const SOUND_WAITS_FOR_PICTURE: Duration = Duration::from_secs(2);
 
@@ -1232,11 +1262,48 @@ struct SoundSource {
     /// For the sync trace: when a sample was last asked for, and the last whole second of
     /// sound it has said a line for.
     traced: (Option<Instant>, u64),
+    /// Where the card's delay is known (a Room box): when a sample was last asked for, to find
+    /// where each block the card takes begins (see `note_block`).
+    times_blocks: bool,
+    asked: Option<Instant>,
 }
 
 impl SoundSource {
     fn new(sound: Arc<Sound>) -> Self {
-        Self { sound, taken: VecDeque::new(), started: false, right: None, frames_played: 0, traced: (None, 0) }
+        Self {
+            sound,
+            taken: VecDeque::new(),
+            started: false,
+            right: None,
+            frames_played: 0,
+            traced: (None, 0),
+            times_blocks: false,
+            asked: None,
+        }
+    }
+
+    /// Where the card's delay is known (a Room box), as the card begins taking a block: how far
+    /// the clock is past the sound handed over so far, smoothed over a few blocks, for the
+    /// pictures to be timed by (see `picture_wait`). The card's delay counts from when a block
+    /// is taken; but the clock started at the run's first sample, which may have been part way
+    /// into its block, and the card may have taken that block with more or less room than it
+    /// usually does: so the clock and the sound handed over stand apart by up to a block or two
+    /// for the whole run (9 ms on the Raspberry Pi 4 at one start).
+    fn note_block(&mut self) {
+        let now = Instant::now();
+        let begins = self.asked.replace(now).is_none_or(|last| now.duration_since(last) > BLOCK_PAUSE);
+        if !begins || self.frames_played == 0 {
+            return;
+        }
+        let Some(clock) = self.sound.clock.elapsed() else { return };
+        let behind = clock - self.played_seconds();
+        let clock = &self.sound.clock;
+        let smoothed = match clock.handed_behind() {
+            Some(before) => before + (behind - before) / 8.0,
+            None => behind,
+        };
+        clock.handed_behind.store((smoothed * 1e6) as i64, Ordering::Relaxed);
+        clock.handed_known.store(true, Ordering::Relaxed);
     }
 
     fn played_seconds(&self) -> f64 {
@@ -1338,6 +1405,9 @@ impl Iterator for SoundSource {
                 self.right = Some(self.taken.pop_front().unwrap_or(0.0) * volume);
                 if tracing() {
                     self.trace_block_start();
+                }
+                if self.times_blocks {
+                    self.note_block();
                 }
                 self.frames_played += 1;
                 Some(sample * volume)
@@ -1536,6 +1606,8 @@ struct Slot {
     /// The picture in `frame` is the last one lent, made the newest again (see `again`): one
     /// the screens have had already.
     lent_again: bool,
+    /// When the picture last lent was due on the screens.
+    lent_due: Option<Instant>,
 }
 
 impl Slot {
@@ -1608,8 +1680,14 @@ impl Frames {
         if let Ok(mut slot) = self.slot.lock() {
             slot.spare = Some(decoded.bytes);
             slot.lent = Some((width, height, decoded.planes, decoded.at));
+            slot.lent_due = Some(decoded.due);
         }
         Some(made)
+    }
+
+    /// When the picture last lent was due on the screens.
+    pub fn lent_due(&self) -> Option<Instant> {
+        self.slot.lock().ok()?.lent_due
     }
 
     /// The picture last lent is lent once more by the next [`Frames::next_with`], unless a
@@ -1926,6 +2004,14 @@ impl Direct {
             }
         });
         let sound_drives = self.info.sound && self.stream.is_some();
+        // Where the sound card's own delay is known (a Room box), the pictures wait for the
+        // sound's way to the speakers less their own way to the display (see `picture_wait`).
+        let heard_after = self
+            .stream
+            .as_ref()
+            .and_then(crate::sound::Output::heard_after)
+            .filter(|_| sound_drives)
+            .map(|heard| heard.block);
         let slot = self.slot.clone();
         let pace = self.pace.clone();
         let looping = self.looping;
@@ -2013,25 +2099,36 @@ impl Direct {
                 // shows it, and one lined up to follow another has it ready when it takes over.
                 let due = shown as f64 / fps;
                 shown += 1;
+                let wait = picture_wait(heard_after, clock_v.handed_behind(), crate::live::shown_after(false));
                 loop {
                     if stop_v.load(Ordering::Relaxed) {
                         return;
                     }
                     match clock_v.elapsed() {
                         _ if due <= 0.0 => break,
-                        Some(now) if now + 0.002 >= due => break,
+                        Some(now) if now + 0.002 >= due + wait => break,
                         // Paused: nothing is due; look again a little later.
                         Some(_) if clock_v.paused() => std::thread::sleep(Duration::from_millis(30)),
-                        Some(now) => std::thread::sleep(Duration::from_secs_f64((due - now).min(0.01))),
+                        Some(now) => std::thread::sleep(Duration::from_secs_f64((due + wait - now).min(0.01))),
                         None => std::thread::sleep(Duration::from_millis(5)),
                     }
                 }
                 if tracing() && shown.is_multiple_of(fps.round().max(1.0) as u64) {
                     let clock = clock_v.elapsed().unwrap_or(0.0);
-                    trace(format!("sync picture {due:.3}s clock {clock:.3}s"));
+                    let waits = match heard_after {
+                        Some(heard_after) => format!(
+                            " (put out {:.1} ms after: the sound is heard {:.1} ms after the clock, the picture shown {} after it is put out)",
+                            wait * 1000.0,
+                            (heard_after.as_secs_f64() + clock_v.handed_behind().unwrap_or(0.0)) * 1000.0,
+                            crate::live::shown_after(false)
+                                .map_or("an unmeasured time".to_owned(), |after| format!("{:.1} ms", after.as_secs_f64() * 1000.0)),
+                        ),
+                        None => String::new(),
+                    };
+                    trace(format!("sync picture {due:.3}s clock {clock:.3}s{waits}"));
                 }
                 // When it was due on screen: as long ago as the clock is past its time.
-                let late = clock_v.elapsed().map_or(0.0, |now| (now - due).max(0.0));
+                let late = clock_v.elapsed().map_or(0.0, |now| (now - due - wait).max(0.0));
                 let due_at = Instant::now().checked_sub(Duration::from_secs_f64(late)).unwrap_or_else(Instant::now);
                 pace.decoded();
                 // One the screens never took is counted with the slot held, so none is taken
@@ -2073,7 +2170,9 @@ impl Direct {
             run.children.push(child);
             let reader = sound.clone();
             run.threads.push(std::thread::spawn(move || reader.read(out)));
-            stream.mixer().add(SoundSource::new(sound.clone()));
+            let mut source = SoundSource::new(sound.clone());
+            source.times_blocks = stream.heard_after().is_some();
+            stream.mixer().add(source);
             run.sound = Some(sound);
         }
         self.run = Some(run);
@@ -4611,6 +4710,25 @@ mod tests {
         assert!(!sound_may_start(false, SOUND_WAITS_FOR_PICTURE - Duration::from_millis(1)));
         assert!(sound_may_start(true, Duration::ZERO), "the picture is out");
         assert!(sound_may_start(false, SOUND_WAITS_FOR_PICTURE), "waited long enough without it");
+    }
+
+    #[test]
+    fn a_picture_waits_for_the_sounds_way_to_the_speakers_less_its_own_way_to_the_display() {
+        let ms = Duration::from_millis;
+        assert_eq!(picture_wait(None, None, Some(ms(15))), 0.0, "no card delay known: nothing waits");
+        assert!((picture_wait(Some(ms(35)), None, Some(ms(15))) - 0.020).abs() < 1e-9);
+        assert!((picture_wait(Some(ms(35)), Some(-0.009), Some(ms(15))) - 0.011).abs() < 1e-9, "sound handed early");
+        assert!((picture_wait(Some(ms(35)), None, None) - 0.035).abs() < 1e-9, "before the screens have measured");
+        assert!(
+            (picture_wait(Some(ms(10)), None, Some(ms(30))) + 0.020).abs() < 1e-9,
+            "the picture goes early as far as the sound is heard sooner"
+        );
+        assert!(
+            (picture_wait(Some(ms(35)), Some(-0.055), Some(ms(15))) + 0.035).abs() < 1e-9,
+            "the card has played ahead of the clock"
+        );
+        assert_eq!(picture_wait(Some(ms(900)), None, None), 0.25, "never more than a quarter of a second");
+        assert_eq!(picture_wait(Some(ms(35)), Some(-0.9), None), -0.25, "nor less");
     }
 
     /// The sound a run plays while its first picture is still to come is silence: nothing is

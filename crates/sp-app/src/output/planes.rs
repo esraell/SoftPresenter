@@ -65,6 +65,100 @@ pub(super) struct OnPlanes {
     /// A picture was shown with no texture since the GPU was last handed the thread's work
     /// (see `Output::hand_over_for_planes`).
     direct: bool,
+    /// The video's picture committed last, until it is heard to have reached the display: how
+    /// many commits had reached it before, when the picture was due, and whether it is a live
+    /// source's (see `Output::picture_reached`).
+    owed: Option<(u64, Instant, bool)>,
+    /// When the last picture waited for was due: the same picture again is not waited for.
+    owed_last: Option<Instant>,
+    /// How long after they were due the video's pictures reached the display.
+    reached: Reached,
+}
+
+/// How solid a live source's plane is (`frames`, the video playing): as the screens paint a
+/// source, whole while it sends and for two seconds after its last picture, then fading out over
+/// half a second, and in again when it is back (`sp_render::ndi_visibility`). Before, its last
+/// picture stayed on the plane for as long as the source was shown. Solid for a video.
+fn live_alpha(frames: Option<&sp_video::Frames>) -> u16 {
+    plane_alpha(frames.and_then(sp_video::Frames::live_source).map_or(1.0, |source| super::live_visible(&source)))
+}
+
+/// A plane's alpha for a picture this visible (0 to 1).
+fn plane_alpha(visible: f32) -> u16 {
+    (visible.clamp(0.0, 1.0) * f32::from(sp_kms::plan::SOLID)).round() as u16
+}
+
+/// How long after they were due a video's pictures reached the display (a live source's after
+/// its sender stamped them), smoothed for the sound to be timed by (`sp_video::set_shown_after`),
+/// and over each second for the sync trace.
+#[derive(Default)]
+struct Reached {
+    /// Smoothed, in seconds.
+    smoothed: Option<f64>,
+    /// The first [`REACHED_FIRST`] pictures' figures, whose lower median is the smoothed one
+    /// until there are so many.
+    first: Vec<f64>,
+    /// The second's: how many, their sum, the least and the most, in seconds; and when it began.
+    count: u32,
+    sum: f64,
+    least: f64,
+    most: f64,
+    since: Option<Instant>,
+}
+
+/// How many pictures' figures the smoothed one starts from ([`Reached::add`]), and how much
+/// later than it one picture counts at most, in seconds.
+const REACHED_FIRST: usize = 8;
+const REACHED_MOST_OVER: f64 = 0.010;
+
+impl Reached {
+    /// A picture reached the display `after` (seconds, less than 0 for one shown before it was
+    /// due) its time; the smoothed figure after it.
+    fn add(&mut self, after: f64) -> f64 {
+        let smoothed = if self.first.len() < REACHED_FIRST {
+            self.first.push(after);
+            let mut sorted = self.first.clone();
+            sorted.sort_by(f64::total_cmp);
+            sorted[(sorted.len() - 1) / 2]
+        } else {
+            // About half a second of pictures at 60 a second. A picture that came much later
+            // than the rest was held on its way (the first of a video waits for the screens'
+            // thread to paint its start, some hundreds of ms on a Raspberry Pi 4); counted
+            // whole, it would put every picture of the next seconds out early for the sound.
+            let smoothed = self.smoothed.unwrap_or(after);
+            smoothed + (after.min(smoothed + REACHED_MOST_OVER) - smoothed) / 32.0
+        };
+        self.smoothed = Some(smoothed);
+        if self.count == 0 {
+            (self.least, self.most) = (after, after);
+        }
+        self.count += 1;
+        self.sum += after;
+        self.least = self.least.min(after);
+        self.most = self.most.max(after);
+        smoothed
+    }
+
+    /// The trace's line for the second, once a second; it starts the next.
+    fn said(&mut self, now: Instant, name: &str, live: bool) -> Option<String> {
+        let since = *self.since.get_or_insert(now);
+        if now.duration_since(since) < Duration::from_secs(1) || self.count == 0 {
+            return None;
+        }
+        let ms = |seconds: f64| seconds * 1000.0;
+        let words = format!(
+            "sync picture on \"{name}\": {} pictures reached the display {:.1} ms after {} (least {:.1}, most {:.1}; smoothed \
+             {:.1})",
+            self.count,
+            ms(self.sum / f64::from(self.count)),
+            if live { "their sender stamped them" } else { "they were put out" },
+            ms(self.least),
+            ms(self.most),
+            ms(self.smoothed.unwrap_or(0.0)),
+        );
+        (self.count, self.sum, self.since) = (0, 0.0, Some(now));
+        Some(words)
+    }
 }
 
 impl Output {
@@ -100,6 +194,9 @@ impl Output {
                 video_pictures: 0,
                 minute_pictures: 0,
                 video_refused: false,
+                owed: None,
+                owed_last: None,
+                reached: Reached::default(),
             })),
             pass: None,
             // Made at the screen's size when a picture is first painted into it.
@@ -544,12 +641,49 @@ impl Output {
         let Some(slide) = self.painter.over_pixels(&steady.side) else {
             return Err("the slide over the video is kept on the GPU");
         };
+        let due = self.frame.video.as_ref().map(|frames| (frames.lent_due(), frames.is_live()));
+        let alpha = live_alpha(self.frame.video.as_ref());
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return Err("it is a window") };
         let showing = Instant::now();
         let held = slide.held();
-        let shown = planes.screen.show_over(video, sp_kms::Pixels { bytes: slide.bytes(), held: &held });
+        let shown = planes.screen.show_over_faded(video, sp_kms::Pixels { bytes: slide.bytes(), held: &held }, alpha);
         self.held.since(Part::Present, For::Window(id), showing);
+        self.picture_reached(index, shown.is_ok(), due);
         self.video_shown(index, shown, &slide, video.placed)
+    }
+
+    /// After a commit with a video's picture on its plane (`committed`, if the display took
+    /// it; `due`, when the picture was due and whether it is a live source's): when the one
+    /// before reached the display, which the commit waited to hear of. Kept for the sound to
+    /// be timed by (`sp_video::set_shown_after`), and said in the sync trace once a second.
+    fn picture_reached(&mut self, index: usize, committed: bool, due: Option<(Option<Instant>, bool)>) {
+        let target = &mut self.targets[index];
+        let Onto::Planes(planes) = &mut target.onto else { return };
+        let (flips, flipped_at) = planes.screen.flipped();
+        if let (Some((before, due, live)), Some(flipped_at)) = (planes.owed.take(), flipped_at)
+            && flips == before + 1
+        {
+            let after = match flipped_at.checked_duration_since(due) {
+                Some(after) => after.as_secs_f64(),
+                None => -due.duration_since(flipped_at).as_secs_f64(),
+            };
+            let smoothed = planes.reached.add(after);
+            sp_video::set_shown_after(live, Duration::from_secs_f64(smoothed.max(0.0)));
+            if sp_video::sync_tracing()
+                && let Some(words) = planes.reached.said(Instant::now(), &target.name, live)
+            {
+                sp_video::trace_sync(words);
+            }
+        }
+        // A picture already on the display, lent again, was due when it first was: only a new
+        // one is waited for.
+        planes.owed = match due {
+            Some((Some(due), live)) if committed && planes.owed_last != Some(due) => {
+                planes.owed_last = Some(due);
+                Some((flips, due, live))
+            }
+            _ => None,
+        };
     }
 
     /// A step of a fade between two slides kept over the playing video: the two mixed into
@@ -577,6 +711,9 @@ impl Output {
         let Some((mix, video_alpha)) = sp_kms::plan::over_video(weights.from, weights.to, weights.plus) else {
             return Err("this kind of fade is not a mix of its two slides");
         };
+        let due = self.frame.video.as_ref().map(|frames| (frames.lent_due(), frames.is_live()));
+        let alpha = live_alpha(self.frame.video.as_ref());
+        let video_alpha = (u32::from(video_alpha) * u32::from(alpha) / u32::from(sp_kms::plan::SOLID)) as u16;
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return Err("it is a window") };
         let showing = Instant::now();
         let (from_held, to_held) = (from_pixels.held(), to_pixels.held());
@@ -585,12 +722,13 @@ impl Output {
         let shown = if ended {
             // The slide it goes to, whole: kept in its buffer for every picture of the video
             // from now on.
-            planes.screen.show_over(video, to_plane)
+            planes.screen.show_over_faded(video, to_plane, alpha)
         } else {
             let from_plane = sp_kms::Pixels { bytes: from_pixels.bytes(), held: &from_held };
             planes.screen.mix_over(video, from_plane, to_plane, mix, video_alpha)
         };
         self.held.since(Part::Present, For::Window(id), showing);
+        self.picture_reached(index, shown.is_ok(), due);
         self.video_shown(index, shown, &to_pixels, video.placed)
     }
 
@@ -917,6 +1055,55 @@ fn compose_still(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_source_that_stops_fades_off_its_plane_as_a_painted_one_does() {
+        assert_eq!(live_alpha(None), sp_kms::plan::SOLID, "no video");
+        assert_eq!(plane_alpha(1.0), sp_kms::plan::SOLID);
+        assert_eq!(plane_alpha(0.0), 0);
+        assert_eq!(plane_alpha(0.5), 32768);
+        // A source that sent a picture just now is whole, and so is one the renderer has not
+        // heard of (its pictures are shown as they come, as before).
+        let frames = sp_video::LiveFrames::new();
+        frames.set_source("PLANES TEST (fade)");
+        let video = sp_video::Frames::Live(frames);
+        assert_eq!(live_alpha(Some(&video)), sp_kms::plan::SOLID, "nothing known of it");
+        sp_render::note_input_picture("PLANES TEST (fade)", None);
+        assert_eq!(live_alpha(Some(&video)), sp_kms::plan::SOLID, "it sends");
+    }
+
+    #[test]
+    fn when_pictures_reach_the_display_is_smoothed_and_said_once_a_second() {
+        let mut reached = Reached::default();
+        let start = Instant::now();
+        assert_eq!(reached.said(start, "Screen 1", true), None, "the second begins");
+        assert_eq!(reached.add(0.040), 0.040);
+        // The first pictures: the lower median of those so far.
+        assert_eq!(reached.add(0.072), 0.040);
+        assert_eq!(reached.said(start + Duration::from_millis(500), "Screen 1", true), None);
+        let words = reached.said(start + Duration::from_secs(1), "Screen 1", true).expect("a second gone");
+        assert!(words.contains("2 pictures reached the display 56.0 ms after their sender stamped them"), "{words}");
+        assert!(words.contains("least 40.0, most 72.0; smoothed 40.0"), "{words}");
+        assert_eq!(reached.said(start + Duration::from_secs(3), "Screen 1", true), None, "none since");
+    }
+
+    #[test]
+    fn a_picture_held_on_its_way_hardly_moves_when_pictures_reach_the_display() {
+        // A video's start: its first picture waited 458 ms for the screens' thread, the rest
+        // reached the display 16 ms after they were put out.
+        let mut reached = Reached::default();
+        assert_eq!(reached.add(0.458), 0.458);
+        let mut smoothed = 0.0;
+        for _ in 0..REACHED_FIRST {
+            smoothed = reached.add(0.016);
+        }
+        assert_eq!(smoothed, 0.016, "the start's picture is left out at once");
+        // Later, another held one counts as 10 ms over at most; one sooner counts whole.
+        let after = reached.add(0.300);
+        assert!((after - (0.016 + 0.010 / 32.0)).abs() < 1e-12, "{after}");
+        let sooner = reached.add(0.008);
+        assert!(sooner < after && (sooner - (after + (0.008 - after) / 32.0)).abs() < 1e-12, "{sooner}");
+    }
 
     #[test]
     fn a_small_still_is_the_video_where_its_plane_is_with_the_slide_over_it() {

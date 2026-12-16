@@ -25,6 +25,19 @@ use sp_render::vello;
 /// audience would have seen the picture stand still for three pictures of a 30 fps video.
 pub(super) const HELD: Duration = Duration::from_millis(100);
 
+/// Testing aid: SOFTPRESENTER_HELD_MS writes every pass held that many milliseconds or more to
+/// the log, with where its time went, in place of [`HELD`]: to find what holds a picture up for
+/// less (a 30 fps video loses one at 33 ms). Read once.
+fn held_from() -> Duration {
+    static FROM: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *FROM.get_or_init(|| {
+        std::env::var("SOFTPRESENTER_HELD_MS")
+            .ok()
+            .and_then(|ms| ms.trim().parse::<u64>().ok())
+            .map_or(HELD, Duration::from_millis)
+    })
+}
+
 /// A pass this long already costs a 30 fps video a picture or so. Counted each minute, not
 /// written one by one.
 pub(super) const SLOW: Duration = Duration::from_millis(50);
@@ -540,7 +553,7 @@ impl Held {
             self.minute.slow += 1;
         }
         self.minute.longest = self.minute.longest.max(took);
-        if took < HELD {
+        if took < held_from() {
             return None;
         }
         self.minute.held += 1;
@@ -561,7 +574,7 @@ impl Held {
             minute.slow,
             SLOW.as_millis(),
             minute.held,
-            HELD.as_millis(),
+            held_from().as_millis(),
             minute.shown,
             minute.not_shown,
         );

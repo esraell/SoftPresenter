@@ -593,15 +593,50 @@ impl Drop for Feed {
 
 /// The computer's sound output, opened for something to play through, and tapped: what it
 /// plays is also an input of the mix. The speakers get the same samples as without the tap.
+///
+/// On Linux every `Output` is a part of one opening of the sound card, shared while any is
+/// held ([`Opened`]): a card reached through ALSA alone (a Raspberry Pi's HDMI, with no sound
+/// server) takes one opening at a time, so a second output failed ("Device or resource busy")
+/// and its video, or the NDI source's sound, played silent for as long as the first was held.
 pub struct Output {
     /// Kept open for as long as this is.
+    #[cfg(not(target_os = "linux"))]
     _stream: rodio::OutputStream,
+    #[cfg(target_os = "linux")]
+    _opened: Arc<Opened>,
+    /// Set false as this is dropped: its part of the shared opening ends then.
+    #[cfg(target_os = "linux")]
+    alive: Arc<AtomicBool>,
     mixer: rodio::mixer::Mixer,
     rate: u32,
+    heard_after: Option<Heard>,
+}
+
+/// How long after the sound card's thread takes sound it is heard, where that is known (see
+/// [`Output::heard_after`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heard {
+    /// A sample's, on average.
+    pub mean: Duration,
+    /// The first sample's of a block the card takes.
+    pub block: Duration,
+}
+
+impl Heard {
+    /// For a card opened with a buffer of `buffer` frames at `rate`, taken a quarter at a
+    /// time: the card wakes its thread when a quarter has room, which fills the buffer again,
+    /// so the first sample of a block waits three quarters of the buffer, and the samples of a
+    /// block half a quarter more on average.
+    pub fn of_buffer(buffer: u32, rate: u32) -> Heard {
+        let seconds = |frames: f64| Duration::from_secs_f64(frames / f64::from(rate.max(1)));
+        let quarter = f64::from(buffer / 4);
+        Heard { mean: seconds(f64::from(buffer) - quarter / 2.0), block: seconds(f64::from(buffer) - quarter) }
+    }
 }
 
 impl Output {
     /// Opens the default sound output. The error is the system's reason.
+    #[cfg(not(target_os = "linux"))]
     pub fn open() -> Result<Output, String> {
         let mut stream = rodio::OutputStreamBuilder::open_default_stream().map_err(|problem| problem.to_string())?;
         stream.log_on_drop(false);
@@ -612,7 +647,20 @@ impl Output {
         // A test copy (`SOFTPRESENTER_QUIET`) is never heard in the room.
         let speakers_silent = std::env::var_os("SOFTPRESENTER_QUIET").is_some();
         stream.mixer().add(Tap::new(mixed, channels, rate, speakers_silent));
-        Ok(Output { _stream: stream, mixer, rate })
+        Ok(Output { _stream: stream, mixer, rate, heard_after: None })
+    }
+
+    /// Opens the default sound output: a part of the one opening the app holds, opened now if
+    /// none is held. The error is the system's reason.
+    #[cfg(target_os = "linux")]
+    pub fn open() -> Result<Output, String> {
+        let opened = Opened::shared()?;
+        let (channels, rate) = (opened.channels, opened.rate);
+        let (mixer, mixed) = rodio::mixer::mixer(channels, rate);
+        let alive = Arc::new(AtomicBool::new(true));
+        opened.mixer.add(Part { mixed, alive: alive.clone(), channels, rate });
+        let heard_after = opened.heard_after;
+        Ok(Output { _opened: opened, alive, mixer, rate, heard_after })
     }
 
     /// Where to add a source made at this output's rate.
@@ -624,6 +672,144 @@ impl Output {
     /// with nothing converted on the sound card's thread.
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    /// How long after the sound card's thread takes sound it is heard, where that is known:
+    /// on a display's planes (a Room box), where the card is opened with a buffer of a known
+    /// size ([`ROOM_BUFFER`]). `None` elsewhere.
+    pub fn heard_after(&self) -> Option<Heard> {
+        self.heard_after
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
+}
+
+/// The sound card's buffer on a display's planes (a Room box), in frames: 2048, 46 ms at
+/// 44.1 kHz, taken a quarter at a time. ALSA's usual for the app (cpal's) is 100 ms taken
+/// 25 ms at a time, which a Raspberry Pi's HDMI played 69 to 99 ms after the app handed it
+/// over: a video's sound came that much after its pictures, and a live source's after its own.
+/// A quarter (11.6 ms) is still three quarters of the buffer, 35 ms, ahead of the card when the
+/// thread that fills it is woken.
+pub const ROOM_BUFFER: u32 = 2048;
+
+/// The one opening of the sound card on Linux, held by a thread of its own while any
+/// [`Output`] holds it, with the tap that every output's part goes through.
+#[cfg(target_os = "linux")]
+struct Opened {
+    mixer: rodio::mixer::Mixer,
+    channels: u16,
+    rate: u32,
+    heard_after: Option<Heard>,
+    /// Dropped, the thread lets the card go and ends.
+    _hold: std::sync::mpsc::SyncSender<()>,
+}
+
+#[cfg(target_os = "linux")]
+impl Opened {
+    /// The opening held now, or a new one.
+    fn shared() -> Result<Arc<Opened>, String> {
+        static ONE: Mutex<std::sync::Weak<Opened>> = Mutex::new(std::sync::Weak::new());
+        let mut one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(opened) = one.upgrade() {
+            return Ok(opened);
+        }
+        let opened = Arc::new(Opened::open()?);
+        *one = Arc::downgrade(&opened);
+        Ok(opened)
+    }
+
+    /// Opens the card on a thread that holds it until the opening is let go.
+    fn open() -> Result<Opened, String> {
+        let (tell, answer) = std::sync::mpsc::sync_channel(1);
+        let (hold, held) = std::sync::mpsc::sync_channel::<()>(0);
+        let room = crate::room::planes_lent();
+        std::thread::Builder::new()
+            .name("sound-output".to_owned())
+            .spawn(move || {
+                let opened = if room {
+                    Self::stream(Some(ROOM_BUFFER)).or_else(|_| Self::stream(None))
+                } else {
+                    Self::stream(None)
+                };
+                let mut stream = match opened {
+                    Ok(stream) => stream,
+                    Err(problem) => {
+                        let _ = tell.send(Err(problem));
+                        return;
+                    }
+                };
+                stream.log_on_drop(false);
+                let config = stream.config();
+                let (channels, rate) = (config.channel_count(), config.sample_rate());
+                let heard_after = match config.buffer_size() {
+                    rodio::cpal::BufferSize::Fixed(frames) => Some(Heard::of_buffer(*frames, rate)),
+                    rodio::cpal::BufferSize::Default => None,
+                };
+                let (mixer, mixed) = rodio::mixer::mixer(channels, rate);
+                let speakers_silent = std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+                stream.mixer().add(Tap::new(mixed, channels, rate, speakers_silent));
+                if tell.send(Ok((mixer, channels, rate, heard_after))).is_ok() {
+                    // Nothing is ever sent: this waits until the opening is let go.
+                    let _ = held.recv();
+                }
+            })
+            .map_err(|problem| format!("could not start the sound output's thread: {problem}"))?;
+        let (mixer, channels, rate, heard_after) =
+            answer.recv().map_err(|_| "the sound output's thread ended".to_owned())??;
+        Ok(Opened { mixer, channels, rate, heard_after, _hold: hold })
+    }
+
+    /// The default output, with a buffer of `frames` (or the system's usual).
+    fn stream(frames: Option<u32>) -> Result<rodio::OutputStream, String> {
+        let builder = rodio::OutputStreamBuilder::from_default_device().map_err(|problem| problem.to_string())?;
+        match frames {
+            Some(frames) => builder.with_buffer_size(rodio::cpal::BufferSize::Fixed(frames)).open_stream(),
+            None => builder.open_stream_or_fallback(),
+        }
+        .map_err(|problem| problem.to_string())
+    }
+}
+
+/// One [`Output`]'s part of the shared opening: what its mixer plays, until the output is let
+/// go. (Its mixer gives nothing while nothing plays in it, which would end it: silence then.)
+#[cfg(target_os = "linux")]
+struct Part {
+    mixed: rodio::mixer::MixerSource,
+    alive: Arc<AtomicBool>,
+    channels: u16,
+    rate: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl Iterator for Part {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if !self.alive.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(self.mixed.next().unwrap_or(0.0))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl rodio::Source for Part {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        self.channels
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
     }
 }
 
@@ -721,6 +907,13 @@ impl rodio::Source for Tap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_room_cards_delay_is_three_quarters_of_its_buffer_for_a_block_and_more_for_a_sample() {
+        let heard = super::Heard::of_buffer(ROOM_BUFFER, 44_100);
+        assert_eq!(heard.block.as_micros(), 34_829, "1536 frames");
+        assert_eq!(heard.mean.as_micros(), 40_634, "1792 frames");
+    }
 
     fn gain(of: f32) -> Arc<AtomicU32> {
         Arc::new(AtomicU32::new(of.to_bits()))

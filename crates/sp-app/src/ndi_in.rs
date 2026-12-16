@@ -1019,6 +1019,7 @@ fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>
     let enabled = Arc::clone(&active);
     let thumbnail = Arc::clone(thumbnail);
     let live = Arc::clone(live);
+    live.frames.set_source(source);
     let (seen, heard) = (Arc::clone(signal), Arc::clone(signal));
     let name = source.to_owned();
     let mut sampled: Option<Instant> = None;
@@ -1046,7 +1047,9 @@ fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>
                 matrix: if h >= 720 { sp_video::Matrix::Bt709 } else { sp_video::Matrix::Bt601 },
                 full_range: false,
             };
-            live.frames.put_planes(w, h, colours, |luma, chroma| {
+            let stamped =
+                video.timestamp.and_then(|stamp| sp_video::stamp_instant(stamp, now, std::time::SystemTime::now()));
+            live.frames.put_planes(w, h, colours, stamped, |luma, chroma| {
                 uyvy_into_nv12(video.rows, video.bytes_per_row, (w as usize, h as usize), luma, chroma, &mut rows);
             });
             live.now.store(true, Ordering::Relaxed);

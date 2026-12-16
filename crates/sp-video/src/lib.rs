@@ -46,7 +46,7 @@ mod room;
 pub use room::{Lender, LentRoom, lend_planes_from};
 
 mod live;
-pub use live::LiveFrames;
+pub use live::{LiveFrames, set_shown_after, shown_after, stamp_instant};
 
 /// Whether the sync trace is on (`SOFTPRESENTER_TRACE_SYNC`, in any copy): once a second, how
 /// far the sound and the pictures have got, to check they keep in step.
@@ -299,6 +299,29 @@ impl Frames {
             },
             Frames::Web(frames) => frames.lend_again(),
             Frames::Live(frames) => frames.lend_again(),
+        }
+    }
+
+    /// The live source these are the pictures of, where it said its name.
+    pub fn live_source(&self) -> Option<std::sync::Arc<str>> {
+        match self {
+            Frames::Live(frames) => frames.source(),
+            _ => None,
+        }
+    }
+
+    /// When the picture last lent was due on the screens: a video's when its clock said it
+    /// was, a live source's when its sender stamped it (on this computer's clock). `None` where
+    /// that isn't known.
+    pub fn lent_due(&self) -> Option<Instant> {
+        match self {
+            Frames::Video(video) => match video.now() {
+                Source::Ffmpeg(frames) => frames.lent_due(),
+                #[cfg(target_os = "macos")]
+                _ => None,
+            },
+            Frames::Web(_) => None,
+            Frames::Live(frames) => frames.lent_stamped(),
         }
     }
 

@@ -9,8 +9,9 @@
 //! so it is written into again only once another picture has been lent after it and the lender
 //! has it back (which lends it out only once no display shows it).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::room::Room;
 use crate::{Chroma, Colours, Lending, Planes};
@@ -19,13 +20,51 @@ use crate::{Chroma, Colours, Lending, Planes};
 #[derive(Clone, Default)]
 pub struct LiveFrames(Arc<Mutex<Slot>>);
 
-/// A picture handed in: its size and colours, its two planes in `bytes`, and when it came.
+/// A picture handed in: its size and colours, its two planes in `bytes`, when it came, and
+/// when its sender stamped it, on this computer's clock ([`stamp_instant`]).
 struct Picture {
     width: u32,
     height: u32,
     colours: Colours,
     bytes: Room,
     came: Instant,
+    stamped: Option<Instant>,
+}
+
+/// A sender's stamp (`stamp`, in 100 ns steps since 1970 on the sender's clock, as NDI's are)
+/// on this computer's [`Instant`] clock: `now` less how long ago the stamp was by this
+/// computer's time of day (`wall`, read at `now`). Where the two computers' clocks differ,
+/// every stamp is out by the same amount, so a picture's and a sound's from the same sender
+/// keep their places against each other. `None` for a stamp more than ten seconds away.
+pub fn stamp_instant(stamp: i64, now: Instant, wall: SystemTime) -> Option<Instant> {
+    let wall = i64::try_from(wall.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos() / 100).ok()?;
+    let ago = wall.checked_sub(stamp)?;
+    if ago.unsigned_abs() > 100_000_000 {
+        return None;
+    }
+    let step = Duration::from_nanos(ago.unsigned_abs() * 100);
+    if ago >= 0 { now.checked_sub(step) } else { now.checked_add(step) }
+}
+
+/// How long after their time pictures reach the display, as the screens measured it last
+/// (`set_shown_after`): a playing video's after it was put out for the screens, and a live
+/// source's after its sender stamped it. In microseconds; `u64::MAX` before any.
+static VIDEO_SHOWN_AFTER: AtomicU64 = AtomicU64::new(u64::MAX);
+static LIVE_SHOWN_AFTER: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// For the screens, where they know when each picture reached the display (a display's
+/// planes): how long after their time a video's pictures (or, with `live`, a live source's)
+/// reached it lately.
+pub fn set_shown_after(live: bool, after: Duration) {
+    let micros = u64::try_from(after.as_micros()).unwrap_or(u64::MAX - 1).min(u64::MAX - 1);
+    if live { &LIVE_SHOWN_AFTER } else { &VIDEO_SHOWN_AFTER }.store(micros, Ordering::Relaxed);
+}
+
+/// What the screens last said with [`set_shown_after`]; `None` before they have (a window, or
+/// nothing shown yet).
+pub fn shown_after(live: bool) -> Option<Duration> {
+    let micros = if live { &LIVE_SHOWN_AFTER } else { &VIDEO_SHOWN_AFTER }.load(Ordering::Relaxed);
+    (micros != u64::MAX).then(|| Duration::from_micros(micros))
 }
 
 #[derive(Default)]
@@ -44,6 +83,8 @@ struct Slot {
     missed: u64,
     /// When the sync trace last said how old a picture was as it was taken.
     traced: Option<Instant>,
+    /// The source's name, where it was said ([`LiveFrames::set_source`]).
+    source: Option<Arc<str>>,
 }
 
 impl LiveFrames {
@@ -55,16 +96,38 @@ impl LiveFrames {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Says which source the pictures are of: the screens fade its last picture out when it
+    /// stops sending, as they do a source they paint (`sp_render::ndi_visibility`).
+    pub fn set_source(&self, source: &str) {
+        let mut slot = self.slot();
+        if slot.source.as_deref() != Some(source) {
+            slot.source = Some(Arc::from(source));
+        }
+    }
+
+    /// The source's name, where it was said.
+    pub fn source(&self) -> Option<Arc<str>> {
+        self.slot().source.clone()
+    }
+
     /// Hands in a picture of `width` x `height` as a video's two planes (see [`Planes`]):
     /// `fill` is given the brightness plane and the colour plane to write, and should only
     /// write them (where they are a display's memory, reading them is slow). For the thread
     /// that receives the source; it never waits on the screens.
-    pub fn put_planes(&self, width: u32, height: u32, colours: Colours, fill: impl FnOnce(&mut [u8], &mut [u8])) {
+    /// `stamped` is when its sender stamped it, on this computer's clock ([`stamp_instant`]).
+    pub fn put_planes(
+        &self,
+        width: u32,
+        height: u32,
+        colours: Colours,
+        stamped: Option<Instant>,
+        fill: impl FnOnce(&mut [u8], &mut [u8]),
+    ) {
         let len = Planes::bytes(width, height);
         let mut room = self.room(len);
         let (luma, chroma) = room.split_at_mut(width as usize * height as usize);
         fill(luma, chroma);
-        let picture = Picture { width, height, colours, bytes: room, came: Instant::now() };
+        let picture = Picture { width, height, colours, bytes: room, came: Instant::now(), stamped };
         let mut slot = self.slot();
         slot.pictures += 1;
         let lent_again = std::mem::take(&mut slot.lent_again);
@@ -100,6 +163,11 @@ impl LiveFrames {
                 waiting.map_or_else(|| Room::of(len), |waiting| waiting.bytes)
             }
         }
+    }
+
+    /// When the sender stamped the picture last lent, on this computer's clock.
+    pub(crate) fn lent_stamped(&self) -> Option<Instant> {
+        self.slot().lent.as_ref()?.stamped
     }
 
     /// True once a picture has been handed in.
@@ -189,7 +257,7 @@ mod tests {
         let frames = LiveFrames::new();
         assert!(!frames.has_picture() && lent_luma(&frames).is_none());
         let put = |value: u8| {
-            frames.put_planes(4, 2, COLOURS, |luma, chroma| {
+            frames.put_planes(4, 2, COLOURS, None, |luma, chroma| {
                 luma.fill(value);
                 chroma.fill(128);
             })
@@ -214,7 +282,7 @@ mod tests {
     #[test]
     fn the_planes_lent_are_the_brightness_then_the_colour_pairs() {
         let frames = LiveFrames::new();
-        frames.put_planes(3, 3, COLOURS, |luma, chroma| {
+        frames.put_planes(3, 3, COLOURS, None, |luma, chroma| {
             assert_eq!((luma.len(), chroma.len()), (9, 2 * 2 * 2));
             luma.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
             chroma.copy_from_slice(&[10, 11, 12, 13, 14, 15, 16, 17]);
@@ -227,5 +295,31 @@ mod tests {
             Lending::Rows(_) => panic!("planes"),
         });
         assert_eq!(seen, Some((3, 3, 4, vec![10, 11, 12, 13, 14, 15, 16, 17], None)));
+    }
+
+    #[test]
+    fn a_senders_stamp_is_put_on_this_computers_clock() {
+        let now = Instant::now();
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let stamp = |ago_ms: i64| 1_800_000_000 * 10_000_000 - ago_ms * 10_000;
+        assert_eq!(stamp_instant(stamp(29), now, wall), now.checked_sub(Duration::from_millis(29)));
+        // A sender whose clock is ahead of this one's.
+        assert_eq!(stamp_instant(stamp(-4), now, wall), now.checked_add(Duration::from_millis(4)));
+        assert_eq!(stamp_instant(stamp(10_001), now, wall), None, "more than ten seconds away");
+        let frames = LiveFrames::new();
+        let stamped = now.checked_sub(Duration::from_millis(29));
+        frames.put_planes(2, 2, COLOURS, stamped, |luma, _| luma.fill(1));
+        assert_eq!(frames.lent_stamped(), None, "not lent yet");
+        assert!(lent_luma(&frames).is_some());
+        assert_eq!(frames.lent_stamped(), stamped);
+    }
+
+    #[test]
+    fn what_the_screens_measured_is_kept_for_each_kind() {
+        set_shown_after(true, Duration::from_millis(31));
+        assert_eq!(shown_after(true), Some(Duration::from_millis(31)));
+        set_shown_after(false, Duration::from_micros(12_500));
+        assert_eq!(shown_after(false), Some(Duration::from_micros(12_500)));
+        assert_eq!(shown_after(true), Some(Duration::from_millis(31)));
     }
 }
