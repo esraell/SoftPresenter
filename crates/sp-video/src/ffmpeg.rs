@@ -4,7 +4,8 @@
 //! once. The pictures are paced here, by a clock that the sound starts, so they keep in step;
 //! pausing simply stops reading, and FFmpeg waits on its full pipe. Only a seek starts FFmpeg
 //! again. Where the codec allows, FFmpeg decodes on the graphics chip: the Mac's video hardware,
-//! or Direct3D 11's video decoder on Windows (see [`HARDWARE`]).
+//! or Direct3D 11's video decoder on Windows (see [`HARDWARE`]); on Linux, the decoder of the
+//! graphics that draw, for the videos it pays for (see [`linux_decoder`]).
 //!
 //! Videos lent to the GPU come as 4:2:0 planes where the video allows (see [`colours_of`]).
 //! The GPU turns them into colours. FFmpeg gives NV12 when asked to decode on the graphics
@@ -23,6 +24,9 @@ use std::time::{Duration, Instant};
 
 use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 
+mod linux_decoder;
+pub use linux_decoder::{DrawingGpu, set_drawing_gpu};
+
 /// The largest picture asked of FFmpeg: the screens are 1080p.
 const MAX_W: u32 = 1920;
 const MAX_H: u32 = 1080;
@@ -38,14 +42,23 @@ const SOUND_AHEAD: Duration = Duration::from_millis(500);
 /// outside the desktop session, as for a program started by a service). FFmpeg decodes with
 /// its own decoder where the chip has none for the codec, but stops if the decoder can't be set
 /// up at all (no graphics driver, say): a still that gets nothing that way, or a run that stops
-/// with an error before its first picture, is asked for again without it.
+/// with an error before its first picture, is asked for again without it. On Linux, the
+/// decoder of the graphics that draw ([`MACHINE`]), chosen once FFmpeg has said what the video
+/// is.
 const HARDWARE: Option<&str> = if cfg!(target_os = "macos") {
     Some("videotoolbox")
 } else if cfg!(windows) {
     Some("d3d11va")
+} else if cfg!(target_os = "linux") {
+    Some(MACHINE)
 } else {
     None
 };
+
+/// Asked for in place of a decoder's name: the decoder of the graphics that draw, for a video of
+/// a kind it pays to decode there (see [`linux_decoder::for_video`]), or none. Never handed to
+/// FFmpeg: [`decoder_for`] makes it a decoder's name or nothing.
+const MACHINE: &str = "the drawing graphics' own";
 
 /// Where an FFmpeg program is: in the app, then where Homebrew and others put it. An app opened
 /// from the Finder isn't given the shell's search path, so the places are named in full.
@@ -277,7 +290,8 @@ impl Codec {
     }
 
     /// Whether FFmpeg 9.0.2 can decode it on the graphics chip through `decoder` (its
-    /// `libavcodec/hwaccels.h`); `None` for a decoder not named there.
+    /// `libavcodec/hwaccels.h`, as `scripts/build-ffmpeg.sh` builds it for each system); `None`
+    /// for a decoder not named there.
     fn on_chip(self, decoder: &str) -> Option<bool> {
         match decoder {
             "d3d11va" => Some(matches!(
@@ -296,6 +310,32 @@ impl Codec {
                     | Codec::H263
                     | Codec::ProRes
                     | Codec::ProResRaw
+            )),
+            // NVIDIA's decoder (NVDEC) and VA-API, as our Linux build has them (VP8, MJPEG and
+            // VVC, which they also take, are among the rest here).
+            "cuda" => Some(matches!(
+                self,
+                Codec::H264
+                    | Codec::Hevc
+                    | Codec::Vp9
+                    | Codec::Av1
+                    | Codec::Mpeg1
+                    | Codec::Mpeg2
+                    | Codec::Mpeg4
+                    | Codec::Vc1
+                    | Codec::Wmv3
+            )),
+            "vaapi" => Some(matches!(
+                self,
+                Codec::H264
+                    | Codec::Hevc
+                    | Codec::Vp9
+                    | Codec::Av1
+                    | Codec::Mpeg2
+                    | Codec::Mpeg4
+                    | Codec::H263
+                    | Codec::Vc1
+                    | Codec::Wmv3
             )),
             _ => None,
         }
@@ -333,15 +373,19 @@ struct DecoderKind {
 
 impl DecoderKind {
     fn of(decoder: &'static str, info: &Info) -> DecoderKind {
+        DecoderKind { decoder, codec: info.codec, size: DecoderKind::size_of(info) }
+    }
+
+    /// A video's size, as chips' decoders differ on it: 0 up to 1080p, 1 up to 4K, 2 larger.
+    fn size_of(info: &Info) -> u8 {
         let pixels = u64::from(info.width) * u64::from(info.height);
-        let size = if pixels <= 1920 * 1088 {
+        if pixels <= 1920 * 1088 {
             0
         } else if pixels <= 4096 * 2304 {
             1
         } else {
             2
-        };
-        DecoderKind { decoder, codec: info.codec, size }
+        }
     }
 
     /// Its size, for the log.
@@ -384,13 +428,75 @@ fn remember_decoder_failed(memory: &DecoderFailures, kind: DecoderKind) {
     }
 }
 
-/// The graphics chip's decoder to ask FFmpeg for a video of this kind: `hardware`, unless it
-/// repeatedly failed on playback of the same kind before; then `None`, with the kind.
-fn decoder_for(hardware: Option<&'static str>, info: &Info) -> (Option<&'static str>, Option<DecoderKind>) {
-    match hardware.map(|decoder| DecoderKind::of(decoder, info)) {
-        Some(kind) if decoder_failed_before(&DECODER_FAILED, kind) => (None, Some(kind)),
-        _ => (hardware, None),
+/// Linux's chip decoders that couldn't be set up at all on this computer (FFmpeg said it could
+/// make no device for them, and stopped before any picture): later videos, of any kind, are
+/// decoded on the processor at once while the app runs. The device is missing (no driver, no
+/// render node, no right to open it), and no later video changes that. Other systems' decoders
+/// are remembered by kind only, after two failures ([`DECODER_FAILED`]).
+static DEVICE_FAILED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Whether `decoder` couldn't be set up on this computer before (see [`DEVICE_FAILED`]).
+fn device_failed_before(memory: &Mutex<Vec<&'static str>>, decoder: &str) -> bool {
+    memory.lock().unwrap_or_else(PoisonError::into_inner).contains(&decoder)
+}
+
+/// Remembers that `decoder` couldn't be set up on this computer, if it is one of Linux's.
+fn remember_device_failed(memory: &Mutex<Vec<&'static str>>, decoder: &'static str) {
+    let mut failed = memory.lock().unwrap_or_else(PoisonError::into_inner);
+    if linux_decoder::DECODERS.contains(&decoder) && !failed.contains(&decoder) {
+        failed.push(decoder);
     }
+}
+
+/// Whether a line FFmpeg wrote says it could make no device for the chip's decoder, so it
+/// can't decode on the chip at all (fftools' `hw_device_init_from_string` and
+/// `hw_device_setup_for_decode`): "Device creation failed: -22.", "No device available for
+/// decoder: device type vaapi needed for codec h264."
+fn no_device(line: &str) -> bool {
+    line.contains("Device creation failed") || line.contains("No device available for decoder")
+}
+
+/// Why the chip's decoder isn't asked for a video it otherwise would be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    /// It failed on videos of this kind before ([`DECODER_FAILED`]).
+    Kind(DecoderKind),
+    /// It couldn't be set up on this computer ([`DEVICE_FAILED`]).
+    Device(&'static str),
+}
+
+/// The graphics chip's decoder to ask FFmpeg for a video of this kind (for a still, or for
+/// playing): `hardware` ([`MACHINE`] made the drawing graphics' own, where it pays), unless it
+/// couldn't be set up on this computer before, or repeatedly failed on playback of the same kind
+/// before; then `None`, with why.
+fn decoder_for(hardware: Option<&'static str>, info: &Info, still: bool) -> (Option<&'static str>, Option<Refused>) {
+    let hardware = match hardware {
+        Some(MACHINE) => linux_decoder::for_video(info.codec, DecoderKind::size_of(info), still),
+        other => other,
+    };
+    let Some(decoder) = hardware else { return (None, None) };
+    if device_failed_before(&DEVICE_FAILED, decoder) {
+        return (None, Some(Refused::Device(decoder)));
+    }
+    let kind = DecoderKind::of(decoder, info);
+    if decoder_failed_before(&DECODER_FAILED, kind) {
+        return (None, Some(Refused::Kind(kind)));
+    }
+    (Some(decoder), None)
+}
+
+/// FFmpeg's arguments for decoding with `decoder` on the graphics chip: `-hwaccel`, and the
+/// device to open it on where one was chosen (VA-API's render node, on Linux).
+fn hwaccel_args(decoder: &str) -> Vec<String> {
+    hwaccel_args_on(decoder, linux_decoder::device_for(decoder))
+}
+
+fn hwaccel_args_on(decoder: &str, device: Option<&str>) -> Vec<String> {
+    let mut args = vec!["-hwaccel".to_owned(), decoder.to_owned()];
+    if let Some(device) = device {
+        args.extend(["-hwaccel_device".to_owned(), device.to_owned()]);
+    }
+    args
 }
 
 /// How a video's pictures stand for colours, when they can go to the GPU as their own planes:
@@ -960,12 +1066,12 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
     // decoder where it doesn't). AV1, which FFmpeg alone decodes only through the hardware,
     // needs it. One that can't be set up gets nothing, and this picture is asked for again
     // without it.
-    let (hardware, _) = decoder_for(hardware, &info);
+    let (hardware, _) = decoder_for(hardware, &info, true);
     let read = |hardware: Option<&str>| {
         let mut command = quiet(&ffmpeg);
         command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
         if let Some(decoder) = hardware {
-            command.args(["-hwaccel", decoder]);
+            command.args(hwaccel_args(decoder));
         }
         command
             .args(["-ss", &format!("{at:.3}"), "-i"])
@@ -1546,7 +1652,7 @@ impl Pictures {
         };
         let mut command = quiet(ffmpeg);
         if let Some(decoder) = hardware {
-            command.args(["-hwaccel", decoder]);
+            command.args(hwaccel_args(decoder));
         }
         if self.on_chip {
             command.args(["-hwaccel_output_format", "d3d11"]);
@@ -1742,6 +1848,8 @@ struct Run {
     /// FFmpeg stopped before its first picture, asked to decode on the graphics chip: most
     /// likely the chip's decoder couldn't be set up, so the player asks again without it.
     hardware_failed: Arc<AtomicBool>,
+    /// FFmpeg said it could make no device for the chip's decoder (see [`no_device`]).
+    no_device: Arc<AtomicBool>,
     /// Present on runs that use the Direct3D 11 scaler.
     scale_start: Option<Arc<Mutex<ScaleStart>>>,
     /// FFmpeg said it went on decoding without the graphics chip, and why (see
@@ -1901,6 +2009,7 @@ impl Direct {
         let ended = Arc::new(AtomicBool::new(false));
         let ran_out = Arc::new(AtomicBool::new(false));
         let hardware_failed = Arc::new(AtomicBool::new(false));
+        let device_missing = Arc::new(AtomicBool::new(false));
         let planes = self.planes.map(|colours| (PlaneLayout::for_run(&self.info, self.hardware), colours));
         let on_chip = scale_on_chip(cfg!(windows), &self.info, self.hardware, planes, || {
             if self.scale_on_chip == Some(false) || !patched_ffmpeg(&ffmpeg) {
@@ -1925,6 +2034,7 @@ impl Direct {
             ended: ended.clone(),
             ran_out: ran_out.clone(),
             hardware_failed: hardware_failed.clone(),
+            no_device: device_missing.clone(),
             scale_start: scale_start.clone(),
             fallback: fallback.clone(),
             said: first_error.clone(),
@@ -1956,6 +2066,7 @@ impl Direct {
         // errors would fill the pipe and stop FFmpeg, and the video.
         let kept_error = first_error.clone();
         let (scale_errors, stop_errors) = (scale_start.clone(), stop.clone());
+        let no_device_seen = device_missing;
         let drained = std::thread::spawn(move || {
             let mut errors = std::io::BufReader::new(errors);
             let (mut line, mut previous) = (Vec::new(), String::new());
@@ -1978,6 +2089,9 @@ impl Direct {
                         && let Ok(mut kept) = fallback.lock()
                     {
                         kept.get_or_insert(why);
+                    }
+                    if no_device(&said) {
+                        no_device_seen.store(true, Ordering::Relaxed);
                     }
                     previous.clear();
                     previous.push_str(said.trim());
@@ -2284,8 +2398,14 @@ impl Direct {
             if self.first.get().is_none() {
                 self.fell_back = Some(DecoderKind::of(decoder, &self.info));
             }
+            // A decoder of Linux's that FFmpeg could make no device for isn't asked for again.
+            let missing = run.no_device.load(Ordering::Relaxed) && linux_decoder::DECODERS.contains(&decoder);
+            if missing {
+                remember_device_failed(&DEVICE_FAILED, decoder);
+            }
+            let later = if missing { ", and so do later videos while the app runs" } else { "" };
             self.note = Some(format!(
-                "FFmpeg couldn't decode {} on the graphics chip ({decoder}); it decodes on the processor instead",
+                "FFmpeg couldn't decode {} on the graphics chip ({decoder}); it decodes on the processor instead{later}",
                 shown_name(&self.path)
             ));
             self.why.push(format!("the graphics chip's decoder ({decoder}) gave no picture"));
@@ -2468,18 +2588,23 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         }
     };
     let probed = asked_at.elapsed();
-    let (hardware, failed_before) = decoder_for(hardware, &info);
+    let (hardware, refused) = decoder_for(hardware, &info, false);
     let mut direct = Direct::new(&path, info, planes, hardware, begin, (slot, first, pace));
-    if let Some(kind) = failed_before {
-        direct.note = Some(format!(
+    direct.note = refused.map(|refused| match refused {
+        Refused::Kind(kind) => format!(
             "{} is decoded on the processor: the graphics chip ({}) couldn't decode an earlier video of its kind \
              ({}, {}) since the app started",
             shown_name(&path),
             kind.decoder,
             kind.codec.name(),
             kind.size_words()
-        ));
-    }
+        ),
+        Refused::Device(decoder) => format!(
+            "{} is decoded on the processor: FFmpeg couldn't set up the graphics chip's decoder ({decoder}) on this \
+             computer since the app started",
+            shown_name(&path)
+        ),
+    });
     let sound_opened = asked_at.elapsed();
     tell(told, |told| {
         told.info = Some(info);
@@ -2909,6 +3034,22 @@ mod tests {
             ("RGBA", true, large, d3d, None, true, true, d3d_args, "fps=30.0000,scale=1920:1080,setsar=1", "rgba"),
             ("unpatched executable", true, large, d3d, nv12, false, true, d3d_args, cpu, "nv12"),
             ("fallback", true, large, direct.hardware, nv12, true, scaler_available, d3d_args, cpu, "nv12"),
+            // Linux's decoders: NVDEC's and VA-API's pictures come down as NV12, and are asked
+            // for so (`PlaneLayout::for_run`); the processor's shrink, as for the Mac.
+            ("NVIDIA's decoder", false, large, Some("cuda"), nv12, true, true, &["-hwaccel", "cuda"], cpu, "nv12"),
+            ("VA-API", false, large, Some("vaapi"), nv12, true, true, &["-hwaccel", "vaapi"], cpu, "nv12"),
+            (
+                "NVIDIA's at 1080p",
+                false,
+                hd,
+                Some("cuda"),
+                nv12,
+                true,
+                true,
+                &["-hwaccel", "cuda", "-threads", "2"],
+                cpu,
+                "nv12",
+            ),
         ] {
             let on_chip = scale_on_chip(windows, &info, hardware, planes, || patched && available);
             let command = Pictures { size: fitted(&info, MAX_W, MAX_H), planes, on_chip }.command(
@@ -3576,10 +3717,77 @@ mod tests {
         );
         // ProRes is on a Mac's chip; a decoder FFmpeg's list doesn't name isn't judged.
         assert_eq!(Codec::ProRes.on_chip("videotoolbox"), Some(true));
+        assert_eq!(Codec::Hevc.on_chip("cuda"), Some(true));
+        assert_eq!(Codec::H263.on_chip("cuda"), Some(false));
+        assert_eq!(Codec::H263.on_chip("vaapi"), Some(true));
+        assert_eq!(Codec::ProRes.on_chip("vaapi"), Some(false));
         assert_eq!(Codec::Vc1.on_chip("videotoolbox"), Some(false));
         assert_eq!(Codec::Av1.on_chip("d3d11va"), Some(true));
         assert_eq!(Codec::Other.on_chip("no-such-decoder"), None);
         assert!(decoding_words("A.mkv", "no-such-decoder", Codec::Other, None).contains("reported no fallback"));
+    }
+
+    /// A video decoded on the chip comes as NV12 planes, two of them, whatever decoder; on the
+    /// processor, 8-bit 4:2:0 keeps its three. The device a decoder is opened on goes after it.
+    #[test]
+    fn a_video_decoded_on_the_chip_is_read_as_nv12_with_its_device() {
+        let info = large_h264();
+        for decoder in ["cuda", "vaapi", "videotoolbox", "d3d11va"] {
+            assert_eq!(PlaneLayout::for_run(&info, Some(decoder)), PlaneLayout::Nv12, "{decoder}");
+        }
+        assert_eq!(PlaneLayout::for_run(&info, None), PlaneLayout::Yuv420p);
+        let colours = info.colours.unwrap();
+        let bytes = vec![7u8; Planes::bytes(4, 2)];
+        let planes = PlaneLayout::Nv12.read(4, 2, &bytes, colours).expect("NV12 of 4 x 2");
+        assert!(matches!(planes.chroma, Chroma::Interleaved(colour) if colour.len() == 4));
+        assert_eq!(hwaccel_args_on("cuda", None), ["-hwaccel", "cuda"]);
+        assert_eq!(
+            hwaccel_args_on("vaapi", Some("/dev/dri/renderD128")),
+            ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128"]
+        );
+        // Nothing in the tests says which graphics draw, so a Linux machine's own decoder is
+        // never asked for (only a test copy's switch could force one).
+        if std::env::var_os("SOFTPRESENTER_VIDEO_HWACCEL").is_none() {
+            assert_eq!(decoder_for(Some(MACHINE), &info, false), (None, None));
+        }
+    }
+
+    /// What FFmpeg says when it can make no device for the chip's decoder (9.0.2 on r1: a CUDA
+    /// device that isn't there, a VA-API render node that isn't, one it may not open) is read as
+    /// such; a decoder of Linux's that couldn't be set up is then not asked for again, by any
+    /// kind of video, and other systems' decoders are left to the memory by kind.
+    #[test]
+    fn a_linux_decoder_that_can_make_no_device_is_not_asked_for_again() {
+        for line in [
+            "Device creation failed: -542398533.",
+            "Device creation failed: -22.",
+            "[vist#0:0/h264 @ 0x5733b6007c80] [dec:h264 @ 0x5733b6064700] No device available for decoder: device \
+             type cuda needed for codec h264.",
+        ] {
+            assert!(no_device(line), "{line}");
+        }
+        for line in [
+            "[h264 @ 1] Failed setup for format cuda: hwaccel initialisation returned error.",
+            "[VAAPI @ 0x5c87f44d9c00] No VA display found for device /dev/dri/renderD999.",
+            "",
+        ] {
+            assert!(!no_device(line), "{line}");
+        }
+        let memory = Mutex::new(Vec::new());
+        remember_device_failed(&memory, "d3d11va");
+        remember_device_failed(&memory, "no-such-decoder");
+        assert!(!device_failed_before(&memory, "d3d11va"), "other systems' decoders by kind only");
+        remember_device_failed(&memory, "vaapi");
+        remember_device_failed(&memory, "vaapi");
+        assert!(device_failed_before(&memory, "vaapi") && !device_failed_before(&memory, "cuda"));
+        assert_eq!(memory.lock().unwrap().len(), 1, "once");
+        // The app's own memory: every kind of video is then refused the decoder.
+        remember_device_failed(&DEVICE_FAILED, "cuda");
+        for info in [large_h264(), Info { width: 1280, height: 720, codec: Codec::Hevc, ..large_h264() }] {
+            assert_eq!(decoder_for(Some("cuda"), &info, false), (None, Some(Refused::Device("cuda"))));
+            assert_eq!(decoder_for(Some("cuda"), &info, true), (None, Some(Refused::Device("cuda"))));
+        }
+        assert_eq!(decoder_for(Some("vaapi"), &large_h264(), false), (Some("vaapi"), None));
     }
 
     /// The log says how a video FFmpeg plays was decoded, once, with the chip's decoder asked

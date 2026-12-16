@@ -4223,6 +4223,18 @@ impl App {
             applog::event("gpu", &surface_setup::software_words(&chosen.name, why.as_deref()));
         }
         reports::gpu_chosen(&chosen);
+        // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
+        // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
+        let drawing = sp_video::DrawingGpu {
+            name: chosen.name.clone(),
+            vendor: chosen.vendor,
+            device: chosen.device,
+            pci_bus_id: chosen.device_pci_bus_id.clone(),
+            software: surface_setup::software_graphics(&chosen.name, chosen.device_type),
+        };
+        if let Some(words) = sp_video::set_drawing_gpu(&drawing) {
+            applog::event("video", &words);
+        }
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
         // By default a graphics error ends the program; in a service it is better to say so and carry on.
         gpu.device.on_uncaptured_error(Arc::new(|error| graphics_error(&error.to_string())));

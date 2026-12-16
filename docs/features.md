@@ -971,11 +971,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   computer). Every video plays through FFmpeg on Linux too, through the LGPL FFmpeg the `.deb`
   package (`scripts/linux-deb.sh`) puts beside the program in `/usr/lib/softpresenter`, used in
   place of any FFmpeg the system has. FFmpeg decodes on the graphics chip where the codec
-  allows: the Mac's video hardware, or Direct3D 11's video decoder on Windows; a video it can't
-  decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the processor,
-  and the log says so; once FFmpeg's own decoder has given its first picture, later videos (and
-  stills) of the same codec and size go to the processor at once while the app runs, and the
-  log says why. With the patched FFmpeg build on Windows, limited-range videos decoded on
+  allows: the Mac's video hardware, or Direct3D 11's video decoder on Windows. On Linux it uses
+  the decoder of the graphics that draw the app (NVIDIA's through CUDA; Intel's and AMD's
+  through VA-API, on that chip's own render node) for videos larger than 1080p, and for AV1,
+  which it can't decode on the processor; 1080p and smaller, and stills, are decoded on the
+  processor, which on the Linux test PC costs less there; software graphics and other makers'
+  chips decode everything on the processor; the log says at start which was chosen. A video
+  it can't decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the
+  processor, and the log says so; once FFmpeg's own decoder has given its first picture, later
+  videos (and stills) of the same codec and size go to the processor at once while the app
+  runs, and the log says why; on Linux, a decoder FFmpeg could make no device for (no driver,
+  no render node it may open) isn't asked for again by any video while the app runs. With the patched FFmpeg build on Windows, limited-range videos decoded on
   the graphics chip and sent as NV12 planes are also shrunk there when larger than
   1920 × 1080. If the scaler fails at startup, FFmpeg switches back to shrinking that
   file on the processor. A moment after each video's first picture, the log says how FFmpeg decoded it,
@@ -1008,7 +1014,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   A video FFmpeg plays behind the words, in a slide box or on the Announcements layer can come
   as planes (brightness, and colour at a quarter of the pixels). When FFmpeg is asked to decode
   on the graphics chip it hands over two planes (NV12). When it runs without the chip's decoder,
-  as on Linux, it keeps the three separate planes of 8-bit video in YUV420P or YUVJ420P.
+  as on Linux up to 1080p, it keeps the three separate planes of 8-bit video in YUV420P or
+  YUVJ420P.
   The GPU turns either layout into
   colours in the standard and range the video names (BT.601 and limited range where it names
   none, as FFmpeg takes it), and about three eighths as many bytes cross from FFmpeg to the app

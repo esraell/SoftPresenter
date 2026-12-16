@@ -236,6 +236,9 @@ pub const ANY_COPY: &[&str] = &[
     "SOFTPRESENTER_GPU_MEMORY",
     "SOFTPRESENTER_VIDEO_RGBA",
     "SOFTPRESENTER_VIDEO_COPY",
+    // `off` here; a decoder it names (which may be made to fail) only in a test copy, asked by
+    // sp-video's `linux_decoder::switch_of` itself.
+    "SOFTPRESENTER_VIDEO_HWACCEL",
     "SOFTPRESENTER_DIALOG_OWNED",
     "SOFTPRESENTER_TRACE_CLI",
     "SOFTPRESENTER_TRACE_LIVE",

@@ -40,7 +40,10 @@ pub mod web_proxy;
 mod ffmpeg;
 #[cfg(windows)]
 pub use ffmpeg::set_ffmpeg_sha256_reader;
-pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info, wait_for_players_let_go};
+pub use ffmpeg::{
+    DrawingGpu, SoundInfo, SoundProblem, SoundReader, decode_sound, set_drawing_gpu, sound_info,
+    wait_for_players_let_go,
+};
 
 mod pace;
 pub use pace::{PaceMinute, fps_words, take_pace_totals};
