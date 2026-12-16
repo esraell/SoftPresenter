@@ -5,6 +5,7 @@
   "media.add": "Añadir imágenes o vídeos",
   "media.ndi.item": "Fuente NDI",
   "media.ndi.not_installed": "NDI no está instalado en este equipo",
+  "media.ndi.getting_ready": "Preparando NDI…",
   "media.ndi.unavailable": "No se puede usar NDI en este equipo",
   "media.ndi.missing": "No se encuentra en la red",
   "media.capture.missing": "No está conectada a este ordenador",

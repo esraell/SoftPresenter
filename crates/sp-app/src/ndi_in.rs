@@ -171,6 +171,10 @@ pub struct NdiView {
     pub sources: Vec<String>,
     /// No NDI runtime was found on this computer.
     pub(crate) not_installed: bool,
+    /// The app is making NDI ready by itself (a Mac before macOS 13: fetched, installed, or
+    /// just installed and being checked), so a source not found yet will be soon. The app sets
+    /// it ([`crate::ndi_download::NdiDownload::getting_ready`]); it counts only without NDI.
+    pub(crate) getting_ready: bool,
     /// Why the finder could not run with the installed runtime.
     pub finder_failure: Option<String>,
     /// Discovery has had time to find sources after starting or looking again.
@@ -236,6 +240,18 @@ impl NdiView {
     /// No NDI runtime was found on this computer.
     pub fn not_installed(&self) -> bool {
         self.not_installed
+    }
+
+    /// No NDI here yet, and the app is making it ready by itself: an NDI source asked for now
+    /// is shown once it is ready (the app keeps the request), and nothing is refused for it.
+    pub fn getting_ready(&self) -> bool {
+        self.not_installed && self.getting_ready
+    }
+
+    /// Whether a Show of this media item is kept until NDI is ready, rather than refused: a
+    /// source on the network, while [`NdiView::getting_ready`].
+    pub fn keeps_show_of(&self, item: &sp_model::MediaItem) -> bool {
+        self.getting_ready() && item.ndi_source().is_some_and(|source| !is_capture(source))
     }
 
     pub fn unavailable(&self) -> bool {
@@ -309,6 +325,7 @@ impl NdiView {
         match item.ndi_source() {
             Some(source) if is_capture(source) => (self.devices_looked && !self.found(source))
                 .then(|| t("media.capture.missing", "Not connected to this computer")),
+            Some(_) if self.getting_ready() => Some(getting_ready_words()),
             _ if self.not_installed => Some(t("media.ndi.not_installed", "NDI isn’t installed on this computer")),
             _ if self.finder_failure.is_some() => {
                 Some(t("media.ndi.unavailable", "NDI can’t be used on this computer"))
@@ -692,6 +709,13 @@ pub fn previews(mut tiles: Vec<String>, cards: Option<&[String]>) -> Vec<String>
 /// outputs.
 pub fn offered(found: &[String], own: &[String]) -> Vec<String> {
     found.iter().filter(|source| !own.iter().any(|name| source.ends_with(&format!("({name})")))).cloned().collect()
+}
+
+/// What is said of an NDI source asked for while the app makes NDI ready by itself
+/// ([`NdiView::getting_ready`]): in the reply to `sp` and a page, and as the reason it isn't
+/// shown yet.
+pub fn getting_ready_words() -> &'static str {
+    t("media.ndi.getting_ready", "Getting NDI ready\u{2026}")
 }
 
 /// What the line under the Source menu says without NDI; the key under it opens the Install
@@ -1253,6 +1277,7 @@ impl Inputs {
         let view = NdiView {
             sources,
             not_installed: !installed,
+            getting_ready: false,
             finder_failure,
             looked,
             stopped,
@@ -2156,7 +2181,19 @@ mod tests {
             assert_eq!(view.media_reason(&item), None);
             view.not_installed = true;
             assert_eq!(badge(&view, &item), ("NDI not installed", false));
+            assert!(!view.getting_ready() && !view.keeps_show_of(&item));
+            // NDI being made ready by the app itself: a Show of it is kept, and said so.
+            view.getting_ready = true;
+            assert!(view.getting_ready() && view.keeps_show_of(&item));
+            assert_eq!(view.media_reason(&item), Some("Getting NDI ready…"));
+            let none_chosen = sp_model::MediaItem::ndi(sp_model::Uuid::new_v4(), "None".into(), Default::default());
+            assert!(!view.keeps_show_of(&none_chosen), "no source chosen: nothing to keep");
+            assert_eq!(view.media_reason(&none_chosen), Some("NDI isn’t installed on this computer"));
+            // Once NDI is here, being made ready says nothing more.
             view.not_installed = false;
+            assert!(!view.getting_ready() && !view.keeps_show_of(&item));
+            assert_eq!(view.media_reason(&item), None);
+            view.getting_ready = false;
             view.finder_failure = Some("The NDI runtime is too old to receive from other sources.".into());
             assert_eq!(badge(&view, &item), ("NDI can’t be used", false));
         });

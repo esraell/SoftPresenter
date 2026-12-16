@@ -2952,11 +2952,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     (419 MB), the one place NDI still offers NDI 5's runtime package. It must be the exact file
     NDI published (its size and SHA-256) before anything reads it. The runtime package is taken
     out of it, the SDK is deleted, and the package goes the Mac's way above (NDI 5.6.1). There
-    NDI also installs by itself: when a screen sent over NDI, or an NDI source on screen, wants
-    NDI and none is found, it is fetched and installed in the background, with no window and no
-    Licence step. That happens once a run, and not again in a run where NDI was removed. NDI
-    screens and sources start as soon as it is in. Check for Updates asks nothing there,
-    because no newer NDI 5 will come.
+    NDI also installs by itself: when a screen sent over NDI, an NDI source on screen or in the
+    media bin, or the window choosing a video input wants NDI and none is found, it is fetched
+    and installed in the background, with no window and no Licence step. That happens once a
+    run, and not again in a run where NDI was removed or its install cancelled. NDI screens and
+    sources start as soon as it is in. A Show of an NDI source asked for meanwhile answers
+    "Getting NDI ready…" and is shown once NDI is in, with no second Show; another Show on the
+    Media layer, a clear of it, or the item changed or deleted lets it go. Check for Updates asks
+    nothing there, because no newer NDI 5 will come.
   - **Windows:** NDI's runtime can only be installed by NDI's own installer, as an
     administrator. SoftPresenter downloads it (12 MB), has Windows check that NDI's company
     signed it, and opens it as it is; NDI's installer shows NDI's licence and Windows asks for

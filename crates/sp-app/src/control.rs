@@ -3966,6 +3966,14 @@ impl crate::App {
                 if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&item.id)) {
                     return Err(why.refusal(&item.name));
                 }
+                // An NDI source asked for while the app makes NDI ready by itself is kept, and
+                // shown once NDI is ready, with no second Show (`without_unavailable_media`). The
+                // reply says so, in words and as `ndi`.
+                if self.running.as_ref().is_some_and(|r| r.home_state.ndi.keeps_show_of(item)) {
+                    self.apply(vec![Command::ShowMedia(at)]);
+                    let words = crate::ndi_in::getting_ready_words();
+                    return Ok(Reply::with(words, serde_json::json!({"ndi": "getting_ready"})));
+                }
                 if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.ndi.media_reason(item)) {
                     if let Some(source) = capture {
                         let notice = crate::ndi_in::capture_open_notice(source, why);

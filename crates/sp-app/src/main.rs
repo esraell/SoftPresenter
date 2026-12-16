@@ -3819,9 +3819,15 @@ struct App {
     web_traced: Option<Instant>,
     /// The NDI sources slides on screen or being edited show: finding and receiving them.
     ndi: ndi_in::Inputs,
-    /// Whether an NDI source (not this computer's own cameras) is wanted on screen, as the last
-    /// look at the sources found: NDI not installed is then fetched by itself where it can be.
+    /// Whether an NDI source (not this computer's own cameras) is wanted, as the last look at
+    /// the sources found: on screen, in the media bin, or being chosen (the window looking for
+    /// sources). NDI not installed is then fetched by itself where it can be.
     ndi_wanted: bool,
+    /// A Show of an NDI source in the media bin asked for while the app was making NDI ready by
+    /// itself (`NdiView::keeps_show_of`): the item, as it was then. It is shown once NDI is
+    /// ready (`show_kept_ndi`), unless the item changes or goes, or something else is shown on
+    /// the Media layer, or it is cleared, meanwhile.
+    ndi_show_kept: Option<(Uuid, sp_model::NdiMedia)>,
     ndi_network: ndi_network::Check,
     ndi_media_thumbnails: std::collections::HashMap<Uuid, sp_render::Picture>,
     /// The live pictures of the cards in the window that chooses a video input, by source:
@@ -4796,15 +4802,29 @@ impl App {
     /// that can't be read) on screen left out, from wherever they came (a click, a slide's media,
     /// `sp`, the phone, an assistant, a macro): nothing on the screens changes for them, as for
     /// an item not in the bin, and the operator is told why in a cue.
+    ///
+    /// An NDI source asked for while the app makes NDI ready by itself is kept instead, and shown
+    /// once NDI is ready (`ndi_show_kept`); a later Show on the Media layer, or a clear of it, lets
+    /// it go.
     fn without_unavailable_media(&mut self, commands: Vec<Command>) -> Vec<Command> {
         let Some(running) = self.running.as_mut() else { return commands };
         let state = &running.home_state;
         let mut refused = None;
+        let mut ndi_kept = self.ndi_show_kept.take();
+        let mut keeping = None;
         let kept = commands
             .into_iter()
             .filter(|command| {
+                if lets_kept_ndi_go(command) {
+                    ndi_kept = None;
+                }
                 let Command::ShowMedia(at) = command else { return true };
                 let Some(item) = self.show.media().get(*at) else { return true };
+                if state.ndi.keeps_show_of(item) {
+                    ndi_kept = item.ndi.clone().map(|ndi| (item.id, ndi));
+                    keeping = Some(item.name.clone());
+                    return false;
+                }
                 let reason = state
                     .media_unavailable
                     .get(&item.id)
@@ -4822,6 +4842,17 @@ impl App {
         if let Some(why) = refused {
             running.home_state.notices.refuse(why);
             running.home_window.request_redraw();
+        }
+        let keeping = keeping.filter(|_| ndi_kept.is_some());
+        if let Some(name) = &keeping {
+            applog::event("ndi", &format!("{name} is shown once NDI is ready (the app is getting NDI ready)"));
+            running.home_state.notices.info(ndi_in::getting_ready_words());
+            running.home_window.request_redraw();
+        }
+        self.ndi_show_kept = ndi_kept;
+        // Other media asked for: a media playlist going round stops, as it does once that is up.
+        if keeping.is_some() {
+            self.stop_media_playlist();
         }
         kept
     }
@@ -5959,9 +5990,11 @@ impl App {
             .collect();
         // Testing aid: SOFTPRESENTER_NDI also sends under a name, which is no source to show.
         own.extend(testing_aids::var("SOFTPRESENTER_NDI"));
-        // (An NDI source in the media bin counts too: it can't be shown until NDI is here.)
+        // (An NDI source in the media bin counts too: it can't be shown until NDI is here. So
+        // does looking for sources: the window that chooses a video input, or a box's source.)
         let network = |source: &str| !ndi_in::is_capture(source);
-        self.ndi_wanted = shown.iter().any(|(source, _)| network(source))
+        self.ndi_wanted = choosing
+            || shown.iter().any(|(source, _)| network(source))
             || live.as_deref().is_some_and(network)
             || held.is_some_and(network)
             || self.show.media().iter().filter_map(MediaItem::ndi_source).any(network);
@@ -5975,6 +6008,7 @@ impl App {
         );
         let mut view = view;
         view.list_devices_as_kept(self.show.media().iter().filter_map(MediaItem::ndi_source));
+        view.getting_ready = view.not_installed() && running.home_state.ndi_download.getting_ready();
         if view.finder_failure != running.home_state.ndi.finder_failure
             && let Some(reason) = &view.finder_failure
         {
@@ -6113,6 +6147,7 @@ impl App {
     /// editor shows (at most thirty times a second), and when to look again.
     fn tick_ndi(&mut self) -> (Vec<String>, Vec<String>, Option<Instant>) {
         let report = self.sync_ndi();
+        self.show_kept_ndi();
         self.sync_ndi_sound();
         let now = Instant::now();
         let ndi = &self.ndi;
@@ -6183,9 +6218,46 @@ impl App {
         } else {
             None
         };
-        let at =
-            [receiving_at, report.discover_at, self.ndi_media_wait.due(now), network_at].into_iter().flatten().min();
+        // A Show kept until NDI is ready looks again each second, however quiet the app is.
+        let kept_at = self.ndi_show_kept.is_some().then(|| now + Duration::from_secs(1));
+        let at = [receiving_at, report.discover_at, self.ndi_media_wait.due(now), network_at, kept_at]
+            .into_iter()
+            .flatten()
+            .min();
         (report.first, fresh, at)
+    }
+
+    /// Shows the NDI source kept from a Show asked for while the app made NDI ready by itself
+    /// (`ndi_show_kept`), once NDI is here and it can be shown: no second Show is needed. Let
+    /// go, and said, when its item was changed or deleted meanwhile, or NDI couldn't be made
+    /// ready.
+    fn show_kept_ndi(&mut self) {
+        let Some(kept) = &self.ndi_show_kept else { return };
+        let Some(running) = self.running.as_mut() else { return };
+        let view = &running.home_state.ndi;
+        let Some(at) = kept_ndi_at(self.show.media(), kept) else {
+            applog::event(
+                "ndi",
+                "the NDI source asked for while NDI was getting ready was changed or deleted: not shown",
+            );
+            self.ndi_show_kept = None;
+            return;
+        };
+        if view.getting_ready() {
+            return;
+        }
+        let item = &self.show.media()[at];
+        let name = item.name.clone();
+        if let Some(why) = view.media_reason(item) {
+            applog::event("ndi", &format!("{name} wasn't shown once NDI was ready: {why}"));
+            running.home_state.notices.refuse(why.to_owned());
+            running.home_window.request_redraw();
+            self.ndi_show_kept = None;
+            return;
+        }
+        applog::event("ndi", &format!("NDI is ready: showing {name}, as asked while it was getting ready"));
+        self.ndi_show_kept = None;
+        self.apply(vec![Command::ShowMedia(at)]);
     }
 
     fn tick_ndi_network(&mut self, receiving: bool, now: Instant) -> Option<Instant> {
@@ -12976,9 +13048,11 @@ impl App {
             running.ndi_checked = Some(Instant::now());
         }
         // On a Mac before macOS 13 (which NDI 6 doesn't run on), NDI wanted here and not found
-        // is fetched and installed by itself: wanted for a screen sent over NDI, or a source on
-        // screen.
+        // is fetched and installed by itself: wanted for a screen sent over NDI, a source on
+        // screen or in the media bin, or sources being looked for.
+        // A Show kept until NDI is ready counts at once (this runs right after each command).
         let ndi_wanted = self.ndi_wanted
+            || self.ndi_show_kept.is_some()
             || running.home_state.screens.iter().any(|screen| matches!(screen.output, screens::Output::Ndi(_)));
         let waker = self.waker.clone();
         running.home_state.ndi_download.fetch_by_itself(ndi_wanted, running.home_state.ndi_available, move || {
@@ -18358,6 +18432,7 @@ fn main() -> ExitCode {
         web_traced: None,
         ndi: ndi_in::Inputs::default(),
         ndi_wanted: false,
+        ndi_show_kept: None,
         ndi_network: ndi_network::Check::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),
         ndi_card_pictures: std::collections::HashMap::new(),
@@ -18484,8 +18559,50 @@ fn main() -> ExitCode {
     code
 }
 
+/// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`): another
+/// Show on the Media layer (whatever it shows, or whether it can), or a clear of that layer.
+fn lets_kept_ndi_go(command: &Command) -> bool {
+    matches!(command, Command::ShowMedia(_) | Command::ClearAll | Command::Clear(sp_engine::Layer::Media))
+}
+
+/// Where the item of a Show kept until NDI is ready is in the media bin, if it is still there
+/// as it was asked for (the same NDI source and sound); changed or deleted, it isn't shown.
+fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> Option<usize> {
+    media.iter().position(|item| item.id == *id && item.ndi.as_ref() == Some(kept))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_show_kept_until_ndi_is_ready_goes_when_its_item_changes_or_the_media_layer_does() {
+        use super::{Command, kept_ndi_at, lets_kept_ndi_go};
+        use sp_engine::Layer;
+        use sp_model::{MediaItem, NdiMedia, Uuid};
+
+        let lectern = NdiMedia { source: Some("PC (Lectern)".into()), muted: false };
+        let item = MediaItem::ndi(Uuid::new_v4(), "Lectern".into(), lectern.clone());
+        let other = MediaItem::ndi(Uuid::new_v4(), "Camera".into(), NdiMedia::default());
+        let kept = (item.id, lectern.clone());
+        // Found where it is now, as it was.
+        assert_eq!(kept_ndi_at(&[other.clone(), item.clone()], &kept), Some(1));
+        // Deleted, or given another source or its sound turned off: not shown.
+        assert_eq!(kept_ndi_at(std::slice::from_ref(&other), &kept), None);
+        for changed in
+            [NdiMedia { source: Some("PC (Stage)".into()), ..lectern.clone() }, NdiMedia { muted: true, ..lectern }]
+        {
+            let item = MediaItem { ndi: Some(changed), ..item.clone() };
+            assert_eq!(kept_ndi_at(&[item], &kept), None);
+        }
+        // Another Show on the Media layer, or a clear of it, lets it go; the rest don't.
+        for command in [Command::ShowMedia(0), Command::ClearAll, Command::Clear(Layer::Media)] {
+            assert!(lets_kept_ndi_go(&command), "{command:?}");
+        }
+        for command in [Command::Next, Command::Clear(Layer::Slides), Command::Clear(Layer::Audio), Command::HideWords]
+        {
+            assert!(!lets_kept_ndi_go(&command), "{command:?}");
+        }
+    }
+
     #[test]
     fn capture_media_visibility_requires_a_program_preview_or_audience_output() {
         use super::{

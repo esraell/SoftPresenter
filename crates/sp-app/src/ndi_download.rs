@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -443,8 +443,12 @@ pub struct NdiDownload {
     /// True while what is under way was begun by the app itself ([`NdiDownload::fetch_by_itself`]):
     /// no window, no Licence step, and it ends as it began, out of sight.
     by_itself: bool,
-    /// Whether the app has begun one by itself in this run (or NDI was removed in it): only once.
+    /// Whether the app has begun one by itself in this run (or NDI was removed in it, or an
+    /// install was cancelled): only once.
     tried_by_itself: bool,
+    /// Since when an NDI in the app's own folder may not be found yet: the app's start, or the
+    /// end of an install by itself (macOS checks its signature first, for a few seconds).
+    own_since: Instant,
 }
 
 impl Default for NdiDownload {
@@ -475,6 +479,7 @@ impl Default for NdiDownload {
             demo_found: None,
             by_itself: false,
             tried_by_itself: false,
+            own_since: Instant::now(),
         }
     }
 }
@@ -849,8 +854,10 @@ impl NdiDownload {
     }
 
     /// What a cancelled install or update leaves: nothing under way, and one line saying so.
+    /// Cancelled on purpose: not fetched by itself again in this run.
     fn cancelled(&mut self) {
         self.by_itself = false;
+        self.tried_by_itself = true;
         self.note = Some(if self.update { Note::UpdateCancelled } else { Note::NotInstalled });
         self.update = false;
         self.shown = None;
@@ -941,12 +948,11 @@ impl NdiDownload {
         if !way().by_itself() || !wanted || found || self.tried_by_itself {
             return;
         }
-        let allowed = !cfg!(test) && (!test_copy() || crate::testing_aids::set("SOFTPRESENTER_NDI_FETCH_BY_ITSELF"));
         // An NDI the app installed counts as here: as the app starts, the one in its folder
         // isn't found until macOS has checked its signature (on a thread of its own).
         let own = self.installed().is_some() || self.waiting().is_some();
         if !by_itself_due(way(), wanted, found || own, self.tried_by_itself, matches!(self.stage, Stage::Idle))
-            || !allowed
+            || !by_itself_allowed()
         {
             return;
         }
@@ -965,6 +971,19 @@ impl NdiDownload {
             self.by_itself = false;
             self.stage = Stage::Idle;
         }
+    }
+
+    /// Whether NDI that isn't found now is being made ready by the app itself, so an NDI
+    /// source asked for is shown once it is, not refused: where the app installs NDI by itself,
+    /// while it is fetched or installed, before it has tried in this run (asking for a source
+    /// begins it), and for a short while after the app installed one or started with one in
+    /// its folder (macOS checks its signature first). Not where a test copy isn't let.
+    pub fn getting_ready(&mut self) -> bool {
+        if !way().by_itself() || !by_itself_allowed() {
+            return false;
+        }
+        let own = (self.installed().is_some() || self.waiting().is_some()).then(|| self.own_since.elapsed());
+        getting_ready_now(self.by_itself, own, self.tried_by_itself)
     }
 
     /// The check made when the NDI card is opened: at most once a day, only where NDI is
@@ -1075,6 +1094,7 @@ impl NdiDownload {
         } else {
             self.stage = Stage::Done { version, waits };
         }
+        self.own_since = Instant::now();
     }
 
     fn removed(&mut self, removed: Result<(), String>) {
@@ -1135,6 +1155,27 @@ impl NdiDownload {
 /// internet the card asks once, not again and again while it is open.
 fn auto_check_due(last: Option<&Checked>, asked_at: Option<i64>, now: i64) -> bool {
     Checked::due(last, now) && asked_at.is_none_or(|asked| now - asked >= check::DAY || now < asked)
+}
+
+/// Whether the app may fetch NDI by itself in this run: never in the tests themselves, nor in a
+/// test copy without its switch.
+fn by_itself_allowed() -> bool {
+    !cfg!(test) && (!test_copy() || crate::testing_aids::set("SOFTPRESENTER_NDI_FETCH_BY_ITSELF"))
+}
+
+/// How long an NDI in the app's own folder counts as being made ready while it isn't found:
+/// macOS checks its signature first, which took about 6 s on a 2014 Mac mini with a hard disk.
+const OWN_CHECK_WAIT: Duration = Duration::from_secs(60);
+
+/// Where the app installs NDI by itself, whether NDI that isn't found is being made ready: an
+/// install `under_way`, one in its own folder for `own` (`OWN_CHECK_WAIT` at most), or, with
+/// none there, one not `tried` yet in this run.
+fn getting_ready_now(under_way: bool, own: Option<Duration>, tried: bool) -> bool {
+    match own {
+        _ if under_way => true,
+        Some(waited) => waited < OWN_CHECK_WAIT,
+        None => !tried,
+    }
 }
 
 /// True when the app is to fetch NDI by itself now: the way does that, NDI is wanted and not
@@ -1796,7 +1837,34 @@ mod tests {
         download.tx.send(Finished::Removed(Ok(()))).unwrap();
         download.poll();
         assert!(download.tried_by_itself);
+        // Nor one whose install was cancelled.
+        let mut download = NdiDownload { data: Some(folder.clone()), ..NdiDownload::default() };
+        download.stage = Stage::Licence(Box::new(Ready {
+            download: PathBuf::new(),
+            taken: Taken::Installer,
+            marks: Marks::default(),
+        }));
+        download.cancel();
+        assert!(download.tried_by_itself && matches!(download.stage, Stage::Idle));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn ndi_is_getting_ready_while_the_app_installs_it_and_its_signature_is_checked() {
+        let (a_moment, long_after) = (Some(Duration::from_secs(6)), Some(OWN_CHECK_WAIT));
+        // Fetched or installed now, whatever is on disk.
+        for (own, tried) in [(None, true), (long_after, true), (None, false)] {
+            assert!(getting_ready_now(true, own, tried), "{own:?} {tried}");
+        }
+        // None there yet: until the app has tried in this run (asking for NDI begins it).
+        assert!(getting_ready_now(false, None, false));
+        assert!(!getting_ready_now(false, None, true), "tried and failed, removed, or cancelled");
+        // Just installed, or there as the app started: while macOS checks its signature.
+        assert!(getting_ready_now(false, a_moment, true) && getting_ready_now(false, a_moment, false));
+        assert!(!getting_ready_now(false, long_after, false), "one never found isn't waited for");
+        // Not in the tests themselves, whatever the way.
+        let mut download = NdiDownload::default();
+        assert!(!download.getting_ready());
     }
 
     #[test]
