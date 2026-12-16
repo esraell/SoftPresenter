@@ -173,7 +173,7 @@ need:
 
 - **The Xcode Command Line Tools:** `xcode-select --install`.
 - **Rust through [rustup](https://rustup.rs).** `rust-toolchain.toml` pins the version
-  (1.100.0), and rustup installs it by itself.
+  (1.100.1), and rustup installs it by itself.
 
 Then:
 
