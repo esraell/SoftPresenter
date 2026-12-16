@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sp_model::{ImageFit, Object, ObjectKind, Slide, Theme, Transition, Uuid};
+use sp_render::{MIRROR_SOURCE, is_web_key};
 
 use crate::{
     messages,
@@ -54,6 +55,9 @@ pub enum RoomMsg {
         shown_seq: Option<u64>,
         state_hash: Option<String>,
         unknown_objects: u32,
+        /// Skipped objects carrying a build in or build out, counted once per object.
+        #[serde(default)]
+        unknown_objects_with_builds: u32,
         left_out: Vec<String>,
     },
 }
@@ -128,69 +132,119 @@ pub struct OverlayWire {
     pub test_pattern: Option<TestPattern>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SkippedObjects {
+    pub objects: u32,
+    pub with_builds: u32,
+}
+
 impl RoomMsg {
-    /// Reads one message and counts the unrecognised objects skipped across its slides.
-    pub fn parse(text: &str) -> Result<(RoomMsg, u32), String> {
+    /// Reads one message and counts the unrecognised objects skipped across its inline slides.
+    /// Theme document counts are returned by `Docs::insert`.
+    pub fn parse(text: &str) -> Result<(RoomMsg, SkippedObjects), String> {
         if text.len() > MOST_TEXT_BYTES {
             return Err(format!("Room message exceeds {MOST_TEXT_BYTES} bytes"));
         }
         // Keep serde_json's default nesting limit, including inside objects we might skip.
         let mut message: Value = serde_json::from_str(text).map_err(|err| err.to_string())?;
-        let mut unknown = 0;
+        let mut skipped = SkippedObjects::default();
         if message.get("t").and_then(Value::as_str) == Some("state") {
             for path in ["/frame/slide", "/frame/next"] {
                 if let Some(slide) = message.pointer_mut(path) {
-                    unknown += read_slide_objects(slide)?;
+                    read_slide_objects(slide, &mut skipped)?;
                 }
             }
             if let Some(props) = message.pointer_mut("/overlay/props").and_then(Value::as_array_mut) {
                 for slide in props {
-                    unknown += read_slide_objects(slide)?;
+                    read_slide_objects(slide, &mut skipped)?;
                 }
             }
         }
         let message = serde_json::from_value(message).map_err(|err| err.to_string())?;
-        Ok((message, unknown))
+        Ok((message, skipped))
     }
 }
 
-fn read_slide_objects(slide: &mut Value) -> Result<u32, String> {
-    let Some(objects) = slide.get_mut("objects").and_then(Value::as_array_mut) else {
-        // Let the ordinary deserialiser diagnose malformed slides.
-        return Ok(0);
-    };
-    let count = objects.len();
-    if count > MOST_OBJECTS_PER_SLIDE {
-        return Err(format!("Room slide exceeds {MOST_OBJECTS_PER_SLIDE} objects"));
+fn read_slide_objects(slide: &mut Value, skipped: &mut SkippedObjects) -> Result<(), String> {
+    if let Some(objects) = slide.get_mut("objects").and_then(Value::as_array_mut) {
+        if objects.len() > MOST_OBJECTS_PER_SLIDE {
+            return Err(format!("Room slide exceeds {MOST_OBJECTS_PER_SLIDE} objects"));
+        }
+        skip_unknown_objects(objects, skipped);
     }
+    Ok(())
+}
+
+fn skip_unknown_objects(objects: &mut Vec<Value>, skipped: &mut SkippedObjects) {
     objects.retain(|object| match object.get("kind").and_then(Value::as_str) {
-        // ObjectKind is flattened into each Object. Keep this list in step with its tags.
-        Some(kind) => matches!(kind, "text" | "shape" | "image" | "web" | "ndi" | "mirror" | "screen"),
-        None => true,
+        Some(kind) if !matches!(kind, "text" | "shape" | "image" | "web" | "ndi" | "mirror" | "screen") => {
+            skipped.objects += 1;
+            // Removing a click build shifts later steps on the follower. The transmitted
+            // build_step still comes from the original slide. Count affected objects for Status.
+            if ["build_in", "build_out"].iter().any(|field| object.get(*field).is_some_and(|build| !build.is_null())) {
+                skipped.with_builds += 1;
+            }
+            false
+        }
+        _ => true,
     });
-    Ok((count - objects.len()) as u32)
 }
 
 /// Theme documents already received by a follower.
 #[derive(Default)]
 pub struct Docs {
-    themes: HashMap<String, Arc<Theme>>,
+    themes: HashMap<String, ThemeDoc>,
+}
+
+struct ThemeDoc {
+    theme: Arc<Theme>,
+    skipped: SkippedObjects,
 }
 
 impl Docs {
-    pub fn insert(&mut self, hash: String, kind: DocKind, json: &str) -> Result<(), String> {
+    /// Stores a document and returns its skipped-object counts, including on repeat receipt.
+    pub fn insert(&mut self, hash: String, kind: DocKind, json: &str) -> Result<SkippedObjects, String> {
         if doc_hash(json) != hash {
             return Err(format!("Room document does not match its hash {hash}"));
         }
         match kind {
             DocKind::Theme => {
-                if let std::collections::hash_map::Entry::Vacant(entry) = self.themes.entry(hash) {
-                    let theme = Theme::from_json(json).map_err(|err| format!("Room theme {}: {err}", entry.key()))?;
-                    entry.insert(Arc::new(theme));
-                }
+                let doc = match self.themes.entry(hash) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let doc = read_theme(json).map_err(|err| format!("Room theme {}: {err}", entry.key()))?;
+                        entry.insert(doc)
+                    }
+                };
+                Ok(doc.skipped)
             }
         }
-        Ok(())
+    }
+}
+
+fn read_theme(json: &str) -> Result<ThemeDoc, String> {
+    let mut file: Value = serde_json::from_str(json).map_err(|err| err.to_string())?;
+    let mut skipped = SkippedObjects::default();
+    if let Some(theme) = file.get_mut("theme") {
+        read_templates(theme, &mut skipped);
+        if let Some(versions) = theme.get_mut("versions").and_then(Value::as_array_mut) {
+            for version in versions {
+                read_templates(version, &mut skipped);
+            }
+        }
+    }
+    // Keep the model's file format and version checks, as well as its theme migrations.
+    let theme = Theme::from_json(&file.to_string())?;
+    Ok(ThemeDoc { theme: Arc::new(theme), skipped })
+}
+
+fn read_templates(set: &mut Value, skipped: &mut SkippedObjects) {
+    if let Some(templates) = set.get_mut("templates").and_then(Value::as_array_mut) {
+        for template in templates {
+            if let Some(objects) = template.get_mut("objects").and_then(Value::as_array_mut) {
+                skip_unknown_objects(objects, skipped);
+            }
+        }
     }
 }
 
@@ -227,22 +281,30 @@ impl FrameWire {
         if frame.media.is_some() || frame.video.is_some() {
             left_out.push(LeftOut::Media);
         }
-        left_out.extend(frame.slide_video.iter().map(|_| LeftOut::SlideVideo));
+        if frame.slide_video.iter().any(|(name, _)| !is_web_key(name)) {
+            left_out.push(LeftOut::SlideVideo);
+        }
         if frame.ndi_media.is_some() {
             left_out.push(LeftOut::NdiMedia);
         }
-        left_out.extend(frame.ndi.iter().cloned().map(LeftOut::Ndi));
+        let mut add = |source| {
+            if !left_out.contains(&source) {
+                left_out.push(source);
+            }
+        };
+        for source in frame.ndi.iter().filter(|source| source.as_str() != MIRROR_SOURCE) {
+            add(LeftOut::Ndi(source.clone()));
+        }
         if let Some(slide) = &frame.slide {
-            for object in &slide.objects {
+            let layout = crate::layout_behind(slide, &frame.theme, frame.version);
+            let objects = slide.objects.iter().chain(layout.iter().flat_map(|layout| &layout.objects));
+            for object in objects.filter(|object| !object.hidden) {
                 match &object.kind {
-                    ObjectKind::Ndi { source, .. } => {
-                        let item = LeftOut::Ndi(source.clone());
-                        if !left_out.contains(&item) {
-                            left_out.push(item);
-                        }
+                    ObjectKind::Ndi { source, .. } if !source.is_empty() && source != MIRROR_SOURCE => {
+                        add(LeftOut::Ndi(source.clone()));
                     }
-                    ObjectKind::Web { .. } => left_out.push(LeftOut::Web),
-                    ObjectKind::Mirror { .. } => left_out.push(LeftOut::Mirror),
+                    ObjectKind::Web { url } if sp_video::web::allowed(url) => add(LeftOut::Web),
+                    ObjectKind::Mirror { .. } => add(LeftOut::Mirror),
                     _ => {}
                 }
             }
@@ -276,7 +338,7 @@ impl FrameWire {
             ndi: Vec::new(),
             slide: self.slide.clone().map(Arc::new),
             next: self.next.clone().map(Arc::new),
-            theme: theme.clone(),
+            theme: theme.theme.clone(),
             version: self.version,
             enabled: self.enabled,
             transition: self.transition,
@@ -344,7 +406,7 @@ fn rewrite_object_files(objects: &mut [Object], mut f: impl FnMut(&mut String)) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sp_model::{BuildClock, Rgba, Role, ThemeVersion, TransitionKind};
+    use sp_model::{Build, BuildClock, BuildEffect, Rgba, Role, Shape, ThemeVersion, TransitionKind};
     use sp_render::{Fonts, Layers, Picture, ProcessorPainter};
 
     fn song_slide(words: &str) -> Slide {
@@ -402,12 +464,13 @@ mod tests {
         assert_eq!(pending.len(), 1);
         for message in pending {
             let text = serde_json::to_string(&message).unwrap();
-            let (RoomMsg::Doc { hash, kind, json }, 0) = RoomMsg::parse(&text).unwrap() else {
+            let (RoomMsg::Doc { hash, kind, json }, skipped) = RoomMsg::parse(&text).unwrap() else {
                 panic!("expected a theme document");
             };
+            assert_eq!(skipped, SkippedObjects::default());
             assert_eq!(hash, doc_hash(&json));
             assert!(docs.insert(hash.clone(), kind, "{}").is_err());
-            docs.insert(hash, kind, &json).unwrap();
+            assert_eq!(docs.insert(hash, kind, &json).unwrap(), SkippedObjects::default());
         }
         docs
     }
@@ -436,7 +499,7 @@ mod tests {
         let (RoomMsg::State(received), count) = RoomMsg::parse(&text).unwrap() else {
             panic!("expected a state");
         };
-        assert_eq!(count, 0);
+        assert_eq!(count, SkippedObjects::default());
         assert_eq!(received.epoch, "evening-service");
         assert_eq!(received.seq, 23);
         assert_eq!(received.main_ms, 1200);
@@ -487,9 +550,11 @@ mod tests {
         let mut out = DocsOut::default();
         let message = state(&frame, &Overlay::default(), &mut out);
         let docs = receive_docs(&mut out);
-        let (RoomMsg::State(received), 0) = RoomMsg::parse(&serde_json::to_string(&message).unwrap()).unwrap() else {
+        let (RoomMsg::State(received), skipped) = RoomMsg::parse(&serde_json::to_string(&message).unwrap()).unwrap()
+        else {
             panic!("expected a state");
         };
+        assert_eq!(skipped, SkippedObjects::default());
         assert_eq!(
             received.frame.left_out,
             vec![
@@ -508,6 +573,65 @@ mod tests {
         assert!(rebuilt.ndi_media.is_none());
         assert!(rebuilt.ndi.is_empty());
         assert_eq!(rebuilt.slide, frame.slide);
+    }
+
+    #[test]
+    fn left_out_uses_live_source_keys_and_shown_layout() {
+        let web = || Object::web("https://example.org/clock".to_owned());
+        let camera = || Object::ndi("Camera (Wide)".to_owned());
+        let mut frame = frame();
+        let version = &mut Arc::make_mut(&mut frame.theme).versions[0];
+        version.templates.truncate(1);
+        version.templates[0].id = Uuid::from_u128(74);
+        version.templates[0].objects = vec![
+            web(),
+            web(),
+            Object::mirror(),
+            Object::mirror(),
+            camera(),
+            Object { hidden: true, ..Object::ndi("Camera (Hidden layout)".to_owned()) },
+        ];
+        frame.slide = Some(Arc::new(Slide::new(vec![
+            Object::text(Role::primary(), "Welcome"),
+            Object { hidden: true, ..web() },
+            Object { hidden: true, ..Object::mirror() },
+            Object { hidden: true, ..Object::ndi("Camera (Hidden)".to_owned()) },
+            Object::ndi(String::new()),
+            camera(),
+        ])));
+        let slide = frame.slide.as_deref().unwrap();
+        let layout = crate::layout_behind(slide, &frame.theme, frame.version).unwrap();
+        let objects = [slide.objects.as_slice(), layout.objects.as_slice()];
+        let frames = sp_video::Frames::Web(Default::default());
+        frame.slide_video = crate::web_boxes_wanted(&objects, true, &[], &[])
+            .into_iter()
+            .filter(|(_, _, _, _, live)| *live)
+            .map(|(key, ..)| (key, frames.clone()))
+            .collect();
+        let mut ndi = Vec::new();
+        for objects in objects {
+            crate::ndi_in::wanted_in(objects, &mut ndi);
+        }
+        frame.ndi = ndi.into_iter().map(|(source, _)| source).collect();
+        if crate::mirror::wanted_in(&layout.objects) {
+            frame.ndi.push(MIRROR_SOURCE.to_owned());
+        }
+        assert_eq!(frame.slide_video.len(), 1);
+        assert_eq!(frame.ndi, ["Camera (Wide)", MIRROR_SOURCE]);
+        let mut docs = DocsOut::default();
+        let expected = vec![LeftOut::Ndi("Camera (Wide)".to_owned()), LeftOut::Web, LeftOut::Mirror];
+        assert_eq!(FrameWire::from_frame(&frame, &mut docs).left_out, expected);
+
+        // This report uses the file key. An empty frame handle stands in for each decoder.
+        frame.slide_video.extend([("cloud.mp4".to_owned(), frames.clone()), ("rain.mp4".to_owned(), frames)]);
+        let mut expected = expected;
+        expected.insert(0, LeftOut::SlideVideo);
+        assert_eq!(FrameWire::from_frame(&frame, &mut docs).left_out, expected);
+
+        frame.version = None;
+        frame.slide_video.clear();
+        assert_eq!(frame.ndi.pop().as_deref(), Some(MIRROR_SOURCE));
+        assert_eq!(FrameWire::from_frame(&frame, &mut docs).left_out, [LeftOut::Ndi("Camera (Wide)".to_owned())]);
     }
 
     #[test]
@@ -563,7 +687,7 @@ mod tests {
             let (RoomMsg::State(received), count) = RoomMsg::parse(&message.to_string()).unwrap() else {
                 panic!("expected a state");
             };
-            assert_eq!(count, 1);
+            assert_eq!(count, SkippedObjects { objects: 1, with_builds: 0 });
             assert_eq!(received.frame.slide.as_ref(), frame.slide.as_deref());
             assert_eq!(received.frame.next.as_ref(), frame.next.as_deref());
             assert_eq!(received.overlay.props, overlay.props);
@@ -575,6 +699,114 @@ mod tests {
     }
 
     #[test]
+    fn all_object_kind_tags_are_known() {
+        for object in [
+            Object::text(Role::primary(), "Test words"),
+            Object::shape(Shape::Rectangle),
+            Object::image("picture.png".to_owned(), "Picture".to_owned(), 1, 1),
+            Object::web("https://example.org/".to_owned()),
+            Object::ndi("Camera".to_owned()),
+            Object::mirror(),
+            Object::screen(None),
+        ] {
+            // Adding a model variant requires a representative object in this test.
+            match &object.kind {
+                ObjectKind::Text { .. }
+                | ObjectKind::Shape { .. }
+                | ObjectKind::Image { .. }
+                | ObjectKind::Web { .. }
+                | ObjectKind::Ndi { .. }
+                | ObjectKind::Mirror { .. }
+                | ObjectKind::Screen { .. } => {
+                    let mut slide = serde_json::to_value(Slide::new(vec![object])).unwrap();
+                    let mut skipped = SkippedObjects::default();
+                    read_slide_objects(&mut slide, &mut skipped).unwrap();
+                    assert_eq!(skipped, SkippedObjects::default());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn theme_documents_skip_unknown_objects_in_all_templates() {
+        let mut frame = frame();
+        let theme = Arc::make_mut(&mut frame.theme);
+        let picture = Object::image("picture.png".to_owned(), "Picture".to_owned(), 1, 1);
+        theme.templates[0].objects.push(picture.clone());
+        theme.versions[0].templates[0].objects.push(picture);
+        let mut json: Value = serde_json::from_str(&theme.to_json()).unwrap();
+        for path in ["/theme/templates/0/objects", "/theme/versions/0/templates/0/objects"] {
+            let objects = json.pointer_mut(path).unwrap().as_array_mut().unwrap();
+            objects.insert(0, serde_json::json!({"kind":"hologram"}));
+        }
+        json["theme"]["versions"][0]["templates"][0]["objects"][0]["build_out"] =
+            serde_json::to_value(Build::of(BuildEffect::Dissolve)).unwrap();
+        let json = json.to_string();
+        let hash = doc_hash(&json);
+        let mut docs = Docs::default();
+        for _ in 0..2 {
+            assert_eq!(
+                docs.insert(hash.clone(), DocKind::Theme, &json).unwrap(),
+                SkippedObjects { objects: 2, with_builds: 1 }
+            );
+        }
+
+        let mut wire = FrameWire::from_frame(&frame, &mut DocsOut::default());
+        wire.theme = hash;
+        let rebuilt = wire.to_frame(&docs).unwrap();
+        assert_eq!(rebuilt.theme, frame.theme);
+    }
+
+    #[test]
+    fn newer_theme_version_is_refused_by_name() {
+        let mut json: Value = serde_json::from_str(&Theme::builtin().to_json()).unwrap();
+        let newer = json["version"].as_u64().unwrap() + 1;
+        json["version"] = Value::from(newer);
+        json["theme"]["templates"][0]["objects"] = serde_json::json!([{"kind":"hologram"}]);
+        let json = json.to_string();
+        let mut docs = Docs::default();
+        let error = docs.insert(doc_hash(&json), DocKind::Theme, &json).unwrap_err();
+        assert!(error.contains(&format!("format {newer}")), "{error}");
+        assert!(error.contains("newer SoftPresenter"), "{error}");
+    }
+
+    #[test]
+    fn skipped_objects_with_builds_are_reported_in_status() {
+        let timed = Build::of(BuildEffect::Dissolve);
+        let clicked = Build { on_click: true, ..timed };
+        let text = Object { build_in: Some(clicked), ..Object::text(Role::primary(), "Second click") };
+        let mut frame = frame();
+        frame.slide = Some(Arc::new(Slide::new(vec![text])));
+        frame.build_step = 1;
+        let mut message = serde_json::to_value(state(&frame, &Overlay::default(), &mut DocsOut::default())).unwrap();
+        let objects = message["frame"]["slide"]["objects"].as_array_mut().unwrap();
+        drop(objects.splice(
+            ..0,
+            [
+                serde_json::json!({"kind":"hologram", "build_in":clicked, "build_out":timed}),
+                serde_json::json!({"kind":"hologram", "build_in":timed}),
+                serde_json::json!({"kind":"hologram", "build_out":null}),
+            ],
+        ));
+        let (RoomMsg::State(received), skipped) = RoomMsg::parse(&message.to_string()).unwrap() else {
+            panic!("expected a state");
+        };
+        assert_eq!(received.frame.build_step, 1);
+        assert_eq!(received.frame.slide.unwrap().click_steps(), [(0, true)]);
+        let status = RoomMsg::Status {
+            applied: None,
+            shown_seq: None,
+            state_hash: None,
+            unknown_objects: skipped.objects,
+            unknown_objects_with_builds: skipped.with_builds,
+            left_out: Vec::new(),
+        };
+        let json = serde_json::to_string(&status).unwrap();
+        let (status, _) = RoomMsg::parse(&json).unwrap();
+        assert!(matches!(status, RoomMsg::Status { unknown_objects: 3, unknown_objects_with_builds: 2, .. }));
+    }
+
+    #[test]
     fn limits_refuse_large_or_deep_messages() {
         let oversized = format!(r#"{{"t":"refused","why":"{}"}}"#, "é".repeat(MOST_TEXT_BYTES / 2));
         assert!(RoomMsg::parse(&oversized).unwrap_err().contains("bytes"));
@@ -583,7 +815,10 @@ mod tests {
         let objects = &mut message["frame"]["slide"]["objects"];
         // The limit applies before unknown objects are removed.
         *objects = Value::Array(vec![serde_json::json!({"kind":"hologram"}); MOST_OBJECTS_PER_SLIDE]);
-        assert_eq!(RoomMsg::parse(&message.to_string()).unwrap().1, MOST_OBJECTS_PER_SLIDE as u32);
+        assert_eq!(
+            RoomMsg::parse(&message.to_string()).unwrap().1,
+            SkippedObjects { objects: MOST_OBJECTS_PER_SLIDE as u32, with_builds: 0 }
+        );
         message["frame"]["slide"]["objects"].as_array_mut().unwrap().push(serde_json::json!({"kind":"hologram"}));
         assert!(RoomMsg::parse(&message.to_string()).unwrap_err().contains("objects"));
 
@@ -599,9 +834,10 @@ mod tests {
         let mut out = DocsOut::default();
         let text = serde_json::to_string(&state(&frame, &Overlay::default(), &mut out)).unwrap();
         let docs = receive_docs(&mut out);
-        let (RoomMsg::State(received), 0) = RoomMsg::parse(&text).unwrap() else {
+        let (RoomMsg::State(received), skipped) = RoomMsg::parse(&text).unwrap() else {
             panic!("expected a state");
         };
+        assert_eq!(skipped, SkippedObjects::default());
         let rebuilt = received.frame.to_frame(&docs).unwrap();
         let paint = |frame: &Frame| {
             let values = crate::links::Values {
