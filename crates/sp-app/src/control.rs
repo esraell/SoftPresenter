@@ -1479,6 +1479,7 @@ const COMMANDS: &[&str] = &[
     "menu",
     "front",
     "remote",
+    "room",
     "mirror",
     "notices",
     "reports",
