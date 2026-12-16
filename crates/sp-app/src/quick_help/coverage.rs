@@ -186,6 +186,23 @@ fn cases() -> Vec<(String, Drawn)> {
     case("Add a video input", home(&ndi_show, &mut state));
     state.choosing_input = Some(crate::video_inputs::Choosing { item: Some(ndi.id) });
     case("Choose the input for a tile", home(&ndi_show, &mut state));
+    // The offer to move into the Applications folder (a Mac's), as it asks and after Move: the
+    // copy there open, the move failed, and moving.
+    use crate::move_app::{Destination, Offer, Origin, State};
+    for (name, shown) in [
+        ("asking", State::Asking),
+        ("the copy there open", State::Open),
+        ("failed", State::Failed("the copy couldn't be made".to_owned())),
+        ("moving", State::Moving),
+    ] {
+        let to = Destination { folder: "/Applications".into(), system: true, replaces: true, left_behind: false };
+        let image = Origin::DiskImage("/Volumes/SoftPresenter".into());
+        let bundle = std::path::PathBuf::from("/Volumes/SoftPresenter/SoftPresenter.app");
+        let mut offer = Offer::new(bundle.clone(), bundle, image, to);
+        offer.state = shown;
+        let mut state = HomeState { move_offer: Some(offer), ..HomeState::default() };
+        case(&format!("Move to Applications, {name}"), home(&show, &mut state));
+    }
     // A video input on the screens: its meter, its SOUND key and its stats under the preview.
     let mut state = HomeState { input_stats_open: true, ..HomeState::default() };
     state.input_live = Some(crate::video_inputs::Live {

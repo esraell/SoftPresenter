@@ -73,6 +73,7 @@ mod media_row;
 mod menubar;
 mod messages;
 mod mirror;
+mod move_app;
 mod ndi_download;
 mod ndi_in;
 mod ndi_network;
@@ -969,6 +970,9 @@ enum AppEvent {
     FoldersRead,
     /// The library was tidied on its own thread: what to tell the operator.
     Tidied(String),
+    /// A copy just moved to an Applications folder has tidied what the move left (the disk image
+    /// ejected, the download in the Trash): what to tell the operator.
+    Moved(String),
     /// The DeckLink devices found changed (one plugged in or taken away, the driver found).
     DeckLink,
     /// Canva Sync's thread has something to tell (see `canva`).
@@ -1029,6 +1033,7 @@ impl AppEvent {
             AppEvent::SlidePictureRead(_) => "SlidePictureRead",
             AppEvent::FoldersRead => "FoldersRead",
             AppEvent::Tidied(_) => "Tidied",
+            AppEvent::Moved(_) => "Moved",
             AppEvent::DeckLink => "DeckLink",
             AppEvent::Canva => "Canva",
             AppEvent::VoxLive => "VoxLive",
@@ -3958,6 +3963,9 @@ struct App {
     opened: bool,
     /// Set when a test capture has been saved and the program should end.
     capture_done: bool,
+    /// The app was moved to an Applications folder: this copy quits, and the moved one is
+    /// started once its program has ended (`move_app::start_moved`).
+    moved_to: Option<move_app::Moved>,
     /// How often and how long the operator window is drawn, for the log.
     home_timing: applog::Timing,
     /// When quitting began. Reset after the screens stop, when the wait for Canva Sync starts.
@@ -16590,6 +16598,16 @@ impl ApplicationHandler<AppEvent> for App {
                     applog::event("command line", &said);
                     running.home_state.notices.info(said);
                 }
+                // On a Mac, a copy running from anywhere but an Applications folder (its disk
+                // image, Downloads) offers to move there; one just moved there ejects the disk
+                // image and puts the download in the Trash, on a thread of its own.
+                running.home_state.move_offer = move_app::at_start(self.quiet());
+                let waker = self.waker.clone();
+                move_app::finish_at_start(move |said| {
+                    if let Some(waker) = waker {
+                        let _ = waker.send_event(AppEvent::Moved(said));
+                    }
+                });
                 // Pictures, videos and leftovers nothing in the library uses go to the Trash, at
                 // most once a day, on a thread of their own; the window says so if any went.
                 let open_songs = self.sources.iter().flatten().map(|path| load::song_file_for(path)).collect();
@@ -16826,7 +16844,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             // Taken in when the loop next waits (`tick_mirror`, `tick_web`).
             AppEvent::Mirror => return,
-            AppEvent::Tidied(said) => {
+            AppEvent::Tidied(said) | AppEvent::Moved(said) => {
                 if let Some(running) = self.running.as_mut() {
                     running.home_state.notices.info(said);
                     running.home_window.request_redraw();
@@ -17408,6 +17426,14 @@ impl ApplicationHandler<AppEvent> for App {
                     self.save_unsaved();
                 }
                 if self.capture_done {
+                    self.quit(el);
+                }
+                // Moved to an Applications folder: this copy quits as Quit does, and the moved
+                // one starts once it has gone.
+                if let Some(moved) =
+                    self.running.as_mut().and_then(|r| move_app::take_moved(&mut r.home_state.move_offer))
+                {
+                    self.moved_to = Some(moved);
                     self.quit(el);
                 }
             }
@@ -18514,6 +18540,7 @@ fn main() -> ExitCode {
         no_graphics: None,
         opened: false,
         capture_done: false,
+        moved_to: None,
         home_timing: applog::Timing::new("operator window drawings"),
         quitting: None,
         stopping_output: None,
@@ -18560,7 +18587,13 @@ fn main() -> ExitCode {
     // Everything is let go, then the log says so last: until the program ends, its hold on the
     // data folder turns another start away ("already running, or still closing").
     let (loop_ended, quit_began) = (Instant::now(), app.quitting);
+    let moved_to = app.moved_to.take();
+    let quiet = app.quiet();
     drop(app);
+    // Moved to an Applications folder: the moved copy starts once this program has ended.
+    if let Some(moved) = &moved_to {
+        move_app::start_moved(moved, quiet);
+    }
     applog::event("quit", &one_copy::ending_words(quit_began.map(|at| at.elapsed()), loop_ended.elapsed()));
     code
 }

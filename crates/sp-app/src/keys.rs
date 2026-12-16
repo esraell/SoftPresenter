@@ -321,6 +321,7 @@ pub fn frame(ctx: &egui::Context, state: &mut HomeState, voxlive: bool) -> Optio
     if ctx.text_edit_focused()
         || state.new_song_sheet.is_some()
         || state.choosing_input.is_some()
+        || state.move_offer.is_some()
         || !state.bible.options.details.is_empty()
         || state.alert_open()
         || state.setup.is_some()

@@ -638,6 +638,9 @@ pub struct HomeState {
     pub backdrop_request: Option<crate::backdrop::Request>,
     /// The Choose a Backdrop window, while it is open (`home/backdrop_sheet.rs`).
     pub backdrop_choosing: Option<backdrop_sheet::Choosing>,
+    /// On a Mac, the offer to move the app into the Applications folder, while it waits for an
+    /// answer or the move goes on (`move_app.rs`).
+    pub move_offer: Option<crate::move_app::Offer>,
     /// The backdrop's small picture once it is read (by the backdrop's id), and the picture
     /// the window draws of it on its card in Settings, made when first drawn.
     pub backdrop_small: Option<(sp_model::Uuid, sp_render::Picture)>,
@@ -2451,6 +2454,7 @@ impl Default for HomeState {
             media_unavailable: std::collections::HashMap::new(),
             ndi_media_tiles: Vec::new(),
             choosing_input: None,
+            move_offer: None,
             visible_capture_cards: Vec::new(),
             input_live: None,
             input_stats_open: false,
@@ -3252,7 +3256,7 @@ impl HomeState {
         // find box asking for the keyboard there would take it from the window's own fields.
         // Nor under the window that chooses a video input: the box would open behind the dim,
         // unseen, and hold the show's keys once the window closed.
-        if self.new_song_sheet.is_some() || self.choosing_input.is_some() {
+        if self.new_song_sheet.is_some() || self.choosing_input.is_some() || self.move_offer.is_some() {
             return;
         }
         self.close_settings();
@@ -3394,6 +3398,7 @@ impl HomeState {
             || self.alert_open()
             || self.new_song_sheet.is_some()
             || self.choosing_input.is_some()
+            || self.move_offer.is_some()
             || self.setup.is_some()
             || !self.bible.options.details.is_empty()
             || self.free_songbooks.open
@@ -3879,6 +3884,7 @@ fn home_view(
         && !state.alert_open()
         && state.new_song_sheet.is_none()
         && state.choosing_input.is_none()
+        && state.move_offer.is_none()
         && state.setup.is_none()
         && !removing_screen(ui.ctx(), state)
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -3982,6 +3988,8 @@ fn home_view(
     confirm_delete_song(ui, show, state);
     confirm_delete_media(ui, show, state);
     song_report_sheet::show(ui, state);
+    // The offer to move into the Applications folder, over everything else (the setup too).
+    crate::move_app::sheet(ui, &mut state.move_offer);
     if state.preferences_open {
         settings::sidebar(ui, state, show);
         crate::studio::right_column(ui, show, state, preview, &mut commands, |ui, state| {

@@ -1107,6 +1107,7 @@ mod tests {
         "dash",
         "mediarow",
         "inputs",
+        "install",
     ];
 
     // Russian is translated in full too: every area Spanish has finished, Russian has, so a
