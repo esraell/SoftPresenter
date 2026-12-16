@@ -62,8 +62,9 @@ pub(super) struct OnPlanes {
     video_pictures: u64,
     /// How many of the video's pictures went onto its plane since the minute's line in the log.
     minute_pictures: u64,
-    /// The display would not take a video's picture on a plane: they are painted from then on.
-    video_refused: bool,
+    /// The display would not take a picture of this video on a plane: that video's are
+    /// painted from then on. The next video is tried on the plane again.
+    video_refused: Refused,
     /// A picture was shown with no texture since the GPU was last handed the thread's work
     /// (see `Output::hand_over_for_planes`).
     direct: bool,
@@ -205,7 +206,7 @@ impl Output {
                 video_on_plane: false,
                 video_pictures: 0,
                 minute_pictures: 0,
-                video_refused: false,
+                video_refused: Refused::default(),
                 counted: 0,
                 reached: Reached::default(),
             })),
@@ -445,7 +446,7 @@ impl Output {
     /// the display's memory and nothing else moving (`steady_allowed`).
     pub(super) fn keeps_video_on_plane(&self, index: usize, frame: &Frame) -> bool {
         let target = &self.targets[index];
-        matches!(&target.onto, Onto::Planes(planes) if !planes.video_refused)
+        matches!(&target.onto, Onto::Planes(planes) if !planes.video_refused.holds(playing(&self.frame)))
             && self.video_room.room.is_some()
             && self.fade_cache
             && !self.round.slow
@@ -458,7 +459,7 @@ impl Output {
     /// nothing for it (`pictures_of`): asked for the slide and the video painted whole, it
     /// painted a picture nothing showed, and the drawing waited for it.
     pub(super) fn lays_video_on_plane(&self, index: usize) -> bool {
-        matches!(&self.targets[index].onto, Onto::Planes(planes) if planes.video_on_plane && !planes.video_refused)
+        matches!(&self.targets[index].onto, Onto::Planes(planes) if planes.video_on_plane && !planes.video_refused.holds(playing(&self.frame)))
             && self.video_room.room.is_some()
     }
 
@@ -580,7 +581,7 @@ impl Output {
         let target = &self.targets[index];
         let (id, w, h) = (target.id, target.config.width, target.config.height);
         let on_plane = matches!(&target.onto, Onto::Planes(planes)
-            if planes.video_on_plane && !planes.video_refused && planes.screen.shows_video());
+            if planes.video_on_plane && !planes.video_refused.holds(playing(&self.frame)) && planes.screen.shows_video());
         let from_here = kept
             .is_some_and(|kept| kept.id == id && kept.size == (w, h) && self.painter.over_pixels(&kept.side).is_some());
         let still = frame.ndi_media.is_none()
@@ -607,13 +608,19 @@ impl Output {
         if self.targets.is_empty() || crate::planes::video_rooms().is_none() {
             return;
         }
+        let playing = playing(frame);
+        for target in &mut self.targets {
+            if let Onto::Planes(planes) = &mut target.onto {
+                planes.video_refused.goes_on(playing);
+            }
+        }
         let (mut filling, mut fitted) = (false, false);
         for index in 0..self.targets.len() {
             let target = &self.targets[index];
             let (id, w, h) = (target.id, target.config.width, target.config.height);
             // (The colours most videos are in stand for the video's, which nobody knows yet.)
             let takes = matches!(&target.onto, Onto::Planes(planes)
-                if !planes.video_refused && planes.screen.takes_video(sp_kms::Encoding::Bt709, false));
+                if planes.screen.takes_video(sp_kms::Encoding::Bt709, false));
             let has_keys = (0..self.targets.len())
                 .any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
             if !takes || has_keys || self.is_stage(id) || self.key_of(id).is_some() || self.see_through(id).is_some() {
@@ -660,8 +667,7 @@ impl Output {
     /// opening, and would come to what is shown now.
     pub(super) fn video_would_go_onto_planes(&self) -> bool {
         let keeps = |target: &Target| {
-            matches!(&target.onto, Onto::Planes(planes) if !planes.video_refused)
-                && self.steady_allowed_with_video(target.id, &self.frame)
+            matches!(&target.onto, Onto::Planes(_)) && self.steady_allowed_with_video(target.id, &self.frame)
         };
         !self.targets.is_empty()
             && self.fade_cache
@@ -701,7 +707,7 @@ impl Output {
     ) -> Result<sp_kms::Video<'static>, &'static str> {
         let target = &self.targets[index];
         let Onto::Planes(planes) = &target.onto else { return Err("it is a window") };
-        if planes.video_refused {
+        if planes.video_refused.holds(playing(&self.frame)) {
             return Err("the display would not take a video's picture on a plane");
         }
         let Some((number, size, colours)) = self.video_room.room else {
@@ -872,7 +878,7 @@ impl Output {
 
     /// What became of a video's picture asked for on a plane. A display that would not take
     /// it (for another reason than still taking the picture before) is given painted pictures
-    /// from now on, this one first.
+    /// of this video from now on, this one first (`Refused`).
     fn video_shown(
         &mut self,
         index: usize,
@@ -882,9 +888,10 @@ impl Output {
     ) -> Result<std::io::Result<()>, &'static str> {
         match shown {
             Err(e) if e.raw_os_error() != Some(16) => {
+                let playing = playing(&self.frame);
                 let target = &mut self.targets[index];
                 if let Onto::Planes(planes) = &mut target.onto {
-                    planes.video_refused = true;
+                    planes.video_refused.refuse(playing);
                 }
                 crate::applog::problem(
                     "output",
@@ -1214,9 +1221,64 @@ fn compose_still(
     }
 }
 
+/// Which video a frame shows behind the slide, as far as the screens' thread can tell one
+/// from the next: its player's number, where it has one (`sp_video::Frames::feed`); `Some(None)`
+/// for a source without (a live one, a web page). `None` with no video.
+fn playing(frame: &Frame) -> Option<Option<u64>> {
+    match &frame.video {
+        Some(frames) => Some(frames.feed()),
+        None => frame.ndi_media.as_ref().map(|_| None),
+    }
+}
+
+/// The video whose picture a display would not take on a plane. Only that video is painted
+/// from then on: a refusal is about one picture (its size, its colours, where it was placed),
+/// and held against every later video it left a Room box painting all of them until it was
+/// started again.
+#[derive(Default)]
+struct Refused(Option<Option<u64>>);
+
+impl Refused {
+    fn refuse(&mut self, playing: Option<Option<u64>>) {
+        self.0 = playing;
+    }
+
+    /// Whether the video `playing` now is the one refused. Never with none in the frame: a
+    /// video that is opening is tried on the plane.
+    fn holds(&self, playing: Option<Option<u64>>) -> bool {
+        self.0.is_some() && self.0 == playing
+    }
+
+    /// A frame shows `playing`: a refusal of another video, or with none, is over.
+    fn goes_on(&mut self, playing: Option<Option<u64>>) {
+        if self.0 != playing {
+            self.0 = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_picture_has_only_its_own_video_painted() {
+        let mut refused = Refused::default();
+        assert!(!refused.holds(Some(Some(7))) && !refused.holds(None));
+        refused.refuse(Some(Some(7)));
+        assert!(refused.holds(Some(Some(7))), "the same video stays painted");
+        // The next video, one that is opening, and one without a number are tried on the plane.
+        assert!(!refused.holds(Some(Some(8))) && !refused.holds(None) && !refused.holds(Some(None)));
+        refused.goes_on(Some(Some(7)));
+        assert!(refused.holds(Some(Some(7))));
+        refused.goes_on(Some(Some(8)));
+        assert!(!refused.holds(Some(Some(7))), "the first video, back again, is tried again too");
+        // A live source has no number: its refusal ends with it.
+        refused.refuse(Some(None));
+        assert!(refused.holds(Some(None)));
+        refused.goes_on(None);
+        assert!(!refused.holds(Some(None)));
+    }
 
     #[test]
     fn a_live_source_that_stops_fades_off_its_plane_as_a_painted_one_does() {
