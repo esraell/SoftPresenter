@@ -3361,7 +3361,8 @@ mod tests {
                 codec: Codec::Hevc,
                 interlaced: false,
                 start: 0.0,
-                unnamed_hd: false
+                // (It names no colour standard, and has 2160 lines.)
+                unnamed_hd: true
             }
         );
         assert_eq!(fitted(&info, MAX_W, MAX_H), (1920, 1080));
