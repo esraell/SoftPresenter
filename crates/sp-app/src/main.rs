@@ -16160,6 +16160,9 @@ impl App {
     /// the screens close (their NDI sources stopped, see `NdiOutput::stop`).
     fn begin_quit(&mut self) {
         applog::event("quit", "quitting: saving, then letting go of everything");
+        // Whether anything is on the screens as the quit begins, before they close: a newer
+        // version goes in at quit only if not.
+        self.updates_at_quit_begin();
         // Words typed in Edit Words and not yet finished with Done are kept, as Done keeps them,
         // and so is a playlist's or library's name typed and not yet confirmed; then they are
         // saved with the rest. Not in `hand_over_all`: Windows asking the app to close runs that

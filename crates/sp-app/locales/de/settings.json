@@ -458,6 +458,7 @@
   "settings.updates.cant.move": "Bewege SoftPresenter in den Ordner Programme, dann kann es sich selbst aktualisieren.",
   "settings.updates.cant.admin": "Diese Kopie muss ein Administrator aktualisieren.",
   "settings.updates.cant.package": "Diese Kopie wird über die Updates des Systems aktualisiert.",
+  "settings.updates.cant.package_off": "Die Updates von SoftPresenter sind auf diesem Computer ausgeschaltet. Ein Administrator kann sie so wieder einschalten: {command}",
   "settings.updates.cant.source": "Diese Kopie kann sich nicht selbst aktualisieren.",
   "settings.updates.ready_ask_notice": "Update bereit: SoftPresenter {version}. Es wird installiert, wenn du es sagst, unter Einstellungen › Über.",
   "settings.updates.went_in": "SoftPresenter wurde auf Version {version} aktualisiert.",

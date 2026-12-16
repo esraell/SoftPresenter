@@ -836,25 +836,35 @@ pub fn view(status: &Status, form: &crate::clock::TimeForm, build: Build) -> Vie
         ..View::default()
     };
     match &status.last {
+        // A Linux package whose updates are turned off says so whatever a check found: no newer
+        // version will reach it until they are on again.
         None => View {
             sentence: tf("settings.updates.this_is", "This is version {version}.", &[("version", VERSION)]),
-            under: t("settings.updates.never", "Not checked yet").to_owned(),
+            under: if build.cant == Some(install::Cant::PackageOff) {
+                cant_words(build.cant)
+            } else {
+                t("settings.updates.never", "Not checked yet").to_owned()
+            },
             key: key(check_key(), Act::Check),
             ..View::default()
         },
         Some((Found::Newest, time)) => View {
             sentence: tf("settings.updates.newest", "SoftPresenter {version} is the newest.", &[("version", VERSION)]),
-            under: tf(
-                "settings.updates.checked",
-                "Checked at {time}",
-                &[("time", &crate::notices::time_of_day(*time, form))],
-            ),
+            under: if build.cant == Some(install::Cant::PackageOff) {
+                cant_words(build.cant)
+            } else {
+                tf(
+                    "settings.updates.checked",
+                    "Checked at {time}",
+                    &[("time", &crate::notices::time_of_day(*time, form))],
+                )
+            },
             key: key(check_key(), Act::Check),
             ..View::default()
         },
         Some((Found::Newer { version, page }, _)) => View {
             sentence: tf("settings.updates.out", "SoftPresenter {version} is out.", &[("version", version)]),
-            under: cant_words(build.cant).to_owned(),
+            under: cant_words(build.cant),
             key: Some(Key { words: open_key(), act: Act::Open(page.clone()), enabled: true, amber: true }),
             quiet: check_quietly(),
             ..View::default()
@@ -876,19 +886,27 @@ pub fn view(status: &Status, form: &crate::clock::TimeForm, build: Build) -> Vie
 
 /// Under a newer version offered as its page: why this copy doesn't fetch it itself (`None`: it
 /// could, but the release has nothing it can check, as releases before this updater haven't).
-fn cant_words(cant: Option<install::Cant>) -> &'static str {
+fn cant_words(cant: Option<install::Cant>) -> String {
     use install::Cant;
     match cant {
-        None => t("settings.updates.page_only", "This version is downloaded from its page."),
+        None => t("settings.updates.page_only", "This version is downloaded from its page.").to_owned(),
         Some(Cant::DiskImage | Cant::Translocated | Cant::Downloads) => {
-            t("settings.updates.cant.move", "Move SoftPresenter to Applications, and it can update itself.")
+            t("settings.updates.cant.move", "Move SoftPresenter to Applications, and it can update itself.").to_owned()
         }
-        Some(Cant::NotWritable) => t("settings.updates.cant.admin", "An administrator must update this copy."),
+        Some(Cant::NotWritable) => {
+            t("settings.updates.cant.admin", "An administrator must update this copy.").to_owned()
+        }
         Some(Cant::SystemPackage) => {
-            t("settings.updates.cant.package", "This copy is updated through the system\u{2019}s updates.")
+            t("settings.updates.cant.package", "This copy is updated through the system\u{2019}s updates.").to_owned()
         }
+        // The command is the system's own, never translated.
+        Some(Cant::PackageOff) => tf(
+            "settings.updates.cant.package_off",
+            "SoftPresenter\u{2019}s updates are turned off on this computer. An administrator can turn them back on with: {command}",
+            &[("command", install::APT_TURN_ON)],
+        ),
         Some(Cant::SourceBuild | Cant::NotAnApp) => {
-            t("settings.updates.cant.source", "This copy can\u{2019}t update itself.")
+            t("settings.updates.cant.source", "This copy can\u{2019}t update itself.").to_owned()
         }
     }
 }
@@ -1162,7 +1180,8 @@ struct Staged {
 /// copy (one with `SOFTPRESENTER_DATA`) only, for pictures of states no check on this computer
 /// reaches: `never`, `checking`, `newest`, `found`, `check-failed`, `check-blocked`; a newer
 /// version offered as its page to a copy that can't update itself: `found-move` (a Mac copy
-/// in Downloads), `found-admin`, `found-package`, `found-source`; the public updater's
+/// in Downloads), `found-admin`, `found-package`, `found-package-off` (its updates turned off),
+/// `found-source`; the public updater's
 /// `public-downloading`, `public-ready`, `public-agreed`, `public-agreed-live` (something on
 /// screen), `public-refused`, `public-older`; and a development build's updater's
 /// `downloading`, `ready`, `ready-live`, `failed`, `blocked`, `refused`, `cancelled`. Nothing
@@ -1180,6 +1199,7 @@ fn stage(word: &str) -> Option<Staged> {
         "found-move" => Some(Cant::Downloads),
         "found-admin" => Some(Cant::NotWritable),
         "found-package" => Some(Cant::SystemPackage),
+        "found-package-off" => Some(Cant::PackageOff),
         "found-source" => Some(Cant::SourceBuild),
         _ => None,
     } {
@@ -1624,6 +1644,12 @@ impl crate::App {
     /// on the screens, puts a version in when Update and Restart was pressed (if they are
     /// still clear), and the daily check begins when it is due. The notices say how the last
     /// update went, once the window is open.
+    /// As the quit begins, before anything is let go: whether something is on the screens then,
+    /// which keeps a newer version from going in at this quit (`install_update_at_quit`).
+    pub(crate) fn updates_at_quit_begin(&self) {
+        ON_SCREEN.store(self.screens_in_use(), Relaxed);
+    }
+
     pub(crate) fn updates_tick(&mut self, el: &winit::event_loop::ActiveEventLoop) {
         let live = self.screens_in_use();
         ON_SCREEN.store(live, Relaxed);
@@ -1685,6 +1711,17 @@ impl crate::App {
     /// The app's own Quit is ending it: a version the operator said yes to is put in once it
     /// has gone (never when the system ends the app, at a log-off or a shut-down).
     pub(crate) fn install_update_at_quit(&self) {
+        // Not after a quit made with something on the screens (a restart in the middle of a
+        // service, say): the version waits for a quit with the screens clear.
+        if on_screen() {
+            if let Some(version) = fetch::agreed() {
+                crate::applog::event(
+                    "update",
+                    &format!("{version} didn't go in: something was on the screens as the app quit"),
+                );
+            }
+            return;
+        }
         if let Err(why) = fetch::start_install(install::Then::Nothing) {
             crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
         }
@@ -2004,6 +2041,9 @@ mod tests {
         builds
     }
 
+    const OFF: &str = "SoftPresenter\u{2019}s updates are turned off on this computer. An administrator can turn \
+        them back on with: sudo rm -f /etc/apt/sources.list.d/softpresenter.sources && sudo dpkg-reconfigure softpresenter";
+
     fn states() -> Vec<(Status, Build, [&'static str; 4])> {
         let newest: &'static str = Box::leak(format!("SoftPresenter {VERSION} is the newest.").into_boxed_str());
         let this_is: &'static str = Box::leak(format!("This is version {VERSION}.").into_boxed_str());
@@ -2050,6 +2090,23 @@ mod tests {
                     "Open the Download Page",
                     "",
                 ],
+            ),
+            // A Linux package whose updates are turned off says so, and how to turn them on,
+            // whatever a check found.
+            (
+                Status::default(),
+                Build { cant: Some(install::Cant::PackageOff), ..PUBLIC },
+                [this_is, OFF, "Check Now", ""],
+            ),
+            (
+                found(Found::Newest),
+                Build { cant: Some(install::Cant::PackageOff), ..PUBLIC },
+                [newest, OFF, "Check Now", ""],
+            ),
+            (
+                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                Build { cant: Some(install::Cant::PackageOff), ..PUBLIC },
+                ["SoftPresenter 0.9.1 is out.", OFF, "Open the Download Page", ""],
             ),
             // One that could, from a release with nothing it can check: its page.
             (
@@ -2779,6 +2836,7 @@ mod tests {
             "found-move",
             "found-admin",
             "found-package",
+            "found-package-off",
             "found-source",
             "public-downloading",
             "public-ready",

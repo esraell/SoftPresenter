@@ -4273,7 +4273,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     0.9.1 goes in when you quit." over "Never while anything is on the screens.", with Update and
     Restart (greyed, with "Something is on screen" under it, while anything is) and a quiet
     Don't Update under it that takes the yes back. The app's own Quit then puts it in once the app
-    has gone (a log-off or shut-down never does); Update and Restart puts it in and starts the new
+    has gone, unless something was on the screens as the quit began (a restart in the middle of a
+    service brings no new version; a log-off or shut-down never does either); Update and Restart puts it in and starts the new
     version, if the screens are still clear. A helper does it after the app has quit: it checks
     the file's SHA-256 and the system's signature on the unpacked copy again, swaps it in (the old
     one kept aside, and put back if anything fails), and the next start says "SoftPresenter was
@@ -4291,6 +4292,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     updated through the system's updates." (the Linux package), "This copy can't update itself."
     (one built from source); and "This version is downloaded from its page." for a release with
     no manifest (those before this updater).
+  - **The Linux package with its updates turned off**: when SoftPresenter's apt source
+    (`/etc/apt/sources.list.d/softpresenter.sources`, which a package carrying its key,
+    `/usr/share/keyrings/softpresenter.gpg`, writes) is gone, or says
+    "Enabled: no" (as Ubuntu's release upgrade sets on other vendors' sources), the row says,
+    whatever a check found: "SoftPresenter's updates are turned off on this computer. An
+    administrator can turn them back on with: sudo rm -f
+    /etc/apt/sources.list.d/softpresenter.sources && sudo dpkg-reconfigure softpresenter". The
+    file is read when the app starts.
   - A build whose own updater fetches newer versions (a development build's) shows its own
     states in the same row: "0.9.1 is ready. It goes in when you quit, or now." with Update and
     Restart. An updater that only answers checks and reports nothing is shown as it answered

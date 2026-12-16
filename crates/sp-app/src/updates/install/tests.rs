@@ -102,6 +102,32 @@ fn a_mac_program_outside_an_app_and_linux_copies_never_replace_themselves() {
 }
 
 #[test]
+fn the_linux_packages_updates_are_on_only_while_its_apt_source_is_there_and_not_turned_off() {
+    // As scripts/linux-deb-apt.sh writes it.
+    let written = "# SoftPresenter's own repository, added by the softpresenter package.\n\
+        # To stop SoftPresenter's updates, add the line \"Enabled: no\".\n\
+        Types: deb\nURIs: https://apt.softpresenter.com\nSuites: stable\nComponents: main\n\
+        Architectures: amd64\nSigned-By: /usr/share/keyrings/softpresenter.gpg\n";
+    assert!(apt_source_on(Some(written)));
+    // Gone (removed by hand, or never written).
+    assert!(!apt_source_on(None));
+    // Turned off, as an administrator or Ubuntu's release upgrade does it, in any case and with
+    // any of the words apt reads as off.
+    for off in ["Enabled: no", "enabled: No", "ENABLED:no", "Enabled: false", "Enabled: off"] {
+        assert!(!apt_source_on(Some(&format!("{written}{off}\n"))), "{off}");
+    }
+    assert!(apt_source_on(Some(&format!("{written}Enabled: yes\n"))));
+    // A comment that says it, or the line in another entry, turns nothing off.
+    assert!(apt_source_on(Some(&format!("# Enabled: no\n{written}"))));
+    assert!(apt_source_on(Some(&format!("Types: deb\nURIs: https://example.org\nEnabled: no\n\n{written}"))));
+    // Windows' line ends, as an editor may leave them.
+    assert!(!apt_source_on(Some(&format!("{written}Enabled: no\n").replace('\n', "\r\n"))));
+    // An empty file, or one with no address, brings nothing.
+    assert!(!apt_source_on(Some("")));
+    assert!(!apt_source_on(Some("# nothing here\nTypes: deb\n")));
+}
+
+#[test]
 fn the_disk_is_asked_whether_a_folder_can_be_written() {
     let root = temp("write");
     assert!(can_write_in(&root));
@@ -517,4 +543,35 @@ fn the_mac_helper_refuses_a_zip_that_is_not_the_one_that_was_checked() {
     assert_eq!(read(old_marker).trim(), "old", "the old build runs again");
     assert!(!root.join("new.txt").exists(), "nothing of the new build was used");
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ffmpegs_unsigned_programs_pass_only_as_the_build_this_version_pins() {
+    let folder = std::env::temp_dir().join(format!("sp-install-pinned-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        let path = folder.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        (path.clone(), sha256_of(&path).unwrap())
+    };
+    let (ffmpeg, ffmpeg_sha) = write("ffmpeg.exe", b"the pinned ffmpeg");
+    let (ffprobe, ffprobe_sha) = write("FFPROBE.EXE", b"the pinned ffprobe");
+    assert!(pinned_ffmpeg(&ffmpeg, &ffmpeg_sha, &ffprobe_sha));
+    assert!(pinned_ffmpeg(&ffprobe, &ffmpeg_sha, &ffprobe_sha));
+    // Another build under the same name, one pinned under the other's name, or any other
+    // program with a pinned SHA-256: refused.
+    assert!(!pinned_ffmpeg(&ffmpeg, &ffprobe_sha, &ffprobe_sha));
+    let (other, other_sha) = write("SoftPresenter.exe", b"the pinned ffmpeg");
+    assert_eq!(other_sha, ffmpeg_sha);
+    assert!(!pinned_ffmpeg(&other, &ffmpeg_sha, &ffprobe_sha));
+    assert!(!pinned_ffmpeg(&folder.join("missing").join("ffmpeg.exe"), &ffmpeg_sha, &ffprobe_sha));
+    // Off Windows nothing is signed, so only the pinned FFmpeg gets through the whole check;
+    // with this build's real pins, the made-up one doesn't.
+    #[cfg(not(windows))]
+    {
+        assert!(windows_signature(&ffmpeg, "Esrael Natekin").is_err());
+        assert!(windows_signature(&other, "Esrael Natekin").is_err());
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }

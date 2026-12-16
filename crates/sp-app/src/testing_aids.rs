@@ -118,6 +118,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_NDI_FETCH_BY_ITSELF",
     "SOFTPRESENTER_REGION",
     "SOFTPRESENTER_UPDATES_SHOW",
+    "SOFTPRESENTER_UPDATES_AGREE",
     "SOFTPRESENTER_END_LOOK",
     "SOFTPRESENTER_KEYS_F_ROWS",
     // The screen mirroring helper's (taken out of its environment outside a test copy).

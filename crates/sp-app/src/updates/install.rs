@@ -64,6 +64,10 @@ pub enum Cant {
     NotWritable,
     /// Installed by the system's package manager (the Linux .deb): the system's updates update it.
     SystemPackage,
+    /// Installed by the Linux .deb, with SoftPresenter's apt source turned off ("Enabled: no", as
+    /// Ubuntu's release upgrade sets on other vendors' sources) or gone: the system's updates
+    /// don't bring it ([`apt_source_on`]).
+    PackageOff,
     /// Anything else that has no way to replace itself (a Linux copy built from source).
     SourceBuild,
 }
@@ -94,7 +98,55 @@ impl System {
 pub fn where_it_runs() -> Result<Place, Cant> {
     let exe = std::env::current_exe().map_err(|_| Cant::SourceBuild)?;
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
-    judge(System::now(), &exe, home.as_deref(), &can_write_in)
+    match judge(System::now(), &exe, home.as_deref(), &can_write_in) {
+        // Only a package that brings the source (its key is one of the package's files): one from
+        // before has no source to turn off.
+        Err(Cant::SystemPackage)
+            if Path::new(APT_KEYRING).exists()
+                && !apt_source_on(std::fs::read_to_string(APT_SOURCE).ok().as_deref()) =>
+        {
+            Err(Cant::PackageOff)
+        }
+        other => other,
+    }
+}
+
+/// The apt source the Linux package writes when it is installed (scripts/linux-deb-apt.sh), so
+/// that new versions come with the system's updates.
+pub const APT_SOURCE: &str = "/etc/apt/sources.list.d/softpresenter.sources";
+
+/// The key of that source, a file of the package that writes it.
+const APT_KEYRING: &str = "/usr/share/keyrings/softpresenter.gpg";
+
+/// What an administrator runs to turn SoftPresenter's updates back on, the source written again
+/// as a fresh install writes it (scripts/linux-deb-apt.sh says the same).
+pub const APT_TURN_ON: &str =
+    "sudo rm -f /etc/apt/sources.list.d/softpresenter.sources && sudo dpkg-reconfigure softpresenter";
+
+/// Whether apt takes SoftPresenter's updates, from the words of [`APT_SOURCE`] (`None`: there is
+/// no such file): one of its entries (deb822: entries apart by a blank line, a field's name in
+/// any case, `#` starting a comment) names an address and isn't turned off, as apt reads
+/// "Enabled": no, false, off, without or disable.
+pub fn apt_source_on(text: Option<&str>) -> bool {
+    let Some(text) = text else { return false };
+    let mut entries: Vec<Vec<(String, String)>> = vec![Vec::new()];
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() {
+            entries.push(Vec::new());
+        } else if !line.starts_with('#')
+            && !line.starts_with(char::is_whitespace)
+            && let Some((name, value)) = line.split_once(':')
+            && let Some(entry) = entries.last_mut()
+        {
+            entry.push((name.trim().to_ascii_lowercase(), value.trim().to_ascii_lowercase()));
+        }
+    }
+    entries.iter().any(|entry| {
+        let field = |name: &str| entry.iter().find(|(have, _)| have == name).map(|(_, value)| value.as_str());
+        field("uris").is_some_and(|uris| !uris.is_empty())
+            && !matches!(field("enabled"), Some("no" | "false" | "off" | "without" | "disable"))
+    })
 }
 
 /// The decision of [`where_it_runs`], from the program's path, the user's home folder and a way
@@ -410,17 +462,34 @@ pub fn apply_update(args: &[String]) -> std::process::ExitCode {
 /// Whether a program or library of the new version is signed as it must be: a program by
 /// `signer`, a library by `signer` or by Microsoft (WebView2's loader comes signed by Microsoft
 /// and is left so). Through WinVerifyTrust, which checks the signature and that Windows trusts
-/// it, and the signer's name read from that same check.
+/// it, and the signer's name read from that same check. FFmpeg's two programs are the one
+/// exception ([`pinned_ffmpeg`]).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_signature(file: &Path, signer: &str) -> Result<(), String> {
     let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let got = sp_winapi::authenticode_signer(file).map_err(|why| format!("{name} was refused: {why}"))?;
     let library = file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll"));
-    if got == signer || (library && got == "Microsoft Corporation") {
-        Ok(())
-    } else {
-        Err(format!("{name} is signed by {got}, not {signer}"))
+    match sp_winapi::authenticode_signer(file) {
+        Ok(got) if got == signer || (library && got == "Microsoft Corporation") => Ok(()),
+        _ if pinned_ffmpeg(file, crate::ffmpeg_fetch::FFMPEG_SHA256, crate::ffmpeg_fetch::FFPROBE_SHA256) => Ok(()),
+        Ok(got) => Err(format!("{name} is signed by {got}, not {signer}")),
+        Err(why) => Err(format!("{name} was refused: {why}")),
     }
+}
+
+/// FFmpeg's two programs (`ffmpeg.exe`, `ffprobe.exe`) are shipped unsigned, as their maker
+/// builds them: the app pins their SHA-256s, which a signature would change, so
+/// scripts/windows-sign.sh leaves them as they are. One passes when it is exactly the build the
+/// version running pins (`ffmpeg`, `ffprobe`). A new version with another FFmpeg that isn't
+/// signed is refused (and offered as its page); a new FFmpeg is signed when it is made
+/// (windows-sign.sh --include-pinned), and its new SHA-256s pinned.
+fn pinned_ffmpeg(file: &Path, ffmpeg: &str, ffprobe: &str) -> bool {
+    let name = file.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let pin = match name.as_str() {
+        "ffmpeg.exe" => ffmpeg,
+        "ffprobe.exe" => ffprobe,
+        _ => return false,
+    };
+    sha256_of(file).is_ok_and(|sha| sha.eq_ignore_ascii_case(pin))
 }
 
 /// The updater's work, given how to wait for a process and how to check a program's signature

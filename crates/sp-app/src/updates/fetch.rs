@@ -310,6 +310,12 @@ pub fn run() {
                     Some(Ready { version: job.version.clone(), zip, sha256: job.file.sha256.clone(), agreed: false });
                 crate::applog::event("update", &format!("{} is downloaded and checked", job.version));
                 super::report(Fetch::Ready { version: job.version });
+                // Testing aid: SOFTPRESENTER_UPDATES_AGREE (a test copy only) gives the yes
+                // Update When I Quit gives, so a test on a machine nobody sits at can see a real
+                // version go in at quit. Every check before and after it is the same.
+                if crate::testing_aids::set("SOFTPRESENTER_UPDATES_AGREE") {
+                    agree(true);
+                }
             }
             Err(Stop::Cancelled) => super::report(Fetch::Cancelled { version: job.version }),
             Err(Stop::Trouble(why)) => {
@@ -438,6 +444,11 @@ pub fn agree(yes: bool) {
     };
     crate::applog::event("update", &format!("{version}: {}", if yes { "to go in at quit" } else { "not to go in" }));
     super::report(if yes { Fetch::Agreed { version } } else { Fetch::Ready { version } });
+}
+
+/// The version ready that the operator said yes to, if there is one.
+pub fn agreed() -> Option<String> {
+    lock(&READY).as_ref().filter(|ready| ready.agreed).map(|ready| ready.version.clone())
 }
 
 /// Update and Restart was pressed (on the window's thread, which must not wait): the window's

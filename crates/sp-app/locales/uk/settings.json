@@ -459,6 +459,7 @@
   "settings.updates.cant.move": "Перенесіть SoftPresenter у «Програми», і він зможе оновлюватися сам.",
   "settings.updates.cant.admin": "Цю копію має оновити адміністратор.",
   "settings.updates.cant.package": "Ця копія оновлюється через оновлення системи.",
+  "settings.updates.cant.package_off": "Оновлення SoftPresenter на цьому комп’ютері вимкнено. Адміністратор може знову ввімкнути їх командою: {command}",
   "settings.updates.cant.source": "Ця копія не вміє оновлюватися сама.",
   "settings.updates.ready_ask_notice": "Оновлення готове: SoftPresenter {version}. Воно встановиться, коли ви скажете, у «Налаштування › Про програму».",
   "settings.updates.went_in": "SoftPresenter оновлено до версії {version}.",
