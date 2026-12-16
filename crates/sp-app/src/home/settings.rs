@@ -1311,6 +1311,18 @@ fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
     let mut opened = None;
     card(ui, "SoftPresenter", &version, None, |ui| {
         crate::updates::row(ui, state);
+        // The daily check, a public copy's (a development build's updater has its own times).
+        if crate::updates::DEV_VERSION.is_none() {
+            let note = t(
+                "settings.updates.daily.about",
+                "SoftPresenter looks for a newer version by itself, never while anything is on the screens. It sends only its version.",
+            );
+            row(ui, t("settings.updates.daily", "Check once a day"), note, on_off_size(ui), |ui, place| {
+                if on_off(ui, place, ui.scope_id().with("updates daily"), state.updates_daily).hint(note).clicked() {
+                    state.updates_daily = !state.updates_daily;
+                }
+            });
+        }
         // A pre-release says so under Updates, as the setup's first step does.
         if let Some((heading, about)) = crate::updates::pre_release_words(crate::updates::VERSION) {
             let updates = t("settings.about.prerelease.updates", "Check Now, above, tells you when one is out.");

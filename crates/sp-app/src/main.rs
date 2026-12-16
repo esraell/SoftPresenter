@@ -3672,6 +3672,8 @@ struct App {
     bible_jobs: Vec<(u64, String, String)>,
     /// `sp update check`s waiting for the check that is running: their job numbers.
     update_jobs: Vec<u64>,
+    /// How the last update went, read at the start, for the notices once the window is open.
+    update_outcome: Option<updates::install::Outcome>,
     /// What the window has said of fetching the videos' FFmpeg, and the videos added while it
     /// was missing (see `ffmpeg_fetch`).
     ffmpeg_fetch: ffmpeg_fetch::Told,
@@ -16380,6 +16382,8 @@ impl App {
         // FFmpeg's programs end with their players (let go without waiting, see
         // `sp_video::wait_for_players_let_go`): waited for here, briefly, so none outlives the app.
         wait_for_videos_let_go();
+        // A newer version the operator said yes to goes in once the app has gone.
+        self.install_update_at_quit();
         // All done: nothing is left for `exiting` to do.
         self.left = true;
         el.exit();
@@ -17553,6 +17557,8 @@ impl ApplicationHandler<AppEvent> for App {
             el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100)));
             return;
         }
+        // Whether anything is on the screens, for the updater; Update and Restart; the daily check.
+        self.updates_tick(el);
         // What the library's writer has written since (its stamps), and what it couldn't; once it
         // is idle, Windows is no longer told the app is saving.
         self.finish_saves();
@@ -18422,6 +18428,7 @@ fn main() -> ExitCode {
         dialogs,
         bible_jobs: Vec::new(),
         update_jobs: Vec::new(),
+        update_outcome: None,
         ffmpeg_fetch: ffmpeg_fetch::Told::default(),
         waiting: Vec::new(),
         held_audio: Vec::new(),
@@ -18594,6 +18601,7 @@ fn main() -> ExitCode {
     // The log says when the window's thread is held up, and with what.
     stall::watch();
     app.wake_for_updates();
+    app.start_updates();
     if let Err(e) = event_loop.run_app(&mut app) {
         let said = format!("The window system stopped: {e}");
         if app.opened {

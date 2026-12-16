@@ -4235,41 +4235,71 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   from Segoe UI Symbol; before, it showed as an empty box. The list of fonts no longer shows a
   Mac's private faces (names beginning with a dot).
 - **Check for Updates.** SoftPresenter › Check for Updates… on a Mac (under About, as other Mac
-  apps have it), and on every system the Updates row of Settings › About, asks once whether there
-  is a newer version: never in the background, only when asked, one check at a time (a second
-  click, or `sp update check`, joins the one running; the menu item says Checking for Updates…
-  and is greyed, and so is the row's key while the row says Checking…). The menu item opens
-  Settings › About, where the Updates row says where things stand: a sentence, a line under it,
-  and one key at the right, the row one height and the key one width whatever it says, so
-  nothing on the page moves. Before any check: "Updates are checked only when you ask." over "Not
-  checked yet", with Check Now; then "SoftPresenter 0.9.0 is the newest." over "Checked at 2:07";
-  a newer version, "SoftPresenter 0.9.1 is out." over "This copy can't update itself yet.", with
-  Open the Download Page, which opens its release page in the browser (only a page of this
-  repository's releases): nothing is downloaded or installed; a check that couldn't be made,
+  apps have it), and on every system the Updates row of Settings › About, asks whether there is
+  a newer version, one check at a time (a second click, or `sp update check`, joins the one
+  running; the menu item says Checking for Updates… and is greyed, and so is the row's key while
+  the row says Checking…). A copy from GitHub's releases also checks by itself once a day: ten
+  minutes after the screens were last cleared (at the start too), then a day after the last
+  check (an hour after one that couldn't be made), never while anything is on the screens (a
+  slide, media, an announcement, a prop, a message, the stage's message, a web page). Settings ›
+  About's "Check once a day" (On by default) turns it off; a test copy, a quiet run and a
+  development build never check by themselves. A check by itself says nothing in the notices
+  but that a newer version is out, once for each version. The menu item opens Settings › About,
+  where the Updates row says where things stand: a sentence, a line under it, and one key at
+  the right, the row one height and the key one width whatever it says, so nothing on the page
+  moves. Before any check: "This is version 0.9.0." over "Not checked yet", with Check Now; then
+  "SoftPresenter 0.9.0 is the newest." over "Checked at 2:07"; a check that couldn't be made,
   "Couldn't check: GitHub took too long to answer." over "Or get it from the download page:
   softpresenter.com.", with Try Again. A network that checks secure connections (a school's, an
   office's or a hotel's filter answering with a certificate of its own, which is never trusted)
   is told apart from no connection: "Couldn't check: this network checks secure connections and
   blocked it." over "Try another network, or get it from the download page: softpresenter.com."
-  The answer goes in the notices too. A build of the public source asks GitHub for this
-  repository's releases, pre-releases included (the app is 0.x), takes the highest version among
-  them (the Bibles' releases, tagged `bibles-N`, are passed over) and compares it with its own,
-  sending only "SoftPresenter/<version>" as who asks; it gives up after 10 seconds. A build whose
-  own updater fetches newer versions (a development build's) shows that in the same row:
-  "Downloading 0.9.1… 42%" over "23 of 54 MB. Nothing changes until it is ready.", with a thin
-  bar along the foot of the row's words and a Cancel key (after which the row and a notice say
-  "The update was cancelled. What was downloaded has been deleted."); then "0.9.1 is ready. It
-  goes in when you quit, or now." with Update and Restart (greyed, with "Something is on screen"
-  under it, while anything is); or why it couldn't ("0.9.1 couldn't be downloaded: there is no
-  internet connection.", the blocked network as above, "0.9.1 was refused: it isn't signed by
-  SoftPresenter." over "Nothing was changed."), with Try Again. The keys that bring a newer
-  version in, Update and Restart and Open the Download Page, are amber, and while the row's key
-  does something else than check (those two, and Cancel) a quiet Check Now sits under it, so
-  checking again is always in reach. An updater that only answers checks and reports nothing
-  is shown as it answered ("Downloading 0.9.1…" with no bar, or ready), with Check Now to ask
-  it again; a build whose updater fetches its own versions is never sent to the public download
-  page. A download goes on with
-  Settings closed, and a notice says "Version 0.9.1 is ready." once; the gear carries no mark.
+  An asked check's answer goes in the notices too. A build of the public source asks GitHub for
+  this repository's releases, pre-releases included (the app is 0.x), takes the highest version
+  among them (the Bibles' releases, tagged `bibles-N`, are passed over) and compares it with its
+  own, sending only "SoftPresenter/<version>" as who asks; it gives up after 10 seconds.
+  - **A copy that updates itself** (a Mac app, or a Windows program, in a folder this user can
+    write to) fetches a newer version from its release: it downloads the release's manifest,
+    checks its signature against the release key built into the app, checks that its version is
+    the release's and newer than the one running (never the same, never older), downloads this
+    system's file (at most the size the manifest says, and at most 400 MB), checks its SHA-256,
+    and checks the system's own signature on what it unpacks to (on a Mac Apple's Developer ID
+    for team Y6KYLALRVK, by codesign; on Windows every program's Authenticode signature by
+    "Esrael Natekin", through Windows). Meanwhile "Downloading 0.9.1… 42%" over "23 of 54 MB.
+    Nothing changes until it is ready.", with a thin bar along the foot of the row's words and a
+    Cancel key. Then "Update ready: SoftPresenter 0.9.1." over "It goes in only when you say
+    so.", with an amber Update When I Quit, and a notice says once "Update ready: SoftPresenter
+    0.9.1. It goes in when you say so, in Settings › About." Once said yes to: "SoftPresenter
+    0.9.1 goes in when you quit." over "Never while anything is on the screens.", with Update and
+    Restart (greyed, with "Something is on screen" under it, while anything is) and a quiet
+    Don't Update under it that takes the yes back. The app's own Quit then puts it in once the app
+    has gone (a log-off or shut-down never does); Update and Restart puts it in and starts the new
+    version, if the screens are still clear. A helper does it after the app has quit: it checks
+    the file's SHA-256 and the system's signature on the unpacked copy again, swaps it in (the old
+    one kept aside, and put back if anything fails), and the next start says "SoftPresenter was
+    updated to 0.9.1." or "The update to 0.9.1 didn't go in. Nothing was changed." Why it
+    couldn't: "0.9.1 couldn't be downloaded: there is no internet connection.", the blocked
+    network as above, "0.9.1 was refused: it isn't signed by SoftPresenter." (or "the download
+    was damaged", or "it isn't newer than the version you have") over "Nothing was changed.",
+    with Try Again. Downloads are kept in the user's caches (a test copy's data folder), never in
+    the library's folder, and deleted once put in or replaced.
+  - **A copy that can't** is offered the newer version's page: "SoftPresenter 0.9.1 is out."
+    with Open the Download Page, which opens its release page in the browser (only a page of this
+    repository's releases), over why: "Move SoftPresenter to Applications, and it can update
+    itself." (a Mac copy on its disk image, in Downloads, or run from where it was unzipped), "An
+    administrator must update this copy." (a folder this user can't write to), "This copy is
+    updated through the system's updates." (the Linux package), "This copy can't update itself."
+    (one built from source); and "This version is downloaded from its page." for a release with
+    no manifest (those before this updater).
+  - A build whose own updater fetches newer versions (a development build's) shows its own
+    states in the same row: "0.9.1 is ready. It goes in when you quit, or now." with Update and
+    Restart. An updater that only answers checks and reports nothing is shown as it answered
+    ("Downloading 0.9.1…" with no bar, or ready), with Check Now to ask it again; a build whose
+    updater fetches its own versions is never sent to the public download page.
+  - The keys that bring a newer version in (Update When I Quit, Update and Restart and Open the
+    Download Page) are amber, and while the row's key does something else than check a quiet
+    Check Now sits under it (Don't Update once the yes is given), so checking again is in reach.
+    A download goes on with Settings closed; the gear carries no mark.
 - The version a build shows (the Mac's About panel, Settings › About, the log's first line, a new
   issue's text, `sp update`, the MCP server's name) is a development build's full one,
   0.9.0-dev.15, where it has one; a release shows 0.9.0. The Mac bundle keeps the plain 0.9.0 as

@@ -748,6 +748,8 @@ pub struct HomeState {
     pub renaming_library: Option<(sp_model::Uuid, String)>,
     /// Next at the end of a song goes on to the next song in the service.
     pub continuous: bool,
+    /// The daily check for a newer version is on (Settings › About).
+    pub updates_daily: bool,
     /// The end of a song is marked on the audience screens (`end_mark`).
     pub end_mark: bool,
     /// A test pattern shown on the audience screens in place of everything else.
@@ -2555,6 +2557,7 @@ impl Default for HomeState {
             renaming_library: None,
             renaming_header: None,
             continuous: false,
+            updates_daily: true,
             end_mark: false,
             test_pattern: None,
             props: Vec::new(),
@@ -3493,6 +3496,7 @@ impl HomeState {
             .to_owned(),
 
             continuous: self.continuous,
+            updates_daily: self.updates_daily,
             end_mark: self.end_mark,
             copyright_show: self.copyright_show,
             ccli_licence: self.ccli_licence.clone(),
@@ -3560,6 +3564,7 @@ impl HomeState {
         };
 
         self.continuous = prefs.continuous;
+        self.updates_daily = prefs.updates_daily;
         self.end_mark = prefs.end_mark;
         self.copyright_show = prefs.copyright_show;
         self.ccli_licence = prefs.ccli_licence.clone();

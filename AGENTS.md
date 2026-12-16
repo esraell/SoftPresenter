@@ -142,7 +142,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_LANGUAGE=<es\|ru\|uk\|de\|en>` | Stands in for the computer's language, so a test copy starts in that language (the app's own words, and the Bible view's reading language), unless the Language setting chose one; for captures and tests. Several separated by commas (`ru,uk,en`) stand in for the computer's preferred languages, its own first (the Bibles window lists Bibles in them first) |
 | `SOFTPRESENTER_REPORTS_TEST_URL=http://127.0.0.1:<port>` | A test copy sends its anonymous reports to a server on this computer (the reports Worker run locally), as a person's own copy sends them to the project's: the one-time notice is shown, the first report goes a minute later, then one every fifteen minutes and one at quit. Honoured only together with `SOFTPRESENTER_DATA`, and only for `http://127.0.0.1` or `http://localhost`; with any other address the copy sends nowhere. `sp reports`, `reports show`, `reports on|off` drive it without a pointer; `SOFTPRESENTER_SETUP=ready` opens the setup at its Ready step, where the Reports line is (`ready-reports` with What the reports send opened) and `SOFTPRESENTER_CAPTURE_PREFERENCES=reports-sent` Settings › About with it opened |
 | `SOFTPRESENTER_REQUEST_TEST_URL=http://127.0.0.1:<port>` | A test copy's Report a Problem or Ask for Something window (Settings' Report or Request…, About's row, Integrations' last card) sends to a server on this computer (the reports Worker run locally, `POST /v1/request`) instead of saying that a test copy sends nothing. Honoured only together with `SOFTPRESENTER_DATA`, and only for `http://127.0.0.1` or `http://localhost`; with any other address the copy sends nowhere |
-| `SOFTPRESENTER_UPDATES_SHOW=<state>` | In a test copy (with `SOFTPRESENTER_DATA`), Settings › About's Updates row is shown in that state, for pictures of states no check on this computer reaches: `never`, `checking`, `newest`, `found`, `check-failed`, `check-blocked`, and those of a build whose updater fetches versions: `downloading`, `ready`, `ready-live` (something on screen), `failed`, `blocked`, `refused`, `cancelled`. Nothing is asked of the network, and Cancel and Update and Restart do nothing |
+| `SOFTPRESENTER_UPDATES_SHOW=<state>` | In a test copy (with `SOFTPRESENTER_DATA`), Settings › About's Updates row is shown in that state, for pictures of states no check on this computer reaches: `never`, `checking`, `newest`, `found`, `check-failed`, `check-blocked`; a newer version offered as its page to a copy that can't update itself: `found-move` (a Mac copy in Downloads), `found-admin`, `found-package`, `found-source`; the public updater's `public-downloading`, `public-ready`, `public-agreed`, `public-agreed-live` (something on screen), `public-refused`, `public-older`; and those of a development build's updater: `downloading`, `ready`, `ready-live` (something on screen), `failed`, `blocked`, `refused`, `cancelled`. Nothing is asked of the network, and Cancel, Update and Restart, Update When I Quit and Don't Update do nothing |
 | `SOFTPRESENTER_WEB_TEST_HOSTS=<name>=<address>[!],…` | In a test copy on Windows or Linux, the web boxes' proxy takes these names as standing for these addresses instead of asking the network (`outside.test=127.0.0.1!,rebind.test=127.0.0.1`), for the block's probe (`examples/web_probe.rs`): a name ending in `!` stands for a site on the internet although its address is on this computer; one without is a public-looking name for a local address, refused as any other. On Linux the probe's certificate is trusted for these names only. Names that are addresses or local names (`localhost`, `.local`) are left out |
 | `SOFTPRESENTER_WEB_TEST_CERTIFICATE=<file.pem>` | In a test copy on Linux, the web boxes trust this certificate for the names in `SOFTPRESENTER_WEB_TEST_HOSTS` only (the probe writes it into its data folder as `web-test-certificate.pem`) |
 | `SOFTPRESENTER_REGION=<DE>` | Stands in for the computer's region (a country's two-letter code), which decides whether anonymous reports start on or off (off in the EU, the EEA and the UK): a test copy then starts as a computer there does |
@@ -447,6 +447,21 @@ matter most:
   The zip stays beside it: the updater installs the zip. Both scripts read the identity and the
   notary key through `scripts/macos-developer-id.sh`, call the system's tools by full path, and
   refuse to run under `sh -x`, which would print the notary key's settings.
+- **Signed, then the manifest.** Before it is published, the draft's Mac zip is replaced by one
+  signed with the Developer ID and notarized (`scripts/macos-sign-notarize.sh`) and its Windows
+  zip by one whose programs are Authenticode-signed (`scripts/windows-sign.sh`), then
+  `scripts/release-manifest.sh v0.9.1` is run on the Mac that holds the release key
+  (`~/.config/softpresenter/release-signing/`, never anywhere else). It downloads the draft's
+  files, writes each one's name, size and SHA-256 with the version, signs that with the key
+  (Ed25519), checks the signature, and attaches it to the draft as `softpresenter-update.txt`
+  (it refuses to replace one already there without `--replace`). Copies of the app fetch a
+  newer version themselves only from a release with this file, signed with the key whose
+  public half is built into the app (`RELEASE_KEY` in `crates/sp-app/src/updates/manifest.rs`;
+  the script refuses any other key), and only files whose SHA-256 it lists, so a file changed
+  after the manifest (signed again, say) is refused: make the manifest last. A release without
+  one is offered as its download page, as before. `--files DIR --no-upload --out FILE` makes
+  one from a local copy to try it, and `SOFTPRESENTER_RELEASE_SIGNING_DIR` points the script at a
+  throwaway key (with `--any-key`, since it isn't the app's).
 - **A person publishes it,** by hand on the Releases page, after reading and editing the notes
   and trying the downloads. The workflow never publishes, and leaves alone a release already
   made for the tag.
