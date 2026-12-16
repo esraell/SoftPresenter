@@ -763,6 +763,14 @@ fn fell_back_to_processor(previous: &str, line: &str) -> Option<String> {
     }
 }
 
+/// Linux's chip decoder a run asked for (`hardware`) that FFmpeg went on without, and why
+/// (`fallback`, see [`fell_back_to_processor`]): the runs after ask for none (see
+/// `Direct::leave_declined_chip`). Other systems' decoders are kept.
+fn declined_chip(hardware: Option<&'static str>, fallback: Option<String>) -> Option<(&'static str, String)> {
+    let decoder = hardware.filter(|decoder| linux_decoder::DECODERS.contains(decoder))?;
+    fallback.map(|why| (decoder, why))
+}
+
 /// What the log says of how a video was decoded, a moment after its first picture came with the
 /// graphics chip's decoder asked for: on the processor, as FFmpeg has no decoder on the chip for
 /// its codec through `decoder`; on the processor, as FFmpeg said it went on without the chip
@@ -2129,6 +2137,7 @@ impl Direct {
         let going_round = std::mem::take(&mut self.going_round);
         let ended_at = self.position();
         let scale_start = self.run.as_ref().and_then(|run| run.scale_start.clone());
+        self.leave_declined_chip();
         self.run = None;
         // A seek can arrive just as the run it replaces reports a scaler failure.
         if let Some(why) = scale_start.as_deref().and_then(scale_failure) {
@@ -2588,6 +2597,24 @@ impl Direct {
         });
         self.going_round = true;
         Some(0.0)
+    }
+
+    /// Once FFmpeg has said it went on without Linux's chip decoder for this video (see
+    /// [`fell_back_to_processor`]: a chip that can't decode its codec, profile or colours), the
+    /// runs after ask for none. They decode on the processor as that run did, but with the
+    /// processor's threads ([`threads_above_1080`]), not the chip's fewer, which held a 4K video
+    /// to 2.2 times as fast as it plays and its first picture after a seek to 1.2 s on r1. Other
+    /// systems ask for their chip's decoder as before (their scaling on the chip goes with it).
+    fn leave_declined_chip(&mut self) {
+        let fallback = self.run.as_ref().and_then(|run| run.fallback.lock().ok().and_then(|said| said.clone()));
+        if let Some((decoder, why)) = declined_chip(self.hardware, fallback) {
+            self.hardware = None;
+            self.note = Some(format!(
+                "{} is started on the processor from now on, with the processor's threads: FFmpeg went on without \
+                 the graphics chip ({decoder}) and said: {why}",
+                shown_name(&self.path)
+            ));
+        }
     }
 
     fn remember_scale_failure(&mut self, why: &str) {
@@ -3918,6 +3945,29 @@ mod tests {
             let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
             let threads = args.iter().position(|arg| arg == "-threads").map(|at| args[at + 1].clone());
             assert_eq!(threads, threads_above_1080(hardware).map(|threads| threads.to_string()), "{hardware:?}");
+        }
+    }
+
+    /// Once FFmpeg has gone on without Linux's chip decoder for a video, the runs after ask for
+    /// none, and so get the processor's threads above 1080 rows, not the chip's fewer; other
+    /// systems keep asking for theirs (their scaling on the chip goes with it), and a run FFmpeg
+    /// said nothing of keeps its decoder.
+    #[test]
+    fn a_video_the_chip_declined_gets_the_processors_threads_from_its_next_run() {
+        let said = || Some("Failed setup for format cuda: hwaccel initialisation returned error.".to_owned());
+        for decoder in ["cuda", "vaapi"] {
+            let (left, why) = declined_chip(Some(decoder), said()).expect("declined");
+            assert_eq!((left, why.as_str()), (decoder, said().unwrap().as_str()));
+            assert_eq!(declined_chip(Some(decoder), None), None, "nothing said");
+        }
+        for decoder in [Some("d3d11va"), Some("videotoolbox"), None] {
+            assert_eq!(declined_chip(decoder, said()), None, "{decoder:?}");
+        }
+        // The next run asks for no decoder, and is given the processor's threads.
+        if cfg!(target_os = "linux") {
+            let processors = std::thread::available_parallelism().map_or(1, usize::from);
+            assert_eq!(threads_above_1080(None), Some(fewer_threads(processors, false)));
+            assert_eq!(threads_above_1080(Some("cuda")), Some(fewer_threads(processors, true)));
         }
     }
 
