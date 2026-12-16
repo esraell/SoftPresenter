@@ -184,5 +184,22 @@
   "remote.input.not_found": "Im Netzwerk ist gerade kein Videoeingang namens {name}.",
   "remote.input.still_looking": "Die Suche nach Videoeingängen im Netzwerk läuft noch. Versuche es gleich noch einmal.",
   "remote.input.which": "Welchen Videoeingang möchtest du hinzufügen?",
-  "remote.media.added": "{name} wurde zur Mediathek hinzugefügt."
+  "remote.media.added": "{name} wurde zur Mediathek hinzugefügt.",
+  "remote.upload.signed_out": "Melde dich erneut an, um von hier aus Bilder und Videos hinzuzufügen.",
+  "remote.upload.role": "Dieses Gerät kann keine Bilder und Videos hinzufügen.",
+  "remote.upload.no_name": "Der Name der Datei kam nicht mit.",
+  "remote.upload.not_media": "{name} ist kein Bild und kein Video, das SoftPresenter hinzufügen kann.",
+  "remote.upload.empty": "{name} ist leer.",
+  "remote.upload.no_place": "Von hier aus lassen sich keine Bilder und Videos hinzufügen: Dieser Computer hat keinen Bibliotheksordner.",
+  "remote.upload.too_big": "{name} ist {size} groß: Eine von hier gesendete Datei darf höchstens {most} groß sein.",
+  "remote.upload.one_at_a_time": "Eine Datei nach der anderen: Warte, bis die gerade gesendete angekommen ist.",
+  "remote.upload.busy": "Andere Geräte senden gerade Dateien. Versuche es gleich noch einmal.",
+  "remote.upload.no_room": "Für {name} ist auf diesem Computer kein Platz: Es blieben weniger als {keep} frei.",
+  "remote.upload.wrong_kind": "{name} ist nicht, was sein Name sagt, und wird daher nicht hinzugefügt.",
+  "remote.upload.cut_short": "{name} ist nicht vollständig angekommen. Versuche es noch einmal.",
+  "remote.upload.not_written": "{name} konnte auf diesem Computer nicht gespeichert werden.",
+  "remote.upload.stalled": "{name} kommt nicht mehr an. Versuche es noch einmal.",
+  "remote.upload.no_answer": "{name} ist angekommen, aber SoftPresenter hat es noch nicht zur Mediathek hinzugefügt.",
+  "remote.upload.already": "{name} ist schon in der Mediathek.",
+  "remote.upload.not_added": "{name} konnte nicht hinzugefügt werden: {problem}"
 }

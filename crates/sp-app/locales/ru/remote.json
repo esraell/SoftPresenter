@@ -184,5 +184,22 @@
   "remote.input.not_found": "Сейчас в сети нет видеовхода с именем {name}.",
   "remote.input.still_looking": "Поиск видеовходов в сети ещё идёт. Попробуйте снова через минуту.",
   "remote.input.which": "Какой видеовход добавить?",
-  "remote.media.added": "В медиатеку добавлено: {name}."
+  "remote.media.added": "В медиатеку добавлено: {name}.",
+  "remote.upload.signed_out": "Войдите снова, чтобы добавлять отсюда картинки и видео.",
+  "remote.upload.role": "Это устройство не может добавлять картинки и видео.",
+  "remote.upload.no_name": "Имя файла не пришло вместе с ним.",
+  "remote.upload.not_media": "Файл {name} — не картинка и не видео, которые может добавить SoftPresenter.",
+  "remote.upload.empty": "Файл {name} пуст.",
+  "remote.upload.no_place": "Отсюда нельзя добавлять картинки и видео: на этом компьютере нет папки библиотеки.",
+  "remote.upload.too_big": "Файл {name} весит {size}: файл, отправленный отсюда, может весить не больше {most}.",
+  "remote.upload.one_at_a_time": "По одному файлу: дождитесь, пока придёт тот, что отправляется сейчас.",
+  "remote.upload.busy": "Сейчас файлы отправляют другие устройства. Попробуйте снова через минуту.",
+  "remote.upload.no_room": "На этом компьютере нет места для файла {name}: свободного места осталось бы меньше {keep}.",
+  "remote.upload.wrong_kind": "Файл {name} — не то, чем его называет имя, поэтому он не добавлен.",
+  "remote.upload.cut_short": "Файл {name} пришёл не целиком. Попробуйте ещё раз.",
+  "remote.upload.not_written": "Не удалось записать файл {name} на этот компьютер.",
+  "remote.upload.stalled": "Файл {name} перестал приходить. Попробуйте ещё раз.",
+  "remote.upload.no_answer": "Файл {name} пришёл, но SoftPresenter ещё не добавил его в медиатеку.",
+  "remote.upload.already": "Файл {name} уже есть в медиатеке.",
+  "remote.upload.not_added": "Не удалось добавить файл {name}: {problem}"
 }

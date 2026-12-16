@@ -184,5 +184,22 @@
   "remote.input.not_found": "Зараз у мережі немає відеовходу з назвою {name}.",
   "remote.input.still_looking": "Пошук відеовходів у мережі ще триває. Спробуйте ще раз за мить.",
   "remote.input.which": "Який відеовхід додати?",
-  "remote.media.added": "До медіатеки додано: {name}."
+  "remote.media.added": "До медіатеки додано: {name}.",
+  "remote.upload.signed_out": "Увійдіть знову, щоб додавати звідси зображення й відео.",
+  "remote.upload.role": "Цей пристрій не може додавати зображення й відео.",
+  "remote.upload.no_name": "Назва файлу не надійшла разом із ним.",
+  "remote.upload.not_media": "Файл {name} — не зображення й не відео, які може додати SoftPresenter.",
+  "remote.upload.empty": "Файл {name} порожній.",
+  "remote.upload.no_place": "Звідси не можна додавати зображення й відео: на цьому компʼютері немає папки бібліотеки.",
+  "remote.upload.too_big": "Файл {name} має розмір {size}: файл, надісланий звідси, може мати не більше {most}.",
+  "remote.upload.one_at_a_time": "По одному файлу: зачекайте, доки надійде той, що надсилається зараз.",
+  "remote.upload.busy": "Зараз файли надсилають інші пристрої. Спробуйте ще раз за мить.",
+  "remote.upload.no_room": "На цьому компʼютері немає місця для файлу {name}: вільного місця лишилося б менше ніж {keep}.",
+  "remote.upload.wrong_kind": "Файл {name} — не те, чим його називає назва, тому його не додано.",
+  "remote.upload.cut_short": "Файл {name} надійшов не повністю. Спробуйте ще раз.",
+  "remote.upload.not_written": "Не вдалося записати файл {name} на цей компʼютер.",
+  "remote.upload.stalled": "Файл {name} перестав надходити. Спробуйте ще раз.",
+  "remote.upload.no_answer": "Файл {name} надійшов, але SoftPresenter ще не додав його до медіатеки.",
+  "remote.upload.already": "Файл {name} уже є в медіатеці.",
+  "remote.upload.not_added": "Не вдалося додати файл {name}: {problem}"
 }

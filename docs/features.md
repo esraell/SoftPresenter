@@ -3990,12 +3990,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `/`.
 - **The same commands as `sp`**: the page sends `sp`'s commands, carried out on the app's main
   thread by the same handler, and gets the same replies. Not those that reach the computer's
-  own files and folders (importing, exporting, adding media or audio, a picture or song text
-  from a file, following a folder, a Bible from a file), the services' keys and sign-ins, the
+  own files and folders (importing, exporting, adding media or audio from the computer's
+  folders, a picture or song text from a file, following a folder, a Bible from a file), the services' keys and sign-ins, the
   menu bar, putting a web page on a slide, sending a screen over NDI, or Remote Control
   itself: those are refused in words, and are done at the computer; a sub-command added later
   stays closed to pages until it is listed. Any path in what a page is sent is cut to its file
   name.
+- **Pictures and videos from the phone.** Add Media on the page opens the phone's or computer's
+  own picker; each file chosen is sent to SoftPresenter, with a tile in the media strip saying
+  how much has gone, and lands in the media bin as a file dropped on the window does. It works on
+  any computer with Remote Control on, a room's box among them, from a page signed in with the
+  password or the room's phone (not a program paired for buttons). One file at a time from a
+  device, up to 2 GB each, and never so much that less than 2 GB stays free; a file whose first
+  bytes aren't the kind its name says is refused, and the refusal says why in the app's language
+  before the file is sent. Files go into the library's Media folder, under a name not taken.
 - **NDI sources from the phone.** Add Video Input on the page lists the NDI sources on the
   network, by name, and adds the one chosen to the media bin, as the window's list does. A
   camera or capture card on the computer is added at the computer.

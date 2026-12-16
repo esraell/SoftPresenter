@@ -26,7 +26,7 @@ pub mod state;
 
 use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,14 @@ pub enum ToApp {
     },
     /// The main desk sent a state, or its link opened or closed (`room::follow`).
     Room,
+    /// A picture or video a page sent, in the Media folder now (`server::upload`): to add to the
+    /// media bin.
+    Uploaded {
+        caller: server::Caller,
+        file: PathBuf,
+        placed: bool,
+        reply: oneshot::Sender<Reply>,
+    },
 }
 
 struct ThumbRequest {
@@ -117,6 +125,12 @@ impl server::Backend for Bridge {
 
     fn room_changed(&self) {
         (self.send)(ToApp::Room);
+    }
+
+    fn media_uploaded(&self, caller: server::Caller, file: PathBuf, placed: bool) -> oneshot::Receiver<Reply> {
+        let (reply, answer) = oneshot::channel();
+        (self.send)(ToApp::Uploaded { caller, file, placed, reply });
+        answer
     }
 }
 
@@ -551,6 +565,15 @@ impl Remote {
             }
         }
         let shared = server::Shared::new(store, Box::new(bridge()))?;
+        // Pictures and videos sent from pages go into the library's Media folder, each written
+        // first in a folder of the server's own beside it (on the same disk, so it is moved).
+        shared.set_upload_place(crate::bible_store::data_dir().map(|data| server::upload::Place {
+            media: data.join("Media"),
+            uploading: data.join(".uploading"),
+            most_bytes: server::upload::MOST_BYTES,
+            keep_free: server::upload::KEEP_FREE,
+            free: crate::pack::free_space,
+        }));
         // The room's code drawn before a restart works on.
         if let Some(room) = self.room_kept.take() {
             shared.keep_room(room);
@@ -1952,6 +1975,45 @@ impl crate::App {
                 let _ = reply.send(self.audience_screens_in_use());
             }
             ToApp::Room => self.room_followed(),
+            ToApp::Uploaded { caller, file, placed, reply } => {
+                let _ = reply.send(reply_for_page(self.media_sent(&caller, &file, placed)));
+            }
+        }
+    }
+
+    /// A picture or video a page sent (`server::upload`), in the Media folder now: added to the
+    /// media bin as a file dropped on the window is, and said in the log with who sent it. One
+    /// that can't be added is taken away again when it was put there for this (`placed`), so
+    /// nothing is left in the folder that the bin doesn't show.
+    fn media_sent(&mut self, caller: &server::Caller, file: &Path, placed: bool) -> Reply {
+        let name = file.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let from = format!("{} ({}, {})", caller.name, caller.device, caller.ip);
+        match self.add_media_file(file) {
+            Ok(fresh) => {
+                let said = if fresh { "added to the media bin" } else { "in the media bin already" };
+                crate::applog::event("remote", &format!("{from} sent {name}: {said}"));
+                self.remote_bin_changed();
+                let item = self.show.media().iter().find(|item| item.path == file);
+                let data =
+                    serde_json::json!({"id": item.map(|item| item.id), "name": item.map(|item| item.name.clone())});
+                let text = if fresh {
+                    tf("remote.media.added", "Added {name} to the media bin.", &[("name", &name)])
+                } else {
+                    tf("remote.upload.already", "{name} is in the media bin already.", &[("name", &name)])
+                };
+                Reply::with(text, data)
+            }
+            Err(problem) => {
+                if placed {
+                    let _ = std::fs::remove_file(file);
+                }
+                crate::applog::problem("remote", &format!("{from} sent {name}, which couldn't be added: {problem}"));
+                Reply::failed(tf(
+                    "remote.upload.not_added",
+                    "{name} couldn't be added: {problem}",
+                    &[("name", &name), ("problem", &problem)],
+                ))
+            }
         }
     }
 

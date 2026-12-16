@@ -485,7 +485,7 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
    `/favicon.ico`, `POST /api/pair`, and the room's `/join/{code}`, `/join.js` and
    `POST /api/join`: otherwise `401` (or `303` to `/login` for `/`).
 3. **Origin** must be `https://` + that Host on `POST /api/login`, `POST /api/logout`,
-   `POST /api/join` and the WebSocket upgrade; otherwise `403`. `POST /api/pair` also takes none, as a program sends
+   `POST /api/join`, `POST /api/media/upload` and the WebSocket upgrade; otherwise `403`. `POST /api/pair` also takes none, as a program sends
    it, but refuses any other (it carries no cookie to misuse, only a code). Sign-in and pairing
    also need `Content-Type: application/json` (a plain form is `415`). Together with
    SameSite=Strict, no other site's page can use a signed-in browser.
@@ -519,6 +519,7 @@ put it in with `textContent`, never `innerHTML`.
 | `POST /api/join` | no | A phone joins the room with the code drawn at the computer ([above](#rooms-the-qr-join-and-the-room-role)) |
 | `POST /api/logout` | yes | Forget this device |
 | `GET /api/ws` | yes | The WebSocket (Origin checked) |
+| `POST /api/media/upload` | yes (Control or Room) | A picture or video into the media bin ([below](#pictures-and-videos-from-a-page)) |
 | `GET /thumb/{slide}/{version}/{look}.jpg` | yes | A slide's picture ([below](#slide-pictures)) |
 
 The page's files are in `crates/sp-app/src/remote/page/` (`index.html`, `app.js`, `style.css`,
@@ -1036,7 +1037,7 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Connections | 64 at once; 16 from one address |
 | TLS handshake | 10 s |
 | Request headers | 10 s, 16 KB, 64 headers; HTTP/1.1 only |
-| A connection (not a WebSocket) | 2 minutes |
+| A connection (not a WebSocket) | 2 minutes (one a picture or video is being sent on: an hour, and it closes when the file is in) |
 | Sign-in and pairing body | 4 KB |
 | Pages (WebSockets) | 16 at once; 4 from one device |
 | A message from a page | 64 KB (more closes the socket) |
@@ -1050,7 +1051,55 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Live preview | 10 a second at most, newest only |
 | Pairing | one open at a time; its code works once, for 2 minutes; five wrong codes close it |
 | Room | one code at a time; it works once, only while nothing is on the audience screens; one room phone, the last to join |
+| Pictures and videos sent | One at a time from a device, two at once in all; 2 GB each; refused when it would leave less than 2 GB free on the disk; 30 s without a byte, then dropped; an hour in all |
 | Devices remembered | 50, pages, programs and the room phone together; one not seen for 180 days (the room phone: 12 hours) is let in no more, and is forgotten (with its pages closed) when Remote Control is switched on, when anyone signs in and every ten minutes |
+
+## Pictures and videos from a page
+
+`POST /api/media/upload` puts one picture or video in the media bin, as a file dropped on the
+window does. Any computer with Remote Control on takes them, a room's box as any other; only a
+page signed in with the password (Control) or the room's phone (Room) may send one.
+
+    POST /api/media/upload
+    Origin: https://<host>
+    Cookie: <the device's cookie>
+    Content-Type: application/octet-stream
+    X-SP-Name: Sunday%20sky.jpg
+    Content-Length: 2483011
+
+    <the file's bytes>
+
+The body is the file as it is (no form), and `X-SP-Name` its name, percent-encoded (the page's
+`encodeURIComponent`). Only the name's last part is kept, with hidden characters and leading
+dots taken out; it is never a path. The name must end in a picture's or a video's ending
+(`jpg jpeg png gif webp bmp heic heif avif tif tiff`, `mp4 m4v mov webm mkv`), and the file's
+first bytes must be that kind: a PNG named `.jpg`, or a video named as a picture, is refused.
+The file is written to a folder of the app's own beside the library's `Media` folder, then moved
+into `Media` under a name not taken (`Sky 2.jpg` beside `Sky.jpg`; the same bytes already there
+are the file there), then added to the bin. A file not finished, refused or not added is taken
+away; what a stop leaves part way is taken away when Remote Control next starts.
+
+`POST /api/media/upload?check` with `X-SP-Size: <bytes>` and the file's first 64 bytes as the
+body asks everything but the sending: a page asks first, so a file that would be refused is
+refused before it is sent.
+
+Answers, each `{"ok", "text"}` in the app's language, as a command's reply:
+
+| Status | When |
+|---|---|
+| `200` | Added (`data`: `{"id", "name"}` of the bin item), in the bin already, or (`?check`) it would be taken |
+| `401` | No device signed in, or it was forgotten while the file came |
+| `403` | Another Origin, or a device that may not (Buttons) |
+| `405` | Not a POST |
+| `408` | 30 seconds without a byte |
+| `409` | This device is sending a file already |
+| `411` | No size, or an empty file |
+| `413` | More than 2 GB |
+| `415` | Not `application/octet-stream`, not a picture's or video's name, or not what its name says |
+| `422` | The app couldn't add it (it is taken away) |
+| `429` | Two files are coming from other devices |
+| `503` | No library folder on this computer |
+| `507` | Less than 2 GB would be left free, or it couldn't be written |
 
 ## The security model
 
@@ -1078,7 +1127,8 @@ nothing).
 | Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket and every POST; sign-in needs JSON |
 | DNS rebinding | `Host` must be the address the connection came in on |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
-| Reading or writing the computer's files through the page | No path from a request is ever served; commands that name files or folders are refused for pages by their words, and again where each would open a file, whatever words got there (a title or name is then all words; the disk is never looked at for a page); pictures are found by id |
+| Reading or writing the computer's files through the page | No path from a request is ever served; commands that name files or folders are refused for pages by their words, and again where each would open a file, whatever words got there (a title or name is then all words; the disk is never looked at for a page); pictures are found by id. The one file a page writes is a picture or video it sends ([above](#pictures-and-videos-from-a-page)): only into the library's Media folder, under the last part of its name made safe and numbered when taken (never a path, never written over), its ending one of a short list and its first bytes that kind |
+| Filling the computer's disk, or a file that isn't what it says, sent from a page | Only Control and Room may send; 2 GB a file, one at a time per device and two in all, refused when less than 2 GB would stay free (files under way counted); a file cut short, refused or not added is taken away, and what a stop left part way when Remote Control starts again. A file whose first bytes match its ending can still be a damaged one: it is read by the same readers as a file dropped on the window |
 | Reaching the computer's own web services | Pages can't put web pages on slides; and no web page on a slide (a page's, or a song pack's) can redirect, post or frame its way to plain http on this computer, only one opened at such an address itself (a test's) |
 | Sending the screens to anyone on the network | Pages can't turn on NDI output |
 | The computer's folders and user name | Absolute paths in replies and state are cut to file names; VoxLive's key is shown to pages only as `vxk_…`, and its screens without their ids (`voxlive screens`: a screen's live display address may be made of its id); Canva's switch-off steps (which name home folder places) aren't sent |
@@ -1143,12 +1193,10 @@ today.
 kind tag (`song`, `slide`, `verse`) and what to send to open it, as the window's find box ranks
 them.
 
-**7. Uploads.** `POST /api/upload?kind=media|song|bundle|bible|audio` with the file as the body
-(Origin checked; size capped per kind; streamed to a private staging folder, never to a path
-from the request), answered with a job number; progress and the result come as notices
-(entries in the `notices` list, with the job's progress). Each file goes through the
-same importer, with the same limits, as a file dropped on the window (Bible files as the Bible
-importer reads untrusted files).
+**7. More uploads.** Pictures and videos are built ([above](#pictures-and-videos-from-a-page)).
+Still to come, the same way: songs, bundles, Bibles and sound, each through the same importer,
+with the same limits, as a file dropped on the window (Bible files as the Bible importer reads
+untrusted files).
 
 **8. Undo for everything the page changes.** Every edit a page makes goes through the app's own
 Undo, app-wide (`["undo"]`, `["redo"]`, with what was undone in the reply): playlist items,

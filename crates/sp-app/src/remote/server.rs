@@ -11,7 +11,8 @@
 //! 1. Connections: at most [`MOST_CONNECTIONS`], [`MOST_FROM_ONE_ADDRESS`] from one address; the
 //!    TLS handshake must finish within [`HANDSHAKE_WITHIN`]; HTTP/1.1 only (no h2), headers within
 //!    [`HEADERS_WITHIN`] and [`MOST_HEADER_BYTES`]; a connection lasts [`LONGEST_CONNECTION`] (a
-//!    WebSocket, once upgraded, lives on its own).
+//!    WebSocket, once upgraded, lives on its own; one a page is sending a file on, signed in and
+//!    let send it, [`upload::LONGEST_SENDING`]).
 //! 2. `Host` must be the address the connection came in on, with the port (or `localhost` on
 //!    this computer): a page from another site that got its name pointed here (DNS rebinding)
 //!    is refused.
@@ -330,6 +331,11 @@ pub trait Backend: Send + Sync + 'static {
     /// The main desk sent something on `/api/room`, or its link opened or closed: what it holds
     /// is in [`Shared::follow`], for the main thread to hand to the screens.
     fn room_changed(&self) {}
+    /// A picture or video a page sent, in the Media folder now (`upload`): added to the media
+    /// bin as a file dropped on the window is, and the reply the page is given. `placed` says the
+    /// file was put there for it (not one there already with the same contents), so the app
+    /// takes it away again when it can't be added.
+    fn media_uploaded(&self, caller: Caller, file: std::path::PathBuf, placed: bool) -> oneshot::Receiver<Reply>;
 }
 
 /// One page connected, as Settings lists them.
@@ -470,6 +476,8 @@ pub struct Shared {
     /// This box's id, as a main desk is told it: made from its key's fingerprint, so it stays
     /// the same while the key does (set as the server starts).
     box_id: OnceLock<Uuid>,
+    /// The pictures and videos pages are sending, and where they go (`upload`).
+    uploads: Mutex<upload::Uploads>,
 }
 
 impl Shared {
@@ -510,6 +518,7 @@ impl Shared {
             follow: Mutex::new(crate::room::follow::Follower::default()),
             main_link: Mutex::new(None),
             box_id: OnceLock::new(),
+            uploads: Mutex::new(upload::Uploads::default()),
         }))
     }
 
@@ -1046,6 +1055,28 @@ struct Conn {
     peer: SocketAddr,
 }
 
+/// When a connection ends: [`LONGEST_CONNECTION`] after it opened, unless a request on it lets it
+/// last longer (a file being sent, `upload`). Each request on the connection carries it.
+#[derive(Clone)]
+struct Longest(Arc<Mutex<tokio::time::Instant>>);
+
+impl Longest {
+    fn new() -> Longest {
+        Longest(Arc::new(Mutex::new(tokio::time::Instant::now() + LONGEST_CONNECTION)))
+    }
+
+    fn until(&self) -> tokio::time::Instant {
+        self.0.lock().map_or_else(|_| tokio::time::Instant::now(), |until| *until)
+    }
+
+    /// Lets the connection last at least `more` from now.
+    fn at_least(&self, more: Duration) {
+        if let Ok(mut until) = self.0.lock() {
+            *until = (*until).max(tokio::time::Instant::now() + more);
+        }
+    }
+}
+
 /// A place among the connections, given back when the connection ends.
 struct Slot {
     shared: Arc<Shared>,
@@ -1118,8 +1149,11 @@ async fn serve(
             let _slot = slot;
             let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE_WITHIN, acceptor.accept(tcp)).await else { return };
             let conn = Conn { local, peer };
+            let longest = Longest::new();
+            let lets_last = longest.clone();
             let service = hyper::service::service_fn(move |mut request: Request<hyper::body::Incoming>| {
                 request.extensions_mut().insert(conn);
+                request.extensions_mut().insert(lets_last.clone());
                 tower::ServiceExt::oneshot(router.clone(), request)
             });
             let mut http = hyper::server::conn::http1::Builder::new();
@@ -1129,7 +1163,15 @@ async fn serve(
                 .max_headers(64)
                 .keep_alive(true);
             let serving = http.serve_connection(hyper_util::rt::TokioIo::new(stream), service).with_upgrades();
-            let _ = tokio::time::timeout(LONGEST_CONNECTION, serving).await;
+            let mut serving = std::pin::pin!(serving);
+            // Ends at its time, looked at again when that comes: a request may have moved it on.
+            loop {
+                match tokio::time::timeout_at(longest.until(), serving.as_mut()).await {
+                    Ok(_) => break,
+                    Err(_) if longest.until() > tokio::time::Instant::now() => {}
+                    Err(_) => break,
+                }
+            }
         });
     }
     // Every page is told Remote Control is switching off, and given a moment to hear it.
@@ -1160,6 +1202,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/join", any(join))
         .route("/api/ws", any(socket))
         .route("/api/room", any(room::link))
+        .route("/api/media/upload", any(upload::receive))
         .route("/thumb/{slide}/{version}/{file}", any(thumb))
         .fallback(not_found)
         .with_state(shared)
@@ -2921,3 +2964,4 @@ async fn take_message(
 mod room;
 #[cfg(test)]
 mod tests;
+pub mod upload;
