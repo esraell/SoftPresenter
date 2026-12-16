@@ -215,7 +215,7 @@ fn line(area: &str, message: &str) -> String {
     let english = crate::i18n::english_of(message);
     let message = plain_paths(&english);
     let since = STARTED.get().map_or(0.0, |started| started.elapsed().as_secs_f64());
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+    let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S%.3f");
     format!("{now} +{since:.1}s [{area}] {message}")
 }
 

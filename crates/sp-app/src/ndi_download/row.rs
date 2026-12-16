@@ -320,10 +320,9 @@ fn standing(download: &mut NdiDownload, found: bool) -> Row {
                 };
             }
             let today = |at: i64| {
-                chrono::DateTime::from_timestamp(at, 0)
-                    .map(|at| at.with_timezone(&chrono::Local))
-                    .filter(|at| at.date_naive() == chrono::Local::now().date_naive())
-                    .map(|at| at.format("%-I:%M").to_string())
+                crate::when::local_at(at)
+                    .filter(|at| at.date() == crate::when::now().date())
+                    .map(|at| at.strftime("%-I:%M").to_string())
             };
             let under = if let Some(at) = &download.updated_at {
                 tf("integrations.ndi.updated_at", "Updated at {time}.", &[("time", at)])
@@ -630,7 +629,7 @@ mod tests {
             assert_eq!(row(&mut bare, true).line, "NDI is installed.");
             // Checked today: when, and that nothing newer was found.
             download.checked =
-                Some(Some(Checked { at: chrono::Utc::now().timestamp(), newer: false, marks: Marks::default() }));
+                Some(Some(Checked { at: crate::when::unix_now(), newer: false, marks: Marks::default() }));
             let now = row(&mut download, true);
             assert!(
                 now.under.starts_with("Checked at ") && now.under.ends_with(". No newer NDI was found."),

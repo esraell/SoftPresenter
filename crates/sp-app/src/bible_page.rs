@@ -789,7 +789,7 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
     let bibles = page.bibles_in_use();
     let in_use: Vec<&Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
     let language = page.names_language();
-    let today = chrono::Local::now().date_naive();
+    let today = jiff::ZonedDateTime::now().date();
     let mut chosen = None;
     let mut clear = false;
     egui::ScrollArea::vertical().id_salt("bible history").auto_shrink([false, false]).show(ui, |ui| {

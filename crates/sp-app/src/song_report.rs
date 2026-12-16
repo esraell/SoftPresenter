@@ -5,7 +5,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, Months, NaiveDate, SecondsFormat};
+use jiff::ZonedDateTime;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sp_model::Uuid;
 
@@ -24,19 +25,19 @@ struct Use {
 }
 
 impl Use {
-    fn time(&self) -> Option<DateTime<chrono::FixedOffset>> {
-        DateTime::parse_from_rfc3339(&self.shown_at).ok()
+    fn time(&self) -> Option<ZonedDateTime> {
+        crate::when::read_rfc3339(&self.shown_at)
     }
 }
 
-/// How long a song's use is kept.
-const KEPT_FOR: Months = Months::new(24);
+/// How long a song's use is kept, in months.
+const KEPT_FOR: i32 = 24;
 
 #[derive(Default)]
 pub struct History {
     path: Option<PathBuf>,
     uses: Vec<Use>,
-    seen: HashSet<(NaiveDate, Uuid, String)>,
+    seen: HashSet<(Date, Uuid, String)>,
 }
 
 impl History {
@@ -44,7 +45,7 @@ impl History {
         let Some(path) = crate::bible_store::data_dir().map(|dir| dir.join("song-uses.jsonl")) else {
             return Self::default();
         };
-        Self::load(path, Local::now().date_naive()).unwrap_or_else(|error| {
+        Self::load(path, crate::when::now().date()).unwrap_or_else(|error| {
             crate::applog::problem("song report", &format!("Could not open song uses: {:?}", error.kind()));
             Self::default()
         })
@@ -55,7 +56,7 @@ impl History {
     /// which may be set years wrong as it starts. Nor are uses dropped across a gap of more than two
     /// years between them, which is a clock that jumped rather than two years of services. A line
     /// that can't be read is kept as it is, and left out of reports.
-    fn load(path: PathBuf, today: NaiveDate) -> io::Result<Self> {
+    fn load(path: PathBuf, today: Date) -> io::Result<Self> {
         let mut history = Self { path: Some(path.clone()), ..Self::default() };
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -64,23 +65,23 @@ impl History {
         };
         // Each line, with its use when it can be read. The piece after the last newline is a line
         // too when it holds something: a write cut short.
-        type Line<'a> = (&'a [u8], Option<(NaiveDate, Use)>);
+        type Line<'a> = (&'a [u8], Option<(Date, Use)>);
         let lines: Vec<Line> = bytes
             .split(|byte| *byte == b'\n')
             .filter(|line| !line.trim_ascii().is_empty())
             .map(|line| {
                 let read = serde_json::from_slice::<Use>(line).ok();
-                (line, read.and_then(|row| Some((row.time()?.date_naive(), row))))
+                (line, read.and_then(|row| Some((row.time()?.date(), row))))
             })
             .collect();
         let days = || lines.iter().filter_map(|(_, read)| read.as_ref().map(|(day, _)| *day));
         let newest = days().max().map_or(today, |newest| newest.min(today));
-        let mut cutoff = newest.checked_sub_months(KEPT_FOR).unwrap_or(NaiveDate::MIN);
+        let mut cutoff = crate::when::months_before(newest, KEPT_FOR).unwrap_or(Date::MIN);
         let (gone, still) = (days().filter(|day| *day < cutoff).max(), days().filter(|day| *day >= cutoff).min());
         if let (Some(gone), Some(still)) = (gone, still)
-            && still.checked_sub_months(KEPT_FOR).is_some_and(|two_years_before| gone < two_years_before)
+            && crate::when::months_before(still, KEPT_FOR).is_some_and(|two_years_before| gone < two_years_before)
         {
-            cutoff = NaiveDate::MIN;
+            cutoff = Date::MIN;
         }
         let mut kept = Vec::new();
         for (line, read) in lines {
@@ -100,7 +101,7 @@ impl History {
         Ok(history)
     }
 
-    fn record(&mut self, row: Use, day: NaiveDate) -> io::Result<()> {
+    fn record(&mut self, row: Use, day: Date) -> io::Result<()> {
         let key = (day, row.item, row.song.clone());
         if self.seen.contains(&key) {
             return Ok(());
@@ -126,7 +127,7 @@ impl History {
         let mut songs = HashMap::new();
         for used in &self.uses {
             let Some(time) = used.time() else { continue };
-            if range.includes(time.date_naive()) {
+            if range.includes(time.date()) {
                 // Keep the most recent details in the range, including any CCLI number added since
                 // this song's first use.
                 add_total(&mut songs, &used.song, time, Row::from(used));
@@ -173,23 +174,23 @@ impl Source {
 
 #[derive(Clone, Copy, Default)]
 pub struct Range {
-    from: Option<NaiveDate>,
-    to: Option<NaiveDate>,
+    from: Option<Date>,
+    to: Option<Date>,
 }
 
 impl Range {
-    pub fn new(from: Option<NaiveDate>, to: Option<NaiveDate>) -> Option<Self> {
+    pub fn new(from: Option<Date>, to: Option<Date>) -> Option<Self> {
         (!matches!((from, to), (Some(from), Some(to)) if from > to)).then_some(Self { from, to })
     }
 
-    fn includes(self, date: NaiveDate) -> bool {
+    fn includes(self, date: Date) -> bool {
         self.from.is_none_or(|from| date >= from) && self.to.is_none_or(|to| date <= to)
     }
 }
 
-pub fn date(typed: &str) -> Option<NaiveDate> {
-    let date = NaiveDate::parse_from_str(typed, "%Y-%m-%d").ok()?;
-    (typed.len() == 10 && date.format("%Y-%m-%d").to_string() == typed).then_some(date)
+pub fn date(typed: &str) -> Option<Date> {
+    let date = Date::strptime("%Y-%m-%d", typed).ok()?;
+    (typed.len() == 10 && date.strftime("%Y-%m-%d").to_string() == typed).then_some(date)
 }
 
 struct Options {
@@ -236,9 +237,9 @@ impl Row<'_> {
 }
 
 fn add_total<'a>(
-    totals: &mut HashMap<&'a str, (DateTime<chrono::FixedOffset>, Row<'a>)>,
+    totals: &mut HashMap<&'a str, (ZonedDateTime, Row<'a>)>,
     key: &'a str,
-    time: DateTime<chrono::FixedOffset>,
+    time: ZonedDateTime,
     mut row: Row<'a>,
 ) {
     use std::collections::hash_map::Entry;
@@ -323,9 +324,9 @@ impl App {
         if !song.slides().any(|(_, slide)| slide.has_song_words()) {
             return;
         }
-        let now = Local::now();
+        let now = crate::when::now();
         let row = Use {
-            shown_at: now.to_rfc3339_opts(SecondsFormat::Secs, false),
+            shown_at: crate::when::rfc3339_seconds(&now),
             item: source.item,
             song: source.song.clone(),
             title: song.title.clone(),
@@ -334,7 +335,7 @@ impl App {
             copyright: song.copyright.line(&song.title, state.ccli_licence.trim()),
             playlist: source.playlist.clone(),
         };
-        if let Err(error) = self.song_history.record(row, now.date_naive()) {
+        if let Err(error) = self.song_history.record(row, now.date()) {
             crate::applog::problem("song report", &format!("Could not record a song use: {:?}", error.kind()));
             state.notices.trouble(t("song_report.record_failed", "Could not record the song use."));
         }
@@ -436,6 +437,35 @@ mod tests {
                 "\"A Morning Song\",\"no CCLI number\",\"A. Writer, B. Writer\",1"
             )
         );
+    }
+
+    /// A file of song uses written before (with chrono): read as it is, left as it is, and each
+    /// use counted on the day where it was shown, whatever the offset.
+    #[test]
+    fn a_song_use_file_from_before_reads_the_same() {
+        let dir = TestDir::new("song-uses-before");
+        let path = dir.0.join("song-uses.jsonl");
+        // As the app writes each line (`record`), with the time as chrono wrote it.
+        let line = |shown_at: &str, item: u128| {
+            let used = Use { shown_at: shown_at.to_owned(), ..row("2026-11-29", item, "river", "River", "4321") };
+            serde_json::to_string(&used).unwrap() + "\n"
+        };
+        let before = [
+            line("2026-11-29T10:31:07-06:00", 1),
+            line("2026-11-29T23:59:59-06:00", 2),
+            line("2026-11-30T00:15:00+01:00", 3),
+        ]
+        .concat();
+        fs::write(&path, &before).unwrap();
+        let history = History::load(path.clone(), date("2026-12-08").unwrap()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before, "left as it was");
+        assert_eq!(history.uses.len(), 3);
+        let count = |from: &str, to: &str| {
+            let range = Range::new(date(from), date(to)).unwrap();
+            history.report(range).first().map_or(0, |row| row.count)
+        };
+        assert_eq!(count("2026-11-29", "2026-11-29"), 2, "late on the 29th in Chicago is still the 29th");
+        assert_eq!(count("2026-11-30", "2026-11-30"), 1, "just after midnight in Berlin is the 30th");
     }
 
     #[test]

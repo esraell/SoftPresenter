@@ -10737,7 +10737,7 @@ fn song_report_counts_live_playlist_items_and_reprises_only() {
     assert_eq!(uses[0]["playlist"], "Sunday");
     assert_eq!(uses[0]["authors"], "River Writer");
     assert!(uses[0]["copyright"].as_str().unwrap().contains("© 2020 River Press"));
-    assert!(chrono::DateTime::parse_from_rfc3339(uses[0]["shown_at"].as_str().unwrap()).is_ok());
+    assert!(uses[0]["shown_at"].as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
     let mut cli = run.program();
     cli.args(["songs", "report", "--csv"]);
     let (status, stdout, stderr, _) = run_to_end(cli, None, COMMAND_WITHIN);

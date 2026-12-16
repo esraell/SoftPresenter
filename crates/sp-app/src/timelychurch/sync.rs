@@ -620,12 +620,12 @@ impl Connection {
 
     /// Starts a check on a thread of its own. `in_library` are the keys of the TimelyChurch
     /// songs in the library now; `today` is the computer's date, `YYYY-MM-DD`.
-    pub fn start_check(&mut self, in_library: HashSet<String>, today: chrono::NaiveDate, now: i64) {
+    pub fn start_check(&mut self, in_library: HashSet<String>, today: jiff::civil::Date, now: i64) {
         let Some(token) = self.token.clone() else { return };
         self.checking = true;
         self.next_check = None;
-        let from = today.format("%Y-%m-%d").to_string();
-        let to = (today + chrono::Duration::days(DAYS_AHEAD)).format("%Y-%m-%d").to_string();
+        let from = today.strftime("%Y-%m-%d").to_string();
+        let to = crate::when::days_after(today, DAYS_AHEAD).strftime("%Y-%m-%d").to_string();
         // The songs already fetched and waiting to be applied, with what the list said of each
         // when they were: not fetched again unless that has moved.
         let held = self
@@ -906,7 +906,7 @@ impl Connection {
                             self.api_off = None;
                             self.next_send = None;
                         }
-                        self.settings.last_checked = Some(chrono::Utc::now().timestamp());
+                        self.settings.last_checked = Some(crate::when::unix_now());
                         for problem in &fetched.problems {
                             crate::applog::problem("timelychurch", problem);
                         }
@@ -1144,9 +1144,10 @@ pub(super) fn unread_words(why: &str, by_itself: bool) -> String {
 pub(super) fn pair_wait_words(until: Instant) -> String {
     let left = until.saturating_duration_since(Instant::now());
     // Rounded up to the minute shown, so the time said is never before the wait ends.
-    let left = chrono::Duration::from_std(left).unwrap_or_else(|_| chrono::Duration::zero());
-    let at = chrono::Local::now() + left + chrono::Duration::seconds(59);
-    let clock = at.format(crate::i18n::t("integrations.timelychurch.checked.today_format", "%-I:%M %p")).to_string();
+    let now = crate::when::now();
+    let at = now.checked_add(left.saturating_add(std::time::Duration::from_secs(59))).unwrap_or(now);
+    let clock =
+        crate::when::written(crate::i18n::t("integrations.timelychurch.checked.today_format", "%-I:%M %p"), &at);
     crate::i18n::tf(
         "integrations.timelychurch.pair_wait",
         "TimelyChurch asked SoftPresenter to wait before another pairing code is tried. Try again after {time}.",

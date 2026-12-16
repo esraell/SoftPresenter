@@ -93,7 +93,7 @@ mod freedesktop {
     pub(super) fn to_trash(path: &Path) -> Result<(), String> {
         let home = home_trash().ok_or("neither XDG_DATA_HOME nor HOME says where the Trash is")?;
         let uid = nix::unistd::getuid().as_raw();
-        let when = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let when = crate::when::now().strftime("%Y-%m-%dT%H:%M:%S").to_string();
         trash_in(path, &home, uid, &when).map_err(|failed| failed.said())
     }
 

@@ -800,8 +800,8 @@ fn sync_card(ui: &mut egui::Ui, view: &crate::canva::View, request: &mut Option<
             let (label, file) = match (&view.settings.updated_at, &view.settings.updated_file) {
                 (Some(at), Some(file)) => {
                     let format = t("integrations.canva.updated.format", "%A %-d %B, %-I:%M %p");
-                    let when = chrono::DateTime::parse_from_rfc3339(at)
-                        .map(|at| written(at.with_timezone(&chrono::Local).format(format)))
+                    let when = crate::when::read_rfc3339(at)
+                        .map(|at| crate::when::written(format, &at.with_time_zone(jiff::tz::TimeZone::system())))
                         .unwrap_or_default();
                     (tf("integrations.canva.updated.when", "Last updated {when}", &[("when", &when)]), file.as_str())
                 }
@@ -872,21 +872,19 @@ fn timelychurch_state(view: &crate::timelychurch::View) -> (Color32, String) {
 
 /// When TimelyChurch was last checked, as the card says it: the time today, else the day too.
 fn checked_words(at: i64) -> String {
-    let Some(at) = chrono::DateTime::from_timestamp(at, 0).map(|at| at.with_timezone(&chrono::Local)) else {
-        return String::new();
-    };
-    let format = if at.date_naive() == chrono::Local::now().date_naive() {
+    let Some(at) = crate::when::local_at(at) else { return String::new() };
+    let format = if at.date() == crate::when::now().date() {
         t("integrations.timelychurch.checked.today_format", "%-I:%M %p")
     } else {
         t("integrations.timelychurch.checked.day_format", "%-d %b, %-I:%M %p")
     };
-    written(at.format(format))
+    crate::when::written(format, &at)
 }
 
 /// A service's date as the card lists it.
 fn service_date(date: &str) -> String {
-    match chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-        Ok(day) => written(day.format(t("integrations.timelychurch.date_format", "%a %-d %b"))),
+    match jiff::civil::Date::strptime("%Y-%m-%d", date) {
+        Ok(day) => crate::when::written(t("integrations.timelychurch.date_format", "%a %-d %b"), day),
         Err(_) => date.to_owned(),
     }
 }
@@ -1953,15 +1951,6 @@ fn setting_control(
             None
         }
     }
-}
-
-/// A time as a table's format writes it; nothing, rather than a stop, if chrono can't read the
-/// format.
-fn written(time: impl std::fmt::Display) -> String {
-    use std::fmt::Write;
-    let mut out = String::new();
-    let _ = write!(out, "{time}");
-    out
 }
 
 /// A colour from VoxLive's "#RGB" … "#RRGGBBAA".

@@ -38,14 +38,12 @@ pub(super) fn first_time() -> bool {
 
 /// The demo church, connected and checked at seven minutes past two today.
 fn connected() -> View {
-    let today = chrono::Local::now().date_naive();
-    let checked = today
-        .and_hms_opt(14, 7, 0)
-        .and_then(|at| at.and_local_timezone(chrono::Local).single())
-        .map(|at| at.timestamp());
+    let today = crate::when::now().date();
+    let checked =
+        today.at(14, 7, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system()).ok().map(|at| at.timestamp().as_second());
     let row = |name: &str, after: i64, songs, state| ServiceRow {
         name: name.to_owned(),
-        date: Some((today + chrono::Duration::days(after)).format("%Y-%m-%d").to_string()),
+        date: Some(crate::when::days_after(today, after).strftime("%Y-%m-%d").to_string()),
         songs,
         state,
     };

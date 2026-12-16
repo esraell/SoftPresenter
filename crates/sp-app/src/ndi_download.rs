@@ -459,11 +459,11 @@ impl std::fmt::Debug for NdiDownload {
 
 /// The time of day as the card says it: "2:07".
 fn clock() -> String {
-    chrono::Local::now().format("%-I:%M").to_string()
+    crate::when::now().strftime("%-I:%M").to_string()
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    crate::when::unix_now()
 }
 
 impl NdiDownload {
@@ -1237,7 +1237,7 @@ fn install(
     };
     let mut installed = Installed {
         version: ready.version().unwrap_or("").to_owned(),
-        downloaded: chrono::Local::now().format("%Y-%m-%d").to_string(),
+        downloaded: crate::when::now().strftime("%Y-%m-%d").to_string(),
         marks: ready.marks.clone(),
         licence: licence_mark(ready.licence()),
         runtime: String::new(),

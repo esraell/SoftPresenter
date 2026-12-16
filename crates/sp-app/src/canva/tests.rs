@@ -325,11 +325,11 @@ fn a_designs_link_gives_its_id_and_the_video_a_name_volunteers_read() {
     assert_eq!(design_id(" DAFabc123 ").as_deref(), Some("DAFabc123"));
     assert_eq!(design_id("https://www.canva.com/design/a b/edit"), None);
     assert_eq!(design_id("short"), None);
-    use chrono::TimeZone;
-    let friday = chrono::Local.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).single().unwrap();
-    assert_eq!(video_name(friday), "Friday 6.00 AM - Announcements 11-20-26.mp4");
-    let evening = chrono::Local.with_ymd_and_hms(2026, 11, 22, 18, 5, 0).single().unwrap();
-    assert_eq!(video_name(evening), "Sunday 6.05 PM - Announcements 11-22-26.mp4");
+    let local = |day, hour, minute| {
+        jiff::civil::date(2026, 11, day).at(hour, minute, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap()
+    };
+    assert_eq!(video_name(&local(20, 6, 0)), "Friday 6.00 AM - Announcements 11-20-26.mp4");
+    assert_eq!(video_name(&local(22, 18, 5)), "Sunday 6.05 PM - Announcements 11-22-26.mp4");
 }
 
 #[test]

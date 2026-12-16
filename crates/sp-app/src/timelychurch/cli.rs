@@ -105,9 +105,9 @@ impl crate::App {
         if let Some(address) = connection.testing_address() {
             text.push_str(&format!(", asking {address}"));
         }
-        let checked = settings.last_checked.and_then(|at| chrono::DateTime::from_timestamp(at, 0));
+        let checked = settings.last_checked.and_then(crate::when::local_at);
         if let Some(at) = checked {
-            text.push_str(&format!(", last checked {}", at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")));
+            text.push_str(&format!(", last checked {}", at.strftime("%Y-%m-%d %H:%M:%S")));
         }
         if connection.checking() {
             text.push_str(", checking now");

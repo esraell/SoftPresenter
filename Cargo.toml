@@ -31,8 +31,9 @@ winit = "=0.30.13"
 egui = { version = "=0.37.0", features = ["default_fonts"] }
 egui-wgpu = "=0.37.0"
 egui-winit = "=0.37.0"
-# The time on stage screens, in the computer's own time zone.
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Dates and times in the computer's own time zone: the stage clock, the log, saved times. The
+# system's time zone database where there is one; on Windows its own copy, built in.
+jiff = "1.1"
 # Playing audio files: walk-in music and other tracks.
 rodio = { version = "0.21", default-features = false, features = ["playback", "mp3", "wav", "flac", "mp4", "vorbis", "symphonia-aiff"] }
 # The system's own window for choosing files to add, and its questions. On Windows the questions

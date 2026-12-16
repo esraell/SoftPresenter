@@ -16,7 +16,7 @@ use sp_model::{ClockFormat, ClockHours};
 /// A time of day and the computer's choice of 12- or 24-hour time for linked clocks.
 #[derive(Clone, Copy, Debug)]
 pub struct Reading {
-    pub time: chrono::NaiveTime,
+    pub time: jiff::civil::Time,
     pub twelve: bool,
 }
 
@@ -28,11 +28,11 @@ impl Default for Reading {
 
 impl Reading {
     pub fn now(twelve: bool) -> Self {
-        Self { time: chrono::Local::now().time(), twelve }
+        Self { time: jiff::ZonedDateTime::now().time(), twelve }
     }
 
     pub fn sample(twelve: bool) -> Self {
-        Self { time: chrono::NaiveTime::from_hms_opt(22, 42, 15).expect("sample time"), twelve }
+        Self { time: jiff::civil::time(22, 42, 15, 0), twelve }
     }
 
     pub fn text(self, format: Option<ClockFormat>) -> String {
@@ -43,7 +43,7 @@ impl Reading {
             (false, false) => "%H:%M",
             (false, true) => "%H:%M:%S",
         };
-        self.time.format(pattern).to_string()
+        self.time.strftime(pattern).to_string()
     }
 }
 

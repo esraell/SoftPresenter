@@ -906,8 +906,8 @@ pub fn looks_like_video(path: &Path) -> Result<u64, String> {
 
 /// The video's name, which volunteers read: the weekday and time first ("Friday 6.00 AM -
 /// Announcements 11-20-26.mp4"; a colon can't be in a Mac file's name).
-pub fn video_name(now: chrono::DateTime<chrono::Local>) -> String {
-    format!("{} - Announcements {}.mp4", now.format("%A %-I.%M %p"), now.format("%m-%d-%y"))
+pub fn video_name(now: &jiff::ZonedDateTime) -> String {
+    format!("{} - Announcements {}.mp4", now.strftime("%A %-I.%M %p"), crate::when::written("%m-%d-%y", now))
 }
 
 /// Puts the checked download in the folder under its name (another name if one is there),
@@ -1104,7 +1104,7 @@ fn sync_steps(job: &mut SyncJob) -> Result<Synced, Failure> {
             return Err(failure);
         }
     };
-    let name = video_name(chrono::Local::now());
+    let name = video_name(&jiff::ZonedDateTime::now());
     let path = put_in_place(&staging, &job.places.folder, &name).map_err(|why| {
         let _ = std::fs::remove_file(&staging);
         other(why)
@@ -1737,7 +1737,7 @@ pub struct Client {
     pub old_here: bool,
     pub old_jobs: Vec<OldJob>,
     /// The last thing that went wrong, or was done, in words, and when.
-    pub said: Option<(String, bool, chrono::DateTime<chrono::Local>)>,
+    pub said: Option<(String, bool, jiff::ZonedDateTime)>,
     /// A sync asked for before the kept sign-in was read: it starts once it has been.
     sync_waiting: bool,
     read_generation: u64,
@@ -1851,7 +1851,7 @@ impl Client {
         } else {
             crate::applog::problem("canva", &words);
         }
-        self.said = Some((words, good, chrono::Local::now()));
+        self.said = Some((words, good, jiff::ZonedDateTime::now()));
         self.version += 1;
     }
 
@@ -2215,7 +2215,7 @@ impl Client {
                         Ok(synced) => {
                             self.signed_in_again();
                             let name = crate::file_name(&synced.path);
-                            self.settings.updated_at = Some(chrono::Local::now().to_rfc3339());
+                            self.settings.updated_at = Some(crate::when::rfc3339(&jiff::ZonedDateTime::now()));
                             self.settings.updated_file = Some(name.clone());
                             // Only the videos it made are ever deleted from its folder.
                             let folder = self.places.folder.clone();

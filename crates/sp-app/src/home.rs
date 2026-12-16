@@ -2073,12 +2073,12 @@ impl BiblePage {
 
     /// Notes a passage that has just gone on screen, at the top of the history. One already
     /// there moves up; the same passage again (its next verse, say) changes nothing.
-    pub fn note_shown(&mut self, passage: &str, numbering: Option<sp_bible::Numbering>, at: chrono::NaiveDateTime) {
+    pub fn note_shown(&mut self, passage: &str, numbering: Option<sp_bible::Numbering>, at: jiff::civil::DateTime) {
         if passage.is_empty() || self.history.first().is_some_and(|newest| newest.passage == passage) {
             return;
         }
         self.history.retain(|entry| entry.passage != passage);
-        let at = at.format("%Y-%m-%dT%H:%M:%S").to_string();
+        let at = at.strftime("%Y-%m-%dT%H:%M:%S").to_string();
         let numbering = numbering.map(|numbering| numbering.name().to_owned());
         self.history.insert(0, crate::service::HistoryEntry { passage: passage.to_owned(), at, numbering });
         self.history.truncate(HISTORY_LENGTH);
@@ -11290,11 +11290,10 @@ const HISTORY_LENGTH: usize = 100;
 
 /// When a passage in the history was on screen: the time for today ("10:42 AM"), the day
 /// before that ("Sun 17 Nov").
-pub(crate) fn history_when(at: &str, today: chrono::NaiveDate) -> String {
-    match chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%dT%H:%M:%S") {
-        Ok(at) if at.date() == today => at.format("%-I:%M %p").to_string(),
+pub(crate) fn history_when(at: &str, today: jiff::civil::Date) -> String {
+    match jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", at) {
+        Ok(at) if at.date() == today => at.strftime("%-I:%M %p").to_string(),
         Ok(at) => {
-            use chrono::Datelike;
             let day = at.day().to_string();
             tf(
                 "bible.when.day",
@@ -11307,20 +11306,20 @@ pub(crate) fn history_when(at: &str, today: chrono::NaiveDate) -> String {
 }
 
 /// A day of the week in short, as the history writes it ("Tue").
-fn weekday_short(day: chrono::Weekday) -> &'static str {
+fn weekday_short(day: jiff::civil::Weekday) -> &'static str {
     match day {
-        chrono::Weekday::Mon => t("bible.day.mon", "Mon"),
-        chrono::Weekday::Tue => t("bible.day.tue", "Tue"),
-        chrono::Weekday::Wed => t("bible.day.wed", "Wed"),
-        chrono::Weekday::Thu => t("bible.day.thu", "Thu"),
-        chrono::Weekday::Fri => t("bible.day.fri", "Fri"),
-        chrono::Weekday::Sat => t("bible.day.sat", "Sat"),
-        chrono::Weekday::Sun => t("bible.day.sun", "Sun"),
+        jiff::civil::Weekday::Monday => t("bible.day.mon", "Mon"),
+        jiff::civil::Weekday::Tuesday => t("bible.day.tue", "Tue"),
+        jiff::civil::Weekday::Wednesday => t("bible.day.wed", "Wed"),
+        jiff::civil::Weekday::Thursday => t("bible.day.thu", "Thu"),
+        jiff::civil::Weekday::Friday => t("bible.day.fri", "Fri"),
+        jiff::civil::Weekday::Saturday => t("bible.day.sat", "Sat"),
+        jiff::civil::Weekday::Sunday => t("bible.day.sun", "Sun"),
     }
 }
 
 /// A month in short (1 is January), as the history writes it ("Nov").
-fn month_short(month: u32) -> &'static str {
+fn month_short(month: i8) -> &'static str {
     match month {
         1 => t("bible.month.jan", "Jan"),
         2 => t("bible.month.feb", "Feb"),
@@ -12137,7 +12136,7 @@ mod tests {
 
     #[test]
     fn the_history_keeps_each_passage_once_newest_first() {
-        let at = |h: u32| chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap().and_hms_opt(h, 0, 0).unwrap();
+        let at = |h: i8| jiff::civil::date(2026, 11, 19).at(h, 0, 0, 0);
         let mut page = BiblePage::default();
         page.note_shown("John 3:16", None, at(9));
         page.note_shown("John 3:16", None, at(10));
@@ -12151,7 +12150,7 @@ mod tests {
             page.note_shown(&format!("Psalm {n}"), None, at(13));
         }
         assert_eq!(page.history.len(), HISTORY_LENGTH);
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
+        let today = jiff::civil::date(2026, 11, 19);
         assert_eq!(history_when("2026-11-19T10:42:05", today), "10:42 AM");
         assert_eq!(history_when("2026-11-17T09:30:00", today), "Tue 17 Nov");
     }
@@ -19407,7 +19406,7 @@ mod tests {
         state.bible.slots = Some([2, 3]);
         english_only(&mut state);
         state.bible.side = BibleSide::History;
-        let at = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap().and_hms_opt(9, 0, 0).unwrap();
+        let at = jiff::civil::date(2026, 11, 19).at(9, 0, 0, 0);
         state.bible.note_shown("John 3:16", None, at);
         frame_then_app(&ctx, &mut show, &mut state, vec![], 0.0);
         let commands = click_id(&ctx, &mut show, &mut state, egui::Id::unique(("bible history row", 0usize)), 0.2);

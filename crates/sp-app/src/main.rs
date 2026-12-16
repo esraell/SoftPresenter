@@ -131,6 +131,7 @@ mod video_wait;
 mod voxlive;
 mod web_notices;
 mod whats_new;
+mod when;
 mod whole_file;
 mod window_plan;
 mod writer;
@@ -3655,7 +3656,7 @@ struct App {
     dropped: Vec<PathBuf>,
     drop_pointer: Option<egui::Pos2>,
     /// When the first file of the drop waiting came, and the time of day then (for the log).
-    drop_came: Option<(Instant, chrono::DateTime<chrono::Local>)>,
+    drop_came: Option<(Instant, jiff::ZonedDateTime)>,
     /// The file window or question open, if any, and what it is for (see `dialogs`).
     dialogs: dialogs::Dialogs<dialogs::For>,
     /// Bible downloads started from the command line: each job's number, the Bible's id and name.
@@ -4579,7 +4580,7 @@ impl App {
             // The passage asked for, as it is kept, not the chapter its slides were made from.
             let bible = &mut running.home_state.bible;
             let (passage, numbering) = bible.passage_held(at.presentation, &title);
-            bible.note_shown(&passage, numbering, chrono::Local::now().naive_local());
+            bible.note_shown(&passage, numbering, jiff::ZonedDateTime::now().datetime());
         }
         if self.show.live() != live_before
             && let Some((_, slide)) = self.show.live_slide()
@@ -7881,7 +7882,7 @@ impl App {
                 .running
                 .as_ref()
                 .and_then(|running| file_drop_pointer(&running.home_window, &running.egui_ctx, &running.file_drops));
-            self.drop_came = Some((Instant::now(), chrono::Local::now()));
+            self.drop_came = Some((Instant::now(), jiff::ZonedDateTime::now()));
             if let Some(waker) = &self.waker {
                 let _ = waker.send_event(AppEvent::FilesDropped);
             }
@@ -7900,7 +7901,7 @@ impl App {
         let paths = std::mem::take(&mut self.dropped);
         let pointer = self.drop_pointer.take();
         if let Some((came, at)) = self.drop_came.take() {
-            applog::event("drop", &format!("received {} files at {}", paths.len(), at.format("%H:%M:%S%.3f")));
+            applog::event("drop", &format!("received {} files at {}", paths.len(), at.strftime("%H:%M:%S%.3f")));
             applog::event("drop", &format!("taken in after {} ms ({how})", came.elapsed().as_millis()));
         }
         // On a Mac, a file the system won't let the app open (one dragged out of another
@@ -10118,7 +10119,7 @@ impl App {
     /// library's writer has finished, for a song it held back only then.
     fn keep_held_aside(&mut self) {
         let Some(folder) = bible_store::data_dir().map(|dir| dir.join("Not saved")) else { return };
-        let when = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
+        let when = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S");
         let plain = pack::safe_file_name;
         for index in self.held_songs.clone() {
             if self.kept_aside.0.contains(&index) {
@@ -17745,7 +17746,7 @@ fn keep_in_not_saved(name: &str, ending: &str, bytes: &[u8]) -> std::io::Result<
         .map(|dir| dir.join("Not saved"))
         .ok_or_else(|| std::io::Error::other("no library folder"))?;
     std::fs::create_dir_all(&folder)?;
-    let when = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
+    let when = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S");
     let base = format!("{} {when}", pack::safe_file_name(name));
     for n in 1..=99 {
         let more = if n == 1 { String::new() } else { format!(" {n}") };
@@ -17894,7 +17895,7 @@ fn main() -> ExitCode {
     };
     // When the hold was taken, by the clock too, for the log once it is open: a start turned away
     // meanwhile says so in this copy's log, with its own time (`one_copy::held_words`).
-    let held_at = (Instant::now(), chrono::Local::now());
+    let held_at = (Instant::now(), jiff::ZonedDateTime::now());
     start_steps::mark("folder held");
     // On a Mac the library moves to Documents, once. Not for a list of the displays, which isn't
     // held and may run beside the copy running.
@@ -17932,7 +17933,7 @@ fn main() -> ExitCode {
     let _last_run = (!options.list_displays).then(applog::last_run::begin);
     start_steps::mark("log opened");
     if hold.is_some() {
-        applog::event("start", &one_copy::held_words(held_at.1, held_at.0.elapsed()));
+        applog::event("start", &one_copy::held_words(&held_at.1, held_at.0.elapsed()));
     }
     if let Some(said) = &one_copy_said {
         applog::event("start", said);

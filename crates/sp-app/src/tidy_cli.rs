@@ -250,7 +250,7 @@ impl crate::App {
     /// folder the copies go in, if any are made.
     fn apply_tidy(&mut self, looked: &mut [Looked]) -> Result<Option<PathBuf>, String> {
         let folder = crate::bible_store::data_dir().ok_or("Could not find the library folder.")?;
-        let backup = backup_folder(&folder, &chrono::Local::now().format("%Y-%m-%d").to_string());
+        let backup = backup_folder(&folder, &crate::when::now().strftime("%Y-%m-%d").to_string());
         let mut made_backup = false;
         let mut changed = Vec::new();
         for one in looked.iter_mut().filter(|one| one.changes()) {

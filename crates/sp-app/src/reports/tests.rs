@@ -32,7 +32,7 @@ fn folder(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "sp-reports-{name}-{}-{}",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        jiff::Timestamp::now().as_nanosecond()
     ));
     std::fs::create_dir_all(&path).unwrap();
     path

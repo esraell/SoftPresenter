@@ -551,7 +551,7 @@ impl Notices {
         if text.is_empty() {
             return;
         }
-        let time = chrono::Utc::now().timestamp();
+        let time = crate::when::unix_now();
         self.said += 1;
         self.last_said = Some(text.clone());
         if deduplicate
@@ -692,9 +692,9 @@ pub fn unreachable_try_again(service: &str) -> String {
 /// When a notice was said, for the list: hours and minutes on the window's clock (12-hour or
 /// 24-hour as the computer is set).
 pub fn time_of_day(time: i64, form: &crate::clock::TimeForm) -> String {
-    use chrono::{TimeZone, Timelike};
-    let Some(local) = chrono::Local.timestamp_opt(time, 0).single() else { return String::new() };
-    form.hours_minutes(local.hour(), local.minute())
+    let Some(local) = crate::when::local_at(time) else { return String::new() };
+    let [hour, minute, _] = crate::when::hms(local.time());
+    form.hours_minutes(hour, minute)
 }
 
 /// Why a file couldn't be written, for the end of a notice: the usual reasons in plain words in
@@ -1575,8 +1575,12 @@ mod tests {
 
     #[test]
     fn the_time_is_hours_and_minutes_on_the_window_clock() {
-        use chrono::TimeZone;
-        let time = chrono::Local.with_ymd_and_hms(2026, 11, 22, 15, 4, 0).unwrap().timestamp();
+        let time = jiff::civil::date(2026, 11, 22)
+            .at(15, 4, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap()
+            .timestamp()
+            .as_second();
         let mut form = crate::clock::TimeForm::default();
         assert_eq!(time_of_day(time, &form), "15:04");
         form.twelve = true;

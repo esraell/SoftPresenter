@@ -1000,10 +1000,10 @@ fn staged() -> Option<&'static (Status, bool)> {
 /// The row's state a testing aid's word names, and whether something is on screen in it.
 fn stage(word: &str) -> Option<(Status, bool)> {
     // 2:07 in the afternoon of the day this was written, wherever the computer is.
-    let at = {
-        use chrono::TimeZone;
-        chrono::Local.with_ymd_and_hms(2026, 11, 28, 14, 7, 0).single().map_or(0, |time| time.timestamp())
-    };
+    let at = jiff::civil::date(2026, 11, 28)
+        .at(14, 7, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .map_or(0, |time| time.timestamp().as_second());
     let newer = "0.9.1".to_owned();
     let found = |found: Found| Status { last: Some((found, at)), ..Status::default() };
     let fetch = |fetch: Fetch| Status { fetch: Some(fetch), ..Status::default() };
@@ -1048,7 +1048,7 @@ pub fn start(done: impl FnOnce() + Send + 'static) -> bool {
     }
     let spawned = std::thread::Builder::new().name("check for updates".to_owned()).spawn(move || {
         let found = CHECKS.run(ask_github);
-        CHECKS.finish(found, chrono::Utc::now().timestamp());
+        CHECKS.finish(found, crate::when::unix_now());
         done();
     });
     if let Err(error) = spawned {
@@ -1058,7 +1058,7 @@ pub fn start(done: impl FnOnce() + Send + 'static) -> bool {
                 "it could not be started ({error})",
                 &[("error", &error.to_string())],
             )),
-            chrono::Utc::now().timestamp(),
+            crate::when::unix_now(),
         );
     }
     true
@@ -1562,8 +1562,8 @@ mod tests {
 
     /// 2:07 in the afternoon, on this computer.
     fn at_2_07() -> i64 {
-        use chrono::TimeZone;
-        chrono::Local.with_ymd_and_hms(2026, 11, 28, 14, 7, 0).single().expect("a time").timestamp()
+        let local = jiff::civil::date(2026, 11, 28).at(14, 7, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system());
+        local.expect("a time").timestamp().as_second()
     }
 
     const PUBLIC: Build = Build { fetches: false, waits: false, keys: false, cancelling: false };

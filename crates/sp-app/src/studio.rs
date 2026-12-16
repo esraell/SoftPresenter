@@ -1477,7 +1477,7 @@ fn paint_running_timer(ui: &egui::Ui, room: Rect, timer: &Timer, time: &str) -> 
 /// and STAGE keys, Quick Help's ? and Settings. Every piece is 32 points tall on one line.
 /// Nothing in the bar moves when pressed: a key here dims slightly instead.
 pub fn toolbar(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>) {
-    toolbar_at(ui, show, state, commands, chrono::Local::now().time());
+    toolbar_at(ui, show, state, commands, crate::when::now().time());
 }
 
 fn toolbar_at(
@@ -1485,7 +1485,7 @@ fn toolbar_at(
     show: &Show,
     state: &mut HomeState,
     commands: &mut Vec<Command>,
-    now: chrono::NaiveTime,
+    now: jiff::civil::Time,
 ) {
     let panel = egui::Panel::top("toolbar").resizable(false).show_separator_line(false).exact_size(TOP_BAR);
     panel.frame(Frame::new().fill(BG)).show(ui, |ui| {
@@ -1679,8 +1679,7 @@ fn toolbar_at(
         // has it). Its window is as wide as its widest time (two figures for the hour), so
         // nothing moves as time passes. It is drawn again when the next second starts, and for
         // nothing else on its account.
-        let (hour, minute, second) =
-            (chrono::Timelike::hour(&now), chrono::Timelike::minute(&now), chrono::Timelike::second(&now));
+        let [hour, minute, second] = crate::when::hms(now);
         let font = fixed(14.0);
         let figures = spaced(ui, &form.figures(hour, minute, second), font.clone(), TEXT, 0.6);
         let figures_wide = spaced(ui, &form.figures(0, 0, 0).replace('1', "0"), font.clone(), TEXT, 0.6)
@@ -1699,7 +1698,7 @@ fn toolbar_at(
         // It takes no click; pointed at with Quick Help on, it says what it is.
         ui.interact(clock, egui::Id::unique("top bar clock"), Sense::hover())
             .status(t("quickhelp.topbar.clock", "The time of day on this computer."));
-        let into_second = u64::from(chrono::Timelike::nanosecond(&now) % 1_000_000_000);
+        let into_second = u64::from(now.subsec_nanosecond().unsigned_abs());
         ui.ctx().request_repaint_after(std::time::Duration::from_nanos(1_000_000_000 - into_second));
 
         // The search takes the room between the views and the clock, up to its full width. As
@@ -1738,7 +1737,7 @@ fn toolbar_at(
             let several = running.next().is_some();
             let right = clock.min.x - 10.0;
             let timer_now = Instant::now();
-            let seconds_into_day = chrono::Timelike::num_seconds_from_midnight(&now);
+            let seconds_into_day = crate::when::seconds_into_day(now);
             let into_day = Duration::new(u64::from(seconds_into_day), into_second as u32);
             let (shown, kept) = top_bar_timer(&state.timers, state.top_timer, || {
                 if !several {
@@ -13043,7 +13042,7 @@ pub mod tests {
         };
         let mut commands = Vec::new();
         // Keep the wall clock away from the next second while egui's animation time advances.
-        let now = chrono::NaiveTime::from_hms_opt(12, 0, 0).expect("test clock time");
+        let now = jiff::civil::time(12, 0, 0, 0);
         let output = ctx.run_ui(raw, |ui| toolbar_at(ui, show, state, &mut commands, now));
         let again = drawn_again_in(&output);
         output.drop_without_applying_deltas();

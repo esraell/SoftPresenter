@@ -26,18 +26,9 @@ fn ago(seconds: u64) -> String {
 /// The date of a time in seconds since 1970, in the computer's own time zone, in the language's
 /// way of writing it (a format from its table).
 fn day(seconds: u64) -> String {
-    chrono::DateTime::from_timestamp(seconds as i64, 0)
-        .map(|at| written(at.with_timezone(&chrono::Local).format(t("remote.day.format", "%-d %b %Y"))))
+    crate::when::local_at(seconds as i64)
+        .map(|at| crate::when::written(t("remote.day.format", "%-d %b %Y"), &at))
         .unwrap_or_default()
-}
-
-/// A time as a table's format writes it; nothing, rather than a stop, if chrono can't read the
-/// format.
-fn written(time: impl std::fmt::Display) -> String {
-    use std::fmt::Write;
-    let mut out = String::new();
-    let _ = write!(out, "{time}");
-    out
 }
 
 /// How wide a password field is, and the port's.

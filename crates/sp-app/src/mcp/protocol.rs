@@ -209,8 +209,8 @@ fn seconds() -> u64 {
 
 /// A time as ISO 8601, for a task.
 fn iso(seconds: u64) -> String {
-    chrono::DateTime::from_timestamp(seconds as i64, 0)
-        .map(|at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    jiff::Timestamp::from_second(seconds as i64)
+        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_default()
 }
 

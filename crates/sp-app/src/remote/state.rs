@@ -622,16 +622,14 @@ impl crate::App {
 
     /// Each timer's state, with the app's local clock offset for a running time-of-day countdown.
     fn remote_timers(&self) -> Value {
-        use chrono::Timelike;
-
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return json!([]) };
         let clock = self.remote.clock;
         let now = Instant::now();
-        let local = chrono::Local::now();
-        let day = local.num_seconds_from_midnight();
+        let local = crate::when::now();
+        let day = crate::when::seconds_into_day(local.time());
         // The remote clock is monotonic. Allow for wall-clock adjustments since it was set.
-        let adjustment = (local.timestamp_millis() - clock.ms(now) as i64 + 500).div_euclid(1000);
-        let local_offset = i64::from(local.offset().local_minus_utc()) + adjustment;
+        let adjustment = (local.timestamp().as_millisecond() - clock.ms(now) as i64 + 500).div_euclid(1000);
+        let local_offset = i64::from(local.offset().seconds()) + adjustment;
         let form = state.clock.known();
         let timers: Vec<Value> = state
             .timers

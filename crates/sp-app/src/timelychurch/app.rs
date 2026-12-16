@@ -46,11 +46,11 @@ fn save_baseline(origin: &mut ServiceOrigin, fingerprint: String) {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    crate::when::unix_now()
 }
 
-fn today() -> chrono::NaiveDate {
-    chrono::Local::now().date_naive()
+fn today() -> jiff::civil::Date {
+    crate::when::now().date()
 }
 
 /// What applying a check did, for the notices.
@@ -532,7 +532,7 @@ impl crate::App {
             return;
         };
         let Some(origin) = front.origin.as_ref().filter(|o| o.source == super::SOURCE && !o.removed) else { return };
-        let today = today().format("%Y-%m-%d").to_string();
+        let today = today().strftime("%Y-%m-%d").to_string();
         if mark.source != super::SOURCE
             || running.home_state.song_keys.get(live.presentation).map(String::as_str) != Some(key)
             || origin.date.as_deref().is_some_and(|date| date != today)
@@ -550,7 +550,7 @@ impl crate::App {
         let used = SongUse {
             song_id: song.clone(),
             arrangement_id: arrangement,
-            used_at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+            used_at: crate::when::rfc3339_seconds(&crate::when::now()),
             service_id: Some(service),
             service_type: Some(kind),
             key,

@@ -1220,8 +1220,7 @@ impl crate::App {
             .iter()
             .map(|page| {
                 let since = page.since.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let at = chrono::DateTime::from_timestamp(since as i64, 0)
-                    .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string());
+                let at = crate::when::local_at(since as i64).map(|at| at.strftime("%H:%M").to_string());
                 let name = if page.name.is_empty() { &page.device } else { &page.name };
                 let mut line = format!("  page {}: {name} ({})", page.id, page.ip);
                 if let Some(at) = at {
