@@ -7152,12 +7152,18 @@ impl Output {
                     .is_some_and(|over| self.over_holds(over, &frame));
                 if self.targets[index].fade.is_some() && !holds {
                     let fresh = self.scene_for(id, &frame, w, h);
+                    // On a display's planes, a video that comes in a dissolve goes onto its own
+                    // plane at once, under the two pictures of the fade, kept.
+                    #[cfg(target_os = "linux")]
+                    let over = self.video_comes_on_plane(index, &frame);
+                    #[cfg(not(target_os = "linux"))]
+                    let over = None;
                     if let Some(fade) = self.targets[index].fade.as_mut() {
                         // A video came after the fade began (the sides are cached whole only
                         // while nothing moves): it draws both slides again at each step, as
                         // before.
                         fade.cache = None;
-                        fade.over = None;
+                        fade.over = over;
                         fade.to = fresh;
                     }
                 }
