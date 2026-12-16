@@ -995,6 +995,8 @@ enum AppEvent {
     UpdateStepped,
     /// A fetch of the videos' FFmpeg began or ended (see `ffmpeg_fetch`).
     FfmpegFetch,
+    /// NDI that the app fetched by itself was downloaded or installed (see `ndi_download`).
+    NdiFetch,
     /// The system says the displays changed (macOS: a display plugged in or out, the main one
     /// changed, a size or the arrangement changed). Only macOS sends it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1038,6 +1040,7 @@ impl AppEvent {
             AppEvent::UpdateChecked => "UpdateChecked",
             AppEvent::UpdateStepped => "UpdateStepped",
             AppEvent::FfmpegFetch => "FfmpegFetch",
+            AppEvent::NdiFetch => "NdiFetch",
             AppEvent::DisplaysChanged => "DisplaysChanged",
             AppEvent::Dialog(_) => "Dialog",
             AppEvent::FilesDropped => "FilesDropped",
@@ -3816,6 +3819,9 @@ struct App {
     web_traced: Option<Instant>,
     /// The NDI sources slides on screen or being edited show: finding and receiving them.
     ndi: ndi_in::Inputs,
+    /// Whether an NDI source (not this computer's own cameras) is wanted on screen, as the last
+    /// look at the sources found: NDI not installed is then fetched by itself where it can be.
+    ndi_wanted: bool,
     ndi_network: ndi_network::Check,
     ndi_media_thumbnails: std::collections::HashMap<Uuid, sp_render::Picture>,
     /// The live pictures of the cards in the window that chooses a video input, by source:
@@ -5953,6 +5959,12 @@ impl App {
             .collect();
         // Testing aid: SOFTPRESENTER_NDI also sends under a name, which is no source to show.
         own.extend(testing_aids::var("SOFTPRESENTER_NDI"));
+        // (An NDI source in the media bin counts too: it can't be shown until NDI is here.)
+        let network = |source: &str| !ndi_in::is_capture(source);
+        self.ndi_wanted = shown.iter().any(|(source, _)| network(source))
+            || live.as_deref().is_some_and(network)
+            || held.is_some_and(network)
+            || self.show.media().iter().filter_map(MediaItem::ndi_source).any(network);
         let (view, report) = self.ndi.sync(
             &shown,
             (live.as_deref(), held, next.as_deref()),
@@ -12963,6 +12975,17 @@ impl App {
             running.home_state.ndi_available = found;
             running.ndi_checked = Some(Instant::now());
         }
+        // On a Mac before macOS 13 (which NDI 6 doesn't run on), NDI wanted here and not found
+        // is fetched and installed by itself: wanted for a screen sent over NDI, or a source on
+        // screen.
+        let ndi_wanted = self.ndi_wanted
+            || running.home_state.screens.iter().any(|screen| matches!(screen.output, screens::Output::Ndi(_)));
+        let waker = self.waker.clone();
+        running.home_state.ndi_download.fetch_by_itself(ndi_wanted, running.home_state.ndi_available, move || {
+            if let Some(waker) = waker {
+                let _ = waker.send_event(AppEvent::NdiFetch);
+            }
+        });
         // The DeckLink devices as last found (never waits on the driver).
         if let Some(found) = running.decklink.as_ref().map(sp_decklink::Discovery::found)
             && found != running.home_state.decklink
@@ -16673,6 +16696,10 @@ impl ApplicationHandler<AppEvent> for App {
                 self.tick_ffmpeg_fetch();
                 return;
             }
+            AppEvent::NdiFetch => {
+                self.sync_screens(el);
+                return;
+            }
             AppEvent::MediaRead => {
                 self.take_media_read();
                 return;
@@ -18330,6 +18357,7 @@ fn main() -> ExitCode {
         web_refused: HashMap::new(),
         web_traced: None,
         ndi: ndi_in::Inputs::default(),
+        ndi_wanted: false,
         ndi_network: ndi_network::Check::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),
         ndi_card_pictures: std::collections::HashMap::new(),

@@ -17,6 +17,14 @@
 //! The package as NDI ships it holds the library and `libndi_licenses.txt` only: NDI's licence
 //! text is not in it, so [`Contents::licence`] is empty until it is decided where a Mac reads
 //! the licence from.
+//!
+//! **macOS before 13** can't load NDI 6's library (it is built for macOS 13), and NDI's short
+//! link for NDI 5's runtime package now leads to NDI 6's. NDI 5's runtime package is still on
+//! NDI's server inside NDI 5's SDK for Mac ([`SDK5_ADDRESS`], 419 MB), which no longer changes:
+//! the download must be that very file, to the byte and by its SHA-256, before anything reads
+//! it. Then [`package_from_sdk5`] takes the one runtime package out of it (`pkgutil --expand`
+//! lays the SDK out flat, `tar` takes the one file from its payload), the SDK is deleted, and
+//! the package is checked and laid out as NDI 6's is.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -38,6 +46,19 @@ pub const RUNTIME_FILE: &str = "libndi.dylib";
 pub const NOTICES_FILE: &str = "libndi_licenses.txt";
 /// The largest package read. NDI's was 4,794,396 bytes in November 2026.
 pub const LARGEST_DOWNLOAD: u64 = 256 * 1024 * 1024;
+/// NDI 5's SDK for Mac on NDI's server: the one place NDI still offers NDI 5's runtime package.
+pub const SDK5_ADDRESS: &str = "https://downloads.ndi.tv/SDK/NDI_SDK_Mac/Install_NDI_SDK_v5_Apple.pkg";
+/// Its size to the byte and its SHA-256, read on 16 December 2026 (NDI 5.6.1, published by NDI
+/// in February 2024). Nothing else is laid out.
+pub const SDK5_SIZE: u64 = 418_995_391;
+pub const SDK5_SHA256: &str = "cf252cad19e4e0477f3a7a1ad23282218559d9e9dc6734f18d50b998b9b15ba8";
+/// The NDI in it. (Its runtime package says only version 0.)
+pub const SDK5_VERSION: &str = "5.6.1";
+/// The first macOS that NDI 6's library loads on.
+pub const NDI6_MACOS: u32 = 13;
+/// The SDK's one component's payload, once laid out flat, and the runtime package in it.
+const SDK5_PAYLOAD: &str = "NDI_SDK_Component.pkg/Payload";
+const SDK5_PACKAGE: &str = "./NDI SDK for Apple/redist/libNDI_for_Mac.pkg";
 const SMALLEST_RUNTIME: u64 = 64 * 1024;
 const LARGEST_RUNTIME: u64 = 512 * 1024 * 1024;
 const LARGEST_NOTICES: u64 = 4 * 1024 * 1024;
@@ -51,12 +72,37 @@ const TOOL_TIME: Duration = Duration::from_secs(120);
 pub struct Tools {
     pub pkgutil: PathBuf,
     pub codesign: PathBuf,
+    pub tar: PathBuf,
 }
 
 impl Tools {
     pub fn system() -> Tools {
-        Tools { pkgutil: PathBuf::from("/usr/sbin/pkgutil"), codesign: PathBuf::from("/usr/bin/codesign") }
+        Tools {
+            pkgutil: PathBuf::from("/usr/sbin/pkgutil"),
+            codesign: PathBuf::from("/usr/bin/codesign"),
+            tar: PathBuf::from("/usr/bin/tar"),
+        }
     }
+}
+
+/// True for a macOS whose first number is `major` that can't load NDI 6, and takes NDI 5 from
+/// NDI 5's SDK. An unknown version counts as a newer one.
+pub fn needs_ndi5(major: Option<u32>) -> bool {
+    major.is_some_and(|major| major < NDI6_MACOS)
+}
+
+/// macOS' first number (11, 12, 26…), read from the file macOS keeps its version in: no program
+/// is run, as the app starts. None where it can't be read.
+pub fn macos_major() -> Option<u32> {
+    let text = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
+    major_in_version_file(&text)
+}
+
+/// The first number of `ProductVersion` in macOS' version file.
+fn major_in_version_file(text: &str) -> Option<u32> {
+    let after = text.split_once("<key>ProductVersion</key>")?.1;
+    let value = after.split_once("<string>")?.1.split_once("</string>")?.0;
+    value.trim().split('.').next()?.parse().ok()
 }
 
 /// What the package holds that SoftPresenter takes.
@@ -223,6 +269,53 @@ fn measure(file: &Path) -> Result<(u64, [u8; 32]), Problem> {
     let mut reader = std::fs::File::open(file).map_err(|e| Problem::Damaged(e.to_string()))?;
     let size = std::io::copy(&mut reader, &mut hasher).map_err(|e| Problem::Damaged(e.to_string()))?;
     Ok((size, hasher.finalize().into()))
+}
+
+/// Takes NDI's runtime package out of NDI 5's SDK (`sdk`, as downloaded) into `scratch` (a new,
+/// empty folder of the app's own) and gives its path. Installs nothing. The SDK must be the
+/// very file NDI published, `pin` (its size and SHA-256 as hexadecimal: [`SDK5_SIZE`],
+/// [`SDK5_SHA256`]), before any tool reads it. macOS's `pkgutil --expand` then lays the SDK out
+/// flat (its parts, not what they hold), `tar` takes the one package out of its payload, and
+/// the laid-out SDK is deleted at once: nothing else in the SDK is ever written.
+pub fn package_from_sdk5(
+    tools: &Tools,
+    sdk: &Path,
+    scratch: &Path,
+    pin: (u64, &str),
+    cancel: &AtomicBool,
+) -> Result<PathBuf, Problem> {
+    let (size, sha256) = measure(sdk)?;
+    let sha256: String = sha256.iter().map(|byte| format!("{byte:02x}")).collect();
+    if (size, sha256.as_str()) != pin {
+        return Err(Problem::Damaged(format!("not NDI 5's SDK as NDI published it ({size} bytes)")));
+    }
+    let word = std::ffi::OsStr::new;
+    let flat = scratch.join("sdk");
+    let laid = run(&tools.pkgutil, &[word("--expand"), sdk.as_os_str(), flat.as_os_str()], scratch, cancel);
+    let taken = scratch.join("taken");
+    let took = laid.and_then(|(well, said)| {
+        if !well {
+            return Err(Problem::Layout(format!(
+                "NDI's SDK couldn't be laid out: {}",
+                said.lines().next().unwrap_or("")
+            )));
+        }
+        std::fs::create_dir_all(&taken).map_err(Problem::disk)?;
+        let payload = flat.join(SDK5_PAYLOAD);
+        let words = [word("-xf"), payload.as_os_str(), word("-C"), taken.as_os_str(), word(SDK5_PACKAGE)];
+        run(&tools.tar, &words, scratch, cancel)
+    });
+    let _ = std::fs::remove_dir_all(&flat);
+    let (well, said) = took?;
+    let package = taken.join(SDK5_PACKAGE);
+    // A file of its own, never a link.
+    if !well || !std::fs::symlink_metadata(&package).is_ok_and(|about| about.is_file()) {
+        return Err(Problem::Layout(format!(
+            "NDI's runtime package wasn't in NDI's SDK: {}",
+            said.lines().next().unwrap_or("")
+        )));
+    }
+    Ok(package)
 }
 
 /// Checks NDI's package and lays it out in `scratch` (a new, empty folder of the app's own),
@@ -429,7 +522,90 @@ mod tests {
                 "#!/bin/sh\ncase \"$*\" in *'-R =anchor apple generic'*W8U66ET244*) [ '{team}' = W8U66ET244 ] && exit 0;; esac\necho 'test-requirement: code failed to satisfy specified code requirement(s)' >&2\nexit 3\n"
             ),
         );
-        Tools { pkgutil, codesign }
+        // NDI 5's SDK: `pkgutil --expand` lays out a payload, and `tar` takes the package from it.
+        let tar = script("tar", "#!/bin/sh\nexit 1\n".to_owned());
+        Tools { pkgutil, codesign, tar }
+    }
+
+    /// Stand-ins for NDI 5's SDK: `pkgutil --expand` lays out its one component's payload (and
+    /// notes that it ran), and `tar` takes `package` out of that payload to where it is told,
+    /// only when asked for the runtime package by its place in NDI's SDK.
+    #[cfg(unix)]
+    fn sdk5_stand_ins(folder: &Path, package: &Path) -> Tools {
+        use std::os::unix::fs::PermissionsExt;
+        let script = |name: &str, body: String| {
+            let path = folder.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let ran = folder.join("pkgutil-ran");
+        let pkgutil = script(
+            "pkgutil",
+            format!(
+                "#!/bin/sh\n/usr/bin/touch '{}'\n[ \"$1\" = --expand ] || exit 1\n/bin/mkdir -p \"$3/NDI_SDK_Component.pkg\" && echo payload > \"$3/{SDK5_PAYLOAD}\"\n",
+                ran.display()
+            ),
+        );
+        let tar = script(
+            "tar",
+            format!(
+                "#!/bin/sh\n[ \"$1\" = -xf ] && [ -f \"$2\" ] && [ \"$3\" = -C ] && [ \"$5\" = '{SDK5_PACKAGE}' ] || exit 1\n/bin/mkdir -p \"$4/$(/usr/bin/dirname \"$5\")\" && /bin/cp '{}' \"$4/$5\"\n",
+                package.display()
+            ),
+        );
+        Tools { pkgutil, codesign: PathBuf::from("/usr/bin/false"), tar }
+    }
+
+    #[test]
+    fn only_a_mac_before_13_takes_ndi_5() {
+        assert!(needs_ndi5(Some(11)) && needs_ndi5(Some(12)));
+        assert!(!needs_ndi5(Some(13)) && !needs_ndi5(Some(26)) && !needs_ndi5(None));
+        // As macOS 11.6 keeps it (read on the Mac mini of 2014), and as macOS 27 does.
+        let file = "<dict>\n\t<key>ProductUserVisibleVersion</key>\n\t<string>11.6</string>\n\t<key>ProductVersion</key>\n\t<string>11.6</string>\n\t<key>iOSSupportVersion</key>\n\t<string>14.7</string>\n</dict>";
+        assert_eq!(major_in_version_file(file), Some(11));
+        assert_eq!(major_in_version_file(&file.replace("11.6", "27.0.1")), Some(27));
+        assert_eq!(major_in_version_file("<key>ProductName</key><string>macOS</string>"), None);
+        assert_eq!(major_in_version_file("<key>ProductVersion</key><string>macOS</string>"), None);
+        assert!(SDK5_ADDRESS.starts_with("https://downloads.ndi.tv/"));
+        assert_eq!(SDK5_SHA256.len(), 64);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ndi_5s_runtime_package_is_taken_only_from_the_sdk_ndi_published() {
+        let here = folder("sdk5");
+        let package = here.join("made-up runtime package");
+        std::fs::write(&package, b"a stand-in for NDI's runtime package").unwrap();
+        let tools = sdk5_stand_ins(&here, &package);
+        let sdk = here.join("Install_NDI_SDK_v5_Apple.pkg");
+        std::fs::write(&sdk, b"a stand-in for NDI 5's SDK").unwrap();
+        let (size, sha256) = measure(&sdk).unwrap();
+        let sha256: String = sha256.iter().map(|byte| format!("{byte:02x}")).collect();
+        let none = AtomicBool::new(false);
+        // Any other file than the one pinned: refused before any tool reads it.
+        let scratch = here.join("scratch");
+        let problem = package_from_sdk5(&tools, &sdk, &scratch, (SDK5_SIZE, SDK5_SHA256), &none).err().unwrap();
+        assert!(matches!(problem, Problem::Damaged(_)), "{problem:?}");
+        let other = "0".repeat(64);
+        let problem = package_from_sdk5(&tools, &sdk, &scratch, (size, &other), &none).err().unwrap();
+        assert!(matches!(problem, Problem::Damaged(_)), "{problem:?}");
+        assert!(!here.join("pkgutil-ran").exists());
+        // The very file: the one package is taken out, and the laid-out SDK is gone.
+        let taken = package_from_sdk5(&tools, &sdk, &scratch, (size, &sha256), &none).unwrap();
+        assert!(taken.starts_with(&scratch));
+        assert_eq!(taken.file_name().unwrap(), "libNDI_for_Mac.pkg");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"a stand-in for NDI's runtime package");
+        assert!(!scratch.join("sdk").exists());
+        // An SDK laid out without the package: said, and nothing is given.
+        let empty = folder("sdk5-empty");
+        let tools = sdk5_stand_ins(&empty, &empty.join("missing"));
+        let problem = package_from_sdk5(&tools, &sdk, &empty.join("scratch"), (size, &sha256), &none).err().unwrap();
+        assert!(matches!(problem, Problem::Layout(_)), "{problem:?}");
+        assert!(!empty.join("scratch/sdk").exists());
+        for done in [here, empty] {
+            let _ = std::fs::remove_dir_all(done);
+        }
     }
 
     #[cfg(unix)]
