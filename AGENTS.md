@@ -470,3 +470,25 @@ matter most:
   Microsoft's WebView2 bootstrapper, pinned by size and SHA-256 in the script, and runs it only
   where the WebView2 runtime is missing. Folders are deleted with the script's `RemoveTree`, never
   NSIS's `RMDir /r`, which goes through a junction and deletes what it points at.
+- **Linux updates come through SoftPresenter's apt repository.** It is the R2 bucket
+  `softpresenter-apt`, served at the address in `scripts/linux-deb-apt.sh` (`apt.softpresenter.com`,
+  the bucket's custom domain). A cache rule on that hostname caches each file for as long as its
+  Cache-Control says and never caches a 404; `upload` sets each file's headers. The package adds
+  the repository's source as it installs, so a computer that installed one .deb gets every later
+  version with the system's own updates. The repository is signed on the Mac that holds the key
+  (the secret half of `packaging/linux/softpresenter.gpg`), never on GitHub's machines. It takes
+  only .debs downloaded from the published release, so the key signs what GitHub built from the
+  tag. For each release, with a folder `REPO` kept from one release to the next:
+
+  ```sh
+  gh release download v0.9.0-dev.38 -R esraell/SoftPresenter -p '*.deb'
+  scripts/apt-repo.sh build REPO softpresenter_0.9.0.dev.38_amd64.deb   # adds, indexes, signs, checks
+  CLOUDFLARE_ACCOUNT_ID=<the account with softpresenter.com> scripts/apt-repo.sh upload REPO
+  ```
+
+  `build` reads each package's name, version and architecture from the package itself, and won't
+  replace a version already in the repository. `upload` sends the packages and the indexes by
+  their hashes first and `InRelease` last, then checks the live repository against `REPO`;
+  `scripts/apt-repo.sh live REPO` checks it again later. The Linux package workflow won't build a
+  release's package until the repository answers with an `InRelease` signed by the key, because a
+  package whose source led nowhere would make every apt update fail.

@@ -1,9 +1,15 @@
 name: Linux package
 
 # The .deb for a release: built with scripts/linux-deb.sh on Ubuntu 22.04, the oldest system it
-# is for; checked with lintian; installed with apt; tried as a quiet test copy on a virtual
-# display (scripts/linux-deb-check.sh); removed with apt, checking nothing of it is left; and
-# kept as the run's artifact. It publishes nothing itself.
+# is for; checked with lintian; put in an apt repository with a key made for the run, which apt
+# must take (scripts/apt-repo-test.sh); installed with apt; tried as a quiet test copy on a
+# virtual display (scripts/linux-deb-check.sh); removed with apt, checking that apt's source for
+# the repository goes with it and nothing of it is left; and kept as the run's artifact. It
+# publishes nothing itself.
+#
+# The package adds apt's source for SoftPresenter's repository (scripts/linux-deb-apt.sh), so a
+# release's package is built only while that repository answers, signed with its key: one that
+# went out before would make every apt update on the computers that installed it fail.
 #
 # The release workflow (release.yml) runs it for a pushed tag v0.9.0-dev.18, with that version
 # and the tagged commit, and puts the .deb in the draft release. Run it by hand (Actions ›
@@ -69,6 +75,21 @@ jobs:
           app=${version:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
           echo "APP_VERSION=$app" >>"$GITHUB_ENV"
           echo "Building SoftPresenter $app"
+      # The repository the package's apt source names: its InRelease, signed with the key the
+      # package carries (packaging/linux/softpresenter.gpg). A release's package (a version
+      # given) stops here without it; a package only to try is built, with a warning.
+      - name: The apt repository the package points to
+        run: |
+          address=$(scripts/linux-deb-apt.sh --address)
+          if curl -fsSL --retry 3 -o "$RUNNER_TEMP/InRelease" "$address/dists/stable/InRelease" &&
+            gpgv --homedir "$RUNNER_TEMP" --keyring "$PWD/packaging/linux/softpresenter.gpg" "$RUNNER_TEMP/InRelease"; then
+            echo "$address answers, signed with the repository's key"
+          elif [ -n "$SOFTPRESENTER_RELEASE_VERSION" ]; then
+            echo "::error title=No apt repository::$address has no InRelease signed with packaging/linux/softpresenter.gpg; a package that adds its source would make apt update fail on every computer that installs it (AGENTS.md, Releases)"
+            exit 1
+          else
+            echo "::warning title=No apt repository::$address has no InRelease signed with the repository's key yet; this package is only for trying"
+          fi
       # To build: a C compiler, nasm (FFmpeg's assembly), zlib and bzip2 (FFmpeg), libva and
       # libdrm (FFmpeg's VA-API decoder; NVIDIA's headers are fetched by build-ffmpeg.sh), the
       # libraries the app is built against (sound, fonts, the window system's headers), and
@@ -99,6 +120,11 @@ jobs:
           dpkg-deb -x "$deb" target/linux-deb/unpacked
           desktop-file-validate target/linux-deb/unpacked/usr/share/applications/softpresenter.desktop
           appstreamcli validate --no-net target/linux-deb/unpacked/usr/share/metainfo/com.softpresenter.app.metainfo.xml
+      # scripts/apt-repo.sh builds the real repository on the Mac that holds its key; here it
+      # builds one of this package with a key made for the run, and apt takes it, refusing it
+      # changed or under another key.
+      - name: An apt repository of the package
+        run: scripts/apt-repo-test.sh "$DEB"
       # As a person installs it: apt fetches what it depends on, and what it recommends (Mesa's
       # Vulkan drivers, which the app draws with on this machine, in software).
       - name: Install it with apt
@@ -110,8 +136,14 @@ jobs:
         run: >-
           xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"
           scripts/linux-deb-check.sh "$APP_VERSION"
+      # Removed (not purged) first: apt's source and the repository's key go with it, or every
+      # apt update after would fail. Then purged.
       - name: Remove it with apt, and nothing of it is left
         run: |
+          sudo apt-get remove -y softpresenter
+          for path in /etc/apt/sources.list.d/softpresenter.sources /usr/share/keyrings/softpresenter.gpg; do
+            if [ -e "$path" ]; then echo "::error::$path is left after apt-get remove"; exit 1; fi
+          done
           sudo apt-get purge -y softpresenter
           if dpkg-query -W -f='${Status}\n' softpresenter 2>/dev/null | grep -q installed; then
             echo "::error::softpresenter is still installed"; exit 1

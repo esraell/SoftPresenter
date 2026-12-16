@@ -21,6 +21,10 @@
 #                                 with the package, and the app adds no sp of its own
 #   /usr/share/                   the menu entry, the icons, the AppStream file, the manual page,
 #                                 and in doc/softpresenter the licences (copyright) and changelog
+#   apt's source and its key      /etc/apt/sources.list.d/softpresenter.sources, written as the
+#                                 package installs and removed with it, and
+#                                 /usr/share/keyrings/softpresenter.gpg (scripts/linux-deb-apt.sh):
+#                                 after this .deb, new versions come with the system's updates
 #
 # Its Depends are what dpkg-shlibdeps finds the programs linked against, and the libraries the
 # app opens by itself as it starts (the window system's, and Vulkan's), which no tool can see.
@@ -402,6 +406,11 @@ OVERRIDES
 find "$root" -type d -exec chmod 0755 {} +
 find "$root" -type f -exec chmod 0644 {} +
 chmod 0755 "$lib/softpresenter" "$lib/softpresenter-mirror" "$lib/ffmpeg" "$lib/ffprobe"
+
+# The repository's key, and the scripts that add its source as the package installs and take it
+# off as it goes, so that installing this .deb once brings every later version with the system's
+# updates. The address is set in scripts/linux-deb-apt.sh.
+scripts/linux-deb-apt.sh "$root" "$arch"
 
 # Depends: what the programs are linked against (dpkg-shlibdeps reads that from them; it wants
 # a debian/control, so it runs in a folder with a small one). This includes libwebkit2gtk-4.1-0
