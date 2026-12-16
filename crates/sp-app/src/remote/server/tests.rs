@@ -2234,6 +2234,16 @@ mod room_link {
             let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
             assert_eq!(applied.map(|applied| (applied.epoch, applied.seq)), Some(("two".to_owned(), 1)));
             assert_eq!(test.shared.follow.lock().unwrap().words.as_deref(), Some("Replayed"));
+            // The box's own show back on its screens: the same state sent again is taken, as a
+            // link that comes back without the main starting again sends it.
+            test.shared.follow.lock().unwrap().left();
+            socket.send(tungstenite::Message::text(later.clone())).await.expect("sent");
+            let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+            assert_eq!(applied.map(|applied| (applied.epoch, applied.seq)), Some(("two".to_owned(), 1)));
+            assert!(
+                test.shared.follow.lock().unwrap().take_change().is_some_and(|change| change.is_some()),
+                "taken again, to be drawn"
+            );
         });
     }
 

@@ -201,8 +201,12 @@ pub struct Device {
 
 impl Device {
     /// Whether it hasn't been seen for long enough, `now`, to be forgotten: twelve hours for a
-    /// room phone, half a year for any other.
+    /// room phone, half a year for any other but a main computer, never: attached once, it is
+    /// let in until another is attached, it is forgotten, or the password changes.
     pub fn unused(&self, now: u64) -> bool {
+        if self.role == Role::Main {
+            return false;
+        }
         let after = if self.role == Role::Room { ROOM_FORGET_UNUSED_AFTER } else { FORGET_UNUSED_AFTER };
         now.saturating_sub(self.last_seen) >= after
     }
@@ -1832,6 +1836,22 @@ mod tests {
         store.saved.room[0].last_seen = now - ROOM_FORGET_UNUSED_AFTER - 1;
         store.seen(&again.id, ip);
         assert!(store.device_of(&again.token).is_some());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_main_computer_is_never_forgotten_for_being_away() {
+        let folder = folder("main-unused");
+        let ip: IpAddr = "192.168.1.52".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let (token, id) =
+            store.remember_paired("SoftPresenter on hall-mac", pass(&store, Role::Main), ip).expect("remembered");
+        let now = now_seconds();
+        // Switched off for longer than a page is kept: attached once, it is let in still.
+        store.saved.main[0].last_seen = now - FORGET_UNUSED_AFTER - 1;
+        assert!(store.forget_unused(now).is_empty());
+        assert_eq!(store.device_of(&token).map(|d| d.role), Some(Role::Main));
+        assert!(store.remembers(&id));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

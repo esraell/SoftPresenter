@@ -10977,8 +10977,8 @@ fn a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart() {
     wait_until(&run, "the message followed", Duration::from_secs(20), || {
         same_hash(&main, &boxed).is_some_and(|(_, at_box)| at_box["applied_seq"].as_u64() > Some(seq_before))
     });
-    main.ok(&["message", "hide"]);
     let seq_with_message = boxed.status()["room"]["applied_seq"].as_u64();
+    main.ok(&["message", "hide"]);
     wait_until(&run, "the message's going followed", Duration::from_secs(20), || {
         same_hash(&main, &boxed).is_some_and(|(_, at_box)| at_box["applied_seq"].as_u64() > seq_with_message)
     });

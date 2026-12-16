@@ -118,6 +118,21 @@ impl Follower {
         }
     }
 
+    /// The box's own show is back on its screens: what the main sent is applied no more, so the
+    /// same state sent again (the link back, the main not started again) is taken, and puts the
+    /// main's picture back.
+    pub fn left(&mut self) {
+        self.applied = None;
+        self.state_hash = None;
+        self.words = None;
+        self.missing.clear();
+        self.left_out.clear();
+        self.unknown_objects = 0;
+        self.unknown_objects_with_builds = 0;
+        self.newest = None;
+        self.changed = true;
+    }
+
     /// The main detached itself (`sp room detach` at the desk): it is forgotten here too.
     pub fn detached(&mut self) {
         self.main = None;
@@ -241,7 +256,7 @@ impl crate::App {
         }
         crate::applog::event(
             "room",
-            "The room's own show is back on its screens: a command changed it, with the main desk gone.",
+            "The room's own show is back on its screens: a command changed it, with the main computer gone.",
         );
         self.room_leave_following();
     }
@@ -251,6 +266,11 @@ impl crate::App {
         let Some(running) = self.running.as_mut() else { return };
         let Some(output) = running.output.as_ref() else { return };
         output.set_following(false);
+        if let Some(shared) = self.remote.shared()
+            && let Ok(mut follow) = shared.follow.lock()
+        {
+            follow.left();
+        }
         let announcement = self.announcing.as_ref().map(|on| on.shown.clone());
         output.send(OutputMsg::Announcement(announcement));
         running.overlay_sent = None;

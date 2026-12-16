@@ -747,7 +747,11 @@ async fn connect_once(
     loop {
         tokio::select! {
             changed = stop.changed() => {
-                let asked = if changed.is_err() { Stop::Quit } else { *stop.borrow() };
+                // Detach is read even once the desk let the link go.
+                let asked = match *stop.borrow() {
+                    Stop::Run if changed.is_err() => Stop::Quit,
+                    asked => asked,
+                };
                 if asked == Stop::Detach {
                     let detach = serde_json::to_string(&RoomMsg::Detach).unwrap_or_default();
                     if put(&mut ws, Message::text(detach)).is_ok() && pipe.send(&mut tls).await.is_ok() {
