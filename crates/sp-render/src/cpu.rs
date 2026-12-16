@@ -488,10 +488,8 @@ impl ProcessorPainter {
         let mut pixmap = Pixmap::new(width, height);
         context.render(&mut pixmap, &mut self.resources);
         let straight = if see_through {
-            let mut straight = pixmap.data_as_u8_slice().to_vec();
-            straighten(&mut straight);
             pixmap.set_may_have_transparency(true);
-            Some(straight)
+            Some(straight_of(&pixmap))
         } else {
             // Painted on black every pixel is solid; the painter's arithmetic in bytes leaves
             // some a step or two short of it.
@@ -867,6 +865,14 @@ fn blend_of(blend: u32) -> Result<BlendMode, NotDrawn> {
         compose if compose == Compose::Plus as u32 => Ok(BlendMode::new(Mix::Normal, Compose::Plus)),
         _ => Err(NotDrawn::Unknown("a way of laying a layer it has not been shown to do alike")),
     }
+}
+
+/// A picture painted on clear as a texture takes it: rows of four bytes a pixel, red first,
+/// each pixel's colour as it is with how solid it is beside it ([`Painted::bytes`]).
+pub(crate) fn straight_of(pixmap: &Pixmap) -> Vec<u8> {
+    let mut straight = pixmap.data_as_u8_slice().to_vec();
+    straighten(&mut straight);
+    straight
 }
 
 /// Turns premultiplied pixels into straight ones, in place: each colour divided by how solid

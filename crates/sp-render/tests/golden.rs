@@ -3344,6 +3344,60 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A painter that paints on the processor and sends a fade's sides to their textures only when
+/// something draws from them (`Painter::send_sides_late`, a display's planes) blends the same
+/// pictures as one that sends them as they are painted: two whole sides (`FadeBlend::draw`),
+/// and two slides kept over a video's picture, whose textures take straight alpha
+/// (`FadeBlend::draw_over`). The blend is what draws from the textures here, and sends them.
+#[test]
+fn sides_sent_late_blend_as_sides_sent_when_painted() {
+    use sp_model::TransitionKind;
+    let (w, h) = (480, 270);
+    let (device, queue) = gpu();
+    let blend = sp_render::FadeBlend::new(device);
+    let theme = outlined_theme();
+    let first = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
+    let second = slide("And on earth peace", Some("И на земле мир"));
+    let weights = sp_render::blend_weights(TransitionKind::Dissolve, 0.4).expect("a sum of the two");
+    let mut blended = Vec::new();
+    for late in [false, true] {
+        let mut painter = Painter::new(device).expect("painter");
+        painter.paint_on_processor(true);
+        painter.send_sides_late(late);
+        let mut fonts = Fonts::bundled_only();
+        let texture = target_texture(device, w, h);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // Two whole pictures.
+        let picture = busy_picture(w, h);
+        let from = sp_render::build_layers(&mut fonts, &layers_of(&picture, &first), &theme, w, h).scene;
+        let to = sp_render::build_layers(&mut fonts, &layers_of(&picture, &second), &theme, w, h).scene;
+        let kept_from = painter.cache_whole(device, queue, &from, w, h).expect("cache");
+        let kept_to = painter.cache_whole(device, queue, &to, w, h).expect("cache");
+        assert!(painter.side_pixels(&kept_from).is_some(), "painted on the processor");
+        assert!(blend.draw(device, queue, &kept_from, &kept_to, weights, &texture));
+        let whole = read_pixels(device, queue, &texture).expect("read back");
+        // Two slides over a video's picture.
+        let moving = painter.moving_picture(device, w, h, sp_render::PixelOrder::Rgba).expect("moving picture");
+        let video = moving.picture();
+        assert!(painter.show_rows(queue, &moving, &video_rows(w, h, 90), (w * 4) as usize));
+        let old_parts = sp_render::build_layer_parts(&mut fonts, &layers_of(&video, &first), &theme, w, h);
+        let new_parts = sp_render::build_layer_parts(&mut fonts, &layers_of(&video, &second), &theme, w, h);
+        let kept_old = painter.cache_split(device, queue, old_parts.under, &old_parts.over, w, h).expect("cache");
+        let kept_new = painter.cache_split(device, queue, new_parts.under, &new_parts.over, w, h).expect("cache");
+        assert!(painter.over_pixels(&kept_old).is_some(), "painted on the processor");
+        let under = kept_new.under().expect("a slide kept over a part drawn live");
+        painter.paint(device, queue, under, &view, w, h).expect("paint");
+        assert!(blend.draw_over(device, queue, &kept_old, &kept_new, weights, &texture));
+        let over = read_pixels(device, queue, &texture).expect("read back");
+        // (Not all one colour: the slides' words are in both.)
+        assert!(whole.as_chunks::<4>().0.iter().any(|pixel| pixel[..3] != whole[..3]));
+        blended.push((whole, over));
+    }
+    let [(whole_now, over_now), (whole_late, over_late)] = &blended[..] else { panic!("two painters") };
+    assert!(whole_now == whole_late, "two whole sides sent late blend as two sent when painted");
+    assert!(over_now == over_late, "two slides over a video sent late blend as two sent when painted");
+}
+
 /// Not a check: times one step of a Dissolve between two slides over a video at 1920 by 1080,
 /// with the renderer's early stages on the processor (an Intel Mac's way, here on this
 /// computer's processor) and on the GPU: drawn from the slides as the app drew it (the old

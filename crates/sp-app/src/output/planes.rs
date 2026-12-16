@@ -187,6 +187,8 @@ impl Output {
             view_formats: vec![],
         };
         crate::applog::event("output", &format!("\"{name}\" is shown on its display's planes, {width} x {height}"));
+        // A fade's sides are shown from their pixels here, and seldom drawn from their textures.
+        self.painter.send_sides_late(true);
         // A screen has one display: a new one takes the old one's place.
         self.targets.retain(|target| target.id != id);
         self.targets.push(Target {
