@@ -15,6 +15,10 @@
 //! - **No network**: Remote Control is on, but the computer has no address a phone could reach.
 //! - **Attaching** to a main computer isn't built yet: its screen is drawn only for a testing
 //!   aid's six figures.
+//! - **Over what is showing** (prototype): once the room phone's hold has lapsed, a new phone
+//!   may join over what the screens show, so while one is remembered a screen showing something
+//!   has the Ready screen's code small in its corner, over everything ([`with_corner`],
+//!   `sp_render::Waiting::corner_scene`). It goes when a phone holds the room again.
 //!
 //! A room code works once and the next one is drawn as a phone joins, and nothing says that the
 //! network gave the computer an address, or another one. So the state is looked at every second
@@ -25,7 +29,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use sp_render::{WAITING_MODULES, Waiting, WaitingCode, WaitingState, WaitingWords};
+use sp_render::{WAITING_MODULES, Waiting, WaitingCode, WaitingCorner, WaitingState, WaitingWords};
 
 use crate::i18n::t;
 use crate::remote::RoomDoor;
@@ -188,7 +192,27 @@ fn wanted_with(
         (WaitingState::Notice { .. }, RoomDoor::NoAddress) => t("room.tv.lamp_no_network", "No network"),
         (WaitingState::Notice { .. }, _) => t("room.tv.lamp_off", "Off"),
     };
-    Wanted::Show(WaitingWords { name: name.to_owned(), lamp: lamp.to_owned(), state, last_modules })
+    Wanted::Show(WaitingWords { name: name.to_owned(), lamp: lamp.to_owned(), state, last_modules, corner: None })
+}
+
+/// The room's code as it is typed, from the address a phone opens to join ("K7M2-Q9XW" from
+/// `…/join/K7M2-Q9XW`), or nothing.
+fn code_typed(address: &str) -> String {
+    address.rsplit_once("/join/").map_or_else(String::new, |(_, code)| code.to_owned())
+}
+
+/// The waiting screen's words with those of the corner card, which a screen showing something
+/// has while a phone may join over it: a room phone is remembered and its hold has lapsed (no
+/// screen is sent while a phone holds the room), and there is a code to scan. With no room phone
+/// (the box run with the password, say), a screen showing something shows nothing of the room.
+fn with_corner(mut words: WaitingWords, phone: bool) -> WaitingWords {
+    if let (true, WaitingState::Ready { address, .. }) = (phone, &words.state) {
+        words.corner = Some(Box::new(WaitingCorner {
+            line: t("room.tv.corner", "Scan to run the screens").to_owned(),
+            code: code_typed(address),
+        }));
+    }
+    words
 }
 
 /// All the waiting screen is made from. While it is the same, nothing is made again.
@@ -198,6 +222,10 @@ pub(crate) struct Seen {
     /// A phone holds the room (`Remote::room_hold`): the empty screens are black for it, with
     /// no waiting screen, until it leaves or has been away long enough.
     pub(crate) held: bool,
+    /// A room phone is remembered (`Remote::room_phone`): once its hold has lapsed, a new phone
+    /// may join over what the screens show, and a screen showing something has the code in its
+    /// corner ([`with_corner`]).
+    pub(crate) phone: bool,
     /// The testing aid's figures (`SOFTPRESENTER_ROOM_ATTACH`).
     pub(crate) attach: Option<String>,
     pub(crate) name: String,
@@ -319,7 +347,10 @@ impl Kept {
         };
         let last_modules = self.last_modules.unwrap_or(WAITING_MODULES);
         let wanted = crate::i18n::with_language(seen.language, || {
-            wanted_with(screens_only, &seen.door, seen.attach.as_deref(), &seen.name, last_modules, code_of)
+            match wanted_with(screens_only, &seen.door, seen.attach.as_deref(), &seen.name, last_modules, code_of) {
+                Wanted::Show(words) => Wanted::Show(with_corner(words, seen.phone)),
+                other => other,
+            }
         });
         match wanted {
             Wanted::Nothing => return None,
@@ -327,7 +358,8 @@ impl Kept {
             Wanted::Keep => return again,
             Wanted::Show(words) if self.sent.as_ref() == Some(&words) => {}
             Wanted::Show(words) => {
-                crate::applog::event("room", &format!("The waiting screen: {}.", state_said(&words.state)));
+                let corner = if words.corner.is_some() { ", and in a corner over what the screens show" } else { "" };
+                crate::applog::event("room", &format!("The waiting screen: {}{corner}.", state_said(&words.state)));
                 if !(look.send)(Some(&words)) {
                     return again;
                 }
@@ -366,6 +398,7 @@ impl crate::App {
                     // What the door is doesn't matter while the room is held.
                     door: if held { RoomDoor::Closed } else { remote.room_door(lan) },
                     held,
+                    phone: remote.room_phone().is_some(),
                     // Testing aid: SOFTPRESENTER_ROOM_ATTACH=<six figures> has a screens-only test
                     // copy's waiting screen show them as the code to type at a main computer, which
                     // nothing else shows until attaching is built.
@@ -440,7 +473,7 @@ mod tests {
     const ADDRESS: &str = "https://192.168.100.200:14316/join/K7M2-Q9XW";
 
     fn seen(door: RoomDoor) -> Seen {
-        Seen { door, held: false, attach: None, name: "Hall".to_owned(), language: Language::English }
+        Seen { door, held: false, phone: false, attach: None, name: "Hall".to_owned(), language: Language::English }
     }
 
     /// One look, counting what it asked for: the address on the network, what there is to

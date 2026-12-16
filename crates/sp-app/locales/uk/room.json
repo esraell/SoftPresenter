@@ -1,6 +1,7 @@
 {
   "_note": "Ukrainian drafts from the design session (15 December 2026), as the design wrote them to prove the fit; not yet reviewed by a Ukrainian speaker. SoftPresenter Room's waiting screen on a room's TV (room_screen.rs).",
   "room.tv.scan": "Наведіть камеру, щоб керувати екраном",
+  "room.tv.corner": "Наведіть камеру, щоб керувати екранами",
   "room.tv.wifi": "Телефон має бути в мережі Wi-Fi церкви.",
   "room.tv.warning": "Якщо телефон повідомить, що сторінка не захищена, виберіть «продовжити». Тут це нормально.",
   "room.tv.off": "Керування з телефона вимкнено",
