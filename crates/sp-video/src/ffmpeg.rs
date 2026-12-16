@@ -180,10 +180,12 @@ impl Info {
     /// coder's padding ([`SOUND_PADDING`]). FFmpeg's own looping (`-stream_loop`) then takes
     /// the sound round later than the pictures, a little later every time round (its two
     /// programs each go round at their own stream's end), so a looping video starts each pass
-    /// again instead, its sound cut to its pictures' length. Sound shorter than the pictures
-    /// is common, and stays as it was; so does sound twice as long as the pictures or more
-    /// (pictures that go round under a song, which cutting would never let be heard whole),
-    /// and pictures shorter than [`SHORTEST_PASS`].
+    /// again instead, its sound cut to its pictures' length. Sound shorter than the pictures,
+    /// or longer by less than that, goes round in step with them pass by pass while FFmpeg
+    /// takes the pictures round (see [`Info::sound_goes_round_with_pictures`]); sound twice as
+    /// long as the pictures or more (pictures that go round under a song, which cutting would
+    /// never let be heard whole) goes round by itself, and pictures shorter than
+    /// [`SHORTEST_PASS`] are never started afresh for each pass.
     fn sound_outlasts_pictures(&self) -> bool {
         match (self.sound_length, self.pictures) {
             (Some(sound), Some(pictures)) if self.sound => {
@@ -204,6 +206,24 @@ impl Info {
     /// the start.
     fn loops_itself_from(&self, from: f64) -> bool {
         from <= 0.0 && !self.sound_outlasts_pictures()
+    }
+
+    /// Whether a looping video that FFmpeg takes round by itself has its sound taken round
+    /// with its pictures, pass by pass (see [`Sound::read_passes`]): its sound within twice and
+    /// half its pictures' length (longer, it is a song under pictures that go round, and goes
+    /// round by itself as before; shorter, a sound under them), and passes no shorter than
+    /// [`SHORTEST_PASS`]. FFmpeg's own looping takes the sound round at the sound's own end, and
+    /// a sound pass and a picture pass are rarely the same length: at 29.97 pictures a second a
+    /// 10 s video's pictures last 10.01 s, and its sound 10.00 s, so the sound came 10 ms earlier
+    /// against its pictures every time round (FFmpeg 9.0.2; 6 s in 10 minutes of a 10 s loop
+    /// is 0.6 s).
+    fn sound_goes_round_with_pictures(&self) -> bool {
+        match (self.sound_length, self.pictures) {
+            (Some(sound), Some(pictures)) if self.sound => {
+                pictures >= SHORTEST_PASS && sound < 2.0 * pictures && 2.0 * sound > pictures
+            }
+            _ => false,
+        }
     }
 
     /// How much of its sound a run from `from` seconds decodes at most, `limit` being what its
@@ -1034,6 +1054,21 @@ struct Sound {
     picture_out: Arc<AtomicBool>,
     /// When the run was started, for how long its sound has waited for that picture.
     began: Instant,
+    /// The FFmpeg programs decoding a looping video's sound pass by pass (see
+    /// [`Sound::read_passes`]): ended with the run.
+    passes: Mutex<Vec<Child>>,
+}
+
+/// How long before a pass of a looping video's sound is all read FFmpeg is started for the next
+/// (see [`Sound::read_passes`]), so that even where starting a program takes a moment, the
+/// next pass is there in time.
+const PASS_LEAD: Duration = Duration::from_secs(2);
+
+/// The frame of a looping video's sound at which pass `pass` begins (from 0), its passes each
+/// `length` seconds at `rate` frames a second: counted from the first pass, so that rounding a
+/// pass to whole frames never adds up.
+fn pass_begins(pass: u64, length: f64, rate: u32) -> u64 {
+    (pass as f64 * length * f64::from(rate)).round() as u64
 }
 
 impl Sound {
@@ -1057,6 +1092,7 @@ impl Sound {
             clock,
             picture_out,
             began,
+            passes: Mutex::new(Vec::new()),
         }
     }
 
@@ -1079,9 +1115,35 @@ impl Sound {
         Ok((child, SoundReader::new(out)))
     }
 
+    /// Puts samples where the sound output takes them, holding them back while half a second is
+    /// already waiting. False once the run is stopped.
+    fn push(&self, samples: &[f32]) -> bool {
+        let ahead = Self::ahead(self.rate);
+        let Ok(mut waiting) = self.waiting.lock() else { return false };
+        while waiting.len() >= ahead && !self.stop.load(Ordering::Relaxed) {
+            match self.room.wait_timeout(waiting, Duration::from_millis(50)) {
+                Ok((still_waiting, _)) => waiting = still_waiting,
+                Err(_) => return false,
+            }
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        waiting.extend(samples.iter().copied());
+        true
+    }
+
+    /// Says the sound has all been read. With none read at all (this range can lie beyond the
+    /// audio track), the clock starts now.
+    fn read_out(&self, had_sound: bool) {
+        if !had_sound {
+            self.clock.start();
+        }
+        self.done.store(true, Ordering::Release);
+    }
+
     /// Reads what FFmpeg decoded, holding it back while half a second is already waiting.
     fn read(&self, mut out: SoundReader) {
-        let ahead = Self::ahead(self.rate);
         let mut samples = Vec::new();
         let mut had_sound = false;
         loop {
@@ -1090,24 +1152,107 @@ impl Sound {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            let Ok(mut waiting) = self.waiting.lock() else { break };
-            while waiting.len() >= ahead && !self.stop.load(Ordering::Relaxed) {
-                match self.room.wait_timeout(waiting, Duration::from_millis(50)) {
-                    Ok((still_waiting, _)) => waiting = still_waiting,
-                    Err(_) => return,
-                }
-            }
-            if self.stop.load(Ordering::Relaxed) {
+            if !self.push(&samples) {
                 return;
             }
             had_sound = true;
-            waiting.extend(samples.iter().copied());
         }
-        if !had_sound {
-            // This range can lie beyond the audio track.
-            self.clock.start();
+        self.read_out(had_sound);
+    }
+
+    /// Reads a looping video's sound pass by pass, each pass exactly as long as a pass of its
+    /// pictures (`length` seconds, which FFmpeg takes round by itself): FFmpeg decodes each pass
+    /// from the start, cut at that length (`first` is the first pass's), and a sound shorter
+    /// than that is followed by silence up to it. The next pass's FFmpeg is started
+    /// [`PASS_LEAD`] before this one's sound is all read.
+    fn read_passes(&self, ffmpeg: &Path, path: &Path, length: f64, first: SoundReader) {
+        let channels = usize::from(CHANNELS);
+        let mut samples = Vec::new();
+        let (mut out, mut next) = (Some(first), None);
+        let (mut pass, mut pushed, mut had_sound) = (0u64, 0u64, false);
+        let lead = (PASS_LEAD.as_secs_f64() * f64::from(self.rate)) as u64;
+        while let Some(mut reading) = out.take() {
+            let ends = pass_begins(pass + 1, length, self.rate);
+            let (mut decoded, mut asked_next) = (0u64, false);
+            while pushed < ends {
+                if !asked_next && ends - pushed <= lead {
+                    next = self.start_pass(ffmpeg, path, length);
+                    asked_next = true;
+                }
+                samples.clear();
+                match reading.read(&mut samples) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let frames = (samples.len() / channels) as u64;
+                decoded += frames;
+                let kept = frames.min(ends - pushed);
+                if !self.push(&samples[..kept as usize * channels]) {
+                    return;
+                }
+                pushed += kept;
+                had_sound = true;
+            }
+            // The rest of a sound longer than its pictures is cut: the pass's FFmpeg is ended.
+            drop(reading);
+            self.end_pass();
+            if !asked_next {
+                next = self.start_pass(ffmpeg, path, length);
+            }
+            let silent = ends - pushed;
+            let silence = vec![0.0f32; 4096 * channels];
+            while pushed < ends {
+                let frames = (ends - pushed).min(4096);
+                if !self.push(&silence[..frames as usize * channels]) {
+                    return;
+                }
+                pushed += frames;
+            }
+            if tracing() {
+                let seconds = |frames: u64| frames as f64 / f64::from(self.rate);
+                trace(format!(
+                    "sync sound pass {pass}: FFmpeg gave {:.4}s of its {:.4}s ({:.4}s of silence after it)",
+                    seconds(decoded),
+                    seconds(ends - pass_begins(pass, length, self.rate)),
+                    seconds(silent)
+                ));
+            }
+            pass += 1;
+            out = next.take();
         }
-        self.done.store(true, Ordering::Release);
+        self.read_out(had_sound);
+    }
+
+    /// Starts FFmpeg decoding the next pass of a looping video's sound (see
+    /// [`Sound::read_passes`]); `None` if it couldn't be started, or the run is stopped.
+    fn start_pass(&self, ffmpeg: &Path, path: &Path, length: f64) -> Option<SoundReader> {
+        let mut passes = self.passes.lock().ok()?;
+        if self.stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut child = sound_command(ffmpeg, path, 0.0, false, self.rate, Some(length)).spawn().ok()?;
+        let out = child.stdout.take()?;
+        passes.push(child);
+        Some(SoundReader::new(out))
+    }
+
+    /// Ends the FFmpeg of the pass that has just been read (the first of those running).
+    fn end_pass(&self) {
+        let child = self.passes.lock().ok().filter(|passes| !passes.is_empty()).map(|mut passes| passes.remove(0));
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Ends every FFmpeg decoding a looping video's sound pass by pass, which ends the reads
+    /// waiting on them.
+    fn end_passes(&self) {
+        let children = self.passes.lock().map(|mut passes| std::mem::take(&mut *passes)).unwrap_or_default();
+        for mut child in children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     /// Whether the run's sound may start now (see [`sound_may_start`]).
@@ -1134,24 +1279,63 @@ fn sound_may_start(picture_out: bool, waited: Duration) -> bool {
 
 /// What the sound output plays: the decoded sound, as it comes. It plays silence and takes
 /// nothing until the run's first picture is out (see [`sound_may_start`]), then starts the clock
-/// with its first sample, and plays silence for a moment if FFmpeg falls behind.
+/// with its first sample, and plays silence for a moment if FFmpeg falls behind. That silence
+/// is made up for: as much of the sound that comes after it is skipped, so the sound is where
+/// the clock is again, with the pictures (before, it stayed behind them by that much until
+/// FFmpeg was next started).
 struct SoundSource {
     sound: Arc<Sound>,
     taken: VecDeque<f32>,
     started: bool,
     /// The second sample of the stereo frame, with the same silence or gain as the first.
     right: Option<f32>,
-    /// Decoded frames played, for the sync trace.
+    /// Decoded frames played.
     frames_played: u64,
+    /// Frames of silence played since the start because FFmpeg's sound hadn't come, and not yet
+    /// made up for, and those made up for (skipped).
+    owed: u64,
+    skipped: u64,
+    /// Where the sync trace's next line is due, in frames into the sound.
+    next_line: u64,
 }
 
 impl SoundSource {
     fn new(sound: Arc<Sound>) -> Self {
-        Self { sound, taken: VecDeque::new(), started: false, right: None, frames_played: 0 }
+        let next_line = u64::from(sound.rate);
+        Self {
+            sound,
+            taken: VecDeque::new(),
+            started: false,
+            right: None,
+            frames_played: 0,
+            owed: 0,
+            skipped: 0,
+            next_line,
+        }
     }
 
+    /// How far into the run's sound it is: played, and skipped to make up for silence.
     fn played_seconds(&self) -> f64 {
-        self.frames_played as f64 / f64::from(self.sound.rate)
+        (self.frames_played + self.skipped) as f64 / f64::from(self.sound.rate)
+    }
+
+    /// Skips as much of what waits as the silence played for want of it (see [`SoundSource`]).
+    fn make_up(&mut self, waiting: &mut VecDeque<f32>) {
+        let channels = usize::from(CHANNELS);
+        let skip = (waiting.len() / channels).min(usize::try_from(self.owed).unwrap_or(usize::MAX));
+        if skip == 0 {
+            return;
+        }
+        waiting.drain(..skip * channels);
+        self.owed -= skip as u64;
+        self.skipped += skip as u64;
+        if tracing() {
+            let clock = self.sound.clock.elapsed().unwrap_or(0.0);
+            let ms = skip as f64 * 1000.0 / f64::from(self.sound.rate);
+            trace(format!(
+                "sync sound skipped {ms:.1} ms at clock {clock:.3}s, for the silence played while it hadn't come"
+            ));
+        }
     }
 }
 
@@ -1208,15 +1392,20 @@ impl Iterator for SoundSource {
             self.right = Some(0.0);
             return Some(0.0);
         }
-        if self.taken.is_empty()
-            && let Ok(mut waiting) = self.sound.waiting.lock()
-        {
-            let take = waiting.len().min(4096);
-            if take == 0 && self.sound.done.load(Ordering::Acquire) {
-                return None;
+        if self.taken.is_empty() {
+            // Its own handle, so that what waits can be held while what was owed is skipped.
+            let sound = Arc::clone(&self.sound);
+            if let Ok(mut waiting) = sound.waiting.lock() {
+                if self.owed > 0 {
+                    self.make_up(&mut waiting);
+                }
+                let take = waiting.len().min(4096);
+                if take == 0 && sound.done.load(Ordering::Acquire) {
+                    return None;
+                }
+                self.taken.extend(waiting.drain(..take));
+                sound.room.notify_one();
             }
-            self.taken.extend(waiting.drain(..take));
-            self.sound.room.notify_one();
         }
         match self.taken.pop_front() {
             Some(sample) => {
@@ -1227,13 +1416,17 @@ impl Iterator for SoundSource {
                 let volume = f32::from_bits(self.sound.volume.load(Ordering::Relaxed));
                 self.right = Some(self.taken.pop_front().unwrap_or(0.0) * volume);
                 self.frames_played += 1;
-                if tracing() && self.frames_played.is_multiple_of(u64::from(self.sound.rate)) {
+                if tracing() && self.frames_played + self.skipped >= self.next_line {
+                    self.next_line += u64::from(self.sound.rate);
                     let clock = self.sound.clock.elapsed().unwrap_or(0.0);
                     trace(format!("sync sound {:.3}s clock {clock:.3}s", self.played_seconds()));
                 }
                 Some(sample * volume)
             }
             None => {
+                if self.started {
+                    self.owed += 1;
+                }
                 self.right = Some(0.0);
                 Some(0.0)
             }
@@ -1561,6 +1754,9 @@ impl Drop for Run {
         for child in &mut self.children {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if let Some(sound) = &self.sound {
+            sound.end_passes();
         }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
@@ -1898,10 +2094,23 @@ impl Direct {
         // advertise a different rate before its first sound and trigger resampling.
         if let Some(stream) = self.stream.as_ref().filter(|_| self.info.sound) {
             let sound = Arc::new(Sound::new(stream.rate(), clock, picture_out, began, stop, self.paused, self.volume));
-            let (child, out) = sound.decode(&ffmpeg, &self.path, from, goes_round, sound_limit)?;
-            run.children.push(child);
+            let pass_length = self
+                .info
+                .pictures
+                .filter(|_| goes_round && limit.is_none() && self.info.sound_goes_round_with_pictures());
             let reader = sound.clone();
-            run.threads.push(std::thread::spawn(move || reader.read(out)));
+            if let Some(length) = pass_length {
+                let (child, out) = sound.decode(&ffmpeg, &self.path, from, false, Some(length))?;
+                if let Ok(mut passes) = sound.passes.lock() {
+                    passes.push(child);
+                }
+                let path = self.path.clone();
+                run.threads.push(std::thread::spawn(move || reader.read_passes(&ffmpeg, &path, length, out)));
+            } else {
+                let (child, out) = sound.decode(&ffmpeg, &self.path, from, goes_round, sound_limit)?;
+                run.children.push(child);
+                run.threads.push(std::thread::spawn(move || reader.read(out)));
+            }
             stream.mixer().add(SoundSource::new(sound.clone()));
             run.sound = Some(sound);
         }
@@ -4352,6 +4561,115 @@ mod tests {
         assert_eq!(player.problem(), None);
     }
 
+    /// Which looping videos have their sound taken round pass by pass with their pictures:
+    /// sound within half and twice the pictures' length, passes of a second or more.
+    #[test]
+    fn a_looping_videos_sound_goes_round_with_its_pictures_unless_it_is_a_song_under_them() {
+        let mp4 = info_from(&serde_json::json!({"streams": [
+            {"codec_type": "video", "width": 1920, "height": 1080, "avg_frame_rate": "30000/1001", "duration": "10.010000"},
+            {"codec_type": "audio", "duration": "10.000000"},
+        ], "format": {"duration": "10.010000"}}))
+        .unwrap();
+        assert!(mp4.sound_goes_round_with_pictures() && mp4.loops_itself_from(0.0), "a 29.97 fps clip: {mp4:?}");
+        for (pictures, sound, goes) in [
+            (12.0, 12.0, true),
+            (12.0, 12.03, true),
+            (20.0, 12.0, true),
+            (12.0, 20.0, true),
+            (12.0, 24.0, false),
+            (12.0, 30.0, false),
+            (20.0, 10.0, false),
+            (20.0, 4.0, false),
+            (0.5, 0.5, false),
+        ] {
+            let info = Info { pictures: Some(pictures), sound_length: Some(sound), ..mp4 };
+            assert_eq!(info.sound_goes_round_with_pictures(), goes, "{pictures} s of pictures, {sound} s of sound");
+        }
+        assert!(!Info { sound: false, ..mp4 }.sound_goes_round_with_pictures(), "no sound");
+        assert!(!Info { sound_length: None, ..mp4 }.sound_goes_round_with_pictures(), "a sound of no known length");
+        assert!(!Info { pictures: None, ..mp4 }.sound_goes_round_with_pictures(), "pictures of no known length");
+    }
+
+    /// Each pass of a looping video's sound begins at the frame its pictures' pass does, counted
+    /// from the first pass, so rounding to whole frames never adds up.
+    #[test]
+    fn a_looping_videos_sound_passes_begin_where_its_pictures_passes_do() {
+        assert_eq!(pass_begins(0, 10.01, 48_000), 0);
+        assert_eq!(pass_begins(1, 10.01, 48_000), 480_480);
+        assert_eq!(pass_begins(3, 10.01, 48_000), 1_441_440);
+        assert_eq!(pass_begins(1000, 10.01, 44_100), 441_441_000);
+        assert_eq!(pass_begins(7, 1.0 / 3.0, 44_100), 102_900);
+        let length = 9.009;
+        let total: u64 =
+            (0..600).map(|pass| pass_begins(pass + 1, length, 44_100) - pass_begins(pass, length, 44_100)).sum();
+        assert_eq!(total, pass_begins(600, length, 44_100), "the passes add up to where the 600th ends");
+    }
+
+    /// A looping video's sound read pass by pass, as FFmpeg decodes it: a click at the start of
+    /// each pass of the sound is at the start of each pass of the pictures, with the sound
+    /// shorter than the pictures (followed by silence) and longer (cut). 30 pictures at 29.97 a
+    /// second last 1.001 s; FFmpeg taking the sound round by itself put the clicks 1.000 s and
+    /// 1.030 s apart.
+    #[test]
+    fn a_looping_videos_sound_read_pass_by_pass_keeps_to_its_pictures_passes() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: a looping video's sound passes weren't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-sound-passes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rate = 48_000u32;
+        for sound_seconds in ["1.0", "1.03"] {
+            let path = dir.join(format!("passes-{sound_seconds}.mkv"));
+            let made = quiet(&ffmpeg)
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30000/1001:d=1.001"])
+                .args(["-f", "lavfi", "-i"])
+                .arg(format!("aevalsrc=if(lt(t\\,0.002)\\,0.9\\,0):s=48000:d={sound_seconds}"))
+                .args(["-c:v", "ffv1", "-c:a", "flac"])
+                .arg(&path)
+                .status();
+            if !made.is_ok_and(|status| status.success()) {
+                let _ = std::fs::remove_dir_all(&dir);
+                crate::skipped("This FFmpeg can't make the test video: a looping video's sound passes weren't checked");
+                return;
+            }
+            let info = probe(&path).expect("ffprobe reads it");
+            assert!(info.sound_goes_round_with_pictures() && info.loops_itself_from(0.0), "{info:?}");
+            let length = info.pictures.expect("its pictures' length");
+            assert!((length - 1.001).abs() < 0.0005, "{length} s of pictures");
+            let stop = Arc::new(AtomicBool::new(false));
+            let sound =
+                Arc::new(Sound::new(rate, Arc::default(), Arc::default(), Instant::now(), stop.clone(), false, 1.0));
+            let (child, first) = sound.decode(&ffmpeg, &path, 0.0, false, Some(length)).expect("FFmpeg starts");
+            sound.passes.lock().unwrap().push(child);
+            let reader = sound.clone();
+            let (tool_path, file) = (ffmpeg.clone(), path.clone());
+            let reading = std::thread::spawn(move || reader.read_passes(&tool_path, &file, length, first));
+            let passes = 4u64;
+            let wanted = usize::try_from(pass_begins(passes, length, rate)).unwrap() * 2;
+            let mut heard = Vec::with_capacity(wanted);
+            let asked = Instant::now();
+            while heard.len() < wanted && asked.elapsed() < Duration::from_secs(30) {
+                let mut waiting = sound.waiting.lock().unwrap();
+                heard.extend(waiting.drain(..));
+                sound.room.notify_one();
+                drop(waiting);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            stop.store(true, Ordering::Relaxed);
+            sound.end_passes();
+            reading.join().unwrap();
+            assert!(heard.len() >= wanted, "{sound_seconds} s of sound: {} of {wanted} samples came", heard.len());
+            let clicks: Vec<u64> = (0..wanted / 2)
+                .filter(|&frame| heard[frame * 2] > 0.5 && (frame == 0 || heard[frame * 2 - 2] <= 0.5))
+                .map(|frame| frame as u64)
+                .collect();
+            let begins: Vec<u64> = (0..passes).map(|pass| pass_begins(pass, length, rate)).collect();
+            assert_eq!(clicks, begins, "{sound_seconds} s of sound: each pass's click where its pictures' pass begins");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_runs_sound_waits_for_its_first_picture_but_not_for_ever() {
         assert!(!sound_may_start(false, Duration::ZERO));
@@ -4385,6 +4703,45 @@ mod tests {
         let (mut waited, sound) = source(long_ago);
         assert_eq!(waited.next(), Some(0.25), "no picture, but the wait is over");
         assert!(sound.clock.elapsed().is_some());
+    }
+
+    /// Silence played after the start because FFmpeg's sound hadn't come is made up for: as
+    /// much of the sound that comes after it is skipped, so it is where the clock is again.
+    #[test]
+    fn silence_played_while_a_videos_sound_had_not_come_is_made_up_for() {
+        let sound = Arc::new(Sound::new(
+            48_000,
+            Arc::default(),
+            Arc::new(AtomicBool::new(true)),
+            Instant::now(),
+            Arc::default(),
+            false,
+            1.0,
+        ));
+        sound.waiting.lock().unwrap().extend([0.1, -0.1, 0.2, -0.2]);
+        let mut source = SoundSource::new(sound.clone());
+        let mut frame = || (source.next(), source.next());
+        assert_eq!(frame(), (Some(0.1), Some(-0.1)));
+        assert_eq!(frame(), (Some(0.2), Some(-0.2)));
+        // FFmpeg falls behind for three frames: silence.
+        for _ in 0..3 {
+            assert_eq!(frame(), (Some(0.0), Some(0.0)));
+        }
+        // What comes: three frames are skipped, the fourth is the next played.
+        sound.waiting.lock().unwrap().extend([0.3, -0.3, 0.4, -0.4, 0.5, -0.5, 0.6, -0.6, 0.7, -0.7]);
+        assert_eq!(frame(), (Some(0.6), Some(-0.6)));
+        assert_eq!(frame(), (Some(0.7), Some(-0.7)));
+        assert!((source.played_seconds() - 7.0 / 48_000.0).abs() < 1e-12, "{}", source.played_seconds());
+        // Less comes than is owed: all of it is skipped, and the rest of what's owed after.
+        for _ in 0..4 {
+            source.next();
+            source.next();
+        }
+        sound.waiting.lock().unwrap().extend([0.8, -0.8, 0.9, -0.9]);
+        let mut frame = || (source.next(), source.next());
+        assert_eq!(frame(), (Some(0.0), Some(0.0)), "two skipped, two still owed, and one more played");
+        sound.waiting.lock().unwrap().extend([1.0, -1.0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75]);
+        assert_eq!(frame(), (Some(0.75), Some(-0.75)));
     }
 
     #[test]

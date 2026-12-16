@@ -991,7 +991,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its start, so one from part way in (looping turned on while it plays, a seek) plays to its
   end and its next pass is started from the start; so is every pass of a video whose sound
   outlasts its pictures (but is less than twice as long, and the pictures last a second or
-  more), its sound cut at the pictures' end so the two start each pass together. Its time goes
+  more), its sound cut at the pictures' end so the two start each pass together. When FFmpeg
+  takes a looping video round by itself, its sound (between half and twice as long as its
+  pictures, the pictures lasting a second or more) is read pass by pass beside it: each pass
+  decoded from the start, cut at the pictures' length, a shorter sound followed by silence up to
+  it, so each pass of the sound starts where its pictures' pass does (FFmpeg taking the sound
+  round by itself, a 29.97 fps clip's sound came 10 ms earlier every pass); a sound twice as long
+  as the pictures or more, or less than half as long, goes round by itself. Silence played after
+  a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
+  comes after is skipped, so the sound is back in step with the pictures. Its time goes
   round where its pictures do. The last picture's stand while such a pass is started counts as
   repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does (the
   stand as a video with a start point goes round to it doesn't yet).
