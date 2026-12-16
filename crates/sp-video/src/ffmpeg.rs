@@ -1799,8 +1799,8 @@ impl Pictures {
             command.args(["-hwaccel_output_format", "d3d11"]);
         }
         // Two decoding threads keep up through 1080 rows and hold far less memory; larger, on
-        // Linux, a few (see [`threads_above_1080`]).
-        let threads = if info.height <= MAX_H { Some(2) } else { threads_above_1080(hardware) };
+        // Linux, a few, more for a run that jumps in part way (see [`threads_above_1080`]).
+        let threads = if info.height <= MAX_H { Some(2) } else { threads_above_1080(hardware, from > 0.0) };
         if let Some(threads) = threads.filter(|_| !self.on_chip) {
             command.args(["-threads", &threads.to_string()]);
         }
@@ -1818,25 +1818,39 @@ impl Pictures {
 }
 
 /// FFmpeg's decoding threads for a video taller than 1080 rows, on Linux: its own choice (one
-/// more than the processor's threads, at most 16), but at most four with a chip's decoder and
-/// six on the processor ([`fewer_threads`]). `None` on the Mac and Windows, which keep FFmpeg's
-/// own choice there: not measured.
+/// more than the processor's threads, at most 16), but at most four with a chip's decoder, and
+/// on the processor six for a run from the start and twelve for a run that jumps in part way
+/// (`jumping`: a seek, a start point, a run started again where it was), whose first picture
+/// waits while FFmpeg decodes from the keyframe before it ([`fewer_threads`]). A run keeps its
+/// threads until it ends, so one that jumped holds the memory of twelve until the video ends or
+/// its loop goes round. `None` on the Mac and Windows, which keep FFmpeg's own choice there: not
+/// measured.
 ///
-/// On r1 (a 16-core Ryzen, so FFmpeg's own 17; step1.2.md has the measurements):
+/// On r1 (a 16-core Ryzen, so FFmpeg's own 16; step1.2.md and the 16 Dec review fixes have the
+/// measurements, at 4K on the processor):
 /// - NVIDIA's decoder decodes 4K as fast with four as with FFmpeg's own number, holds 600 MB
 ///   against 740-850, and gives its first picture after a seek far sooner (601 ms against 1454
 ///   for a 4K HEVC video whose keyframe is 5 s back).
-/// - The processor decodes 4K60 HEVC 3.4 times as fast as it plays with six (4.4 with FFmpeg's
-///   own), holding 520 MB against 780; the same seek takes 898 ms against 672 (1225 with four).
-fn threads_above_1080(hardware: Option<&str>) -> Option<usize> {
+/// - The processor, after a seek to 5 s in a 4K30 HEVC video whose keyframe is at 0, gives its
+///   first picture in 893 ms with six threads, 791 with eight, 740 with ten, 688 with twelve
+///   and 672 with FFmpeg's own; playing, it holds 373, 411, 462, 530 and 624 MB. Videos whose
+///   keyframes are closer (4K60 HEVC and H.264, 4K VP9) jump as fast with six as with more.
+/// - Six decode 4K60 HEVC 3.4 times as fast as it plays (4.4 with FFmpeg's own), twelve 4.3.
+fn threads_above_1080(hardware: Option<&str>, jumping: bool) -> Option<usize> {
     let processors = std::thread::available_parallelism().map_or(1, usize::from);
-    cfg!(target_os = "linux").then(|| fewer_threads(processors, hardware.is_some()))
+    cfg!(target_os = "linux").then(|| fewer_threads(processors, hardware.is_some(), jumping))
 }
 
 /// FFmpeg's own number of decoding threads for this many processor threads, but at most four
-/// with a chip's decoder (`on_chip`) and six without.
-fn fewer_threads(processors: usize, on_chip: bool) -> usize {
-    (processors + 1).min(if on_chip { 4 } else { 6 })
+/// with a chip's decoder (`on_chip`), and without, six for a run from the start and twelve for
+/// one that jumps in part way (`jumping`).
+fn fewer_threads(processors: usize, on_chip: bool, jumping: bool) -> usize {
+    let most = match (on_chip, jumping) {
+        (true, _) => 4,
+        (false, false) => 6,
+        (false, true) => 12,
+    };
+    (processors + 1).min(most)
 }
 
 /// The first picture and the filter's startup errors arrive on different pipes.
@@ -3255,7 +3269,7 @@ mod tests {
                 (0.0, true, None),
             );
             let mut expected = prefix.to_vec();
-            let threads = threads_above_1080(hardware).map(|threads| threads.to_string());
+            let threads = threads_above_1080(hardware, false).map(|threads| threads.to_string());
             if let Some(threads) = threads.as_deref().filter(|_| !on_chip && info.height > MAX_H) {
                 expected.extend(["-threads", threads]);
             }
@@ -3927,24 +3941,33 @@ mod tests {
     }
 
     /// Above 1080 rows, Linux asks FFmpeg for its own number of decoding threads, but at most
-    /// four with a chip's decoder and six on the processor (the Pi 5's four cores keep their
-    /// four or five, a two-thread computer its three); the Mac and Windows leave it to FFmpeg.
+    /// four with a chip's decoder, and on the processor six for a run from the start and twelve
+    /// for a run that jumps in part way (the Pi 5's four cores keep their four or five, a
+    /// two-thread computer its three); the Mac and Windows leave it to FFmpeg.
     #[test]
     fn large_videos_get_fewer_decoding_threads_on_linux() {
-        assert_eq!([1, 2, 3, 4, 5, 16, 32].map(|cores| fewer_threads(cores, true)), [2, 3, 4, 4, 4, 4, 4]);
-        assert_eq!([1, 2, 3, 4, 5, 16, 32].map(|cores| fewer_threads(cores, false)), [2, 3, 4, 5, 6, 6, 6]);
+        let cores = [1, 2, 3, 4, 5, 8, 12, 16, 32];
+        for jumping in [false, true] {
+            assert_eq!(cores.map(|cores| fewer_threads(cores, true, jumping)), [2, 3, 4, 4, 4, 4, 4, 4, 4]);
+        }
+        assert_eq!(cores.map(|cores| fewer_threads(cores, false, false)), [2, 3, 4, 5, 6, 6, 6, 6, 6]);
+        assert_eq!(cores.map(|cores| fewer_threads(cores, false, true)), [2, 3, 4, 5, 6, 9, 12, 12, 12]);
         for hardware in [Some("cuda"), None] {
-            assert_eq!(threads_above_1080(hardware).is_some(), cfg!(target_os = "linux"));
-            let command = Pictures { size: (1920, 1080), planes: None, on_chip: false }.command(
-                Path::new("ffmpeg"),
-                Path::new("movie.mp4"),
-                &large_h264(),
-                hardware,
-                (0.0, false, None),
-            );
-            let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-            let threads = args.iter().position(|arg| arg == "-threads").map(|at| args[at + 1].clone());
-            assert_eq!(threads, threads_above_1080(hardware).map(|threads| threads.to_string()), "{hardware:?}");
+            for from in [0.0, 2.5] {
+                let jumping = from > 0.0;
+                assert_eq!(threads_above_1080(hardware, jumping).is_some(), cfg!(target_os = "linux"));
+                let command = Pictures { size: (1920, 1080), planes: None, on_chip: false }.command(
+                    Path::new("ffmpeg"),
+                    Path::new("movie.mp4"),
+                    &large_h264(),
+                    hardware,
+                    (from, false, None),
+                );
+                let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+                let threads = args.iter().position(|arg| arg == "-threads").map(|at| args[at + 1].clone());
+                let wanted = threads_above_1080(hardware, jumping).map(|threads| threads.to_string());
+                assert_eq!(threads, wanted, "{hardware:?} from {from}");
+            }
         }
     }
 
@@ -3966,8 +3989,8 @@ mod tests {
         // The next run asks for no decoder, and is given the processor's threads.
         if cfg!(target_os = "linux") {
             let processors = std::thread::available_parallelism().map_or(1, usize::from);
-            assert_eq!(threads_above_1080(None), Some(fewer_threads(processors, false)));
-            assert_eq!(threads_above_1080(Some("cuda")), Some(fewer_threads(processors, true)));
+            assert_eq!(threads_above_1080(None, true), Some(fewer_threads(processors, false, true)));
+            assert_eq!(threads_above_1080(Some("cuda"), true), Some(fewer_threads(processors, true, true)));
         }
     }
 
