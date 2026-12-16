@@ -115,8 +115,8 @@ impl VideoRooms {
 struct Decoders(sp_kms::Card);
 
 impl sp_video::ChipDecoders for Decoders {
-    fn open(&self, size: (u32, u32)) -> std::io::Result<Box<dyn sp_video::ChipDecoder>> {
-        Ok(Box::new(Decoder(sp_kms::ChipDecoder::open(&self.0, size)?)))
+    fn open(&self) -> std::io::Result<Box<dyn sp_video::ChipDecoder>> {
+        Ok(Box::new(Decoder(sp_kms::ChipDecoder::open(&self.0)?)))
     }
 }
 

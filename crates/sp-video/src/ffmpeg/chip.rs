@@ -74,7 +74,6 @@ pub(super) struct ChipRun {
     pub(super) limit: Option<f64>,
     pub(super) looping: bool,
     pub(super) fps: f64,
-    pub(super) size: (u32, u32),
     pub(super) colours: Colours,
 }
 
@@ -166,7 +165,7 @@ impl Pictures {
     /// the run is stopped.
     fn pictures(&self, units: &Receiver<Result<Unit, String>>) -> End {
         let run = &self.run;
-        let mut decoder = match crate::chip::decoders().map(|decoders| decoders.open(run.size)) {
+        let mut decoder = match crate::chip::decoders().map(|decoders| decoders.open()) {
             Some(Ok(decoder)) => decoder,
             Some(Err(e)) => return End::Failed(0, format!("it could not be opened ({e})")),
             None => return End::Failed(0, "there is none".to_owned()),

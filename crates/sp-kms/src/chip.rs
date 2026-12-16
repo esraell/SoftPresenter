@@ -36,6 +36,13 @@ const INPUT_BYTES: u32 = 1 << 20;
 /// paused video), and some the decoder fills ahead.
 const SPARE_PICTURES: u32 = 7;
 
+/// The size the decoder is told its stream is, before it has read the stream: the smallest it
+/// takes, so that it always says the stream's own size and layout (`EVENT_SOURCE_CHANGE`),
+/// which is when the pictures' buffers are made. Told the stream's own size, devpi4's decoder
+/// (bcm2835-codec) never said it, and gave no picture: 1080p60 told 1920 x 1080 and 720p60
+/// told 1280 x 720 gave none in 5 s, both told 32 x 32 gave their first in under 0.45 s.
+const ASKED_SIZE: (u32, u32) = (32, 32);
+
 /// The decoder's device file, found by its name: `/dev/video10` on a Raspberry Pi 4.
 pub fn chip_decoder_path() -> Option<PathBuf> {
     let entries = std::fs::read_dir("/sys/class/video4linux").ok()?;
@@ -181,13 +188,13 @@ fn other(said: String) -> io::Error {
 }
 
 impl ChipDecoder {
-    /// Opens the decoder for a stream of H.264 of up to `size`. An error where the computer
-    /// has none, or it is in use.
-    pub fn open(card: &Card, size: (u32, u32)) -> io::Result<ChipDecoder> {
+    /// Opens the decoder for a stream of H.264. An error where the computer has none, or it is
+    /// in use.
+    pub fn open(card: &Card) -> io::Result<ChipDecoder> {
         let path =
             chip_decoder_path().ok_or_else(|| other("this computer has no H.264 decoder of its own".to_owned()))?;
         let mut device = Device::open(&path)?;
-        let format = device.set_format(Queue::Output, v4l2::H264, size, INPUT_BYTES)?;
+        let format = device.set_format(Queue::Output, v4l2::H264, ASKED_SIZE, INPUT_BYTES)?;
         if format.fourcc != v4l2::H264 {
             return Err(other(format!("{} does not decode H.264", path.display())));
         }

@@ -40,8 +40,8 @@ pub trait ChipDecoder: Send {
 
 /// Opens decoders.
 pub trait ChipDecoders: Send + Sync {
-    /// A decoder for an H.264 stream of pictures of up to `size`.
-    fn open(&self, size: (u32, u32)) -> io::Result<Box<dyn ChipDecoder>>;
+    /// A decoder for an H.264 stream (of a size the decoder takes: see `chip_decoder`).
+    fn open(&self) -> io::Result<Box<dyn ChipDecoder>>;
 }
 
 static CHIP: OnceLock<Arc<dyn ChipDecoders>> = OnceLock::new();

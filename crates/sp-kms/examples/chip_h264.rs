@@ -6,7 +6,7 @@
 //! flips, and the processor time this took.
 //!
 //! ```text
-//! chip_h264 VIDEO [--decode-only] [--loops N]
+//! chip_h264 VIDEO [--decode-only] [--loops N] [--micros-from T]
 //! ```
 //!
 //! With `--decode-only` nothing is shown (and no display is taken): how fast the decoder goes.
@@ -83,11 +83,13 @@ mod linux {
     pub(super) fn run() -> io::Result<()> {
         let mut args = std::env::args().skip(1);
         let path = args.next().ok_or_else(|| io::Error::other("usage: chip_h264 VIDEO [--decode-only] [--loops N]"))?;
-        let (mut decode_only, mut loops) = (false, 0u32);
+        let (mut decode_only, mut loops, mut micros_from) = (false, 0u32, 0i64);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--decode-only" => decode_only = true,
                 "--loops" => loops = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+                // Where the units' times start (the app's are seconds in, from 10 s).
+                "--micros-from" => micros_from = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
                 other => return Err(io::Error::other(format!("unknown argument {other}"))),
             }
         }
@@ -119,7 +121,7 @@ mod linux {
         std::thread::spawn(move || split(out, send));
 
         let opened = Instant::now();
-        let mut decoder = ChipDecoder::open(&card, (1920, 1088))?;
+        let mut decoder = ChipDecoder::open(&card)?;
         eprintln!("decoder opened in {:.1} ms", opened.elapsed().as_secs_f64() * 1000.0);
         let size = screen.as_ref().map_or((1920, 1080), Screen::size);
         let clear = vec![0u8; size.0 as usize * size.1 as usize * 4];
@@ -133,7 +135,10 @@ mod linux {
         let mut on_glass: Option<ChipPicture> = None;
         let mut flips_before = 0;
         loop {
-            feed(&mut decoder, &units, &mut pending, &mut fed, &mut finished)?;
+            feed(&mut decoder, &units, &mut pending, (&mut fed, micros_from), &mut finished)?;
+            if pictures == 0 && opened.elapsed() > Duration::from_secs(5) {
+                return Err(io::Error::other(format!("no picture in 5 s, {fed} units fed")));
+            }
             match decoder.picture()? {
                 Some(picture) => {
                     if pictures == 0 {
@@ -203,7 +208,7 @@ mod linux {
         decoder: &mut ChipDecoder,
         units: &Receiver<Vec<u8>>,
         pending: &mut Option<Vec<u8>>,
-        fed: &mut u64,
+        (fed, micros_from): (&mut u64, i64),
         finished: &mut bool,
     ) -> io::Result<()> {
         loop {
@@ -221,7 +226,7 @@ mod linux {
                     }
                 },
             };
-            if decoder.feed(&unit, *fed as i64 * 1000)? {
+            if decoder.feed(&unit, micros_from + *fed as i64 * 1000)? {
                 *fed += 1;
             } else {
                 *pending = Some(unit);

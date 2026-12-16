@@ -2119,7 +2119,6 @@ impl Direct {
                 limit,
                 looping,
                 fps,
-                size: self.size,
                 colours,
             };
             chip::spawn(out, run_of, &mut run.threads);
