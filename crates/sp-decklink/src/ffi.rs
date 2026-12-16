@@ -101,9 +101,11 @@ unsafe extern "C" {
 }
 
 /// The text in a fixed buffer the bridge filled: up to its first zero byte, which the bridge
-/// always writes.
+/// always writes. `c_char` is `i8` on a PC or a Mac but `u8` on 64-bit Arm Linux (a Raspberry
+/// Pi), so each byte is taken as it is, without a cast that would be needless on one of them.
 fn text(bytes: &[c_char]) -> String {
-    let bytes: Vec<u8> = bytes.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8).collect();
+    let bytes: Vec<u8> =
+        bytes.iter().take_while(|byte| **byte != 0).map(|byte| u8::from_ne_bytes(byte.to_ne_bytes())).collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -406,6 +408,17 @@ mod tests {
             buffer[at] = *byte as c_char;
         }
         assert_eq!(text(&buffer), "Duo");
+    }
+
+    /// Bytes above 127 are negative where `c_char` is `i8`; each must still come back as the
+    /// same byte, so a name in UTF-8 reads whole on every system.
+    #[test]
+    fn a_name_beyond_ascii_reads_whole() {
+        let mut buffer = [0 as c_char; 16];
+        for (at, byte) in "Sälen 4K".bytes().enumerate() {
+            buffer[at] = byte as c_char;
+        }
+        assert_eq!(text(&buffer), "Sälen 4K");
     }
 
     #[test]
