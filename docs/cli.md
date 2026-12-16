@@ -1670,9 +1670,10 @@ At the box, `status` gains `room` once a main computer has connected: `following
 While the main is connected it is in control: what the room phone sends that changes the show is
 refused with "The main computer is in control of this room.", looks, themes, stage and identify
 among it. The room's admin, `sp` at the box or a page signed in with the password, always acts:
-a command that changes what the box's own show puts on the screens (a slide, media, a message,
-props, the audience screens switched off), or a `clear`, puts the box's own show back on them,
-and the main's next change takes them again. Preparing (a song made, a playlist added to) leaves
+a command that changes what the box's own show puts on the screens, or one that puts something
+on them or takes it off (`go`, `next`, `clear`, `media show`, `message show`, `prop show`,
+`announce`, `backdrop`, `audience`, `bible … --show`, even the same slide again), puts the box's
+own show back on them, and the main's next change takes them again. Preparing (a song made, a playlist added to) leaves
 the main's picture there; `identify`, stage screens, looks and a screen's setup go on over it. When the main quits or lets go, the box keeps its last picture; the first command that
 changes the show at the box (from the room phone, a page or `sp`) puts the box's own show back.
 

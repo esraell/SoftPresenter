@@ -480,7 +480,9 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   the screens' looks (`version use`, `version off`), `identify`, `stage` and themes among them;
   reading stays open. A page signed in with the password, and `sp` at the box, are the room's
   admin and always act: a command of theirs that changes what the box's own show puts on the
-  screens, or a `clear`, puts the box's own show back on them until the main's next change;
+  screens, or one that puts something on them or takes it off (a slide, `clear`, media, a
+  message, a prop, an announcement, the backdrop, the audience switch), puts the box's own show
+  back on them until the main's next change;
   preparing leaves the main's picture there, and `identify`, the stage screens, looks and a
   screen's setup go on over it. Once the main has gone, has let go of the room or was
   disconnected by the admin, the room phone runs the room again.

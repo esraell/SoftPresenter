@@ -11222,6 +11222,14 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the main back on the screens", Duration::from_secs(20), || {
         followed(&boxed, "Sweet the rain's new fall")
     });
+    // The same slide sent again at the box, though its own show has it already: on the screens.
+    boxed.ok(&["go", "Sample song", "1"]);
+    wait_until(&run, "the same slide again on the screens", Duration::from_secs(20), || {
+        at_box(&boxed)["following"] == false
+    });
+    main.ok(&["go", "Room Hymn", "1"]);
+    main.ok(&["go", "Room Hymn", "2"]);
+    wait_until(&run, "the main back again", Duration::from_secs(20), || followed(&boxed, "Sweet the rain's new fall"));
     // The admin's commands for the screens themselves go on over the main's picture.
     assert_eq!(page.command(&mut admin, 31, &["identify", "on"])["ok"], true);
     assert!(followed(&boxed, "Sweet the rain's new fall"), "identify took the screens: {}", at_box(&boxed));

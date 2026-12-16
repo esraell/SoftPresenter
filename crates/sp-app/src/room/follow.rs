@@ -242,10 +242,22 @@ const OWN_SHOW: &[&str] = &[
     "stage_message",
 ];
 
-/// A `clear` of any layer: meant for what the room sees, so an admin's takes the screens even
-/// when the box's own show had nothing there.
-fn clears(args: &[String]) -> bool {
-    args.first().is_some_and(|word| word.eq_ignore_ascii_case("clear"))
+/// A command meant for what the room sees, by its shape: a slide put on screen or stepped
+/// through, a layer cleared, media, a message, a prop, an announcement or the backdrop shown or
+/// taken off, the audience screens switched. An admin's takes the screens even when the box's own
+/// show had that already (the same slide sent again after the main took the screens back) or had
+/// nothing there to clear.
+fn shows(args: &[String]) -> bool {
+    let word = |at: usize| args.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
+    match (word(0).as_str(), word(1).as_str()) {
+        ("go" | "next" | "previous" | "prev" | "back" | "first" | "last" | "clear" | "audience" | "announce", _) => {
+            true
+        }
+        ("playlist", "go") | ("media", "show") | ("media-playlist", "play" | "stop") => true,
+        ("message", "show" | "hide") | ("prop", "show" | "hide") | ("backdrop", "set" | "clear") => true,
+        ("bible", _) => args.iter().any(|word| word == "--show"),
+        _ => false,
+    }
 }
 
 /// Who sent a command to a box, for the room link's rules (owner, 16 Dec: "commands typed to the
@@ -278,8 +290,8 @@ pub fn refused_while_main_drives(asker: Asker, args: &[String], main_connected: 
 
 /// Whether a command carried out at a box that follows a main puts the box's own show back on its
 /// screens: one that changes the show, once the main isn't connected; and while it is, an
-/// admin's that changed what the box's own show puts on the screens (`own_show_changed`), or
-/// cleared a layer. (A phone's, then, was refused.)
+/// admin's that changed what the box's own show puts on the screens (`own_show_changed`), or one
+/// meant for what the room sees ([`shows`]). (A phone's, then, was refused.)
 pub fn takes_the_screens(
     asker: Asker,
     args: &[String],
@@ -290,7 +302,7 @@ pub fn takes_the_screens(
     if !following || !opens_the_gate(args) {
         return false;
     }
-    !main_connected || (asker == Asker::Admin && (own_show_changed || clears(args)))
+    !main_connected || (asker == Asker::Admin && (own_show_changed || shows(args)))
 }
 
 /// What a room phone is told while the main desk drives the room.
@@ -657,9 +669,25 @@ mod tests {
             assert!(takes_the_screens(Asker::Admin, &args, true, false, false), "{line}: the admin, the main gone");
             assert!(!takes_the_screens(Asker::Admin, &args, false, true, true), "{line}: not following");
         }
-        for line in ["clear all", "clear messages"] {
+        // Meant for the room by its shape: taken even when the box's own show had it already (the
+        // same slide sent again after the main took the screens back) or nothing to clear.
+        for line in [
+            "clear all",
+            "clear messages",
+            "go Amazing 2",
+            "next",
+            "playlist go 2",
+            "media show Blue",
+            "message show Parking",
+            "prop hide Logo",
+            "announce stop",
+            "backdrop clear",
+            "audience off",
+            "bible John 3:16 --show",
+        ] {
             assert!(takes_the_screens(Asker::Admin, &words(line), true, true, false), "{line}: meant for the room");
         }
+        assert!(!takes_the_screens(Asker::Admin, &words("bible John 3:16"), true, true, false), "looked up only");
         for line in [
             "song new Hymn --words Hi",
             "playlist add Hymn to Sunday",
