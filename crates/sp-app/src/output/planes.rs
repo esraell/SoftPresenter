@@ -75,6 +75,19 @@ pub(super) struct OnPlanes {
     reached: Reached,
 }
 
+/// How solid a live source's plane is (`frames`, the video playing): as the screens paint a
+/// source, whole while it sends and for two seconds after its last picture, then fading out over
+/// half a second, and in again when it is back (`sp_render::ndi_visibility`). Before, its last
+/// picture stayed on the plane for as long as the source was shown. Solid for a video.
+fn live_alpha(frames: Option<&sp_video::Frames>) -> u16 {
+    plane_alpha(frames.and_then(sp_video::Frames::live_source).map_or(1.0, |source| super::live_visible(&source)))
+}
+
+/// A plane's alpha for a picture this visible (0 to 1).
+fn plane_alpha(visible: f32) -> u16 {
+    (visible.clamp(0.0, 1.0) * f32::from(sp_kms::plan::SOLID)).round() as u16
+}
+
 /// How long after they were due a video's pictures reached the display (a live source's after
 /// its sender stamped them), smoothed for the sound to be timed by (`sp_video::set_shown_after`),
 /// and over each second for the sync trace.
@@ -610,10 +623,11 @@ impl Output {
             return Err("the slide over the video is kept on the GPU");
         };
         let due = self.frame.video.as_ref().map(|frames| (frames.lent_due(), frames.is_live()));
+        let alpha = live_alpha(self.frame.video.as_ref());
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return Err("it is a window") };
         let showing = Instant::now();
         let held = slide.held();
-        let shown = planes.screen.show_over(video, sp_kms::Pixels { bytes: slide.bytes(), held: &held });
+        let shown = planes.screen.show_over_faded(video, sp_kms::Pixels { bytes: slide.bytes(), held: &held }, alpha);
         self.held.since(Part::Present, For::Window(id), showing);
         self.picture_reached(index, shown.is_ok(), due);
         self.video_shown(index, shown, &slide, video.placed)
@@ -679,6 +693,8 @@ impl Output {
             return Err("this kind of fade is not a mix of its two slides");
         };
         let due = self.frame.video.as_ref().map(|frames| (frames.lent_due(), frames.is_live()));
+        let alpha = live_alpha(self.frame.video.as_ref());
+        let video_alpha = (u32::from(video_alpha) * u32::from(alpha) / u32::from(sp_kms::plan::SOLID)) as u16;
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return Err("it is a window") };
         let showing = Instant::now();
         let (from_held, to_held) = (from_pixels.held(), to_pixels.held());
@@ -687,7 +703,7 @@ impl Output {
         let shown = if ended {
             // The slide it goes to, whole: kept in its buffer for every picture of the video
             // from now on.
-            planes.screen.show_over(video, to_plane)
+            planes.screen.show_over_faded(video, to_plane, alpha)
         } else {
             let from_plane = sp_kms::Pixels { bytes: from_pixels.bytes(), held: &from_held };
             planes.screen.mix_over(video, from_plane, to_plane, mix, video_alpha)
@@ -1020,6 +1036,22 @@ fn compose_still(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_source_that_stops_fades_off_its_plane_as_a_painted_one_does() {
+        assert_eq!(live_alpha(None), sp_kms::plan::SOLID, "no video");
+        assert_eq!(plane_alpha(1.0), sp_kms::plan::SOLID);
+        assert_eq!(plane_alpha(0.0), 0);
+        assert_eq!(plane_alpha(0.5), 32768);
+        // A source that sent a picture just now is whole, and so is one the renderer has not
+        // heard of (its pictures are shown as they come, as before).
+        let frames = sp_video::LiveFrames::new();
+        frames.set_source("PLANES TEST (fade)");
+        let video = sp_video::Frames::Live(frames);
+        assert_eq!(live_alpha(Some(&video)), sp_kms::plan::SOLID, "nothing known of it");
+        sp_render::note_input_picture("PLANES TEST (fade)", None);
+        assert_eq!(live_alpha(Some(&video)), sp_kms::plan::SOLID, "it sends");
+    }
 
     #[test]
     fn when_pictures_reach_the_display_is_smoothed_and_said_once_a_second() {

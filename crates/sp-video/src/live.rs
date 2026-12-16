@@ -83,6 +83,8 @@ struct Slot {
     missed: u64,
     /// When the sync trace last said how old a picture was as it was taken.
     traced: Option<Instant>,
+    /// The source's name, where it was said ([`LiveFrames::set_source`]).
+    source: Option<Arc<str>>,
 }
 
 impl LiveFrames {
@@ -92,6 +94,20 @@ impl LiveFrames {
 
     fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says which source the pictures are of: the screens fade its last picture out when it
+    /// stops sending, as they do a source they paint (`sp_render::ndi_visibility`).
+    pub fn set_source(&self, source: &str) {
+        let mut slot = self.slot();
+        if slot.source.as_deref() != Some(source) {
+            slot.source = Some(Arc::from(source));
+        }
+    }
+
+    /// The source's name, where it was said.
+    pub fn source(&self) -> Option<Arc<str>> {
+        self.slot().source.clone()
     }
 
     /// Hands in a picture of `width` x `height` as a video's two planes (see [`Planes`]):

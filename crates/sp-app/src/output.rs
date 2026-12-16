@@ -4199,6 +4199,16 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
     }
 }
 
+/// How visible a live source played as a video is (on a display's plane), as a source the
+/// screens paint is (`sp_render::ndi_visibility`): whole while it sends and for two seconds
+/// after, then fading out. Whole for one the renderer has heard nothing of.
+fn live_visible(source: &str) -> f32 {
+    match sp_render::ndi_activity([&source.to_owned()]).first() {
+        Some(&(revision, visible)) if revision != 0 => visible,
+        _ => 1.0,
+    }
+}
+
 #[derive(Default)]
 struct NdiPictures {
     seen: Vec<(u64, f32)>,
@@ -4210,6 +4220,10 @@ struct NdiPictures {
     taken: Option<(u64, Instant, Instant)>,
     /// The last picture whose way to the screens was timed.
     timed: u64,
+    /// How visible the live source played as a video on a display's plane is, in 64ths
+    /// (`Frames::live_source`): a change draws again, as for a source painted, so its last
+    /// picture fades out when it stops sending.
+    live_visible: Option<u8>,
 }
 
 /// How often the log says how long a capture input's pictures take to reach the screens.
@@ -4275,9 +4289,15 @@ impl NdiPictures {
     fn poll(&mut self, frame: &Frame) -> bool {
         self.moved.clear();
         self.taken = None;
+        let live = frame
+            .video
+            .as_ref()
+            .and_then(sp_video::Frames::live_source)
+            .map(|source| (live_visible(&source).clamp(0.0, 1.0) * 64.0).round() as u8);
+        let live_moved = std::mem::replace(&mut self.live_visible, live) != live && live.is_some();
         if frame.ndi.is_empty() && frame.ndi_media.is_none() {
             self.seen.clear();
-            return false;
+            return live_moved;
         }
         let sources = frame.ndi.iter().chain(frame.ndi_media.iter());
         let seen = sp_render::ndi_activity(sources.clone());
@@ -4294,7 +4314,7 @@ impl NdiPictures {
             self.timed = picture;
             self.taken = Some((picture, taken, Instant::now()));
         }
-        !self.moved.is_empty()
+        !self.moved.is_empty() || live_moved
     }
 
     fn changed(&self, source: &str) -> bool {

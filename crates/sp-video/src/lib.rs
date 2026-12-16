@@ -302,6 +302,14 @@ impl Frames {
         }
     }
 
+    /// The live source these are the pictures of, where it said its name.
+    pub fn live_source(&self) -> Option<std::sync::Arc<str>> {
+        match self {
+            Frames::Live(frames) => frames.source(),
+            _ => None,
+        }
+    }
+
     /// When the picture last lent was due on the screens: a video's when its clock said it
     /// was, a live source's when its sender stamped it (on this computer's clock). `None` where
     /// that isn't known.

@@ -811,10 +811,23 @@ impl Screen {
     /// Ask [`Screen::takes_video`] first. A new picture of the video under the same slide
     /// changes one framebuffer and copies nothing.
     pub fn show_over(&mut self, video: Video<'_>, slide: Pixels<'_>) -> io::Result<()> {
+        self.show_over_faded(video, slide, SOLID)
+    }
+
+    /// As [`Screen::show_over`], with the video's plane at `video_alpha` (from 0, clear, to
+    /// [`SOLID`]) where the plane has an alpha ([`Screen::fades_video`]): under the slide, the
+    /// video fades to the black behind the planes. Solid where it has none.
+    pub fn show_over_faded(&mut self, video: Video<'_>, slide: Pixels<'_>, video_alpha: u16) -> io::Result<()> {
         self.settle();
         let bottom = self.video_below(&video)?;
         let at = self.buffer_with(slide, None)?;
-        self.commit(Look { bottom: (bottom, SOLID), top: Some((at, SOLID)), see_through: true }, Some(video))
+        let video_alpha = if self.fades_video() { video_alpha } else { SOLID };
+        self.commit(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, Some(video))
+    }
+
+    /// Whether the video's plane has an alpha, so a video under a slide can be faded out.
+    pub fn fades_video(&self) -> bool {
+        self.bottom.alpha.is_some()
     }
 
     /// Shows a step of a fade between two slides over a video's picture (`plan::over_video`

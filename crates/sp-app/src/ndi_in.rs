@@ -1019,6 +1019,7 @@ fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>
     let enabled = Arc::clone(&active);
     let thumbnail = Arc::clone(thumbnail);
     let live = Arc::clone(live);
+    live.frames.set_source(source);
     let (seen, heard) = (Arc::clone(signal), Arc::clone(signal));
     let name = source.to_owned();
     let mut sampled: Option<Instant> = None;
