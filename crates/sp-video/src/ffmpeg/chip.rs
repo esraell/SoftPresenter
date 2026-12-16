@@ -170,7 +170,7 @@ impl Pictures {
             Some(Err(e)) => return End::Failed(0, format!("it could not be opened ({e})")),
             None => return End::Failed(0, "there is none".to_owned()),
         };
-        let mut feeder = Feeder { pending: None, finished: false, first_fed: None };
+        let mut feeder = Feeder::default();
         let half = 0.5 / run.fps.max(1.0);
         let mut shown: u64 = 0;
         let mut decoded = false;
@@ -183,9 +183,27 @@ impl Pictures {
             }
             let picture = match decoder.picture() {
                 Ok(Some(picture)) => picture,
+                // The stream goes on with pictures laid out another way (`Feeder::changes`):
+                // the decoder has given the last of those before, and another takes the rest.
+                // Its buffers are of one size for good, and a display may still show one, so
+                // they are not made again in place.
+                Ok(None) if decoder.ended() && feeder.changes => {
+                    decoder = match crate::chip::decoders().map(|decoders| decoders.open()) {
+                        Some(Ok(decoder)) => decoder,
+                        Some(Err(e)) => return End::Failed(shown, format!("it could not be opened again ({e})")),
+                        None => return End::Failed(shown, "there is none".to_owned()),
+                    };
+                    feeder.goes_on();
+                    // The new decoder is given as long for its first picture as the first was.
+                    decoded = false;
+                    if tracing() {
+                        trace(format!("the video's pictures change after {shown}: another decoder takes the rest"));
+                    }
+                    continue;
+                }
                 Ok(None) if decoder.ended() => return End::Stream(shown),
                 Ok(None) if !decoded && feeder.first_fed.is_some_and(|fed| fed.elapsed() > FIRST_PICTURE_WITHIN) => {
-                    return End::Failed(0, format!("no picture came in {} s", FIRST_PICTURE_WITHIN.as_secs()));
+                    return End::Failed(shown, format!("no picture came in {} s", FIRST_PICTURE_WITHIN.as_secs()));
                 }
                 Ok(None) => {
                     if let Err(e) = decoder.wait(Duration::from_millis(4)) {
@@ -259,21 +277,85 @@ impl Pictures {
 }
 
 /// Hands the decoder the access units read so far, as far as it takes them.
+#[derive(Default)]
 struct Feeder {
     /// A unit it had no room for.
     pending: Option<Unit>,
     finished: bool,
     /// When it was given its first.
     first_fed: Option<Instant>,
+    /// The stream's sequence parameter set (what says how its pictures are laid out), as last
+    /// read.
+    sequence: Option<Vec<u8>>,
+    /// A unit came with another sequence parameter set (a video joined from two sizes): it
+    /// waits in `pending`, the decoder was told its stream has ended, and nothing more is fed
+    /// until another decoder takes the rest (`goes_on`). A decoder handed the new set itself
+    /// stops with the pictures before the change still in it.
+    changes: bool,
+}
+
+/// An access unit's NAL units (Annex B, each after a four-byte start code, as `Flv` writes
+/// them), without their start codes.
+fn nal_units(unit: &[u8]) -> impl Iterator<Item = &[u8]> {
+    const START: [u8; 4] = [0, 0, 0, 1];
+    let mut rest = unit;
+    std::iter::from_fn(move || {
+        loop {
+            let from = rest.windows(4).position(|bytes| bytes == START)? + 4;
+            let after = &rest[from..];
+            let to = after.windows(4).position(|bytes| bytes == START).unwrap_or(after.len());
+            rest = &after[to..];
+            if to > 0 {
+                return Some(&after[..to]);
+            }
+        }
+    })
+}
+
+/// Whether a NAL unit is a sequence parameter set.
+fn is_sequence(nal: &[u8]) -> bool {
+    nal.first().is_some_and(|first| first & 0x1f == 7)
+}
+
+/// The last sequence parameter set in an access unit: the one its pictures are decoded with
+/// (a file's own comes first, and one in the stream after it).
+fn sequence_of(unit: &[u8]) -> Option<&[u8]> {
+    nal_units(unit).filter(|nal| is_sequence(nal)).last()
+}
+
+/// An access unit with one sequence parameter set, `sequence`, where it has several: a file
+/// joined from two sizes says the first size's with every key picture (it is the file's own),
+/// and the second size's after it in the stream. A decoder given both would take each key
+/// picture after the join for two changes of size.
+fn with_one_sequence(unit: Vec<u8>, sequence: &[u8]) -> Vec<u8> {
+    if nal_units(&unit).filter(|nal| is_sequence(nal)).all(|nal| nal == sequence) {
+        return unit;
+    }
+    let mut kept = Vec::with_capacity(unit.len());
+    for nal in nal_units(&unit).filter(|nal| !is_sequence(nal) || *nal == sequence) {
+        kept.extend_from_slice(&[0, 0, 0, 1]);
+        kept.extend_from_slice(nal);
+    }
+    kept
 }
 
 impl Feeder {
+    /// Another decoder takes the stream from the unit that waits.
+    fn goes_on(&mut self) {
+        self.changes = false;
+        self.finished = false;
+        self.first_fed = None;
+    }
+
     fn feed(
         &mut self,
         decoder: &mut dyn crate::ChipDecoder,
         units: &Receiver<Result<Unit, String>>,
     ) -> Result<(), String> {
         loop {
+            if self.changes {
+                return Ok(());
+            }
             let unit = match self.pending.take() {
                 Some(unit) => unit,
                 None => match units.try_recv() {
@@ -289,6 +371,25 @@ impl Feeder {
                     }
                 },
             };
+            let mut unit = unit;
+            if let Some(sequence) = sequence_of(&unit.bytes).map(<[u8]>::to_vec) {
+                let changes = self.sequence.as_ref().is_some_and(|before| *before != sequence);
+                unit.bytes = with_one_sequence(unit.bytes, &sequence);
+                self.sequence = Some(sequence);
+                if changes {
+                    // The pictures change here (most often their size; a set that differs in
+                    // anything is taken for one, which costs a decoder opened for nothing).
+                    // This decoder gets no more, and gives what it has; the unit waits for
+                    // the next one.
+                    self.pending = Some(unit);
+                    self.changes = true;
+                    if !self.finished {
+                        self.finished = true;
+                        decoder.finish().map_err(|e| e.to_string())?;
+                    }
+                    return Ok(());
+                }
+            }
             match decoder.feed(&unit.bytes, unit.millis * 1000) {
                 Ok(true) => {
                     self.first_fed.get_or_insert_with(Instant::now);
@@ -327,5 +428,95 @@ mod tests {
         let input = at(&limited, "-i").expect("an input");
         assert!(at(&limited, "-t").is_some_and(|t| t < input), "the limit reads less of the file: {limited:?}");
         assert!(at(&limited, "-stream_loop").is_some_and(|looped| looped < input));
+    }
+
+    /// A decoder that notes what it is fed and ends when told to.
+    #[derive(Default)]
+    struct Noting {
+        fed: Vec<Vec<u8>>,
+        finished: bool,
+    }
+
+    impl crate::ChipDecoder for Noting {
+        fn feed(&mut self, unit: &[u8], _micros: i64) -> std::io::Result<bool> {
+            self.fed.push(unit.to_vec());
+            Ok(true)
+        }
+        fn finish(&mut self) -> std::io::Result<()> {
+            self.finished = true;
+            Ok(())
+        }
+        fn wait(&mut self, _most: Duration) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn picture(&mut self) -> std::io::Result<Option<crate::ChipPicture>> {
+            Ok(None)
+        }
+        fn ended(&self) -> bool {
+            self.finished
+        }
+    }
+
+    fn unit_of(nals: &[&[u8]]) -> Unit {
+        let bytes = nals.iter().flat_map(|nal| [&[0, 0, 0, 1][..], nal].concat()).collect();
+        Unit { bytes, millis: 0, key: true }
+    }
+
+    const SMALL: &[u8] = &[0x67, 1, 2];
+    const LARGE: &[u8] = &[0x67, 9, 9, 9];
+    const PICTURE_SET: &[u8] = &[0x68, 5];
+    const KEY: &[u8] = &[0x65, 7, 7];
+    const BETWEEN: &[u8] = &[0x41, 3];
+
+    #[test]
+    fn an_access_units_nal_units_are_found_between_its_start_codes() {
+        let unit = unit_of(&[SMALL, PICTURE_SET, KEY]);
+        assert_eq!(nal_units(&unit.bytes).collect::<Vec<_>>(), [SMALL, PICTURE_SET, KEY]);
+        assert_eq!(sequence_of(&unit.bytes), Some(SMALL));
+        assert_eq!(sequence_of(&unit_of(&[SMALL, LARGE, KEY]).bytes), Some(LARGE), "the last one counts");
+        assert_eq!(sequence_of(&unit_of(&[BETWEEN]).bytes), None);
+        assert_eq!(nal_units(&[1, 2, 3]).count(), 0);
+        // One set is left as it is; of two, only the one decoded with stays.
+        assert_eq!(with_one_sequence(unit.bytes.clone(), SMALL), unit.bytes);
+        let both = unit_of(&[SMALL, PICTURE_SET, LARGE, KEY]).bytes;
+        assert_eq!(with_one_sequence(both, LARGE), unit_of(&[PICTURE_SET, LARGE, KEY]).bytes);
+    }
+
+    /// A stream joined from two sizes: the first decoder is fed up to the change and told the
+    /// stream has ended, and nothing more until another takes the rest, from the unit with the
+    /// new size, which says only that size from there on.
+    #[test]
+    fn a_change_of_the_pictures_size_ends_one_decoder_and_the_next_takes_the_rest() {
+        let (send, units) = std::sync::mpsc::sync_channel(8);
+        let stream = [
+            unit_of(&[SMALL, PICTURE_SET, KEY]),
+            unit_of(&[BETWEEN]),
+            unit_of(&[SMALL, PICTURE_SET, KEY]),
+            unit_of(&[SMALL, PICTURE_SET, LARGE, KEY]),
+            unit_of(&[BETWEEN]),
+            unit_of(&[SMALL, PICTURE_SET, LARGE, KEY]),
+        ];
+        for unit in stream {
+            send.send(Ok(unit)).unwrap();
+        }
+        let mut feeder = Feeder::default();
+        let mut first = Noting::default();
+        feeder.feed(&mut first, &units).unwrap();
+        assert_eq!(first.fed.len(), 3, "the same set again changes nothing");
+        assert!(first.finished && feeder.changes);
+        // Until another decoder takes over, nothing is fed.
+        feeder.feed(&mut first, &units).unwrap();
+        assert_eq!(first.fed.len(), 3);
+
+        feeder.goes_on();
+        let mut second = Noting::default();
+        feeder.feed(&mut second, &units).unwrap();
+        let large_key = unit_of(&[PICTURE_SET, LARGE, KEY]).bytes;
+        assert_eq!(second.fed, [large_key.clone(), unit_of(&[BETWEEN]).bytes, large_key]);
+        assert!(!second.finished && !feeder.changes);
+        // The stream's end is told to the decoder that has it then.
+        drop(send);
+        feeder.feed(&mut second, &units).unwrap();
+        assert!(second.finished);
     }
 }
