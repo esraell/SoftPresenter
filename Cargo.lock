@@ -3948,6 +3948,7 @@ dependencies = [
  "sp-bible",
  "sp-decklink",
  "sp-engine",
+ "sp-kms",
  "sp-model",
  "sp-ndi",
  "sp-render",
