@@ -1,6 +1,9 @@
 pub mod credentials;
 pub mod network;
+mod recycle;
 pub mod security;
+
+pub use recycle::to_recycle_bin;
 
 mod stats;
 pub use stats::{process_start, process_stats};

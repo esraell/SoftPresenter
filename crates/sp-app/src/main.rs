@@ -122,6 +122,7 @@ mod thumbs;
 mod tidy_cli;
 mod timelychurch;
 mod timers;
+mod trash;
 mod type_on_slide;
 mod updates;
 mod versions;

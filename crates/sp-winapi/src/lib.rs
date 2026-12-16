@@ -10,6 +10,12 @@ mod windows;
 #[cfg(windows)]
 pub use windows::network::network_interfaces;
 
+/// Moves the file or folder at `path` (whole: its folder resolved) to the Recycle Bin, through
+/// the Shell's own recycling, which never erases instead: an item the Bin can't take stays where
+/// it is and the error says why. Windows only.
+#[cfg(windows)]
+pub use windows::to_recycle_bin;
+
 /// The app is a window program on Windows (no console opens beside it), so a command typed in
 /// a console (`SoftPresenter.exe song list`) has nowhere to print. This joins the console it
 /// was typed in, for whichever of the standard input, output and error is not already a pipe
