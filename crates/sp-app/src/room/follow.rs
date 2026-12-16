@@ -314,3 +314,45 @@ pub fn with_room_status(mut reply: Reply, status: Option<(String, serde_json::Va
     }
     reply
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    /// What a room phone may no longer do while the main computer is connected, and what takes
+    /// the box back from the main's last picture once it has gone: a command that changes the
+    /// show. Reading, and the box's own settings, do neither.
+    #[test]
+    fn only_a_command_that_changes_the_show_opens_the_gate() {
+        for line in ["next", "go Amazing 2", "message show --text Welcome", "clear all", "prop show Logo"] {
+            assert!(opens_the_gate(&words(line)), "{line}");
+        }
+        for line in ["status", "songs", "room", "room attach 1.2.3.4:443", "remote pair --main", "settings", "version"]
+        {
+            assert!(!opens_the_gate(&words(line)), "{line}");
+        }
+    }
+
+    /// The main is in control while its link is connected, and not once it has gone.
+    #[test]
+    fn the_main_is_in_control_only_while_connected() {
+        let mut follow = Follower::default();
+        let main = MainSeen {
+            id: Uuid::new_v4(),
+            name: "Hall Mac".to_owned(),
+            device: "d".to_owned(),
+            epoch: "one".to_owned(),
+            since: SystemTime::now(),
+        };
+        follow.connect(main);
+        assert!(follow.connected);
+        follow.disconnect();
+        assert!(!follow.connected && follow.main.is_some(), "gone, still the main");
+        follow.detached();
+        assert!(follow.main.is_none());
+    }
+}
