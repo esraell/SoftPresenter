@@ -440,7 +440,7 @@ fn certificate() -> Certificate {
     let names = ["outside.test", "rebind.test", "127.0.0.1", "::1"].map(str::to_owned).to_vec();
     let made = rcgen::CertificateParams::new(names).expect("names").self_signed(&key).expect("a certificate");
     let der = made.der().to_vec();
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .expect("TLS versions")
         .with_no_client_auth()

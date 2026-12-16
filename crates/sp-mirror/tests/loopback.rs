@@ -573,13 +573,13 @@ fn a_sender_that_pairs_first_is_understood() {
     let ffmpeg = need_ffmpeg!();
     let helper = Helper::start(false, Some(ffmpeg));
     let mut sender = Sender::connect(helper.control);
-    let random = ring::rand::SystemRandom::new();
-    let identity = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
-    let our_identity = ring::signature::KeyPair::public_key(&identity).as_ref().to_vec();
+    let random = aws_lc_rs::rand::SystemRandom::new();
+    let identity = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap();
+    let our_identity = aws_lc_rs::signature::KeyPair::public_key(&identity).as_ref().to_vec();
     let (status, their_identity) =
         sender.request("POST", "/pair-setup", Some("application/octet-stream"), &our_identity);
     assert_eq!((status, their_identity.len()), (200, 32));
-    let private = ring::agreement::EphemeralPrivateKey::generate(&ring::agreement::X25519, &random).unwrap();
+    let private = aws_lc_rs::agreement::EphemeralPrivateKey::generate(&aws_lc_rs::agreement::X25519, &random).unwrap();
     let our_key = private.compute_public_key().unwrap().as_ref().to_vec();
     let mut first = vec![1, 0, 0, 0];
     first.extend(&our_key);
@@ -587,10 +587,11 @@ fn a_sender_that_pairs_first_is_understood() {
     let (status, answer) = sender.request("POST", "/pair-verify", Some("application/octet-stream"), &first);
     assert_eq!((status, answer.len()), (200, 96));
     let their_key = answer[..32].to_vec();
-    let secret = ring::agreement::agree_ephemeral(
+    let secret = aws_lc_rs::agreement::agree_ephemeral(
         private,
-        &ring::agreement::UnparsedPublicKey::new(&ring::agreement::X25519, &their_key),
-        |secret| secret.to_vec(),
+        aws_lc_rs::agreement::UnparsedPublicKey::new(&aws_lc_rs::agreement::X25519, &their_key),
+        aws_lc_rs::error::Unspecified,
+        |secret| Ok(secret.to_vec()),
     )
     .unwrap();
     let derive = |label: &[u8]| {
@@ -604,7 +605,7 @@ fn a_sender_that_pairs_first_is_understood() {
     );
     let mut their_signature = answer[32..].to_vec();
     cipher.apply_keystream(&mut their_signature);
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &their_identity)
+    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, &their_identity)
         .verify(&[their_key.clone(), our_key.clone()].concat(), &their_signature)
         .expect("the receiver's signature");
     let mut signature = identity.sign(&[our_key, their_key].concat()).as_ref().to_vec();

@@ -137,7 +137,7 @@ impl Test {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(self.cert.chain[0].clone()).map_err(std::io::Error::other)?;
         let mut config =
-            rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
                 .with_safe_default_protocol_versions()
                 .map_err(std::io::Error::other)?
                 .with_root_certificates(roots)
@@ -251,6 +251,18 @@ impl Answer {
 /// A built-in file as the server sends it in a language.
 fn sent(path: &str, body: &'static str, language: Language) -> String {
     String::from_utf8(in_language(path, body.as_bytes(), language).0.to_vec()).expect("text")
+}
+
+/// A program that offers the post-quantum key exchange first, as rustls and current browsers do,
+/// meets the server with it (X25519 and ML-KEM-768 together), over TLS 1.3.
+#[test]
+fn a_connection_offering_the_post_quantum_key_exchange_is_made_with_it() {
+    let test = start_test("post-quantum");
+    let stream = test.runtime.block_on(test.tls()).expect("connected");
+    let (_, connection) = stream.get_ref();
+    assert_eq!(connection.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_3));
+    let group = connection.negotiated_key_exchange_group().map(|group| group.name());
+    assert_eq!(group, Some(rustls::NamedGroup::X25519MLKEM768));
 }
 
 #[test]

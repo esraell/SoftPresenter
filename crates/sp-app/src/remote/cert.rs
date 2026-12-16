@@ -142,7 +142,7 @@ fn from_der(cert: Vec<u8>, key: Vec<u8>) -> Option<Cert> {
 
 /// Whether rustls takes the pair: the certificate's key is the key kept.
 fn usable(cert: &Cert) -> bool {
-    rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+    rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .and_then(|config| config.with_no_client_auth().with_single_cert(cert.chain.clone(), cert.key.clone_key()))
         .is_ok()
@@ -207,7 +207,7 @@ pub fn kept_fingerprint(folder: &Path) -> Option<String> {
 fn key_fingerprint(key_der: &[u8]) -> Option<String> {
     use rcgen::PublicKeyData;
     let key = rcgen::KeyPair::try_from(key_der).ok()?;
-    let digest = ring::digest::digest(&ring::digest::SHA256, &key.subject_public_key_info());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &key.subject_public_key_info());
     Some(digest.as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":"))
 }
 

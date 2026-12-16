@@ -382,7 +382,7 @@ pub fn now_seconds() -> u64 {
 /// base64, no padding).
 pub fn random_word(count: usize) -> Result<String, String> {
     let mut bytes = vec![0u8; count];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut bytes)
         .map_err(|_| t("remote.no_random", "The system's random source didn't answer.").to_owned())?;
     Ok(base64url(&bytes))
 }
@@ -403,7 +403,7 @@ fn base64url(bytes: &[u8]) -> String {
 
 /// A token's SHA-256, in hex.
 pub fn token_hash(token: &str) -> String {
-    hex(ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref())
+    hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token.as_bytes()).as_ref())
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -435,7 +435,7 @@ pub fn hash_password(password: &str) -> Result<String, String> {
         ));
     }
     let mut salt = [0u8; 16];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut salt)
+    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut salt)
         .map_err(|_| t("remote.no_random", "The system's random source didn't answer.").to_owned())?;
     let salt = SaltString::encode_b64(&salt).map_err(|e| e.to_string())?;
     argon2::Argon2::default()
@@ -623,11 +623,11 @@ impl std::fmt::Debug for Pairing {
 
 /// A new pairing code: [`PAIRING_DIGITS`] figures, each code as likely as any other.
 fn pairing_code() -> Result<String, String> {
-    let random = ring::rand::SystemRandom::new();
+    let random = aws_lc_rs::rand::SystemRandom::new();
     // About one number in 4,440 is drawn again; a thousand in a row is a broken random source.
     for _ in 0..1000 {
         let mut bytes = [0u8; 4];
-        ring::rand::SecureRandom::fill(&random, &mut bytes)
+        aws_lc_rs::rand::SecureRandom::fill(&random, &mut bytes)
             .map_err(|_| t("remote.no_random", "The system's random source didn't answer.").to_owned())?;
         if let Some(code) = code_of(u32::from_be_bytes(bytes)) {
             return Ok(code);
