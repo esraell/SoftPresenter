@@ -17,7 +17,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use drm::buffer::{DrmFourcc, DrmModifier, PlanarBuffer};
 use drm::control::{Device as _, FbCmd2Flags, framebuffer};
@@ -28,6 +28,10 @@ use crate::v4l2::{self, Buffer, Device, Format, Queue};
 /// How many access units can be queued to the decoder at once, and the most bytes each holds
 /// (a 1080p H.264 picture is a few tens of kilobytes; the largest of the 1080p60 test video's
 /// 1200, a key picture, is 195 kB).
+/// How long after a stream's end the decoder is waited for to say how its pictures are laid
+/// out, when it had not by then: after this the stream is taken to hold no picture.
+const NO_LAYOUT: Duration = Duration::from_secs(2);
+
 const INPUTS: u32 = 6;
 const INPUT_BYTES: u32 = 1 << 20;
 
@@ -142,6 +146,9 @@ pub struct ChipDecoder {
     /// The decoder was told the stream has ended, and its last picture has come.
     finishing: bool,
     ended: bool,
+    /// The stream ended before the decoder said how its pictures are laid out, at this time:
+    /// it is still to be told (`finish`).
+    drain_owed: Option<Instant>,
 }
 
 /// A decoded picture, in a buffer of the decoder's that a display can show
@@ -212,6 +219,7 @@ impl ChipDecoder {
             returned: Arc::default(),
             finishing: false,
             ended: false,
+            drain_owed: None,
         })
     }
 
@@ -239,8 +247,10 @@ impl ChipDecoder {
         if !self.finishing {
             self.finishing = true;
             if self.pictures.is_none() {
-                // No picture was ever made: there is nothing to drain.
-                self.ended = true;
+                // The decoder has not yet said how its pictures are laid out (a video of a few
+                // pictures is all fed before it does): it is told that the stream has ended
+                // once it has, in `picture`. Said now, it gave no picture at all.
+                self.drain_owed = Some(Instant::now());
                 return Ok(());
             }
             self.device.stop()?;
@@ -277,6 +287,16 @@ impl ChipDecoder {
                     return Err(other("the video changes its size part way".to_owned()));
                 }
                 self.set_up_pictures()?;
+            }
+        }
+        if let Some(since) = self.drain_owed {
+            if self.pictures.is_some() {
+                self.drain_owed = None;
+                self.device.stop()?;
+            } else if since.elapsed() >= NO_LAYOUT {
+                // Nothing in the stream made a picture: there is nothing to drain.
+                self.drain_owed = None;
+                self.ended = true;
             }
         }
         self.queue_returned()?;
