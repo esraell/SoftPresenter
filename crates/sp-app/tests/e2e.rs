@@ -10929,6 +10929,7 @@ fn the_backdrop_stands_where_the_screens_would_be_black_and_is_kept_or_forgotten
 #[test]
 fn a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart() {
     let Some(run) = Run::new("a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart") else { return };
+    const PASSWORD: &str = "a password for this test";
     let room_run = run.beside();
     let boxed = room_run.start(&[]);
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
@@ -10955,8 +10956,10 @@ fn a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart() {
         let room = &rooms["rooms"][0];
         let status = boxed.status();
         let sent = room["state_hash"].as_str().map(str::to_owned);
-        (sent.is_some() && room["box"]["state_hash"].as_str() == sent.as_deref() && status["room"]["state_hash"].as_str() == sent.as_deref())
-            .then(|| (room.clone(), status["room"].clone()))
+        (sent.is_some()
+            && room["box"]["state_hash"].as_str() == sent.as_deref()
+            && status["room"]["state_hash"].as_str() == sent.as_deref())
+        .then(|| (room.clone(), status["room"].clone()))
     };
     let mut seen = None;
     wait_until(&run, "the box following slide 2", Duration::from_secs(20), || {
@@ -11001,7 +11004,10 @@ fn a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart() {
     // The box started again: the main finds it again and sends what it shows.
     boxed.quit().assert_clean(&room_run);
     let boxed = room_run.start(&[]);
-    boxed.ok(&["remote", "on"]);
+    // Remote Control was on as it quit: on again by itself.
+    wait_until(&run, "the box's Remote Control on again", Duration::from_secs(20), || {
+        boxed.ok(&["remote"]).data["on"] == true
+    });
     wait_until(&run, "the box back, following again", Duration::from_secs(30), || {
         same_hash(&main, &boxed).is_some_and(|(_, at_box)| at_box["words"] == "Morning has broken")
     });

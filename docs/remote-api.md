@@ -219,6 +219,10 @@ works until the device is forgotten.
 - The program is kept in the **role chosen when the pairing was opened**, never one it asks
   for: **Buttons** (`sp remote pair`, runs the show; [below](#what-buttons-may-send))
   or **Control** (`sp remote pair --editing`, all a page signed in with the password may do).
+- A SoftPresenter Room box also opens an attach for a **main computer** (`sp remote pair
+  --main`, [cli.md](cli.md#rooms)). That role is for another SoftPresenter only: its token opens
+  `/api/room`, the room link, and nothing else (no page, no `/api/ws`, every command refused); any
+  other token there is upgraded, then closed with 4403.
 
 ### Pin the key first
 

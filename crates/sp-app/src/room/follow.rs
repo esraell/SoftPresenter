@@ -195,6 +195,17 @@ impl crate::App {
         let Some(shared) = self.remote.shared().cloned() else { return };
         let Some(change) = shared.follow.lock().ok().and_then(|mut follow| follow.take_change()) else { return };
         let Some(Followed { frame, overlay }) = change else {
+            // Detached at the main: the box forgets it, and its own show is back on its screens.
+            let forgotten = shared.follow.lock().is_ok_and(|follow| follow.main.is_none());
+            let following = self
+                .running
+                .as_ref()
+                .and_then(|running| running.output.as_ref())
+                .is_some_and(|output| output.following());
+            if forgotten && following {
+                crate::applog::event("room", "The main computer detached; the room's own show is back on its screens.");
+                self.room_leave_following();
+            }
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }
