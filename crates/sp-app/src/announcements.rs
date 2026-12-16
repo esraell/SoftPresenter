@@ -25,7 +25,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sp_model::{MediaItem, Slide, Theme, Uuid, VideoEnd};
-use sp_video::Lend;
 
 use crate::i18n::t;
 use crate::output::{Announcement, OutputMsg};
@@ -37,9 +36,9 @@ fn announcement_end_action(item: &MediaItem) -> VideoEnd {
 fn announcement_video_player(item: &MediaItem, looping: bool, with_ffmpeg: bool) -> Result<sp_video::Player, String> {
     let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
     if with_ffmpeg {
-        sp_video::Player::open_with_ffmpeg(&item.path, Lend::Planes, begin)
+        sp_video::Player::open_with_ffmpeg(&item.path, crate::lend_over(), begin)
     } else {
-        sp_video::Player::open(&item.path, Lend::Planes, begin)
+        sp_video::Player::open(&item.path, crate::lend_over(), begin)
     }
 }
 

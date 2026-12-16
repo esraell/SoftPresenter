@@ -643,9 +643,9 @@ fn video_range(settings: sp_model::VideoSettings) -> sp_video::PlaybackRange {
 fn open_slide_box_video(path: &std::path::Path, with_ffmpeg: bool) -> Result<sp_video::Player, String> {
     let begin = sp_video::Begin { looping: true, ..Default::default() };
     if with_ffmpeg {
-        sp_video::Player::open_with_ffmpeg(path, sp_video::Lend::Planes, begin)
+        sp_video::Player::open_with_ffmpeg(path, lend_over(), begin)
     } else {
-        sp_video::Player::open(path, sp_video::Lend::Planes, begin)
+        sp_video::Player::open(path, lend_over(), begin)
     }
 }
 
@@ -2754,6 +2754,26 @@ fn lend_behind(fit: sp_model::ImageFit) -> sp_video::Lend {
     #[cfg(not(target_os = "linux"))]
     let _ = fit;
     if SLIDES_ON_PROCESSOR.get().copied().unwrap_or(false) { sp_video::Lend::Rows } else { sp_video::Lend::Planes }
+}
+
+/// How a video above the slide's background lends its pictures (one in a box on the slide, or
+/// on the Announcements layer): as planes the GPU turns into colours. Where slides are painted
+/// on the processor for a display's planes (`planes::VideoRooms`), as rows: that painter draws
+/// from ready pixels, and a picture kept only on the GPU has every drawing with it painted
+/// there and read back for the plane, which took a Raspberry Pi 5 0.47 s a picture. As planes
+/// the pictures would also be read into the card's memory, which is slow to read from and is
+/// the video behind's to be shown from.
+fn lend_over() -> sp_video::Lend {
+    #[cfg(target_os = "linux")]
+    let for_planes = planes::video_rooms().is_some();
+    #[cfg(not(target_os = "linux"))]
+    let for_planes = false;
+    lend_over_where(SLIDES_ON_PROCESSOR.get().copied().unwrap_or(false), for_planes)
+}
+
+/// [`lend_over`], for where slides are painted and what the screens are shown through.
+fn lend_over_where(slides_on_processor: bool, for_planes: bool) -> sp_video::Lend {
+    if slides_on_processor && for_planes { sp_video::Lend::Rows } else { sp_video::Lend::Planes }
 }
 
 /// The program file this copy started from, as it was then (its size and time written).
@@ -18914,6 +18934,18 @@ mod tests {
     #[test]
     fn slide_box_video_lends_planes_and_keeps_alpha_rows() {
         assert_box_video_formats("slide-box", super::open_slide_box_video);
+    }
+
+    /// A video above the slide gives ready pixels only where slides are painted on the
+    /// processor for a display's planes; everywhere else its planes go to the GPU as before.
+    #[test]
+    fn a_video_above_the_slide_gives_rows_only_for_a_processor_painter_on_planes() {
+        assert_eq!(lend_over_where(true, true), sp_video::Lend::Rows);
+        assert_eq!(lend_over_where(true, false), sp_video::Lend::Planes);
+        assert_eq!(lend_over_where(false, true), sp_video::Lend::Planes);
+        assert_eq!(lend_over_where(false, false), sp_video::Lend::Planes);
+        // (In a test no display is driven.)
+        assert_eq!(lend_over(), sp_video::Lend::Planes);
     }
 
     pub(super) fn assert_box_video_formats(

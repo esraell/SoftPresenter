@@ -2679,6 +2679,45 @@ fn pages_to_lend_again<'a>(
     left.chain(came).filter(|(file, _)| sp_render::is_web_key(file)).map(|(_, frames)| frames)
 }
 
+/// How often the slide kept over the playing video is made again for a video above it
+/// (`Output::over_moved`), said in the log every few seconds: how many pictures a second that
+/// video is shown at, while the one behind goes on by itself on its plane.
+#[derive(Default)]
+struct OverMade {
+    since: Option<Instant>,
+    times: u32,
+}
+
+impl OverMade {
+    /// The slide was made again at `now`. The line to say, every [`OVER_MADE_SAID`].
+    fn add(&mut self, now: Instant) -> Option<String> {
+        // A count left from the last time a video played above the slide is not carried on.
+        let since = match self.since {
+            Some(since) if now.saturating_duration_since(since) < OVER_MADE_SAID * 2 => since,
+            _ => {
+                (self.since, self.times) = (Some(now), 0);
+                return None;
+            }
+        };
+        self.times += 1;
+        let took = now.saturating_duration_since(since);
+        if took < OVER_MADE_SAID {
+            return None;
+        }
+        let line = format!(
+            "The slide over the playing video was made again {} times in {:.1} s ({:.0} a second), for the pictures of a video above it",
+            self.times,
+            took.as_secs_f64(),
+            f64::from(self.times) / took.as_secs_f64()
+        );
+        (self.since, self.times) = (Some(now), 0);
+        Some(line)
+    }
+}
+
+/// How often `OverMade` says its count.
+const OVER_MADE_SAID: Duration = Duration::from_secs(5);
+
 /// A box's newest picture, shared by all painters. Planes go straight to the GPU, and rows
 /// from a video or web page are copied as they came. Fetching and copying are timed apart.
 fn box_picture(
@@ -2903,6 +2942,11 @@ struct Output {
     /// A video is opening for the Media layer, and the frame does not hold it yet
     /// (`OutputMsg::VideoOpening`).
     video_opening: bool,
+    /// A video above the slide (on the Announcements layer) was given a new picture since the
+    /// last drawing: a slide kept over the playing video is made again in the next
+    /// (`steady_kept`).
+    over_moved: bool,
+    over_made: OverMade,
     fonts: Fonts,
     frame: Frame,
     targets: Vec<Target>,
@@ -3565,6 +3609,8 @@ impl Output {
             waits_wasted: 0,
             no_waiting: false,
             video_opening: false,
+            over_moved: false,
+            over_made: OverMade::default(),
             fonts: Fonts::new(),
             frame: Frame {
                 media: None,
@@ -5362,13 +5408,27 @@ impl Output {
             && frame.slide_video.is_empty()
             && frame.ndi.is_empty()
             && frame.ndi_media.is_none()
-            && self.announcement.as_ref().is_none_or(|shown| shown.video.is_none())
+            && (self.announcement.as_ref().is_none_or(|shown| shown.video.is_none()) || self.over_may_move(id))
             && self.overlay.test_pattern.is_none()
             && self.identify.is_empty()
             && !self.dark.contains(&id)
             && !self.is_stage(id)
             && self.key_of(id).is_none()
             && self.see_through(id).is_none()
+    }
+
+    /// Whether the slide a screen keeps over the playing video may hold a video of its own (one
+    /// on the Announcements layer): on a display's planes, where slides are painted on a thread
+    /// of their own. The video behind stays on its plane, and the slide kept over it is made
+    /// again for each picture of the video above that is taken (`over_moved`), painted on that
+    /// thread while the video behind goes on. Anywhere else such a screen is drawn whole.
+    fn over_may_move(&self, id: Uuid) -> bool {
+        #[cfg(target_os = "linux")]
+        let on_planes = self.targets.iter().any(|target| target.id == id && matches!(target.onto, Onto::Planes(_)));
+        #[cfg(not(target_os = "linux"))]
+        let on_planes = false;
+        let _ = id;
+        on_planes && self.painter.paints_on_worker()
     }
 
     /// What an audience screen shows while a video plays behind its slide and nothing else has
@@ -5390,7 +5450,16 @@ impl Output {
     /// `steady_scene` for a screen and a moment it is wanted for.
     fn steady_kept(&mut self, id: Uuid, frame: &Frame, w: u32, h: u32) -> Option<vello::Scene> {
         let picture = self.video_picture.clone()?;
-        if let Some(at) = self.steady.iter().position(|steady| steady.id == id && steady.size == (w, h)) {
+        let at = self.steady.iter().position(|steady| steady.id == id && steady.size == (w, h));
+        // A video above the slide has a new picture: the slide kept is of its last one.
+        let again = self.over_moved && at.is_some();
+        if let Some(at) = at.filter(|_| again) {
+            self.steady.swap_remove(at);
+            if let Some(line) = self.over_made.add(Instant::now()) {
+                crate::applog::event("output", &line);
+            }
+        }
+        if let Some(at) = at.filter(|_| !again) {
             if !self.steady[at].video.same_as(&picture) {
                 // The video was given another picture to draw (its texture was made again, or its
                 // pictures are copies): the part below the slide is made again.
@@ -5406,12 +5475,14 @@ impl Output {
         }
         let kept = self.split_side(For::Screen(id), id, frame, w, h)?;
         let scene = kept.side.scene().clone();
-        crate::applog::event(
-            "output",
-            &format!(
-                "The slide over the playing video is drawn once into a texture ({w} x {h}); each picture of the video is laid under it"
-            ),
-        );
+        if !again {
+            crate::applog::event(
+                "output",
+                &format!(
+                    "The slide over the playing video is drawn once into a texture ({w} x {h}); each picture of the video is laid under it"
+                ),
+            );
+        }
         self.steady.push(kept);
         Some(scene)
     }
@@ -6283,7 +6354,8 @@ impl Output {
             let see_through = self.see_through(id).is_some();
             if which != Which::All && self.steady_wanted(id, frame) {
                 // A slide kept over the video: made first, if it is not kept yet.
-                let kept = self.steady.iter().any(|steady| steady.id == id && steady.size == (w, h));
+                let kept =
+                    !self.over_moved && self.steady.iter().any(|steady| steady.id == id && steady.size == (w, h));
                 // On a display's planes the video's new picture goes under it on a plane of its
                 // own, and nothing is painted (`laid_on_planes`).
                 #[cfg(target_os = "linux")]
@@ -6814,6 +6886,7 @@ impl Output {
         }
         // The slides kept before this drawing that no fade took are let go.
         self.steady_before.clear();
+        self.over_moved = false;
         if fading || ndi_fading {
             self.fade_step();
         }
@@ -7209,8 +7282,10 @@ impl Output {
         // Each video in a box on the slide: its newest picture stands in for the box's still.
         // Announcements uses the same cache, so the operator's painter can draw either too.
         let announcement = self.announcement.as_ref().and_then(|shown| shown.video.as_ref());
-        for (file, frames) in self.frame.slide_video.iter().chain(announcement) {
+        let boxes = self.frame.slide_video.len();
+        for (at, (file, frames)) in self.frame.slide_video.iter().chain(announcement).enumerate() {
             if let Some(picture) = box_picture(frames, &mut self.painter, &self.device, &self.queue, &mut self.held) {
+                self.over_moved |= at >= boxes;
                 let showing = Instant::now();
                 sp_render::show_picture(file, picture);
                 self.held.since(Part::VideoCopy, For::Nothing, showing);
@@ -8603,6 +8678,23 @@ mod scaled_down_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_often_the_slide_over_a_video_is_made_again_is_said_every_few_seconds() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut made = OverMade::default();
+        assert_eq!(made.add(at(0)), None, "the first only starts the count");
+        for step in 1..50 {
+            assert_eq!(made.add(at(step * 100)), None);
+        }
+        let line = made.add(at(5000)).expect("said after five seconds");
+        assert!(line.contains("made again 50 times in 5.0 s (10 a second)"), "{line}");
+        // The count starts again, and one left from an earlier video is not carried on.
+        assert_eq!(made.add(at(5100)), None);
+        assert_eq!(made.add(at(60_000)), None);
+        assert_eq!(made.times, 0);
+    }
 
     #[test]
     fn a_slow_video_copy_says_which_call_waited() {
