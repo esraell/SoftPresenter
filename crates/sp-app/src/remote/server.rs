@@ -716,6 +716,16 @@ impl Shared {
         self.room_last.lock().ok()?.as_ref().filter(|(phone, _)| phone == id).map(|(_, at)| *at)
     }
 
+    /// Which room phone was last here and when, taken out to be given to the server started in
+    /// this one's place ([`Shared::room_present`]) when Remote Control starts again at once (a
+    /// new certificate, port or place to listen): a phone put down locked a few minutes ago still
+    /// holds the room then, and its code doesn't come back on the TV over what is showing. A page
+    /// of it connected this moment is noted as here now first.
+    pub fn take_room_last(&self, now: Instant) -> Option<(String, Instant)> {
+        let _ = self.room_phone_hold(now);
+        self.room_last.lock().ok()?.take()
+    }
+
     /// The room phone, if one is remembered, and how it holds the room now, if it does: while a
     /// page of it is connected (which notes it as here now) or it was last here less than
     /// [`super::ROOM_HELD_FOR`] ago. The one rule for the hold: `Remote::room_hold`, the join

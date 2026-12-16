@@ -249,6 +249,9 @@ pub struct Remote {
     /// The room's code, while the server is switched off to start again at once (a new
     /// certificate, port or place to listen): the code a QR code on the wall shows works on.
     room_kept: Option<auth::RoomCode>,
+    /// The room phone and when it was last here, kept the same way: one put down locked a few
+    /// minutes before still holds the room on the server started again.
+    room_last_kept: Option<(String, Instant)>,
     /// This computer's lookup of its public name (`name`), for the join address.
     lookup: name::Lookup,
     /// Why a Room box listens on the port kept rather than [`ROOM_PORT`], when it couldn't.
@@ -318,6 +321,7 @@ impl Remote {
             devices_checked: None,
             wrong_said: false,
             room_kept: None,
+            room_last_kept: None,
             lookup: name::Lookup::default(),
             port_problem: None,
             name_problem: None,
@@ -545,6 +549,10 @@ impl Remote {
         if let Some(room) = self.room_kept.take() {
             shared.keep_room(room);
         }
+        // And the room phone's hold goes on as it was: not from the restart's moment, nor ended.
+        if let Some((phone, at)) = self.room_last_kept.take() {
+            shared.room_present(&phone, at);
+        }
         self.local_name = names.local_name();
         shared.set_local_name(self.local_name.clone());
         shared.set_language(crate::i18n::current());
@@ -619,6 +627,7 @@ impl Remote {
             // QR code shows works on; switched off for good, it closes.
             let room = running.shared.take_room();
             self.room_kept = room.filter(|_| restarting);
+            self.room_last_kept = running.shared.take_room_last(Instant::now()).filter(|_| restarting);
             self.stopping = running.stop();
             crate::applog::event("remote", "Switched off.");
         }
@@ -633,8 +642,9 @@ impl Remote {
         let on = self.switch(true, bridge);
         if on.is_err() {
             self.stop_announcing_soon();
-            // Off now: the room's code isn't kept for some later switch on.
+            // Off now: the room's code isn't kept for some later switch on, nor its phone's hold.
             self.room_kept = None;
+            self.room_last_kept = None;
         }
         on
     }
@@ -2897,6 +2907,42 @@ mod tests {
         // The same for a new certificate asked for.
         trial.remote.new_certificate(unreachable_bridge).expect("a new certificate");
         assert_eq!(shown(&trial).as_deref(), Some(code.as_str()));
+    }
+
+    /// A certificate is made again only while no page is connected: just when the room phone has
+    /// been put down locked. Its hold must go on across the restart, from when it was last here,
+    /// or a box shows its code over what is on the screens, and lets anyone take the room, at
+    /// once instead of ten minutes later.
+    #[test]
+    fn a_room_phone_put_down_a_few_minutes_ago_still_holds_the_room_across_a_restart() {
+        let minutes = |n: u64| Duration::from_secs(60 * n);
+        let mut trial = Trial::new("room-hold-restart");
+        trial.on();
+        let joined = {
+            let mut store = trial.store();
+            let mut code = auth::RoomCode::draw(store.wiped()).expect("drawn");
+            let typed = code.code().to_owned();
+            let pass = code.try_code(&typed).expect("right");
+            store.remember_room("Safari on an iPhone", pass, IpAddr::from([192, 168, 1, 40])).expect("kept")
+        };
+        let last_here = Instant::now();
+        trial.remote.shared().expect("on").room_present(&joined.id, last_here);
+        let four_minutes_on = last_here + minutes(4);
+        let held = |trial: &Trial| trial.remote.room_hold(four_minutes_on).map(|(phone, hold)| (phone.id, hold));
+        assert_eq!(held(&trial), Some((joined.id.clone(), RoomHold::Away(minutes(4)))));
+        // Due to be made again (as when the computer's own name changes), with no page connected.
+        std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
+        trial.remote.cert_checked = None;
+        assert_eq!(trial.remote.renew_certificate_when_due(0, unreachable_bridge), Ok(true));
+        // Still held on the server started again, as away for as long as before.
+        assert_eq!(held(&trial), Some((joined.id.clone(), RoomHold::Away(minutes(4)))));
+        // And it lapses when it would have: ten minutes after it was last here.
+        assert_eq!(trial.remote.room_hold(last_here + ROOM_HELD_FOR), None);
+        // Switched off for good and on again, nothing is kept: a phone not heard from since holds
+        // nothing.
+        trial.off();
+        trial.on();
+        assert_eq!(held(&trial), None);
     }
 
     #[test]
