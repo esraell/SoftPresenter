@@ -79,7 +79,7 @@
 mod runtime;
 
 mod receive;
-pub use receive::{Audio, Finder, FinderState, Incoming, IncomingState, Video};
+pub use receive::{Asked, Audio, Finder, FinderState, Incoming, IncomingState, Layout, Video};
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

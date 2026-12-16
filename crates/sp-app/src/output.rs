@@ -221,7 +221,15 @@ fn going_on(was: &Frame, now: &Frame) -> GoingOn {
     let mark_looks_new =
         was.end_mark.is_some() && now.end_mark.is_some() && only_end_look_differs(&was.theme, &now.theme);
     let words = !new_slide && (was.words_hidden != now.words_hidden || was.end_mark != now.end_mark || mark_looks_new);
+    // (A live source shown as a playing video, `Frames::Live`, has no still: it counts as the
+    // NDI picture it stands for, so it comes and goes by the media's transition as that does.)
+    let live = |frame: &Frame| frame.video.as_ref().filter(|video| video.is_live()).cloned();
     let new_media = was.ndi_media != now.ndi_media
+        || match (live(was), live(now)) {
+            (Some(was), Some(now)) => !was.same(&now),
+            (None, None) => false,
+            _ => true,
+        }
         || match (&was.media, &now.media) {
             (Some(was), Some(now)) => !was.same(now),
             (None, None) => false,
@@ -5725,15 +5733,25 @@ impl Output {
         self.timing.add(started.elapsed());
         // How each NDI source's pictures went out is its own line, from its own thread.
         let (videos, screens, ndi) = (self.video_pictures, self.targets.len(), self.ndi.len());
+        // (On a display's planes, how many of the video's pictures went onto its own plane.)
+        #[cfg(target_os = "linux")]
+        let on_plane = self
+            .plane_pictures(false)
+            .map(|shown| format!(" ({shown} onto a display's video plane)"))
+            .unwrap_or_default();
+        #[cfg(not(target_os = "linux"))]
+        let on_plane = String::new();
         let spare = self.painter.spare_bytes() >> 20;
         let held = &mut self.held;
         let extra = || {
             format!(
-                "{videos} video pictures, {screens} windows, {ndi} NDI, painter holds {spare} MB; {}",
+                "{videos} video pictures{on_plane}, {screens} windows, {ndi} NDI, painter holds {spare} MB; {}",
                 held.minute_words()
             )
         };
         if self.timing.report_each_minute("output", extra) {
+            #[cfg(target_os = "linux")]
+            self.plane_pictures(true);
             self.video_pictures = 0;
             self.look_at_gpu_memory();
             self.say_processor_paints();

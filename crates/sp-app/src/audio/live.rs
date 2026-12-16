@@ -97,7 +97,15 @@ impl Live {
             .map_err(|e| e.to_string())?;
         self.held.push(stream.clone());
         self.current = Some(stream.clone());
-        Ok(Some(Writer { stream, resampler: None, input: Vec::new(), output: Vec::new(), last: None, packet: 0 }))
+        Ok(Some(Writer {
+            stream,
+            resampler: None,
+            input: Vec::new(),
+            output: Vec::new(),
+            last: None,
+            packet: 0,
+            traced: None,
+        }))
     }
 
     /// Live sound that plays on no sound card, and its deck, which plays it as it is asked for.
@@ -150,6 +158,8 @@ pub struct Writer {
     last: Option<Instant>,
     /// The longest packet yet, in frames at the card's rate.
     packet: usize,
+    /// When the sync trace last said how much sound waits (`SOFTPRESENTER_TRACE_SYNC`).
+    traced: Option<Instant>,
 }
 
 impl Writer {
@@ -213,7 +223,19 @@ impl Writer {
             let keep = (LIVE_KEEP.as_secs_f64() * f64::from(self.stream.rate)).round() as usize;
             self.stream.ring.set_cap(keep.max(self.stream.start_level + 2 * self.packet));
         }
+        let block = frames.len();
         self.stream.ring.put_latest(frames);
+        // Testing aid: how much sound waits to be played once a block is in, which is how far
+        // behind its arrival the sound is heard (with the sound card's own buffer after it).
+        if sp_video::sync_tracing() && self.traced.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1)) {
+            self.traced = Some(now);
+            let ms = |frames: usize| frames as f64 * 1000.0 / f64::from(self.stream.rate.max(1));
+            sp_video::trace_sync(format!(
+                "sync live sound {:.1} ms waiting to be played after a block of {:.1} ms came",
+                ms(self.stream.ring.len()),
+                ms(block)
+            ));
+        }
     }
 }
 
