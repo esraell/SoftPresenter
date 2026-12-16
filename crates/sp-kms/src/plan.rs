@@ -497,6 +497,18 @@ impl<P> Waiting<P> {
         if self.is_of(feed) { self.pictures.pop_front() } else { None }
     }
 
+    /// As [`Waiting::next`], but only a picture that `fits` what the display is asked to show
+    /// (its size is the one placed): those that wait ahead of the first that fits are let go,
+    /// and with none that fits nothing is taken.
+    pub fn next_that(&mut self, feed: Option<u64>, fits: impl Fn(&P) -> bool) -> Option<P> {
+        if !self.is_of(feed) {
+            return None;
+        }
+        let first = self.pictures.iter().position(fits)?;
+        self.pictures.drain(..first);
+        self.pictures.pop_front()
+    }
+
     /// The display shows no video now: only the newest picture is kept.
     pub fn keep_newest(&mut self) {
         while self.pictures.len() > 1 {
@@ -883,6 +895,32 @@ mod tests {
         waiting.put(5, 7, |_| true, 2);
         assert_eq!((waiting.next(Some(8)), waiting.next(None)), (None, None));
         assert!(waiting.is_of(Some(7)) && !waiting.is_of(Some(8)) && !waiting.is_of(None));
+    }
+
+    /// A video that changes its size part way: pictures are (number, height). The display is
+    /// asked for one size at a time; a picture of the other waits for the look that places it.
+    #[test]
+    fn a_picture_of_another_size_waits_for_the_look_that_places_it() {
+        let mut waiting = Waiting::default();
+        let small = |picture: &(u32, u32)| picture.1 == 720;
+        let large = |picture: &(u32, u32)| picture.1 == 1080;
+        for picture in [(1, 720), (2, 720), (3, 1080)] {
+            waiting.put(picture, 5, |_| true, 4);
+        }
+        assert_eq!(waiting.next_that(Some(5), small), Some((1, 720)));
+        assert_eq!(waiting.next_that(Some(5), small), Some((2, 720)));
+        // The large one is not shown as a small one is placed; it stays.
+        assert_eq!(waiting.next_that(Some(5), small), None);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting.next_that(Some(6), large), None, "another video's look takes none");
+        assert_eq!(waiting.next_that(Some(5), large), Some((3, 1080)));
+        // Once the look places the new size, pictures of the old one still waiting are let go.
+        for picture in [(4, 720), (5, 1080), (6, 1080)] {
+            waiting.put(picture, 5, |_| true, 4);
+        }
+        assert_eq!(waiting.next_that(Some(5), large), Some((5, 1080)));
+        assert_eq!(waiting.next_that(Some(5), large), Some((6, 1080)));
+        assert_eq!(waiting.len(), 0);
     }
 
     #[test]

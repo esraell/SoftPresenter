@@ -519,7 +519,11 @@ enum Below {
     Whole(usize),
     /// A video's pictures ([`Video`]), placed and read so: whichever of them is the newest
     /// that has come for the display (`Flips::next_picture`). `feed` is the video's number.
-    Video { placed: Placed, colours: (u64, u64), feed: Option<u64> },
+    /// `size` is the pictures' size the placement was worked out for: a picture of another
+    /// size (a video that changes its size part way) is not shown so, for its source
+    /// rectangle would be the other size's, which a display refuses outright when it reaches
+    /// past the picture.
+    Video { placed: Placed, colours: (u64, u64), feed: Option<u64>, size: (u32, u32) },
 }
 
 /// What the planes show: the lower plane's picture and alpha, and the upper's buffer and
@@ -576,6 +580,8 @@ impl Request {
 /// on it, and until the flip that takes it off is heard).
 struct Pic {
     fb: u32,
+    /// Its size in its buffer.
+    size: (u32, u32),
     hold: Hold,
     feed: Option<u64>,
     /// When it was due on the display.
@@ -750,7 +756,7 @@ impl Flips {
             },
         };
         let picture = match look.bottom.0 {
-            Below::Video { feed, .. } => self.next_picture(feed, in_hand),
+            Below::Video { feed, size, .. } => self.next_picture(feed, size, in_hand),
             Below::Whole(_) => None,
         };
         if !asked && picture.is_none() {
@@ -777,15 +783,20 @@ impl Flips {
     /// that is there. The oldest that waits of the video's own, as its player put them out;
     /// else the one the screens' thread had `in_hand`, for a video whose pictures come by
     /// that alone (a live source) or that has none on the plane yet.
-    fn next_picture(&mut self, feed: Option<u64>, in_hand: Option<Pic>) -> Option<Pic> {
+    ///
+    /// Only a picture of `size`, the size the look places: one of another size waits for the
+    /// look that places it (a video that changes its size part way), and those of the size
+    /// before that wait ahead of one that fits are passed over.
+    fn next_picture(&mut self, feed: Option<u64>, size: (u32, u32), in_hand: Option<Pic>) -> Option<Pic> {
         let own = self.waiting.is_of(feed);
-        if let Some(next) = self.waiting.next(feed) {
+        if let Some(next) = self.waiting.next_that(feed, |picture: &Pic| picture.size == size) {
             return Some(next);
         }
-        let in_hand = in_hand?;
+        let in_hand = in_hand.filter(|picture| picture.size == size)?;
         let on_plane = self.on_plane.as_ref();
-        // (The player's own pictures lead: the one in hand is one of them, taken later.)
-        let behind = own && on_plane.is_some_and(|on| on.feed == feed);
+        // (The player's own pictures lead: the one in hand is one of them, taken later. Not
+        // when the plane holds a picture of another size, which this look can't be shown with.)
+        let behind = own && on_plane.is_some_and(|on| on.feed == feed && on.size == size);
         (!behind && !on_plane.is_some_and(|on| on.same(&in_hand))).then_some(in_hand)
     }
 
@@ -1437,8 +1448,8 @@ impl Screen {
             .ok_or_else(|| other("the display's plane does not know the video's colours".to_owned()))?;
         let fb = self.stage.lock().video_fb(&self.card.0.node, video.buffer, video.size)?;
         let hold = Hold::new(video.shown, video.buffer.index);
-        let picture = Pic { fb, hold, feed: video.feed, due: video.due, live: video.live };
-        Ok((Below::Video { placed: video.placed, colours, feed: video.feed }, picture))
+        let picture = Pic { fb, size: video.size, hold, feed: video.feed, due: video.due, live: video.live };
+        Ok((Below::Video { placed: video.placed, colours, feed: video.feed, size: video.size }, picture))
     }
 
     /// The buffer that holds a picture: the one it is in already, or one that is neither on
@@ -1493,10 +1504,13 @@ impl VideoTap {
         let card = Card(card);
         let mut state = stage.lock();
         let Ok(fb) = state.video_fb(&card.0.node, buffer, size) else { return Some(false) };
-        let picture = Pic { fb, hold: Hold::new(shown, buffer.index), feed: Some(feed), due: Some(due), live: false };
+        let hold = Hold::new(shown, buffer.index);
+        let picture = Pic { fb, size, hold, feed: Some(feed), due: Some(due), live: false };
         let Flips { waiting, wanted, shown, .. } = &mut *state;
         let look = wanted.as_ref().map(|(look, _)| look).or(shown.as_ref());
-        let follows = |feed: u64| matches!(look, Some(Look { bottom: (Below::Video { feed: Some(follows), .. }, _), .. }) if *follows == feed);
+        // (A picture of another size than the look places is left to the screens' thread,
+        // which places it anew.)
+        let follows = |feed: u64| matches!(look, Some(Look { bottom: (Below::Video { feed: Some(follows), size: placed, .. }, _), .. }) if *follows == feed && *placed == size);
         let followed = follows(feed);
         let passed_over = waiting.put(picture, feed, follows, WAITING);
         state.video_missed += passed_over as u64;
