@@ -46,7 +46,7 @@ zip = { version = "9.5", default-features = false, features = ["deflate-flate2"]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Reading Bibles in other programs' XML formats: a streaming reader that never expands a
 # document's own entities or fetches anything it names.
-quick-xml = { version = "0.41", default-features = false }
+quick-xml = { version = "0.42", default-features = false }
 # Reading presentation files (.pptx) as slides: a small tree reader that refuses document type
 # declarations, so it never expands an entity or fetches anything a file names.
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
