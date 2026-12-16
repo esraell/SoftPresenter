@@ -164,9 +164,18 @@ impl Writer {
         }
         let mut planes = [&[][..]; 8];
         let mut count = 0;
-        for (slot, plane) in planes.iter_mut().zip(channels) {
+        let mut channels = channels;
+        for (slot, plane) in planes.iter_mut().zip(channels.by_ref()) {
             *slot = plane;
             count += 1;
+        }
+        // More than eight channels is no surround layout `fold` knows: a converter that sends
+        // sixteen (a Magewell box's sixteen embedded channels) has its programme on the first
+        // two, and folding the first eight as 7.1 left it about 10 dB quieter. Its first two
+        // are taken as the stereo pair. (The `zip` above stops at the eighth slot without
+        // taking a ninth channel, so one left here means there are more.)
+        if count == planes.len() && channels.next().is_some() {
+            count = 2;
         }
         let Some(frames) = planes[..count].iter().map(|plane| plane.len()).min() else { return };
         if self.last.replace(now).is_some_and(|last| now.duration_since(last) > Duration::from_millis(100)) {
@@ -312,6 +321,35 @@ mod tests {
             let sent = packet[at % 4800];
             assert_eq!(*frame, [sent; 2], "frame {at}");
         }
+    }
+
+    #[test]
+    fn sixteen_channels_play_their_first_two_and_eight_are_folded_as_surround() {
+        // Sixteen: the programme on the first two, the rest silent but for a quiet hiss on the
+        // last four (as a Magewell converter sends it). Taken as it is, louder than folding.
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start().unwrap().expect("open");
+        let (left, right, silent, hiss) = ([0.5f32; 2048], [-0.25f32; 2048], [0.0f32; 2048], [0.01f32; 2048]);
+        let sixteen: Vec<&[f32]> = (0..16)
+            .map(|at| match at {
+                0 => &left[..],
+                1 => &right[..],
+                12.. => &hiss[..],
+                _ => &silent[..],
+            })
+            .collect();
+        writer.push(48_000, sixteen.iter().copied(), Instant::now());
+        let played = take(&mut deck, 2048);
+        assert_eq!(played[2047], [0.5, -0.25], "the first two, as they are");
+        // Eight: 7.1, folded as before (the centre and surrounds at -3 dB into each side).
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start().unwrap().expect("open");
+        let eight: Vec<&[f32]> = (0..8).map(|at| if at < 2 { &left[..] } else { &silent[..] }).collect();
+        writer.push(48_000, eight.iter().copied(), Instant::now());
+        let played = take(&mut deck, 2048);
+        let folded = super::fold(&[0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(played[2047], folded);
+        assert!(folded[0] < 0.5 * 0.5, "folded as 7.1 it is quieter: {folded:?}");
     }
 
     #[test]
