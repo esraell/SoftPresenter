@@ -97,6 +97,7 @@ mod renamed;
 mod repaints;
 mod report_request;
 mod reports;
+mod room;
 mod room_screen;
 mod running;
 mod samples;
@@ -3714,6 +3715,12 @@ struct App {
     audio_reply_due: Option<Uuid>,
     held_capture: Vec<control::CaptureReply>,
     capture_reply_due: Option<(Uuid, String)>,
+    /// A `room attach` started by the command just carried out, whose reply waits for it.
+    room_attach_due: Option<room::link::Attaching>,
+    /// `room attach` replies waiting for their attach.
+    held_room_attach: Vec<room::desk::HeldAttach>,
+    /// The SoftPresenter Room boxes attached to this computer as their main desk, and their links.
+    rooms: room::link::Rooms,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -7466,7 +7473,14 @@ impl App {
         let changed = reply.ok && !control::only_reads(args);
         let audio = self.audio_reply_due.take();
         let capture = self.capture_reply_due.take();
-        if audio.is_some() || capture.is_some() {
+        let attaching = self.room_attach_due.take();
+        if let Some(attaching) = attaching {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.hold_room_attach(attaching, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
+        } else if audio.is_some() || capture.is_some() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             let send = move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
@@ -7480,6 +7494,11 @@ impl App {
         } else {
             log_command(args, from, reply.ok);
             send(reply);
+        }
+        // A box following a main desk that has gone gets its own show back at the first command
+        // that changes it (`room::follow`).
+        if changed {
+            self.room_gate_after_command(args);
         }
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
@@ -16382,6 +16401,7 @@ impl App {
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
         self.answer_audio(true);
         self.answer_capture(true);
+        self.tick_rooms(true);
         // Every file handed to the library's writer is written before the app goes (a big import
         // on a slow disk can take minutes), here in the event loop, so the window still answers.
         // Said once, after a moment. A settings change since the quit began is handed over too.
@@ -17751,6 +17771,9 @@ impl App {
         // Replies held for a track asked to play: sent once it is heard or can't be played.
         let audio_replies_at = self.answer_audio(false);
         let capture_replies_at = self.answer_capture(false);
+        // SoftPresenter Room boxes this computer drives: linked once the screens are there, and
+        // `room attach` replies sent once each attach has its answer.
+        let rooms_at = self.tick_rooms(false);
         // Remote Control: what Settings asked, the state for pages (when something has happened,
         // at most twenty times a second, only while one is connected) and the slides they asked
         // to see.
@@ -17804,6 +17827,7 @@ impl App {
             (waiting_at, "status waits"),
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
+            (rooms_at, "room attaches"),
             (remote_at, "Remote Control"),
             (room_at, "the room's waiting screen"),
             (mirror_at, "phone screens"),
@@ -18585,6 +18609,9 @@ fn main() -> ExitCode {
         audio_reply_due: None,
         held_capture: Vec::new(),
         capture_reply_due: None,
+        room_attach_due: None,
+        held_room_attach: Vec::new(),
+        rooms: room::link::Rooms::default(),
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,

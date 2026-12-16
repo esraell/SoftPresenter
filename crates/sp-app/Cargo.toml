@@ -68,6 +68,10 @@ rustls-webpki = { version = "0.103.17", default-features = false, features = ["s
 # opens to join the room. Project Nayuki's QR Code generator, MIT licence, with no crates of its
 # own (docs/licences/room-screen.md).
 qrcodegen = "1.8"
+# The main desk's WebSocket client to a SoftPresenter Room box (src/room/link.rs): tungstenite's
+# own, through the crate the Remote Control tests already used (the owner's yes, 16 Dec 2026).
+# Its async client is not used, so futures-util stays a test-only crate.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 # Remote Control announcing itself on the network while it listens there (remote/announce.rs),
 # so a program can list this computer: the same responder, at the same version, that
 # softpresenter-mirror uses, so no crate is new.
@@ -101,8 +105,7 @@ uds_windows = "1.2"
 [dev-dependencies]
 # `.pro` documents written for tests, to put in the song bundles the tests make.
 sp-model = { workspace = true, features = ["test-documents"] }
-# A WebSocket client for Remote Control's tests, the version axum serves with (no new crate).
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# The WebSocket client's async side for Remote Control's tests (tokio-tungstenite, above).
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 
 [lints]

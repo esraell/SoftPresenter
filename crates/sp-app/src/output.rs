@@ -1885,6 +1885,12 @@ pub struct OutputHandle {
     ndi_status: NdiStatuses,
     decklink_status: decklink::Statuses,
     live_preview: Arc<LivePreview>,
+    /// A SoftPresenter Room box following a main desk: the layers its own show sends are dropped,
+    /// and the main's come through [`OutputHandle::send_followed`] (`room::follow`).
+    following: std::sync::atomic::AtomicBool,
+    /// At a main desk with rooms attached: each frame and overlay sent is handed to them too
+    /// (`room::link`).
+    room_tee: Mutex<Option<Arc<crate::room::link::Tee>>>,
 }
 
 impl OutputHandle {
@@ -1954,6 +1960,8 @@ impl OutputHandle {
             ndi_status,
             decklink_status,
             live_preview,
+            following: std::sync::atomic::AtomicBool::new(false),
+            room_tee: Mutex::new(None),
         })
     }
 
@@ -1993,6 +2001,20 @@ impl OutputHandle {
 
     /// Never blocks. Returns false when the thread has ended and the message went nowhere.
     pub fn send(&self, msg: OutputMsg) -> bool {
+        if matches!(msg, OutputMsg::Show(_) | OutputMsg::Overlay(_))
+            && let Some(tee) = self.room_tee.lock().ok().and_then(|tee| tee.clone())
+        {
+            tee.take(&msg);
+        }
+        // A box following a main desk: what its own show has is not shown (`room::follow`).
+        if self.following()
+            && matches!(
+                msg,
+                OutputMsg::Show(_) | OutputMsg::Overlay(_) | OutputMsg::Announcement(_) | OutputMsg::Backdrop(_)
+            )
+        {
+            return true;
+        }
         // Noted, for what is cleared here should the screens take it off (`taken_off_layers`).
         if matches!(msg, OutputMsg::Show(_) | OutputMsg::Announcement(_) | OutputMsg::Overlay(_)) {
             let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2006,6 +2028,28 @@ impl OutputHandle {
             }
         }
         self.tx.send(msg).is_ok()
+    }
+
+    /// What the main desk a box follows has on its screens: sent past the gate, and not noted as
+    /// the box's own show's.
+    pub fn send_followed(&self, msg: OutputMsg) -> bool {
+        self.tx.send(msg).is_ok()
+    }
+
+    /// Whether this box follows a main desk now.
+    pub fn following(&self) -> bool {
+        self.following.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_following(&self, on: bool) {
+        self.following.store(on, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Hands each frame and overlay sent from now on to the rooms attached, or no longer.
+    pub fn set_room_tee(&self, tee: Option<Arc<crate::room::link::Tee>>) {
+        if let Ok(mut kept) = self.room_tee.lock() {
+            *kept = tee;
+        }
     }
 
     /// The layers to clear in the window now that the screens have taken off what they could

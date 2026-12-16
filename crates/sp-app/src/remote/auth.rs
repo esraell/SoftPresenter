@@ -79,12 +79,27 @@ pub struct Saved {
     /// file, instead of failing to read the file at all. Left out of the file while empty.
     #[serde(default, deserialize_with = "room_devices", skip_serializing_if = "Vec::is_empty")]
     pub room: Vec<Device>,
+    /// The main desk attached to this box (`sp remote pair --main`, then `sp room attach` at the
+    /// desk): at most one, the last to attach, and Main whatever the file says
+    /// ([`main_devices`]). Kept apart, as the room phone is, so that a SoftPresenter from before
+    /// the Main role passes over it (and drops it when it writes the file) instead of failing to
+    /// read the file at all and starting with Remote Control off. Left out of the file while
+    /// empty.
+    #[serde(default, deserialize_with = "main_devices", skip_serializing_if = "Vec::is_empty")]
+    pub main: Vec<Device>,
 }
 
-/// The room phones as the file keeps them: Room every one, whatever role the file gives (a file
-/// put together by hand can't make a room phone more).
-fn room_devices<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Device>, D::Error> {
-    /// A [`Device`] as kept in `room`: its role, if the file gives one, is passed over.
+/// The main desks as the file keeps them: Main every one, whatever role the file gives, and at
+/// most the last.
+fn main_devices<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Device>, D::Error> {
+    let mut kept = kept_with_role(deserializer, Role::Main)?;
+    let last = kept.pop();
+    Ok(last.into_iter().collect())
+}
+
+/// Devices as a list that holds one role keeps them: each given `role`, whatever the file says.
+fn kept_with_role<'de, D: serde::Deserializer<'de>>(deserializer: D, role: Role) -> Result<Vec<Device>, D::Error> {
+    /// A [`Device`] as kept in such a list: its role, if the file gives one, is passed over.
     #[derive(Deserialize)]
     struct Kept {
         id: String,
@@ -105,9 +120,15 @@ fn room_devices<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec
             first_seen,
             last_seen,
             ip,
-            role: Role::Room,
+            role,
         })
         .collect())
+}
+
+/// The room phones as the file keeps them: Room every one, whatever role the file gives (a file
+/// put together by hand can't make a room phone more).
+fn room_devices<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Device>, D::Error> {
+    kept_with_role(deserializer, Role::Room)
 }
 
 /// The paired devices as the file keeps them: a program kept with no role (a file put together
@@ -142,7 +163,8 @@ fn paired_devices<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<V
             first_seen,
             last_seen,
             ip,
-            role,
+            // A main desk is kept only in `main`: one listed here is let in as Buttons.
+            role: if role == Role::Main { Role::Buttons } else { role },
         })
         .collect())
 }
@@ -179,8 +201,12 @@ pub struct Device {
 
 impl Device {
     /// Whether it hasn't been seen for long enough, `now`, to be forgotten: twelve hours for a
-    /// room phone, half a year for any other.
+    /// room phone, half a year for any other but a main computer, never: attached once, it is
+    /// let in until another is attached, it is forgotten, or the password changes.
     pub fn unused(&self, now: u64) -> bool {
+        if self.role == Role::Main {
+            return false;
+        }
         let after = if self.role == Role::Room { ROOM_FORGET_UNUSED_AFTER } else { FORGET_UNUSED_AFTER };
         now.saturating_sub(self.last_seen) >= after
     }
@@ -195,6 +221,8 @@ enum List {
     Paired(Role),
     /// The room phone, in place of the one before.
     Room,
+    /// The main desk, in place of the one before.
+    Main,
 }
 
 /// The settings and devices, kept in a folder only this user may enter.
@@ -234,6 +262,7 @@ impl Store {
             self.saved.devices.retain(|device| !device.unused(now));
             self.saved.paired.retain(|device| !device.unused(now));
             self.saved.room.retain(|device| !device.unused(now));
+            self.saved.main.retain(|device| !device.unused(now));
             let _ = self.save();
         }
         gone
@@ -242,12 +271,12 @@ impl Store {
     /// Every device remembered: the pages signed in with the password, the programs paired, then
     /// the room phone.
     fn every_device(&self) -> impl Iterator<Item = &Device> {
-        self.saved.devices.iter().chain(&self.saved.paired).chain(&self.saved.room)
+        self.saved.devices.iter().chain(&self.saved.paired).chain(&self.saved.room).chain(&self.saved.main)
     }
 
     /// How many devices are remembered, in the three lists together.
     fn count(&self) -> usize {
-        self.saved.devices.len() + self.saved.paired.len() + self.saved.room.len()
+        self.saved.devices.len() + self.saved.paired.len() + self.saved.room.len() + self.saved.main.len()
     }
 
     /// Whether a device is still remembered, by its id, and not unused for so long that it is to
@@ -305,7 +334,13 @@ impl Store {
 
     /// Notes that a device was seen now, from this address.
     pub fn seen(&mut self, id: &str, ip: IpAddr) {
-        let mut every = self.saved.devices.iter_mut().chain(&mut self.saved.paired).chain(&mut self.saved.room);
+        let mut every = self
+            .saved
+            .devices
+            .iter_mut()
+            .chain(&mut self.saved.paired)
+            .chain(&mut self.saved.room)
+            .chain(&mut self.saved.main);
         if let Some(device) = every.find(|d| d.id == id) {
             device.last_seen = now_seconds();
             device.ip = ip.to_string();
@@ -334,12 +369,14 @@ impl Store {
     /// carries); returns its token and its id, as [`Store::remember`] does. The code was the
     /// proof, so no password is asked for; but a pairing opened before every device was last
     /// forgotten lets nobody in. Its name, which it chose itself, is kept as [`program_name`]
-    /// cleans it.
+    /// cleans it. A pairing opened for a main desk keeps it as the main desk, in place of the one
+    /// before (whose link is for the caller to close).
     pub fn remember_paired(&mut self, name: &str, pass: Pass, ip: IpAddr) -> Result<(String, String), NotPaired> {
         if pass.wiped != self.wiped {
             return Err(NotPaired::Wiped);
         }
-        self.keep(&program_name(name), List::Paired(pass.role), ip).map_err(NotPaired::Failed)
+        let list = if pass.role == Role::Main { List::Main } else { List::Paired(pass.role) };
+        self.keep(&program_name(name), list, ip).map_err(NotPaired::Failed)
     }
 
     /// Remembers the phone that has just scanned the room's code, as Room, in place of the room
@@ -370,10 +407,18 @@ impl Store {
     fn keep(&mut self, name: &str, list: List, ip: IpAddr) -> Result<(String, String), String> {
         // Devices not seen for half a year go now, so they don't take the places of the rest.
         self.forget_unused(now_seconds());
-        // The room phone before gives its place to the new one.
-        let before = if list == List::Room { std::mem::take(&mut self.saved.room) } else { Vec::new() };
+        // The room phone before gives its place to the new one, and the main desk before too.
+        let before = match list {
+            List::Room => std::mem::take(&mut self.saved.room),
+            List::Main => std::mem::take(&mut self.saved.main),
+            _ => Vec::new(),
+        };
+        let put_back = |saved: &mut Saved, before: Vec<Device>| match list {
+            List::Main => saved.main.extend(before),
+            _ => saved.room.extend(before),
+        };
         if self.count() >= MOST_DEVICES {
-            self.saved.room.extend(before);
+            put_back(&mut self.saved, before);
             return Err(format!(
                 "{MOST_DEVICES} devices are remembered already. Forget one in Settings › Phone remote first."
             ));
@@ -382,7 +427,7 @@ impl Store {
         let (token, id) = match made {
             Ok(made) => made,
             Err(error) => {
-                self.saved.room.extend(before);
+                put_back(&mut self.saved, before);
                 return Err(error);
             }
         };
@@ -391,6 +436,7 @@ impl Store {
             List::SignedIn => Role::Control,
             List::Paired(role) => role,
             List::Room => Role::Room,
+            List::Main => Role::Main,
         };
         let device = Device {
             id: id.clone(),
@@ -405,6 +451,7 @@ impl Store {
             List::SignedIn => self.saved.devices.push(device),
             List::Paired(_) => self.saved.paired.push(device),
             List::Room => self.saved.room.push(device),
+            List::Main => self.saved.main.push(device),
         }
         if let Err(error) = self.save() {
             // Its token is never handed out, so a device kept only here could never come in;
@@ -412,7 +459,8 @@ impl Store {
             self.saved.devices.retain(|device| device.id != id);
             self.saved.paired.retain(|device| device.id != id);
             self.saved.room.retain(|device| device.id != id);
-            self.saved.room.extend(before);
+            self.saved.main.retain(|device| device.id != id);
+            put_back(&mut self.saved, before);
             return Err(error);
         }
         Ok((token, id))
@@ -424,6 +472,7 @@ impl Store {
         self.saved.devices.retain(|device| device.id != id);
         self.saved.paired.retain(|device| device.id != id);
         self.saved.room.retain(|device| device.id != id);
+        self.saved.main.retain(|device| device.id != id);
         let gone = self.count() != before;
         if gone {
             let _ = self.save();
@@ -438,6 +487,7 @@ impl Store {
         self.saved.devices.clear();
         self.saved.paired.clear();
         self.saved.room.clear();
+        self.saved.main.clear();
         let _ = self.save();
     }
 
@@ -461,6 +511,7 @@ impl Store {
         self.saved.devices.clear();
         self.saved.paired.clear();
         self.saved.room.clear();
+        self.saved.main.clear();
         self.save()
     }
 }
@@ -1785,6 +1836,22 @@ mod tests {
         store.saved.room[0].last_seen = now - ROOM_FORGET_UNUSED_AFTER - 1;
         store.seen(&again.id, ip);
         assert!(store.device_of(&again.token).is_some());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_main_computer_is_never_forgotten_for_being_away() {
+        let folder = folder("main-unused");
+        let ip: IpAddr = "192.168.1.52".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let (token, id) =
+            store.remember_paired("SoftPresenter on hall-mac", pass(&store, Role::Main), ip).expect("remembered");
+        let now = now_seconds();
+        // Switched off for longer than a page is kept: attached once, it is let in still.
+        store.saved.main[0].last_seen = now - FORGET_UNUSED_AFTER - 1;
+        assert!(store.forget_unused(now).is_empty());
+        assert_eq!(store.device_of(&token).map(|d| d.role), Some(Role::Main));
+        assert!(store.remembers(&id));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

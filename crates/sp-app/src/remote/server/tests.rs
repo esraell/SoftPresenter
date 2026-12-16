@@ -2068,3 +2068,324 @@ fn a_code_in_use_as_the_server_starts_again_is_given_as_a_new_one() {
     assert_ne!(fresh.code(), code);
     assert!(!fresh.spent());
 }
+
+/// The room link (`/api/room` and `room::link`), in one process: a main desk attached with the
+/// code and key check, its states followed in order, and every refusal PROTOCOL.md 8.1 lists.
+mod room_link {
+    use super::*;
+    use crate::output::OutputMsg;
+    use crate::room::link::{self, Address, Tee};
+    use crate::room::wire::{self as room_wire, RoomMsg};
+
+    fn address(test: &Test) -> Address {
+        Address::parse(&test.host()).expect("address")
+    }
+
+    /// Attaches a main desk as `sp room attach` does: the box's attach opened, then the code and
+    /// the key check typed.
+    fn attach(test: &Test) -> link::Attached {
+        let (code, _) = test.shared.open_pairing(Role::Main).expect("opened");
+        let check = crate::remote::key_check(&test.cert.fingerprint);
+        test.runtime.block_on(link::attach(address(test), code, check, "Test main".to_owned())).expect("attached")
+    }
+
+    /// Waits up to ten seconds for `ok`.
+    fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < until, "waited ten seconds for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn applied_seq(test: &Test) -> Option<u64> {
+        test.shared.follow.lock().unwrap().applied.as_ref().map(|applied| applied.seq)
+    }
+
+    /// Puts `words` on the main's screens. One frame (and so one theme) for every test: the
+    /// built-in theme is made with new ids each time.
+    fn show(tee: &Tee, words: &str) -> crate::output::Frame {
+        static BASE: std::sync::OnceLock<crate::output::Frame> = std::sync::OnceLock::new();
+        let mut frame = BASE.get_or_init(room_wire::tests::frame).clone();
+        frame.slide = Some(Arc::new(room_wire::tests::song_slide(words)));
+        tee.take(&OutputMsg::Show(frame.clone()));
+        frame
+    }
+
+    async fn room_socket(
+        test: &Test,
+        token: Option<&str>,
+    ) -> Result<WebSocketStream<TlsStream<TcpStream>>, tungstenite::Error> {
+        let stream = test.tls().await.map_err(tungstenite::Error::Io)?;
+        let mut request = format!("wss://{}/api/room", test.host()).into_client_request()?;
+        request.headers_mut().insert("Origin", test.origin().parse().expect("header"));
+        if let Some(token) = token {
+            request.headers_mut().insert("Cookie", format!("{COOKIE}={token}").parse().expect("header"));
+        }
+        tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
+    }
+
+    /// The close code the box sends, passing over what comes before it.
+    async fn closed_with(socket: &mut WebSocketStream<TlsStream<TcpStream>>) -> Option<u16> {
+        let read = async {
+            while let Some(Ok(message)) = socket.next().await {
+                if let tungstenite::Message::Close(frame) = message {
+                    return frame.map(|frame| u16::from(frame.code));
+                }
+            }
+            None
+        };
+        tokio::time::timeout(Duration::from_secs(10), read).await.expect("closed in time")
+    }
+
+    async fn next_room_message(socket: &mut WebSocketStream<TlsStream<TcpStream>>) -> RoomMsg {
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+                .await
+                .expect("a message in time")
+                .expect("open")
+                .expect("read");
+            if let tungstenite::Message::Text(text) = message {
+                return RoomMsg::parse(text.as_str()).expect("a room message").0;
+            }
+        }
+    }
+
+    fn hello(protocol: u32, epoch: &str) -> tungstenite::Message {
+        let hello = serde_json::json!({
+            "t": "hello", "protocol": protocol, "model": 5, "app": "test", "main_id": Uuid::from_u128(9),
+            "main_name": "Raw main", "epoch": epoch,
+        });
+        tungstenite::Message::text(hello.to_string())
+    }
+
+    /// A state message of `tee`'s, renumbered and in another epoch if asked.
+    fn state_text(tee: &Tee, epoch: &str, seq: u64) -> String {
+        let mut state: serde_json::Value = serde_json::from_str(&tee.current().expect("a state").text).expect("JSON");
+        state["epoch"] = serde_json::json!(epoch);
+        state["seq"] = serde_json::json!(seq);
+        state.to_string()
+    }
+
+    #[test]
+    fn a_main_attaches_with_the_key_check_and_its_states_are_followed_in_order() {
+        let test = start_test("room-follow");
+        let attached = attach(&test);
+        {
+            let store = test.shared.store.lock().unwrap();
+            assert_eq!(store.saved.main.len(), 1);
+            assert_eq!(store.saved.main[0].role, Role::Main);
+            assert!(store.saved.paired.is_empty(), "a main desk is kept apart from paired programs");
+        }
+        assert_eq!(attached.room.fingerprint, test.cert.fingerprint);
+        assert_eq!(attached.room.box_id, crate::room::box_id_of(&test.cert.fingerprint));
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Verse one");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the first state", || applied_seq(&test) == Some(1));
+        wait_for("the box's status", || link.status().box_hash == link.status().sent_hash);
+        assert!(link.status().connected);
+        {
+            let follow = test.shared.follow.lock().unwrap();
+            assert!(follow.connected);
+            assert_eq!(follow.words.as_deref(), Some("Verse one"));
+            assert!(follow.missing.is_empty(), "the theme came first: {:?}", follow.missing);
+            assert_eq!(follow.state_hash, link.status().sent_hash);
+        }
+        let shown = show(&tee, "Verse two");
+        tee.take(&OutputMsg::Show(shown));
+        wait_for("the second state", || applied_seq(&test) == Some(2));
+        assert_eq!(test.shared.follow.lock().unwrap().words.as_deref(), Some("Verse two"));
+        assert_eq!(tee.current().unwrap().seq, 2, "the same state again isn't numbered again");
+
+        // A box that lost what it had (started again) gets the theme and the newest state on the
+        // link's next connection: documents are counted per connection.
+        *test.shared.follow.lock().unwrap() = crate::room::follow::Follower::default();
+        test.shared.kick_main_link(None, close::DISCONNECTED);
+        wait_for("the snapshot after reconnecting", || applied_seq(&test) == Some(2));
+        let follow = test.shared.follow.lock().unwrap();
+        assert!(follow.missing.is_empty(), "the theme came again: {:?}", follow.missing);
+        assert_eq!(follow.words.as_deref(), Some("Verse two"));
+    }
+
+    #[test]
+    fn a_replayed_seq_is_ignored_and_a_new_epoch_is_taken() {
+        let test = start_test("room-replay");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Kept");
+        let first = state_text(&tee, "one", 5);
+        show(&tee, "Replayed");
+        let older = state_text(&tee, "one", 3);
+        let again = state_text(&tee, "one", 5);
+        let later = state_text(&tee, "two", 1);
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&attached.token)).await.expect("connected");
+            socket.send(hello(room_wire::PROTOCOL, "one")).await.expect("sent");
+            assert!(matches!(next_room_message(&mut socket).await, RoomMsg::Welcome { applied: None, .. }));
+            for text in [&first, &older, &again] {
+                socket.send(tungstenite::Message::text(text.clone())).await.expect("sent");
+                let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+                assert_eq!(applied.map(|applied| (applied.epoch, applied.seq)), Some(("one".to_owned(), 5)));
+            }
+            assert_eq!(test.shared.follow.lock().unwrap().words.as_deref(), Some("Kept"));
+            // The main started again: a new epoch, whatever its number.
+            socket.send(tungstenite::Message::text(later.clone())).await.expect("sent");
+            let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+            assert_eq!(applied.map(|applied| (applied.epoch, applied.seq)), Some(("two".to_owned(), 1)));
+            assert_eq!(test.shared.follow.lock().unwrap().words.as_deref(), Some("Replayed"));
+            // The box's own show back on its screens: the same state sent again is taken, as a
+            // link that comes back without the main starting again sends it.
+            test.shared.follow.lock().unwrap().left();
+            socket.send(tungstenite::Message::text(later.clone())).await.expect("sent");
+            let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+            assert_eq!(applied.map(|applied| (applied.epoch, applied.seq)), Some(("two".to_owned(), 1)));
+            assert!(
+                test.shared.follow.lock().unwrap().take_change().is_some_and(|change| change.is_some()),
+                "taken again, to be drawn"
+            );
+        });
+    }
+
+    #[test]
+    fn only_a_main_desk_is_let_in_and_its_token_nowhere_else() {
+        let test = start_test("room-roles");
+        let main = attach(&test).token;
+        let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+        let buttons = test.paired_token(&code, "Stream Deck");
+        let page = test.token();
+        test.runtime.block_on(async {
+            for other in [&buttons, &page] {
+                let mut socket = room_socket(&test, Some(other)).await.expect("upgraded");
+                assert_eq!(closed_with(&mut socket).await, Some(close::NOT_MAIN));
+            }
+            // No token: refused before any upgrade.
+            match room_socket(&test, None).await {
+                Err(tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 401),
+                other => panic!("{:?}", other.map(|_| ())),
+            }
+            // A main desk's token opens no page.
+            match test.socket(&main, Some(&test.origin())).await {
+                Err(tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 401),
+                other => panic!("{:?}", other.map(|_| ())),
+            }
+        });
+        // Nor the page: it is answered as if no token came.
+        let cookie = format!("{COOKIE}={main}");
+        let with_main = test.runtime.block_on(test.http("GET", "/", &[("Cookie", cookie.as_str())], b""));
+        let without = test.runtime.block_on(test.http("GET", "/", &[], b""));
+        assert_eq!((with_main.status, with_main.body), (without.status, without.body));
+    }
+
+    #[test]
+    fn the_wrong_protocol_is_refused_with_4426() {
+        let test = start_test("room-protocol");
+        let token = attach(&test).token;
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&token)).await.expect("connected");
+            socket.send(hello(room_wire::PROTOCOL + 1, "one")).await.expect("sent");
+            assert!(matches!(next_room_message(&mut socket).await, RoomMsg::Refused { .. }));
+            assert_eq!(closed_with(&mut socket).await, Some(close::PROTOCOL));
+        });
+    }
+
+    #[test]
+    fn a_message_of_1_mib_and_1_byte_is_closed_with_4413() {
+        let test = start_test("room-large");
+        let token = attach(&test).token;
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&token)).await.expect("connected");
+            socket.send(hello(room_wire::PROTOCOL, "one")).await.expect("sent");
+            next_room_message(&mut socket).await;
+            let large = format!("\"{}\"", "a".repeat(room_wire::MOST_TEXT_BYTES - 1));
+            assert_eq!(large.len(), room_wire::MOST_TEXT_BYTES + 1);
+            socket.send(tungstenite::Message::text(large)).await.expect("sent");
+            assert_eq!(closed_with(&mut socket).await, Some(close::TOO_MUCH));
+        });
+        assert!(test.fake.logged.lock().unwrap().iter().any(|line| line.contains("1048577 bytes")));
+    }
+
+    #[test]
+    fn more_than_50_states_a_second_are_closed_with_4413() {
+        let test = start_test("room-flood");
+        let token = attach(&test).token;
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Again and again");
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&token)).await.expect("connected");
+            socket.send(hello(room_wire::PROTOCOL, "one")).await.expect("sent");
+            next_room_message(&mut socket).await;
+            for seq in 1..=60 {
+                if socket.send(tungstenite::Message::text(state_text(&tee, "one", seq))).await.is_err() {
+                    break;
+                }
+            }
+            assert_eq!(closed_with(&mut socket).await, Some(close::TOO_MUCH));
+        });
+    }
+
+    #[test]
+    fn a_wrong_key_is_refused_before_anything_is_written() {
+        let real = start_test("room-real-key");
+        let other = start_test("room-other-key");
+        let attached = attach(&real);
+        // The attach: a key check that isn't the box's sends no code; the code still works.
+        let (code, _) = other.shared.open_pairing(Role::Main).expect("opened");
+        let check = crate::remote::key_check(&real.cert.fingerprint);
+        let refused =
+            other.runtime.block_on(link::attach(address(&other), code.clone(), check, "Test main".to_owned()));
+        let problem = refused.err().expect("refused");
+        assert!(problem.contains("doesn't match"), "{problem}");
+        assert!(other.shared.store.lock().unwrap().saved.main.is_empty());
+        assert_eq!(other.pair(&code, "Stream Deck").status, 200, "the code was never sent");
+        // The link: the real box's pin, another box at its address.
+        let mut room = attached.room.clone();
+        room.address = other.host();
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Not for that box");
+        let link = link::test_link(room, attached.token.clone(), tee);
+        wait_for("the refusal", || link.status().problem.is_some_and(|problem| problem.contains("another key")));
+        assert!(other.shared.connects.lock().unwrap().is_empty(), "no request reached the other box");
+        assert!(other.shared.follow.lock().unwrap().applied.is_none());
+        assert!(!link.status().connected);
+    }
+
+    #[test]
+    fn forgetting_the_main_at_the_box_closes_its_link_and_it_stops() {
+        let test = start_test("room-forget");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee);
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        assert!(test.shared.store.lock().unwrap().forget(&attached.room.device));
+        test.shared.sign_out(&attached.room.device);
+        wait_for("the link to stop", || link.status().stopped);
+        assert!(link.status().problem.unwrap().contains("attach it again"));
+        wait_for("the box to see it gone", || !test.shared.follow.lock().unwrap().connected);
+        // The box keeps what it had.
+        assert_eq!(applied_seq(&test), Some(1));
+    }
+
+    #[test]
+    fn a_second_attach_replaces_the_first_and_detach_forgets_it_at_the_box() {
+        let test = start_test("room-replace");
+        let first = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "First");
+        let first_link = link::test_link(first.room.clone(), first.token.clone(), tee.clone());
+        wait_for("the first link", || first_link.status().connected);
+        let second = attach(&test);
+        wait_for("the first link to stop", || first_link.status().stopped);
+        {
+            let store = test.shared.store.lock().unwrap();
+            assert_eq!(store.saved.main.len(), 1);
+            assert_eq!(store.saved.main[0].id, second.room.device);
+        }
+        let second_link = link::test_link(second.room.clone(), second.token.clone(), tee);
+        wait_for("the second link", || second_link.status().connected);
+        second_link.detach_for_test();
+        wait_for("the box to forget it", || test.shared.store.lock().unwrap().saved.main.is_empty());
+        wait_for("the box to let it go", || test.shared.follow.lock().unwrap().main.is_none());
+    }
+}

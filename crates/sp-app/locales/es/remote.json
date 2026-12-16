@@ -172,5 +172,9 @@
   "remote.item.media_missing": "{title} (falta la imagen o el vídeo)",
   "remote.item.media_playlist": "{title} (lista multimedia)",
   "remote.item.media_playlist_missing": "{title} (falta la lista multimedia)",
-  "remote.item.placeholder": "{title} (hueco)"
+  "remote.item.placeholder": "{title} (hueco)",
+  "remote.device.main": "(computadora principal)",
+  "remote.pair.main": "Manejará las pantallas de esta sala, y nada más.",
+  "remote.pair.main_open": ["La conexión está abierta durante {n} minuto: en la computadora principal, escribe el código {code} y la comprobación de clave {check}.", "La conexión está abierta durante {n} minutos: en la computadora principal, escribe el código {code} y la comprobación de clave {check}."],
+  "remote.refused.main": "La computadora principal conectada a esta sala maneja sus pantallas por su propio enlace; no envía comandos."
 }

@@ -388,7 +388,9 @@ impl crate::App {
                 // A phone that holds the room leaves no code drawn; with none holding it, a
                 // box that runs its screens only draws its own, so its TV always has one to
                 // scan (after a start, and when a hold ends).
-                let held = remote.room_hold(Instant::now()).is_some();
+                // A box that follows a main desk is held by it the same way: no code over the
+                // main's words, even after the main has gone (`room::follow`).
+                let held = output.following() || remote.room_hold(Instant::now()).is_some();
                 if held {
                     remote.close_room();
                 } else if remote.room_door(lan) == RoomDoor::Closed {

@@ -670,7 +670,7 @@ fn layouts_to_save_at(path: std::path::PathBuf, layouts: &[ThemeTemplate], syste
 }
 
 /// What the stage screens are told about the song on screen besides its slides.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct About {
     pub title: Option<String>,
     pub group: Option<String>,

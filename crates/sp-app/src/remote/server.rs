@@ -128,6 +128,14 @@ pub mod close {
     /// The room was let go at the computer (`sp remote room release`), and this room phone is
     /// forgotten: its code is on the room's screen again.
     pub const RELEASED: u16 = 4410;
+    /// On `/api/room`: the token isn't a main desk's (a phone's, a page's or a paired
+    /// program's). Attach again.
+    pub const NOT_MAIN: u16 = 4403;
+    /// On `/api/room`: a message over its limit, or one the box can't read. A fault of the main's:
+    /// it doesn't reconnect by itself.
+    pub const TOO_MUCH: u16 = 4413;
+    /// On `/api/room`: the main's protocol version isn't this box's. Update one of them.
+    pub const PROTOCOL: u16 = 4426;
 }
 
 /// Whether the room phone holds the room now (the same rule as `Remote::room_hold`).
@@ -319,6 +327,9 @@ pub trait Backend: Send + Sync + 'static {
     fn screens_in_use(&self) -> oneshot::Receiver<bool>;
     /// A line for the app's log.
     fn log(&self, line: &str);
+    /// The main desk sent something on `/api/room`, or its link opened or closed: what it holds
+    /// is in [`Shared::follow`], for the main thread to hand to the screens.
+    fn room_changed(&self) {}
 }
 
 /// One page connected, as Settings lists them.
@@ -451,6 +462,14 @@ pub struct Shared {
     /// The room's name as it is set (`room_name`), set by the app: the join page and the room
     /// phone's page show it as the TV does ([`crate::room_screen::name_shown`]).
     room_name: Mutex<String>,
+    /// What the attached main desk has sent on `/api/room`, kept across its reconnects
+    /// (`room::follow`).
+    pub follow: Mutex<crate::room::follow::Follower>,
+    /// The main desk's link open now, if one is: at most one.
+    main_link: Mutex<Option<room::MainLink>>,
+    /// This box's id, as a main desk is told it: made from its key's fingerprint, so it stays
+    /// the same while the key does (set as the server starts).
+    box_id: OnceLock<Uuid>,
 }
 
 impl Shared {
@@ -488,6 +507,9 @@ impl Shared {
             room: Mutex::new(None),
             certs: OnceLock::new(),
             room_name: Mutex::new(String::new()),
+            follow: Mutex::new(crate::room::follow::Follower::default()),
+            main_link: Mutex::new(None),
+            box_id: OnceLock::new(),
         }))
     }
 
@@ -560,6 +582,7 @@ impl Shared {
     /// Closes the connections of a device that was forgotten.
     pub fn sign_out(&self, device: &str) {
         self.kick_where(|page| page.device == device, close::SIGNED_OUT);
+        self.kick_main_link(Some(device), close::SIGNED_OUT);
     }
 
     /// Closes the pages of the room phone let go at the computer (it was forgotten), with
@@ -577,6 +600,7 @@ impl Shared {
         self.close_pairing();
         self.close_room();
         self.kick_where(|_| true, close::SIGNED_OUT);
+        self.kick_main_link(None, close::SIGNED_OUT);
     }
 
     fn kick_where(&self, which: impl Fn(&Page) -> bool, code: u16) {
@@ -976,6 +1000,7 @@ pub fn start(config: Config, shared: Arc<Shared>) -> Result<Running, String> {
     let certs = Arc::new(super::name::Certs::new(&config.cert)?);
     let tls = tls_config(certs.clone())?;
     let _ = shared.certs.set(certs);
+    let _ = shared.box_id.set(room::box_id_of(&config.cert.fingerprint));
     let (stop_tx, stop_rx) = oneshot::channel();
     let serving = shared.clone();
     let thread = std::thread::Builder::new()
@@ -1134,6 +1159,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/join.js", any(join_script))
         .route("/api/join", any(join))
         .route("/api/ws", any(socket))
+        .route("/api/room", any(room::link))
         .route("/thumb/{slide}/{version}/{file}", any(thumb))
         .fallback(not_found)
         .with_state(shared)
@@ -1144,8 +1170,10 @@ struct Gate {
     host: String,
     ip: IpAddr,
     /// The device signed in or paired, by id, name and role, when the request carried a token
-    /// that is one.
+    /// that is one. Never a main desk's: its token is good on `/api/room` only.
     device: Option<(String, String, Role)>,
+    /// The main desk, by id and name, when the request carried its token.
+    main: Option<(String, String)>,
 }
 
 /// Checks a request's `Host` against the address its connection came in on, and reads its
@@ -1192,7 +1220,12 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         }
         shared.seen(id, ip);
     }
-    Ok(Gate { host, ip, device })
+    // A main desk's token is taken on `/api/room` alone: every other route sees no device.
+    let (device, main) = match device {
+        Some((id, name, Role::Main)) => (None, Some((id, name))),
+        other => (other, None),
+    };
+    Ok(Gate { host, ip, device, main })
 }
 
 /// Whether an address is on a local network: this computer, the private ranges (10/8,
@@ -1670,6 +1703,10 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         match &kept {
             Ok((_, id)) => {
                 keeping.backend.log(&format!("{named} ({id}) paired from {ip}: {}.", role.word()));
+                // One main desk a box: the one before is forgotten, and its link closed.
+                if role == Role::Main {
+                    keeping.kick_main_link(None, close::SIGNED_OUT);
+                }
                 keeping.backend.pages_changed();
             }
             // Every device was forgotten since the pairing opened: it lets nobody in now.
@@ -2881,5 +2918,6 @@ async fn take_message(
     }
 }
 
+mod room;
 #[cfg(test)]
 mod tests;

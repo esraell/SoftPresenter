@@ -60,6 +60,8 @@ pub enum ToApp {
     ScreensInUse {
         reply: oneshot::Sender<bool>,
     },
+    /// The main desk sent a state, or its link opened or closed (`room::follow`).
+    Room,
 }
 
 struct ThumbRequest {
@@ -111,6 +113,10 @@ impl server::Backend for Bridge {
 
     fn log(&self, line: &str) {
         crate::applog::event("remote", line);
+    }
+
+    fn room_changed(&self) {
+        (self.send)(ToApp::Room);
     }
 }
 
@@ -1080,6 +1086,8 @@ impl Remote {
             }
             [] => Role::Buttons,
             ["--editing"] => Role::Control,
+            // Attaching this box to a main desk: only here, at the box (`sp`), never from a page.
+            ["--main"] => Role::Main,
             _ => return Err(PAIR_USAGE.to_owned()),
         };
         // The fingerprint said is the key of the server listening now; a new key switches it
@@ -1089,6 +1097,9 @@ impl Remote {
         };
         let (code, left) = shared.open_pairing(role)?;
         crate::applog::event("remote", &format!("A pairing was opened at the computer: {}.", role.word()));
+        if role == Role::Main {
+            return Ok(attach_reply(&code, left, fingerprint));
+        }
         Ok(pair_reply(&code, left, role, fingerprint))
     }
 
@@ -1294,7 +1305,7 @@ fn bridge_through(waker: Option<crate::host::LoopWaker>) -> Bridge {
 }
 
 /// The words `sp remote pair` takes.
-const PAIR_USAGE: &str = "remote pair [--editing] | remote pair off";
+const PAIR_USAGE: &str = "remote pair [--editing | --main] | remote pair off";
 
 /// The words `sp remote listen` takes.
 const LISTEN_USAGE: &str = "remote listen this-computer | remote listen network";
@@ -1343,7 +1354,43 @@ fn role_sentence(role: Role) -> &'static str {
             "remote.room.may",
             "It runs the show and edits, but can't change settings, delete what is kept or quit the app.",
         ),
+        Role::Main => t("remote.pair.main", "It drives this room's screens, and nothing else."),
     }
+}
+
+/// The key check typed at a main desk as it attaches to this box: the first 16 hex figures of
+/// the key's fingerprint, in four groups (`3FA2-0B1C-9D4E-77AA`). 64 bits, so a key made to
+/// match it can't be searched for ahead of time (PROTOCOL.md 6.2, step 4).
+pub fn key_check(fingerprint: &str) -> String {
+    let figures: String = fingerprint.chars().filter(char::is_ascii_hexdigit).take(16).collect();
+    let figures = figures.to_ascii_uppercase();
+    figures.as_bytes().chunks(4).map(|group| String::from_utf8_lossy(group).into_owned()).collect::<Vec<_>>().join("-")
+}
+
+/// What `sp remote pair --main` says: how long the code works, the code and the key check to type
+/// at the main desk, and the same as JSON (`code`, `check`, `seconds_left`, `role`,
+/// `fingerprint`).
+fn attach_reply(code: &str, left: Duration, fingerprint: &str) -> Reply {
+    let seconds = whole_seconds(left);
+    let minutes = seconds.div_ceil(60);
+    let check = key_check(fingerprint);
+    let open = tn(
+        "remote.pair.main_open",
+        minutes,
+        "Attaching is open for {n} minute: at the main computer, type the code {code} and the key check {check}.",
+        "Attaching is open for {n} minutes: at the main computer, type the code {code} and the key check {check}.",
+        &[("code", code), ("check", &check)],
+    );
+    Reply::with(
+        format!("{open} {}", role_sentence(Role::Main)),
+        serde_json::json!({
+            "code": code,
+            "check": check,
+            "seconds_left": seconds,
+            "role": Role::Main.word(),
+            "fingerprint": fingerprint,
+        }),
+    )
 }
 
 /// How long the room phone holds the room after its last page went: a phone put down locked is
@@ -1519,13 +1566,15 @@ fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) 
         .iter()
         .map(|device| (device, false))
         .chain(saved.paired.iter().map(|device| (device, true)))
-        .chain(saved.room.iter().map(|device| (device, false)));
+        .chain(saved.room.iter().map(|device| (device, false)))
+        .chain(saved.main.iter().map(|device| (device, true)));
     every
         .map(|(device, paired)| {
             let listed =
                 tf("remote.device.listed", "Device {id}: {name}", &[("id", &device.id), ("name", &device.name)]);
             let line = match (paired, device.role) {
                 (_, Role::Room) => format!("{listed} {}", t("remote.device.room", "(room phone)")),
+                (_, Role::Main) => format!("{listed} {}", t("remote.device.main", "(main computer)")),
                 (false, _) => listed,
                 (true, Role::Buttons) => format!("{listed} {}", t("remote.device.runs_the_show", "(runs the show)")),
                 (true, Role::Control) => format!("{listed} {}", t("remote.device.may_edit", "(may edit)")),
@@ -1862,8 +1911,13 @@ impl crate::App {
                 // The policy was checked by the server; checked again here, where it counts, and
                 // with what is on screen, which only the main thread knows.
                 let ndi_on_screen = self.live_ndi_item().is_some();
+                // While the main desk drives this room, its phone only watches.
+                let main_drives = caller.role == Role::Room
+                    && crate::room::follow::opens_the_gate(&args)
+                    && self.room_main_in_control();
                 match policy::refusal(caller.role, &args)
                     .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
+                    .or_else(|| main_drives.then(|| crate::room::follow::main_in_control().to_owned()))
                 {
                     Some(refused) => {
                         let _ = reply.send(Reply::failed(refused));
@@ -1897,6 +1951,7 @@ impl crate::App {
             ToApp::ScreensInUse { reply } => {
                 let _ = reply.send(self.audience_screens_in_use());
             }
+            ToApp::Room => self.room_followed(),
         }
     }
 
@@ -2316,7 +2371,10 @@ mod tests {
         assert_eq!(trial.remote.pairing_left(), None);
         // Anything else is how to say it.
         for words in [&["on"][..], &["--editing", "off"], &["off", "now"], &["--json"]] {
-            assert_eq!(trial.pair(words).expect_err("not a pair command"), "remote pair [--editing] | remote pair off");
+            assert_eq!(
+                trial.pair(words).expect_err("not a pair command"),
+                "remote pair [--editing | --main] | remote pair off"
+            );
         }
         assert_eq!(trial.remote.pairing_left(), None, "nothing opened by those");
     }

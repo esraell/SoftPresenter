@@ -1598,6 +1598,7 @@ in [remote-api.md](remote-api.md).
 | `remote disconnect N` | Use the page number listed under Pages connected in `sp remote`. Closes that page's connection and removes it from the connected count before replying. Its device stays remembered (the page built in doesn't reconnect by itself after this) |
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
 | `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
+| `remote pair --main` | At a SoftPresenter Room box: opens the attach for a main computer, the same code with the **key check**, the first 16 figures of the key's fingerprint in four groups (`3FA2-0B1C-9D4E-77AA`), both typed at the main in `sp room attach` ([Rooms](#rooms)). A box has one main computer: a new attach replaces the one before and closes its link. The main computer is listed among the devices as `(main computer)` (`role` `main`) and is forgotten as any device is. Its token opens `/api/room` only: no page, no command (`--json` adds `check`) |
 | `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a change of where it listens, a new certificate, a new password and Forget All close it too |
 | `remote room open` | Draws the room's code and says the address a phone opens to join the room with it, `https://ADDRESS:PORT/join/CODE` (the computer's address on the network as figures, the port it listens on, and a code of 8 letters and figures written `K7M2-Q9XW`, short enough to type and taken in any case, with or without the hyphen), for a QR code: the phone that opens it while nothing is on the audience screens becomes the **room phone**, which runs the presentation as a page signed in with the password does, but can't change settings (the screens' setup among them), delete what is kept on the box or quit the app ([remote-api.md](remote-api.md#what-room-may-send)). No password is typed on the phone. The code works once; a new one is drawn as a phone joins, and the phone before is forgotten (the last to scan runs the room). After 10 wrong codes a new one is drawn and joining waits 30 seconds. A copy that runs its screens only draws its code itself, and draws none while a phone holds the room (see `remote room status`). Opened again, it draws a new code in place of the one before. The code is in this reply only, never in the log (`--json`: `url`). Refused while Remote Control is off ("Switch Remote Control on first: sp remote on.") or listens on this computer only. Switching Remote Control off, listening on this computer only, a new password and Forget All close the code; a new certificate keeps it, and a new port keeps it with the address changed; quitting the app lets it go |
 | `remote room`, `remote room status` | Whether a room code is drawn (never the code), and the room phone remembered: its id, its name, and whether it is connected or when it was last seen (`--json`: `open`, and `phone` with `id`, `name`, `connected`, `last_seen`, `ip`, or `null`). In a copy that runs its screens only, the first line says when the room phone holds the room: "Held by NAME (connected)." or "Held by NAME, away for N minutes." (`--json`: `held` with `connected`, and `away_seconds` when away). It holds the room while its page is connected and for 10 minutes after; while it does, the empty screens are black and no code is drawn. A room phone not seen for 12 hours is let in no more, and is forgotten |
@@ -1640,6 +1641,33 @@ listening option.
     Pages connected: 0   Devices remembered: 2
     Device x7Kq2Hb9aLmP: Safari on an iPad
     Device Hk3aB9xQzT4w: Companion on studio-pc (runs the show)
+
+## Rooms
+
+A main computer drives a SoftPresenter Room box's screens: attached once, it takes them over
+whenever both are on. Slides only for now: the words, shapes and theme colours, messages, props
+without pictures and the copyright line. Pictures, video, NDI, web pages, stage screens and
+looks don't travel yet (the box's `status` lists them under `left_out`). None of these can be
+sent from a remote page.
+
+| Command | Does |
+|---|---|
+| `room`, `room list` | Each box attached: its name, its address, whether it is connected and, if not, why (`--json` `rooms`: `name`, `address`, `box_id`, `connected`, `stopped`, `epoch`, `sent_seq`, `state_hash` of the last state sent, and `box` with the `applied_seq`, `epoch` and `state_hash` the box last said it applied, the theme documents it lacked (`missing`), what it left out and the objects of kinds it doesn't know) |
+| `room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX` | Attaches a box with the code and key check `sp remote pair --main` gave at it (port 443 when left out, a Room box's). The key check is compared with the key the box shows before the code is sent, so a wrong check sends nothing ("The key check doesn't match …"). The box's address, name and whole key fingerprint are kept in `room/rooms.json` in the data folder, its token in the secure store; from then on this computer connects by itself whenever it runs, checks the key before writing anything, and sends what its screens show. The reply waits for the box's answer (`--json`: `address`, `box_id`, `fingerprint`) |
+| `room detach NAME` | Lets a box go, by its name, address or id: if it is connected it is told to forget this computer, and its screens go back to its own show; if not, forget this computer at the box too (`--json`: `told_the_box`) |
+
+At the box, `status` gains `room` once a main computer has connected: `following`,
+`connected`, `main`, `epoch`, `applied_seq`, `state_hash` and `words`. While the main is
+connected, the room phone only watches: what it sends that changes the show is refused. When the
+main quits, the box keeps its last picture; the first command that changes the show at the box
+(from the room phone, a page or `sp`) puts the box's own show back.
+
+    $ sp remote pair --main           # at the box
+    Attaching is open for 2 minutes: at the main computer, type the code 482913 and the key check 3FA2-0B1C-9D4E-77AA. It drives this room's screens, and nothing else.
+    $ sp room attach 192.168.1.50:443 --code 482913 --check 3FA2-0B1C-9D4E-77AA
+    Attached to the room at 192.168.1.50:443. It follows this computer's screens while both are on.
+    $ sp room
+    Fellowship Hall (192.168.1.50:443): connected.
 
 ## AirPlay
 
