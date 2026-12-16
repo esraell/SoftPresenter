@@ -5317,9 +5317,13 @@ impl Output {
     /// GPU and a fade say: a fade between two slides over the video asks the same
     /// (`sides_over_video`).
     fn steady_allowed(&self, id: Uuid, frame: &Frame) -> bool {
+        self.video_picture.is_some() && self.steady_allowed_with_picture(id, frame)
+    }
+
+    /// [`Output::steady_allowed`], once the video has a picture.
+    fn steady_allowed_with_picture(&self, id: Uuid, frame: &Frame) -> bool {
         frame.enabled
             && frame.video.is_some()
-            && self.video_picture.is_some()
             && frame.slide_video.is_empty()
             && frame.ndi.is_empty()
             && frame.ndi_media.is_none()
@@ -7033,7 +7037,10 @@ impl Output {
         #[cfg(target_os = "macos")]
         let Output { frame, painter, device, queue, video_texture, video_import, held, .. } = self;
         #[cfg(target_os = "linux")]
-        let (stays, small) = (self.video_stays_on_planes(), copies_preview().then(|| self.preview_size()));
+        let (stays, small) = (
+            self.video_stays_on_planes() || self.video_goes_onto_planes(),
+            copies_preview().then(|| self.preview_size()),
+        );
         #[cfg(target_os = "linux")]
         let Output { frame, painter, device, queue, video_texture, held, video_room, .. } = self;
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -7074,7 +7081,21 @@ impl Output {
                     let began = Instant::now();
                     as_planes = matches!(lending, sp_video::Lending::Planes(_));
                     // A picture every screen shows from the display's own memory goes into no
-                    // texture.
+                    // texture. (The video's first: its texture is made, for what asks about the
+                    // video's picture, and nothing is sent into it.)
+                    #[cfg(target_os = "linux")]
+                    if stays
+                        && let sp_video::Lending::Planes(planes) = &lending
+                        && planes.room.is_some()
+                        && !video_texture
+                            .as_ref()
+                            .is_some_and(|kept| kept.fits(planes.width, planes.height, sp_render::PixelOrder::Rgba))
+                    {
+                        let began = Instant::now();
+                        *video_texture =
+                            painter.moving_picture(device, planes.width, planes.height, sp_render::PixelOrder::Rgba);
+                        making = began.elapsed();
+                    }
                     #[cfg(target_os = "linux")]
                     if let Some(kept) = video_room.take(&lending, stays, video_texture.as_ref(), small) {
                         return Some(kept);

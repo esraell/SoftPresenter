@@ -255,6 +255,8 @@ impl Output {
             match (draw, over_video) {
                 (Draw::Laid(_), Some(Ok(shown))) => Ok(shown),
                 (Draw::Scene(scene) | Draw::Laid(scene), _) => {
+                    // (Painted with the video's newest picture, if the video is in it.)
+                    self.video_into_texture();
                     let painting = Instant::now();
                     let pixels = self.painter.paint_pixels(scene, w, h);
                     self.held.since(Part::Paint, For::Window(id), painting);
@@ -564,6 +566,27 @@ impl Output {
     pub(super) fn video_stays_on_planes(&self) -> bool {
         let on_plane = |target: &Target| matches!(&target.onto, Onto::Planes(planes) if planes.video_on_plane);
         !self.targets.is_empty() && self.targets.iter().all(on_plane) && self.ndi.is_empty() && self.decklink.is_empty()
+    }
+
+    /// True when the video's next picture is about to be shown by every screen from the
+    /// display's memory, though the last was not (the video's first picture, most often): each
+    /// screen is on planes and would keep the video on its plane in a whole drawing of what is
+    /// shown now (`keeps_video_on_plane`, but for the picture's place, which is known once it
+    /// is lent). Such a picture goes into no texture either. Before, a video's first picture
+    /// was always copied out of the display's memory for the painter, which then painted
+    /// nothing with it: 100 to 150 ms on a Raspberry Pi 4 from its decoder's memory, at every
+    /// start. Should something paint with it after all, it is sent then (`video_into_texture`).
+    pub(super) fn video_goes_onto_planes(&self) -> bool {
+        let keeps = |target: &Target| {
+            matches!(&target.onto, Onto::Planes(planes) if !planes.video_refused)
+                && self.steady_allowed_with_picture(target.id, &self.frame)
+        };
+        !self.targets.is_empty()
+            && self.fade_cache
+            && !self.round.slow
+            && self.ndi.is_empty()
+            && self.decklink.is_empty()
+            && self.targets.iter().all(keeps)
     }
 
     /// Sends the video's newest picture into its texture, if it went into none
@@ -877,6 +900,10 @@ pub(super) struct VideoRoom {
     /// The room of the display's memory the picture is in (`sp_video::Planes::room`), with
     /// its size and colours; `None` for a picture in ordinary memory.
     room: Option<(usize, (u32, u32), sp_video::Colours)>,
+    /// Keeps that room from being written until the next picture is taken: a screen shows it
+    /// some time after it was lent (after a slide was painted, or a fade's step mixed), when
+    /// the video may have let it go for newer pictures. Taken while the picture is lent.
+    held: Option<(usize, sp_kms::plan::Hold)>,
     /// The picture went into no texture: whoever paints with it sends it there first
     /// (`Output::video_into_texture`).
     stale: bool,
