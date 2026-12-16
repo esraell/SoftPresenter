@@ -333,7 +333,8 @@ impl Output {
     /// fade's next step. A picture that is not in the display's memory is left for the drawing.
     pub(super) fn video_while_owed(&mut self) {
         let frame = self.frame.clone();
-        if !self.video_stays_on_planes() || !(0..self.targets.len()).all(|index| self.keeps_video_on_plane(index, &frame))
+        if !self.video_stays_on_planes()
+            || !(0..self.targets.len()).all(|index| self.keeps_video_on_plane(index, &frame))
         {
             return;
         }

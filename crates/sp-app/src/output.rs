@@ -5866,7 +5866,8 @@ impl Output {
             // A whole drawing that doesn't fade keeps the slide over the video's own plane on a
             // display's planes, and paints only the slide's part over it (`draw_now`).
             #[cfg(target_os = "linux")]
-            if which == Which::All && !self.window_fades(index, new_picture) && self.keeps_video_on_plane(index, frame) {
+            if which == Which::All && !self.window_fades(index, new_picture) && self.keeps_video_on_plane(index, frame)
+            {
                 wanted.push(Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true });
                 continue;
             }
