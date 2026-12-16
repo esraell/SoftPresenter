@@ -477,14 +477,17 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
 - **While a main computer drives the box** (a SoftPresenter Room box attached to one, and its
   link connected), the main is in control: every command of a room phone's that changes the
   show is refused with "The main computer is in control of this room." (in the app's language),
-  the screens' looks (`version use`, `version off`), `identify`, `stage` and themes among them;
-  reading stays open. A page signed in with the password, and `sp` at the box, are the room's
+  the screens' looks (`version use`, `version off`), `identify`, `stage` and themes among them,
+  with `"main_in_control": true` in the reply's `data`; reading stays open (`status`'s `room`
+  part has `connected`). The room phone's page leaves the room then without clearing
+  (`/api/logout`), and says the main computer keeps the screens. A page signed in with the password, and `sp` at the box, are the room's
   admin and always act: a command of theirs that changes what the box's own show puts on the
   screens, or one that puts something on them or takes it off (a slide, `clear`, media, a
-  message, a prop, an announcement, the backdrop, the audience switch), puts the box's own show
-  back on them until the main's next change;
-  preparing leaves the main's picture there, and `identify`, the stage screens, looks and a
-  screen's setup go on over it. Once the main has gone, has let go of the room or was
+  message, a prop, an announcement, the backdrop, the audience switch, a timer started, stopped
+  or reset, the video played, paused, started again or moved, the main theme or a look chosen),
+  puts the box's own show back on them until the main's next change;
+  preparing leaves the main's picture there, and `identify`, the stage screens and a screen's
+  setup go on over it. Once the main has gone, has let go of the room or was
   disconnected by the admin, the room phone runs the room again.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
   role limits what it may **send**, not what it is shown.

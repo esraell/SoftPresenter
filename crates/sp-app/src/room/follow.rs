@@ -21,10 +21,11 @@
 //!   - an admin, `sp` at the box or a page signed in with its password, always acts ("there
 //!     should be admin override to box even if main is connected"): its command that changes what
 //!     the box's own show puts on the screens (as `status` says it, before and after), or clears
-//!     a layer, puts the box's own show back on the screens, and the main's next change takes them
-//!     again ([`takes_the_screens`]). Preparing (a song made, a playlist added to) leaves the
+//!     a layer, starts a timer, plays or pauses the video, or chooses the main theme or a look,
+//!     puts the box's own show back on the screens, and the main's next change takes them again
+//!     ([`takes_the_screens`]). Preparing (a song made, a playlist added to) leaves the
 //!     main's picture where it is; its commands for the box's screens themselves (identify, stage
-//!     screens, a screen's setup, a look) reach them as they are, over the main's picture.
+//!     screens, a screen's setup) reach them as they are, over the main's picture.
 //! - **The admin's disconnect** (`sp room main disconnect`): the box stops following and its own
 //!   show is back; the main stays paired, is closed with 4423 and refused with 423 until an admin
 //!   turns following back on (`sp room main connect`), kept across restarts (`auth::Saved`).
@@ -228,8 +229,8 @@ pub fn opens_the_gate(args: &[String]) -> bool {
 /// The parts of `status` that say what the box's own show puts on its screens behind the gate
 /// (`OutputHandle::send` drops them while it follows): the slide, media, backdrop, message,
 /// props, announcement, stage message, and whether the audience screens are on. Identify, the
-/// stage screens' switch and layouts, looks and a screen's setup reach the screens past the gate,
-/// and aren't here.
+/// stage screens' switch and layouts and a screen's setup reach the screens past the gate, and
+/// aren't here. (A look is the frame's: the main's frame comes in the main's look.)
 const OWN_SHOW: &[&str] = &[
     "live",
     "media",
@@ -244,9 +245,14 @@ const OWN_SHOW: &[&str] = &[
 
 /// A command meant for what the room sees, by its shape: a slide put on screen or stepped
 /// through, a layer cleared, media, a message, a prop, an announcement or the backdrop shown or
-/// taken off, the audience screens switched. An admin's takes the screens even when the box's own
-/// show had that already (the same slide sent again after the main took the screens back) or had
-/// nothing there to clear.
+/// taken off, the audience screens switched, a timer started, stopped or reset, the video played,
+/// paused, started again or moved, the main theme or a look chosen. An admin's takes the screens even when
+/// the box's own show had that already (the same slide sent again after the main took the screens
+/// back) or had nothing there to clear. (While the box follows, its screens show the main's
+/// timers, as the main sent them, and the main's slides in the main's themes and look, and slice
+/// 1 sends no video: the box's own timer, video, main theme or look is seen only once its own show
+/// is back.)
+/// Making or changing a timer or a theme is preparing, and leaves the main's picture.
 fn shows(args: &[String]) -> bool {
     let word = |at: usize| args.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
     match (word(0).as_str(), word(1).as_str()) {
@@ -255,6 +261,8 @@ fn shows(args: &[String]) -> bool {
         }
         ("playlist", "go") | ("media", "show") | ("media-playlist", "play" | "stop") => true,
         ("message", "show" | "hide") | ("prop", "show" | "hide") | ("backdrop", "set" | "clear") => true,
+        ("timer", "start" | "stop" | "reset") | ("video", "play" | "pause" | "restart" | "seek") => true,
+        ("theme", "main") | ("version", "use" | "off") => true,
         ("bible", _) => args.iter().any(|word| word == "--show"),
         _ => false,
     }
@@ -308,6 +316,13 @@ pub fn takes_the_screens(
 /// What a room phone is told while the main desk drives the room.
 pub fn main_in_control() -> &'static str {
     t("room.follow.main_in_control", "The main computer is in control of this room.")
+}
+
+/// A room phone's command refused because the main desk drives the room: the words, and
+/// `main_in_control: true` in its data, on which the phone's Clear All and Leave leaves without
+/// clearing (the screens are the main's; owner, 16 Dec: Clear All and Leave is how hands change).
+pub fn refused_main_in_control() -> Reply {
+    Reply { ok: false, text: main_in_control().to_owned(), data: json!({ "main_in_control": true }) }
 }
 
 impl crate::App {
@@ -657,7 +672,7 @@ mod tests {
     /// gone (anyone's, as before); while it is connected, an admin's that changed what the box's
     /// own show puts on the screens, or a clear (rule 3). An admin preparing (a song made, a
     /// playlist added to, a picture added) or using the screens themselves (identify, the stage
-    /// screens, a screen's setup, a look) changes nothing its own show puts there, and leaves the
+    /// screens, a screen's setup) changes nothing its own show puts there, and leaves the
     /// main's picture where it is. Not following, nothing does.
     #[test]
     fn what_takes_the_screens_back_from_the_main() {
@@ -684,8 +699,19 @@ mod tests {
             "backdrop clear",
             "audience off",
             "bible John 3:16 --show",
+            "timer start Sermon",
+            "timer stop Sermon",
+            "timer reset Sermon",
+            "video play",
+            "video pause",
+            "video restart",
+            "video seek 30",
+            "theme main Evening",
+            "version use Evening",
+            "version off",
         ] {
             assert!(takes_the_screens(Asker::Admin, &words(line), true, true, false), "{line}: meant for the room");
+            assert!(!takes_the_screens(Asker::Phone, &words(line), true, true, false), "{line}: a phone's was refused");
         }
         assert!(!takes_the_screens(Asker::Admin, &words("bible John 3:16"), true, true, false), "looked up only");
         for line in [
@@ -696,7 +722,13 @@ mod tests {
             "stage off",
             "stage layout Main Lyrics",
             "screen Main voxlive on",
-            "version use Evening",
+            "timer new Kids countdown 5:00",
+            "timer set Sermon countdown 30:00",
+            "theme box Evening Lyrics 1 size=80",
+            "theme duplicate Evening",
+            "song theme Hymn Evening",
+            "video loop on",
+            "video mute on",
         ] {
             let args = words(line);
             assert!(!takes_the_screens(Asker::Admin, &args, true, true, false), "{line}: nothing of its own shown");

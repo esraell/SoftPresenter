@@ -3402,9 +3402,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   phone only watches: what it sends that changes the show, looks, themes, stage and identify
   among it, is refused with "The main computer is in control of this room." The room's admin
   (`sp` at the box, or a page signed in with its password) always acts: what it puts on the
-  screens or takes off them (a slide, Clear, media, a message, a prop) shows the box's own show
-  until the main's next change, while preparing a song or a playlist leaves the main's picture
-  where it is. The admin can disconnect the box from the main (`sp room main disconnect`): the
+  screens or takes off them (a slide, Clear, media, a message, a prop, a timer started, the
+  video played or paused, the main theme or a look chosen) shows the box's own show until the main's next
+  change, while preparing a song or a playlist leaves the main's picture where it is. The room
+  phone's Leave This Room leaves at once while the main is in control, without clearing, and says
+  the main computer keeps the screens. The admin can disconnect the box from the main (`sp room main disconnect`): the
   main stays paired, is told why, and is followed again
   only when the admin says so (`sp room main connect`). The main can let go of the room (`sp room
   release`), so the room phone runs it, and takes control again only with `sp room take`, even

@@ -8838,12 +8838,15 @@ function remoteRoomOut(why) {
 }
 // Leave This Room: said at once, then the app forgets this phone (POST /api/logout), which closes this page with 4401 and lets the
 // room go (its code is on its screen again within a second). If the app can't be told, this phone still runs the room: the card
-// goes and the page says so.
-function remoteRoomLeave() {
-  REMOTE.leaving = true; state.roomState = 'left'; phRoomDraw();
+// goes and the page says so. With `kept`, the main computer has the room: its screens stay the main's, with no code drawn over
+// them while it holds the room, and the card says so.
+function remoteRoomLeave(kept) {
+  if (REMOTE.leaving) return;
+  const said = kept ? 'kept' : 'left';
+  REMOTE.leaving = true; state.roomState = said; phRoomDraw();
   fetch('/api/logout', { method: 'POST', credentials: 'same-origin', cache: 'no-store' }).then(r => {
     if (!r.ok) throw new Error('not signed out');
-    remoteRoomOut('left'); const ws = REMOTE.socket; REMOTE.socket = null; if (ws) ws.close();
+    remoteRoomOut(said); const ws = REMOTE.socket; REMOTE.socket = null; if (ws) ws.close();
   }).catch(() => { if (REMOTE.out) return; REMOTE.leaving = false; state.roomState = ''; phRoomDraw(); refuse('This phone couldn’t leave the room. Try again.'); });
 }
 // What the app counts as on the audience screens as a phone joins the room (Remote::audience_screens_in_use): a slide, media,
@@ -9461,6 +9464,7 @@ const phAtComputer = why => typeof REMOTE !== 'undefined' && REMOTE.on ? (refuse
 //   ?role=room&roomstate=released  the room's admin let the room go (4410)
 //   ?role=room&roomstate=away      the app refused this phone on its return, after more than ten minutes away
 //   ?role=room&roomstate=left      this phone left (it asked, and the app closed it with 4401)
+//   ?role=room&roomstate=kept      this phone left while the main computer had the room: the screens stay the main's
 //   ?role=room&roomstate=out       the app said only that this phone is signed out (4401, or refused on a return within ten minutes)
 //   ?role=room&roomstate=desk      the main desk has the room (not built in the app yet): the keys rest under a band
 const ROOM_OUT = {
@@ -9468,11 +9472,12 @@ const ROOM_OUT = {
   released: ['This phone was signed out of the room', 'The room’s admin let the room go. Its code is on the room’s screen again.'],
   away: ['The room was let go', 'This phone was away for more than 10 minutes, so another phone could join with the room’s code.'],
   left: ['You left the room', 'To come back, use the code on the room’s screen.'],
+  kept: ['You left the room', 'The main computer keeps the screens. To run the room again, use the room’s code once it is back on the screen.'],
   out: ['This phone isn’t running the room any more', 'To run it again, use the code on the room’s screen.'] };
 function phRoomDraw() {
   const room = isRoom(), name = roomName(); document.body.classList.toggle('role-room', room);
   if (!room) { for (const id of ['phRoomOut', 'roomKeyWide']) { const e = $(id); if (e) e.remove(); } return; }
-  const st = state.roomState || (REMOTE_MODE === 'app' ? '' : (/[?&]roomstate=(taken|released|away|left|out|desk)/.exec(location.search) || [])[1] || ''); document.body.dataset.room = st;
+  const st = state.roomState || (REMOTE_MODE === 'app' ? '' : (/[?&]roomstate=(taken|released|away|left|kept|out|desk)/.exec(location.search) || [])[1] || ''); document.body.dataset.room = st;
   let band = $('phRoomBand'); if (!band) { band = document.createElement('div'); band.id = 'phRoomBand'; band.className = 'ph-roomband'; band.setAttribute('role', 'status'); document.querySelector('.main').prepend(band); }
   put(band, st === 'desk' ? html`<b>The main desk has this room</b><span>You can watch. The keys come back when the desk lets go.</span>` : '');
   // at a laptop's width the room's name is a key in the top bar, where Settings is for Control; it opens the same sheet
@@ -9491,13 +9496,24 @@ A.phRoom = () => openSheet({ title: roomName(), body: html`<p class="ui-p">This 
 // could take the room until an admin clears it (or the phone has been gone ten minutes). So the phone asks, and can clear first.
 // What counts is what the app counts as it lets a phone join (remote.js, remoteOnAudience); the sample counts its own layers.
 const phRoomShowing = () => REMOTE_MODE === 'app' ? remoteOnAudience() : anythingOn();
-A.phRoomLeave = () => { const go = () => { closeSheet(); if (REMOTE_MODE === 'app') return remoteRoomLeave(); state.roomState = 'left'; phRoomDraw(); };
-  if (!phRoomShowing()) return go();
+// While the main computer has the room (`status`'s room part: connected), its screens are the main's: this phone leaves without
+// clearing, and without the question, since the app refuses a room phone's changes then and nothing of this phone's is on them.
+// The card says the main keeps the screens (the owner, 16 December: "Clear All and Leave" is how hands change). The sample: ?roomstate=desk.
+// Asked with a short wait: an app that doesn't answer within it counts as not driven by a main, and the usual question follows.
+const phRoomMainHas = () => REMOTE_MODE === 'app'
+  ? Promise.race([remoteSend(['status'], true).then(r => !!(r.ok && r.data && r.data.room && r.data.room.connected)), new Promise(done => setTimeout(() => done(false), 1500))])
+  : Promise.resolve(document.body.dataset.room === 'desk');
+A.phRoomLeave = () => { const go = kept => { closeSheet(); if (REMOTE_MODE === 'app') return remoteRoomLeave(kept); state.roomState = kept ? 'kept' : 'left'; phRoomDraw(); };
+  if (state.roomAsking) return; state.roomAsking = true;      // a second tap while the app is asked does nothing
+  phRoomMainHas().then(kept => { state.roomAsking = false;
+  if (kept) return go(true);
+  if (!phRoomShowing()) return go(false);
   openSheet({ title: 'Something is on the screen', body: html`<p class="ui-p">Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.</p>`,
     buttons: [{ t: 'Cancel' }, { t: 'Clear All and Leave', primary: true, f: () => {
-      if (REMOTE_MODE !== 'app') { A.clear(['all']); go(); return; }
-      // the page's usual Clear All, and its answer waited for: a phone leaves only once the screens are clear
-      remoteSend(['clear', 'all']).then(r => { if (r.ok) go(); }); } }] }); };
+      if (REMOTE_MODE !== 'app') { A.clear(['all']); go(false); return; }
+      // the page's usual Clear All, and its answer waited for: a phone leaves only once the screens are clear, or at once when the
+      // main computer took the room meanwhile (the refusal says so in its data), leaving the screens to it
+      remoteSend(['clear', 'all'], true).then(r => { if (r.ok) return go(false); if (r.data && r.data.main_in_control) return go(true); refuse(r.text || 'SoftPresenter said no.'); }); } }] }); }); };
 // Settings on the phone: the sections as a list (reached from Screen), each opening as a page, with a way back in the top row.
 // The pages are the computer's own, laid out for a narrow screen.
 function phSetBackKey() { const b = document.querySelector('.ph-back-svc button'); if (!b) return; const set = document.body.classList.contains('ph-set'), page = set && state.phTab === 'slides';

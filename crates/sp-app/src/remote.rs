@@ -1960,10 +1960,12 @@ impl crate::App {
                     crate::room::follow::refused_while_main_drives(asker, &args, self.room_main_in_control());
                 match policy::refusal(caller.role, &args)
                     .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
-                    .or_else(|| main_drives.then(|| crate::room::follow::main_in_control().to_owned()))
                 {
                     Some(refused) => {
                         let _ = reply.send(Reply::failed(refused));
+                    }
+                    None if main_drives => {
+                        let _ = reply.send(crate::room::follow::refused_main_in_control());
                     }
                     None => {
                         let from = format!("{} ({}, {})", caller.name, caller.device, caller.ip);

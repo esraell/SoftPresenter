@@ -11158,7 +11158,8 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let body = serde_json::json!({ "code": code }).to_string();
     let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
     assert_eq!(joined.status, 200, "{}", joined.body);
-    let mut phone = page.socket(&token_of(&joined));
+    let phone_token = token_of(&joined);
+    let mut phone = page.socket(&phone_token);
     page.send(&mut phone, serde_json::json!({"type": "hello"}));
     assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
     // The admin signs in with the password.
@@ -11196,8 +11197,13 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         let refused = page.command(&mut phone, id, args);
         assert_eq!(refused["ok"], false, "{args:?}: {refused}");
         assert!(refused["text"].as_str().is_some_and(|text| text.contains(IN_CONTROL)), "{args:?}: {refused}");
+        // Said in its data too: the phone's Clear All and Leave leaves without clearing on it.
+        assert_eq!(refused["data"]["main_in_control"], true, "{args:?}: {refused}");
     }
-    assert_eq!(page.command(&mut phone, 20, &["status"])["ok"], true);
+    // The phone reads that the main is in control (its Leave This Room asks before leaving).
+    let read = page.command(&mut phone, 20, &["status"]);
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(read["data"]["room"]["connected"], true, "{read}");
     assert_eq!(page.command(&mut phone, 21, &["room", "main", "disconnect"])["ok"], false);
     assert!(followed(&boxed, "Sweet the rain's new fall"), "{}", at_box(&boxed));
 
@@ -11250,6 +11256,62 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the main back after the clear", Duration::from_secs(20), || {
         followed(&boxed, "Morning has broken")
     });
+    // A timer started, and the main theme chosen, are meant for the room too; making the timer, or
+    // a theme, is preparing.
+    boxed.ok(&["timer", "new", "Kids", "countdown", "5:00"]);
+    let main_theme = boxed.status()["main_theme"].as_str().expect("a main theme").to_owned();
+    boxed.ok(&["theme", "duplicate", &main_theme, "as", "Evening"]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(followed(&boxed, "Morning has broken"), "preparing took the screens: {}", at_box(&boxed));
+    assert_eq!(page.command(&mut admin, 34, &["timer", "start", "Kids"])["ok"], true);
+    wait_until(&run, "the admin's timer on the screens", Duration::from_secs(20), || {
+        at_box(&boxed)["following"] == false
+    });
+    main.ok(&["go", "Room Hymn", "2"]);
+    wait_until(&run, "the main back after the timer", Duration::from_secs(20), || {
+        followed(&boxed, "Sweet the rain's new fall")
+    });
+    boxed.ok(&["theme", "main", "Evening"]);
+    wait_until(&run, "the admin's main theme on the screens", Duration::from_secs(20), || {
+        at_box(&boxed)["following"] == false
+    });
+    main.ok(&["go", "Room Hymn", "1"]);
+    wait_until(&run, "the main back after the theme", Duration::from_secs(20), || {
+        followed(&boxed, "Morning has broken")
+    });
+    // The video played or paused at the box is meant for the room too (a silent test video in the
+    // box's own show, behind the main's picture).
+    let name = "the_main_is_in_control_while_on_and_the_rooms_admin_always_acts";
+    if let Some(video) = video_of_length(&run, name, "Room Clip.mkv", 60) {
+        boxed.ok(&["media", "add", &video.to_string_lossy()]);
+        boxed.ok(&["media", "show", "Room Clip"]);
+        wait_until(&run, "the box's video playing", Duration::from_secs(20), || {
+            boxed.sp(&["video", "status"]).ok && at_box(&boxed)["following"] == false
+        });
+        main.ok(&["go", "Room Hymn", "2"]);
+        wait_until(&run, "the main back over the video", Duration::from_secs(20), || {
+            followed(&boxed, "Sweet the rain's new fall")
+        });
+        let paused = page.command(&mut admin, 35, &["video", "pause"]);
+        assert_eq!(paused["ok"], true, "{paused}");
+        wait_until(&run, "the admin's pause on the screens", Duration::from_secs(20), || {
+            at_box(&boxed)["following"] == false
+        });
+        main.ok(&["go", "Room Hymn", "1"]);
+        wait_until(&run, "the main back after the pause", Duration::from_secs(20), || {
+            followed(&boxed, "Morning has broken")
+        });
+        boxed.ok(&["video", "play"]);
+        wait_until(&run, "the admin's play on the screens", Duration::from_secs(20), || {
+            at_box(&boxed)["following"] == false
+        });
+        boxed.ok(&["clear", "media"]);
+        main.ok(&["go", "Room Hymn", "2"]);
+        main.ok(&["go", "Room Hymn", "1"]);
+        wait_until(&run, "the main back after the video", Duration::from_secs(20), || {
+            followed(&boxed, "Morning has broken")
+        });
+    }
 
     // Rule 4: the admin disconnects the box from the main: its own show is back, the main is
     // told, and stays paired.
@@ -11300,6 +11362,19 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     });
     let refused = page.command(&mut phone, 51, &["next"]);
     assert!(refused["text"].as_str().is_some_and(|text| text.contains(IN_CONTROL)), "{refused}");
+
+    // The phone leaves while the main is in control, without clearing: the box is told and
+    // forgets it, and the main keeps the screens.
+    let devices = boxed.ok(&["remote"]).data["devices"].clone();
+    assert!(devices.as_array().is_some_and(|all| all.iter().any(|d| d["role"] == "room")), "{devices}");
+    let cookie = format!("{}={phone_token}", remote::COOKIE);
+    let out = page.http("POST", "/api/logout", &[("Origin", &origin), ("Cookie", &cookie)], "");
+    assert_eq!(out.status, 200, "{}", out.body);
+    wait_until(&run, "the room phone forgotten", Duration::from_secs(20), || {
+        let devices = boxed.ok(&["remote"]).data["devices"].clone();
+        devices.as_array().is_some_and(|all| !all.iter().any(|d| d["role"] == "room"))
+    });
+    assert!(followed(&boxed, "Sweet the rain's new fall"), "the main lost the screens: {}", at_box(&boxed));
 
     // Detached: the box forgets this main.
     main.ok(&["room", "detach", &address]);
