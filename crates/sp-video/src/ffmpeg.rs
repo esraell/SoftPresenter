@@ -775,24 +775,32 @@ fn answer_words(how: Answer) -> &'static str {
     }
 }
 
-/// The arguments every FFmpeg program for a file starts with: errors only, where to start,
-/// whether FFmpeg goes round and round by itself (`goes_round`; a video's run does only from
-/// its very start, see [`Info::loops_itself_from`]), and the file.
-fn input(command: &mut Command, path: &Path, from: f64, goes_round: bool) {
+/// The arguments every FFmpeg program for a file starts with: errors only, where to start
+/// (`None`: no `-ss` at all, from the file's very start), whether FFmpeg goes round and round
+/// by itself (`goes_round`; a video's run does only from its very start, see
+/// [`Info::loops_itself_from`]), and the file.
+fn input(command: &mut Command, path: &Path, from: Option<f64>, goes_round: bool) {
     command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
     if goes_round {
         command.args(["-stream_loop", "-1"]);
     }
-    command.args(["-ss", &format!("{from:.3}"), "-i"]).arg(path).stdin(Stdio::null());
+    if let Some(from) = from {
+        command.args(["-ss", &format!("{from:.3}")]);
+    }
+    command.arg("-i").arg(path).stdin(Stdio::null());
 }
 
 /// FFmpeg asked to decode a file's sound from `from` seconds (going round and round by itself
 /// with `goes_round`), for `limit` seconds at most: stereo 32-bit floats at `rate` samples a
 /// second, to its output. The video player's sound and the audio player's tracks are both
 /// decoded this way.
+///
+/// From the file's very start it is asked with no `-ss`. In Matroska and WebM the first packet
+/// of AAC or Opus sound has a time before 0 (the encoder's priming, which the decoder skips),
+/// and `-ss 0` drops that whole packet, so the sound came 20 to 23 ms ahead of its pictures.
 fn sound_command(ffmpeg: &Path, path: &Path, from: f64, goes_round: bool, rate: u32, limit: Option<f64>) -> Command {
     let mut command = quiet(ffmpeg);
-    input(&mut command, path, from, goes_round);
+    input(&mut command, path, (from > 0.0).then_some(from), goes_round);
     if let Some(limit) = limit {
         command.args(["-t", &format!("{limit:.6}")]);
     }
@@ -1547,7 +1555,7 @@ impl Pictures {
         if !self.on_chip && info.height <= MAX_H {
             command.args(["-threads", "2"]);
         }
-        input(&mut command, path, from, goes_round);
+        input(&mut command, path, Some(from), goes_round);
         if let Some(limit) = limit {
             command.args(["-t", &format!("{limit:.6}")]);
         }
@@ -3194,19 +3202,56 @@ mod tests {
         let args =
             |command: &Command| command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let mut pictures = Command::new("ffmpeg");
-        input(&mut pictures, Path::new("clip.mkv"), 0.0, true);
+        input(&mut pictures, Path::new("clip.mkv"), Some(0.0), true);
         assert_eq!(
             args(&pictures),
             ["-nostdin", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1", "-ss", "0.000", "-i", "clip.mkv"]
         );
         let mut later = Command::new("ffmpeg");
-        input(&mut later, Path::new("clip.mkv"), 2.5, false);
+        input(&mut later, Path::new("clip.mkv"), Some(2.5), false);
         assert_eq!(args(&later), ["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", "2.500", "-i", "clip.mkv"]);
         let sound = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 0.0, false, 48_000, Some(3.0)));
         assert!(!sound.iter().any(|arg| arg == "-stream_loop"), "{sound:?}");
         assert!(sound.windows(2).any(|two| two == ["-t", "3.000000"]), "{sound:?}");
         let round = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 0.0, true, 48_000, None));
         assert!(round.windows(2).any(|two| two == ["-stream_loop", "-1"]) && !round.contains(&"-t".to_owned()));
+        assert!(!sound.contains(&"-ss".to_owned()) && !round.contains(&"-ss".to_owned()), "{sound:?} {round:?}");
+        let seek = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 2.5, false, 48_000, None));
+        assert!(seek.windows(2).any(|two| two == ["-ss", "2.500"]), "{seek:?}");
+    }
+
+    /// A Matroska file's AAC sound, decoded from its start as a video's sound is, keeps its first
+    /// packet (whose time is before 0): its click doesn't come 21 ms early. Only "not early" is
+    /// asked, as an FFmpeg that doesn't skip the encoder's priming would put it later.
+    #[test]
+    fn a_videos_sound_from_its_start_keeps_its_first_packet() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: the sound's first packet wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-sound-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("start.mkv");
+        let made = quiet(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("aevalsrc=if(between(t\\,0.5\\,0.502)\\,0.9\\,0):s=48000:d=1")
+            .args(["-c:a", "aac", "-b:a", "128k"])
+            .arg(&path)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_dir_all(&dir);
+            crate::skipped("This FFmpeg can't make the test file: the sound's first packet wasn't checked");
+            return;
+        }
+        let decoded = sound_command(&ffmpeg, &path, 0.0, false, 48_000, None).output().expect("FFmpeg runs");
+        let _ = std::fs::remove_dir_all(&dir);
+        let samples: Vec<f32> =
+            decoded.stdout.as_chunks::<4>().0.iter().map(|four| f32::from_le_bytes(*four)).collect();
+        let click = samples.iter().step_by(2).position(|sample| sample.abs() > 0.5).expect("the click is heard");
+        assert!(
+            click + 48 >= 24_000,
+            "the click at frame {click}, ahead of 24000 (0.5 s): the first packet was dropped"
+        );
     }
 
     /// A file looked at once isn't looked at again while it stays as it was; one changed (its

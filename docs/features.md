@@ -999,7 +999,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   round by itself, a 29.97 fps clip's sound came 10 ms earlier every pass); a sound twice as long
   as the pictures or more, or less than half as long, goes round by itself. Silence played after
   a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
-  comes after is skipped, so the sound is back in step with the pictures. Its time goes
+  comes after is skipped, so the sound is back in step with the pictures. A sound decoded from
+  its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
+  20 to 23 ms ahead of the pictures, its first packet (timed before 0) dropped. Its time goes
   round where its pictures do. The last picture's stand while such a pass is started counts as
   repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does (the
   stand as a video with a start point goes round to it doesn't yet).
