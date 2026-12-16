@@ -127,10 +127,16 @@ static TAPS: Mutex<Vec<sp_kms::VideoTap>> = Mutex::new(Vec::new());
 struct ToDisplays(&'static VideoRooms);
 
 impl sp_video::PictureSink for ToDisplays {
-    fn put_out(&self, feed: u64, room: usize, size: (u32, u32), due: Instant) {
-        let Some((buffer, shown)) = self.0.shown(room) else { return };
+    fn put_out(&self, feed: u64, room: usize, size: (u32, u32), due: Instant) -> bool {
+        let Some((buffer, shown)) = self.0.shown(room) else { return false };
         let mut taps = TAPS.lock().unwrap_or_else(PoisonError::into_inner);
-        taps.retain(|tap| tap.picture(buffer, shown, size, feed, due));
+        let mut taken = false;
+        taps.retain(|tap| {
+            let took = tap.picture(buffer, shown, size, feed, due);
+            taken |= took == Some(true);
+            took.is_some()
+        });
+        taken
     }
 }
 

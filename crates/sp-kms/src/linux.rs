@@ -1445,22 +1445,31 @@ pub struct VideoTap {
 impl VideoTap {
     /// A picture of the video `feed` (a number of the player's own, the same one the screens'
     /// thread gives in [`Video::feed`]) is out, in `buffer`, to be seen at `due`. Held from now
-    /// (the caller still keeps it) until it has left the display or was passed over. False
-    /// once the screen is gone.
-    pub fn picture(&self, buffer: VideoBuffer, shown: &Arc<Shown>, size: (u32, u32), feed: u64, due: Instant) -> bool {
-        let (Some(card), Some(stage)) = (self.card.upgrade(), self.stage.upgrade()) else { return false };
+    /// (the caller still keeps it) until it has left the display or was passed over. Says
+    /// whether the screen shows that video's pictures on its plane now, and so takes this one
+    /// by itself; `None` once the screen is gone.
+    pub fn picture(
+        &self,
+        buffer: VideoBuffer,
+        shown: &Arc<Shown>,
+        size: (u32, u32),
+        feed: u64,
+        due: Instant,
+    ) -> Option<bool> {
+        let (Some(card), Some(stage)) = (self.card.upgrade(), self.stage.upgrade()) else { return None };
         let card = Card(card);
         let mut state = stage.lock();
-        let Ok(fb) = state.video_fb(&card.0.node, buffer, size) else { return true };
+        let Ok(fb) = state.video_fb(&card.0.node, buffer, size) else { return Some(false) };
         let picture = Pic { fb, hold: Hold::new(shown, buffer.index), feed: Some(feed), due: Some(due), live: false };
         let Flips { waiting, wanted, shown, .. } = &mut *state;
         let look = wanted.as_ref().map(|(look, _)| look).or(shown.as_ref());
         let follows = |feed: u64| matches!(look, Some(Look { bottom: (Below::Video { feed: Some(follows), .. }, _), .. }) if *follows == feed);
+        let followed = follows(feed);
         let passed_over = waiting.put(picture, feed, follows, WAITING);
         state.video_missed += passed_over as u64;
         state.give_up_if_late(&card);
         state.pump(&card);
-        true
+        Some(followed)
     }
 }
 

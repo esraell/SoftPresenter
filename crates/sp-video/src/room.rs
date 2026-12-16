@@ -54,8 +54,9 @@ pub trait PictureSink: Send + Sync {
     /// A picture of the video `feed` ([`crate::Frames::feed`]) is out, in the lent room of the
     /// number `room`, `size` pixels, to be seen at `due`. Called on the thread that timed the
     /// picture, while the picture is still kept: whoever shows it holds its room from here
-    /// (the lender is asked not to lend it) before returning. It must not wait.
-    fn put_out(&self, feed: u64, room: usize, size: (u32, u32), due: std::time::Instant);
+    /// (the lender is asked not to lend it) before returning. It must not wait. True when a
+    /// display shows this video's pictures by itself now, and so takes this one.
+    fn put_out(&self, feed: u64, room: usize, size: (u32, u32), due: std::time::Instant) -> bool;
 }
 
 static SINK: OnceLock<Arc<dyn PictureSink>> = OnceLock::new();

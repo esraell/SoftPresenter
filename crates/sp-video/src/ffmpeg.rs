@@ -1707,6 +1707,8 @@ struct Slot {
     lent_again: bool,
     /// When the picture last lent was due on the screens.
     lent_due: Option<Instant>,
+    /// A display took the picture in `frame` by itself when it was put out (`put`).
+    frame_out: bool,
 }
 
 impl Default for Slot {
@@ -1719,6 +1721,7 @@ impl Default for Slot {
             lent: None,
             lent_again: false,
             lent_due: None,
+            frame_out: false,
         }
     }
 }
@@ -1728,17 +1731,33 @@ impl Slot {
     /// it replaced one the screens never had. A picture in a lent room is also put out to
     /// whoever shows such pictures by itself ([`crate::put_pictures_out_through`]), here, on
     /// the thread that timed it: a display shows it without waiting for the screens' thread.
+    /// One a display took so is not one the screens never had.
     fn put(&mut self, frame: Decoded) -> bool {
-        if let (Some(room), Some((PlaneLayout::Nv12 | PlaneLayout::Nv12At(_), _)), Some(sink)) =
-            (frame.bytes.lent(), frame.planes, crate::room::sink())
-        {
-            sink.put_out(self.feed, room, (frame.width, frame.height), frame.due);
-        }
+        let out = match (frame.bytes.lent(), frame.planes, crate::room::sink()) {
+            (Some(room), Some((PlaneLayout::Nv12 | PlaneLayout::Nv12At(_), _)), Some(sink)) => {
+                sink.put_out(self.feed, room, (frame.width, frame.height), frame.due)
+            }
+            _ => false,
+        };
+        let out_before = std::mem::replace(&mut self.frame_out, out);
         let lent_again = std::mem::take(&mut self.lent_again);
         let Some(missed) = self.frame.replace(frame) else { return false };
         self.spare = Some(missed.bytes);
         self.lent = None;
-        !lent_again
+        !lent_again && !out_before
+    }
+
+    /// As [`Slot::put`], with the video's counts kept: a picture a display took by itself is
+    /// shown, counted here once (and not again when the screens' thread takes it too); one
+    /// that replaced a picture the screens never had says so.
+    fn put_counted(&mut self, frame: Decoded, pace: &crate::pace::Pace) {
+        let (at, due) = (frame.at, frame.due);
+        if self.put(frame) {
+            pace.replaced_untaken();
+        }
+        if self.frame_out {
+            pace.taken(at, due);
+        }
     }
 
     /// Makes the last picture lent the newest again, if no later one has come and its room has
@@ -1750,6 +1769,7 @@ impl Slot {
             && let Some(bytes) = self.spare.take()
         {
             self.frame = Some(Decoded { width, height, bytes, planes, at, due: now });
+            self.frame_out = false;
             self.lent_again = true;
         }
     }
@@ -1779,8 +1799,14 @@ impl Frames {
     /// that come as planes (a player opened to lend them) are only lent, by
     /// [`Frames::next_with`]: this takes them and gives nothing.
     pub fn next(&self) -> Option<Frame> {
-        let decoded = self.slot.lock().ok()?.frame.take()?;
-        self.pace.taken(decoded.at, decoded.due);
+        let (decoded, counted) = {
+            let mut slot = self.slot.lock().ok()?;
+            (slot.frame.take()?, std::mem::take(&mut slot.frame_out))
+        };
+        // (One a display took by itself as it was put out was counted then.)
+        if !counted {
+            self.pace.taken(decoded.at, decoded.due);
+        }
         decoded.planes.is_none().then_some(Frame {
             width: decoded.width,
             height: decoded.height,
@@ -1791,8 +1817,14 @@ impl Frames {
     /// Lends the newest picture, as [`crate::Frames::next_with`] says; its room is then filled
     /// with a later picture, not let go.
     pub fn next_with<R>(&self, show: impl FnOnce(Lending<'_>) -> R) -> Option<R> {
-        let decoded = self.slot.lock().ok()?.frame.take()?;
-        self.pace.taken(decoded.at, decoded.due);
+        let (decoded, counted) = {
+            let mut slot = self.slot.lock().ok()?;
+            (slot.frame.take()?, std::mem::take(&mut slot.frame_out))
+        };
+        // (One a display took by itself as it was put out was counted then.)
+        if !counted {
+            self.pace.taken(decoded.at, decoded.due);
+        }
         let (width, height) = (decoded.width, decoded.height);
         let made = match decoded.planes {
             None => show(Lending::Rows(&crate::Lent::rgba(width, height, &decoded.bytes))),
@@ -2280,10 +2312,9 @@ impl Direct {
                     pace.decoded();
                     // One the screens never took is counted with the slot held, so none is taken
                     // between the two (nothing takes the pace's lock and then the slot's).
-                    if let Ok(mut slot) = slot.lock()
-                        && slot.put(Decoded { width: w, height: h, bytes, planes, at: from + due, due: due_at })
-                    {
-                        pace.replaced_untaken();
+                    if let Ok(mut slot) = slot.lock() {
+                        let picture = Decoded { width: w, height: h, bytes, planes, at: from + due, due: due_at };
+                        slot.put_counted(picture, &pace);
                     }
                     if shown == 1 {
                         picture_out_v.store(true, Ordering::Release);

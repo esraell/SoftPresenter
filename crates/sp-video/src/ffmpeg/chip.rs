@@ -247,10 +247,8 @@ impl Pictures {
                 at: run.from + due,
                 due: due_at,
             };
-            if let Ok(mut slot) = run.slot.lock()
-                && slot.put(out)
-            {
-                run.pace.replaced_untaken();
+            if let Ok(mut slot) = run.slot.lock() {
+                slot.put_counted(out, &run.pace);
             }
             if shown == 1 {
                 run.picture_out.store(true, Ordering::Release);
