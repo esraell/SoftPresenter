@@ -1,6 +1,7 @@
 {
   "_note": "German drafts from the design session (15 December 2026), as the design wrote them to prove the fit; not yet reviewed by a German speaker. SoftPresenter Room's waiting screen on a room's TV (room_screen.rs).",
   "room.tv.scan": "Scannen, um diesen Bildschirm zu steuern",
+  "room.tv.corner": "Scannen, um die Bildschirme zu steuern",
   "room.tv.wifi": "Das Handy muss im WLAN der Gemeinde sein.",
   "room.tv.warning": "Meldet das Handy, die Seite sei nicht privat, wähle „Fortfahren“. Das ist hier normal.",
   "room.tv.off": "Die Steuerung per Handy ist aus",

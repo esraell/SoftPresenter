@@ -3903,6 +3903,63 @@ fn the_processor_paints_outlined_shadowed_words_as_the_gpu_does() {
     assert!(green > 5_000, "the outline is drawn: {green} green pixels");
 }
 
+/// A room's code in the corner of a screen showing words over a photo, while a phone may join
+/// over what the screens show: the whole picture, and the part over a playing video on clear
+/// (what a Raspberry Pi's upper plane shows over the video's own), painted by the GPU's renderer
+/// and the processor's painter alike. With `PC_KEEP_PICTURES=<folder>` all four are saved.
+#[test]
+fn the_room_code_in_the_corner_is_painted_alike() {
+    let (w, h) = (1920, 1080);
+    let modules = 29;
+    let dark = (0..modules * modules).map(|at| at % 3 == 0 || at % 7 == 0 || at < 7).collect();
+    let words = sp_render::WaitingWords {
+        name: "Hall".to_owned(),
+        lamp: "Ready".to_owned(),
+        state: sp_render::WaitingState::Ready {
+            code: sp_render::WaitingCode::new(modules, dark).expect("a code"),
+            what_to_do: "Scan to run this screen".to_owned(),
+            address: "https://192.168.1.20:4316/join/K7M2-Q9XW".to_owned(),
+            wifi: "Your phone must be on the church Wi-Fi.".to_owned(),
+            warning: None,
+        },
+        last_modules: modules,
+        corner: Some(Box::new(sp_render::WaitingCorner {
+            line: "Scan to run the screens".to_owned(),
+            code: "K7M2-Q9XW".to_owned(),
+        })),
+    };
+    let waiting = sp_render::Waiting::new(words);
+    assert!(waiting.has_corner());
+    let laid = sp_render::waiting_corner_laid(waiting.words(), w, h).expect("a corner card");
+    let mut fonts = Fonts::bundled_only();
+    let theme = outlined_shadowed_theme();
+    let (photo, slide) = (busy_picture(w, h), two_language_words());
+    let corner = Some(sp_render::WaitingShown::Corner(&waiting));
+    let layers = sp_render::Layers { waiting: corner, ..layers_of(&photo, &slide) };
+    let whole = sp_render::build_layers(&mut fonts, &layers, &theme, w, h).scene;
+    let (on_gpu, on_processor) = both_ways(&whole, w, h, false);
+    assert_looks_the_same("room-corner", &on_gpu, &on_processor, w, h, false);
+    let pixel = |pixels: &[u8], x: f64, y: f64| {
+        let at = (y as usize * w as usize + x as usize) * 4;
+        [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+    };
+    // The card is light between its edge and the code, and the code's first module is black.
+    let [left, top, _, bottom] = laid.card;
+    let middle = (top + bottom) / 2.0;
+    assert!(pixel(&on_processor, left + 4.0, middle)[0] > 200, "the card");
+    let first = (laid.code[0] + laid.module / 2.0, laid.code[1] + laid.module / 2.0);
+    assert!(pixel(&on_processor, first.0, first.1)[0] < 40, "the code");
+    // The upper part alone, on clear: only the words and the card, the rest see-through.
+    let over = sp_render::build_layer_parts(&mut fonts, &layers, &theme, w, h).over;
+    let (gpu_over, processor_over) = both_ways(&over, w, h, true);
+    assert_looks_the_same("room-corner-over", &gpu_over, &processor_over, w, h, true);
+    assert_eq!(pixel(&processor_over, 4.0, 4.0)[3], 0, "clear where nothing is");
+    assert_eq!(pixel(&processor_over, left + 4.0, middle)[3], 255, "the card is solid");
+    // The part under the slide has no card: the video stays all that is under it.
+    let under = sp_render::under_of(&layers, &theme, w, h);
+    assert_eq!(under, sp_render::under_of(&sp_render::Layers { waiting: None, ..layers }, &theme, w, h));
+}
+
 /// A photo behind the words, filling the slide (scaled, and cut to the slide's edges), with a
 /// picture in a box of its own beside them, on a screen of another shape than the slide.
 #[test]

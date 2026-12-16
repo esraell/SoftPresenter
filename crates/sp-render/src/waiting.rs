@@ -34,6 +34,16 @@
 //! it fits its box on no more lines than it may take; it wraps inside its box. A letter's own
 //! ink is not put on the edge: the text layout gives no glyph's bounds, so a heavy capital
 //! stands its side bearing to the right of its edge.
+//!
+//! # The corner card
+//!
+//! While a phone may join over what the screens show (the room phone has been away long
+//! enough, [`WaitingWords::corner`]), a screen showing something has the Ready screen's code
+//! small in its bottom right corner, over everything ([`Waiting::corner_scene`]): a light card
+//! with a dark rim, the code at the card's full height with four clear modules around it, and
+//! beside it one short line hanging from the code's top edge and the room's code standing on
+//! its bottom edge. It is a fifth of the unit tall, and made of filled shapes and text alone, so
+//! the processor's painter draws it as it draws the rest.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -121,6 +131,46 @@ pub struct WaitingWords {
     /// How many modules across the code last shown was ([`WAITING_MODULES`] if none was): a
     /// screen without a code keeps that code's lines, so nothing moves when the code gives way.
     pub last_modules: usize,
+    /// While a phone may join over what the screens show: the words of the small card a screen
+    /// showing something has in its corner, with the Ready screen's code. `None`: a screen
+    /// showing something shows nothing of the room. (Boxed: most screens have none.)
+    pub corner: Option<Box<WaitingCorner>>,
+}
+
+/// What the corner card says beside the code ([`WaitingWords::corner`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingCorner {
+    /// One short line ("Scan to run the screens").
+    pub line: String,
+    /// The room's code as it is typed ("K7M2-Q9XW"), or nothing.
+    pub code: String,
+}
+
+/// How a screen shows the waiting screen ([`crate::Layers::waiting`]).
+#[derive(Clone, Copy)]
+pub enum WaitingShown<'a> {
+    /// All of it, under everything: on a screen with nothing on it.
+    Whole(&'a Waiting),
+    /// Its corner card alone, over everything: on a screen showing something, while a phone may
+    /// join over it ([`Waiting::has_corner`]).
+    Corner(&'a Waiting),
+}
+
+impl<'a> WaitingShown<'a> {
+    /// The waiting screen shown, either way.
+    pub fn waiting(self) -> &'a Waiting {
+        match self {
+            WaitingShown::Whole(waiting) | WaitingShown::Corner(waiting) => waiting,
+        }
+    }
+
+    /// The waiting screen, when it is shown whole.
+    pub fn whole(self) -> Option<&'a Waiting> {
+        match self {
+            WaitingShown::Whole(waiting) => Some(waiting),
+            WaitingShown::Corner(_) => None,
+        }
+    }
 }
 
 impl WaitingWords {
@@ -139,12 +189,51 @@ pub struct Waiting {
     id: u64,
     words: WaitingWords,
     made: Mutex<Vec<((u32, u32), Scene)>>,
+    /// The corner card's scenes, the same way.
+    corners: Mutex<Vec<((u32, u32), Scene)>>,
+}
+
+/// The scene kept in `made` for a size, or one `make` draws, then kept: a screen has few sizes
+/// (its window's, the preview's); a window dragged through many keeps only the last few.
+fn kept_scene(made: &Mutex<Vec<((u32, u32), Scene)>>, w: u32, h: u32, make: impl FnOnce(&mut Scene)) -> Scene {
+    let mut made = made.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, scene)) = made.iter().find(|(size, _)| *size == (w, h)) {
+        return scene.clone();
+    }
+    let mut scene = Scene::new();
+    make(&mut scene);
+    if made.len() >= 6 {
+        made.remove(0);
+    }
+    made.push(((w, h), scene.clone()));
+    scene
 }
 
 impl Waiting {
     pub fn new(words: WaitingWords) -> Waiting {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Waiting { id: NEXT.fetch_add(1, Ordering::Relaxed), words, made: Mutex::new(Vec::new()) }
+        Waiting {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            words,
+            made: Mutex::new(Vec::new()),
+            corners: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Whether a screen showing something has the corner card: while a phone may join over it
+    /// ([`WaitingWords::corner`]), and only with a code to scan.
+    pub fn has_corner(&self) -> bool {
+        self.words.corner.is_some() && matches!(self.words.state, WaitingState::Ready { .. })
+    }
+
+    /// The corner card as a scene for a target `w` by `h` pixels: the card alone, in the
+    /// bottom right corner, with nothing drawn anywhere else, to lie over what the screen
+    /// shows. Empty without a corner card ([`Waiting::has_corner`]).
+    pub fn corner_scene(&self, w: u32, h: u32) -> Scene {
+        // Only the program's own fonts, as the whole screen.
+        kept_scene(&self.corners, w, h, |scene| {
+            compose_corner(&self.words, w, h, &mut Fonts::bundled_only(), Some(scene));
+        })
     }
 
     /// A number no other waiting screen of this run has: two pictures with the same one show
@@ -159,21 +248,11 @@ impl Waiting {
 
     /// The screen as a scene for a target `w` by `h` pixels, covering all of it.
     pub fn scene(&self, w: u32, h: u32) -> Scene {
-        let mut made = self.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, scene)) = made.iter().find(|(size, _)| *size == (w, h)) {
-            return scene.clone();
-        }
         // Only the program's own fonts: the same letters on every computer, and no font is
         // looked for.
-        let mut scene = Scene::new();
-        compose(&self.words, w, h, &mut Fonts::bundled_only(), Some(&mut scene));
-        // A screen has few sizes (its window's, the preview's); a window dragged through many
-        // keeps only the last few.
-        if made.len() >= 6 {
-            made.remove(0);
-        }
-        made.push(((w, h), scene.clone()));
-        scene
+        kept_scene(&self.made, w, h, |scene| {
+            compose(&self.words, w, h, &mut Fonts::bundled_only(), Some(scene));
+        })
     }
 }
 
@@ -300,6 +379,9 @@ pub enum WaitingPart {
     Expiry,
     Line,
     Headline,
+    /// The corner card's line, and its room's code.
+    CornerLine,
+    CornerCode,
 }
 
 /// A text as it was laid out, in pixels: the size it came to (a fraction of the unit), how many
@@ -527,14 +609,32 @@ fn corner_of(code: &WaitingCode, column: usize, row: usize) -> Option<(bool, boo
     ((column == 0 || column == last) && (row == 0 || row == last)).then_some((column == 0, row == 0))
 }
 
+/// Where a code is drawn: its left and top edges, and one module's size, in whole pixels.
+#[derive(Clone, Copy)]
+struct CodeAt {
+    left: f64,
+    top: f64,
+    module: f64,
+}
+
+/// Draws a code's dark modules in black: every screen's code, the whole screen's and the corner
+/// card's, is drawn here.
+fn draw_code(scene: &mut Scene, code: &WaitingCode, at: CodeAt) {
+    let path = modules_path(code, at);
+    scene.fill(Fill::NonZero, Affine::IDENTITY, Color::BLACK, None, &path);
+    for corner in corner_modules(code, at) {
+        scene.fill(Fill::NonZero, Affine::IDENTITY, Color::BLACK, None, &corner);
+    }
+}
+
 /// The code's dark modules as one outline: each row's runs of dark modules, a rectangle each,
 /// on whole pixels. The four corner modules are left out: they are drawn rounded.
-fn modules_path(code: &WaitingCode, grid: &WaitingGrid) -> BezPath {
+fn modules_path(code: &WaitingCode, at: CodeAt) -> BezPath {
     let mut path = BezPath::new();
-    let m = grid.module;
+    let m = at.module;
     let square = |column: usize, row: usize| code.dark(column, row) && corner_of(code, column, row).is_none();
     for row in 0..code.modules() {
-        let y = grid.code_top + row as f64 * m;
+        let y = at.top + row as f64 * m;
         let mut column = 0;
         while column < code.modules() {
             if !square(column, row) {
@@ -545,7 +645,7 @@ fn modules_path(code: &WaitingCode, grid: &WaitingGrid) -> BezPath {
             while column < code.modules() && square(column, row) {
                 column += 1;
             }
-            let (x0, x1) = (grid.code_left + start as f64 * m, grid.code_left + column as f64 * m);
+            let (x0, x1) = (at.left + start as f64 * m, at.left + column as f64 * m);
             path.move_to((x0, y));
             path.line_to((x1, y));
             path.line_to((x1, y + m));
@@ -558,13 +658,13 @@ fn modules_path(code: &WaitingCode, grid: &WaitingGrid) -> BezPath {
 
 /// The code's dark corner modules, each with its outer corner rounded: the modules stay square
 /// and whole, and only the finished code's four corners are rounded ([`CODE_CORNER`]).
-fn corner_modules(code: &WaitingCode, grid: &WaitingGrid) -> Vec<RoundedRect> {
-    let (m, last) = (grid.module, code.modules() - 1);
+fn corner_modules(code: &WaitingCode, at: CodeAt) -> Vec<RoundedRect> {
+    let (m, last) = (at.module, code.modules() - 1);
     let radius = CODE_CORNER * m;
     let mut corners = Vec::new();
     for (column, row) in [(0, 0), (last, 0), (last, last), (0, last)] {
         let Some((left, top)) = corner_of(code, column, row).filter(|_| code.dark(column, row)) else { continue };
-        let (x, y) = (grid.code_left + column as f64 * m, grid.code_top + row as f64 * m);
+        let (x, y) = (at.left + column as f64 * m, at.top + row as f64 * m);
         let at = |is: bool| if is { radius } else { 0.0 };
         let radii = RoundedRectRadii::new(at(left && top), at(!left && top), at(!left && !top), at(left && !top));
         corners.push(RoundedRect::new(x, y, x + m, y + m, radii));
@@ -691,11 +791,7 @@ fn compose(words: &WaitingWords, w: u32, h: u32, fonts: &mut Fonts, mut scene: O
     match &words.state {
         WaitingState::Ready { code, what_to_do, address, wifi, warning } => {
             if let Some(scene) = scene.as_deref_mut() {
-                let path = modules_path(code, &grid);
-                scene.fill(Fill::NonZero, Affine::IDENTITY, Color::BLACK, None, &path);
-                for corner in corner_modules(code, &grid) {
-                    scene.fill(Fill::NonZero, Affine::IDENTITY, Color::BLACK, None, &corner);
-                }
+                draw_code(scene, code, CodeAt { left: grid.code_left, top: grid.code_top, module: grid.module });
             }
             code_at =
                 Some([grid.code_left, grid.code_top, grid.code_left + grid.code_size, grid.code_top + grid.code_size]);
@@ -859,6 +955,117 @@ fn compose(words: &WaitingWords, w: u32, h: u32, fonts: &mut Fonts, mut scene: O
     WaitingLaid { grid, texts, panel, card, code: code_at, lamp, slab }
 }
 
+/// The corner card's height and its margin from the screen's bottom edge, fractions of the unit;
+/// its margin from the right edge is that, or a part of the screen's width if more (a TV crops
+/// up to 2.5% of each edge).
+const CORNER_HEIGHT: f64 = 0.2;
+const CORNER_MARGIN: f64 = 0.04;
+const CORNER_RIGHT: f64 = 0.03;
+/// The dark rim around the card (so a light card stands out on a light slide), its corners'
+/// radius and the width of the text beside the code: fractions of the unit.
+const CORNER_RIM: f64 = 0.006;
+const CORNER_RADIUS: f64 = 0.018;
+const CORNER_TEXT: f64 = 0.27;
+
+/// The corner card laid out for a size, in pixels: the card (left, top, right, bottom, inside
+/// its rim), the code's square, one module's size and the texts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaitingCornerLaid {
+    pub card: [f64; 4],
+    pub code: [f64; 4],
+    pub module: f64,
+    pub texts: Vec<WaitingText>,
+}
+
+/// Lays the corner card out for a target `w` by `h` pixels, drawing nothing: where
+/// [`Waiting::corner_scene`] draws it. `None` without a corner card.
+pub fn waiting_corner_laid(words: &WaitingWords, w: u32, h: u32) -> Option<WaitingCornerLaid> {
+    compose_corner(words, w, h, &mut Fonts::bundled_only(), None)
+}
+
+/// Lays the corner card out and, with a scene, draws it (see the module's notes). `None`, and
+/// nothing drawn, without a corner card.
+fn compose_corner(
+    words: &WaitingWords,
+    w: u32,
+    h: u32,
+    fonts: &mut Fonts,
+    mut scene: Option<&mut Scene>,
+) -> Option<WaitingCornerLaid> {
+    let (WaitingState::Ready { code, .. }, Some(corner)) = (&words.state, &words.corner) else { return None };
+    let (screen_w, screen_h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    // The unit as the whole screen has it: the height, or on a screen narrower than 4:3, three
+    // quarters of its width.
+    let unit = if screen_w * 3.0 >= screen_h * 4.0 { screen_h } else { screen_w * 3.0 / 4.0 };
+    let px = |part: f64| (part * unit).round();
+    // The code takes the card's height, whole pixels a module, four clear modules around it.
+    let height = px(CORNER_HEIGHT);
+    let modules = code.modules();
+    let module = (height / (modules + 8) as f64).floor().max(1.0);
+    let code_size = module * modules as f64;
+    let pad = ((height - code_size) / 2.0).floor();
+    let text_width = px(CORNER_TEXT);
+    let width = pad + code_size + pad + text_width + pad;
+    let right = screen_w - px(CORNER_MARGIN).max((CORNER_RIGHT * screen_w).round());
+    let bottom = screen_h - px(CORNER_MARGIN);
+    let card = [right - width, bottom - height, right, bottom];
+    let at = CodeAt { left: card[0] + pad, top: card[1] + pad, module };
+    let code_bottom = at.top + code_size;
+    if let Some(scene) = scene.as_deref_mut() {
+        let (rim, radius) = (px(CORNER_RIM), px(CORNER_RADIUS));
+        let outer = RoundedRect::new(card[0] - rim, card[1] - rim, card[2] + rim, card[3] + rim, radius + rim);
+        scene.fill(Fill::NonZero, Affine::IDENTITY, colour(BACKGROUND), None, &outer);
+        let inner = RoundedRect::new(card[0], card[1], card[2], card[3], radius);
+        scene.fill(Fill::NonZero, Affine::IDENTITY, colour(CARD), None, &inner);
+        draw_code(scene, code, at);
+    }
+    // Beside the code: the line hangs from its top edge by its capitals, the room's code stands
+    // on its bottom edge, and the line's box ends a little above the room's code.
+    let text_left = at.left + code_size + pad;
+    let code_text = 0.044;
+    let line_height = (code_size - px(code_text * 1.2) - px(0.012)).max(1.0);
+    let beside = |part, text, size: f64, floor: f64, bold: bool, stand| Words {
+        part,
+        text,
+        left: text_left,
+        top: at.top,
+        width: text_width,
+        height: line_height,
+        size,
+        floor,
+        bold,
+        spacing: 0.0,
+        capitals: false,
+        centred: false,
+        colour: DARK,
+        lines: 1,
+        line_height: 1.1,
+        stand,
+    };
+    let mut texts = Vec::new();
+    texts.extend(place(
+        scene.as_deref_mut(),
+        fonts,
+        &Words {
+            lines: 3,
+            ..beside(WaitingPart::CornerLine, &corner.line, 0.028, 0.02, false, Stand::CapitalsOn(at.top))
+        },
+        unit,
+    ));
+    texts.extend(place(
+        scene,
+        fonts,
+        &Words {
+            top: code_bottom - px(code_text * 1.2),
+            height: px(code_text * 1.2),
+            spacing: 0.02,
+            ..beside(WaitingPart::CornerCode, &corner.code, code_text, 0.03, true, Stand::BaselineOn(code_bottom))
+        },
+        unit,
+    ));
+    Some(WaitingCornerLaid { card, code: [at.left, at.top, at.left + code_size, code_bottom], module, texts })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -963,7 +1170,13 @@ mod tests {
             (connecting, attaching),
         ]
         .into_iter()
-        .map(|(lamp, state)| WaitingWords { name: name.to_owned(), lamp: lamp.to_owned(), state, last_modules: 33 })
+        .map(|(lamp, state)| WaitingWords {
+            name: name.to_owned(),
+            lamp: lamp.to_owned(),
+            state,
+            last_modules: 33,
+            corner: None,
+        })
         .collect()
     }
 
@@ -1192,7 +1405,13 @@ mod tests {
                 unreachable!()
             };
             let state = WaitingState::Ready { code, what_to_do, address: address.to_owned(), wifi, warning };
-            let words = WaitingWords { name: "Hall".to_owned(), lamp: "Ready".to_owned(), state, last_modules: 37 };
+            let words = WaitingWords {
+                name: "Hall".to_owned(),
+                lamp: "Ready".to_owned(),
+                state,
+                last_modules: 37,
+                corner: None,
+            };
             let laid = waiting_laid(&words, w, h);
             let line = laid.texts.iter().find(|text| text.part == WaitingPart::Address).expect("the address");
             println!("{w}x{h}: the address at {:.3}, {:.0} px wide", line.size, line.right - line.left);
@@ -1220,6 +1439,7 @@ mod tests {
             lamp: "Ready".to_owned(),
             state: ready(said, code, None),
             last_modules: WAITING_MODULES,
+            corner: None,
         };
         let one = Waiting::new(words(code(29)));
         let mut other_code: Vec<bool> = (0..29 * 29).map(|at| at % 3 == 0).collect();
@@ -1243,6 +1463,7 @@ mod tests {
             lamp: "Ready".to_owned(),
             state: ready(said, all_dark, None),
             last_modules: WAITING_MODULES,
+            corner: None,
         };
         let (w, h) = (1920, 1080);
         let grid = waiting_grid(w, h, 29);
@@ -1288,7 +1509,7 @@ mod tests {
                 mask: [0.0; 4],
                 ndi_media: None,
                 announcement: None,
-                waiting,
+                waiting: waiting.map(crate::WaitingShown::Whole),
             }
         }
         let mut painted = |waiting: Option<&Waiting>| {

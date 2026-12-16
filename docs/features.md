@@ -3380,7 +3380,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   private should go on. A slide, a video or anything else put on the screens takes its place.
   The phone that joined holds the room: while its page is connected, and for 10 minutes after,
   cleared screens are black and no code is drawn; when it signs out, is released or forgotten,
-  or has been away that long, a new code is on the screen. With Remote Control off or listening
+  or has been away that long, a new code is on the screen. Once that phone has been away 10
+  minutes with something still on the screens (a prototype), the code is shown small in the
+  bottom right corner over it, on a light card with "Scan to run the screens" and the room's
+  code to type, so someone in the room can take over; it goes when a phone holds the room
+  again. With no room phone remembered (the box run with the password), nothing is shown over
+  what the screens show. With Remote Control off or listening
   on this computer only, it says "Phone control is off"; with no address on a network, "No
   network". It is
   laid out for the screen's own size (wide, 4:3, or standing on its side), in the app's language,

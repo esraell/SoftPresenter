@@ -57,10 +57,11 @@ pub struct Layers<'a> {
     /// The Announcements layer: a slide of its own, drawn with its own theme over the slide and
     /// the media, and under the props and the message.
     pub announcement: Option<(&'a Slide, &'a Theme)>,
-    /// The waiting screen of a copy that runs its screens only ([`crate::Waiting`]), where a
-    /// screen with nothing on it shows it: drawn over the whole target, for the target's own
-    /// size, where the screen would be its backdrop.
-    pub waiting: Option<&'a crate::Waiting>,
+    /// The waiting screen of a copy that runs its screens only ([`crate::Waiting`]): where a
+    /// screen with nothing on it shows it whole, drawn over the whole target, for the target's
+    /// own size, where the screen would be its backdrop; where a screen showing something shows
+    /// its corner card, that alone, over everything, in the upper part ([`Parts::over`]).
+    pub waiting: Option<crate::WaitingShown<'a>>,
 }
 
 /// Draws a slide for a target of the given pixel size: black, with the slide fitted inside.
@@ -185,7 +186,8 @@ pub fn under_of(layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) ->
         ndi,
         media,
         theme_picture,
-        waiting: layers.waiting.map(crate::Waiting::id),
+        // (Its corner card is in the upper part.)
+        waiting: layers.waiting.and_then(crate::WaitingShown::whole).map(crate::Waiting::id),
     }
 }
 
@@ -266,7 +268,7 @@ fn paint_under(scene: &mut Scene, layers: &Layers, theme: &Theme, target_w: u32,
         draw_fitted(scene, to_target, picture, fit);
     }
     // The waiting screen covers all of a screen with nothing on it, for the screen's own size.
-    if let Some(waiting) = layers.waiting {
+    if let Some(waiting) = layers.waiting.and_then(crate::WaitingShown::whole) {
         scene.append(&waiting.scene(target_w, target_h), None);
     }
     paint_theme_and_media(scene, layers, theme, theme_colour_drawn(layers, theme), target_w, target_h);
@@ -399,6 +401,12 @@ fn paint_over(
         if edge.area() > 0.0 {
             scene.fill(Fill::NonZero, to_target, backdrop, None, &edge);
         }
+    }
+    // The room's code in the corner, over everything, the covered edges too: drawn once with
+    // the slide, so a video under it stays where it is shown (its own plane, or the texture
+    // the slide is laid over).
+    if let Some(crate::WaitingShown::Corner(waiting)) = layers.waiting {
+        scene.append(&waiting.corner_scene(target_w, target_h), None);
     }
     overflow
 }

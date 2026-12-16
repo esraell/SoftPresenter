@@ -46,8 +46,8 @@ pub use scene::{
 pub use see_through::{Solid, SolidPass, see_through_transition};
 pub use vello;
 pub use waiting::{
-    WAITING_MODULES, Waiting, WaitingCode, WaitingGrid, WaitingLaid, WaitingPart, WaitingState, WaitingText,
-    WaitingWords, waiting_grid, waiting_laid,
+    WAITING_MODULES, Waiting, WaitingCode, WaitingCorner, WaitingCornerLaid, WaitingGrid, WaitingLaid, WaitingPart,
+    WaitingShown, WaitingState, WaitingText, WaitingWords, waiting_corner_laid, waiting_grid, waiting_laid,
 };
 
 /// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a

@@ -4031,13 +4031,18 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         _ => false,
                     };
                     if !same {
+                        let corner = |waiting: &Option<Arc<sp_render::Waiting>>| {
+                            waiting.as_ref().is_some_and(|waiting| waiting.has_corner())
+                        };
+                        let in_corner = corner(&output.waiting) || corner(&waiting);
                         output.waiting = waiting;
                         // What each window last showed is forgotten, so the change (a new code)
                         // goes out at once; but only while the waiting screen is what they
-                        // show. With a slide up nothing is redrawn and no fade is ended: the
-                        // new one is drawn when the screens are cleared. NDI and DeckLink
-                        // never show it, so what they were sent stands.
-                        if output.shows_nothing() {
+                        // show, or its corner card is or was over what they show. With a slide
+                        // up and no corner card, the new one is drawn when the screens are
+                        // cleared. NDI and DeckLink never show it, so what they were sent
+                        // stands.
+                        if output.shows_nothing() || in_corner {
                             for target in &mut output.targets {
                                 target.shown = None;
                             }
@@ -4299,9 +4304,12 @@ struct ScreenLayers {
     test_pattern: bool,
     /// The Backdrop, on a screen that shows it (`Output::screen_layers`).
     backdrop: Option<Backdrop>,
-    /// The waiting screen, on an audience screen while no message, prop, copyright line or
-    /// announcement is on the screens (`Output::screen_layers`).
+    /// The waiting screen, on an audience screen's own window in the room
+    /// (`Output::screen_layers`).
     waiting: Option<Arc<sp_render::Waiting>>,
+    /// A message, prop, copyright line or announcement is on the screens: the waiting screen is
+    /// not shown whole, only its corner card, if it has one.
+    over_shown: bool,
 }
 
 impl ScreenLayers {
@@ -4319,17 +4327,30 @@ impl ScreenLayers {
         self.backdrop.as_ref().filter(|_| shown).map(|backdrop| (&backdrop.picture, backdrop.fit))
     }
 
-    /// The waiting screen, where this screen draws it: only while nothing at all is on the
-    /// screens (what `nothing_on` says of `frame`, and nothing in what this screen draws of it),
-    /// and never while the screens are switched off, on a see-through or stage screen, or
-    /// under a test pattern. A slide, a video or anything else put on takes its place, and it
-    /// is back when the screens are cleared.
-    fn waiting_screen(&self, frame: &Frame, content: &Content) -> Option<&sp_render::Waiting> {
+    /// The waiting screen, where this screen draws it, and how: whole only while nothing at all
+    /// is on the screens (what `nothing_on` says of `frame`, and nothing in what this screen
+    /// draws of it); never while the screens are switched off, on a see-through or stage screen,
+    /// or under a test pattern. A slide, a video or anything else put on takes its place, and it
+    /// is back when the screens are cleared. While a phone may join over what the screens show
+    /// (`sp_render::Waiting::has_corner`), a screen showing something has its corner card
+    /// instead, over everything.
+    fn waiting_screen(&self, frame: &Frame, content: &Content) -> Option<sp_render::WaitingShown<'_>> {
         let (media, slide, overlay, _, announcement) = content;
-        let bare =
-            frame_bare(frame) && media.is_none() && slide.is_none() && overlay.is_none() && announcement.is_none();
-        let shown = bare && frame.enabled && !self.see_through && !self.dark && !self.stage && !self.test_pattern;
-        self.waiting.as_deref().filter(|_| shown)
+        let waiting = self.waiting.as_deref()?;
+        if !frame.enabled || self.see_through || self.dark || self.stage || self.test_pattern {
+            return None;
+        }
+        let bare = !self.over_shown
+            && frame_bare(frame)
+            && media.is_none()
+            && slide.is_none()
+            && overlay.is_none()
+            && announcement.is_none();
+        if bare {
+            Some(sp_render::WaitingShown::Whole(waiting))
+        } else {
+            waiting.has_corner().then_some(sp_render::WaitingShown::Corner(waiting))
+        }
     }
 
     fn layers<'a>(&'a self, frame: &'a Frame, content: &'a Content, time: f32) -> Layers<'a> {
@@ -5067,8 +5088,8 @@ impl Output {
                 let sent_out =
                     self.ndi.iter().any(|(have, _)| *have == id) || self.decklink.iter().any(|(have, _)| *have == id);
                 waiting_goes_on(stage, window, sent_out, self.for_another)
-                    && over_bare(self.announcement.as_ref(), &self.overlay)
             }),
+            over_shown: !over_bare(self.announcement.as_ref(), &self.overlay),
             look: if stage { crate::screens::Look::default() } else { self.look_of(id) },
             see_through: self.see_through(id).is_some(),
             dark: self.dark.contains(&id),
@@ -8586,12 +8607,13 @@ mod tests {
             lamp: "Off".to_owned(),
             state: sp_render::WaitingState::Notice { headline: "Off".to_owned(), line: "Ask.".to_owned() },
             last_modules: sp_render::WAITING_MODULES,
+            corner: None,
         };
         let waiting = Arc::new(sp_render::Waiting::new(words));
         let with = |screen: ScreenLayers| ScreenLayers { waiting: Some(waiting.clone()), ..screen };
         let audience = with(ScreenLayers::default());
-        let drawn = audience.layers(&frame, &empty, 0.0).waiting.expect("the waiting screen");
-        assert_eq!(drawn.id(), waiting.id());
+        let drawn = audience.layers(&frame, &empty, 0.0).waiting.and_then(sp_render::WaitingShown::whole);
+        assert_eq!(drawn.expect("the waiting screen, whole").id(), waiting.id());
         assert!(ScreenLayers::default().layers(&frame, &empty, 0.0).waiting.is_none(), "none sent: black");
         // A slide on the screens: gone, and back when they are cleared.
         let slide = Arc::new(Slide::new(Vec::new()));
