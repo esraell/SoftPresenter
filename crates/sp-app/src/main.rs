@@ -3736,6 +3736,10 @@ struct App {
     /// True while a command from a remote page is carried out: the handlers that would open a
     /// file or folder on the computer refuse then (`only_at_the_computer`), whatever the policy let by.
     remote_call: bool,
+    /// The role of the page whose command is being carried out, while one is (`remote_call`):
+    /// at a Room box, who asked decides what a command does while a main computer drives it
+    /// (`room::follow::Asker`).
+    remote_role: Option<crate::remote::policy::Role>,
     /// The same while an AI assistant's command (`sp mcp`) is carried out (`mcp::policy`).
     mcp_call: bool,
     /// The jobs an AI assistant started (a Bible download), so the log says how each ended.
@@ -7473,6 +7477,15 @@ impl App {
         wait_for_audio: bool,
         send: impl FnOnce(control::Reply) + 'static,
     ) {
+        // Who asked, for a Room box's rules while a main computer drives it (`room::follow`): `sp`
+        // here is the room's admin; a page is as its role says, and none known is no admin.
+        let asker = match (self.remote_call, self.remote_role) {
+            (false, _) => crate::room::follow::Asker::Admin,
+            (true, role) => {
+                role.map_or(crate::room::follow::Asker::Phone, |role| crate::room::follow::Asker::of(Some(role)))
+            }
+        };
+        let own_before = self.room_own_show_before(args, asker);
         let reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
@@ -7504,7 +7517,7 @@ impl App {
         // A box following a main desk that has gone gets its own show back at the first command
         // that changes it (`room::follow`).
         if changed {
-            self.room_gate_after_command(args);
+            self.room_gate_after_command(args, asker, own_before);
         }
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
@@ -18645,6 +18658,7 @@ fn main() -> ExitCode {
         remote_started: false,
         remote_pages_seen: 0,
         remote_call: false,
+        remote_role: None,
         mcp_call: false,
         mcp_jobs: mcp::Jobs::default(),
         _control: control,

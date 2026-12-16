@@ -126,6 +126,7 @@ pub const OPEN: &[&str] = &[
     "catalog",
     "songbooks",
     "songbook",
+    "room",
 ];
 
 /// Commands never open to a page: Remote Control's own (switching it, its password),
@@ -138,8 +139,7 @@ pub const OPEN: &[&str] = &[
 /// operator's window to the front would take the keyboard from whatever the operator is doing),
 /// and `backdrop` (what the screens show where they would be black is set at the computer, and
 /// can name a file on it).
-pub const CLOSED: &[&str] =
-    &["remote", "room", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop"];
+pub const CLOSED: &[&str] = &["remote", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop"];
 
 /// For the open commands made of sub-commands, the sub-commands open to Control (`""` for the
 /// command alone); any other is closed, so a sub-command added later, or one taking a key, a
@@ -180,6 +180,11 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     // The page's status button mirrors the app's: the list, seen, Clear All, and a question's
     // own answers (which the app checks against the question).
     ("notices", &["", "seen", "clear", "answer"]),
+    // At a Room box, its main computer: the admin, signed in with the password, may disconnect
+    // the box from it and let it follow again (owner, 16 Dec: "should be able to disconnect box
+    // from main if admin says so"). A room phone may not (`room_refuses`). Attaching, letting go
+    // of and detaching boxes are done at the main computer itself.
+    ("room", &["main"]),
 ];
 
 /// The sub-commands of those that are closed on purpose, with why (for the test that checks
@@ -193,6 +198,7 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("songs", &["find"]),
     ("song", &["import", "export"]),
     ("media", &["add", "samples"]),
+    ("room", &["", "attach", "release", "take", "detach"]),
 ];
 
 /// The commands open to a device paired to run the show (Buttons), by first word, each with the
@@ -331,7 +337,7 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
 
 /// The commands open to Control of which no shape is open to Buttons: screens are added, set
 /// and deleted, and undo and redo change songs back and again.
-pub const BUTTONS_CLOSED: &[&str] = &["screen", "undo", "redo"];
+pub const BUTTONS_CLOSED: &[&str] = &["screen", "undo", "redo", "room"];
 
 /// `bible`'s own sub-commands (`ctl_bible_more`, which a test reads): any other word after
 /// `bible` begins a passage to look up.
@@ -400,6 +406,8 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // (the short `screen SCREEN voxlive on|off` among them), deleting one. Switching them on and
         // off (`audience`, `stage`) and clearing a layer run the show, and stay open.
         ("screen", _) => Some(1),
+        // A Room box's main computer, and the admin's disconnect from it.
+        ("room", _) => Some(1),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         // So is a media bin item: the room adds pictures, videos and NDI sources as the full
@@ -998,6 +1006,31 @@ mod tests {
             assert_eq!(refusal(Role::Control, &args), None, "{line}");
             assert_eq!(refusal(Role::Room, &args), None, "{line}");
             assert!(refusal(Role::Buttons, &args).is_some(), "{line}");
+        }
+    }
+
+    /// At a Room box, the admin signed in with the password may read the main computer paired
+    /// with it and disconnect the box from it, or let it follow again (owner, 16 Dec); a room
+    /// phone and a program paired to run the show may not. Attaching, letting go of and taking
+    /// boxes, and detaching them, are done at the main computer, never from a page.
+    #[test]
+    fn only_the_admins_page_disconnects_a_room_from_its_main() {
+        for line in ["room main", "room main disconnect", "room main connect"] {
+            let args = words(line);
+            assert_eq!(refusal(Role::Control, &args), None, "{line}");
+            assert!(refusal(Role::Room, &args).is_some(), "{line}");
+            assert!(refusal(Role::Buttons, &args).is_some(), "{line}");
+            assert!(refusal(Role::Main, &args).is_some(), "{line}");
+        }
+        for line in [
+            "room",
+            "room list",
+            "room attach 192.168.1.50:443 --code 482913 --check 3FA2-0B1C-9D4E-77AA",
+            "room release Hall",
+            "room take Hall",
+            "room detach Hall",
+        ] {
+            assert!(refusal(Role::Control, &words(line)).is_some(), "{line}");
         }
     }
 
@@ -1793,6 +1826,8 @@ mod tests {
         "message delete Parking",
         "timer delete Sermon",
         "macro delete Opening",
+        "room main disconnect",
+        "room main connect",
     ];
 
     /// What stays with the admin and no page may send: in Control's words, to Room as to any page.
@@ -1884,6 +1919,8 @@ mod tests {
         ("test", &[]),
         ("bibles", &[]),
         ("screen", &["*"]),
+        // A Room box's main computer, and the admin's disconnect from it.
+        ("room", &["*"]),
         ("settings", &["set"]),
         ("groups", &[]),
         ("displays", &[]),

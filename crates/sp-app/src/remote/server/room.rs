@@ -31,6 +31,11 @@ use super::{
 use crate::room::follow::MainSeen;
 use crate::room::wire::{self, MOST_TEXT_BYTES, PainterInfo, RoomMsg};
 
+/// What a main computer the room's admin disconnected is told (as its link closes, and while it
+/// tries again).
+const MAIN_OFF_WORDS: &str =
+    "The room's admin disconnected this main computer; it follows again once an admin turns that back on.";
+
 /// States a second a main may send, and at most at once.
 pub const STATES_A_SECOND: f64 = 50.0;
 /// The largest message the socket takes in at all: past [`MOST_TEXT_BYTES`], the box still reads
@@ -76,6 +81,10 @@ pub(super) async fn link(State(shared): State<Arc<Shared>>, request: Request) ->
     };
     if !origin_allowed(&parts, &host) {
         return plain(StatusCode::FORBIDDEN, &host, "Not from this box's address.");
+    }
+    // A main the room's admin disconnected stays paired, and is told why it isn't let in.
+    if gate.main.is_some() && shared.store.lock().is_ok_and(|store| store.main_off()) {
+        return plain(StatusCode::LOCKED, &host, MAIN_OFF_WORDS);
     }
     let may_connect = shared.connects.lock().is_ok_and(|mut connects| {
         if connects.len() > 4 * auth::MOST_DEVICES {
@@ -173,6 +182,11 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
         close_with(&mut socket, close::SIGNED_OUT, "This main computer was forgotten at the box.").await;
         return;
     }
+    // Disconnected by the admin since the request was let in: closed as the disconnect closes it.
+    if shared.store.lock().is_ok_and(|store| store.main_off()) {
+        close_with(&mut socket, close::MAIN_OFF, MAIN_OFF_WORDS).await;
+        return;
+    }
     let mut closing = shared.closing.subscribe();
     let hello = tokio::select! {
         hello = tokio::time::timeout(HELLO_WITHIN, next_text(&mut socket)) => hello,
@@ -234,6 +248,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                 let code = kick.code.load(Ordering::Acquire);
                 let reason = match code {
                     close::SIGNED_OUT => "This main computer was forgotten at the box.",
+                    close::MAIN_OFF => MAIN_OFF_WORDS,
                     _ => "Another link from the main computer took this one's place.",
                 };
                 close_with(&mut socket, code, reason).await;
@@ -252,7 +267,17 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                         close_with(&mut socket, close::TOO_MUCH, "This box takes no files yet.").await;
                         break;
                     }
-                    Message::Close(_) => break,
+                    Message::Close(frame) => {
+                        // The main let go of the room: said in the box's status, and the room
+                        // phone may take over, as when the main has gone.
+                        if frame.is_some_and(|frame| frame.code == close::LET_GO) {
+                            if let Ok(mut follow) = shared.follow.lock() {
+                                follow.let_go();
+                            }
+                            shared.backend.log(&format!("The main computer {main_name} let go of this room."));
+                        }
+                        break;
+                    }
                     Message::Ping(_) | Message::Pong(_) => continue,
                 };
                 let text_in = text_in.as_str();

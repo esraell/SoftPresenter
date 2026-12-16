@@ -1165,7 +1165,7 @@ pub fn only_reads(args: &[String]) -> bool {
             alone || matches!(word(1).as_str(), "status" | "languages" | "search" | "list" | "newer" | "sizes")
         }
         "remote" | "mirror" | "update" => alone || (args.len() == 2 && word(1) == "status"),
-        "room" => alone || (args.len() == 2 && word(1) == "list"),
+        "room" => alone || (args.len() == 2 && matches!(word(1).as_str(), "list" | "main")),
         "notices" => alone,
         // A start turned away asking (`one_copy`) is said in the log by `ctl_front`, as a start.
         "front" => args.len() == 2 && word(1) == "--start",
@@ -1888,7 +1888,13 @@ Rooms (SoftPresenter Room boxes this computer drives, slides only for now)
   room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX
                                attach a box once, with the code and key check it shows; it
                                follows this computer's screens whenever both are on
+  room release NAME            let go of a room: it keeps its picture and its phone may run it;
+                               no link is made again, even after a restart, until room take
+  room take NAME               take control of a room let go: it follows this computer again
   room detach NAME             let a room go; the box forgets this computer if it is connected
+  room main [disconnect|connect]
+                               at a box: its main computer; the admin disconnects the box from
+                               it (it stays paired, and is let in no more) or lets it follow again
 
 AirPlay (an iPhone, iPad or Mac shows its screen in a box on a slide; unofficial)
   mirror [status]              on or off, the name devices see, who is showing a screen, who

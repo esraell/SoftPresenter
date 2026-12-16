@@ -87,6 +87,13 @@ pub struct Saved {
     /// empty.
     #[serde(default, deserialize_with = "main_devices", skip_serializing_if = "Vec::is_empty")]
     pub main: Vec<Device>,
+    /// The room's admin disconnected this box from its main computer (`sp room main
+    /// disconnect`): the main stays paired, but isn't let in on `/api/room` until an admin
+    /// turns following back on. Kept across restarts, so a box started again doesn't follow by
+    /// itself. A new main attached, or the main forgotten, takes it off. Left out of the file
+    /// while false, so a SoftPresenter from before reads the file as it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_off: bool,
 }
 
 /// The main desks as the file keeps them: Main every one, whatever role the file gives, and at
@@ -291,6 +298,32 @@ impl Store {
         self.saved.room.first()
     }
 
+    /// The main computer paired with this box, if one is.
+    pub fn main_desk(&self) -> Option<&Device> {
+        self.saved.main.first()
+    }
+
+    /// Whether the room's admin disconnected this box from its main computer (a main is paired,
+    /// and isn't let in until an admin turns following back on).
+    pub fn main_off(&self) -> bool {
+        self.saved.main_off && !self.saved.main.is_empty()
+    }
+
+    /// Disconnects this box from its main computer, or lets it follow again, kept at once. The
+    /// pairing stays as it is. Refused when no main is paired, or the file can't be written.
+    pub fn set_main_off(&mut self, off: bool) -> Result<(), String> {
+        if self.saved.main.is_empty() {
+            return Err(t("room.main.none", "No main computer is paired with this room.").to_owned());
+        }
+        let before = self.saved.main_off;
+        self.saved.main_off = off;
+        if let Err(error) = self.save() {
+            self.saved.main_off = before;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -447,6 +480,12 @@ impl Store {
             ip: ip.to_string(),
             role,
         };
+        // A main attached by the admin is followed: an admin's disconnect of the one before
+        // doesn't carry over to it.
+        let off_before = self.saved.main_off;
+        if list == List::Main {
+            self.saved.main_off = false;
+        }
         match list {
             List::SignedIn => self.saved.devices.push(device),
             List::Paired(_) => self.saved.paired.push(device),
@@ -461,6 +500,7 @@ impl Store {
             self.saved.room.retain(|device| device.id != id);
             self.saved.main.retain(|device| device.id != id);
             put_back(&mut self.saved, before);
+            self.saved.main_off = off_before;
             return Err(error);
         }
         Ok((token, id))
@@ -474,6 +514,9 @@ impl Store {
         self.saved.room.retain(|device| device.id != id);
         self.saved.main.retain(|device| device.id != id);
         let gone = self.count() != before;
+        if self.saved.main.is_empty() {
+            self.saved.main_off = false;
+        }
         if gone {
             let _ = self.save();
         }
@@ -488,6 +531,7 @@ impl Store {
         self.saved.paired.clear();
         self.saved.room.clear();
         self.saved.main.clear();
+        self.saved.main_off = false;
         let _ = self.save();
     }
 
@@ -512,6 +556,7 @@ impl Store {
         self.saved.paired.clear();
         self.saved.room.clear();
         self.saved.main.clear();
+        self.saved.main_off = false;
         self.save()
     }
 }
@@ -1852,6 +1897,51 @@ mod tests {
         assert!(store.forget_unused(now).is_empty());
         assert_eq!(store.device_of(&token).map(|d| d.role), Some(Role::Main));
         assert!(store.remembers(&id));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Rule 1 and 4 (owner, 16 Dec): the main stays paired until it is removed at the box; the
+    /// admin's disconnect keeps it paired and is kept across a restart, and only a new main
+    /// attached, the main forgotten, every device forgotten or a new password takes it off.
+    #[test]
+    fn the_admins_disconnect_keeps_the_main_paired_until_it_is_removed() {
+        let folder = folder("main-off");
+        let ip: IpAddr = "192.168.1.52".parse().unwrap();
+        let mut store = Store::open(&folder);
+        assert!(store.set_main_off(true).is_err(), "no main paired");
+        let (token, id) =
+            store.remember_paired("SoftPresenter on hall-mac", pass(&store, Role::Main), ip).expect("remembered");
+        assert!(!store.main_off());
+        store.set_main_off(true).expect("kept");
+        assert!(store.main_off());
+        // Paired still: its token is known, and the box started again remembers both.
+        assert_eq!(store.device_of(&token).map(|d| d.role), Some(Role::Main));
+        let again = Store::open(&folder);
+        assert!(again.main_off(), "kept across a restart");
+        assert_eq!(again.main_desk().map(|main| main.id.clone()), Some(id.clone()));
+        store.set_main_off(false).expect("kept");
+        assert!(!Store::open(&folder).main_off());
+        // Left out of the file while false.
+        let text = std::fs::read_to_string(folder.join("settings.json")).expect("written");
+        assert!(!text.contains("main_off"), "{text}");
+        // A new main attached is followed.
+        store.set_main_off(true).expect("kept");
+        let (_, second) =
+            store.remember_paired("SoftPresenter on desk-mac", pass(&store, Role::Main), ip).expect("remembered");
+        assert!(!store.main_off());
+        // The main forgotten takes it off.
+        store.set_main_off(true).expect("kept");
+        assert!(store.forget(&second));
+        assert!(!store.saved.main_off && !store.main_off());
+        // Every device forgotten, and a new password, too.
+        store.remember_paired("SoftPresenter on hall-mac", pass(&store, Role::Main), ip).expect("remembered");
+        store.set_main_off(true).expect("kept");
+        store.forget_all();
+        assert!(!store.saved.main_off);
+        store.remember_paired("SoftPresenter on hall-mac", pass(&store, Role::Main), ip).expect("remembered");
+        store.set_main_off(true).expect("kept");
+        store.set_password(hash_password("a long password").expect("hashed")).expect("set");
+        assert!(!store.saved.main_off);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

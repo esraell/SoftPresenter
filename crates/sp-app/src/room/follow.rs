@@ -12,10 +12,25 @@
 //!   tick or a stray refresh from the box's own empty show can't clear it. The gate opens again at
 //!   the first command that changes the show from the room phone, a page signed in with the
 //!   password, or `sp` at the box, while the main isn't connected, and every layer of the box's
-//!   own show is sent again. That is the smallest rule; the owner may want another
-//!   (PROTOCOL.md 5.3 leaves taking the room back to an admin).
-//! - **While the main is connected** a room phone only watches: its commands that change anything
-//!   are refused, in words that say why.
+//!   own show is sent again (owner, 16 Dec: "when main shuts down, room should be able to take
+//!   over").
+//! - **While the main is connected** it is in control (owner, 16 Dec: "main should be in control
+//!   while its on"). Who asked decides the rest ([`Asker`]):
+//!   - a room phone (or a program paired to run the show) only watches: its commands that change
+//!     the show are refused, in words that say why ([`refused_while_main_drives`]);
+//!   - an admin, `sp` at the box or a page signed in with its password, always acts ("there
+//!     should be admin override to box even if main is connected"): its command that changes what
+//!     the box's own show puts on the screens (as `status` says it, before and after), or clears
+//!     a layer, puts the box's own show back on the screens, and the main's next change takes them
+//!     again ([`takes_the_screens`]). Preparing (a song made, a playlist added to) leaves the
+//!     main's picture where it is; its commands for the box's screens themselves (identify, stage
+//!     screens, a screen's setup, a look) reach them as they are, over the main's picture.
+//! - **The admin's disconnect** (`sp room main disconnect`): the box stops following and its own
+//!   show is back; the main stays paired, is closed with 4423 and refused with 423 until an admin
+//!   turns following back on (`sp room main connect`), kept across restarts (`auth::Saved`).
+//! - **The main's let go** (`sp room release` at the main): it closes its link with 4411 and
+//!   tries no more until "Take control" there; the box keeps its picture and the room phone may
+//!   take over, as when the main has gone.
 
 use std::time::SystemTime;
 
@@ -26,6 +41,7 @@ use super::wire::{Applied, DocKind, Docs, LeftOut, RoomMsg, RoomState, SkippedOb
 use crate::control::Reply;
 use crate::i18n::{t, tf};
 use crate::output::{Frame, OutputMsg, Overlay};
+use crate::remote::policy::Role;
 
 /// The main desk connected, or last connected, to this box.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +75,9 @@ pub struct Follower {
     pub main: Option<MainSeen>,
     /// Whether its link is open now.
     pub connected: bool,
+    /// The main let go of this room as its link last closed (`sp room release` there): it won't
+    /// be back until someone there takes control again.
+    pub let_go: bool,
     /// The words of the main's slide on screen, for `status`.
     pub words: Option<String>,
     /// Theme documents the state named that hadn't come.
@@ -107,7 +126,13 @@ impl Follower {
     pub fn connect(&mut self, main: MainSeen) {
         self.main = Some(main);
         self.connected = true;
+        self.let_go = false;
         self.changed = true;
+    }
+
+    /// The main let go of this room: its link closes next.
+    pub fn let_go(&mut self) {
+        self.let_go = true;
     }
 
     /// The link closed.
@@ -167,6 +192,7 @@ impl Follower {
         json!({
             "following": following,
             "connected": self.connected,
+            "let_go": self.let_go,
             "main": self.main.as_ref().map(|main| main.name.clone()),
             "epoch": self.applied.as_ref().map(|applied| applied.epoch.clone()),
             "applied_seq": self.applied.as_ref().map(|applied| applied.seq),
@@ -184,9 +210,10 @@ fn words_of(slide: &Slide) -> String {
     slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
 }
 
-/// Whether a command, carried out at a box that follows a main desk that isn't connected, opens
-/// the gate: one that changes the show. Reading, Remote Control, the room link, settings and the
-/// app's own menu don't.
+/// Whether a command changes the show at a box: one that, at a box that follows a main desk,
+/// opens the gate (once the main isn't connected, or from an admin), and is refused a room phone
+/// while the main is connected. Reading, Remote Control, the room link, settings, the operator's
+/// notices and the app's own menu don't. A look (`version use`, `version off`) does.
 pub fn opens_the_gate(args: &[String]) -> bool {
     if crate::control::only_reads(args) {
         return false;
@@ -194,13 +221,81 @@ pub fn opens_the_gate(args: &[String]) -> bool {
     let word = args.first().map(|word| word.to_lowercase()).unwrap_or_default();
     !matches!(
         word.as_str(),
-        "room" | "remote" | "settings" | "menu" | "notices" | "reports" | "update" | "front" | "mirror" | "version"
+        "room" | "remote" | "settings" | "menu" | "notices" | "reports" | "update" | "front" | "mirror"
     )
+}
+
+/// The parts of `status` that say what the box's own show puts on its screens behind the gate
+/// (`OutputHandle::send` drops them while it follows): the slide, media, backdrop, message,
+/// props, announcement, stage message, and whether the audience screens are on. Identify, the
+/// stage screens' switch and layouts, looks and a screen's setup reach the screens past the gate,
+/// and aren't here.
+const OWN_SHOW: &[&str] = &[
+    "live",
+    "media",
+    "media_ndi_source",
+    "backdrop",
+    "message",
+    "props",
+    "announcements",
+    "audience_on",
+    "stage_message",
+];
+
+/// A `clear` of any layer: meant for what the room sees, so an admin's takes the screens even
+/// when the box's own show had nothing there.
+fn clears(args: &[String]) -> bool {
+    args.first().is_some_and(|word| word.eq_ignore_ascii_case("clear"))
+}
+
+/// Who sent a command to a box, for the room link's rules (owner, 16 Dec: "commands typed to the
+/// box are ignored only if its coming from admin" read as: an admin's always act).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// `sp` at the box, or a page signed in with its password (Control: so is a program paired
+    /// with editing allowed, which only the admin can pair).
+    Admin,
+    /// A phone that joined with the room's code (Room), or a program paired to run the show
+    /// (Buttons).
+    Phone,
+}
+
+impl Asker {
+    /// `None` is `sp` at the box (its socket, or an assistant through it).
+    pub fn of(role: Option<Role>) -> Asker {
+        match role {
+            None | Some(Role::Control) => Asker::Admin,
+            Some(Role::Room | Role::Buttons | Role::Main) => Asker::Phone,
+        }
+    }
+}
+
+/// Whether a command is refused at a box because its main computer is in control: one that
+/// changes the show, from anyone but an admin, while the main is connected.
+pub fn refused_while_main_drives(asker: Asker, args: &[String], main_connected: bool) -> bool {
+    asker == Asker::Phone && main_connected && opens_the_gate(args)
+}
+
+/// Whether a command carried out at a box that follows a main puts the box's own show back on its
+/// screens: one that changes the show, once the main isn't connected; and while it is, an
+/// admin's that changed what the box's own show puts on the screens (`own_show_changed`), or
+/// cleared a layer. (A phone's, then, was refused.)
+pub fn takes_the_screens(
+    asker: Asker,
+    args: &[String],
+    following: bool,
+    main_connected: bool,
+    own_show_changed: bool,
+) -> bool {
+    if !following || !opens_the_gate(args) {
+        return false;
+    }
+    !main_connected || (asker == Asker::Admin && (own_show_changed || clears(args)))
 }
 
 /// What a room phone is told while the main desk drives the room.
 pub fn main_in_control() -> &'static str {
-    t("room.follow.main_in_control", "The main computer has control of this room.")
+    t("room.follow.main_in_control", "The main computer is in control of this room.")
 }
 
 impl crate::App {
@@ -228,6 +323,15 @@ impl crate::App {
         };
         let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) else { return };
         if !output.following() {
+            // Disconnected from the main by the room's admin: a state that came as its link
+            // closed isn't followed, nor kept as applied (the main sends it again when it is let
+            // in again).
+            if self.remote.main_off() {
+                if let Ok(mut follow) = shared.follow.lock() {
+                    follow.left();
+                }
+                return;
+            }
             output.set_following(true);
             // What the box's own show had over and under its slides goes: the main's state is
             // the whole picture.
@@ -245,18 +349,45 @@ impl crate::App {
         self.remote.shared().is_some_and(|shared| shared.follow.lock().is_ok_and(|follow| follow.connected))
     }
 
-    /// After a command carried out at this box: one that changes the show, while the box follows a
-    /// main desk that isn't connected, opens the gate, and the box's own show is sent again, every
-    /// layer of it.
-    pub(crate) fn room_gate_after_command(&mut self, args: &[String]) {
+    /// What the box's own show puts on its screens ([`OWN_SHOW`]), before an admin's command that
+    /// may change the show while the main drives this box: `None` otherwise, when there is
+    /// nothing to compare.
+    pub(crate) fn room_own_show_before(&self, args: &[String], asker: Asker) -> Option<serde_json::Value> {
         let following =
             self.running.as_ref().and_then(|running| running.output.as_ref()).is_some_and(|output| output.following());
-        if !following || self.room_main_in_control() || !opens_the_gate(args) {
+        (asker == Asker::Admin && following && opens_the_gate(args) && self.room_main_in_control())
+            .then(|| self.room_own_show())
+    }
+
+    fn room_own_show(&self) -> serde_json::Value {
+        let data = self.status_reply(false).data;
+        OWN_SHOW.iter().map(|key| ((*key).to_owned(), data.get(*key).cloned().unwrap_or_default())).collect()
+    }
+
+    /// After a command carried out at this box (by `asker`; `own_before` what its own show put on
+    /// the screens before, from [`Self::room_own_show_before`]): one that takes the screens
+    /// ([`takes_the_screens`]) opens the gate, and the box's own show is sent again, every layer
+    /// of it.
+    pub(crate) fn room_gate_after_command(
+        &mut self,
+        args: &[String],
+        asker: Asker,
+        own_before: Option<serde_json::Value>,
+    ) {
+        let following =
+            self.running.as_ref().and_then(|running| running.output.as_ref()).is_some_and(|output| output.following());
+        let main_connected = self.room_main_in_control();
+        let own_changed = own_before.is_some_and(|before| before != self.room_own_show());
+        if !takes_the_screens(asker, args, following, main_connected, own_changed) {
             return;
         }
         crate::applog::event(
             "room",
-            "The room's own show is back on its screens: a command changed it, with the main computer gone.",
+            if main_connected {
+                "The room's own show is back on its screens: the room's admin changed it; the main computer's next change takes them again."
+            } else {
+                "The room's own show is back on its screens: a command changed it, with the main computer gone."
+            },
         );
         self.room_leave_following();
     }
@@ -284,26 +415,127 @@ impl crate::App {
     /// hello since Remote Control started.
     pub(crate) fn room_follow_status(&self) -> Option<(String, serde_json::Value)> {
         let shared = self.remote.shared()?;
+        let main_off = self.remote.main_off();
         let follow = shared.follow.lock().ok()?;
-        let main = follow.main.as_ref()?;
         let following =
             self.running.as_ref().and_then(|running| running.output.as_ref()).is_some_and(|output| output.following());
-        let line = if follow.connected {
+        let name = match (&follow.main, self.remote.main_desk()) {
+            (Some(main), _) => main.name.clone(),
+            (None, Some(paired)) if main_off => paired.name,
+            _ => return None,
+        };
+        let line = if main_off {
+            tf(
+                "room.follow.status_off",
+                "The room's admin disconnected the main computer {name}; this room runs itself until an admin turns following back on.",
+                &[("name", &name)],
+            )
+        } else if follow.connected {
             tf(
                 "room.follow.status_connected",
                 "The main computer {name} drives this room's screens.",
-                &[("name", &main.name)],
+                &[("name", &name)],
             )
+        } else if follow.let_go && following {
+            tf(
+                "room.follow.status_let_go",
+                "The main computer {name} let go of this room; the screens keep its last picture until the room's phone or admin shows something.",
+                &[("name", &name)],
+            )
+        } else if follow.let_go {
+            tf("room.follow.status_let_go_own", "The main computer {name} let go of this room.", &[("name", &name)])
         } else {
             tf(
                 "room.follow.status_gone",
                 "The main computer {name} isn't connected; the screens keep its last picture.",
-                &[("name", &main.name)],
+                &[("name", &name)],
             )
         };
-        Some((line, follow.status_json(following)))
+        let mut part = follow.status_json(following);
+        part["main"] = json!(name);
+        part["main_off"] = json!(main_off);
+        Some((line, part))
+    }
+
+    /// `room main [disconnect|connect]`, at a box: the main computer paired with it, and the
+    /// admin's switch to stop following it (the pairing kept) or follow it again. Refused to
+    /// every page but one signed in with the password (`remote::policy`).
+    pub(crate) fn ctl_room_main(&mut self, words: &[&str]) -> Reply {
+        let Some(main) = self.remote.main_desk() else {
+            return Reply::failed(t("room.main.none", "No main computer is paired with this room."));
+        };
+        let seen = self.remote.shared().and_then(|shared| {
+            shared.follow.lock().ok().and_then(|follow| follow.main.as_ref().map(|m| m.name.clone()))
+        });
+        let name = seen.unwrap_or_else(|| main.name.clone());
+        match words {
+            [] => {
+                let (line, part) = self.room_follow_status().unwrap_or_else(|| {
+                    let line = if self.remote.main_off() {
+                        tf(
+                            "room.follow.status_off",
+                            "The room's admin disconnected the main computer {name}; this room runs itself until an admin turns following back on.",
+                            &[("name", &name)],
+                        )
+                    } else {
+                        tf(
+                            "room.main.paired",
+                            "This room is paired with the main computer {name}; it follows it whenever both are on.",
+                            &[("name", &name)],
+                        )
+                    };
+                    (line, json!({ "main": name, "main_off": self.remote.main_off(), "connected": false }))
+                });
+                Reply::with(line, part)
+            }
+            ["disconnect"] => {
+                if let Err(problem) = self.remote.set_main_off(true) {
+                    return Reply::failed(problem);
+                }
+                let following = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.output.as_ref())
+                    .is_some_and(|output| output.following());
+                if following {
+                    self.room_leave_following();
+                }
+                crate::applog::event(
+                    "room",
+                    &format!("The room's admin disconnected this room from the main computer {name}; it stays paired."),
+                );
+                Reply::with(
+                    tf(
+                        "room.main.disconnected",
+                        "This room no longer follows the main computer {name}, and its own show is on its screens. It stays paired: sp room main connect lets it follow again.",
+                        &[("name", &name)],
+                    ),
+                    json!({ "main": name, "main_off": true }),
+                )
+            }
+            ["connect"] => {
+                if let Err(problem) = self.remote.set_main_off(false) {
+                    return Reply::failed(problem);
+                }
+                crate::applog::event(
+                    "room",
+                    &format!("The room's admin let this room follow the main computer {name} again."),
+                );
+                Reply::with(
+                    tf(
+                        "room.main.connected",
+                        "This room follows the main computer {name} again as soon as it connects.",
+                        &[("name", &name)],
+                    ),
+                    json!({ "main": name, "main_off": false }),
+                )
+            }
+            _ => Reply::failed(ROOM_MAIN_USAGE),
+        }
     }
 }
+
+pub const ROOM_MAIN_USAGE: &str = "room main | room main disconnect | room main connect";
 
 /// `status`'s reply with the room link's part added (at a box a main desk has said hello to).
 pub fn with_room_status(mut reply: Reply, status: Option<(String, serde_json::Value)>) -> Reply {
@@ -354,5 +586,117 @@ mod tests {
         assert!(!follow.connected && follow.main.is_some(), "gone, still the main");
         follow.detached();
         assert!(follow.main.is_none());
+    }
+
+    /// A look (a theme's version) changes the show: a room phone may not switch it while the main
+    /// drives the room (MORNING item 3); listing the looks only reads.
+    #[test]
+    fn a_look_changes_the_show_and_listing_them_does_not() {
+        for line in ["version use Evening", "version off", "version add Evening to Built-in"] {
+            assert!(opens_the_gate(&words(line)), "{line}");
+        }
+        for line in ["version", "version list"] {
+            assert!(!opens_the_gate(&words(line)), "{line}");
+        }
+    }
+
+    /// Who asked: `sp` at the box (no page) and a page signed in with the password are the room's
+    /// admin; a room phone and a program paired to run the show aren't.
+    #[test]
+    fn the_admin_is_sp_at_the_box_or_the_password_page() {
+        assert_eq!(Asker::of(None), Asker::Admin);
+        assert_eq!(Asker::of(Some(Role::Control)), Asker::Admin);
+        assert_eq!(Asker::of(Some(Role::Room)), Asker::Phone);
+        assert_eq!(Asker::of(Some(Role::Buttons)), Asker::Phone);
+        assert_eq!(Asker::of(Some(Role::Main)), Asker::Phone);
+    }
+
+    /// Rule 2 and 3 (owner, 16 Dec): while the main is connected, a room phone's command that
+    /// changes the show is refused, the screens' looks, themes, stage and identify among them; an
+    /// admin's never is. Once the main has gone, nobody's is.
+    #[test]
+    fn while_the_main_drives_only_a_phone_is_refused() {
+        let changes = [
+            "next",
+            "go Amazing 2",
+            "clear all",
+            "identify on",
+            "stage off",
+            "stage layout Main Lyrics",
+            "stage message show --text Hi",
+            "version use Evening",
+            "version off",
+            "theme use Evening",
+            "screen Main voxlive on",
+            "audience off",
+        ];
+        for line in changes {
+            let args = words(line);
+            assert!(refused_while_main_drives(Asker::Phone, &args, true), "{line}: a phone, the main connected");
+            assert!(!refused_while_main_drives(Asker::Admin, &args, true), "{line}: the admin, the main connected");
+            assert!(!refused_while_main_drives(Asker::Phone, &args, false), "{line}: a phone, the main gone");
+        }
+        for line in ["status", "version list", "songs", "room main", "remote room status"] {
+            assert!(!refused_while_main_drives(Asker::Phone, &words(line), true), "{line} only reads");
+        }
+    }
+
+    /// What puts the box's own show back over the main's picture: a change once the main has
+    /// gone (anyone's, as before); while it is connected, an admin's that changed what the box's
+    /// own show puts on the screens, or a clear (rule 3). An admin preparing (a song made, a
+    /// playlist added to, a picture added) or using the screens themselves (identify, the stage
+    /// screens, a screen's setup, a look) changes nothing its own show puts there, and leaves the
+    /// main's picture where it is. Not following, nothing does.
+    #[test]
+    fn what_takes_the_screens_back_from_the_main() {
+        for line in ["next", "go Amazing 2", "message show --text Hi", "audience off", "stage message show --text Hi"] {
+            let args = words(line);
+            assert!(takes_the_screens(Asker::Admin, &args, true, true, true), "{line}: the admin's change shown");
+            assert!(!takes_the_screens(Asker::Phone, &args, true, true, true), "{line}: a phone's was refused");
+            assert!(takes_the_screens(Asker::Phone, &args, true, false, false), "{line}: a phone, the main gone");
+            assert!(takes_the_screens(Asker::Admin, &args, true, false, false), "{line}: the admin, the main gone");
+            assert!(!takes_the_screens(Asker::Admin, &args, false, true, true), "{line}: not following");
+        }
+        for line in ["clear all", "clear messages"] {
+            assert!(takes_the_screens(Asker::Admin, &words(line), true, true, false), "{line}: meant for the room");
+        }
+        for line in [
+            "song new Hymn --words Hi",
+            "playlist add Hymn to Sunday",
+            "media add /tmp/a.png",
+            "identify on",
+            "stage off",
+            "stage layout Main Lyrics",
+            "screen Main voxlive on",
+            "version use Evening",
+        ] {
+            let args = words(line);
+            assert!(!takes_the_screens(Asker::Admin, &args, true, true, false), "{line}: nothing of its own shown");
+            assert!(takes_the_screens(Asker::Admin, &args, true, false, false), "{line}: the main gone");
+        }
+        for line in ["status", "room main disconnect", "remote pair --main", "settings"] {
+            assert!(!takes_the_screens(Asker::Admin, &words(line), true, true, true), "{line}");
+            assert!(!takes_the_screens(Asker::Phone, &words(line), true, false, false), "{line}");
+        }
+    }
+
+    /// The main's let go is said until it is back: a new hello clears it.
+    #[test]
+    fn a_main_that_let_go_is_back_at_its_next_hello() {
+        let mut follow = Follower::default();
+        let main = || MainSeen {
+            id: Uuid::new_v4(),
+            name: "Hall Mac".to_owned(),
+            device: "d".to_owned(),
+            epoch: "one".to_owned(),
+            since: SystemTime::now(),
+        };
+        follow.connect(main());
+        follow.let_go();
+        follow.disconnect();
+        assert!(follow.let_go && !follow.connected);
+        assert_eq!(follow.status_json(true)["let_go"], true);
+        follow.connect(main());
+        assert!(!follow.let_go && follow.connected);
     }
 }

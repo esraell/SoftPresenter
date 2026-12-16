@@ -1648,7 +1648,8 @@ listening option.
 ## Rooms
 
 A main computer drives a SoftPresenter Room box's screens: attached once, it takes them over
-whenever both are on. Slides only for now: the words, shapes and theme colours, messages, props
+whenever both are on, until it lets go (`room release`) or the room's admin disconnects it at the
+box (`room main disconnect`). Slides only for now: the words, shapes and theme colours, messages, props
 without pictures and the copyright line. Pictures, video, NDI, web pages, stage screens and
 looks don't travel yet (the box's `status` lists them under `left_out`). None of these can be
 sent from a remote page.
@@ -1657,13 +1658,23 @@ sent from a remote page.
 |---|---|
 | `room`, `room list` | Each box attached: its name, its address, whether it is connected and, if not, why (`--json` `rooms`: `name`, `address`, `box_id`, `connected`, `stopped`, `epoch`, `sent_seq`, `state_hash` of the last state sent, and `box` with the `applied_seq`, `epoch` and `state_hash` the box last said it applied, the theme documents it lacked (`missing`), what it left out and the objects of kinds it doesn't know) |
 | `room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX` | Attaches a box with the code and key check `sp remote pair --main` gave at it (port 443 when left out, a Room box's). The key check is compared with the key the box shows before the code is sent, so a wrong check sends nothing ("The key check doesn't match …"). The box's address, name and whole key fingerprint are kept in `room/rooms.json` in the data folder, its token in the secure store; from then on this computer connects by itself whenever it runs, checks the key before writing anything, and sends what its screens show. The reply waits for the box's answer (`--json`: `address`, `box_id`, `fingerprint`) |
+| `room release NAME` | Lets go of a box, by its name, address or id, while staying attached: its link closes, telling the box, which keeps the picture it has; the room's phone may then run it, as when this computer has gone. No link is made to it again, even when this computer starts again, until `room take` (kept as `let_go` in `room/rooms.json`). `room` lists it as let go (`--json`: `name`, `address`, `let_go`) |
+| `room take NAME` | Takes control of a box let go of: its link is made again, and the box follows this computer's screens as soon as it connects (`--json`: `name`, `address`, `let_go`) |
 | `room detach NAME` | Lets a box go, by its name, address or id: if it is connected it is told to forget this computer, and its screens go back to its own show; if not, forget this computer at the box too (`--json`: `told_the_box`) |
+| `room main` | At the box: the main computer paired with it, and whether it follows it (`--json`: `main`, `main_off`, `connected`). A remote page signed in with the password may send it; a room phone may not |
+| `room main disconnect` | At the box, the room's admin: stops following the main computer, and the box's own show is back on its screens. The main stays paired: its link is closed and it is let in no more, saying "The room's admin disconnected this computer from the room" at the main (`room`, `--json` `admin_off`), until `room main connect`. Kept across restarts; a new main attached, or the main forgotten, ends it |
+| `room main connect` | At the box, the room's admin: lets the box follow its main computer again, as soon as the main connects (it tries every 15 seconds) |
 
 At the box, `status` gains `room` once a main computer has connected: `following`,
-`connected`, `main`, `epoch`, `applied_seq`, `state_hash` and `words`. While the main is
-connected, the room phone only watches: what it sends that changes the show is refused. When the
-main quits, the box keeps its last picture; the first command that changes the show at the box
-(from the room phone, a page or `sp`) puts the box's own show back.
+`connected`, `let_go`, `main_off`, `main`, `epoch`, `applied_seq`, `state_hash` and `words`.
+While the main is connected it is in control: what the room phone sends that changes the show is
+refused with "The main computer is in control of this room.", looks, themes, stage and identify
+among it. The room's admin, `sp` at the box or a page signed in with the password, always acts:
+a command that changes what the box's own show puts on the screens (a slide, media, a message,
+props, the audience screens switched off), or a `clear`, puts the box's own show back on them,
+and the main's next change takes them again. Preparing (a song made, a playlist added to) leaves
+the main's picture there; `identify`, stage screens, looks and a screen's setup go on over it. When the main quits or lets go, the box keeps its last picture; the first command that
+changes the show at the box (from the room phone, a page or `sp`) puts the box's own show back.
 
     $ sp remote pair --main           # at the box
     Attaching is open for 2 minutes: at the main computer, type the code 482913 and the key check 3FA2-0B1C-9D4E-77AA. It drives this room's screens, and nothing else.

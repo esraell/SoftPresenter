@@ -2400,6 +2400,71 @@ mod room_link {
         wait_for("the box to forget it", || test.shared.store.lock().unwrap().saved.main.is_empty());
         wait_for("the box to let it go", || test.shared.follow.lock().unwrap().main.is_none());
     }
+
+    /// Rule 4 (owner, 16 Dec): the room's admin disconnects the box from its main: the main's
+    /// link closes with 4423 and the main says why; it stays paired, and is refused with 423,
+    /// sending nothing, until the admin turns following back on, when it is let in again and its
+    /// newest state followed.
+    #[test]
+    fn the_admins_disconnect_keeps_the_main_out_until_it_is_turned_back_on() {
+        let test = start_test("room-admin-off");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        test.shared.set_main_off(true).expect("disconnected");
+        wait_for("the main to say why", || {
+            let status = link.status();
+            status.admin_off && !status.connected && status.problem.is_some_and(|p| p.contains("admin disconnected"))
+        });
+        wait_for("the box to see it gone", || !test.shared.follow.lock().unwrap().connected);
+        assert!(!link.status().stopped, "it tries again");
+        assert_eq!(test.shared.store.lock().unwrap().saved.main.len(), 1, "still paired");
+        // Refused at the door, as a main the admin disconnected.
+        test.runtime.block_on(async {
+            match room_socket(&test, Some(&attached.token)).await {
+                Err(tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 423),
+                other => panic!("let in: {:?}", other.map(|_| "a socket")),
+            }
+        });
+        // What the main shows meanwhile isn't followed.
+        show(&tee, "While disconnected");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(applied_seq(&test), Some(1));
+        // Turned back on: let in again, and its newest state followed.
+        test.shared.set_main_off(false).expect("connected");
+        wait_for("the main followed again", || applied_seq(&test) == Some(2));
+        wait_for("the main's status", || {
+            let status = link.status();
+            status.connected && !status.admin_off
+        });
+    }
+
+    /// Rule 5 (owner, 16 Dec): the main lets go of the room: its link closes with 4411, the box
+    /// says the main let go (so the room phone may take over, as when the main has gone), keeps
+    /// what it applied, and the main doesn't come back by itself.
+    #[test]
+    fn a_main_that_lets_go_says_so_and_does_not_come_back_by_itself() {
+        let test = start_test("room-let-go");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        link.release_for_test();
+        wait_for("the box to see the main let go", || {
+            let follow = test.shared.follow.lock().unwrap();
+            follow.let_go && !follow.connected
+        });
+        wait_for("the main's status", || link.status().let_go && !link.status().connected);
+        assert_eq!(applied_seq(&test), Some(1), "the picture kept");
+        show(&tee, "After");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!test.shared.follow.lock().unwrap().connected, "it came back by itself");
+        assert_eq!(applied_seq(&test), Some(1));
+        assert_eq!(test.shared.store.lock().unwrap().saved.main.len(), 1, "still paired");
+    }
 }
 
 /// Pictures and videos sent from a page (`upload`).

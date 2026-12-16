@@ -1,5 +1,7 @@
-//! `sp room` at a main desk: attach a SoftPresenter Room box, list the boxes attached, detach
-//! one (PROTOCOL.md 8.1, step 8). No window or Settings page yet: that waits for the design.
+//! `sp room` at a main desk: attach a SoftPresenter Room box, list the boxes attached, let go of
+//! one and take control of it again, detach one (PROTOCOL.md 8.1, step 8). At a box, `sp room
+//! main` and its admin's disconnect (`room::follow`). No window or Settings page yet: that waits
+//! for the design.
 
 use std::time::{Duration, Instant};
 
@@ -9,8 +11,7 @@ use super::link::{Address, Attaching, typed_check};
 use crate::control::Reply;
 use crate::i18n::{t, tf};
 
-pub const ROOM_USAGE: &str =
-    "room | room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX | room detach NAME";
+pub const ROOM_USAGE: &str = "room | room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX | room release NAME | room take NAME | room detach NAME | room main [disconnect|connect]";
 
 /// A `room attach` waiting for its answer, with where its reply goes.
 pub struct HeldAttach {
@@ -28,6 +29,53 @@ impl crate::App {
         let words: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
         match words.as_slice() {
             [] | ["list"] => self.room_list(),
+            // At a box: its main computer.
+            ["main", rest @ ..] => self.ctl_room_main(rest),
+            ["release", which @ ..] if !which.is_empty() => {
+                let which = which.join(" ");
+                match self.rooms.release(&which) {
+                    Ok(Some((room, _))) => {
+                        crate::applog::event("room", &format!("Let go of the room at {}.", room.address));
+                        Reply::with(
+                            tf(
+                                "room.release.done",
+                                "Let go of {name}: it keeps the picture it has, and the room's phone may run it. sp room take {name} takes control again.",
+                                &[("name", &room.name)],
+                            ),
+                            json!({ "name": room.name, "address": room.address, "let_go": true }),
+                        )
+                    }
+                    Ok(None) => Reply::failed(tf(
+                        "room.release.already",
+                        "This computer has let go of {which} already.",
+                        &[("which", &which)],
+                    )),
+                    Err(problem) => Reply::failed(problem),
+                }
+            }
+            ["take", which @ ..] if !which.is_empty() => {
+                let which = which.join(" ");
+                match self.rooms.take(&which) {
+                    Ok(Some(room)) => {
+                        crate::applog::event("room", &format!("Took control of the room at {} again.", room.address));
+                        self.room_tee_on();
+                        Reply::with(
+                            tf(
+                                "room.take.done",
+                                "Taking control of {name}: it follows this computer's screens as soon as it connects.",
+                                &[("name", &room.name)],
+                            ),
+                            json!({ "name": room.name, "address": room.address, "let_go": false }),
+                        )
+                    }
+                    Ok(None) => Reply::failed(tf(
+                        "room.take.already",
+                        "This computer is in control of {which} already, while it is connected.",
+                        &[("which", &which)],
+                    )),
+                    Err(problem) => Reply::failed(problem),
+                }
+            }
             ["attach", address, rest @ ..] => {
                 let mut code = None;
                 let mut check = None;
@@ -117,7 +165,13 @@ impl crate::App {
         for link in &self.rooms.links {
             let status = link.status();
             let name = status.room.clone().unwrap_or_else(|| link.room.name.clone());
-            let line = if status.connected {
+            let line = if status.let_go {
+                tf(
+                    "room.list.let_go",
+                    "{name} ({address}): let go; the room runs itself. sp room take {name} takes control again.",
+                    &[("name", &name), ("address", &link.room.address)],
+                )
+            } else if status.connected {
                 tf(
                     "room.list.connected",
                     "{name} ({address}): connected.",
@@ -141,6 +195,8 @@ impl crate::App {
                 "box_id": link.room.box_id,
                 "connected": status.connected,
                 "stopped": status.stopped,
+                "let_go": status.let_go,
+                "admin_off": status.admin_off,
                 "epoch": epoch,
                 "sent_seq": status.sent_seq,
                 "state_hash": status.sent_hash,

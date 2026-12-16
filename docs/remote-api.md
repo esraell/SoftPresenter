@@ -222,7 +222,11 @@ works until the device is forgotten.
 - A SoftPresenter Room box also opens an attach for a **main computer** (`sp remote pair
   --main`, [cli.md](cli.md#rooms)). That role is for another SoftPresenter only: its token opens
   `/api/room`, the room link, and nothing else (no page, no `/api/ws`, every command refused); any
-  other token there is upgraded, then closed with 4403.
+  other token there is upgraded, then closed with 4403. The main stays attached until it is
+  forgotten at the box. When the room's admin disconnects the box from it (`sp room main
+  disconnect`), its link is closed with 4423 and `/api/room` answers it `423` until the admin
+  turns following back on (`sp room main connect`); the main tries again every 15 seconds. A
+  main that lets go of the room (`sp room release` there) closes its own link with 4411.
 
 ### Pin the key first
 
@@ -468,7 +472,18 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`
     (`library tidy`, `songbook remove` and `catalog remove` are refused to every page);
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
-    every page.
+    every page;
+  - **the box's main computer:** `room main` and the admin's `room main disconnect|connect`.
+- **While a main computer drives the box** (a SoftPresenter Room box attached to one, and its
+  link connected), the main is in control: every command of a room phone's that changes the
+  show is refused with "The main computer is in control of this room." (in the app's language),
+  the screens' looks (`version use`, `version off`), `identify`, `stage` and themes among them;
+  reading stays open. A page signed in with the password, and `sp` at the box, are the room's
+  admin and always act: a command of theirs that changes what the box's own show puts on the
+  screens, or a `clear`, puts the box's own show back on them until the main's next change;
+  preparing leaves the main's picture there, and `identify`, the stage screens, looks and a
+  screen's setup go on over it. Once the main has gone, has let go of the room or was
+  disconnected by the admin, the room phone runs the room again.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
   role limits what it may **send**, not what it is shown.
 

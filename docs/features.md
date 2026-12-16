@@ -3396,6 +3396,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on it lets a phone run the screens, so it stays in the room: a screen sent over NDI or to a
   DeckLink output never has it (it is black while empty), and neither does a stage screen's
   picture of an audience screen.
+- **A main computer in control of a room, and the room's admin above it.** A SoftPresenter
+  Room box attached to a main computer (`sp room attach`) follows it whenever both are on, and
+  stays attached until the main is forgotten at the box. While the main is connected, the room
+  phone only watches: what it sends that changes the show, looks, themes, stage and identify
+  among it, is refused with "The main computer is in control of this room." The room's admin
+  (`sp` at the box, or a page signed in with its password) always acts: what it puts on the
+  screens, or a Clear, shows the box's own show until the main's next change, while preparing a
+  song or a playlist leaves the main's picture where it is. The admin can disconnect the box from the
+  main (`sp room main disconnect`): the main stays paired, is told why, and is followed again
+  only when the admin says so (`sp room main connect`). The main can let go of the room (`sp room
+  release`), so the room phone runs it, and takes control again only with `sp room take`, even
+  after a restart. See [cli.md](cli.md#rooms).
 - **Screens on the display's own planes, on a Linux box with no desktop.** Started from the
   console or as a service, with no Wayland or X11 desktop running, a screens-only copy shows its
   screens through the display hardware itself (the kernel's mode setting), so the box needs no

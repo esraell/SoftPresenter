@@ -137,6 +137,13 @@ pub mod close {
     pub const TOO_MUCH: u16 = 4413;
     /// On `/api/room`: the main's protocol version isn't this box's. Update one of them.
     pub const PROTOCOL: u16 = 4426;
+    /// On `/api/room`, from the box: the room's admin disconnected this box from its main
+    /// computer (`sp room main disconnect`). The main stays paired; it tries again now and then,
+    /// and is let in once an admin turns following back on (refused meanwhile with `423`).
+    pub const MAIN_OFF: u16 = 4423;
+    /// On `/api/room`, from the main: it let go of the room (`sp room release`). The box keeps
+    /// its picture, and a room phone may take over, as when the main has gone.
+    pub const LET_GO: u16 = 4411;
 }
 
 /// Whether the room phone holds the room now (the same rule as `Remote::room_hold`).
@@ -592,6 +599,17 @@ impl Shared {
     pub fn sign_out(&self, device: &str) {
         self.kick_where(|page| page.device == device, close::SIGNED_OUT);
         self.kick_main_link(Some(device), close::SIGNED_OUT);
+    }
+
+    /// The room's admin disconnected this box from its main computer, or lets it follow again
+    /// (`sp room main disconnect|connect`): kept, and the main's link, if one is open, closed
+    /// with [`close::MAIN_OFF`] so the main can say why.
+    pub fn set_main_off(&self, off: bool) -> Result<(), String> {
+        self.store.lock().map_err(|_| "Busy.".to_owned())?.set_main_off(off)?;
+        if off {
+            self.kick_main_link(None, close::MAIN_OFF);
+        }
+        Ok(())
     }
 
     /// Closes the pages of the room phone let go at the computer (it was forgotten), with

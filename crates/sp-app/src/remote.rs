@@ -837,6 +837,26 @@ impl Remote {
         gone
     }
 
+    /// The main computer paired with this box, if one is (`sp remote pair --main`).
+    pub fn main_desk(&self) -> Option<auth::Device> {
+        self.store.as_ref().and_then(|store| store.lock().ok()).and_then(|store| store.main_desk().cloned())
+    }
+
+    /// Whether the room's admin disconnected this box from its main computer.
+    pub fn main_off(&self) -> bool {
+        self.store.as_ref().and_then(|store| store.lock().ok()).is_some_and(|store| store.main_off())
+    }
+
+    /// Disconnects this box from its main computer (the pairing kept), closing its link if one is
+    /// open, or lets it follow again: kept, whether Remote Control is on or not.
+    pub fn set_main_off(&mut self, off: bool) -> Result<(), String> {
+        if let Some(shared) = self.shared() {
+            return shared.set_main_off(off);
+        }
+        let store = self.store.as_ref().ok_or_else(|| t("remote.no_folder", "There is no data folder.").to_owned())?;
+        store.lock().map_err(|_| "Busy.".to_owned())?.set_main_off(off)
+    }
+
     pub fn forget_all(&mut self) {
         if let Some(mut store) = self.store.as_ref().and_then(|store| store.lock().ok()) {
             store.forget_all();
@@ -1934,10 +1954,10 @@ impl crate::App {
                 // The policy was checked by the server; checked again here, where it counts, and
                 // with what is on screen, which only the main thread knows.
                 let ndi_on_screen = self.live_ndi_item().is_some();
-                // While the main desk drives this room, its phone only watches.
-                let main_drives = caller.role == Role::Room
-                    && crate::room::follow::opens_the_gate(&args)
-                    && self.room_main_in_control();
+                // While the main desk drives this room, its phone only watches; an admin acts.
+                let asker = crate::room::follow::Asker::of(Some(caller.role));
+                let main_drives =
+                    crate::room::follow::refused_while_main_drives(asker, &args, self.room_main_in_control());
                 match policy::refusal(caller.role, &args)
                     .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
                     .or_else(|| main_drives.then(|| crate::room::follow::main_in_control().to_owned()))
@@ -1950,9 +1970,11 @@ impl crate::App {
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
+                        self.remote_role = Some(caller.role);
                         self.run_control(el, &args, Some(&from), true, move |answer| {
                             let _ = reply.send(reply_for_page(answer));
                         });
+                        self.remote_role = None;
                         self.remote_call = false;
                     }
                 }
