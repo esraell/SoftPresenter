@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.96"
 name = "fontique"
-version = "0.13.0"
+version = "0.14.0"
 build = false
 autolib = false
 autobins = false
@@ -86,11 +86,11 @@ version = "0.9.11"
 optional = true
 
 [dependencies.parlance]
-version = "0.1.1"
+version = "0.1.2"
 default-features = false
 
 [dependencies.read-fonts]
-version = "0.46.0"
+version = "0.47.0"
 default-features = false
 
 [dependencies.smallvec]
@@ -103,7 +103,7 @@ features = ["fs", "std"]
 optional = true
 default-features = false
 
-[target.'cfg(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))'.dependencies.yeslogic-fontconfig-sys]
+[target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"), not(target_env = "ohos")))'.dependencies.yeslogic-fontconfig-sys]
 version = "6.0.1"
 optional = true
 
@@ -159,10 +159,15 @@ features = [
 optional = true
 default-features = false
 
+[lints.cargo]
+manual_readme = "warn"
+non_snake_case_features = "warn"
+non_snake_case_packages = "warn"
+
 [lints.clippy]
 allow_attributes_without_reason = "warn"
 cargo_common_metadata = "warn"
-cast_possible_truncation = "warn"
+cast_possible_truncation = "allow"
 cast_possible_wrap = "warn"
 collection_is_never_read = "warn"
 dbg_macro = "warn"

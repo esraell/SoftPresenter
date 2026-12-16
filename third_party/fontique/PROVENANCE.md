@@ -1,9 +1,11 @@
 # Where this copy of Fontique comes from, and what was changed
 
-This folder is the `fontique` crate, version 0.13.0, as published on crates.io
-(<https://crates.io/crates/fontique/0.13.0>), built from commit
-`32a137efbb228ad0b1c6a46b979dfb55d4584eae` of <https://github.com/linebender/parley>, where it
-lives in `fontique`. `.cargo_vcs_info.json` is the record crates.io ships with it. Fontique finds
+This folder is the `fontique` crate, version 0.14.0, as published on crates.io on 2026-12-02
+(<https://crates.io/crates/fontique/0.14.0>, SHA-256 of the published file
+`ed8fc5fa81f4bf159a67873d2536575bc7b6e4cc21453aa232573372b19aac6b`), built from commit
+`030e8f77d21a23591412c9b77d22d2c48cf65e40` of <https://github.com/linebender/parley>, where it
+lives in `fontique`. The copy was first made from 0.13.0; "Updating", below, says how it was
+moved. `.cargo_vcs_info.json` is the record crates.io ships with it. Fontique finds
 the computer's fonts and picks the one each letter is drawn in, for Parley, which lays out
 SoftPresenter's slide text.
 
@@ -16,7 +18,7 @@ The workspace's `Cargo.toml` puts this copy in place of the published crate with
 
 ## Why
 
-Fontique 0.13 maps every font file it hands to the shaper and the renderer
+Fontique 0.13 and 0.14 map every font file they hand to the shaper and the renderer
 (`memmap2::Mmap::map` in `SourceCache`'s `load_blob`, and in `FontInfo::from_source`). A mapped
 file that another program cuts short, or writes over in place, while it is mapped kills the
 process with a bus error (SIGBUS) the next time a page past the file's new end is read. Safe code
@@ -28,8 +30,8 @@ a slide's text (in pair kerning, reading a part of the font not read before). A 
 app is often left running for a whole service with fonts in use, while font managers, system
 updates and font installers rewrite font files.
 
-There is no option in 0.13 to read instead of map: `SourceCache` always maps a font that comes
-from a file. Registering the fonts SoftPresenter uses from data it reads itself
+There is no option in 0.13 or 0.14 to read instead of map: `SourceCache` always maps a font
+that comes from a file. Registering the fonts SoftPresenter uses from data it reads itself
 (`Collection::register_fonts`) was looked at and not taken: the fonts Fontique falls back on for
 other alphabets, the generic families, alternative family names and the last-resort fonts all
 come from the computer's own collection, by file, and would still be mapped, or would have to be
@@ -123,3 +125,12 @@ the test's folder is never mapped in place and that a system font on a Mac is.
 To move to a newer Fontique, check first whether it can read font files instead of mapping them
 and take a loader (then this copy can go). If not, copy the new crate here and carry the
 changes above across.
+
+**0.13.0 to 0.14.0 (2026-12-16).** 0.14.0 still maps (`load_blob` in `src/source_cache.rs`,
+`FontInfo::from_source` in `src/font.rs`) and has no loader. Done as a three-way merge of each
+file (the published 0.13.0 as the base, this copy, the published 0.14.0). Two places met:
+upstream made the shared cache's `get` private, and the copy's has one more argument (the
+loader); and both changed the same lines of `Cargo.toml` (the copy adds `rustix`, upstream
+names more systems that use fontconfig). Everything SoftPresenter changed in 0.13.0 is in
+0.14.0 line for line, but for that `pub`: the lines of `diff` between the published crate and
+this copy are the same set for both versions.

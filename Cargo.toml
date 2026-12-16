@@ -26,7 +26,7 @@ ureq = "3.6"
 sha2 = "0.10"
 # Graphics crates change their APIs between releases: pinned exactly.
 vello = "=0.12.1"
-parley = "=0.13.0"
+parley = "=0.14.0"
 winit = "=0.30.13"
 egui = { version = "=0.37.0", features = ["default_fonts"] }
 egui-wgpu = "=0.37.0"
@@ -69,7 +69,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # third_party/vello/PROVENANCE.md says what was changed and why.
 [patch.crates-io]
 vello = { path = "third_party/vello" }
-# Fontique 0.13.0, which finds the fonts Parley lays text out in, with font files read into
+# Fontique 0.14.0, which finds the fonts Parley lays text out in, with font files read into
 # memory instead of mapped: third_party/fontique/PROVENANCE.md says why.
 fontique = { path = "third_party/fontique" }
 # smithay-clipboard 0.7.3, the clipboard the interface toolkit runs for each window on a Linux
