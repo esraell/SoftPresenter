@@ -254,6 +254,9 @@ pub struct Info {
     /// The file's own time at its start (ffprobe's `start_time`): FFmpeg's `-copyts` gives
     /// times from it.
     start: f64,
+    /// Its pictures name no colour standard and are 720 lines or more: BT.709's
+    /// ([`Matrix::unnamed`]), which FFmpeg's converter is told when it makes the pixels.
+    unnamed_hd: bool,
 }
 
 /// How much longer than its pictures a video's sound may go on and FFmpeg still take the two
@@ -468,9 +471,11 @@ fn decoder_for(hardware: Option<&'static str>, info: &Info) -> (Option<&'static 
 /// How a video's pictures stand for colours, when they can go to the GPU as their own planes:
 /// pictures in 4:2:0 YUV with no alpha (as nearly every video is: H.264, HEVC, VP9, AV1 and the
 /// rest, 8-bit or deeper, which FFmpeg brings down to 8 bits), in a standard FFmpeg's converter
-/// has numbers for. Its standard is the one the stream names, or BT.601 where it names none,
-/// as FFmpeg's converter takes it then; its range is the whole of each byte only where the
-/// stream says so (or its pixel format is the JPEG one), limited otherwise, as FFmpeg takes it.
+/// has numbers for. Its standard is the one the stream names; where it names none, BT.709 for
+/// pictures of 720 lines or more and BT.601 for smaller ones ([`Matrix::unnamed`]), as players
+/// and televisions take such a video, and as a live source's pictures are taken. Its range is
+/// the whole of each byte only where the stream says so (or its pixel format is the JPEG one),
+/// limited otherwise, as FFmpeg takes it.
 ///
 /// `None` for anything else: pictures with clear parts or of RGB pixels, colour kept for every
 /// pixel or every two (which planes of a quarter would lose), or a standard of another kind.
@@ -486,11 +491,22 @@ fn colours_of(video: &serde_json::Value) -> Option<Colours> {
         "fcc" => Matrix::Fcc,
         "smpte240m" => Matrix::Smpte240,
         "bt2020nc" | "bt2020c" => Matrix::Bt2020,
-        "bt470bg" | "smpte170m" | "unknown" | "unspecified" | "reserved" => Matrix::Bt601,
+        "bt470bg" | "smpte170m" => Matrix::Bt601,
+        name if names_no_standard(name) => Matrix::unnamed(lines_of(video)),
         _ => return None,
     };
     let full_range = format.starts_with("yuvj") || matches!(video["color_range"].as_str(), Some("pc" | "jpeg"));
     Some(Colours { matrix, full_range })
+}
+
+/// Whether ffprobe's `color_space` names no standard.
+fn names_no_standard(name: &str) -> bool {
+    matches!(name, "unknown" | "unspecified" | "reserved")
+}
+
+/// How many lines a stream's pictures have, as ffprobe says.
+fn lines_of(video: &serde_json::Value) -> u32 {
+    video["height"].as_u64().unwrap_or(0) as u32
 }
 
 /// A rate written as FFmpeg writes it, "30000/1001", as a number.
@@ -534,6 +550,8 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
     let sound = audio.is_some();
     let sound_length = audio.and_then(|audio| stream_length(audio).or(duration));
     let colours = colours_of(video);
+    let unnamed_hd = names_no_standard(video["color_space"].as_str().unwrap_or("unknown"))
+        && Matrix::unnamed(lines_of(video)) == Matrix::Bt709;
     let planar_420 = matches!(video["pix_fmt"].as_str(), Some("yuv420p" | "yuvj420p"));
     let codec = Codec::named(video["codec_name"].as_str().unwrap_or(""));
     let interlaced = matches!(video["field_order"].as_str(), Some("tt" | "bb" | "tb" | "bt"));
@@ -555,6 +573,7 @@ fn info_from(json: &serde_json::Value) -> Option<Info> {
         codec,
         interlaced,
         start,
+        unnamed_hd,
     })
 }
 
@@ -1598,6 +1617,9 @@ impl Pictures {
                 let range = if colours.full_range { "pc" } else { "tv" };
                 (format!("scale={w}:{h}:out_range={range}"), layout.pixel_format())
             }
+            // (Told the standard of a video that names none, where it is not the one FFmpeg
+            // would take: the same colours as the video's planes are read with.)
+            None if info.unnamed_hd => (format!("scale={w}:{h}:in_color_matrix=bt709"), "rgba"),
             None => (format!("scale={w}:{h}"), "rgba"),
         };
         let mut command = if self.on_chip {
@@ -3106,6 +3128,18 @@ mod tests {
                 "nv12",
             ),
             ("RGBA", true, large, d3d, None, true, true, d3d_args, "fps=30.0000,scale=1920:1080,setsar=1", "rgba"),
+            (
+                "RGBA of a video that names no standard",
+                true,
+                Info { unnamed_hd: true, ..large },
+                d3d,
+                None,
+                true,
+                true,
+                d3d_args,
+                "fps=30.0000,scale=1920:1080:in_color_matrix=bt709,setsar=1",
+                "rgba",
+            ),
             ("unpatched executable", true, large, d3d, nv12, false, true, d3d_args, cpu, "nv12"),
             ("fallback", true, large, direct.hardware, nv12, true, scaler_available, d3d_args, cpu, "nv12"),
         ] {
@@ -3326,7 +3360,8 @@ mod tests {
                 planar_420: false,
                 codec: Codec::Hevc,
                 interlaced: false,
-                start: 0.0
+                start: 0.0,
+                unnamed_hd: false
             }
         );
         assert_eq!(fitted(&info, MAX_W, MAX_H), (1920, 1080));
@@ -3912,6 +3947,7 @@ mod tests {
             codec: Codec::named(codec),
             interlaced: false,
             start: 0.0,
+            unnamed_hd: false,
         };
         let hd = DecoderKind::of("d3d11va", &info(1920, 1080, "h264"));
         assert_eq!(hd, DecoderKind { decoder: "d3d11va", codec: Codec::H264, size: 0 });
@@ -4684,10 +4720,24 @@ mod tests {
             colours(serde_json::json!({"pix_fmt": "yuv420p", "color_space": "bt709", "color_range": "tv"})),
             limited(Matrix::Bt709)
         );
-        // Named nothing: BT.601 and limited range, as FFmpeg's converter takes it, HD or not.
+        // Named nothing: limited range, and BT.709 from 720 lines up, BT.601 below (and for a
+        // stream that says no height), as a live source's pictures are taken.
         assert_eq!(colours(serde_json::json!({"pix_fmt": "yuv420p"})), limited(Matrix::Bt601));
+        for (height, matrix) in
+            [(480, Matrix::Bt601), (576, Matrix::Bt601), (720, Matrix::Bt709), (1080, Matrix::Bt709)]
+        {
+            for named in ["unknown", "unspecified", "reserved"] {
+                assert_eq!(
+                    colours(serde_json::json!({"pix_fmt": "yuv420p", "color_space": named, "height": height})),
+                    limited(matrix),
+                    "{height} lines, {named}"
+                );
+            }
+            assert_eq!(colours(serde_json::json!({"pix_fmt": "nv12", "height": height})), limited(matrix));
+        }
+        // A standard that is named is the one, whatever the size.
         assert_eq!(
-            colours(serde_json::json!({"pix_fmt": "yuv420p", "color_space": "unknown"})),
+            colours(serde_json::json!({"pix_fmt": "yuv420p", "color_space": "smpte170m", "height": 1080})),
             limited(Matrix::Bt601)
         );
         assert_eq!(colours(serde_json::json!({"pix_fmt": "nv12", "color_space": "smpte170m"})), limited(Matrix::Bt601));

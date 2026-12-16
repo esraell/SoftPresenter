@@ -1043,10 +1043,7 @@ fn connect(source: &str, way: Way, kept: &Kept, worker: SyncSender<ThumbnailJob>
             // in colours, which says to the rest of the app that the source sends (the wait for
             // its first picture, a stop) and is its thumbnail.
             let (w, h) = (video.width, video.height);
-            let colours = sp_video::Colours {
-                matrix: if h >= 720 { sp_video::Matrix::Bt709 } else { sp_video::Matrix::Bt601 },
-                full_range: false,
-            };
+            let colours = sp_video::Colours { matrix: sp_video::Matrix::unnamed(h), full_range: false };
             let stamped =
                 video.timestamp.and_then(|stamp| sp_video::stamp_instant(stamp, now, std::time::SystemTime::now()));
             live.frames.put_planes(w, h, colours, stamped, |luma, chroma| {

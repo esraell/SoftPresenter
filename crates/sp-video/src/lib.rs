@@ -444,7 +444,7 @@ pub struct Colours {
 }
 
 /// The standard a video's colours were written in: the ones FFmpeg's own converter has numbers
-/// for, any other (or none named) being taken as BT.601, as FFmpeg takes it.
+/// for. Where none is named, [`Matrix::unnamed`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Matrix {
     Bt601,
@@ -452,6 +452,14 @@ pub enum Matrix {
     Fcc,
     Smpte240,
     Bt2020,
+}
+
+impl Matrix {
+    /// The standard of pictures of `lines` lines that name none: BT.709 from 720 lines up,
+    /// BT.601 below. One rule for a video's file and a live source's pictures.
+    pub fn unnamed(lines: u32) -> Matrix {
+        if lines >= 720 { Matrix::Bt709 } else { Matrix::Bt601 }
+    }
 }
 
 /// The order of the four bytes of a lent picture's pixels.
