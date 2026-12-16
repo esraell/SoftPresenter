@@ -1657,9 +1657,11 @@ impl Pictures {
         if self.on_chip {
             command.args(["-hwaccel_output_format", "d3d11"]);
         }
-        // Two decoding threads keep up through 1080 rows and hold far less memory.
-        if !self.on_chip && info.height <= MAX_H {
-            command.args(["-threads", "2"]);
+        // Two decoding threads keep up through 1080 rows and hold far less memory; larger, on
+        // Linux, a few (see [`threads_above_1080`]).
+        let threads = if info.height <= MAX_H { Some(2) } else { threads_above_1080(hardware) };
+        if let Some(threads) = threads.filter(|_| !self.on_chip) {
+            command.args(["-threads", &threads.to_string()]);
         }
         input(&mut command, path, Some(from), goes_round);
         if let Some(limit) = limit {
@@ -1672,6 +1674,28 @@ impl Pictures {
             .stderr(Stdio::piped());
         command
     }
+}
+
+/// FFmpeg's decoding threads for a video taller than 1080 rows, on Linux: its own choice (one
+/// more than the processor's threads, at most 16), but at most four with a chip's decoder and
+/// six on the processor ([`fewer_threads`]). `None` on the Mac and Windows, which keep FFmpeg's
+/// own choice there: not measured.
+///
+/// On r1 (a 16-core Ryzen, so FFmpeg's own 17; step1.2.md has the measurements):
+/// - NVIDIA's decoder decodes 4K as fast with four as with FFmpeg's own number, holds 600 MB
+///   against 740-850, and gives its first picture after a seek far sooner (601 ms against 1454
+///   for a 4K HEVC video whose keyframe is 5 s back).
+/// - The processor decodes 4K60 HEVC 3.4 times as fast as it plays with six (4.4 with FFmpeg's
+///   own), holding 520 MB against 780; the same seek takes 898 ms against 672 (1225 with four).
+fn threads_above_1080(hardware: Option<&str>) -> Option<usize> {
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    cfg!(target_os = "linux").then(|| fewer_threads(processors, hardware.is_some()))
+}
+
+/// FFmpeg's own number of decoding threads for this many processor threads, but at most four
+/// with a chip's decoder (`on_chip`) and six without.
+fn fewer_threads(processors: usize, on_chip: bool) -> usize {
+    (processors + 1).min(if on_chip { 4 } else { 6 })
 }
 
 /// The first picture and the filter's startup errors arrive on different pipes.
@@ -3060,6 +3084,10 @@ mod tests {
                 (0.0, true, None),
             );
             let mut expected = prefix.to_vec();
+            let threads = threads_above_1080(hardware).map(|threads| threads.to_string());
+            if let Some(threads) = threads.as_deref().filter(|_| !on_chip && info.height > MAX_H) {
+                expected.extend(["-threads", threads]);
+            }
             expected.extend([
                 "-nostdin",
                 "-hide_banner",
@@ -3725,6 +3753,28 @@ mod tests {
         assert_eq!(Codec::Av1.on_chip("d3d11va"), Some(true));
         assert_eq!(Codec::Other.on_chip("no-such-decoder"), None);
         assert!(decoding_words("A.mkv", "no-such-decoder", Codec::Other, None).contains("reported no fallback"));
+    }
+
+    /// Above 1080 rows, Linux asks FFmpeg for its own number of decoding threads, but at most
+    /// four with a chip's decoder and six on the processor (the Pi 5's four cores keep their
+    /// four or five, a two-thread computer its three); the Mac and Windows leave it to FFmpeg.
+    #[test]
+    fn large_videos_get_fewer_decoding_threads_on_linux() {
+        assert_eq!([1, 2, 3, 4, 5, 16, 32].map(|cores| fewer_threads(cores, true)), [2, 3, 4, 4, 4, 4, 4]);
+        assert_eq!([1, 2, 3, 4, 5, 16, 32].map(|cores| fewer_threads(cores, false)), [2, 3, 4, 5, 6, 6, 6]);
+        for hardware in [Some("cuda"), None] {
+            assert_eq!(threads_above_1080(hardware).is_some(), cfg!(target_os = "linux"));
+            let command = Pictures { size: (1920, 1080), planes: None, on_chip: false }.command(
+                Path::new("ffmpeg"),
+                Path::new("movie.mp4"),
+                &large_h264(),
+                hardware,
+                (0.0, false, None),
+            );
+            let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+            let threads = args.iter().position(|arg| arg == "-threads").map(|at| args[at + 1].clone());
+            assert_eq!(threads, threads_above_1080(hardware).map(|threads| threads.to_string()), "{hardware:?}");
+        }
     }
 
     /// A video decoded on the chip comes as NV12 planes, two of them, whatever decoder; on the
