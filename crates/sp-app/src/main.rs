@@ -5950,6 +5950,10 @@ impl App {
         let cards = running.home_state.choosing_input.is_some();
         let capture_cards = cards && (running.home_picture_visible() || self.options.capture_home.is_some());
         let mut choosing = running.home_state.ndi_media_discovery || cards;
+        // Looking for NDI sources wants NDI here: the window choosing an input, an NDI box's
+        // source being chosen. (Not the open strip as such: a camera of this computer in it needs
+        // no NDI.)
+        let mut looking = cards;
         if let Some(draft) = running.home_state.editing.as_ref() {
             let mut editing = Vec::new();
             ndi_in::wanted_in(&draft.slide.objects, &mut editing);
@@ -5957,6 +5961,7 @@ impl App {
                 ndi_in::want(&source, light, &mut shown);
             }
             choosing |= draft.selected_object().is_some_and(|o| matches!(o.kind, sp_model::ObjectKind::Ndi { .. }));
+            looking |= draft.selected_object().is_some_and(|o| chooses_ndi_source(&o.kind));
         }
         let previews: Vec<String> = self
             .show
@@ -5991,13 +5996,10 @@ impl App {
         // Testing aid: SOFTPRESENTER_NDI also sends under a name, which is no source to show.
         own.extend(testing_aids::var("SOFTPRESENTER_NDI"));
         // (An NDI source in the media bin counts too: it can't be shown until NDI is here. So
-        // does looking for sources: the window that chooses a video input, or a box's source.)
-        let network = |source: &str| !ndi_in::is_capture(source);
-        self.ndi_wanted = choosing
-            || shown.iter().any(|(source, _)| network(source))
-            || live.as_deref().is_some_and(network)
-            || held.is_some_and(network)
-            || self.show.media().iter().filter_map(MediaItem::ndi_source).any(network);
+        // does looking for NDI sources.)
+        let sources = shown.iter().map(|(source, _)| source.as_str()).chain(live.as_deref()).chain(held);
+        self.ndi_wanted =
+            ndi_wanted_by(sources.chain(self.show.media().iter().filter_map(MediaItem::ndi_source)), looking);
         let (view, report) = self.ndi.sync(
             &shown,
             (live.as_deref(), held, next.as_deref()),
@@ -18559,6 +18561,19 @@ fn main() -> ExitCode {
     code
 }
 
+/// Whether NDI is wanted here, so that where the app installs it by itself it does: a source
+/// over the network on screen or in the media bin, or NDI sources being `looking` for. A camera
+/// or capture card of this computer needs no NDI: a media strip of those alone fetches nothing.
+fn ndi_wanted_by<'a>(sources: impl IntoIterator<Item = &'a str>, looking: bool) -> bool {
+    looking || sources.into_iter().any(|source| !ndi_in::is_capture(source))
+}
+
+/// Whether a box selected in the editor has an NDI source being chosen or shown: an NDI box
+/// with none chosen yet, or one over the network (not a camera of this computer).
+fn chooses_ndi_source(kind: &sp_model::ObjectKind) -> bool {
+    matches!(kind, sp_model::ObjectKind::Ndi { source, .. } if source.is_empty() || !ndi_in::is_capture(source))
+}
+
 /// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`): another
 /// Show on the Media layer (whatever it shows, or whether it can), or a clear of that layer.
 fn lets_kept_ndi_go(command: &Command) -> bool {
@@ -18573,6 +18588,25 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_ndi_over_the_network_or_looking_for_it_has_ndi_fetched() {
+        use super::{chooses_ndi_source, ndi_wanted_by};
+        use sp_model::Object;
+
+        let camera = sp_model::capture_source("usb", "USB Capture HDMI", "0x14100000");
+        let network = "STREAM-PC (Camera 1)";
+        // A media strip holding only a camera of this computer: no NDI wanted, nothing fetched.
+        assert!(!ndi_wanted_by([camera.as_str()], false));
+        assert!(!ndi_wanted_by([], false));
+        // A source over the network, on screen or in the bin, or NDI sources looked for.
+        assert!(ndi_wanted_by([camera.as_str(), network], false));
+        assert!(ndi_wanted_by([camera.as_str()], true));
+        // An NDI box in the editor: choosing its source, or one over the network; not a camera.
+        assert!(chooses_ndi_source(&Object::ndi(String::new()).kind));
+        assert!(chooses_ndi_source(&Object::ndi(network.into()).kind));
+        assert!(!chooses_ndi_source(&Object::ndi(camera.clone()).kind));
+    }
+
     #[test]
     fn a_show_kept_until_ndi_is_ready_goes_when_its_item_changes_or_the_media_layer_does() {
         use super::{Command, kept_ndi_at, lets_kept_ndi_go};
