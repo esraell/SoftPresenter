@@ -7764,8 +7764,10 @@ impl Output {
         let followed_on_ndi = self.stage_follows_on_ndi();
         // The windows whose step was painted, whose pictures NDI may be given as they are.
         let mut stepped = Vec::new();
+        // Whether a window's step could not be drawn.
+        let mut failed = false;
         for index in 0..self.targets.len() {
-            let Some(fade) = self.targets[index].fade.take() else { continue };
+            let Some(mut fade) = self.targets[index].fade.take() else { continue };
             if amount >= 1.0 {
                 // The last picture is the new one whole. A cached fade that is a plain sum of
                 // its two pictures holds it in a texture already, painted from the same scene,
@@ -7805,7 +7807,15 @@ impl Output {
                 // newest picture.
                 let plain = if self.see_through(id).is_some() { None } else { fade.plain(look, amount) };
                 let painted = if let Some(plain) = plain {
-                    self.present_draw(index, plain)
+                    let painted = self.present_draw(index, plain);
+                    // A step that cannot be drawn from the pictures kept (they are not what the
+                    // window draws from) never will be: the fade goes on drawn from its two
+                    // slides. Left as it was, every step failed at once, with nothing to wait
+                    // for: tens of thousands of them in a 0.4 s fade, and none shown.
+                    if !painted && self.targets[index].state.undrawn == Some(Undrawn::Failed) {
+                        (fade.cache, fade.over, fade.leaves) = (None, None, None);
+                    }
+                    painted
                 } else {
                     let mixing = Instant::now();
                     let scene = if self.see_through(id).is_some() {
@@ -7816,6 +7826,7 @@ impl Output {
                     self.held.since(Part::Scene, For::Window(id), mixing);
                     self.present(index, &scene)
                 };
+                failed |= !painted && self.targets[index].state.undrawn == Some(Undrawn::Failed);
                 stepped.extend(painted.then_some(index));
                 self.targets[index].fade = Some(fade);
             }
@@ -7838,6 +7849,11 @@ impl Output {
             self.draw_live_preview(&frame, ask, true);
         }
         self.step_live_preview(Some(amount));
+        // A step failed and no window's was shown, so no display's refresh was waited for: the
+        // next step waits a moment itself.
+        if failed && stepped.is_empty() {
+            std::thread::sleep(Duration::from_millis(4));
+        }
         // NDI pictures that have come back from the GPU are handed over at every step, and the
         // sources and DeckLink outputs are given the step itself when one is owed them. After
         // the windows: this may paint an NDI picture, and one the GPU is too slow with would
