@@ -28,9 +28,9 @@ sha2 = "0.10"
 vello = "=0.12.1"
 parley = "=0.14.0"
 winit = "=0.30.13"
-egui = { version = "=0.37.0", features = ["default_fonts"] }
-egui-wgpu = "=0.37.0"
-egui-winit = "=0.37.0"
+egui = { version = "=0.38.1", features = ["default_fonts"] }
+egui-wgpu = "=0.38.1"
+egui-winit = "=0.38.1"
 # Dates and times in the computer's own time zone: the stage clock, the log, saved times. The
 # system's time zone database where there is one; on Windows its own copy, built in.
 jiff = "1.1"

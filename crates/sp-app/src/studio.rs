@@ -12105,8 +12105,12 @@ pub mod tests {
     /// between letters and the colour, then each letter's place in the window.
     pub type Letters = ((FontId, f32, Color32), Vec<(char, egui::Pos2)>);
 
-    /// The letters of the line `words` a frame drew.
+    /// The letters of the line `words` a frame drew, each where it is drawn: a line's place is
+    /// put on a whole pixel as it is drawn (the tessellator's `round_text_to_pixels`, which the
+    /// app leaves on), and a text field puts its line on one itself before that, so the places
+    /// are compared as drawn, not as handed over.
     pub fn letters(output: egui::FullOutput, words: &str) -> Letters {
+        use egui::emath::GuiRounding as _;
         fn walk(shape: &egui::Shape, into: &mut Vec<egui::epaint::TextShape>) {
             match shape {
                 egui::Shape::Text(text) => into.push(text.clone()),
@@ -12116,11 +12120,13 @@ pub mod tests {
         }
         let mut texts = Vec::new();
         output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
+        let pixels_per_point = output.pixels_per_point;
         output.drop_without_applying_deltas();
         let text = texts.into_iter().find(|text| text.galley.job.text == words).expect(words);
         let format = &text.galley.job.sections[0].format;
         let row = &text.galley.rows[0];
-        let places = row.row.glyphs.iter().map(|glyph| (glyph.chr, text.pos + row.pos.to_vec2() + glyph.pos.to_vec2()));
+        let drawn_at = text.pos.round_to_pixels(pixels_per_point);
+        let places = row.row.glyphs.iter().map(|glyph| (glyph.chr, drawn_at + row.pos.to_vec2() + glyph.pos.to_vec2()));
         ((format.font_id.clone(), format.extra_letter_spacing, format.color), places.collect())
     }
 
