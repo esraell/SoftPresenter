@@ -43,7 +43,7 @@ pub use ffmpeg::set_ffmpeg_sha256_reader;
 pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info, wait_for_players_let_go};
 
 mod room;
-pub use room::{Lender, LentRoom, lend_planes_from};
+pub use room::{Lender, LentRoom, PictureSink, lend_planes_from, put_pictures_out_through};
 
 mod chip;
 pub use chip::{ChipDecoder, ChipDecoders, ChipPicture, decode_on_chip_with};
@@ -327,6 +327,20 @@ impl Frames {
             },
             Frames::Web(_) => None,
             Frames::Live(frames) => frames.lent_stamped(),
+        }
+    }
+
+    /// The video's number, for a video whose pictures in lent rooms are also put out by
+    /// themselves ([`PictureSink::put_out`] names the same): FFmpeg's and the computer's own
+    /// decoder's. `None` for any other source.
+    pub fn feed(&self) -> Option<u64> {
+        match self {
+            Frames::Video(video) => match video.now() {
+                Source::Ffmpeg(frames) => frames.feed(),
+                #[cfg(target_os = "macos")]
+                _ => None,
+            },
+            Frames::Web(_) | Frames::Live(_) => None,
         }
     }
 

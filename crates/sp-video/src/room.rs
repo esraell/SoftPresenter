@@ -49,6 +49,27 @@ pub(crate) fn planes_lent() -> bool {
     LENDER.get().is_some()
 }
 
+/// Shows pictures that are in lent rooms by itself, as each is put out.
+pub trait PictureSink: Send + Sync {
+    /// A picture of the video `feed` ([`crate::Frames::feed`]) is out, in the lent room of the
+    /// number `room`, `size` pixels, to be seen at `due`. Called on the thread that timed the
+    /// picture, while the picture is still kept: whoever shows it holds its room from here
+    /// (the lender is asked not to lend it) before returning. It must not wait.
+    fn put_out(&self, feed: u64, room: usize, size: (u32, u32), due: std::time::Instant);
+}
+
+static SINK: OnceLock<Arc<dyn PictureSink>> = OnceLock::new();
+
+/// From now on, each picture a video's player reads or decodes into a lent room is also put
+/// out through `sink`, at the moment it is due. Set once for the process.
+pub fn put_pictures_out_through(sink: Arc<dyn PictureSink>) {
+    let _ = SINK.set(sink);
+}
+
+pub(crate) fn sink() -> Option<&'static Arc<dyn PictureSink>> {
+    SINK.get()
+}
+
 /// How many rooms are kept between videos: a player's three, and one for a second player
 /// that starts as the first ends.
 const MOST: usize = 4;

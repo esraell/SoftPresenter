@@ -65,12 +65,9 @@ pub(super) struct OnPlanes {
     /// A picture was shown with no texture since the GPU was last handed the thread's work
     /// (see `Output::hand_over_for_planes`).
     direct: bool,
-    /// The video's picture committed last, until it is heard to have reached the display: how
-    /// many commits had reached it before, when the picture was due, and whether it is a live
-    /// source's (see `Output::picture_reached`).
-    owed: Option<(u64, Instant, bool)>,
-    /// When the last picture waited for was due: the same picture again is not waited for.
-    owed_last: Option<Instant>,
+    /// How many of videos' pictures the display had said it showed on the video's plane when
+    /// that was last counted (`sp_kms::Screen::video_pictures`).
+    counted: u64,
     /// How long after they were due the video's pictures reached the display.
     reached: Reached,
 }
@@ -161,6 +158,17 @@ impl Reached {
     }
 }
 
+impl OnPlanes {
+    /// Counts the video's pictures the display has said it showed on its plane since they were
+    /// last counted: each once, whoever put it there (the video's player, or a drawing).
+    fn count_video_pictures(&mut self) {
+        let (reached, _) = self.screen.video_pictures();
+        let more = reached.saturating_sub(std::mem::replace(&mut self.counted, reached));
+        self.video_pictures += more;
+        self.minute_pictures += more;
+    }
+}
+
 impl Output {
     /// A display to show a screen on (`OutputMsg::AddPlanes`).
     pub(super) fn add_planes(&mut self, id: Uuid, name: String, screen: sp_kms::Screen) {
@@ -194,8 +202,7 @@ impl Output {
                 video_pictures: 0,
                 minute_pictures: 0,
                 video_refused: false,
-                owed: None,
-                owed_last: None,
+                counted: 0,
                 reached: Reached::default(),
             })),
             pass: None,
@@ -278,14 +285,17 @@ impl Output {
             if on_plane && !planes.video_on_plane {
                 let words = "the video is shown from the display's own memory, on a plane under the slide's";
                 crate::applog::event("output", &format!("\"{}\": {words}", target.name));
-            } else if !on_plane && planes.video_on_plane {
+            }
+            planes.count_video_pictures();
+            if !on_plane && planes.video_on_plane {
                 let pictures = std::mem::take(&mut planes.video_pictures);
-                let words = format!("the video's plane showed {pictures} pictures; this one is not on it");
+                let (_, missed) = planes.screen.video_pictures();
+                let words = format!(
+                    "the video's plane showed {pictures} pictures ({missed} that came for it since the screen \
+                     opened were passed over); this one is not on it"
+                );
                 crate::applog::event("output", &format!("\"{}\": {words}", target.name));
             }
-            let shown_on_plane = u64::from(on_plane && matches!(shown, Ok(Ok(()))));
-            planes.video_pictures += shown_on_plane;
-            planes.minute_pictures += shown_on_plane;
             planes.video_on_plane = on_plane;
         }
         match shown {
@@ -340,6 +350,7 @@ impl Output {
         let mut most = None;
         for target in &mut self.targets {
             if let Onto::Planes(planes) = &mut target.onto {
+                planes.count_video_pictures();
                 let pictures = if reset { std::mem::take(&mut planes.minute_pictures) } else { planes.minute_pictures };
                 most = Some(most.unwrap_or(0).max(pictures));
             }
@@ -476,11 +487,7 @@ impl Output {
             if self.targets[index].fade.is_some() {
                 continue;
             }
-            let shown = self.laid_on_planes(index);
-            if let (Ok(Ok(())), Onto::Planes(planes)) = (shown, &mut self.targets[index].onto) {
-                planes.video_pictures += 1;
-                planes.minute_pictures += 1;
-            }
+            let _ = self.laid_on_planes(index);
         }
     }
 
@@ -649,7 +656,10 @@ impl Output {
         let (x, y, wide, tall) = sp_render::fit_rect(target.config.width, target.config.height);
         let area = [x, y, wide, tall].map(|side| side.round().max(0.0) as u32);
         let placed = sp_kms::plan::place(size, fit, area).ok_or("the video's picture has no size")?;
-        Ok(sp_kms::Video { buffer, shown, size, placed, encoding, full_range: colours.full_range })
+        let frames = self.frame.video.as_ref();
+        let (feed, due) = (frames.and_then(sp_video::Frames::feed), frames.and_then(sp_video::Frames::lent_due));
+        let live = frames.is_some_and(sp_video::Frames::is_live);
+        Ok(sp_kms::Video { buffer, shown, size, placed, encoding, full_range: colours.full_range, feed, due, live })
     }
 
     /// The slide kept over the playing video (`steady_scene`) on the upper plane, and the
@@ -664,49 +674,36 @@ impl Output {
         let Some(slide) = self.painter.over_pixels(&steady.side) else {
             return Err("the slide over the video is kept on the GPU");
         };
-        let due = self.frame.video.as_ref().map(|frames| (frames.lent_due(), frames.is_live()));
         let alpha = live_alpha(self.frame.video.as_ref());
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return Err("it is a window") };
         let showing = Instant::now();
         let held = slide.held();
         let shown = planes.screen.show_over_faded(video, sp_kms::Pixels { bytes: slide.bytes(), held: &held }, alpha);
         self.held.since(Part::Present, For::Window(id), showing);
-        self.picture_reached(index, shown.is_ok(), due);
+        self.picture_reached(index);
         self.video_shown(index, shown, &slide, video.placed)
     }
 
-    /// After a commit with a video's picture on its plane (`committed`, if the display took
-    /// it; `due`, when the picture was due and whether it is a live source's): when the one
-    /// before reached the display, which the commit waited to hear of. Kept for the sound to
-    /// be timed by (`sp_video::set_shown_after`), and said in the sync trace once a second.
-    fn picture_reached(&mut self, index: usize, committed: bool, due: Option<(Option<Instant>, bool)>) {
+    /// Takes in when the video's last pictures reached a screen's display (the display says,
+    /// for each picture once: `sp_kms::Screen::take_reached`), each against when it was due:
+    /// kept for the sound to be timed by (`sp_video::set_shown_after`), and said in the sync
+    /// trace once a second.
+    fn picture_reached(&mut self, index: usize) {
         let target = &mut self.targets[index];
         let Onto::Planes(planes) = &mut target.onto else { return };
-        let (flips, flipped_at) = planes.screen.flipped();
-        if let (Some((before, due, live)), Some(flipped_at)) = (planes.owed.take(), flipped_at)
-            && flips == before + 1
-        {
-            let after = match flipped_at.checked_duration_since(due) {
+        for reached in planes.screen.take_reached() {
+            let after = match reached.at.checked_duration_since(reached.due) {
                 Some(after) => after.as_secs_f64(),
-                None => -due.duration_since(flipped_at).as_secs_f64(),
+                None => -reached.due.duration_since(reached.at).as_secs_f64(),
             };
             let smoothed = planes.reached.add(after);
-            sp_video::set_shown_after(live, Duration::from_secs_f64(smoothed.max(0.0)));
+            sp_video::set_shown_after(reached.live, Duration::from_secs_f64(smoothed.max(0.0)));
             if sp_video::sync_tracing()
-                && let Some(words) = planes.reached.said(Instant::now(), &target.name, live)
+                && let Some(words) = planes.reached.said(reached.at, &target.name, reached.live)
             {
                 sp_video::trace_sync(words);
             }
         }
-        // A picture already on the display, lent again, was due when it first was: only a new
-        // one is waited for.
-        planes.owed = match due {
-            Some((Some(due), live)) if committed && planes.owed_last != Some(due) => {
-                planes.owed_last = Some(due);
-                Some((flips, due, live))
-            }
-            _ => None,
-        };
     }
 
     /// A step of a fade between two slides kept over the playing video: the two mixed into
@@ -734,7 +731,6 @@ impl Output {
         let Some((mix, video_alpha)) = sp_kms::plan::over_video(weights.from, weights.to, weights.plus) else {
             return Err("this kind of fade is not a mix of its two slides");
         };
-        let due = self.frame.video.as_ref().map(|frames| (frames.lent_due(), frames.is_live()));
         let alpha = live_alpha(self.frame.video.as_ref());
         let video_alpha = (u32::from(video_alpha) * u32::from(alpha) / u32::from(sp_kms::plan::SOLID)) as u16;
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return Err("it is a window") };
@@ -751,7 +747,7 @@ impl Output {
             planes.screen.mix_over(video, from_plane, to_plane, mix, video_alpha)
         };
         self.held.since(Part::Present, For::Window(id), showing);
-        self.picture_reached(index, shown.is_ok(), due);
+        self.picture_reached(index);
         self.video_shown(index, shown, &to_pixels, video.placed)
     }
 

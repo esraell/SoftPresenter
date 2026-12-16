@@ -47,10 +47,11 @@ pub(crate) fn wanted(screens_only: bool, quiet: bool) -> bool {
 /// The displays connected to the card, as last found, and whether the app has yet to hear.
 type Found = Arc<Mutex<(Vec<sp_kms::Display>, bool)>>;
 
-/// How many of the card's buffers videos' pictures are read into: one being read into, one
-/// waiting to be shown, the one on the display, the one that was until the display says it
-/// has changed, and one to spare.
-const VIDEO_ROOMS: usize = 5;
+/// How many of the card's buffers videos' pictures are read into: one being read into, two
+/// waiting for the display (`sp_kms::VideoTap`), the one on the display, the one that was
+/// until the display says it has changed, the one the screens' thread took last, and one to
+/// spare.
+const VIDEO_ROOMS: usize = 7;
 
 /// The card's memory for videos' pictures: FFmpeg's bytes are read straight into a buffer a
 /// display then shows as it is, on a plane below the slide's (`output/planes.rs`). Made once,
@@ -112,6 +113,24 @@ impl VideoRooms {
     /// for whoever stopped holding one.
     pub(crate) fn sweep(&self) {
         self.card.chip_sweep();
+    }
+}
+
+/// Where videos' players put their pictures out for the screens on planes, each screen's own
+/// ([`Planes::sync`] adds them; one whose screen is gone is dropped when next tried).
+static TAPS: Mutex<Vec<sp_kms::VideoTap>> = Mutex::new(Vec::new());
+
+/// Puts each picture a video's player reads or decodes into the display's memory out to the
+/// screens' displays as it is due, on the player's own thread (`sp_video::PictureSink`): a
+/// screen that shows the video on its plane shows the picture at its display's next refresh,
+/// whatever the screens' thread is doing.
+struct ToDisplays(&'static VideoRooms);
+
+impl sp_video::PictureSink for ToDisplays {
+    fn put_out(&self, feed: u64, room: usize, size: (u32, u32), due: Instant) {
+        let Some((buffer, shown)) = self.0.shown(room) else { return };
+        let mut taps = TAPS.lock().unwrap_or_else(PoisonError::into_inner);
+        taps.retain(|tap| tap.picture(buffer, shown, size, feed, due));
     }
 }
 
@@ -262,6 +281,7 @@ impl Planes {
         });
         if let Some(rooms) = video_rooms() {
             sp_video::lend_planes_from(Arc::new(rooms));
+            sp_video::put_pictures_out_through(Arc::new(ToDisplays(rooms)));
             if let Some(path) = sp_kms::chip_decoder_path() {
                 static SAID: std::sync::Once = std::sync::Once::new();
                 SAID.call_once(|| {
@@ -344,6 +364,7 @@ impl Planes {
             }
             match sp_kms::Screen::open(&self.card, display) {
                 Ok(screen) => {
+                    TAPS.lock().unwrap_or_else(PoisonError::into_inner).push(screen.tap());
                     self.lend_video_rooms();
                     media::note_screen(display.w, display.h);
                     applog::event(

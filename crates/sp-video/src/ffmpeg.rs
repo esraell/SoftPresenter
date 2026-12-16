@@ -1692,8 +1692,10 @@ struct Decoded {
 }
 
 /// The newest picture, waiting to be taken, and the room of one already shown, to fill again.
-#[derive(Default)]
 struct Slot {
+    /// Its number among all the slots made: the video's name for whoever shows its pictures
+    /// ([`Frames::feed`], [`crate::PictureSink::put_out`]).
+    feed: u64,
     frame: Option<Decoded>,
     spare: Option<Room>,
     /// What the picture in `spare` was, while that is the last one lent and nothing has filled
@@ -1707,10 +1709,31 @@ struct Slot {
     lent_due: Option<Instant>,
 }
 
+impl Default for Slot {
+    fn default() -> Slot {
+        static FEEDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Slot {
+            feed: FEEDS.fetch_add(1, Ordering::Relaxed),
+            frame: None,
+            spare: None,
+            lent: None,
+            lent_again: false,
+            lent_due: None,
+        }
+    }
+}
+
 impl Slot {
     /// Puts the newest picture in, keeping the room of one never taken to fill again. True when
-    /// it replaced one the screens never had.
+    /// it replaced one the screens never had. A picture in a lent room is also put out to
+    /// whoever shows such pictures by itself ([`crate::put_pictures_out_through`]), here, on
+    /// the thread that timed it: a display shows it without waiting for the screens' thread.
     fn put(&mut self, frame: Decoded) -> bool {
+        if let (Some(room), Some((PlaneLayout::Nv12 | PlaneLayout::Nv12At(_), _)), Some(sink)) =
+            (frame.bytes.lent(), frame.planes, crate::room::sink())
+        {
+            sink.put_out(self.feed, room, (frame.width, frame.height), frame.due);
+        }
         let lent_again = std::mem::take(&mut self.lent_again);
         let Some(missed) = self.frame.replace(frame) else { return false };
         self.spare = Some(missed.bytes);
@@ -1739,7 +1762,11 @@ impl Slot {
         let shown = self.lent.is_some() && self.spare.as_ref().is_some_and(|spare| spare.lent().is_some());
         if !shown {
             self.lent = None;
-            if let Some(spare) = self.spare.take().filter(|spare| spare.len() == len && !spare.is_decoded()) {
+            // (A lent room is not filled again from here, though nobody took its picture: a
+            // display may have shown it by itself, `put`. Let go, it is back with its lender,
+            // which lends only a room no display shows.)
+            let plain = |spare: &Room| spare.len() == len && !spare.is_decoded() && spare.lent().is_none();
+            if let Some(spare) = self.spare.take().filter(plain) {
                 return spare;
             }
         }
@@ -1785,6 +1812,11 @@ impl Frames {
     /// When the picture last lent was due on the screens.
     pub fn lent_due(&self) -> Option<Instant> {
         self.slot.lock().ok()?.lent_due
+    }
+
+    /// The video's number, as its pictures are put out under ([`crate::PictureSink::put_out`]).
+    pub fn feed(&self) -> Option<u64> {
+        Some(self.slot.lock().ok()?.feed)
     }
 
     /// The picture last lent is lent once more by the next [`Frames::next_with`], unless a

@@ -162,6 +162,9 @@ mod linux {
                             placed,
                             encoding: Encoding::Bt709,
                             full_range: false,
+                            feed: None,
+                            due: None,
+                            live: false,
                         };
                         screen.show_over(video, slide)?;
                         let (flips, at) = screen.flipped();

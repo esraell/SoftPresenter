@@ -2,6 +2,8 @@
 //! format a plane is given, and what a step of a fade is in plane alphas. Plain functions, so
 //! they are tested on every system.
 
+use std::collections::VecDeque;
+
 /// A mode a display offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModeFacts {
@@ -440,6 +442,82 @@ impl FlipClock {
     }
 }
 
+/// A video's pictures that wait for a display, oldest first, as the video's player put them
+/// out (`P` is whatever keeps a picture's buffer from being written; here only their order
+/// and number are decided). While the display shows that video on its plane they are shown in
+/// turn, one for each of its refreshes; while it does not, only the newest is kept, to be the
+/// first shown when it does.
+pub struct Waiting<P> {
+    pictures: VecDeque<P>,
+    /// Which video's they are.
+    feed: Option<u64>,
+}
+
+impl<P> Default for Waiting<P> {
+    fn default() -> Self {
+        Waiting { pictures: VecDeque::new(), feed: None }
+    }
+}
+
+impl<P> Waiting<P> {
+    /// A picture of the video `feed` is out. `follows` says whether the display shows (or is
+    /// asked to show) a video's pictures on its plane. `most` is how many wait at most: when
+    /// the display is behind by more, the oldest are passed over, so that what is shown stays
+    /// near what is due. Returns how many pictures the display would have shown were passed
+    /// over. A picture of a video the display does not show never takes the place of those
+    /// of the one it does (two videos play at once through a fade from one to the other).
+    pub fn put(&mut self, picture: P, feed: u64, follows: impl Fn(u64) -> bool, most: usize) -> usize {
+        let followed = follows(feed);
+        if self.feed != Some(feed) {
+            if !followed && self.feed.is_some_and(&follows) {
+                return 0;
+            }
+            self.pictures.clear();
+            self.feed = Some(feed);
+        }
+        if !followed {
+            self.pictures.clear();
+        }
+        self.pictures.push_back(picture);
+        let mut passed_over = 0;
+        while self.pictures.len() > most.max(1) {
+            self.pictures.pop_front();
+            passed_over += 1;
+        }
+        passed_over
+    }
+
+    /// Whether the pictures that come here are the video `feed`'s.
+    pub fn is_of(&self, feed: Option<u64>) -> bool {
+        feed.is_some() && self.feed == feed
+    }
+
+    /// The next picture of the video `feed` for the display: the oldest that waits.
+    pub fn next(&mut self, feed: Option<u64>) -> Option<P> {
+        if self.is_of(feed) { self.pictures.pop_front() } else { None }
+    }
+
+    /// The display shows no video now: only the newest picture is kept.
+    pub fn keep_newest(&mut self) {
+        while self.pictures.len() > 1 {
+            self.pictures.pop_front();
+        }
+    }
+
+    /// Lets every picture go.
+    pub fn clear(&mut self) {
+        self.pictures.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.pictures.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pictures.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,5 +828,56 @@ mod tests {
         assert_eq!(alphas(0.8, 0.6, [0.0; 3]), None);
         assert_eq!(alphas(0.2, 1.0, [0.0; 3]), None);
         assert_eq!(alphas(1.2, 0.0, [0.0; 3]), None);
+    }
+
+    #[test]
+    fn a_videos_pictures_wait_in_order_and_the_oldest_is_passed_over_when_the_display_is_behind() {
+        let mut waiting = Waiting::default();
+        // The display shows the video: each picture is shown in turn.
+        assert_eq!(waiting.put(1, 7, |_| true, 2), 0);
+        assert_eq!(waiting.put(2, 7, |_| true, 2), 0);
+        assert_eq!(waiting.next(Some(7)), Some(1));
+        assert_eq!(waiting.put(3, 7, |_| true, 2), 0);
+        // A third while two wait: the oldest is passed over, and said.
+        assert_eq!(waiting.put(4, 7, |_| true, 2), 1);
+        assert_eq!((waiting.next(Some(7)), waiting.next(Some(7)), waiting.next(Some(7))), (Some(3), Some(4), None));
+        // Nothing of another video's, or of a source that puts none out, is taken from here.
+        waiting.put(5, 7, |_| true, 2);
+        assert_eq!((waiting.next(Some(8)), waiting.next(None)), (None, None));
+        assert!(waiting.is_of(Some(7)) && !waiting.is_of(Some(8)) && !waiting.is_of(None));
+    }
+
+    #[test]
+    fn only_the_newest_picture_waits_for_a_display_that_does_not_show_the_video() {
+        let mut waiting = Waiting::default();
+        for picture in 1..=5 {
+            // (None is counted as passed over: the display was not showing them.)
+            assert_eq!(waiting.put(picture, 7, |_| false, 2), 0);
+        }
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting.next(Some(7)), Some(5));
+        // The display went back to a whole picture while two waited.
+        waiting.put(6, 7, |_| true, 2);
+        waiting.put(7, 7, |_| true, 2);
+        waiting.keep_newest();
+        assert_eq!((waiting.next(Some(7)), waiting.next(Some(7))), (Some(7), None));
+    }
+
+    #[test]
+    fn another_videos_pictures_do_not_take_the_place_of_the_shown_videos() {
+        let mut waiting = Waiting::default();
+        let shows_7 = |feed: u64| feed == 7;
+        waiting.put(1, 7, shows_7, 2);
+        // A second video plays too (a fade to it is on its way): the display shows the first.
+        assert_eq!(waiting.put(100, 8, shows_7, 2), 0);
+        waiting.put(2, 7, shows_7, 2);
+        assert_eq!((waiting.next(Some(7)), waiting.next(Some(7))), (Some(1), Some(2)));
+        // The display turns to the second: its pictures are the ones that wait from then on.
+        let shows_8 = |feed: u64| feed == 8;
+        waiting.put(3, 7, shows_8, 2);
+        assert!(waiting.is_of(Some(7)));
+        waiting.put(101, 8, shows_8, 2);
+        assert!(waiting.is_of(Some(8)));
+        assert_eq!((waiting.next(Some(7)), waiting.next(Some(8))), (None, Some(101)));
     }
 }
