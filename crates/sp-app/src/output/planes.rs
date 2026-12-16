@@ -909,11 +909,13 @@ impl VideoRoom {
     ) -> Option<sp_render::Picture> {
         let sp_video::Lending::Planes(planes) = lending else {
             (self.room, self.stale) = (None, false);
+            self.hold(None);
             return None;
         };
         // (The display shows a room's picture as NV12 only: planes in another layout are painted.)
         let nv12 = matches!(planes.chroma, sp_video::Chroma::Interleaved(_));
         self.room = planes.room.filter(|_| nv12).map(|room| (room, (planes.width, planes.height), planes.colours));
+        self.hold(self.room.map(|(room, ..)| room));
         self.stale = false;
         self.room?;
         if let Some(size) = small.filter(|_| self.small_at.is_none_or(|at| at.elapsed() >= STILL_EVERY)) {
@@ -926,6 +928,24 @@ impl VideoRoom {
             .map(sp_render::MovingPicture::picture)?;
         self.stale = true;
         Some(kept)
+    }
+
+    /// Holds the room of a number (see `held`), letting go of the one held before.
+    fn hold(&mut self, room: Option<usize>) {
+        if self.held.as_ref().map(|(held, _)| *held) == room {
+            return;
+        }
+        let rooms = crate::planes::video_rooms();
+        let new = room.and_then(|room| {
+            let (buffer, shown) = rooms?.shown(room)?;
+            Some((room, sp_kms::plan::Hold::new(shown, buffer.index())))
+        });
+        if std::mem::replace(&mut self.held, new).is_some()
+            && let Some(rooms) = rooms
+        {
+            // (A decoder's picture that nothing else keeps goes now.)
+            rooms.sweep();
+        }
     }
 
     /// `super::into_texture`, for a picture that may be in the display's memory. A painter

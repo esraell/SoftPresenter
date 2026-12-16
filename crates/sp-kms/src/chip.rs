@@ -255,6 +255,10 @@ impl ChipDecoder {
 
     /// Waits up to `most` for the decoder to have a picture or room for input.
     pub fn wait(&mut self, most: Duration) -> io::Result<()> {
+        // An access unit the decoder is done with counts as room for input until its buffer is
+        // taken back: left with the device (nothing more to feed, as a stream ends), the wait
+        // would return at once every time, and whoever waits would spin.
+        self.take_back_inputs()?;
         let ready = self.device.wait(most)?;
         // Before the first pictures (or with nothing queued) the device says it can't be
         // waited on, at once: not a reason to spin.
@@ -276,6 +280,11 @@ impl ChipDecoder {
             }
         }
         self.queue_returned()?;
+        // After the stream's last buffer the kernel answers every further ask with an error
+        // (EPIPE), which is not a failure of the decoder's: nothing more is asked of it.
+        if self.ended {
+            return Ok(None);
+        }
         let Some(pictures) = &self.pictures else { return Ok(None) };
         loop {
             let Some((buffer, done)) = self.device.dequeue(Queue::Capture)? else { return Ok(None) };
@@ -466,8 +475,8 @@ impl Card {
     }
 
     /// Lets go of the framebuffers of slots no decoder has, no picture holds and no display
-    /// shows.
-    pub(crate) fn chip_sweep(&self) {
+    /// shows. For whoever stops saying a slot is shown (`chip_shown`) other than a screen.
+    pub fn chip_sweep(&self) {
         let node = &self.0.node;
         let shown = &self.0.chip_shown;
         let mut slots = self.0.chip.lock().unwrap_or_else(PoisonError::into_inner);

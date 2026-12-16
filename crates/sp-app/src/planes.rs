@@ -107,6 +107,12 @@ impl VideoRooms {
         }
         Some((*self.buffers.get(number)?, self.shelf.shown()))
     }
+
+    /// Lets the card's framebuffers of decoders' pictures go that nothing keeps any longer:
+    /// for whoever stopped holding one.
+    pub(crate) fn sweep(&self) {
+        self.card.chip_sweep();
+    }
 }
 
 /// The computer's own H.264 decoder (a Raspberry Pi 4's), for the videos whose pictures a

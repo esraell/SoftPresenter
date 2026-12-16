@@ -329,6 +329,42 @@ impl Shown {
     }
 }
 
+/// A buffer kept from being written by whoever is about to show it, from the moment it takes
+/// the picture (while the picture's own keeper still has it) until it lets this go: counted
+/// as a display's showing is. Without it, a picture taken to be shown and shown a moment
+/// later (after a slide was painted, say) could have gone back to be written in between,
+/// since its keeper had let it go for newer ones and no display showed it yet.
+pub struct Hold {
+    shown: std::sync::Arc<Shown>,
+    buffer: usize,
+}
+
+impl Hold {
+    pub fn new(shown: &std::sync::Arc<Shown>, buffer: usize) -> Hold {
+        shown.show(buffer, true);
+        Hold { shown: shown.clone(), buffer }
+    }
+
+    /// Whether it holds this buffer of these.
+    pub fn is(&self, shown: &std::sync::Arc<Shown>, buffer: usize) -> bool {
+        self.buffer == buffer && std::sync::Arc::ptr_eq(&self.shown, shown)
+    }
+
+    pub fn buffer(&self) -> usize {
+        self.buffer
+    }
+
+    pub fn shown(&self) -> &std::sync::Arc<Shown> {
+        &self.shown
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.shown.show(self.buffer, false);
+    }
+}
+
 /// Which of a set of buffers may be written: each is with whoever fills and holds it, or
 /// here, and one that is here is handed out only while no display shows it. A display may
 /// still show a buffer that has come back (the picture it holds is on the glass until the
@@ -607,6 +643,25 @@ mod tests {
         shelf.shown().show(0, false);
         shelf.shown().show(0, false);
         assert_eq!(shelf.lend(), Some('a'));
+    }
+
+    #[test]
+    fn a_picture_taken_to_be_shown_is_not_written_before_it_is() {
+        // The screens take the first buffer's picture and hold it; the video then lets the
+        // buffer go for newer pictures, before any display shows it.
+        let shelf = Shelf::new(vec!['a', 'b']);
+        let (first, second) = (shelf.lend().expect("free"), shelf.lend().expect("free"));
+        let hold = Hold::new(shelf.shown(), 0);
+        assert!(hold.is(shelf.shown(), 0) && !hold.is(shelf.shown(), 1));
+        shelf.give_back(0, first);
+        assert!(shelf.lend().is_none(), "held to be shown: not written into");
+        // The display takes it (its own count) and the hold passes to the next picture.
+        shelf.shown().show(0, true);
+        drop(hold);
+        assert!(shelf.lend().is_none());
+        shelf.shown().show(0, false);
+        assert_eq!(shelf.lend(), Some('a'));
+        shelf.give_back(1, second);
     }
 
     fn mode(w: u32, h: u32, refresh: u32) -> ModeFacts {
