@@ -504,6 +504,11 @@ impl<P> Waiting<P> {
         }
     }
 
+    /// Which video's pictures wait, and the newest of them.
+    pub fn newest(&self) -> Option<(u64, &P)> {
+        Some((self.feed?, self.pictures.back()?))
+    }
+
     /// Lets every picture go.
     pub fn clear(&mut self) {
         self.pictures.clear();
@@ -860,7 +865,9 @@ mod tests {
         waiting.put(6, 7, |_| true, 2);
         waiting.put(7, 7, |_| true, 2);
         waiting.keep_newest();
+        assert_eq!(waiting.newest(), Some((7, &7)));
         assert_eq!((waiting.next(Some(7)), waiting.next(Some(7))), (Some(7), None));
+        assert_eq!(waiting.newest(), None);
     }
 
     #[test]

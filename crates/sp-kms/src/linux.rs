@@ -37,6 +37,10 @@ const WAITING: usize = 2;
 /// milliseconds: to give up a commit a display never answered.
 const HEAR_EVERY: u8 = 50;
 
+/// How long past due the newest picture of a video is kept for a display that does not show
+/// the video on its plane (it is the first one shown if the display turns to the video).
+const KEPT_UNSHOWN: Duration = Duration::from_millis(500);
+
 /// How many figures of when a video's pictures reached the display are kept until asked for.
 const REACHED_KEPT: usize = 256;
 
@@ -248,6 +252,7 @@ impl Card {
             }
             state.give_up_if_late(self);
             state.pump(self);
+            state.let_go_of_old();
             drop(state);
             stage.changed.notify_all();
         }
@@ -653,6 +658,11 @@ struct Flips {
     reached: VecDeque<Reached>,
     video_reached: u64,
     video_missed: u64,
+    /// Why pictures were passed over, counted: commits of a picture alone the display refused;
+    /// flips that took more than a refresh and a half from the flip before though their commit
+    /// was made within half a refresh of it; flips heard more than half a refresh after they
+    /// happened; commits given up as never answered.
+    held_up: [u64; 4],
 }
 
 /// A screen's [`Flips`], and what says that they changed (a commit was made, or reached the
@@ -672,12 +682,22 @@ impl Flips {
     /// The commit in flight has reached the display, at `at`; or, with `None`, is given up
     /// (the display never said). What it took off the display is free again.
     fn flipped(&mut self, card: &Card, at: Option<Instant>) {
-        if self.in_flight.take().is_none() {
-            return;
-        }
+        let Some(made) = self.in_flight.take() else { return };
         self.on_glass = None;
         let fresh = std::mem::take(&mut self.fresh);
+        if at.is_none() {
+            self.held_up[3] += 1;
+        }
         if let Some(at) = at {
+            if let Some(before) = self.flipped_at
+                && at.saturating_duration_since(before) > Duration::from_millis(25)
+                && made.saturating_duration_since(before) < Duration::from_millis(8)
+            {
+                self.held_up[1] += 1;
+            }
+            if at.elapsed() > Duration::from_millis(8) {
+                self.held_up[2] += 1;
+            }
             self.flips += 1;
             self.flipped_at = Some(at);
             if let (true, Some(picture)) = (fresh, &self.on_plane) {
@@ -701,6 +721,18 @@ impl Flips {
     fn give_up_if_late(&mut self, card: &Card) {
         if self.in_flight.is_some_and(|since| since.elapsed() >= FLIP_WAIT) {
             self.flipped(card, None);
+        }
+    }
+
+    /// Lets go of a picture that waits for a display that does not show its video, once it
+    /// is [`KEPT_UNSHOWN`] past due: its video has ended or is shown another way, and its
+    /// buffer is not kept from whoever reads into it for longer.
+    fn let_go_of_old(&mut self) {
+        let look = self.wanted.as_ref().map(|(look, _)| look).or(self.shown.as_ref());
+        let Some((feed, newest)) = self.waiting.newest() else { return };
+        let followed = matches!(look, Some(Look { bottom: (Below::Video { feed: Some(follows), .. }, _), .. }) if *follows == feed);
+        if !followed && newest.due.is_none_or(|due| due.elapsed() >= KEPT_UNSHOWN) {
+            self.waiting.clear();
         }
     }
 
@@ -730,6 +762,7 @@ impl Flips {
             self.refused = done.err();
         } else if let Err(e) = done {
             self.video_missed += 1;
+            self.held_up[0] += 1;
             // (Still taking the commit before: the next picture is tried as it comes.)
             if e.raw_os_error() != Some(16) {
                 self.video_error = Some(e);
@@ -1140,6 +1173,7 @@ impl Screen {
                 reached: VecDeque::new(),
                 video_reached: 0,
                 video_missed: 0,
+                held_up: [0; 4],
             }),
             changed: Condvar::new(),
         });
@@ -1185,6 +1219,13 @@ impl Screen {
     pub fn video_pictures(&self) -> (u64, u64) {
         let state = self.stage.lock();
         (state.video_reached, state.video_missed)
+    }
+
+    /// What held the display's commits up so far, counted, for the log: commits of a video's
+    /// picture the display refused; flips that took two refreshes though asked for in time;
+    /// flips heard more than half a refresh late; commits the display never answered.
+    pub fn held_up(&self) -> [u64; 4] {
+        self.stage.lock().held_up
     }
 
     /// For videos' players: where they put each picture out for this screen, apart from the

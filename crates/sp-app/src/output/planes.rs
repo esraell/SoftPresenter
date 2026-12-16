@@ -290,9 +290,11 @@ impl Output {
             if !on_plane && planes.video_on_plane {
                 let pictures = std::mem::take(&mut planes.video_pictures);
                 let (_, missed) = planes.screen.video_pictures();
+                let [refused, slow, late, never] = planes.screen.held_up();
                 let words = format!(
-                    "the video's plane showed {pictures} pictures ({missed} that came for it since the screen \
-                     opened were passed over); this one is not on it"
+                    "the video's plane showed {pictures} pictures (since the screen opened, {missed} that came \
+                     for it were passed over; the display refused {refused} commits, took two refreshes for \
+                     {slow}, was heard late {late} times and never answered {never}); this one is not on it"
                 );
                 crate::applog::event("output", &format!("\"{}\": {words}", target.name));
             }
