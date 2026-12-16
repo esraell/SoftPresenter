@@ -1312,12 +1312,28 @@ struct Sound {
     /// The FFmpeg programs decoding a looping video's sound pass by pass (see
     /// [`Sound::read_passes`]): ended with the run.
     passes: Mutex<Vec<Child>>,
+    /// Lines for the log from the thread reading the sound, taken by the player's thread.
+    said: Mutex<Vec<String>>,
 }
 
 /// How long before a pass of a looping video's sound is all read FFmpeg is started for the next
 /// (see [`Sound::read_passes`]), so that even where starting a program takes a moment, the
 /// next pass is there in time.
 const PASS_LEAD: Duration = Duration::from_secs(2);
+
+/// How long after FFmpeg couldn't be started for a looping video's next sound pass it is tried
+/// again (see [`Sound::start_next`]), the wait doubling at each failure up to
+/// [`PASS_RETRY_MOST`].
+const PASS_RETRY_FIRST: Duration = Duration::from_millis(250);
+const PASS_RETRY_MOST: Duration = Duration::from_secs(4);
+
+/// Tries at starting FFmpeg for a looping video's next sound pass that failed in a row, and when
+/// to try again (see [`Sound::start_next`]).
+#[derive(Default)]
+struct PassStarts {
+    failed: u32,
+    again_at: Option<Instant>,
+}
 
 /// The frame of a looping video's sound at which pass `pass` begins (from 0), its passes each
 /// `length` seconds at `rate` frames a second: counted from the first pass, so that rounding a
@@ -1348,6 +1364,7 @@ impl Sound {
             picture_out,
             began,
             passes: Mutex::new(Vec::new()),
+            said: Mutex::new(Vec::new()),
         }
     }
 
@@ -1419,44 +1436,47 @@ impl Sound {
     /// pictures (`length` seconds, which FFmpeg takes round by itself): FFmpeg decodes each pass
     /// from the start, cut at that length (`first` is the first pass's), and a sound shorter
     /// than that is followed by silence up to it. The next pass's FFmpeg is started
-    /// [`PASS_LEAD`] before this one's sound is all read.
+    /// [`PASS_LEAD`] before this one's sound is all read. One that can't be started (no file
+    /// handles left, a virus scanner holding FFmpeg's program) is tried again while the pass
+    /// plays on, and its pass is silent: the loop's sound comes back at the pass after the one
+    /// it is started in, each pass still beginning where its pictures' pass does, and the log
+    /// says so.
     fn read_passes(&self, ffmpeg: &Path, path: &Path, length: f64, first: SoundReader) {
         let channels = usize::from(CHANNELS);
         let mut samples = Vec::new();
         let (mut out, mut next) = (Some(first), None);
-        let (mut pass, mut pushed, mut had_sound) = (0u64, 0u64, false);
+        let (mut pass, mut pushed) = (0u64, 0u64);
+        let mut starts = PassStarts::default();
         let lead = (PASS_LEAD.as_secs_f64() * f64::from(self.rate)) as u64;
-        while let Some(mut reading) = out.take() {
+        loop {
             let ends = pass_begins(pass + 1, length, self.rate);
-            let (mut decoded, mut asked_next) = (0u64, false);
-            while pushed < ends {
-                if !asked_next && ends - pushed <= lead {
-                    next = self.start_pass(ffmpeg, path, length);
-                    asked_next = true;
+            let mut decoded = 0u64;
+            if let Some(mut reading) = out.take() {
+                while pushed < ends {
+                    if ends - pushed <= lead {
+                        self.start_next(&mut next, &mut starts, (ffmpeg, path, length));
+                    }
+                    samples.clear();
+                    match reading.read(&mut samples) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let frames = (samples.len() / channels) as u64;
+                    decoded += frames;
+                    let kept = frames.min(ends - pushed);
+                    if !self.push(&samples[..kept as usize * channels]) {
+                        return;
+                    }
+                    pushed += kept;
                 }
-                samples.clear();
-                match reading.read(&mut samples) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-                let frames = (samples.len() / channels) as u64;
-                decoded += frames;
-                let kept = frames.min(ends - pushed);
-                if !self.push(&samples[..kept as usize * channels]) {
-                    return;
-                }
-                pushed += kept;
-                had_sound = true;
-            }
-            // The rest of a sound longer than its pictures is cut: the pass's FFmpeg is ended.
-            drop(reading);
-            self.end_pass();
-            if !asked_next {
-                next = self.start_pass(ffmpeg, path, length);
+                // The rest of a sound longer than its pictures is cut: the pass's FFmpeg is ended.
+                drop(reading);
+                self.end_pass();
             }
             let silent = ends - pushed;
             let silence = vec![0.0f32; 4096 * channels];
             while pushed < ends {
+                self.start_next(&mut next, &mut starts, (ffmpeg, path, length));
                 let frames = (ends - pushed).min(4096);
                 if !self.push(&silence[..frames as usize * channels]) {
                     return;
@@ -1475,20 +1495,71 @@ impl Sound {
             pass += 1;
             out = next.take();
         }
-        self.read_out(had_sound);
+    }
+
+    /// Starts FFmpeg for a looping video's next sound pass (`ffmpeg`, the video at `path`, a pass
+    /// `length` seconds long; see [`Sound::read_passes`]), unless it is started already or it
+    /// failed a moment ago: it is tried again [`PASS_RETRY_FIRST`] after a failure, the wait
+    /// doubling up to [`PASS_RETRY_MOST`]. The log is told once when it can't be started, and
+    /// once when it can again.
+    fn start_next(
+        &self,
+        next: &mut Option<SoundReader>,
+        starts: &mut PassStarts,
+        (ffmpeg, path, length): (&Path, &Path, f64),
+    ) {
+        if next.is_some() || starts.again_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        match self.start_pass(ffmpeg, path, length) {
+            Ok(reader) => {
+                if starts.failed > 0 {
+                    self.say(format!(
+                        "FFmpeg started again for the sound of {}'s next pass after {} failed tries: its sound comes back \
+                         from that pass",
+                        shown_name(path),
+                        starts.failed
+                    ));
+                }
+                *starts = PassStarts::default();
+                *next = Some(reader);
+            }
+            // The run is ending.
+            Err(None) => {}
+            Err(Some(why)) => {
+                if starts.failed == 0 {
+                    self.say(format!(
+                        "FFmpeg couldn't be started for the sound of {}'s next pass ({why}): that pass is silent while it \
+                         is tried again",
+                        shown_name(path)
+                    ));
+                }
+                starts.failed += 1;
+                let wait = PASS_RETRY_FIRST.saturating_mul(1 << (starts.failed - 1).min(8)).min(PASS_RETRY_MOST);
+                starts.again_at = Some(Instant::now() + wait);
+            }
+        }
     }
 
     /// Starts FFmpeg decoding the next pass of a looping video's sound (see
-    /// [`Sound::read_passes`]); `None` if it couldn't be started, or the run is stopped.
-    fn start_pass(&self, ffmpeg: &Path, path: &Path, length: f64) -> Option<SoundReader> {
-        let mut passes = self.passes.lock().ok()?;
+    /// [`Sound::read_passes`]): `Err(Some(why))` if it couldn't be started, `Err(None)` if the run
+    /// is stopped.
+    fn start_pass(&self, ffmpeg: &Path, path: &Path, length: f64) -> Result<SoundReader, Option<String>> {
+        let mut passes = self.passes.lock().unwrap_or_else(PoisonError::into_inner);
         if self.stop.load(Ordering::Relaxed) {
-            return None;
+            return Err(None);
         }
-        let mut child = sound_command(ffmpeg, path, 0.0, false, self.rate, Some(length)).spawn().ok()?;
-        let out = child.stdout.take()?;
+        let mut child = sound_command(ffmpeg, path, 0.0, false, self.rate, Some(length))
+            .spawn()
+            .map_err(|e| Some(e.to_string()))?;
+        let out = child.stdout.take().ok_or_else(|| Some("it gave no output to read".to_owned()))?;
         passes.push(child);
-        Some(SoundReader::new(out))
+        Ok(SoundReader::new(out))
+    }
+
+    /// Keeps a line for the log (see [`Sound::said`]).
+    fn say(&self, line: String) {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner).push(line);
     }
 
     /// Ends the FFmpeg of the pass that has just been read (the first of those running).
@@ -2874,6 +2945,13 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Mutex<Told
         }
         if let Some(note) = direct.note.take() {
             tell(told, |told| told.notes.push_back(note));
+        }
+        // What the thread reading a looping video's sound pass by pass had to say.
+        if let Some(sound) = direct.run.as_ref().and_then(|run| run.sound.as_ref()) {
+            let said = std::mem::take(&mut *sound.said.lock().unwrap_or_else(PoisonError::into_inner));
+            if !said.is_empty() {
+                tell(told, |told| told.notes.extend(said));
+            }
         }
         // The chip's decoder failed, and FFmpeg's own has given the video's first picture: it was
         // the decoder, not the file.
@@ -5255,6 +5333,127 @@ mod tests {
             assert_eq!(clicks, begins, "{sound_seconds} s of sound: each pass's click where its pictures' pass begins");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A looping video's next sound pass whose FFmpeg can't be started (here its program isn't
+    /// there yet) is silent, not the end of the loop's sound: the passes go on, the log is told
+    /// once, FFmpeg is tried again, and once it starts (the program put in place) the sound comes
+    /// back with each click still where its pictures' pass begins, and the log is told that too.
+    #[test]
+    fn a_looping_videos_sound_comes_back_when_ffmpeg_cant_be_started_for_a_pass() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: a sound pass FFmpeg couldn't start for wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-sound-pass-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("passes.mkv");
+        let made = quiet(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30000/1001:d=1.001"])
+            .args(["-f", "lavfi", "-i", "aevalsrc=if(lt(t\\,0.002)\\,0.9\\,0):s=48000:d=1.0"])
+            .args(["-c:v", "ffv1", "-c:a", "flac"])
+            .arg(&path)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_dir_all(&dir);
+            crate::skipped(
+                "This FFmpeg can't make the test video: a sound pass FFmpeg couldn't start for wasn't checked",
+            );
+            return;
+        }
+        let length = probe(&path).expect("ffprobe reads it").pictures.expect("its pictures' length");
+        let rate = 48_000u32;
+        let later = dir.join(if cfg!(windows) { "later.exe" } else { "later" });
+        let stop = Arc::new(AtomicBool::new(false));
+        let sound =
+            Arc::new(Sound::new(rate, Arc::default(), Arc::default(), Instant::now(), stop.clone(), false, 1.0));
+        let (child, first) = sound.decode(&ffmpeg, &path, 0.0, false, Some(length)).expect("FFmpeg starts");
+        sound.passes.lock().unwrap().push(child);
+        let reader = sound.clone();
+        let (tool_path, file) = (later.clone(), path.clone());
+        let reading = std::thread::spawn(move || reader.read_passes(&tool_path, &file, length, first));
+        // The frames heard, the clicks among them (the frames they start at), and the lines for
+        // the log, as they come.
+        #[derive(Default)]
+        struct Heard {
+            frames: u64,
+            before: f32,
+            clicks: Vec<u64>,
+            said: Vec<String>,
+        }
+        fn listen(sound: &Sound, heard: &mut Heard) {
+            let mut waiting = sound.waiting.lock().unwrap();
+            for left in waiting.drain(..).step_by(2) {
+                if left > 0.5 && heard.before <= 0.5 {
+                    heard.clicks.push(heard.frames);
+                }
+                (heard.before, heard.frames) = (left, heard.frames + 1);
+            }
+            sound.room.notify_one();
+            drop(waiting);
+            heard.said.append(&mut sound.said.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut heard = Heard::default();
+        let asked = Instant::now();
+        while heard.said.is_empty() && asked.elapsed() < Duration::from_secs(30) {
+            listen(&sound, &mut heard);
+        }
+        let said = &heard.said;
+        assert_eq!(said.len(), 1, "told once that FFmpeg couldn't be started: {said:?}");
+        assert!(said[0].contains("couldn't be started for the sound of passes.mkv's next pass"), "{said:?}");
+        // The passes go on in silence while it can't be started.
+        let silent_from = heard.frames;
+        while heard.frames < silent_from + pass_begins(3, length, rate) && asked.elapsed() < Duration::from_secs(30) {
+            listen(&sound, &mut heard);
+        }
+        assert_eq!(heard.said.len(), 1, "told only once while it can't be started: {:?}", heard.said);
+        let back = {
+            #[cfg(unix)]
+            let put = std::os::unix::fs::symlink(&ffmpeg, &later);
+            #[cfg(not(unix))]
+            let put = std::fs::copy(&ffmpeg, &later).map(|_| ());
+            put.is_ok()
+                && quiet(&later).arg("-version").stdout(Stdio::null()).status().is_ok_and(|status| status.success())
+        };
+        if back {
+            while heard.said.len() < 2 && asked.elapsed() < Duration::from_secs(30) {
+                listen(&sound, &mut heard);
+            }
+            let came_back = heard.frames;
+            while heard.frames < came_back + pass_begins(4, length, rate) && asked.elapsed() < Duration::from_secs(30) {
+                listen(&sound, &mut heard);
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        sound.end_passes();
+        reading.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        // Each click where a pass of the pictures begins: the first pass's, then none while
+        // FFmpeg couldn't be started, then every pass's again.
+        let (clicks, said) = (&heard.clicks, &heard.said);
+        let passes: Vec<u64> =
+            clicks.iter().map(|&at| (0..).find(|&pass| pass_begins(pass, length, rate) >= at).unwrap()).collect();
+        for (&at, &pass) in clicks.iter().zip(&passes) {
+            assert_eq!(at, pass_begins(pass, length, rate), "a click at frame {at}, not where a pass begins");
+        }
+        assert_eq!(passes.first(), Some(&0), "the first pass's sound: {passes:?}");
+        if !back {
+            assert_eq!(passes, [0], "silence after the first pass while FFmpeg can't be started");
+            crate::skipped("FFmpeg couldn't be put in place here: the sound coming back wasn't checked");
+            return;
+        }
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[1].contains("FFmpeg started again for the sound of passes.mkv's next pass"), "{said:?}");
+        let again = passes[1];
+        assert!(again >= 4, "silent passes while FFmpeg couldn't be started: {passes:?}");
+        assert_eq!(
+            passes[1..],
+            (again..again + passes.len() as u64 - 1).collect::<Vec<_>>(),
+            "every pass's click once back"
+        );
+        assert!(passes.len() >= 4, "the sound came back for a few passes: {passes:?}");
     }
 
     #[test]

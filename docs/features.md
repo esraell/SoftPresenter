@@ -1011,8 +1011,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   pictures, the pictures lasting a second or more) is read pass by pass beside it: each pass
   decoded from the start, cut at the pictures' length, a shorter sound followed by silence up to
   it, so each pass of the sound starts where its pictures' pass does (FFmpeg taking the sound
-  round by itself, a 29.97 fps clip's sound came 10 ms earlier every pass); a sound twice as long
-  as the pictures or more, or less than half as long, goes round by itself. Silence played after
+  round by itself, a 29.97 fps clip's sound came 10 ms earlier every pass). When FFmpeg can't be
+  started for a pass, that pass is silent and FFmpeg is tried again (after a quarter of a second,
+  the wait doubling up to 4 s), the log saying so once and again when it starts: the sound comes
+  back at the pass after, still in step. A sound twice as long as the pictures or more, or less
+  than half as long, goes round by itself. Silence played after
   a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
   comes after is skipped, so the sound is back in step with the pictures. A sound decoded from
   its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
