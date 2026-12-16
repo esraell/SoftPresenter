@@ -8804,7 +8804,7 @@ function remoteConnect() {
     // The room phone's own codes: another phone joined (4409), the room was let go at the computer (4410). Only a room phone is sent them.
     if (e.code === 4409 || e.code === 4410) return remoteRoomOut(e.code === 4409 ? 'taken' : 'released');
     if (e.code === 4401) {      // signed out: the device was forgotten, or the password changed
-      if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving ? 'left' : 'out');      // a room phone is told so on its card, not sent to the password
+      if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving || 'out');      // a room phone is told so on its card, not sent to the password; one leaving, as its leave said ('left' or 'kept')
       REMOTE.status = 'off'; return location.replace('/login'); }
     if (e.code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
     REMOTE.status = 'lost'; renderTop();
@@ -8843,7 +8843,7 @@ function remoteRoomOut(why) {
 function remoteRoomLeave(kept) {
   if (REMOTE.leaving) return;
   const said = kept ? 'kept' : 'left';
-  REMOTE.leaving = true; state.roomState = said; phRoomDraw();
+  REMOTE.leaving = said; state.roomState = said; phRoomDraw();
   fetch('/api/logout', { method: 'POST', credentials: 'same-origin', cache: 'no-store' }).then(r => {
     if (!r.ok) throw new Error('not signed out');
     remoteRoomOut(said); const ws = REMOTE.socket; REMOTE.socket = null; if (ws) ws.close();
