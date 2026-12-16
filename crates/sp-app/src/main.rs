@@ -97,6 +97,7 @@ mod renamed;
 mod repaints;
 mod report_request;
 mod reports;
+mod room;
 mod room_screen;
 mod running;
 mod samples;
