@@ -4262,12 +4262,21 @@ impl crate::App {
                 let words: Vec<String> =
                     args.get(2..).unwrap_or_default().iter().filter(|w| *w != "--yes").cloned().collect();
                 let at = crate::control::find_media(self.show.media(), &words.join(" "))?;
-                let name = self.show.media()[at].name.clone();
+                let (name, file) = (self.show.media()[at].name.clone(), self.show.media()[at].path.clone());
                 if !yes {
                     return Err(format!("Deleting {name} from the media bin can't be undone. Add --yes to do it."));
                 }
                 self.with_state(|state| state.media_request = Some(crate::home::MediaRequest::Delete(vec![at])));
                 self.handle_media_request();
+                // One sent from a page goes with its file (`media::UPLOADS`); any other file stays.
+                let sent = crate::media::uploads_folder().is_some_and(|folder| crate::media::is_sent(&file, &folder));
+                if sent && std::fs::symlink_metadata(&file).is_err() {
+                    return Ok(Reply::done(crate::i18n::tf(
+                        "remote.media.deleted_file",
+                        "Deleted {name} from the media bin, and its file from this computer.",
+                        &[("name", &name)],
+                    )));
+                }
                 Ok(Reply::done(format!("Deleted {name} from the media bin (the file stays where it is).")))
             }
             _ => {

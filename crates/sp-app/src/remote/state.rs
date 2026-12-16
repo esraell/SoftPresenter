@@ -493,17 +493,27 @@ impl crate::App {
                 (item.id, item.name.clone(), item.fit, item.looping, video, item.ndi_source().map(str::to_owned))
             })
             .collect();
+        // A picture or video sent from a page is deleted with its item: the page says so first.
+        let uploads = crate::media::uploads_folder();
+        let sent: Vec<bool> = self
+            .show
+            .media()
+            .iter()
+            .map(|item| uploads.as_deref().is_some_and(|folder| crate::media::is_sent(&item.path, folder)))
+            .collect();
         let entries: Vec<Value> = items
             .into_iter()
+            .zip(sent)
             .enumerate()
-            .map(|(at, (id, name, fit, looping, video, input))| {
+            .map(|(at, ((id, name, fit, looping, video, input), sent))| {
                 let poster = input.is_none().then(|| format!("/thumb/{id}/usual/{}.jpg", self.media_look(id)));
                 let input = input.map(|source| {
                     json!({"id": crate::ndi_in::page_id(&source), "name": sp_model::ndi_short_name(&source),
                            "computer": sp_model::ndi_computer(&source)})
                 });
                 json!({"number": at + 1, "id": id, "name": name, "kind": if video { "video" } else { "picture" },
-                       "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster, "input": input})
+                       "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster, "input": input,
+                       "sent": sent})
             })
             .collect();
         // Membership comes from files. The per-file settings only hold exceptions, such as

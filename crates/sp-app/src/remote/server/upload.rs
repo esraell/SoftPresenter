@@ -9,8 +9,8 @@
 //!    asking first, and is never let), the file's name in `X-SP-Name` (percent-encoded UTF-8),
 //!    and its size in `Content-Length`.
 //! 4. A picture or video by its name's ending, from a short list ([`PICTURES`], [`VIDEOS`]: what
-//!    phones and cameras make); at most [`Place::most_bytes`]; leaving at least
-//!    [`Place::keep_free`] on the disk, every file being sent counted.
+//!    phones and cameras make); of any size, as long as it leaves at least [`Place::keep_free`] on
+//!    the disk, every file being sent counted (refused when the free space can't be read).
 //! 5. One file at a time from a device, and [`MOST_AT_ONCE`] in all.
 //! 6. Its first bytes are what its ending says (a JPEG's, a PNG's, an MP4's…): the ending is what
 //!    chooses the reader that opens it.
@@ -47,17 +47,17 @@ use crate::control::Reply;
 use crate::i18n::{t, tf};
 
 const GIB: u64 = 1024 * 1024 * 1024;
-/// The largest file a page may send.
-pub const MOST_BYTES: u64 = 2 * GIB;
-/// What a file sent must leave free on the disk.
+/// What a file sent must leave free on the disk. There is no largest file: a long video is as
+/// welcome as a picture, as long as this much stays free.
 pub const KEEP_FREE: u64 = 2 * GIB;
 /// Files being sent at once, from every device together.
 pub const MOST_AT_ONCE: usize = 2;
 /// How long the next piece of a file may be in coming.
 pub const PIECE_WITHIN: Duration = Duration::from_secs(30);
 /// How long a connection may last once a file starts coming on it (the usual
-/// [`super::LONGEST_CONNECTION`] would cut a large video short).
-pub const LONGEST_SENDING: Duration = Duration::from_secs(60 * 60);
+/// [`super::LONGEST_CONNECTION`] would cut a large video short; this lets one of many GB come
+/// over slow Wi-Fi).
+pub const LONGEST_SENDING: Duration = Duration::from_secs(4 * 60 * 60);
 /// How long the app may take to add the file to the media bin.
 const ADD_WITHIN: Duration = Duration::from_secs(30);
 /// What is gathered before it is written: a megabyte at a time.
@@ -87,7 +87,6 @@ pub struct Place {
     /// Where a file is written while it comes: a folder of the server's own in the data folder,
     /// on the same disk as `media`, so it is moved, not copied.
     pub uploading: PathBuf,
-    pub most_bytes: u64,
     pub keep_free: u64,
     /// The bytes free on the disk of a folder (`None` when that can't be told: no floor then).
     pub free: fn(&Path) -> Option<u64>,
@@ -355,22 +354,6 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
             }),
         );
     };
-    if size > place.most_bytes {
-        return no(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            shared.said(|| {
-                tf(
-                    "remote.upload.too_big",
-                    "{name} is {size}: a file sent from here can be at most {most}.",
-                    &[
-                        ("name", &shown),
-                        ("size", &crate::pack::size_words(size)),
-                        ("most", &crate::pack::size_words(place.most_bytes)),
-                    ],
-                )
-            }),
-        );
-    }
     let busy = |busy: Busy| match busy {
         Busy::This => no(
             StatusCode::CONFLICT,
@@ -391,8 +374,9 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
         Ok(uploads) => uploads.reserved,
         Err(_) => return busy(Busy::Others),
     };
-    // Unknown free space has no floor, as an import's copies have none (`pack::free_space`).
-    let room = free_at(&place).map_or(u64::MAX, |free| free.saturating_sub(reserved));
+    // With no largest file, the floor is all that keeps the disk from filling: free space that
+    // can't be read takes nothing.
+    let room = free_at(&place).map_or(0, |free| free.saturating_sub(reserved));
     if room < size.saturating_add(place.keep_free) {
         return no(
             StatusCode::INSUFFICIENT_STORAGE,

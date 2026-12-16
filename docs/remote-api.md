@@ -453,7 +453,9 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   `audience on|off`, `stage on|off` and the stage layouts; Continuous; and making and editing what
   is shown: songs and their slides, playlists (a playlist deleted, an item taken out), messages,
   props, timers, macros, themes' templates and versions, media playlists, a song taken out of a
-  library.
+  library; and the media bin as the full version has it: pictures and videos sent from the phone,
+  NDI sources added, and items deleted (`media delete`; a file sent from a page goes with its
+  item, so the box's disk is freed).
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
   that." (in the app's language), the words up to the one that makes it the admin's:
   - **settings:** `settings set` (`settings reset` and the language are refused to every page),
@@ -462,7 +464,7 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     display, NDI, DeckLink, format, layers or look, the short `screen SCREEN voxlive on|off`,
     deleting). Connecting and disconnecting a service, and Remote Control itself (`remote …`, the
     room's code among it), are refused to every page;
-  - **deleting what is kept on the box:** `song delete`, `media delete`, `bible remove`, `theme
+  - **deleting what is kept on the box:** `song delete`, `bible remove`, `theme
     delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`
     (`library tidy`, `songbook remove` and `catalog remove` are refused to every page);
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
@@ -792,7 +794,7 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
-"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null}], "playlists": [{"id", "name", "items":
+"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null, "sent": false}], "playlists": [{"id", "name", "items":
 ["<item id>"], "seconds", "off": ["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`.
 A media playlist's `items` array contains its bin item IDs in playlist order, including
 switched-off items. An empty playlist has `items: []`. Its `seconds` is how
@@ -811,6 +813,8 @@ A video input in the bin (an NDI source, or a camera or capture card on the comp
 `"poster": null` and `"input": {"id", "name", "computer"}`: `id` is the input's id as `inputs`
 gives it, `name` its own name without the computer's, `computer` the computer it comes from
 (`""` for one on this computer). No picture of an input is sent.
+`sent` is `true` for a picture or video sent from a page ([below](#pictures-and-videos-from-a-page)),
+whose file is deleted with its item: a page says so before `media delete`.
 
 **`inputs`** — the video inputs on the network that a page may add to the bin:
 `{"ndi": "found|looking|none|failed", "sources": [{"id": "in0f3a…", "source": "STREAM-PC (Camera 1)",
@@ -1037,7 +1041,7 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Connections | 64 at once; 16 from one address |
 | TLS handshake | 10 s |
 | Request headers | 10 s, 16 KB, 64 headers; HTTP/1.1 only |
-| A connection (not a WebSocket) | 2 minutes (one a picture or video is being sent on: an hour, and it closes when the file is in) |
+| A connection (not a WebSocket) | 2 minutes (one a picture or video is being sent on: 4 hours, and it closes when the file is in) |
 | Sign-in and pairing body | 4 KB |
 | Pages (WebSockets) | 16 at once; 4 from one device |
 | A message from a page | 64 KB (more closes the socket) |
@@ -1051,7 +1055,7 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Live preview | 10 a second at most, newest only |
 | Pairing | one open at a time; its code works once, for 2 minutes; five wrong codes close it |
 | Room | one code at a time; it works once, only while nothing is on the audience screens; one room phone, the last to join |
-| Pictures and videos sent | One at a time from a device, two at once in all; 2 GB each; refused when it would leave less than 2 GB free on the disk; 30 s without a byte, then dropped; an hour in all |
+| Pictures and videos sent | One at a time from a device, two at once in all; any size, but refused when it would leave less than 2 GB free on the disk (or the free space can't be read); 30 s without a byte, then dropped; 4 hours in all |
 | Devices remembered | 50, pages, programs and the room phone together; one not seen for 180 days (the room phone: 12 hours) is let in no more, and is forgotten (with its pages closed) when Remote Control is switched on, when anyone signs in and every ten minutes |
 
 ## Pictures and videos from a page
@@ -1074,10 +1078,14 @@ The body is the file as it is (no form), and `X-SP-Name` its name, percent-encod
 dots taken out; it is never a path. The name must end in a picture's or a video's ending
 (`jpg jpeg png gif webp bmp heic heif avif tif tiff`, `mp4 m4v mov webm mkv`), and the file's
 first bytes must be that kind: a PNG named `.jpg`, or a video named as a picture, is refused.
-The file is written to a folder of the app's own beside the library's `Media` folder, then moved
-into `Media` under a name not taken (`Sky 2.jpg` beside `Sky.jpg`; the same bytes already there
-are the file there), then added to the bin. A file not finished, refused or not added is taken
-away; what a stop leaves part way is taken away when Remote Control next starts.
+The file is written to a folder of the app's own in the data folder, then moved into
+`Media/Uploads` in the library under a name not taken (`Sky 2.jpg` beside `Sky.jpg`; the same
+bytes already there are the file there), then added to the bin. Only files sent from pages are
+kept in `Media/Uploads`, so they are the bin's alone: `media delete` of one (from a page, the
+window or `sp`) deletes its file too, unless another bin item still shows it. A file not
+finished, refused or not added is taken away; what a stop leaves part way is taken away when
+Remote Control next starts. There is no largest file: one of any size is taken while 2 GB stay
+free on the disk, counting the files under way.
 
 `POST /api/media/upload?check` with `X-SP-Size: <bytes>` and the file's first 64 bytes as the
 body asks everything but the sending: a page asks first, so a file that would be refused is
@@ -1094,12 +1102,11 @@ Answers, each `{"ok", "text"}` in the app's language, as a command's reply:
 | `408` | 30 seconds without a byte |
 | `409` | This device is sending a file already |
 | `411` | No size, or an empty file |
-| `413` | More than 2 GB |
 | `415` | Not `application/octet-stream`, not a picture's or video's name, or not what its name says |
 | `422` | The app couldn't add it (it is taken away) |
 | `429` | Two files are coming from other devices |
 | `503` | No library folder on this computer |
-| `507` | Less than 2 GB would be left free, or it couldn't be written |
+| `507` | Less than 2 GB would be left free (or the free space can't be read), or it couldn't be written |
 
 ## The security model
 
@@ -1128,7 +1135,7 @@ nothing).
 | DNS rebinding | `Host` must be the address the connection came in on |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
 | Reading or writing the computer's files through the page | No path from a request is ever served; commands that name files or folders are refused for pages by their words, and again where each would open a file, whatever words got there (a title or name is then all words; the disk is never looked at for a page); pictures are found by id. The one file a page writes is a picture or video it sends ([above](#pictures-and-videos-from-a-page)): only into the library's Media folder, under the last part of its name made safe and numbered when taken (never a path, never written over), its ending one of a short list and its first bytes that kind |
-| Filling the computer's disk, or a file that isn't what it says, sent from a page | Only Control and Room may send; 2 GB a file, one at a time per device and two in all, refused when less than 2 GB would stay free (files under way counted); a file cut short, refused or not added is taken away, and what a stop left part way when Remote Control starts again. A file whose first bytes match its ending can still be a damaged one: it is read by the same readers as a file dropped on the window |
+| Filling the computer's disk, or a file that isn't what it says, sent from a page | Only Control and Room may send; one at a time per device and two in all, of any size, refused when less than 2 GB would stay free (files under way counted) or the free space can't be read; a file cut short, refused or not added is taken away, and what a stop left part way when Remote Control starts again; deleting a file's item from the bin deletes the file. A file whose first bytes match its ending can still be a damaged one: it is read by the same readers as a file dropped on the window |
 | Reaching the computer's own web services | Pages can't put web pages on slides; and no web page on a slide (a page's, or a song pack's) can redirect, post or frame its way to plain http on this computer, only one opened at such an address itself (a test's) |
 | Sending the screens to anyone on the network | Pages can't turn on NDI output |
 | The computer's folders and user name | Absolute paths in replies and state are cut to file names; VoxLive's key is shown to pages only as `vxk_…`, and its screens without their ids (`voxlive screens`: a screen's live display address may be made of its id); Canva's switch-off steps (which name home folder places) aren't sent |

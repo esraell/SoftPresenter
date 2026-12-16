@@ -9347,9 +9347,16 @@ impl App {
                 items.sort_unstable();
                 items.dedup();
                 let mut media_changed = false;
+                let uploads = media::uploads_folder();
+                let mut sent = Vec::new();
                 for index in items.into_iter().rev() {
                     if let Some(item) = self.show.media().get(index) {
                         applog::event("media", &format!("deleted {} from the bin", item.path.display()));
+                        if uploads.as_deref().is_some_and(|folder| media::is_sent(&item.path, folder))
+                            && !self.followed_items.contains(&item.id)
+                        {
+                            sent.push(item.path.clone());
+                        }
                     }
                     media_changed |= self.remove_bin_item(index);
                 }
@@ -9357,6 +9364,20 @@ impl App {
                     self.refresh_output();
                 }
                 self.save_media_list();
+                // A picture or video sent from a page is the bin's own (`media::UPLOADS`): its file
+                // goes with it, so a box run from a phone doesn't fill up. Not while another item
+                // still shows it, and never through a link. A file anywhere else stays.
+                for path in sent {
+                    if self.show.media().iter().any(|item| item.path == path)
+                        || !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+                    {
+                        continue;
+                    }
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => applog::event("media", &format!("deleted {}, sent from a page", path.display())),
+                        Err(e) => applog::problem("media", &format!("could not delete {}: {e}", path.display())),
+                    }
+                }
                 if let Some(running) = self.running.as_mut() {
                     running.home_window.request_redraw();
                 }

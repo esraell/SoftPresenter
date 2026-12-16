@@ -2420,6 +2420,18 @@ mod uploads {
         Some(3000)
     }
 
+    /// A disk whose free space can't be read.
+    fn unknown(_: &Path) -> Option<u64> {
+        None
+    }
+
+    /// An MP4's first 64 bytes.
+    fn ftyp_mp4() -> Vec<u8> {
+        let mut head = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2".to_vec();
+        head.resize(64, 0);
+        head
+    }
+
     /// A PNG's first bytes, then `size` bytes in all, made different by `mark`.
     fn png(size: usize, mark: u8) -> Vec<u8> {
         let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
@@ -2464,13 +2476,12 @@ mod uploads {
     }
 
     impl Test {
-        /// Takes files into the test's own folders: at most `most` bytes, leaving `keep_free`.
-        fn take_files(&self, most: u64, keep_free: u64, free: fn(&Path) -> Option<u64>) -> Folders {
+        /// Takes files into the test's own folders, leaving `keep_free` on a disk with `free`.
+        fn take_files(&self, keep_free: u64, free: fn(&Path) -> Option<u64>) -> Folders {
             let folders = Folders { media: self.folder.join("Media"), uploading: self.folder.join(".uploading") };
             self.shared.set_upload_place(Some(upload::Place {
                 media: folders.media.clone(),
                 uploading: folders.uploading.clone(),
-                most_bytes: most,
                 keep_free,
                 free,
             }));
@@ -2558,7 +2569,7 @@ mod uploads {
     #[test]
     fn a_picture_sent_from_a_page_is_written_moved_into_media_and_added() {
         let test = start_test("upload-added");
-        let folders = test.take_files(1024 * 1024, 0, plenty);
+        let folders = test.take_files(0, plenty);
         let token = test.token();
         let answer = test.upload(Some(&token), "Sky.png", &png(3000, 1));
         assert_eq!(answer.status, 200, "{}", answer.text());
@@ -2590,7 +2601,7 @@ mod uploads {
     #[test]
     fn a_file_larger_than_what_is_gathered_at_once_comes_whole_and_in_order() {
         let test = start_test("upload-large");
-        let folders = test.take_files(8 * 1024 * 1024, 0, plenty);
+        let folders = test.take_files(0, plenty);
         let token = test.token();
         // A PNG's head, then 2.5 MB that differ from place to place, so a piece written twice,
         // left out or out of order shows.
@@ -2607,7 +2618,7 @@ mod uploads {
     #[test]
     fn only_a_device_that_runs_the_show_from_this_page_may_send_a_file() {
         let test = start_test("upload-who");
-        let folders = test.take_files(1024 * 1024, 0, plenty);
+        let folders = test.take_files(0, plenty);
         // No device.
         let answer = test.upload(None, "Sky.png", &png(300, 1));
         assert_eq!(answer.status, 401, "{}", answer.text());
@@ -2656,13 +2667,10 @@ mod uploads {
     }
 
     #[test]
-    fn too_big_the_wrong_kind_and_too_little_room_are_refused_and_leave_nothing() {
+    fn the_wrong_kind_and_too_little_room_are_refused_and_leave_nothing() {
         let test = start_test("upload-limits");
-        let folders = test.take_files(1000, 0, plenty);
+        let folders = test.take_files(0, plenty);
         let token = test.token();
-        let answer = test.upload(Some(&token), "Big.png", &png(1001, 1));
-        assert_eq!(answer.status, 413, "{}", answer.text());
-        assert_eq!(said(&answer)["text"], "Big.png is 1 MB: a file sent from here can be at most 1 MB.");
         // Neither a picture nor a video, by its name.
         for name in ["notes.txt", "song.pro", "show.exe", "Sky", "Sky.png.exe", ".png", "Sky.svg", "Sky.psd"] {
             let answer = test.upload(Some(&token), name, &png(300, 1));
@@ -2684,7 +2692,7 @@ mod uploads {
         assert_eq!(folders.in_media(), ["Sky.jpg"]);
         // Leaving less than the floor: 3000 free, 2000 to keep, 1500 asked.
         let test = start_test("upload-floor");
-        let folders = test.take_files(1024 * 1024, 2000, nearly_full);
+        let folders = test.take_files(2000, nearly_full);
         let token = test.token();
         let answer = test.upload(Some(&token), "Sky.png", &png(1500, 1));
         assert_eq!(answer.status, 507, "{}", answer.text());
@@ -2701,7 +2709,7 @@ mod uploads {
     #[test]
     fn a_name_with_folders_dots_or_hidden_characters_is_kept_as_its_last_part() {
         let test = start_test("upload-names");
-        let folders = test.take_files(1024 * 1024, 0, plenty);
+        let folders = test.take_files(0, plenty);
         let token = test.token();
         let sent = [
             ("../../Escape.png", "Escape.png"),
@@ -2728,7 +2736,7 @@ mod uploads {
     #[test]
     fn one_file_at_a_time_from_a_device_and_two_in_all() {
         let test = start_test("upload-one-at-a-time");
-        let folders = test.take_files(1024 * 1024, 0, plenty);
+        let folders = test.take_files(0, plenty);
         let first = test.token();
         let second = test.token();
         let third = test.token();
@@ -2769,11 +2777,34 @@ mod uploads {
     #[test]
     fn a_check_says_what_a_send_would_and_writes_nothing() {
         let test = start_test("upload-check");
-        let folders = test.take_files(1000, 0, plenty);
+        let folders = test.take_files(0, plenty);
         let token = test.token();
         let answer = test.upload_check(&token, "Sky.png", 900, &png(64, 1));
         assert_eq!((answer.status, said(&answer)["ok"].clone()), (200, serde_json::json!(true)), "{}", answer.text());
-        assert_eq!(test.upload_check(&token, "Sky.png", 5000, &png(64, 1)).status, 413);
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        // No largest file: 60 GB is taken on a disk with 100 GB free and 2 GB to keep, 99 GB isn't.
+        let test = start_test("upload-check-size");
+        let folders = test.take_files(2 * GIB, plenty);
+        let token = test.token();
+        assert_eq!(test.upload_check(&token, "Long.mp4", 60 * GIB, &ftyp_mp4()).status, 200);
+        let answer = test.upload_check(&token, "Long.mp4", 99 * GIB, &ftyp_mp4());
+        assert_eq!(answer.status, 507, "{}", answer.text());
+        assert_eq!(
+            said(&answer)["text"],
+            "There isn't room for Long.mp4 on this computer: it would leave less than 2.0 GB free."
+        );
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        // Free space that can't be read takes nothing.
+        let test = start_test("upload-check-unknown");
+        let folders = test.take_files(2 * GIB, unknown);
+        let token = test.token();
+        assert_eq!(test.upload_check(&token, "Sky.png", 900, &png(64, 1)).status, 507);
+        assert_eq!(test.upload(Some(&token), "Sky.png", &png(900, 1)).status, 507);
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        let test = start_test("upload-check-more");
+        let folders = test.take_files(0, nearly_full);
+        let token = test.token();
+        assert_eq!(test.upload_check(&token, "Sky.png", 5000, &png(64, 1)).status, 507);
         assert_eq!(test.upload_check(&token, "Sky.jpg", 900, &png(64, 1)).status, 415);
         assert_eq!(test.upload_check(&token, "Sky.txt", 900, &png(64, 1)).status, 415);
         assert_eq!(test.upload_check(&token, "Sky.png", 0, &png(64, 1)).status, 411);
@@ -2788,7 +2819,7 @@ mod uploads {
         std::fs::create_dir_all(&uploading).expect("made");
         std::fs::write(uploading.join("up-0123.png"), b"part").expect("written");
         std::fs::write(uploading.join("keep.txt"), b"not ours").expect("written");
-        test.take_files(1000, 0, plenty);
+        test.take_files(0, plenty);
         assert_eq!(names_in(&uploading), ["keep.txt"]);
     }
 }

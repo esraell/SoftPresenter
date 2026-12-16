@@ -565,12 +565,12 @@ impl Remote {
             }
         }
         let shared = server::Shared::new(store, Box::new(bridge()))?;
-        // Pictures and videos sent from pages go into the library's Media folder, each written
-        // first in a folder of the server's own beside it (on the same disk, so it is moved).
+        // Pictures and videos sent from pages go into a folder of their own in the library's
+        // Media folder (`media::UPLOADS`), each written first in a folder of the server's own in
+        // the data folder (on the same disk, so it is moved).
         shared.set_upload_place(crate::bible_store::data_dir().map(|data| server::upload::Place {
-            media: data.join("Media"),
+            media: data.join("Media").join(crate::media::UPLOADS),
             uploading: data.join(".uploading"),
-            most_bytes: server::upload::MOST_BYTES,
             keep_free: server::upload::KEEP_FREE,
             free: crate::pack::free_space,
         }));

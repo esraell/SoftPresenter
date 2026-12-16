@@ -402,8 +402,12 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         ("screen", _) => Some(1),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
-        ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
-        | ("bible", "remove") => Some(2),
+        // So is a media bin item: the room adds pictures, videos and NDI sources as the full
+        // version does, and takes them out again (one sent to the box goes with its file, so the
+        // box's disk is freed).
+        ("song" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete") | ("bible", "remove") => {
+            Some(2)
+        }
         _ => None,
     }
 }
@@ -1673,6 +1677,7 @@ mod tests {
         "media show 2",
         "media input sources",
         "media input add STREAM-PC (Camera 1)",
+        "media delete 2 --yes",
         "media next",
         "media-playlist play Walk-in",
         "video pause",
@@ -1781,7 +1786,6 @@ mod tests {
         "song delete X --yes",
         "SONG DELETE X --yes",
         "song --library Hymns delete X --yes",
-        "media delete 2 --yes",
         "bible remove KJV --yes",
         "theme delete Christmas --yes",
         "library delete Hymns",
@@ -1840,7 +1844,7 @@ mod tests {
         ("libraries", &[]),
         ("library", &["delete"]),
         ("playlist", &[]),
-        ("media", &["delete"]),
+        ("media", &[]),
         ("media-playlist", &[]),
         ("voxlive", &["look"]),
         ("canva", &["divider"]),

@@ -8159,6 +8159,38 @@ mod remote {
             })
         }
 
+        /// A POST of bytes (a file sent from the page), its body in the same write as its head, and
+        /// the answer read even when it comes before the body is read.
+        pub fn post_bytes(&self, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
+            self.runtime.block_on(async {
+                let mut stream = self.connect().await.expect("a TLS connection to the copy");
+                let mut request = format!(
+                    "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+                    self.host(),
+                    body.len()
+                )
+                .into_bytes();
+                for (name, value) in headers {
+                    request.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+                }
+                request.extend_from_slice(b"\r\n");
+                request.extend_from_slice(body);
+                let _ = stream.write_all(&request).await;
+                let _ = stream.flush().await;
+                let mut bytes = Vec::new();
+                let _ = tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut bytes)).await;
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                let mut lines = head.lines();
+                let status = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok());
+                let headers = lines
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+                    .collect();
+                Answer { status: status.unwrap_or(0), headers, body: body.to_owned() }
+            })
+        }
+
         /// The page's WebSocket, with its device's cookie.
         pub fn socket(&self, token: &str) -> WebSocketStream<TlsStream<TcpStream>> {
             self.runtime.block_on(async {
@@ -8247,6 +8279,67 @@ mod remote {
             answer["token"].as_str().expect("a token").to_owned()
         }
     }
+}
+
+/// A picture sent from a page (`POST /api/media/upload`) is kept in the library's `Media/Uploads`
+/// and added to the bin by the app itself; deleting it from the bin deletes that file, and a
+/// file of the computer's own stays where it is.
+#[test]
+fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
+    const PASSWORD: &str = "a password for this test";
+    let Some(run) = Run::new("remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files") else { return };
+    let (mine, sent) = (run.file("Mine.png"), run.file("Sent.png"));
+    write_png(&mine, [30, 90, 200]);
+    write_png(&sent, [200, 40, 40]);
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &mine.to_string_lossy()]);
+    let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
+    assert!(set.ok, "{}", set.text);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let login = serde_json::json!({ "password": PASSWORD }).to_string();
+    let right = page.http("POST", "/api/login", &[("Origin", &origin), ("Content-Type", "application/json")], &login);
+    assert_eq!(right.status, 200, "{}", right.body);
+    let token = right
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let cookie = format!("{}={token}", remote::COOKIE);
+    let bytes = std::fs::read(&sent).expect("the picture");
+    let size = bytes.len().to_string();
+    let headers = [
+        ("Origin", origin.as_str()),
+        ("Cookie", cookie.as_str()),
+        ("Content-Type", "application/octet-stream"),
+        ("X-SP-Name", "Sent.png"),
+    ];
+    // Asked first, as the page asks, then sent.
+    let mut asking = headers.to_vec();
+    asking.push(("X-SP-Size", size.as_str()));
+    let asked = page.post_bytes("/api/media/upload?check", &asking, &bytes[..bytes.len().min(64)]);
+    assert_eq!(asked.status, 200, "{}", asked.body);
+    let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+    assert_eq!(added.status, 200, "{}", added.body);
+    let answer: Value = serde_json::from_str(&added.body).expect("JSON");
+    assert_eq!(answer["text"], "Added Sent.png to the media bin.", "{answer}");
+    let kept = run.data.join("Media").join("Uploads").join("Sent.png");
+    assert_eq!(std::fs::read(&kept).expect("kept in Media/Uploads"), bytes);
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Mine.png", "Sent.png"]));
+    // Deleted from the bin: the file sent goes with it, and the reply says so.
+    let deleted = copy.ok(&["media", "delete", "Sent.png", "--yes"]);
+    assert_eq!(deleted.text, "Deleted Sent.png from the media bin, and its file from this computer.");
+    assert!(!kept.exists(), "the file sent is deleted with its item");
+    // A file of the computer's own stays where it is.
+    let deleted = copy.ok(&["media", "delete", "Mine.png", "--yes"]);
+    assert_eq!(deleted.text, "Deleted Mine.png from the media bin (the file stays where it is).");
+    assert!(mine.is_file(), "the computer's own file stays");
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!([]));
 }
 
 #[test]

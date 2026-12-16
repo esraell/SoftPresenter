@@ -4001,9 +4001,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   how much has gone, and lands in the media bin as a file dropped on the window does. It works on
   any computer with Remote Control on, a room's box among them, from a page signed in with the
   password or the room's phone (not a program paired for buttons). One file at a time from a
-  device, up to 2 GB each, and never so much that less than 2 GB stays free; a file whose first
-  bytes aren't the kind its name says is refused, and the refusal says why in the app's language
-  before the file is sent. Files go into the library's Media folder, under a name not taken.
+  device, of any size as long as 2 GB stay free on the disk; a file whose first bytes aren't the
+  kind its name says is refused, and the refusal says why in the app's language before the file
+  is sent. Files go into the library's Media folder, in `Uploads`, under a name not taken; that
+  folder holds only files sent from pages, and deleting one's item from the media bin (from the
+  page, the room's phone, the window or `sp`) deletes the file too, so a box run from a phone
+  doesn't fill up. A file anywhere else stays where it is when its item is deleted.
 - **NDI sources from the phone.** Add Video Input on the page lists the NDI sources on the
   network, by name, and adds the one chosen to the media bin, as the window's list does. A
   camera or capture card on the computer is added at the computer.

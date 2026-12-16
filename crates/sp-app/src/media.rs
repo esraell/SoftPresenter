@@ -752,6 +752,23 @@ fn extension(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
+/// The folder in the library's Media folder that pictures and videos sent from a page (Remote
+/// Control) are kept in. Only they are: nothing else the app brings in goes there (song packs,
+/// bundles, imported presentations and the samples put theirs in Media itself, where slides and
+/// themes may name them), so a file there is the media bin's alone, and deleting its item from
+/// the bin deletes the file (see `MediaRequest::Delete`).
+pub const UPLOADS: &str = "Uploads";
+
+/// Where pictures and videos sent from a page are kept ([`UPLOADS`]), if there is a library.
+pub fn uploads_folder() -> Option<PathBuf> {
+    crate::bible_store::data_dir().map(|data| data.join("Media").join(UPLOADS))
+}
+
+/// Whether a bin item's file is one sent from a page: right in `uploads` ([`uploads_folder`]).
+pub fn is_sent(path: &Path, uploads: &Path) -> bool {
+    path.parent() == Some(uploads)
+}
+
 /// True for a file whose name says it is a picture or a video, so it belongs in the media bin
 /// and is not a song.
 pub fn is_media(path: &Path) -> bool {
