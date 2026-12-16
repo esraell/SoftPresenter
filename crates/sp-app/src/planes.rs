@@ -60,7 +60,13 @@ pub(crate) struct VideoRooms {
     buffers: Vec<sp_kms::VideoBuffer>,
     /// How many bytes each holds.
     len: usize,
+    /// The card, for the pictures of its own H.264 decoder (rooms from [`DECODED`]).
+    card: sp_kms::Card,
 }
+
+/// Rooms numbered from here are pictures of the computer's own H.264 decoder: its buffer
+/// `number - DECODED` among the card's decoder buffers (see [`Decoders`]).
+const DECODED: usize = 1 << 16;
 
 static VIDEO: OnceLock<Option<VideoRooms>> = OnceLock::new();
 
@@ -96,7 +102,63 @@ impl VideoRooms {
     /// What a screen is told of the room of a number to show its picture: which buffer it is,
     /// and where the screen says that it shows it.
     pub(crate) fn shown(&self, number: usize) -> Option<(sp_kms::VideoBuffer, &Arc<sp_kms::plan::Shown>)> {
+        if let Some(slot) = number.checked_sub(DECODED) {
+            return Some((self.card.chip_buffer(slot)?, self.card.chip_shown()));
+        }
         Some((*self.buffers.get(number)?, self.shelf.shown()))
+    }
+}
+
+/// The computer's own H.264 decoder (a Raspberry Pi 4's), for the videos whose pictures a
+/// display shows from its own memory: each picture is decoded into a buffer the display shows
+/// as it is (`sp_video::decode_on_chip_with`).
+struct Decoders(sp_kms::Card);
+
+impl sp_video::ChipDecoders for Decoders {
+    fn open(&self, size: (u32, u32)) -> std::io::Result<Box<dyn sp_video::ChipDecoder>> {
+        Ok(Box::new(Decoder(sp_kms::ChipDecoder::open(&self.0, size)?)))
+    }
+}
+
+struct Decoder(sp_kms::ChipDecoder);
+
+impl sp_video::ChipDecoder for Decoder {
+    fn feed(&mut self, unit: &[u8], micros: i64) -> std::io::Result<bool> {
+        self.0.feed(unit, micros)
+    }
+    fn finish(&mut self) -> std::io::Result<()> {
+        self.0.finish()
+    }
+    fn wait(&mut self, most: std::time::Duration) -> std::io::Result<()> {
+        self.0.wait(most)
+    }
+    fn picture(&mut self) -> std::io::Result<Option<sp_video::ChipPicture>> {
+        let Some(picture) = self.0.picture()? else { return Ok(None) };
+        let (micros, layout) = (picture.micros, picture.layout);
+        Ok(Some(sp_video::ChipPicture {
+            room: Box::new(DecodedRoom(picture)),
+            micros,
+            width: layout.size.0,
+            height: layout.size.1,
+            chroma_at: layout.chroma_at,
+        }))
+    }
+    fn ended(&self) -> bool {
+        self.0.ended()
+    }
+}
+
+struct DecodedRoom(sp_kms::ChipPicture);
+
+impl sp_video::LentRoom for DecodedRoom {
+    fn bytes(&self) -> &[u8] {
+        self.0.bytes()
+    }
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        self.0.bytes_mut()
+    }
+    fn number(&self) -> usize {
+        DECODED + self.0.slot()
     }
 }
 
@@ -182,7 +244,7 @@ impl Planes {
                         (len * VIDEO_ROOMS) >> 20
                     ),
                 );
-                Some(VideoRooms { shelf: sp_kms::plan::Shelf::new(boxed), buffers, len })
+                Some(VideoRooms { shelf: sp_kms::plan::Shelf::new(boxed), buffers, len, card: self.card.clone() })
             }
             Err(e) => {
                 applog::event(
@@ -194,6 +256,20 @@ impl Planes {
         });
         if let Some(rooms) = video_rooms() {
             sp_video::lend_planes_from(Arc::new(rooms));
+            if let Some(path) = sp_kms::chip_decoder_path() {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    sp_video::decode_on_chip_with(Arc::new(Decoders(rooms.card.clone())));
+                    applog::event(
+                        "screens",
+                        &format!(
+                            "H.264 videos are decoded by the computer's own decoder ({}) straight into the \
+                             display's memory where they can be",
+                            path.display()
+                        ),
+                    );
+                });
+            }
         }
     }
 

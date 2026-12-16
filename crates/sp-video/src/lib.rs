@@ -45,6 +45,11 @@ pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info,
 mod room;
 pub use room::{Lender, LentRoom, lend_planes_from};
 
+mod chip;
+pub use chip::{ChipDecoder, ChipDecoders, ChipPicture, decode_on_chip_with};
+
+mod flv;
+
 mod live;
 pub use live::{LiveFrames, set_shown_after, shown_after, stamp_instant};
 

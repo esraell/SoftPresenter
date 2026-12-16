@@ -89,6 +89,9 @@ pub(crate) struct Room {
     plain: Vec<u8>,
     /// Lent memory in place of `plain`, and how much of it the picture takes.
     lent: Option<(Box<dyn LentRoom>, usize)>,
+    /// The lent memory is a decoder's picture ([`crate::ChipPicture`]): it goes back to its
+    /// decoder, not to the lender, and is never read into.
+    decoded: bool,
 }
 
 impl Room {
@@ -96,7 +99,7 @@ impl Room {
     /// whatever was read into it last.
     pub(crate) fn of(len: usize) -> Room {
         let kept = SPARE.lock().unwrap_or_else(PoisonError::into_inner).take(len);
-        Room { plain: kept.unwrap_or_else(|| vec![0u8; len]), lent: None }
+        Room { plain: kept.unwrap_or_else(|| vec![0u8; len]), lent: None, decoded: false }
     }
 
     /// A room for a picture's planes: lent, where planes are read into lent rooms and one is
@@ -104,7 +107,7 @@ impl Room {
     pub(crate) fn for_planes(len: usize) -> Room {
         let lent = LENDER.get().and_then(|lender| lender.lend(len)).filter(|room| room.bytes().len() >= len);
         match lent {
-            Some(room) => Room { plain: Vec::new(), lent: Some((room, len)) },
+            Some(room) => Room { plain: Vec::new(), lent: Some((room, len)), decoded: false },
             None => Room::of(len),
         }
     }
@@ -114,7 +117,19 @@ impl Room {
     pub(crate) fn lent_only(len: usize) -> Result<Option<Room>, ()> {
         let lender = LENDER.get().ok_or(())?;
         let lent = lender.lend(len).filter(|room| room.bytes().len() >= len);
-        Ok(lent.map(|room| Room { plain: Vec::new(), lent: Some((room, len)) }))
+        Ok(lent.map(|room| Room { plain: Vec::new(), lent: Some((room, len)), decoded: false }))
+    }
+
+    /// A decoder's picture (`len` bytes of its room), as a room: let go, it goes back to the
+    /// decoder.
+    pub(crate) fn decoded(room: Box<dyn LentRoom>, len: usize) -> Room {
+        let len = len.min(room.bytes().len());
+        Room { plain: Vec::new(), lent: Some((room, len)), decoded: true }
+    }
+
+    /// Whether this is a decoder's picture, which is never read into.
+    pub(crate) fn is_decoded(&self) -> bool {
+        self.decoded
     }
 
     /// Which of the lender's rooms this is, if it is lent.
@@ -152,7 +167,7 @@ impl DerefMut for Room {
 
 impl Drop for Room {
     fn drop(&mut self) {
-        if let (Some((room, _)), Some(lender)) = (self.lent.take(), LENDER.get()) {
+        if let (Some((room, _)), Some(lender)) = (self.lent.take().filter(|_| !self.decoded), LENDER.get()) {
             lender.take_back(room);
         }
         let room = std::mem::take(&mut self.plain);
