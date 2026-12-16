@@ -82,10 +82,13 @@ under Settings › About › What's new. In short:
   bin, and an announcements layer that loops by itself, passing over the items you turn off and
   showing each picture for its own time. One whose file can't be reached stays in
   the bin, marked Missing, with Locate… to find it. Video the Mac plays goes to the screens
-  without being copied. A web page,
-  an NDI source or an AirPlay screen goes on a slide as a box that fills it, behind the words.
+  without being copied. A web page
+  (on the Mac, on Windows with WebView2 and on Linux with WebKitGTK), an NDI source or an AirPlay
+  screen goes on a slide as a box that fills it, behind the words.
   Add Video Input, at the end of the media bin, shows every NDI source on the network with its
-  live picture; one added goes behind the words like a video, with its sound, and while it is on
+  live picture, and on the Mac and Windows the cameras and capture cards on this computer. One
+  added goes behind the words like a video, an NDI source with its sound (a camera's sound isn't
+  brought in yet), and while it is on
   screen the preview has a sound meter and its stats. Under the preview, a playing video has play/pause, its time left and Sound;
   CONTROLS opens the rest: what happens at its end, jumps, how loud videos play, and where it
   starts and ends.
@@ -96,7 +99,7 @@ under Settings › About › What's new. In short:
   stand where the audience screens would be black, so Clear All comes back to it; keyed and
   stage screens never show it. A DeckLink output that isn't going out says why and what to do,
   and a notice says when NDI goes over Wi-Fi.
-- **Remote Control.** Run the show from a computer or tablet on the church's network: switched
+- **Remote Control.** Run the show from a phone, tablet or computer on the church's network: switched
   on in Settings, the app serves a page over HTTPS behind a password
   ([docs/remote-api.md](docs/remote-api.md)). A program, such as a button panel's, can pair with
   a one-time code from `sp remote pair` and then only runs the show.
@@ -371,7 +374,10 @@ The code is a Rust workspace:
     crates/sp-ndi      NDI output and input
     crates/sp-decklink DeckLink output (a small C++ bridge to Blackmagic's driver)
     crates/sp-video    videos (macOS's AVFoundation, then FFmpeg), system picture formats, and
-                       web pages drawn off-screen (macOS's web view)
+                       web pages drawn off-screen (macOS's web view, WebView2 on Windows,
+                       WebKitGTK on Linux)
+    crates/sp-capture  cameras and capture cards (AVFoundation on the Mac, Media Foundation on
+                       Windows)
     crates/sp-wayland  files dragged onto the window on a Linux Wayland desktop
     crates/sp-app      the app and its windows
     crates/sp-mirror   softpresenter-mirror, a separate program that receives an iPhone, iPad or
