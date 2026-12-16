@@ -72,7 +72,7 @@ pub(super) async fn link(State(shared): State<Arc<Shared>>, request: Request) ->
     let device = match (&gate.main, &gate.device) {
         (Some((id, _)), _) => id.clone(),
         (None, Some((id, _, _))) => id.clone(),
-        (None, None) => return plain(StatusCode::UNAUTHORIZED, &host, "Attach this box to a main desk first."),
+        (None, None) => return plain(StatusCode::UNAUTHORIZED, &host, "Attach this box to a main computer first."),
     };
     if !origin_allowed(&parts, &host) {
         return plain(StatusCode::FORBIDDEN, &host, "Not from this box's address.");
@@ -84,7 +84,11 @@ pub(super) async fn link(State(shared): State<Arc<Shared>>, request: Request) ->
         connects.entry(device).or_insert_with(|| Bucket::new(CONNECTS_A_MINUTE / 60.0, 10.0)).take()
     });
     if !may_connect {
-        return plain(StatusCode::TOO_MANY_REQUESTS, &host, "This main desk has connected too often; wait a minute.");
+        return plain(
+            StatusCode::TOO_MANY_REQUESTS,
+            &host,
+            "This main computer has connected too often; wait a minute.",
+        );
     }
     let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(upgrade) => upgrade,
@@ -100,7 +104,9 @@ pub(super) async fn link(State(shared): State<Arc<Shared>>, request: Request) ->
         .on_upgrade(move |mut socket| async move {
             match main {
                 Some((device, name)) => follow(shared, socket, device, name, ip).await,
-                None => close_with(&mut socket, close::NOT_MAIN, "This device isn't a main desk attached here.").await,
+                None => {
+                    close_with(&mut socket, close::NOT_MAIN, "This device isn't a main computer attached here.").await
+                }
             }
         });
     finish(response, &host)
@@ -126,7 +132,7 @@ impl Drop for Gone {
                 follow.disconnect();
             }
             self.shared.backend.room_changed();
-            self.shared.backend.log("The main desk's link closed.");
+            self.shared.backend.log("The main computer's link closed.");
         }
     }
 }
@@ -164,7 +170,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
     // Listed first, then looked at: a main forgotten from here on is closed by the forget's own
     // sign-out; one forgotten since its connection was let in is caught now.
     if !shared.remembered(&device) {
-        close_with(&mut socket, close::SIGNED_OUT, "This main desk was forgotten at the box.").await;
+        close_with(&mut socket, close::SIGNED_OUT, "This main computer was forgotten at the box.").await;
         return;
     }
     let mut closing = shared.closing.subscribe();
@@ -180,7 +186,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
     let (main_id, main_name, epoch) = match RoomMsg::parse(&hello) {
         Ok((RoomMsg::Hello { protocol, main_id, main_name, epoch, .. }, _)) => {
             if protocol != wire::PROTOCOL {
-                let why = format!("This box speaks room protocol {}, the main desk {protocol}.", wire::PROTOCOL);
+                let why = format!("This box speaks room protocol {}, the main computer {protocol}.", wire::PROTOCOL);
                 let _ = say(&mut socket, text(&RoomMsg::Refused { why: why.clone() })).await;
                 close_with(&mut socket, close::PROTOCOL, &why).await;
                 return;
@@ -216,7 +222,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
         });
     }
     shared.backend.room_changed();
-    shared.backend.log(&format!("The main desk {main_name} ({name}, {ip}) connected."));
+    shared.backend.log(&format!("The main computer {main_name} ({name}, {ip}) connected."));
     let mut states = Bucket::new(STATES_A_SECOND, STATES_A_SECOND);
     let mut heard = Instant::now();
     let mut beat = tokio::time::interval(BEAT_EVERY);
@@ -227,8 +233,8 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
             _ = kick.notify.notified() => {
                 let code = kick.code.load(Ordering::Acquire);
                 let reason = match code {
-                    close::SIGNED_OUT => "This main desk was forgotten at the box.",
-                    _ => "Another link from the main desk took this one's place.",
+                    close::SIGNED_OUT => "This main computer was forgotten at the box.",
+                    _ => "Another link from the main computer took this one's place.",
                 };
                 close_with(&mut socket, code, reason).await;
                 break;
@@ -251,7 +257,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                 };
                 let text_in = text_in.as_str();
                 if text_in.len() > MOST_TEXT_BYTES {
-                    shared.backend.log(&format!("The main desk sent a message of {} bytes; the link is closed.", text_in.len()));
+                    shared.backend.log(&format!("The main computer sent a message of {} bytes; the link is closed.", text_in.len()));
                     close_with(&mut socket, close::TOO_MUCH, "A message over 1 MiB.").await;
                     break;
                 }
@@ -262,7 +268,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                         match took {
                             Ok(_) => None,
                             Err(why) => {
-                                shared.backend.log(&format!("A theme from the main desk was refused: {why}"));
+                                shared.backend.log(&format!("A theme from the main computer was refused: {why}"));
                                 close_with(&mut socket, close::TOO_MUCH, "A theme document the box can't take.").await;
                                 break;
                             }
@@ -270,7 +276,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                     }
                     Ok((RoomMsg::State(state), skipped)) => {
                         if !states.take() {
-                            shared.backend.log("The main desk sent more than 50 states a second; the link is closed.");
+                            shared.backend.log("The main computer sent more than 50 states a second; the link is closed.");
                             close_with(&mut socket, close::TOO_MUCH, "More than 50 states a second.").await;
                             break;
                         }
@@ -291,14 +297,14 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                             follow.detached();
                         }
                         shared.backend.room_changed();
-                        shared.backend.log(&format!("The main desk {main_name} detached itself."));
+                        shared.backend.log(&format!("The main computer {main_name} detached itself."));
                         close_with(&mut socket, 1000, "Detached.").await;
                         break;
                     }
                     // Nothing else is the main's to send; passed over, as a newer main's may be.
                     Ok(_) => None,
                     Err(why) => {
-                        shared.backend.log(&format!("A message from the main desk was refused: {why}"));
+                        shared.backend.log(&format!("A message from the main computer was refused: {why}"));
                         close_with(&mut socket, close::TOO_MUCH, "A message the box can't read.").await;
                         break;
                     }

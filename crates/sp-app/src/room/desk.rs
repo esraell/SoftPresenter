@@ -86,7 +86,7 @@ impl crate::App {
                         } else {
                             tf(
                                 "room.detach.away",
-                                "Detached from {name}. The box wasn't connected: forget this computer at the box too (sp remote devices).",
+                                "Detached from {name}. The box wasn't connected: forget this computer at the box too (sp remote forget ID, with the ID sp remote lists).",
                                 &[("name", &room.name)],
                             )
                         };

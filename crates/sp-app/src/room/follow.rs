@@ -234,7 +234,7 @@ impl crate::App {
             output.send_followed(OutputMsg::Announcement(None));
             output.send_followed(OutputMsg::Backdrop(None));
             let name = shared.follow.lock().ok().and_then(|follow| follow.main.as_ref().map(|main| main.name.clone()));
-            crate::applog::event("room", &format!("Following the main desk {}.", name.unwrap_or_default()));
+            crate::applog::event("room", &format!("Following the main computer {}.", name.unwrap_or_default()));
         }
         output.send_followed(OutputMsg::Show(frame));
         output.send_followed(OutputMsg::Overlay(overlay));

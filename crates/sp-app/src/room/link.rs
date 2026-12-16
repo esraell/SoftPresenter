@@ -202,7 +202,7 @@ fn read_kept() -> Kept {
 }
 
 fn write_kept(kept: &Kept) -> Result<(), String> {
-    let folder = folder().ok_or_else(|| "No data folder.".to_owned())?;
+    let folder = folder().ok_or_else(|| crate::i18n::t("room.link.no_folder", "No data folder.").to_owned())?;
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(kept).map_err(|e| e.to_string())?;
     crate::remote::auth::write_private(&folder, KEPT_FILE, text.as_bytes())
@@ -281,7 +281,13 @@ impl Address {
     /// `192.168.1.50:443`, `[fe80::1]:4316`, `fellowship.local` (port 443).
     pub fn parse(text: &str) -> Result<Address, String> {
         let text = text.trim();
-        let bad = || format!("Not an address with a port: {text} (as 192.168.1.50:443)");
+        let bad = || {
+            crate::i18n::tf(
+                "room.link.bad_address",
+                "Not an address with a port: {text} (as 192.168.1.50:443)",
+                &[("text", text)],
+            )
+        };
         let (host, port) = if let Some(rest) = text.strip_prefix('[') {
             let (host, after) = rest.split_once(']').ok_or_else(bad)?;
             let port = match after.strip_prefix(':') {
@@ -336,7 +342,11 @@ pub fn fingerprint_of(cert: &CertificateDer<'_>) -> Option<String> {
 pub fn typed_check(typed: &str) -> Result<String, String> {
     let figures: String = typed.chars().filter(|c| !matches!(c, '-' | ' ')).collect();
     if figures.len() != 16 || !figures.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("A key check is 16 figures, as 3FA2-0B1C-9D4E-77AA: {typed}"));
+        return Err(crate::i18n::tf(
+            "room.link.bad_check",
+            "A key check is 16 figures, as 3FA2-0B1C-9D4E-77AA: {typed}",
+            &[("typed", typed)],
+        ));
     }
     Ok(crate::remote::key_check(&figures))
 }
@@ -418,7 +428,19 @@ impl ServerCertVerifier for Pinned {
 
 /// A TLS connection to a box whose key passed the pin; `Err` says why not. No byte of ours has
 /// been written on it yet but the handshake's own.
-async fn connect_pinned(address: &Address, rule: PinRule) -> Result<TlsStream<TcpStream>, String> {
+/// Why a pinned connection wasn't made: in words, and whether the box showed another key.
+struct Unpinned {
+    problem: String,
+    other_key: bool,
+}
+
+impl From<String> for Unpinned {
+    fn from(problem: String) -> Unpinned {
+        Unpinned { problem, other_key: false }
+    }
+}
+
+async fn connect_pinned(address: &Address, rule: PinRule) -> Result<TlsStream<TcpStream>, Unpinned> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let pinned = Arc::new(Pinned { rule, provider: provider.clone(), seen: Mutex::new(None) });
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
@@ -432,18 +454,43 @@ async fn connect_pinned(address: &Address, rule: PinRule) -> Result<TlsStream<Tc
     config.enable_sni = false;
     let tcp = tokio::time::timeout(CONNECT_WITHIN, TcpStream::connect((address.host.as_str(), address.port)))
         .await
-        .map_err(|_| format!("{address} didn't answer."))?
-        .map_err(|e| format!("Can't reach {address}: {e}"))?;
+        .map_err(|_| {
+            crate::i18n::tf("room.link.no_answer", "{address} didn't answer.", &[("address", &address.to_string())])
+        })?
+        .map_err(|e| {
+            crate::i18n::tf(
+                "room.link.unreachable",
+                "Can't reach {address}: {problem}",
+                &[("address", &address.to_string()), ("problem", &e.to_string())],
+            )
+        })?;
     let _ = tcp.set_nodelay(true);
-    let name = ServerName::try_from(address.host.clone()).map_err(|_| format!("Not an address: {address}"))?;
+    let name = ServerName::try_from(address.host.clone()).map_err(|_| {
+        crate::i18n::tf("room.link.not_address", "Not an address: {address}", &[("address", &address.to_string())])
+    })?;
     let connected = tokio::time::timeout(CONNECT_WITHIN, TlsConnector::from(Arc::new(config)).connect(name, tcp)).await;
     match connected {
         Ok(Ok(tls)) => Ok(tls),
         Ok(Err(error)) => Err(match pinned.seen() {
-            Some((_, true)) => format!("The box at {address} showed another key; nothing was sent to it."),
-            _ => format!("No secure connection to {address}: {error}"),
+            Some((_, true)) => Unpinned {
+                problem: crate::i18n::tf(
+                    "room.link.other_key",
+                    "The box at {address} showed another key; nothing was sent to it.",
+                    &[("address", &address.to_string())],
+                ),
+                other_key: true,
+            },
+            _ => Unpinned::from(crate::i18n::tf(
+                "room.link.no_secure",
+                "No secure connection to {address}: {problem}",
+                &[("address", &address.to_string()), ("problem", &error.to_string())],
+            )),
         }),
-        Err(_) => Err(format!("{address} didn't finish the secure connection.")),
+        Err(_) => Err(Unpinned::from(crate::i18n::tf(
+            "room.link.secure_slow",
+            "{address} didn't finish the secure connection.",
+            &[("address", &address.to_string())],
+        ))),
     }
 }
 
@@ -524,8 +571,14 @@ impl Pipe {
         }
         match tokio::time::timeout(WRITE_WITHIN, write_all(tls, &out)).await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(format!("The connection to the box broke: {e}")),
-            Err(_) => Err("The box took too long to take what was sent.".to_owned()),
+            Ok(Err(e)) => Err(crate::i18n::tf(
+                "room.link.broke",
+                "The connection to the box broke: {problem}",
+                &[("problem", &e.to_string())],
+            )),
+            Err(_) => {
+                Err(crate::i18n::t("room.link.slow_take", "The box took too long to take what was sent.").to_owned())
+            }
         }
     }
 
@@ -533,12 +586,16 @@ impl Pipe {
     async fn fill(&self, tls: &mut TlsStream<TcpStream>) -> Result<(), String> {
         let mut came = Vec::new();
         match read_some(tls, &mut came).await {
-            Ok(0) => Err("The box closed the connection.".to_owned()),
+            Ok(0) => Err(crate::i18n::t("room.link.closed", "The box closed the connection.").to_owned()),
             Ok(_) => {
                 self.came(&came);
                 Ok(())
             }
-            Err(e) => Err(format!("The connection to the box broke: {e}")),
+            Err(e) => Err(crate::i18n::tf(
+                "room.link.broke",
+                "The connection to the box broke: {problem}",
+                &[("problem", &e.to_string())],
+            )),
         }
     }
 }
@@ -559,12 +616,28 @@ enum Ended {
 fn ended_by(code: u16, reason: &str, welcomed: bool) -> Ended {
     use crate::remote::server::close;
     match code {
-        close::SIGNED_OUT | close::NOT_MAIN => {
-            Ended::GiveUp("The box has forgotten this main desk: attach it again.".to_owned())
-        }
-        close::PROTOCOL => Ended::GiveUp(format!("The box and this main desk speak different versions: {reason}")),
-        close::TOO_MUCH => Ended::GiveUp(format!("The box refused what was sent (a fault in SoftPresenter): {reason}")),
-        _ => Ended::Again { problem: format!("The box closed the link ({code}): {reason}"), welcomed },
+        close::SIGNED_OUT | close::NOT_MAIN => Ended::GiveUp(
+            crate::i18n::t("room.link.forgotten", "The box has forgotten this main computer: attach it again.")
+                .to_owned(),
+        ),
+        close::PROTOCOL => Ended::GiveUp(crate::i18n::tf(
+            "room.link.versions",
+            "The box and this main computer speak different versions: {reason}",
+            &[("reason", reason)],
+        )),
+        close::TOO_MUCH => Ended::GiveUp(crate::i18n::tf(
+            "room.link.refused_sent",
+            "The box refused what was sent (a fault in SoftPresenter): {reason}",
+            &[("reason", reason)],
+        )),
+        _ => Ended::Again {
+            problem: crate::i18n::tf(
+                "room.link.closed_code",
+                "The box closed the link ({code}): {reason}",
+                &[("code", &code.to_string()), ("reason", reason)],
+            ),
+            welcomed,
+        },
     }
 }
 
@@ -587,20 +660,34 @@ fn take_messages(ws: &mut WebSocket<Pipe>) -> Result<Taken, String> {
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
                 return Ok((messages, Some((1006, String::new()))));
             }
-            Err(e) => return Err(format!("The box's link went wrong: {e}")),
+            Err(e) => {
+                return Err(crate::i18n::tf(
+                    "room.link.wrong",
+                    "The box's link went wrong: {problem}",
+                    &[("problem", &e.to_string())],
+                ));
+            }
         }
     }
     // Pongs to the box's pings go out with what is sent next.
     match ws.flush() {
         Ok(()) => {}
         Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
-        Err(e) => return Err(format!("The box's link went wrong: {e}")),
+        Err(e) => {
+            return Err(crate::i18n::tf(
+                "room.link.wrong",
+                "The box's link went wrong: {problem}",
+                &[("problem", &e.to_string())],
+            ));
+        }
     }
     Ok((messages, None))
 }
 
 fn put(ws: &mut WebSocket<Pipe>, message: Message) -> Result<(), String> {
-    ws.send(message).map_err(|e| format!("The box's link went wrong: {e}"))
+    ws.send(message).map_err(|e| {
+        crate::i18n::tf("room.link.wrong", "The box's link went wrong: {problem}", &[("problem", &e.to_string())])
+    })
 }
 
 /// One connection to a box, from the TCP connection to its end.
@@ -618,13 +705,17 @@ async fn connect_once(
     };
     let mut tls = match connect_pinned(&address, PinRule::Whole(room.fingerprint.clone())).await {
         Ok(tls) => tls,
-        Err(problem) => return Ended::Again { problem, welcomed: false },
+        Err(refused) => return Ended::Again { problem: refused.problem, welcomed: false },
     };
     let again = |problem: String| Ended::Again { problem, welcomed: false };
     // The WebSocket's own handshake, through the pipe.
     let url = format!("wss://{}/api/room", address.authority());
     let Ok(mut request) = url.as_str().into_client_request() else {
-        return Ended::GiveUp(format!("Not an address: {address}"));
+        return Ended::GiveUp(crate::i18n::tf(
+            "room.link.not_address",
+            "Not an address: {address}",
+            &[("address", &address.to_string())],
+        ));
     };
     let headers = request.headers_mut();
     let origin = format!("https://{}", address.authority());
@@ -634,7 +725,11 @@ async fn connect_once(
             headers.insert("Origin", origin);
             headers.insert("Cookie", cookie);
         }
-        _ => return Ended::GiveUp("The kept token can't be sent.".to_owned()),
+        _ => {
+            return Ended::GiveUp(
+                crate::i18n::t("room.link.token_unsendable", "The kept token can't be sent.").to_owned(),
+            );
+        }
     }
     let pipe = Pipe::default();
     let config =
@@ -651,17 +746,37 @@ async fn connect_once(
                 match tokio::time::timeout_at(until.into(), pipe.fill(&mut tls)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(problem)) => return again(problem),
-                    Err(_) => return again("The box didn't open the link in time.".to_owned()),
+                    Err(_) => {
+                        return again(
+                            crate::i18n::t("room.link.open_slow", "The box didn't open the link in time.").to_owned(),
+                        );
+                    }
                 }
                 attempt = mid.handshake();
             }
             Err(HandshakeError::Failure(tungstenite::Error::Http(response))) => {
                 return match response.status().as_u16() {
-                    401 => Ended::GiveUp("The box has forgotten this main desk: attach it again.".to_owned()),
-                    status => again(format!("The box refused the link ({status}).")),
+                    401 => Ended::GiveUp(
+                        crate::i18n::t(
+                            "room.link.forgotten",
+                            "The box has forgotten this main computer: attach it again.",
+                        )
+                        .to_owned(),
+                    ),
+                    status => again(crate::i18n::tf(
+                        "room.link.refused_link",
+                        "The box refused the link ({status}).",
+                        &[("status", &status.to_string())],
+                    )),
                 };
             }
-            Err(HandshakeError::Failure(e)) => return again(format!("The box didn't open the link: {e}")),
+            Err(HandshakeError::Failure(e)) => {
+                return again(crate::i18n::tf(
+                    "room.link.not_opened",
+                    "The box didn't open the link: {problem}",
+                    &[("problem", &e.to_string())],
+                ));
+            }
         }
     };
     // Hello, then the box's welcome.
@@ -684,7 +799,11 @@ async fn connect_once(
         match tokio::time::timeout_at(until.into(), pipe.fill(&mut tls)).await {
             Ok(Ok(())) => {}
             Ok(Err(problem)) => return again(problem),
-            Err(_) => return again("The box didn't say welcome in time.".to_owned()),
+            Err(_) => {
+                return again(
+                    crate::i18n::t("room.link.welcome_slow", "The box didn't say welcome in time.").to_owned(),
+                );
+            }
         }
         let (messages, closed) = match take_messages(&mut ws) {
             Ok(taken) => taken,
@@ -696,7 +815,8 @@ async fn connect_once(
                 Ok((RoomMsg::Welcome { room: name, box_id, applied, .. }, _)) => {
                     if let Ok(mut status) = status.lock() {
                         status.connected = true;
-                        status.room = Some(name);
+                        // Shown and kept: cleaned as any name another device gives itself.
+                        status.room = Some(crate::remote::auth::program_name(&name));
                         status.applied = applied;
                         status.problem = None;
                     }
@@ -802,7 +922,7 @@ async fn connect_once(
                     let doc = serde_json::to_string(&newest.doc.message()).unwrap_or_default();
                     if doc.len() > MOST_TEXT_BYTES {
                         if let Ok(mut status) = status.lock() {
-                            status.problem = Some("The theme is over 1 MiB; the room draws the built-in theme.".to_owned());
+                            status.problem = Some(crate::i18n::t("room.link.theme_big", "The theme is over 1 MiB; the room draws the built-in theme.").to_owned());
                         }
                     } else if let Err(problem) = put(&mut ws, Message::text(doc)) {
                         return welcomed(problem);
@@ -811,7 +931,7 @@ async fn connect_once(
                 }
                 if newest.text.len() > MOST_TEXT_BYTES {
                     if let Ok(mut status) = status.lock() {
-                        status.problem = Some("What is on screen is over 1 MiB as the room is sent it; it wasn't sent.".to_owned());
+                        status.problem = Some(crate::i18n::t("room.link.screen_big", "What is on screen is over 1 MiB as the room is sent it; it wasn't sent.").to_owned());
                     }
                     continue;
                 }
@@ -830,10 +950,10 @@ async fn connect_once(
             }
             _ = beat.tick() => {
                 if heard.elapsed() > SILENT_FOR {
-                    return welcomed("Nothing heard from the box for too long.".to_owned());
+                    return welcomed(crate::i18n::t("room.link.silent", "Nothing heard from the box for too long.").to_owned());
                 }
                 if put(&mut ws, Message::Ping(Vec::new().into())).is_err() || pipe.send(&mut tls).await.is_err() {
-                    return welcomed("The connection to the box broke.".to_owned());
+                    return welcomed(crate::i18n::t("room.link.broke_plain", "The connection to the box broke.").to_owned());
                 }
             }
         }
@@ -917,14 +1037,15 @@ pub struct Attached {
 /// Attaches to a box (`sp room attach`), off the main thread: connects with the key check as the
 /// pin, and only then sends the code. `name` is this main's, as the box will list it.
 pub async fn attach(address: Address, code: String, check: String, name: String) -> Result<Attached, String> {
-    let mut tls = connect_pinned(&address, PinRule::Check(check)).await.map_err(|problem| {
-        if problem.contains("another key") {
-            format!("The key check doesn't match the box at {address}: check the figures on the box's screen. Nothing was sent.")
+    let mut tls = connect_pinned(&address, PinRule::Check(check)).await.map_err(|refused| {
+        if refused.other_key {
+            crate::i18n::tf("room.link.key_mismatch", "The key check doesn't match the box at {address}: check the figures on the box's screen. Nothing was sent.", &[("address", &address.to_string())])
         } else {
-            problem
+            refused.problem
         }
     })?;
-    let fingerprint = fingerprint_on(&tls).ok_or_else(|| "The box's key can't be read.".to_owned())?;
+    let fingerprint = fingerprint_on(&tls)
+        .ok_or_else(|| crate::i18n::t("room.link.key_unread", "The box's key can't be read.").to_owned())?;
     let body = serde_json::json!({ "code": code, "name": name }).to_string();
     let authority = address.authority();
     let request = format!(
@@ -933,37 +1054,59 @@ pub async fn attach(address: Address, code: String, check: String, name: String)
     );
     tokio::time::timeout(WRITE_WITHIN, write_all(&mut tls, request.as_bytes()))
         .await
-        .map_err(|_| format!("{address} took too long."))?
-        .map_err(|e| format!("The connection to {address} broke: {e}"))?;
+        .map_err(|_| {
+            crate::i18n::tf("room.link.too_long", "{address} took too long.", &[("address", &address.to_string())])
+        })?
+        .map_err(|e| {
+            crate::i18n::tf(
+                "room.link.broke_at",
+                "The connection to {address} broke: {problem}",
+                &[("address", &address.to_string()), ("problem", &e.to_string())],
+            )
+        })?;
     let mut answer = Vec::new();
     let read = async {
         loop {
             match read_some(&mut tls, &mut answer).await {
                 Ok(0) => return Ok(()),
-                Ok(_) if answer.len() > 64 * 1024 => return Err("The box's answer is too long.".to_owned()),
+                Ok(_) if answer.len() > 64 * 1024 => {
+                    return Err(crate::i18n::t("room.link.answer_long", "The box's answer is too long.").to_owned());
+                }
                 Ok(_) => {}
                 // A box that closes without TLS's own goodbye has still said all it will.
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-                Err(e) => return Err(format!("The connection to {address} broke: {e}")),
+                Err(e) => {
+                    return Err(crate::i18n::tf(
+                        "room.link.broke_at",
+                        "The connection to {address} broke: {problem}",
+                        &[("address", &address.to_string()), ("problem", &e.to_string())],
+                    ));
+                }
             }
         }
     };
-    tokio::time::timeout(ANSWER_WITHIN, read).await.map_err(|_| format!("{address} didn't answer in time."))??;
+    tokio::time::timeout(ANSWER_WITHIN, read).await.map_err(|_| {
+        crate::i18n::tf(
+            "room.link.answer_slow",
+            "{address} didn't answer in time.",
+            &[("address", &address.to_string())],
+        )
+    })??;
     let text = String::from_utf8_lossy(&answer);
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let status: u16 = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0);
     let said: serde_json::Value = serde_json::from_str(body.trim()).unwrap_or_default();
     if status != 200 || said["ok"] != serde_json::Value::Bool(true) {
         let words = said["text"].as_str().map(str::to_owned).unwrap_or_else(|| body.trim().chars().take(200).collect());
-        return Err(format!("The box refused: {words}"));
+        return Err(crate::i18n::tf("room.link.refused", "The box refused: {words}", &[("words", &words)]));
     }
     let token = said["token"].as_str().filter(|token| !token.is_empty() && token.len() <= 128);
     let device = said["device"]["id"].as_str();
     let (Some(token), Some(device)) = (token, device) else {
-        return Err("The box's answer had no token.".to_owned());
+        return Err(crate::i18n::t("room.link.no_token", "The box's answer had no token.").to_owned());
     };
     if said["device"]["role"].as_str() != Some("main") {
-        return Err("The box paired this computer, but not as a main desk: open the attach with `sp remote pair --main` on the box.".to_owned());
+        return Err(crate::i18n::t("room.link.not_main", "The box paired this computer, but not as a main computer: open the attach with `sp remote pair --main` on the box.").to_owned());
     }
     Ok(Attached {
         room: Room {
@@ -1055,8 +1198,20 @@ impl Rooms {
 
     fn link(&mut self, room: Room) -> Result<(), String> {
         let token = crate::secrets::read(SERVICE, &room.box_id.to_string())
-            .map_err(|e| format!("The token for {} can't be read: {}", room.name, e.words()))?
-            .ok_or_else(|| format!("No token is kept for {}: attach it again.", room.name))?;
+            .map_err(|e| {
+                crate::i18n::tf(
+                    "room.link.token_unread",
+                    "The token for {name} can't be read: {problem}",
+                    &[("name", &room.name), ("problem", &e.words())],
+                )
+            })?
+            .ok_or_else(|| {
+                crate::i18n::tf(
+                    "room.link.no_token_kept",
+                    "No token is kept for {name}: attach it again.",
+                    &[("name", &room.name)],
+                )
+            })?;
         let me = self.me()?;
         let tee = self.tee()?;
         self.links.retain(|link| link.room.box_id != room.box_id);
