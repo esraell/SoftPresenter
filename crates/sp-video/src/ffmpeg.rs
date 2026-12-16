@@ -1321,6 +1321,12 @@ struct Sound {
 /// next pass is there in time.
 const PASS_LEAD: Duration = Duration::from_secs(2);
 
+/// The most samples of a looping video's sound pass kept from its first pass to be played again
+/// for every pass after it (see [`Sound::read_passes`]), in place of an FFmpeg started for each
+/// pass: 2 MiB, a pass of up to 5.4 s at 48,000 frames a second in stereo. Each pass's FFmpeg
+/// decodes the same sound (the same command each time), so playing the first again is exact.
+const REPLAYED_PASS_MOST: usize = 1 << 19;
+
 /// How long after FFmpeg couldn't be started for a looping video's next sound pass it is tried
 /// again (see [`Sound::start_next`]), the wait doubling at each failure up to
 /// [`PASS_RETRY_MOST`].
@@ -1435,7 +1441,9 @@ impl Sound {
     /// Reads a looping video's sound pass by pass, each pass exactly as long as a pass of its
     /// pictures (`length` seconds, which FFmpeg takes round by itself): FFmpeg decodes each pass
     /// from the start, cut at that length (`first` is the first pass's), and a sound shorter
-    /// than that is followed by silence up to it. The next pass's FFmpeg is started
+    /// than that is followed by silence up to it. A short pass's sound (see
+    /// [`REPLAYED_PASS_MOST`]) is kept from the first pass and played again for each pass after
+    /// it, with no FFmpeg started for them. For a longer one, the next pass's FFmpeg is started
     /// [`PASS_LEAD`] before this one's sound is all read. One that can't be started (no file
     /// handles left, a virus scanner holding FFmpeg's program) is tried again while the pass
     /// plays on, and its pass is silent: the loop's sound comes back at the pass after the one
@@ -1448,18 +1456,40 @@ impl Sound {
         let (mut pass, mut pushed) = (0u64, 0u64);
         let mut starts = PassStarts::default();
         let lead = (PASS_LEAD.as_secs_f64() * f64::from(self.rate)) as u64;
+        // The first pass's sound, while it is kept to be played again; and whether it is.
+        let longest = pass_begins(1, length, self.rate) + 1;
+        let most = usize::try_from(longest).map_or(usize::MAX, |frames| frames.saturating_mul(channels));
+        let mut kept = (most <= REPLAYED_PASS_MOST).then(Vec::new);
+        let mut replaying = false;
         loop {
             let ends = pass_begins(pass + 1, length, self.rate);
             let mut decoded = 0u64;
-            if let Some(mut reading) = out.take() {
+            if let Some(sound) = kept.as_ref().filter(|_| replaying) {
+                let frames = ((sound.len() / channels) as u64).min(ends - pushed);
+                for chunk in sound[..frames as usize * channels].chunks(4096 * channels) {
+                    if !self.push(chunk) {
+                        return;
+                    }
+                }
+                (pushed, decoded) = (pushed + frames, frames);
+            } else if let Some(mut reading) = out.take() {
+                let mut broke = false;
                 while pushed < ends {
-                    if ends - pushed <= lead {
+                    if kept.is_none() && ends - pushed <= lead {
                         self.start_next(&mut next, &mut starts, (ffmpeg, path, length));
                     }
                     samples.clear();
                     match reading.read(&mut samples) {
-                        Ok(0) | Err(_) => break,
+                        Ok(0) => break,
+                        Err(_) => {
+                            broke = true;
+                            break;
+                        }
                         Ok(_) => {}
+                    }
+                    if let Some(sound) = kept.as_mut() {
+                        let room = most.saturating_sub(sound.len());
+                        sound.extend_from_slice(&samples[..samples.len().min(room)]);
                     }
                     let frames = (samples.len() / channels) as u64;
                     decoded += frames;
@@ -1472,11 +1502,20 @@ impl Sound {
                 // The rest of a sound longer than its pictures is cut: the pass's FFmpeg is ended.
                 drop(reading);
                 self.end_pass();
+                // A first pass FFmpeg gave no sound for, or whose reading failed, isn't played
+                // again: each pass after it gets its own FFmpeg. One whose FFmpeg died part way
+                // reads like a short sound and is played again: its exit status isn't looked at.
+                if broke || decoded == 0 {
+                    kept = None;
+                }
+                replaying = kept.is_some();
             }
             let silent = ends - pushed;
             let silence = vec![0.0f32; 4096 * channels];
             while pushed < ends {
-                self.start_next(&mut next, &mut starts, (ffmpeg, path, length));
+                if !replaying {
+                    self.start_next(&mut next, &mut starts, (ffmpeg, path, length));
+                }
                 let frames = (ends - pushed).min(4096);
                 if !self.push(&silence[..frames as usize * channels]) {
                     return;
@@ -1486,10 +1525,11 @@ impl Sound {
             if tracing() {
                 let seconds = |frames: u64| frames as f64 / f64::from(self.rate);
                 trace(format!(
-                    "sync sound pass {pass}: FFmpeg gave {:.4}s of its {:.4}s ({:.4}s of silence after it)",
+                    "sync sound pass {pass}: FFmpeg gave {:.4}s of its {:.4}s ({:.4}s of silence after it){}",
                     seconds(decoded),
                     seconds(ends - pass_begins(pass, length, self.rate)),
-                    seconds(silent)
+                    seconds(silent),
+                    if replaying && pass > 0 { ", the first pass's kept sound played again" } else { "" }
                 ));
             }
             pass += 1;
@@ -5274,7 +5314,8 @@ mod tests {
     /// each pass of the sound is at the start of each pass of the pictures, with the sound
     /// shorter than the pictures (followed by silence) and longer (cut). 30 pictures at 29.97 a
     /// second last 1.001 s; FFmpeg taking the sound round by itself put the clicks 1.000 s and
-    /// 1.030 s apart.
+    /// 1.030 s apart. A pass this short is played again from the first pass's sound, with no
+    /// FFmpeg started for the passes after it.
     #[test]
     fn a_looping_videos_sound_read_pass_by_pass_keeps_to_its_pictures_passes() {
         let Some(ffmpeg) = tool("ffmpeg") else {
@@ -5321,10 +5362,12 @@ mod tests {
                 drop(waiting);
                 std::thread::sleep(Duration::from_millis(1));
             }
+            let running = sound.passes.lock().unwrap().len();
             stop.store(true, Ordering::Relaxed);
             sound.end_passes();
             reading.join().unwrap();
             assert!(heard.len() >= wanted, "{sound_seconds} s of sound: {} of {wanted} samples came", heard.len());
+            assert_eq!(running, 0, "{sound_seconds} s of sound: no FFmpeg for the passes after the first");
             let clicks: Vec<u64> = (0..wanted / 2)
                 .filter(|&frame| heard[frame * 2] > 0.5 && (frame == 0 || heard[frame * 2 - 2] <= 0.5))
                 .map(|frame| frame as u64)
@@ -5339,6 +5382,8 @@ mod tests {
     /// there yet) is silent, not the end of the loop's sound: the passes go on, the log is told
     /// once, FFmpeg is tried again, and once it starts (the program put in place) the sound comes
     /// back with each click still where its pictures' pass begins, and the log is told that too.
+    /// Its passes are 6 s, too long to be played again from the first (see
+    /// [`REPLAYED_PASS_MOST`]).
     #[test]
     fn a_looping_videos_sound_comes_back_when_ffmpeg_cant_be_started_for_a_pass() {
         let Some(ffmpeg) = tool("ffmpeg") else {
@@ -5350,8 +5395,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("passes.mkv");
         let made = quiet(&ffmpeg)
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30000/1001:d=1.001"])
-            .args(["-f", "lavfi", "-i", "aevalsrc=if(lt(t\\,0.002)\\,0.9\\,0):s=48000:d=1.0"])
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30000/1001:d=6.006"])
+            .args(["-f", "lavfi", "-i", "aevalsrc=if(lt(t\\,0.002)\\,0.9\\,0):s=48000:d=6.0"])
             .args(["-c:v", "ffv1", "-c:a", "flac"])
             .arg(&path)
             .status();
@@ -5364,6 +5409,10 @@ mod tests {
         }
         let length = probe(&path).expect("ffprobe reads it").pictures.expect("its pictures' length");
         let rate = 48_000u32;
+        assert!(
+            pass_begins(1, length, rate) as usize * 2 > REPLAYED_PASS_MOST,
+            "{length} s passes aren't played again"
+        );
         let later = dir.join(if cfg!(windows) { "later.exe" } else { "later" });
         let stop = Arc::new(AtomicBool::new(false));
         let sound =
