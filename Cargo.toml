@@ -25,7 +25,7 @@ sp-wayland = { path = "crates/sp-wayland" }
 ureq = "3.6"
 sha2 = "0.10"
 # Graphics crates change their APIs between releases: pinned exactly.
-vello = "=0.12.0"
+vello = "=0.12.1"
 parley = "=0.13.0"
 winit = "=0.30.13"
 egui = { version = "=0.37.0", features = ["default_fonts"] }
