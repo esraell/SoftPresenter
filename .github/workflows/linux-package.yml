@@ -7,9 +7,9 @@ name: Linux package
 # the repository goes with it and nothing of it is left; and kept as the run's artifact. It
 # publishes nothing itself.
 #
-# The package adds apt's source for SoftPresenter's repository (scripts/linux-deb-apt.sh), so a
-# release's package is built only while that repository answers, signed with its key: one that
-# went out before would make every apt update on the computers that installed it fail.
+# The package adds apt's source for SoftPresenter's repository (scripts/linux-deb-apt.sh). The
+# build doesn't need that repository; that it is live before a release goes out is a release
+# step (AGENTS.md, Releases).
 #
 # The release workflow (release.yml) runs it for a pushed tag v0.9.0-dev.18, with that version
 # and the tagged commit, and puts the .deb in the draft release. Run it by hand (Actions ›
@@ -75,21 +75,6 @@ jobs:
           app=${version:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
           echo "APP_VERSION=$app" >>"$GITHUB_ENV"
           echo "Building SoftPresenter $app"
-      # The repository the package's apt source names: its InRelease, signed with the key the
-      # package carries (packaging/linux/softpresenter.gpg). A release's package (a version
-      # given) stops here without it; a package only to try is built, with a warning.
-      - name: The apt repository the package points to
-        run: |
-          address=$(scripts/linux-deb-apt.sh --address)
-          if curl -fsSL --retry 3 -o "$RUNNER_TEMP/InRelease" "$address/dists/stable/InRelease" &&
-            gpgv --homedir "$RUNNER_TEMP" --keyring "$PWD/packaging/linux/softpresenter.gpg" "$RUNNER_TEMP/InRelease"; then
-            echo "$address answers, signed with the repository's key"
-          elif [ -n "$SOFTPRESENTER_RELEASE_VERSION" ]; then
-            echo "::error title=No apt repository::$address has no InRelease signed with packaging/linux/softpresenter.gpg; a package that adds its source would make apt update fail on every computer that installs it (AGENTS.md, Releases)"
-            exit 1
-          else
-            echo "::warning title=No apt repository::$address has no InRelease signed with the repository's key yet; this package is only for trying"
-          fi
       # To build: a C compiler, nasm (FFmpeg's assembly), zlib and bzip2 (FFmpeg), libva and
       # libdrm (FFmpeg's VA-API decoder; NVIDIA's headers are fetched by build-ffmpeg.sh), the
       # libraries the app is built against (sound, fonts, the window system's headers), and

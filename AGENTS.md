@@ -489,6 +489,8 @@ matter most:
   `build` reads each package's name, version and architecture from the package itself, and won't
   replace a version already in the repository. `upload` sends the packages and the indexes by
   their hashes first and `InRelease` last, then checks the live repository against `REPO`;
-  `scripts/apt-repo.sh live REPO` checks it again later. The Linux package workflow won't build a
-  release's package until the repository answers with an `InRelease` signed by the key, because a
-  package whose source led nowhere would make every apt update fail.
+  `scripts/apt-repo.sh live REPO` checks it again later. Building the .deb doesn't need the
+  repository; publishing a release does. Before the first release whose .deb adds the source,
+  the repository must be live, even with no packages yet (`build REPO` with no .debs, then
+  `upload`), and `scripts/apt-repo.sh live REPO` must pass: a source that leads nowhere makes
+  every apt update fail on the computers that installed the .deb.

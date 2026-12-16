@@ -82,8 +82,7 @@ done
 if grep -qiE '^Enabled:' "$sources"; then fail "$sources is turned off"; fi
 cmp -s /usr/share/keyrings/softpresenter.gpg "$here/packaging/linux/softpresenter.gpg" ||
     fail "/usr/share/keyrings/softpresenter.gpg isn't the repository's key (packaging/linux/softpresenter.gpg)"
-apt-get indextargets --no-release-info --format '$(SITE)' 2>/dev/null | grep -qxF "$address" ||
-    fail "apt doesn't read $sources as a source"
+state=$("$here/scripts/linux-deb-apt.sh" --state) || fail "apt doesn't read $sources as a source (--state: $state)"
 ok "apt has the repository's source ($address), with its key"
 "$lib/ffmpeg" -hide_banner -version | head -1 | grep -q '^ffmpeg version' || fail "the package's ffmpeg doesn't run here"
 if "$lib/ffmpeg" -hide_banner -buildconf | grep -qE 'enable-(gpl|nonfree)'; then fail "the package's FFmpeg isn't LGPL"; fi
