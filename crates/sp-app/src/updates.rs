@@ -30,6 +30,10 @@ use serde::Deserialize;
 use crate::i18n::{t, tf};
 use crate::quick_help::Hint;
 
+// The install step every updater shares (a development build's uses it too).
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod install;
+
 /// A development build's own version ("0.9.0-dev.15"), set when it is built (an empty one counts
 /// as none).
 pub const DEV_VERSION: Option<&str> = match option_env!("SOFTPRESENTER_DEV_VERSION") {

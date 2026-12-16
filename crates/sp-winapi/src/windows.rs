@@ -8,6 +8,8 @@ pub use recycle::to_recycle_bin;
 mod stats;
 pub use stats::{process_start, process_stats};
 
+pub mod trust;
+
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Devices::Display::{
@@ -806,6 +808,24 @@ pub fn keep_display_on(reason: &str) -> Result<DisplayKeptOn, String> {
     // SAFETY: as above; a computer kept awake as well is asked for on the same request.
     let system = unsafe { PowerSetRequest(request, PowerRequestSystemRequired) } != 0;
     Ok(DisplayKeptOn { request, system })
+}
+
+/// Waits up to `timeout_ms` for the process with this number to end: true once it has (or if
+/// it is already gone), false if it is still running when the time is up.
+pub fn wait_for_process(pid: u32, timeout_ms: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: OpenProcess takes plain values and answers null when the process is gone or may
+    // not be opened.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return true;
+    }
+    // SAFETY: the handle was just opened and stays valid until it is closed below.
+    let waited = unsafe { WaitForSingleObject(handle, timeout_ms) };
+    // SAFETY: the handle is ours, and closed once.
+    unsafe { CloseHandle(handle) };
+    waited != WAIT_TIMEOUT
 }
 
 #[cfg(test)]

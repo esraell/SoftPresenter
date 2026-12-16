@@ -634,6 +634,39 @@ pub fn system_time_of(filetime: u64) -> Option<std::time::SystemTime> {
     std::time::UNIX_EPOCH.checked_add(since)
 }
 
+/// Waits up to `timeout_ms` for the process with this number to end: true once it has (or if it
+/// is already gone), false if it still runs when the time is up. Only Windows asks (the app's
+/// updater, waiting for the app to quit); elsewhere it answers at once that it has ended.
+pub fn wait_for_process(pid: u32, timeout_ms: u32) -> bool {
+    #[cfg(windows)]
+    {
+        windows::wait_for_process(pid, timeout_ms)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, timeout_ms);
+        true
+    }
+}
+
+/// Who signed the program or library at `path`, when it carries an Authenticode signature that
+/// Windows checks and trusts (WinVerifyTrust, offline: revocation isn't asked of the network):
+/// the signing certificate's name as Windows shows it ("Esrael Natekin"), read from the same
+/// checked state, so the name is the one whose signature was checked. Any other answer (no
+/// signature, a broken or untrusted one, a file that can't be read) is an error saying which.
+/// Only Windows checks; elsewhere it is always an error.
+pub fn authenticode_signer(path: &std::path::Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        windows::trust::authenticode_signer(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("only Windows checks Authenticode signatures".to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{path_with, path_without, system_time_of, texts_of};

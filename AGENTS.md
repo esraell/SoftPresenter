@@ -267,7 +267,11 @@ process, and nextest gives each test a process of its own). One test alone:
   `Win32_Networking_WinSock`) for the NDI network notice,
   reading the timer's resolution for the log (`NtQueryTimerResolution`), holding the timer finer and letting it go again (`timeBeginPeriod` and `timeEndPeriod`), in its `security` part, reading and setting who owns and may open the
   control socket's folder and finding the user the app runs as, and, in its `credentials` part,
-  reading, writing and removing the user's entries in Credential Manager, where keys are kept) and
+  reading, writing and removing the user's entries in Credential Manager, where keys are kept,
+  and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`)
+  and, in its `trust` part, checking a program's Authenticode signature and reading its
+  signer's name (`WinVerifyTrust`, `WTHelperProvDataFromStateData`,
+  `WTHelperGetProvSignerFromChain` and `CertGetNameStringW`)) and
   `sp-decklink`'s `ffi`
   module, and every block says why it is sound. `web_mac` also calls two web view settings outside Apple's published interface
   (window occlusion detection and the page background), only when the web view answers to them;

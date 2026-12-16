@@ -17919,6 +17919,12 @@ fn main() -> ExitCode {
     // `softpresenter ctl …` (or just `softpresenter next`, `softpresenter status`…) controls
     // the running app, and nothing else: no window, no log.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // An update is put in place through a copy of this program started with this argument
+    // (`updates::install::apply_update`); it opens no window and nothing else.
+    #[cfg(windows)]
+    if args.first().map(String::as_str) == Some(updates::install::APPLY_UPDATE) {
+        return updates::install::apply_update(&args[1..]);
+    }
     // Anything typed after the program's name may print an answer (or a mistake): on Windows
     // that needs the console it was typed in, unless the output already goes to a file or pipe.
     if !args.is_empty() {
