@@ -5755,7 +5755,8 @@ impl Output {
     /// and the drawing is made then, with nothing left for this thread to paint: it only sends
     /// the finished pictures to the GPU. Meanwhile the screens keep what they show, a fade
     /// under way goes on, and a playing video's next picture is not taken
-    /// (`take_video_picture`), since the picture being painted is of the one it shows now.
+    /// (`take_video_picture`), since the picture being painted is of the one it shows now; one
+    /// on a display plane of its own is (`video_while_owed`).
     ///
     /// Never put off: a drawing where slides are painted on the GPU; one while something on
     /// the screens moves by itself at every refresh (a build, scrolling words, a screen being
@@ -5848,15 +5849,25 @@ impl Output {
             let see_through = self.see_through(id).is_some();
             if which != Which::All && self.steady_wanted(id, frame) {
                 // A slide kept over the video: made first, if it is not kept yet.
-                let scene = if self.steady.iter().any(|steady| steady.id == id && steady.size == (w, h)) {
-                    self.steady_scene(id, frame, w, h)
-                } else {
-                    None
-                };
+                let kept = self.steady.iter().any(|steady| steady.id == id && steady.size == (w, h));
+                // On a display's planes the video's new picture goes under it on a plane of its
+                // own, and nothing is painted (`laid_on_planes`).
+                #[cfg(target_os = "linux")]
+                if kept && self.lays_video_on_plane(index) {
+                    continue;
+                }
+                let scene = if kept { self.steady_scene(id, frame, w, h) } else { None };
                 wanted.push(match scene {
                     Some(scene) => Wanted { scene, w, h, see_through: false },
                     None => Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true },
                 });
+                continue;
+            }
+            // A whole drawing that doesn't fade keeps the slide over the video's own plane on a
+            // display's planes, and paints only the slide's part over it (`draw_now`).
+            #[cfg(target_os = "linux")]
+            if which == Which::All && !self.window_fades(index, new_picture) && self.keeps_video_on_plane(index, frame) {
+                wanted.push(Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true });
                 continue;
             }
             let scene = self.scene_for(id, frame, w, h);
@@ -6599,8 +6610,12 @@ impl Output {
 
     fn take_video_picture(&mut self) -> bool {
         // While a drawing waits for its pictures to be painted (`due_now`), the video's picture
-        // stays the one they are painted with.
+        // stays the one they are painted with. A video on a display plane of its own goes on
+        // meanwhile, under the slide the screens show now (`video_while_owed`): it is in none of
+        // the pictures being painted.
         if self.owed.is_some() {
+            #[cfg(target_os = "linux")]
+            self.video_while_owed();
             return false;
         }
         let mut new = false;

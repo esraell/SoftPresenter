@@ -314,6 +314,56 @@ impl Output {
             && self.steady_allowed(target.id, frame)
     }
 
+    /// Whether a drawing for the video's new picture paints nothing for a screen: it showed the
+    /// last picture on the video's own plane, under the slide kept over it (`laid_on_planes`),
+    /// and the new one is in the display's memory too. The slide painter is then asked for
+    /// nothing for it (`pictures_of`): asked for the slide and the video painted whole, it
+    /// painted a picture nothing showed, and the drawing waited for it.
+    pub(super) fn lays_video_on_plane(&self, index: usize) -> bool {
+        matches!(&self.targets[index].onto, Onto::Planes(planes) if planes.video_on_plane && !planes.video_refused)
+            && self.video_room.room.is_some()
+    }
+
+    /// While a drawing waits for its pictures to be painted (`Output::due_now`): a video that
+    /// every screen shows on its own plane goes on, each new picture shown under the slide the
+    /// screen keeps over it now (`laid_on_planes`), which changes only the lower plane and
+    /// copies nothing. Only where the drawing waited for keeps the video on its plane too (the
+    /// same video, the slide's part painted alone), so that none of what it waits for is
+    /// painted with the video. A screen in a fade over the video shows the picture with the
+    /// fade's next step. A picture that is not in the display's memory is left for the drawing.
+    pub(super) fn video_while_owed(&mut self) {
+        let frame = self.frame.clone();
+        if !self.video_stays_on_planes() || !(0..self.targets.len()).all(|index| self.keeps_video_on_plane(index, &frame))
+        {
+            return;
+        }
+        let Some(frames) = frame.video.as_ref() else { return };
+        let small = copies_preview().then(|| self.preview_size());
+        let fetching = Instant::now();
+        let Output { video_room, video_texture, .. } = self;
+        let taken = frames.next_with(|lending| video_room.take(&lending, true, video_texture.as_ref(), small));
+        self.held.since(Part::VideoFetch, For::Nothing, fetching);
+        let Some(taken) = taken else { return };
+        let Some(picture) = taken else {
+            // (Taken again, as it is, by whoever takes the video's next picture.)
+            frames.lend_again();
+            return;
+        };
+        self.video_picture = Some(picture);
+        self.video_pictures += 1;
+        let now = Instant::now();
+        (self.video_moved_at, self.video_came_at) = (now, Some(now));
+        for index in 0..self.targets.len() {
+            if self.targets[index].fade.is_some() {
+                continue;
+            }
+            let shown = self.laid_on_planes(index);
+            if let (Ok(Ok(())), Onto::Planes(planes)) = (shown, &mut self.targets[index].onto) {
+                planes.video_pictures += 1;
+            }
+        }
+    }
+
     /// Says, for the video that starts next, whether a screen would show it from the display's
     /// memory with what the screens show now (`crate::planes::video_onto_planes`): at each
     /// whole drawing. A video that no screen would show so is asked of FFmpeg as ready pixels,
