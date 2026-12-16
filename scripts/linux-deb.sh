@@ -253,6 +253,18 @@ ln -s softpresenter.1.gz "$share/man/man1/sp.1.gz"
 # The licences of everything in the package, in the machine-readable form, and the notices
 # that go with them. Licences Debian keeps in /usr/share/common-licenses are named, not copied.
 ffmpeg_version=$(cat target/ffmpeg-linux/VERSION)
+# On a PC, FFmpeg decodes on the graphics chip too (scripts/build-ffmpeg.sh); "none" elsewhere.
+ffmpeg_hardware=$(cat target/ffmpeg-linux/HARDWARE)
+ffmpeg_hardware_comment=""
+if [ "$ffmpeg_hardware" != none ]; then
+    ffmpeg_hardware_comment="
+ .
+ They also decode on the graphics chip: through VA-API (Intel and AMD), with
+ the system's libva and libdrm, and through NVIDIA's NVDEC, which opens
+ NVIDIA's own libraries as it runs, where NVIDIA's driver is installed. NVDEC
+ is built with NVIDIA's codec headers (nv-codec-headers, MIT licence), whose
+ notices are in nv-codec-headers.txt in this folder."
+fi
 {
     cat <<COPYRIGHT
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
@@ -321,7 +333,7 @@ Comment: FFmpeg $ffmpeg_version, built unchanged from the source FFmpeg publishe
  file, its SHA-256 and the configuration; FFmpeg-LICENSE.md is FFmpeg's own
  note on its licence. SoftPresenter runs them as separate programs; no FFmpeg
  code is in SoftPresenter itself. FFmpeg is a trademark of Fabrice Bellard,
- originator of the FFmpeg project.
+ originator of the FFmpeg project.$ffmpeg_hardware_comment
 
 Files: usr/share/softpresenter/Backgrounds/*
 Copyright: 2026 the SoftPresenter contributors
@@ -340,6 +352,7 @@ cp docs/licences/screen-mirroring.md "$doc/screen-mirroring.md"
 sed 's|(COPYING.LGPLv2.1, and LICENSE.md for the details)|(/usr/share/common-licenses/LGPL-2.1, and FFmpeg-LICENSE.md\
 for the details)|' target/ffmpeg-linux/SOURCE.txt >"$doc/FFmpeg-SOURCE.txt"
 cp target/ffmpeg-linux/LICENSE.md "$doc/FFmpeg-LICENSE.md"
+if [ "$ffmpeg_hardware" != none ]; then cp target/ffmpeg-linux/nv-codec-headers.txt "$doc/nv-codec-headers.txt"; fi
 cp crates/sp-render/fonts/OFL.txt "$doc/SoftPresenterSans-OFL.txt"
 cp crates/sp-render/fonts/AUTHORS.txt "$doc/SoftPresenterSans-AUTHORS.txt"
 cp crates/sp-app/fonts/Inter-LICENSE.txt "$doc/Inter-OFL.txt"
@@ -405,6 +418,15 @@ case "$linked" in
     *libwebkit2gtk-4.1-0*) ;;
     *) echo "error: dpkg-shlibdeps did not find libwebkit2gtk-4.1-0" >&2; exit 1 ;;
 esac
+# ... and, on a PC, the libraries of FFmpeg's hardware decoders (VA-API's).
+if [ "$ffmpeg_hardware" != none ]; then
+    for package in libva2 libva-drm2 libdrm2; do
+        if ! printf '%s\n' "$linked" | tr ',|' '\n\n' | grep -qE "^ *$package( |$)"; then
+            echo "error: dpkg-shlibdeps did not find $package (FFmpeg's hardware decoders)" >&2
+            exit 1
+        fi
+    done
+fi
 # ... with the name Ubuntu 24.04 and Debian 13 gave a library when its time values grew to 64
 # bits (libasound2 became libasound2t64) as the first choice and the old name as the other ...
 linked=$(printf '%s\n' "$linked" | sed -E 's/(^|, )(libasound2) (\([^)]*\))/\1\2t64 \3 | \2 \3/g')

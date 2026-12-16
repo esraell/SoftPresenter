@@ -69,7 +69,8 @@ jobs:
           app=${version:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
           echo "APP_VERSION=$app" >>"$GITHUB_ENV"
           echo "Building SoftPresenter $app"
-      # To build: a C compiler, nasm (FFmpeg's assembly), zlib and bzip2 (FFmpeg), the
+      # To build: a C compiler, nasm (FFmpeg's assembly), zlib and bzip2 (FFmpeg), libva and
+      # libdrm (FFmpeg's VA-API decoder; NVIDIA's headers are fetched by build-ffmpeg.sh), the
       # libraries the app is built against (sound, fonts, the window system's headers), and
       # the packaging tools; to check: lintian, AppStream's and the menu entry's validators,
       # and a virtual X display for the installed app.
@@ -77,7 +78,7 @@ jobs:
         run: >-
           sudo apt-get update &&
           sudo apt-get install -y --no-install-recommends
-          build-essential pkg-config nasm zlib1g-dev libbz2-dev
+          build-essential pkg-config nasm zlib1g-dev libbz2-dev libva-dev libdrm-dev
           libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-dev
           libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwebkit2gtk-4.1-dev
           dpkg-dev librsvg2-bin lintian appstream desktop-file-utils
