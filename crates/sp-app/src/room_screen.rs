@@ -717,6 +717,75 @@ mod tests {
         }
     }
 
+    /// The corner card's line ("Scan to run the screens", the longest in Russian) in every
+    /// language the app has, as [`with_corner`] makes it, beside a code of 29 modules and one of
+    /// 33: at each size the screens are checked at, 1080p and 720p first, it comes out whole on
+    /// at most three lines, inside the column beside the code and above the room's code. And
+    /// painted on the processor at 1080p and 720p, as a Raspberry Pi paints it: the line is
+    /// drawn, and no ink reaches the card's margin right of the column or the space between the
+    /// line and the room's code.
+    #[test]
+    fn the_corner_cards_line_fits_in_every_language() {
+        use sp_render::WaitingPart::{CornerCode, CornerLine};
+        let addresses = ["https://192.168.1.20:4316/join/K7M2-Q9XW", ADDRESS];
+        let sizes = [(1920, 1080), (1280, 720), (3840, 2160), (1024, 768), (1080, 1920)];
+        let mut painter = sp_render::ProcessorPainter::new();
+        for (language, address) in Language::ALL.into_iter().flat_map(|language| addresses.map(|at| (language, at))) {
+            let words = with_language(language, || with_corner(shown(&open(address), None), true));
+            let modules = match &words.state {
+                WaitingState::Ready { code, .. } => code.modules(),
+                other => panic!("a code to scan, not {other:?}"),
+            };
+            for (w, h) in sizes {
+                let said = format!("{language:?}, {modules} modules, {w}x{h}");
+                let laid = sp_render::waiting_corner_laid(&words, w, h).expect("a corner card");
+                let text = |part| *laid.texts.iter().find(|text| text.part == part).expect("the card's texts");
+                let (line, code) = (text(CornerLine), text(CornerCode));
+                let pad = laid.code[0] - laid.card[0];
+                let column = [laid.code[2] + pad, laid.card[1], laid.card[2] - pad, laid.card[3]];
+                let inside = |text: &sp_render::WaitingText| {
+                    text.left >= column[0] - 0.5
+                        && text.top >= column[1] - 0.5
+                        && text.right <= column[2] + 0.5
+                        && text.bottom <= column[3] + 0.5
+                };
+                println!(
+                    "{said}: the line at {:.3}, {} lines, {:.1} px spare",
+                    line.size,
+                    line.lines,
+                    column[2] - line.right
+                );
+                assert!(
+                    line.fits && line.lines <= 3 && inside(&line),
+                    "{said}: {line:?} beside the code, in {column:?}"
+                );
+                assert!(code.fits && inside(&code), "{said}: {code:?}");
+                assert!(line.bottom <= code.top, "{said}: the line runs into the room's code");
+                if !matches!((w, h), (1920, 1080) | (1280, 720)) {
+                    continue;
+                }
+                let scene = Waiting::new(words.clone()).corner_scene(w, h);
+                let pixels = painter.paint(&scene, w, h, false, &[]).expect("painted").to_vec();
+                let red = |x: usize, y: usize| pixels[(y * w as usize + x) * 4];
+                let span = |from: f64, to: f64| from.ceil() as usize..to.floor() as usize;
+                let inked = span(line.top, line.bottom).any(|y| span(line.left, line.right).any(|x| red(x, y) < 100));
+                assert!(inked, "{said}: the line is drawn");
+                // Right of the column, as far down as the code goes: clear of the card's rounded
+                // corners, which are within the code's margin of them.
+                for y in span(laid.code[1], laid.code[3]) {
+                    for x in span(column[2] + 2.0, laid.card[2] - 2.0) {
+                        assert!(red(x, y) > 200, "{said}: ink at ({x}, {y}), in the card's right margin");
+                    }
+                }
+                for y in span(line.bottom + 2.0, code.top - 2.0) {
+                    for x in span(column[0], column[2]) {
+                        assert!(red(x, y) > 200, "{said}: ink at ({x}, {y}), between the line and the room's code");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_rooms_name_is_at_most_forty_letters_and_the_computers_until_it_is_set() {
         assert_eq!(name_typed("  Fellowship Hall \n").as_deref(), Ok("Fellowship Hall"));
