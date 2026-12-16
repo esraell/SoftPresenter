@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 use sp_model::Uuid;
 use sp_render::{PaintError, Solid, SolidPass, target_texture, wgpu};
 
-use super::{Draw, For, Frame, Held, Onto, Output, Part, Shown, Target, copies_preview, into_texture};
+use super::{Draw, For, Frame, Held, Onto, Output, OverVideo, Part, Shown, Target, copies_preview, into_texture};
 
 /// A display's planes, as a screen is shown on them.
 pub(super) struct OnPlanes {
@@ -314,6 +314,94 @@ impl Output {
             && self.steady_allowed(target.id, frame)
     }
 
+    /// Whether a drawing for the video's new picture paints nothing for a screen: it showed the
+    /// last picture on the video's own plane, under the slide kept over it (`laid_on_planes`),
+    /// and the new one is in the display's memory too. The slide painter is then asked for
+    /// nothing for it (`pictures_of`): asked for the slide and the video painted whole, it
+    /// painted a picture nothing showed, and the drawing waited for it.
+    pub(super) fn lays_video_on_plane(&self, index: usize) -> bool {
+        matches!(&self.targets[index].onto, Onto::Planes(planes) if planes.video_on_plane && !planes.video_refused)
+            && self.video_room.room.is_some()
+    }
+
+    /// While a drawing waits for its pictures to be painted (`Output::due_now`): a video that
+    /// every screen shows on its own plane goes on, each new picture shown under the slide the
+    /// screen keeps over it now (`laid_on_planes`), which changes only the lower plane and
+    /// copies nothing. Only where the drawing waited for keeps the video on its plane too (the
+    /// same video, the slide's part painted alone), so that none of what it waits for is
+    /// painted with the video. A screen in a fade over the video shows the picture with the
+    /// fade's next step. A picture that is not in the display's memory is left for the drawing.
+    pub(super) fn video_while_owed(&mut self) {
+        let frame = self.frame.clone();
+        if !self.video_stays_on_planes()
+            || !(0..self.targets.len()).all(|index| self.keeps_video_on_plane(index, &frame))
+        {
+            return;
+        }
+        let Some(frames) = frame.video.as_ref() else { return };
+        let small = copies_preview().then(|| self.preview_size());
+        let fetching = Instant::now();
+        let Output { video_room, video_texture, .. } = self;
+        let taken = frames.next_with(|lending| video_room.take(&lending, true, video_texture.as_ref(), small));
+        self.held.since(Part::VideoFetch, For::Nothing, fetching);
+        let Some(taken) = taken else { return };
+        let Some(picture) = taken else {
+            // (Taken again, as it is, by whoever takes the video's next picture.)
+            frames.lend_again();
+            return;
+        };
+        self.video_picture = Some(picture);
+        self.video_pictures += 1;
+        let now = Instant::now();
+        (self.video_moved_at, self.video_came_at) = (now, Some(now));
+        for index in 0..self.targets.len() {
+            if self.targets[index].fade.is_some() {
+                continue;
+            }
+            let shown = self.laid_on_planes(index);
+            if let (Ok(Ok(())), Onto::Planes(planes)) = (shown, &mut self.targets[index].onto) {
+                planes.video_pictures += 1;
+            }
+        }
+    }
+
+    /// The two sides of a dissolve in which a video comes, for a screen on a display's planes:
+    /// the picture it starts from, painted whole on the processor (where it was painted to be
+    /// shown, so most often found painted already), and the new slide kept on clear over the
+    /// video's own plane (`split_side`). Each step then mixes the two into the upper plane's
+    /// buffer, over the video's newest picture on the lower (`over_on_planes`), as a dissolve
+    /// between two slides over a video is. Before, both pictures and the video were painted at
+    /// every step: 12 or 13 steps a second on a Raspberry Pi 5, for the first half second of
+    /// every video.
+    ///
+    /// The lower plane stays solid. With the picture it starts from solid, the dissolve
+    /// `(1 - a) * from + a * (slide + (1 - slide's alpha) * video)` is the mix
+    /// `(1 - a) * from + a * slide`, whose alpha is `1 - a * (1 - slide's alpha)`, laid over the
+    /// whole video: so each step is the app's own dissolve, whatever it starts from (another
+    /// slide, a picture behind it, a Backdrop), and no plane's alpha is asked to be other than
+    /// solid.
+    ///
+    /// `None` where the fade goes on painted, as before: a kind of fade other than a dissolve,
+    /// a screen whose last picture had a video on its plane already (what the fade starts from
+    /// holds a picture of that video the processor doesn't have), slides painted on the GPU, or
+    /// a video that would not go onto its plane under the new slide.
+    pub(super) fn video_comes_on_plane(&mut self, index: usize, frame: &Frame) -> Option<OverVideo> {
+        let target = &self.targets[index];
+        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let dissolves = self.fading.is_some_and(|(_, look)| look.kind == sp_model::TransitionKind::Dissolve);
+        let shown_whole = matches!(&target.onto, Onto::Planes(planes) if !planes.video_on_plane);
+        if !dissolves || !shown_whole || !self.painter.paints_on_processor() || !self.keeps_video_on_plane(index, frame)
+        {
+            return None;
+        }
+        let from = target.fade.as_ref()?.from.clone();
+        let to = self.split_side(For::Window(id), id, frame, w, h)?;
+        to.under.media_alone()?;
+        let from =
+            self.cache_with(For::Window(id), |painter, device, queue| painter.cache_whole(device, queue, &from, w, h))?;
+        Some(OverVideo { from, to })
+    }
+
     /// Says, for the video that starts next, whether a screen would show it from the display's
     /// memory with what the screens show now (`crate::planes::video_onto_planes`): at each
     /// whole drawing. A video that no screen would show so is asked of FFmpeg as ready pixels,
@@ -445,7 +533,9 @@ impl Output {
     }
 
     /// A step of a fade between two slides kept over the playing video: the two mixed into
-    /// the upper plane's buffer, over the video's newest picture on the lower.
+    /// the upper plane's buffer, over the video's newest picture on the lower. (The side it
+    /// starts from may be a whole picture: a dissolve in which the video comes,
+    /// `video_comes_on_plane`.)
     fn over_on_planes(
         &mut self,
         index: usize,
@@ -457,8 +547,8 @@ impl Output {
         let target = &self.targets[index];
         let (id, size) = (target.id, (target.config.width, target.config.height));
         let video = self.video_for_plane(index, under)?;
-        let (Some(from_pixels), Some(to_pixels)) = (self.painter.over_pixels(from), self.painter.over_pixels(to))
-        else {
+        let from_pixels = self.painter.over_pixels(from).or_else(|| self.painter.side_pixels(from));
+        let (Some(from_pixels), Some(to_pixels)) = (from_pixels, self.painter.over_pixels(to)) else {
             return Err("the two slides over the video are kept on the GPU");
         };
         if from.size() != size || to.size() != size {

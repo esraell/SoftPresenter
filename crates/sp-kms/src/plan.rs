@@ -421,6 +421,36 @@ mod tests {
     }
 
     #[test]
+    fn a_dissolve_from_a_whole_picture_to_a_slide_over_the_video_keeps_the_video_plane_solid() {
+        // The dissolve in which a video comes: from a whole picture (solid) to a slide over the
+        // video. The video plane stays solid at every step, and what shows is the dissolve of
+        // the picture before and the slide over the video.
+        let unit = |byte: u8| f32::from(byte) / 255.0;
+        for step in 0..=20u8 {
+            let a = f32::from(step) / 20.0;
+            let (mix, video_alpha) = over_video(1.0 - a, a, [0.0; 3]).expect("a dissolve");
+            assert_eq!(video_alpha, SOLID, "at {a}");
+            // A solid picture before; the slide clear, half-clear grey, and solid white.
+            for (before, slide) in [(200u8, (0u8, 0u8)), (30, (64, 128)), (120, (255, 255))] {
+                let mut mixed = [0u8; 4];
+                mix_rows(
+                    &[before, before, before, 255],
+                    &[slide.0, slide.0, slide.0, slide.1],
+                    &mut mixed,
+                    Rows { w: 1, h: 1, pitch: 4, swap: false },
+                    mix,
+                );
+                for video in [0.0f32, 0.3, 1.0] {
+                    let shown = unit(mixed[0]) + video * (1.0 - unit(mixed[3]));
+                    let slide_over = unit(slide.0) + (1.0 - unit(slide.1)) * video;
+                    let wanted = (1.0 - a) * unit(before) + a * slide_over;
+                    assert!((shown - wanted).abs() <= 1.5 / 255.0, "{before} to {slide:?} at {a} over {video}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn mixed_rows_go_into_a_buffer_with_longer_rows_and_the_other_byte_order() {
         let from = [10u8, 20, 30, 255, 0, 0, 0, 0];
         let to = [0u8, 0, 0, 0, 40, 50, 60, 255];
