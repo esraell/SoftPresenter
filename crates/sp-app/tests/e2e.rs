@@ -10920,3 +10920,96 @@ fn the_backdrop_stands_where_the_screens_would_be_black_and_is_kept_or_forgotten
     copy.quit().assert_clean(&run);
     assert!(prefs().get("backdrop").is_none());
 }
+
+/// A main computer drives a SoftPresenter Room box (PROTOCOL.md 8.1): attached once with the
+/// box's code and key check, it is followed slide by slide; quit, the box keeps its picture;
+/// started again, it reconnects by itself under a new epoch; the box started again, the main
+/// finds it again. Two quiet copies on this computer's loopback address, each with its own data
+/// folder and socket.
+#[test]
+fn a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart() {
+    let Some(run) = Run::new("a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart") else { return };
+    let room_run = run.beside();
+    let boxed = room_run.start(&[]);
+    assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    boxed.ok(&["remote", "port", &port.to_string()]);
+    boxed.ok(&["remote", "on"]);
+    // The box opens the attach: a code and the key check.
+    let opened = boxed.ok(&["remote", "pair", "--main"]).data;
+    assert_eq!(opened["role"], "main", "{opened}");
+    let (code, check) = (opened["code"].as_str().expect("code"), opened["check"].as_str().expect("check"));
+    assert_eq!(check.len(), 19, "{check}");
+    let main = run.start(&[]);
+    let words = song_text(&[("Verse 1", "Morning has broken"), ("Verse 2", "Sweet the rain's new fall")]);
+    main.ok(&["song", "new", "Room Hymn", "--words", &words]);
+    // A wrong key check sends no code: the attach is refused, and the code still works after.
+    let address = format!("127.0.0.1:{port}");
+    main.refused(&["room", "attach", &address, "--code", code, "--check", "0000-0000-0000-0000"], "doesn't match");
+    let attached = main.ok(&["room", "attach", &address, "--code", code, "--check", check]);
+    assert_eq!(attached.data["fingerprint"], boxed.ok(&["remote"]).data["fingerprint"], "{attached:?}");
+    // The main's slide 2: the box applies it, and its hash is the one the main sent.
+    main.ok(&["go", "Room Hymn", "2"]);
+    let same_hash = |main: &Copy<'_>, boxed: &Copy<'_>| {
+        let rooms = main.ok(&["room"]).data;
+        let room = &rooms["rooms"][0];
+        let status = boxed.status();
+        let sent = room["state_hash"].as_str().map(str::to_owned);
+        (sent.is_some() && room["box"]["state_hash"].as_str() == sent.as_deref() && status["room"]["state_hash"].as_str() == sent.as_deref())
+            .then(|| (room.clone(), status["room"].clone()))
+    };
+    let mut seen = None;
+    wait_until(&run, "the box following slide 2", Duration::from_secs(20), || {
+        seen = same_hash(&main, &boxed).filter(|(_, at_box)| at_box["words"] == "Sweet the rain's new fall");
+        seen.is_some()
+    });
+    let (room, at_box) = seen.take().expect("seen");
+    assert_eq!(room["connected"], true, "{room}");
+    assert_eq!(at_box["connected"], true, "{at_box}");
+    assert_eq!(at_box["following"], true, "{at_box}");
+    let first_epoch = at_box["epoch"].as_str().expect("epoch").to_owned();
+    let seq_before = at_box["applied_seq"].as_u64().expect("seq");
+    // A message on and off: the box follows each, the hashes still match.
+    main.ok(&["message", "show", "--text", "Welcome, friends"]);
+    wait_until(&run, "the message followed", Duration::from_secs(20), || {
+        same_hash(&main, &boxed).is_some_and(|(_, at_box)| at_box["applied_seq"].as_u64() > Some(seq_before))
+    });
+    main.ok(&["message", "hide"]);
+    let seq_with_message = boxed.status()["room"]["applied_seq"].as_u64();
+    wait_until(&run, "the message's going followed", Duration::from_secs(20), || {
+        same_hash(&main, &boxed).is_some_and(|(_, at_box)| at_box["applied_seq"].as_u64() > seq_with_message)
+    });
+    let kept = boxed.status()["room"].clone();
+    // The main quits: the box keeps its picture and what it applied.
+    main.quit().assert_clean(&run);
+    wait_until(&run, "the box seeing the main gone", Duration::from_secs(20), || {
+        boxed.status()["room"]["connected"] == false
+    });
+    let gone = boxed.status()["room"].clone();
+    for fact in ["applied_seq", "state_hash", "words", "epoch"] {
+        assert_eq!(gone[fact], kept[fact], "{fact} after the main quit: {gone}");
+    }
+    assert_eq!(gone["following"], true, "the box still shows the main's picture: {gone}");
+    // The main again: it reconnects by itself, under a new epoch.
+    let main = run.start(&[]);
+    main.ok(&["go", "Room Hymn", "1"]);
+    wait_until(&run, "the main back, followed again", Duration::from_secs(30), || {
+        same_hash(&main, &boxed).is_some_and(|(_, at_box)| {
+            at_box["epoch"].as_str() != Some(&first_epoch) && at_box["words"] == "Morning has broken"
+        })
+    });
+    // The box started again: the main finds it again and sends what it shows.
+    boxed.quit().assert_clean(&room_run);
+    let boxed = room_run.start(&[]);
+    boxed.ok(&["remote", "on"]);
+    wait_until(&run, "the box back, following again", Duration::from_secs(30), || {
+        same_hash(&main, &boxed).is_some_and(|(_, at_box)| at_box["words"] == "Morning has broken")
+    });
+    // Detached: the box forgets this main.
+    let detached = main.ok(&["room", "detach", &address]);
+    assert_eq!(detached.data["told_the_box"], true, "{detached:?}");
+    wait_until(&run, "the box forgetting the main", Duration::from_secs(20), || boxed.status()["room"].is_null());
+    assert!(main.ok(&["room"]).data["rooms"].as_array().is_some_and(Vec::is_empty));
+    main.quit().assert_clean(&run);
+    boxed.quit().assert_clean(&room_run);
+}

@@ -1162,6 +1162,7 @@ pub fn only_reads(args: &[String]) -> bool {
             alone || matches!(word(1).as_str(), "status" | "languages" | "search" | "list" | "newer" | "sizes")
         }
         "remote" | "mirror" | "update" => alone || (args.len() == 2 && word(1) == "status"),
+        "room" => alone || (args.len() == 2 && word(1) == "list"),
         "notices" => alone,
         // A start turned away asking (`one_copy`) is said in the log by `ctl_front`, as a start.
         "front" => args.len() == 2 && word(1) == "--start",
@@ -1212,6 +1213,10 @@ pub fn shown_args(args: &[String]) -> Vec<String> {
             || (args[0].eq_ignore_ascii_case("remote") && args[1].eq_ignore_ascii_case("password")));
     if secret {
         return vec![args[0].clone(), args[1].clone(), "…".to_owned()];
+    }
+    // `room attach ADDRESS --code …`: the code is for the box alone.
+    if args.len() > 2 && args[0].eq_ignore_ascii_case("room") && args[1].eq_ignore_ascii_case("attach") {
+        return vec![args[0].clone(), args[1].clone(), args[2].clone(), "…".to_owned()];
     }
     args.iter().map(|word| without_voxlive_addresses(word)).collect()
 }
@@ -1869,7 +1874,16 @@ Remote Control (a web page on the church's network that runs the show)
                                Pages connected in sp remote (its device stays remembered)
   remote pair [--editing]      a one-time code, for two minutes, a program types in to run the
                                show without the password (--editing: and edit, as a page may)
+  remote pair --main           at a SoftPresenter Room box: a one-time code and the key check
+                               for a main computer to type in sp room attach
   remote pair off              close the pairing open
+
+Rooms (SoftPresenter Room boxes this computer drives, slides only for now)
+  room [list]                  each room attached: connected or not, what it last applied
+  room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX
+                               attach a box once, with the code and key check it shows; it
+                               follows this computer's screens whenever both are on
+  room detach NAME             let a room go; the box forgets this computer if it is connected
 
 AirPlay (an iPhone, iPad or Mac shows its screen in a box on a slide; unofficial)
   mirror [status]              on or off, the name devices see, who is showing a screen, who
@@ -2281,6 +2295,7 @@ impl crate::App {
             "menu" => self.ctl_menu(el, args),
             "front" => self.ctl_front(args),
             "remote" => self.ctl_remote(args),
+            "room" => Ok(self.ctl_room(args)),
             "mirror" => self.ctl_mirror(args),
             "notices" => self.ctl_notices(args),
             "update" => self.ctl_update(args),
@@ -2511,6 +2526,8 @@ impl crate::App {
 
     pub(crate) fn ctl_status(&self) -> Reply {
         let mut reply = self.status_reply(true);
+        // At a SoftPresenter Room box, the main desk it follows (`room::follow`).
+        reply = crate::room::follow::with_room_status(reply, self.room_follow_status());
         if self.remote_call {
             return reply;
         }

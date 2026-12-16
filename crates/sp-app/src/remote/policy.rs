@@ -44,6 +44,10 @@ pub enum Role {
     /// A room phone: runs the presentation as Control does, less settings, deleting what is kept
     /// on the box, and quitting, restarting or updating the app (`room_refuses`).
     Room,
+    /// A main desk attached to this box (`sp remote pair --main`): it drives the screens over its
+    /// own link, `/api/room`, and nothing else. Refused every command, and let in nowhere else
+    /// (the server takes its token on `/api/room` only).
+    Main,
 }
 
 impl Role {
@@ -52,6 +56,7 @@ impl Role {
             Role::Control => "control",
             Role::Buttons => "buttons",
             Role::Room => "room",
+            Role::Main => "main",
         }
     }
 }
@@ -133,7 +138,8 @@ pub const OPEN: &[&str] = &[
 /// operator's window to the front would take the keyboard from whatever the operator is doing),
 /// and `backdrop` (what the screens show where they would be black is set at the computer, and
 /// can name a file on it).
-pub const CLOSED: &[&str] = &["remote", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop"];
+pub const CLOSED: &[&str] =
+    &["remote", "room", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop"];
 
 /// For the open commands made of sub-commands, the sub-commands open to Control (`""` for the
 /// command alone); any other is closed, so a sub-command added later, or one taking a key, a
@@ -341,6 +347,14 @@ pub fn refusal(role: Role, args: &[String]) -> Option<String> {
         // may), then what stays with the admin, in Room's words.
         Role::Room => control_refusal(&args)
             .or_else(|| room_refuses(&args).map(|words| room_refused(&args[..words.min(args.len())].join(" ")))),
+        // A main desk sends states on its own link, never a command.
+        Role::Main => Some(
+            t(
+                "remote.refused.main",
+                "The main computer attached to this room drives its screens over its own link; it sends no commands.",
+            )
+            .to_owned(),
+        ),
     }
 }
 
@@ -2010,7 +2024,9 @@ mod tests {
     #[test]
     fn a_role_is_kept_by_its_word() {
         assert_eq!(Role::default(), Role::Control);
-        for (role, word) in [(Role::Control, "control"), (Role::Buttons, "buttons"), (Role::Room, "room")] {
+        for (role, word) in
+            [(Role::Control, "control"), (Role::Buttons, "buttons"), (Role::Room, "room"), (Role::Main, "main")]
+        {
             assert_eq!(role.word(), word);
             assert_eq!(serde_json::to_string(&role).unwrap(), format!("\"{word}\""));
             assert_eq!(serde_json::from_str::<Role>(&format!("\"{word}\"")).unwrap(), role);

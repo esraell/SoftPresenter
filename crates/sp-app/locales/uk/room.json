@@ -14,5 +14,18 @@
   "room.tv.lamp_ready": "Готово",
   "room.tv.lamp_connecting": "Підключення",
   "room.tv.lamp_off": "Вимкнено",
-  "room.tv.lamp_no_network": "Немає мережі"
+  "room.tv.lamp_no_network": "Немає мережі",
+  "room.attach.check": "Перевірка ключа — це 16 знаків, які показує пристрій зали, наприклад 3FA2-0B1C-9D4E-77AA.",
+  "room.attach.code": "Код — це 6 цифр, які показує пристрій зали.",
+  "room.attach.done": "Під’єднано до зали за адресою {address}. Зала повторює екрани цього комп’ютера, поки обидва увімкнені.",
+  "room.attach.started": "Під’єднання до {address}…",
+  "room.attach.stopped": "Під’єднання не завершилося.",
+  "room.detach.away": "Від’єднано від {name}. Пристрій зали був не на зв’язку: видаліть цей комп’ютер і на пристрої зали (sp remote devices).",
+  "room.detach.done": "Від’єднано від {name}; пристрій зали забуває цей комп’ютер.",
+  "room.follow.main_in_control": "Цією залою керує головний комп’ютер.",
+  "room.follow.status_connected": "Головний комп’ютер {name} керує екранами цієї зали.",
+  "room.follow.status_gone": "Головний комп’ютер {name} не на зв’язку; на екранах лишається його останнє зображення.",
+  "room.list.away": "{name} ({address}): немає зв’язку. {problem}",
+  "room.list.connected": "{name} ({address}): на зв’язку.",
+  "room.list.none": "Жодну залу не під’єднано. Під’єднайте залу командою sp room attach."
 }

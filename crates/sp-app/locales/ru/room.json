@@ -14,5 +14,18 @@
   "room.tv.lamp_ready": "Готово",
   "room.tv.lamp_connecting": "Подключение",
   "room.tv.lamp_off": "Выключено",
-  "room.tv.lamp_no_network": "Нет сети"
+  "room.tv.lamp_no_network": "Нет сети",
+  "room.attach.check": "Проверка ключа — это 16 знаков, которые показывает устройство зала, например 3FA2-0B1C-9D4E-77AA.",
+  "room.attach.code": "Код — это 6 цифр, которые показывает устройство зала.",
+  "room.attach.done": "Подключено к залу по адресу {address}. Зал повторяет экраны этого компьютера, пока оба включены.",
+  "room.attach.started": "Подключение к {address}…",
+  "room.attach.stopped": "Подключение не завершилось.",
+  "room.detach.away": "Отключено от {name}. Устройство зала было не на связи: удалите этот компьютер и на устройстве зала (sp remote devices).",
+  "room.detach.done": "Отключено от {name}; устройство зала забывает этот компьютер.",
+  "room.follow.main_in_control": "Этим залом управляет главный компьютер.",
+  "room.follow.status_connected": "Главный компьютер {name} управляет экранами этого зала.",
+  "room.follow.status_gone": "Главный компьютер {name} не на связи; на экранах остаётся его последняя картинка.",
+  "room.list.away": "{name} ({address}): нет связи. {problem}",
+  "room.list.connected": "{name} ({address}): на связи.",
+  "room.list.none": "Ни один зал не подключён. Подключите зал командой sp room attach."
 }

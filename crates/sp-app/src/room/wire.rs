@@ -317,6 +317,7 @@ impl Docs {
     /// Stores a document, once its JSON is checked against its hash, and returns its skipped-object
     /// counts (including on repeat receipt). Past [`MOST_DOCS`], the oldest not in `keep` (the
     /// state applied) is let go; with all of them in `keep`, the document is refused.
+    #[cfg(test)]
     pub fn insert(&mut self, hash: String, kind: DocKind, json: &str) -> Result<SkippedObjects, String> {
         self.insert_keeping(hash, kind, json, &[])
     }
@@ -353,6 +354,7 @@ impl Docs {
     }
 
     /// How many documents are held.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.themes.len()
     }
@@ -557,12 +559,17 @@ impl OverlayWire {
     }
 }
 
+// The file names of a slide and a theme, for slice 2 to turn into asset names (PROTOCOL.md 8.2);
+// slice 1 sends none (`neutralise_slide`).
+
 /// Visit the file paths of pictures and video boxes on a slide.
+#[cfg_attr(not(test), expect(dead_code, reason = "slice 2 sends pictures by asset name"))]
 pub fn rewrite_files(slide: &mut Slide, f: impl FnMut(&mut String)) {
     rewrite_object_files(&mut slide.objects, f);
 }
 
 /// Visit the background and the file paths in all of a theme's templates.
+#[cfg_attr(not(test), expect(dead_code, reason = "slice 2 sends pictures by asset name"))]
 pub fn rewrite_theme_files(theme: &mut Theme, mut f: impl FnMut(&mut String)) {
     if let Some(background) = &mut theme.background_picture {
         f(background);
@@ -572,6 +579,7 @@ pub fn rewrite_theme_files(theme: &mut Theme, mut f: impl FnMut(&mut String)) {
     }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "slice 2 sends pictures by asset name"))]
 fn rewrite_object_files(objects: &mut [Object], mut f: impl FnMut(&mut String)) {
     for object in objects {
         if let ObjectKind::Image { file, .. } = &mut object.kind {
@@ -581,16 +589,16 @@ fn rewrite_object_files(objects: &mut [Object], mut f: impl FnMut(&mut String)) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use sp_model::{Build, BuildClock, BuildEffect, Rgba, Role, Shape, ThemeVersion, TransitionKind};
     use sp_render::{Fonts, Layers, Picture, ProcessorPainter};
 
-    fn song_slide(words: &str) -> Slide {
+    pub(crate) fn song_slide(words: &str) -> Slide {
         Slide::new(vec![Object::text(Role::primary(), words)])
     }
 
-    fn frame() -> Frame {
+    pub(crate) fn frame() -> Frame {
         let mut theme = Theme::builtin();
         theme.name = "Evening songs".to_owned();
         theme.background = Some(Rgba::rgb(18, 34, 58));

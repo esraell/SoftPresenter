@@ -14,5 +14,18 @@
   "room.tv.lamp_ready": "Listo",
   "room.tv.lamp_connecting": "Conectando",
   "room.tv.lamp_off": "Apagado",
-  "room.tv.lamp_no_network": "Sin red"
+  "room.tv.lamp_no_network": "Sin red",
+  "room.attach.check": "La comprobación de clave son las 16 cifras que muestra el equipo de la sala, como 3FA2-0B1C-9D4E-77AA.",
+  "room.attach.code": "El código son las 6 cifras que muestra el equipo de la sala.",
+  "room.attach.done": "Conectado a la sala en {address}. Sigue las pantallas de esta computadora mientras ambas estén encendidas.",
+  "room.attach.started": "Conectando con {address}…",
+  "room.attach.stopped": "La conexión no terminó.",
+  "room.detach.away": "Desconectado de {name}. El equipo de la sala no estaba conectado: olvida también esta computadora en el equipo de la sala (sp remote devices).",
+  "room.detach.done": "Desconectado de {name}; el equipo de la sala olvida esta computadora.",
+  "room.follow.main_in_control": "La computadora principal controla esta sala.",
+  "room.follow.status_connected": "La computadora principal {name} maneja las pantallas de esta sala.",
+  "room.follow.status_gone": "La computadora principal {name} no está conectada; las pantallas mantienen su última imagen.",
+  "room.list.away": "{name} ({address}): sin conexión. {problem}",
+  "room.list.connected": "{name} ({address}): conectada.",
+  "room.list.none": "No hay ninguna sala conectada. Conecta una con sp room attach."
 }

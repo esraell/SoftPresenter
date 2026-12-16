@@ -14,5 +14,18 @@
   "room.tv.lamp_ready": "Bereit",
   "room.tv.lamp_connecting": "Verbinden",
   "room.tv.lamp_off": "Aus",
-  "room.tv.lamp_no_network": "Kein Netz"
+  "room.tv.lamp_no_network": "Kein Netz",
+  "room.attach.check": "Die Schlüsselprüfung sind die 16 Zeichen, die das Raumgerät zeigt, etwa 3FA2-0B1C-9D4E-77AA.",
+  "room.attach.code": "Der Code sind die 6 Ziffern, die das Raumgerät zeigt.",
+  "room.attach.done": "Mit dem Raum unter {address} verbunden. Er folgt den Bildschirmen dieses Computers, solange beide eingeschaltet sind.",
+  "room.attach.started": "Verbinde mit {address}…",
+  "room.attach.stopped": "Das Verbinden wurde nicht abgeschlossen.",
+  "room.detach.away": "Von {name} getrennt. Das Raumgerät war nicht verbunden: Entferne diesen Computer auch am Raumgerät (sp remote devices).",
+  "room.detach.done": "Von {name} getrennt; das Raumgerät vergisst diesen Computer.",
+  "room.follow.main_in_control": "Der Hauptcomputer steuert diesen Raum.",
+  "room.follow.status_connected": "Der Hauptcomputer {name} steuert die Bildschirme dieses Raums.",
+  "room.follow.status_gone": "Der Hauptcomputer {name} ist nicht verbunden; die Bildschirme behalten sein letztes Bild.",
+  "room.list.away": "{name} ({address}): nicht verbunden. {problem}",
+  "room.list.connected": "{name} ({address}): verbunden.",
+  "room.list.none": "Kein Raum ist verbunden. Verbinde einen mit sp room attach."
 }
