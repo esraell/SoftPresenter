@@ -244,13 +244,48 @@ pub struct Rows {
 /// Mixes two slides (rows of four bytes a pixel, no padding: colour values multiplied by the
 /// alpha that follows them) into a buffer's rows. Nothing is written when anything is too
 /// small for the picture.
+///
+/// A whole display's rows are mixed in bands, each on a core of its own (`MIX_BANDS` at
+/// most), while the caller waits: every step of a fade over a video is one of these, and the
+/// screens' thread puts out no picture of the video until it is done. On a Raspberry Pi 4 a
+/// 1920 x 1080 step took 20 ms on one core and 11 ms in bands, written into a display buffer;
+/// with the wait for the display's refresh before it, a step held the screens' thread 30 to
+/// 47 ms, longer than a 30 fps video's picture lasts, and pictures were lost to each change.
 pub fn mix_rows(from: &[u8], to: &[u8], into: &mut [u8], rows: Rows, mix: Mix) {
-    let Rows { w, h, pitch, swap } = rows;
+    let Rows { w, h, pitch, .. } = rows;
     let row = w * 4;
     let fits = |picture: &[u8]| picture.len() >= row * h;
     if row == 0 || pitch < row || !fits(from) || !fits(to) || into.len() < pitch * h.saturating_sub(1) + row {
         return;
     }
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let bands = if h >= MIX_BAND_ROWS * 2 { cores.min(MIX_BANDS).min(h / MIX_BAND_ROWS) } else { 1 };
+    if bands <= 1 {
+        mix_band(from, to, into, rows, mix);
+        return;
+    }
+    let band = h.div_ceil(bands);
+    let (from, to) = (&from[..row * h], &to[..row * h]);
+    std::thread::scope(|scope| {
+        let mut parts = from.chunks(row * band).zip(to.chunks(row * band)).zip(into.chunks_mut(pitch * band));
+        let first = parts.next();
+        for ((from, to), into) in parts {
+            scope.spawn(move || mix_band(from, to, into, Rows { h: from.len() / row, ..rows }, mix));
+        }
+        if let Some(((from, to), into)) = first {
+            mix_band(from, to, into, Rows { h: band, ..rows }, mix);
+        }
+    });
+}
+
+/// The most cores a fade's step is mixed on ([`mix_rows`]), and the fewest rows given to one.
+const MIX_BANDS: usize = 4;
+const MIX_BAND_ROWS: usize = 64;
+
+/// [`mix_rows`] for rows that fit, on this thread.
+fn mix_band(from: &[u8], to: &[u8], into: &mut [u8], rows: Rows, mix: Mix) {
+    let Rows { w, h, pitch, swap } = rows;
+    let row = w * 4;
     let (red, blue) = if swap { (2, 0) } else { (0, 2) };
     let plus = u32::from(mix.plus) << 16;
     let colour = |from: u8, to: u8| {
@@ -521,6 +556,28 @@ mod tests {
         let mut short = [9u8; 7];
         mix_rows(&from, &to, &mut short, Rows { w: 1, h: 2, pitch: 6, swap: false }, mix);
         assert_eq!(short, [9u8; 7]);
+    }
+
+    #[test]
+    fn a_whole_displays_rows_mixed_in_bands_are_the_rows_mixed_in_one() {
+        // Rows with padding after them, the last without, and a height that does not share
+        // out evenly among the bands.
+        let (w, h, pitch) = (37usize, 301usize, 37 * 4 + 12);
+        let picture = |seed: usize| -> Vec<u8> {
+            (0..w * 4 * h).map(|at| ((at * 7 + seed * 13 + at / 97) % 256) as u8).collect()
+        };
+        let (from, to) = (picture(1), picture(2));
+        let (mix, _) = over_video(0.3, 0.6, [0.1; 3]).expect("a sum of shares");
+        for swap in [false, true] {
+            let rows = Rows { w, h, pitch, swap };
+            let mut banded = vec![9u8; pitch * (h - 1) + w * 4];
+            let mut one = banded.clone();
+            mix_rows(&from, &to, &mut banded, rows, mix);
+            mix_band(&from, &to, &mut one, rows, mix);
+            assert_eq!(banded, one, "swap {swap}");
+            assert!(banded[pitch * (h - 1)..].iter().any(|byte| *byte != 9), "the last row is mixed");
+            assert_eq!(&banded[w * 4..pitch], &[9u8; 12], "padding is left alone");
+        }
     }
 
     #[test]
