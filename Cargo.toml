@@ -51,7 +51,7 @@ quick-xml = { version = "0.41", default-features = false }
 # declarations, so it never expands an entity or fetches anything a file names.
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 # The free space on a disk, on every system, before a song pack is opened.
-fs4 = { version = "0.13", default-features = false, features = ["sync"] }
+fs4 = { version = "1.1", default-features = false, features = ["sync"] }
 # The macOS menu bar.
 muda = { version = "=0.21.2", default-features = false }
 # Unicode's NFC, for tidying songs' words and titles. Already built for the web address code
