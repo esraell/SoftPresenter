@@ -61,6 +61,11 @@ Windows. The Windows builds the project shares are signed afterwards on the main
 computer, with `scripts/windows-sign.sh` and the project's Microsoft Artifact Signing account;
 you don't need a certificate.
 
+`scripts/windows-installer.sh` builds the Windows installer from a zip, with NSIS
+(`brew install makensis` on a Mac, or the `nsis` package on Linux). The installer is for one
+user and needs no administrator; see the top of `packaging/windows/SoftPresenter.nsi` for what
+it does.
+
 ## Sending a change
 
 1. Fork the repository and make a branch for your change.

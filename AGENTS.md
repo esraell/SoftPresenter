@@ -459,3 +459,13 @@ matter most:
   `ffmpeg.exe` and `ffprobe.exe` stay unsigned, because the app checks their SHA-256s
   (`crates/sp-app/src/ffmpeg_fetch.rs`) and a signature would change them. Signed copies need
   a new FFmpeg release, signed with `--include-pinned`, and its new SHA-256s in the code.
+- **The Windows installer is built from the signed zip.** `scripts/windows-installer.sh` (NSIS 3.08
+  or newer, `brew install makensis`) turns the zip into `NAME-setup.exe`, from
+  `packaging/windows/SoftPresenter.nsi`. It installs for one user, with no administrator, in
+  `%LOCALAPPDATA%\Programs\SoftPresenter`, a folder the app's updater can write to. Songs and
+  settings stay in `%APPDATA%\SoftPresenter`, which the uninstaller deletes only when its box is
+  ticked. To sign the uninstaller too, build it first with `--uninstaller-only`, sign it with
+  `scripts/windows-sign.sh`, and pass the signed copy with `--uninstaller`; then sign the setup
+  program the same way. The four steps are at the top of the script. The installer carries
+  Microsoft's WebView2 bootstrapper, pinned by size and SHA-256 in the script, and runs it only
+  where the WebView2 runtime is missing.
