@@ -1219,12 +1219,17 @@ impl Sound {
 /// block), the sound is heard that long after the card takes it, which is `handed_behind` after
 /// the clock counts it (see [`SoundSource::note_block`]); the picture reaches the display
 /// `shown_after` after it is put out, as the screens last measured (`None` before they have).
-/// So the picture waits for the difference, and both arrive together. Nothing waits elsewhere,
-/// where the card's delay isn't known, nor for more than a quarter of a second.
+/// So the picture waits for the difference, and both arrive together. Where the sound is heard
+/// sooner than the picture can be shown, the picture goes out that much early (less than zero):
+/// the clock counts this computer's time and the card plays at its own, and the two part (on a
+/// Raspberry Pi 4 the sound ran 52 ms further ahead of the clock in 36 minutes of a looping
+/// video, and with no picture going out early it was heard 47 ms before its picture).
+/// Nothing waits elsewhere, where the card's delay isn't known, nor by more than a quarter of
+/// a second either way.
 fn picture_wait(heard_after: Option<Duration>, handed_behind: Option<f64>, shown_after: Option<Duration>) -> f64 {
     let Some(heard_after) = heard_after else { return 0.0 };
     let shown_after = shown_after.unwrap_or(Duration::ZERO).as_secs_f64();
-    (heard_after.as_secs_f64() + handed_behind.unwrap_or(0.0) - shown_after).clamp(0.0, 0.25)
+    (heard_after.as_secs_f64() + handed_behind.unwrap_or(0.0) - shown_after).clamp(-0.25, 0.25)
 }
 
 /// How long a run's sound waits for its first picture at most (see [`sound_may_start`]).
@@ -4714,8 +4719,16 @@ mod tests {
         assert!((picture_wait(Some(ms(35)), None, Some(ms(15))) - 0.020).abs() < 1e-9);
         assert!((picture_wait(Some(ms(35)), Some(-0.009), Some(ms(15))) - 0.011).abs() < 1e-9, "sound handed early");
         assert!((picture_wait(Some(ms(35)), None, None) - 0.035).abs() < 1e-9, "before the screens have measured");
-        assert_eq!(picture_wait(Some(ms(10)), None, Some(ms(30))), 0.0, "the picture never goes early");
+        assert!(
+            (picture_wait(Some(ms(10)), None, Some(ms(30))) + 0.020).abs() < 1e-9,
+            "the picture goes early as far as the sound is heard sooner"
+        );
+        assert!(
+            (picture_wait(Some(ms(35)), Some(-0.055), Some(ms(15))) + 0.035).abs() < 1e-9,
+            "the card has played ahead of the clock"
+        );
         assert_eq!(picture_wait(Some(ms(900)), None, None), 0.25, "never more than a quarter of a second");
+        assert_eq!(picture_wait(Some(ms(35)), Some(-0.9), None), -0.25, "nor less");
     }
 
     /// The sound a run plays while its first picture is still to come is silence: nothing is
