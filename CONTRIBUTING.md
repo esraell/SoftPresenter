@@ -51,7 +51,8 @@ give your Mac a code-signing identity of its own, once; the script uses one name
 It signs only what you build on that Mac; it isn't trusted anywhere else and needs no Apple
 account. Never commit a key or certificate: `.gitignore` refuses the usual file types. The
 builds the project shares are signed with its Developer ID and notarized afterwards, on the
-maintainer's Mac (`scripts/macos-sign-notarize.sh`); you don't need one.
+maintainer's Mac (`scripts/macos-sign-notarize.sh`), then put in the disk image people download
+(`scripts/macos-dmg.sh`); you don't need one.
 
 ### Windows builds
 

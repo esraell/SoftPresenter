@@ -13,16 +13,18 @@
 # it stays beside the result. An app is signed and stapled where it is, and zipped beside it.
 # --no-notarize signs and checks the signature only, for trying the signing.
 #
-# What it needs, never from this repository:
+# What it needs, never from this repository (read by scripts/macos-developer-id.sh):
 # - the identity, by its SHA-1: SOFTPRESENTER_SIGN_IDENTITY, or the file
 #   ~/.config/softpresenter/developer-id/identity.sha1 (a renewed certificate sits beside the
 #   old one under the same name, so a name may be ambiguous);
 # - an App Store Connect API key for notarytool: NOTARY_KEY (the .p8 file), NOTARY_KEY_ID and
 #   NOTARY_ISSUER, from the environment or the file ~/.config/softpresenter/notary/notary.env
 #   (or the file SOFTPRESENTER_NOTARY_ENV names), lines NAME=value.
+#
+# scripts/macos-dmg.sh then puts the result in a disk image for downloading.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-config="$HOME/.config/softpresenter"
+. "$here/macos-developer-id.sh"
 
 input= out= notarize=1
 while [ $# -gt 0 ]; do
@@ -39,26 +41,10 @@ if [ -z "$input" ] || [ ! -e "$input" ]; then
 fi
 fail() { echo "error: $*" >&2; exit 1; }
 
-# The identity: a Developer ID Application certificate with its key, in this Mac's keychains.
-identity=${SOFTPRESENTER_SIGN_IDENTITY:-}
-if [ -z "$identity" ] && [ -f "$config/developer-id/identity.sha1" ]; then
-    identity=$(tr -d ' \n' <"$config/developer-id/identity.sha1")
-fi
-[ -n "$identity" ] || fail "no identity: set SOFTPRESENTER_SIGN_IDENTITY or write its SHA-1 to $config/developer-id/identity.sha1"
-security find-identity -v -p codesigning | grep -F "$identity" | grep -q '"Developer ID Application: ' ||
-    fail "$identity is not a valid Developer ID Application identity in this Mac's keychains"
-
-# The notary key, read (not run) from its file, unless the environment has it.
-if [ -n "$notarize" ]; then
-    envfile=${SOFTPRESENTER_NOTARY_ENV:-$config/notary/notary.env}
-    read_setting() { sed -n "s/^$1=//p" "$envfile" 2>/dev/null | tail -1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"; }
-    NOTARY_KEY=${NOTARY_KEY:-$(read_setting NOTARY_KEY)}
-    NOTARY_KEY_ID=${NOTARY_KEY_ID:-$(read_setting NOTARY_KEY_ID)}
-    NOTARY_ISSUER=${NOTARY_ISSUER:-$(read_setting NOTARY_ISSUER)}
-    case "$NOTARY_KEY" in "~/"*) NOTARY_KEY="$HOME/${NOTARY_KEY#\~/}" ;; esac
-    [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER" ] && [ -f "$NOTARY_KEY" ] ||
-        fail "no notary key: NOTARY_KEY (a .p8 file), NOTARY_KEY_ID and NOTARY_ISSUER, in the environment or $envfile"
-fi
+# The identity: a Developer ID Application certificate with its key, in this Mac's keychains;
+# and the notary key, unless only signing.
+developer_id
+[ -z "$notarize" ] || notary_key
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/sp-notarize.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -111,35 +97,9 @@ echo "signed: $(codesign -dvv "$app" 2>&1 | sed -n 's/^Authority=\(Developer ID 
 
 if [ -n "$notarize" ]; then
     ditto -c -k --keepParent "$app" "$work/submit.zip"
-    echo "sending it to Apple's notary service (a few minutes)"
-    set +e
-    xcrun notarytool submit "$work/submit.zip" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" \
-        --issuer "$NOTARY_ISSUER" --wait --timeout 1h --output-format json >"$work/submit.json" 2>"$work/submit.err"
-    sent=$?
-    set -e
-    status=$(plutil -extract status raw "$work/submit.json" 2>/dev/null || echo "unknown")
-    id=$(plutil -extract id raw "$work/submit.json" 2>/dev/null || echo "")
-    if [ -n "$id" ]; then
-        xcrun notarytool log "$id" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" \
-            "$work/notary-log.json" >/dev/null 2>&1 || true
-    fi
-    if [ "$sent" != 0 ] || [ "$status" != "Accepted" ]; then
-        cat "$work/submit.err" >&2
-        [ -f "$work/notary-log.json" ] && cat "$work/notary-log.json" >&2
-        fail "the notary service did not accept it (status: $status, submission ${id:-none})"
-    fi
-    issues=$(plutil -extract issues raw "$work/notary-log.json" 2>/dev/null || echo "")
-    echo "notarized: submission $id accepted${issues:+ (it noted: see the log)}"
-    [ -n "$issues" ] && [ "$issues" != "<null>" ] && cat "$work/notary-log.json"
-    # The ticket in the app, so macOS needn't ask Apple when it first opens it. The ticket may
-    # take a moment to be served after the submission is accepted.
-    stapled=
-    for try in 1 2 3 4 5; do
-        if xcrun stapler staple "$app" >"$work/staple.txt" 2>&1; then stapled=1; break; fi
-        sleep $((try * 10))
-    done
-    [ -n "$stapled" ] || { cat "$work/staple.txt" >&2; fail "the ticket could not be stapled"; }
-    xcrun stapler validate "$app" >/dev/null || fail "the stapled ticket does not validate"
+    notarize "$work/submit.zip" "$work"
+    # The ticket in the app, so macOS needn't ask Apple when it first opens it.
+    staple "$app" "$work"
 fi
 
 rm -f "$out"
