@@ -2407,6 +2407,21 @@ struct OverVideoRoad {
     same_video: bool,
 }
 
+/// Whether a step of a fade failed for good: it was not shown, and not for want of time (a
+/// step the display or the GPU was too slow for is tried again). Its kept pictures are then
+/// let go and the fade goes on from its two slides; a fade all of whose steps fail so is
+/// paced, not spun.
+fn step_never_drawn(painted: bool, undrawn: Option<Undrawn>) -> bool {
+    !painted && undrawn == Some(Undrawn::Failed)
+}
+
+/// Whether the slide's part over a video is painted ahead while the video opens
+/// (`OutputMsg::VideoOpening`): the window side says one is opening, none of its pictures
+/// has come, and a screen would show it on a display plane of its own under that part.
+fn paints_for_opening(opening: bool, has_picture: bool, onto_planes: bool) -> bool {
+    opening && !has_picture && onto_planes
+}
+
 /// True when such a fade is drawn from textures: only the kinds that are a plain sum of their
 /// two pictures (the rest are drawn from the slides, as before), from a slide already kept over
 /// this same video for this screen. A video that starts, stops or changes with the slide, and
@@ -6463,9 +6478,10 @@ impl Output {
     fn paint_next_ahead(&mut self) {
         let next = self.frame.next.clone();
         #[cfg(target_os = "linux")]
-        let opening = self.video_opening && self.video_picture.is_none() && self.video_would_go_onto_planes();
+        let onto_planes = self.video_would_go_onto_planes();
         #[cfg(not(target_os = "linux"))]
-        let opening = false;
+        let onto_planes = false;
+        let opening = paints_for_opening(self.video_opening, self.video_picture.is_some(), onto_planes);
         if next.is_none() && !opening {
             return;
         }
@@ -7887,7 +7903,7 @@ impl Output {
                     // window draws from) never will be: the fade goes on drawn from its two
                     // slides. Left as it was, every step failed at once, with nothing to wait
                     // for: tens of thousands of them in a 0.4 s fade, and none shown.
-                    if !painted && self.targets[index].state.undrawn == Some(Undrawn::Failed) {
+                    if step_never_drawn(painted, self.targets[index].state.undrawn) {
                         (fade.cache, fade.over, fade.leaves) = (None, None, None);
                     }
                     painted
@@ -7901,7 +7917,7 @@ impl Output {
                     self.held.since(Part::Scene, For::Window(id), mixing);
                     self.present(index, &scene)
                 };
-                failed |= !painted && self.targets[index].state.undrawn == Some(Undrawn::Failed);
+                failed |= step_never_drawn(painted, self.targets[index].state.undrawn);
                 stepped.extend(painted.then_some(index));
                 self.targets[index].fade = Some(fade);
             }
@@ -8678,6 +8694,24 @@ mod scaled_down_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fade_step_that_can_never_be_drawn_is_told_from_one_that_was_late() {
+        assert!(step_never_drawn(false, Some(Undrawn::Failed)));
+        // Shown, or only late (to be tried again), or too much to draw: the fade keeps its pictures.
+        assert!(!step_never_drawn(true, Some(Undrawn::Failed)));
+        assert!(!step_never_drawn(false, Some(Undrawn::NotInTime)));
+        assert!(!step_never_drawn(false, Some(Undrawn::TooMuch)));
+        assert!(!step_never_drawn(false, None));
+    }
+
+    #[test]
+    fn the_slide_over_a_video_is_painted_ahead_only_while_the_video_opens_for_a_plane() {
+        assert!(paints_for_opening(true, false, true));
+        assert!(!paints_for_opening(false, false, true), "no video is opening");
+        assert!(!paints_for_opening(true, true, true), "its first picture has come: the drawing paints it");
+        assert!(!paints_for_opening(true, false, false), "the video would be painted with the slide");
+    }
 
     #[test]
     fn how_often_the_slide_over_a_video_is_made_again_is_said_every_few_seconds() {

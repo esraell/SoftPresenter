@@ -640,6 +640,39 @@ mod tests {
     }
 
     #[test]
+    fn a_dissolve_from_a_slide_over_the_video_to_a_whole_picture_keeps_the_video_plane_solid() {
+        // The dissolve in which a video goes: from the slide kept over the video's last picture
+        // to a whole picture (solid). The video plane stays solid, and the mixed slide lets
+        // through as much of the video as the dissolve still shows of the slide over it.
+        let unit = |byte: u8| f32::from(byte) / 255.0;
+        for step in 0..=20u8 {
+            let a = f32::from(step) / 20.0;
+            let (mix, video_alpha) = over_video(1.0 - a, a, [0.0; 3]).expect("a dissolve");
+            assert_eq!(video_alpha, SOLID, "at {a}");
+            for (slide, after) in [((0u8, 0u8), 200u8), ((64, 128), 30), ((255, 255), 120)] {
+                let mut mixed = [0u8; 4];
+                mix_rows(
+                    &[slide.0, slide.0, slide.0, slide.1],
+                    &[after, after, after, 255],
+                    &mut mixed,
+                    Rows { w: 1, h: 1, pitch: 4, swap: false },
+                    mix,
+                );
+                for video in [0.0f32, 0.3, 1.0] {
+                    let shown = unit(mixed[0]) + video * (1.0 - unit(mixed[3]));
+                    let slide_over = unit(slide.0) + (1.0 - unit(slide.1)) * video;
+                    let wanted = (1.0 - a) * slide_over + a * unit(after);
+                    assert!((shown - wanted).abs() <= 1.5 / 255.0, "{slide:?} to {after} at {a} over {video}");
+                }
+            }
+            // As the fade ends nothing of the video is let through: the new picture is whole.
+            if step == 20 {
+                assert_eq!(mix.alpha, [0, 65536]);
+            }
+        }
+    }
+
+    #[test]
     fn a_dissolve_from_a_whole_picture_to_a_slide_over_the_video_keeps_the_video_plane_solid() {
         // The dissolve in which a video comes: from a whole picture (solid) to a slide over the
         // video. The video plane stays solid at every step, and what shows is the dissolve of
