@@ -1355,7 +1355,8 @@ nobody at the computer.
 - Every display the computer has is a screen's: none is kept for an operator, not even the only
   one. A screen set to Automatic, as a fresh copy's one screen is, fills the first display, full
   screen, and stays Automatic, so it fills whichever display is there the next time.
-- The screens' windows never show the pointer or the close button.
+- The screens' windows stay above other windows on desktops that support window levels. They
+  never show the pointer or the close button.
 - `sp`, Remote Control (on or off as it was left), timers, video and sound go on without the
   window. What needs the window does nothing: a picture of it, a key pressed in it, a menu. The
   phone page's live picture is the audience screen's own picture, made smaller.

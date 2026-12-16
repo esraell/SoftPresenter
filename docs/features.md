@@ -3364,11 +3364,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   that someone runs from a phone (Remote Control, or the room's code) or with `sp`, with nobody
   at the computer. Every display it has is a screen's (none is kept for an operator), so a
   screen set to Automatic, as a fresh copy's one screen is, fills the first display, and stays
-  Automatic, filling whichever display is there the next time. The screens' windows show no
-  pointer and no close button. `sp`, Remote Control, timers, video and sound go on as usual;
-  the phone page's live picture is the audience screen's own picture made smaller, and nothing
-  is painted for a window that isn't there (no Program preview, thumbnails or media strip). A
-  question the app would ask in a window of its own isn't asked; the log says so. See
+  Automatic, filling whichever display is there the next time. The screens' windows stay above
+  other windows on desktops that support window levels, and show no pointer or close button.
+  `sp`, Remote Control, timers, video and sound go on as usual; the phone page's live picture
+  is the audience screen's own picture made smaller, and nothing is painted for a window that
+  isn't there (no Program preview, thumbnails or media strip). A question the app would ask in
+  a window of its own isn't asked; the log says so. See
   [cli.md](cli.md#the-screens-only-for-a-box-behind-the-tvs).
 - **A room's TV says how to run it while nothing is on it.** In a screens-only copy, an audience
   screen with nothing on it shows a waiting screen in place of black: the room's name (`sp

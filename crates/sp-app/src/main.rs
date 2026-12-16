@@ -158,7 +158,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 
 use host::{Host, LoopWaker};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowId, WindowLevel};
 
 use crate::displays::{DisplayInfo, choose_output};
 use crate::editor::EditDraft;
@@ -2825,6 +2825,16 @@ fn monitor_rect(monitor: &winit::monitor::MonitorHandle) -> displays::Rect {
         y: monitor.position().y,
         w: monitor.size().width,
         h: monitor.size().height,
+    }
+}
+
+fn screen_window_level(screens_only: bool, quiet: bool, switch_set: bool) -> WindowLevel {
+    if switch_set || (screens_only && !quiet) {
+        WindowLevel::AlwaysOnTop
+    } else if quiet {
+        WindowLevel::AlwaysOnBottom
+    } else {
+        WindowLevel::Normal
     }
 }
 
@@ -13257,7 +13267,14 @@ impl App {
             })
             .collect();
         let steps = window_plan::plan(&list, &placed, &on_flags, &displays, &seen);
-        let above = !quiet || testing_aids::set("SOFTPRESENTER_SCREENS_ON_TOP");
+        let screens_only = screens_only::on();
+        // Screens-only windows stay above other windows in ordinary runs.
+        // Testing aid: SOFTPRESENTER_SCREENS_ON_TOP also raises them in a quiet run so
+        // other windows cannot cover them and stop them drawing during timing measurements.
+        // Quiet runs still leave the keyboard alone.
+        let switch_set = testing_aids::set("SOFTPRESENTER_SCREENS_ON_TOP");
+        let level = screen_window_level(screens_only, quiet, switch_set);
+        let above = !quiet || level == WindowLevel::AlwaysOnTop;
         let mut opened = false;
         for ((screen, place), step) in list.iter().zip(&placed).zip(&steps) {
             let existing = old.iter().position(|have| have.screen == screen.id);
@@ -13419,17 +13436,7 @@ impl App {
             } else {
                 attrs
             };
-            let attrs = if testing_aids::set("SOFTPRESENTER_SCREENS_ON_TOP") {
-                // Testing aid: SOFTPRESENTER_SCREENS_ON_TOP keeps the screens' windows above
-                // every other window, so a timing run on one display draws them for real (a
-                // window covered by the operator's is not drawn, and is paced differently). In a
-                // quiet run too, where they still never take the keyboard.
-                attrs.with_window_level(winit::window::WindowLevel::AlwaysOnTop)
-            } else if quiet {
-                attrs.with_window_level(winit::window::WindowLevel::AlwaysOnBottom)
-            } else {
-                attrs
-            };
+            let attrs = attrs.with_window_level(level);
             let attrs = if quiet { attrs.with_active(false) } else { attrs };
             // (Only the window library opens windows: see `host`.)
             let Some(windows) = el.windows() else { continue };
@@ -13465,6 +13472,11 @@ impl App {
             if !add_surface(output, context, *device_id, screen, &window, &mut home_state.notices) {
                 window.set_visible(false);
                 continue;
+            }
+            #[cfg(windows)]
+            if screens_only && !quiet {
+                // Windows may refuse focus after a background launch. The level keeps the screen visible.
+                window.focus_window();
             }
             screen_windows.push(ScreenWindow {
                 screen: screen.id,
@@ -19723,6 +19735,27 @@ mod tests {
         let refused = args(&["--screens-only", "--capture-home", "a.png"]).unwrap_err();
         assert!(refused.contains("--capture-home") && refused.contains("--screens-only"), "{refused}");
         assert!(HELP.contains("--screens-only"));
+    }
+
+    #[test]
+    fn screen_window_level_respects_screens_only_quiet_and_testing_switch() {
+        use WindowLevel::{AlwaysOnBottom, AlwaysOnTop, Normal};
+        for (screens_only, quiet, switch_set, expected) in [
+            (false, false, false, Normal),
+            (false, false, true, AlwaysOnTop),
+            (false, true, false, AlwaysOnBottom),
+            (false, true, true, AlwaysOnTop),
+            (true, false, false, AlwaysOnTop),
+            (true, false, true, AlwaysOnTop),
+            (true, true, false, AlwaysOnBottom),
+            (true, true, true, AlwaysOnTop),
+        ] {
+            assert_eq!(
+                screen_window_level(screens_only, quiet, switch_set),
+                expected,
+                "screens_only={screens_only}, quiet={quiet}, switch_set={switch_set}"
+            );
+        }
     }
 
     #[test]
