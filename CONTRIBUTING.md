@@ -53,6 +53,13 @@ account. Never commit a key or certificate: `.gitignore` refuses the usual file 
 builds the project shares are signed with its Developer ID and notarized afterwards, on the
 maintainer's Mac (`scripts/macos-sign-notarize.sh`); you don't need one.
 
+### Windows builds
+
+`scripts/windows-package.sh` makes an unsigned zip, which is all you need to try a change on
+Windows. The Windows builds the project shares are signed afterwards on the maintainer's
+computer, with `scripts/windows-sign.sh` and the project's Microsoft Artifact Signing account;
+you don't need a certificate.
+
 ## Sending a change
 
 1. Fork the repository and make a branch for your change.

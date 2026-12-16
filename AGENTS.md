@@ -436,3 +436,14 @@ matter most:
   made for the tag.
 - **Past red checks** only by running the workflow by hand (Actions › Release › Run workflow)
   with a written reason, which goes into the draft's notes.
+- **The Windows zip is signed before it is published.** GitHub's build is unsigned, as no key
+  is kept there. On a computer that holds the Artifact Signing account's sign-in
+  (`~/.config/softpresenter/windows-signing/azure.env`, never in the repository), the
+  maintainer runs `scripts/windows-sign.sh` on the draft's Windows zip. It signs and timestamps
+  every program and library in the zip that has no signature yet, through Microsoft Artifact
+  Signing, zips it again in the same layout, reads each signature back, and leaves
+  `SoftPresenter-<version>-windows-signed.zip` beside it. Copy that to the original file name in
+  another folder, then `gh release upload v<version> <that folder>/SoftPresenter-<version>-windows.zip --clobber`.
+  `ffmpeg.exe` and `ffprobe.exe` stay unsigned, because the app checks their SHA-256s
+  (`crates/sp-app/src/ffmpeg_fetch.rs`) and a signature would change them. Signed copies need
+  a new FFmpeg release, signed with `--include-pinned`, and its new SHA-256s in the code.
