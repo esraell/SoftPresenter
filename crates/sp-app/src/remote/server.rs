@@ -26,7 +26,7 @@
 //! 5. No file is served by a path from a request: the pages are compiled into the app, and
 //!    pictures are found by slide id.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -275,7 +275,13 @@ pub struct Caller {
 /// What the server asks of the app. Each answer comes back on its channel; none blocks.
 pub trait Backend: Send + Sync + 'static {
     /// Carries a command out as `sp`'s are, and replies.
-    fn command(&self, caller: Caller, args: Vec<String>, expect: Option<Expect>) -> oneshot::Receiver<Reply>;
+    fn command(
+        &self,
+        caller: Caller,
+        args: Vec<String>,
+        expect: Option<Expect>,
+        ask: Option<String>,
+    ) -> oneshot::Receiver<Reply>;
     /// Draws a slide (by id, in a theme version or the usual look) as the window's thumbnails
     /// are drawn, but only when `look` is the look it has now: the app compares first, so an
     /// address with a made-up look draws nothing.
@@ -1774,11 +1780,29 @@ async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(Message::Close(Some(frame)))).await;
 }
 
+/// A rolling second of commands requiring a full state publish for one page.
+#[derive(Default)]
+struct ExpectLimit(VecDeque<Instant>);
+
+impl ExpectLimit {
+    fn take(&mut self, now: Instant) -> bool {
+        while self.0.front().is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(1)) {
+            self.0.pop_front();
+        }
+        if self.0.len() >= 10 {
+            return false;
+        }
+        self.0.push_back(now);
+        true
+    }
+}
+
 /// What a page has said it wants, between its messages.
 struct PageState {
     epoch: String,
     version: Option<u64>,
     bucket: Bucket,
+    expects: ExpectLimit,
     waiting: Arc<Semaphore>,
 }
 
@@ -1803,6 +1827,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         epoch: String::new(),
         version: None,
         bucket: Bucket::new(COMMANDS_A_SECOND, COMMANDS_A_SECOND * 2.0),
+        expects: ExpectLimit::default(),
         waiting: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
     };
     let started = Instant::now();
@@ -1930,7 +1955,8 @@ fn parse_expect(value: &serde_json::Value) -> Option<Expect> {
         .iter()
         .map(|name| name.as_str().filter(|name| name.len() <= 32).map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
-    Some(Expect { version, parts })
+    let epoch = object.get("epoch").and_then(serde_json::Value::as_str).map(str::to_owned);
+    Some(Expect { version, epoch, parts })
 }
 
 /// Acts on one message from a page; what to send it back at once, if anything.
@@ -2042,6 +2068,12 @@ async fn take_message(
                     Some(expect)
                 }
             };
+            if expect.is_some() && !state.expects.take(Instant::now()) {
+                return Some(refused(
+                    shared.said(|| t("remote.refused.too_many", "Too many commands at once; slow down.")),
+                ));
+            }
+            let ask = message.get("ask").and_then(serde_json::Value::as_str).map(str::to_owned);
             // Every page's commands together are counted too: the app carries each out.
             if !shared.commands.lock().is_ok_and(|mut all| all.take()) {
                 return Some(refused(shared.said(|| {
@@ -2056,7 +2088,7 @@ async fn take_message(
                     shared.said(|| t("remote.refused.waiting", "Still busy with the commands before; try again.")),
                 ));
             };
-            let answer = shared.backend.command(caller.clone(), args, expect);
+            let answer = shared.backend.command(caller.clone(), args, expect, ask);
             let replies = replies.clone();
             let late = shared.said(|| t("remote.refused.late", "SoftPresenter did not answer in time."));
             tokio::spawn(async move {

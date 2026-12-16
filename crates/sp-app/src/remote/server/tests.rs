@@ -33,7 +33,13 @@ fn answer_for(args: &[String]) -> Reply {
 }
 
 impl Backend for FakeBackend {
-    fn command(&self, _caller: Caller, args: Vec<String>, expect: Option<Expect>) -> oneshot::Receiver<Reply> {
+    fn command(
+        &self,
+        _caller: Caller,
+        args: Vec<String>,
+        expect: Option<Expect>,
+        _ask: Option<String>,
+    ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
         let _ = reply.send(answer_for(&args));
         if let Ok(mut commands) = self.0.commands.lock() {
@@ -749,6 +755,21 @@ fn commands_come_back_as_the_same_reply_sp_gets_and_closed_ones_never_reach_the_
 }
 
 #[test]
+fn expects_are_limited_per_page() {
+    let mut page = ExpectLimit::default();
+    let mut other_page = ExpectLimit::default();
+    let now = Instant::now();
+    for _ in 0..10 {
+        assert!(page.take(now));
+    }
+    let almost = now + Duration::from_millis(999);
+    assert!(!page.take(almost));
+    assert!(other_page.take(almost));
+    let next_second = now + Duration::from_secs(1);
+    assert!(page.take(next_second));
+}
+
+#[test]
 fn a_malformed_expect_is_refused_before_the_app() {
     use serde_json::json;
 
@@ -777,7 +798,7 @@ fn a_malformed_expect_is_refused_before_the_app() {
         }
         assert!(test.fake.commands.lock().unwrap().is_empty());
 
-        let expect = json!({"version": 41, "parts": ["playlist", "live"]});
+        let expect = json!({"version": 41, "epoch": "this-start", "parts": ["playlist", "live"]});
         page.send(tungstenite::Message::text(send(7, expect).to_string())).await.expect("sent");
         let reply = next_json(&mut page).await;
         assert_eq!(reply["id"], 7);
@@ -803,7 +824,11 @@ fn a_malformed_expect_is_refused_before_the_app() {
     assert_eq!(*test.fake.commands.lock().unwrap(), [vec!["next".to_owned()]]);
     assert_eq!(
         *test.fake.expects.lock().unwrap(),
-        [Expect { version: 41, parts: vec!["playlist".to_owned(), "live".to_owned()] }]
+        [Expect {
+            version: 41,
+            epoch: Some("this-start".to_owned()),
+            parts: vec!["playlist".to_owned(), "live".to_owned()]
+        }]
     );
 }
 

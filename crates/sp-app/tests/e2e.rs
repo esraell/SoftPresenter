@@ -8178,7 +8178,15 @@ mod remote {
         /// Sends a command with this id and gives its reply (`ok`, `text`, `data`), the beats and
         /// changes that come before it passed over.
         pub fn command(&self, socket: &mut Socket, id: u64, args: &[&str]) -> Value {
-            self.send(socket, serde_json::json!({"type": "command", "id": id, "args": args}));
+            self.command_with_ask(socket, id, args, &Value::Null)
+        }
+
+        pub fn command_with_ask(&self, socket: &mut Socket, id: u64, args: &[&str], ask: &Value) -> Value {
+            let mut message = serde_json::json!({"type": "command", "id": id, "args": args});
+            if !ask.is_null() {
+                message["ask"] = ask.clone();
+            }
+            self.send(socket, message);
             for _ in 0..500 {
                 let message = self.receive(socket).unwrap_or_else(|code| panic!("closed ({code:?}) before {args:?}"));
                 if message["type"] == "reply" && message["id"] == id {
@@ -8200,7 +8208,7 @@ mod remote {
     }
 }
 
-fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket, String) {
+fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket, String, String) {
     const PASSWORD: &str = "a password for this test";
     let run = copy.run;
     let password = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
@@ -8230,7 +8238,7 @@ fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket,
     page.send(&mut socket, serde_json::json!({"type": "hello"}));
     let snapshot = page.receive_type(&mut socket, "snapshot");
     let name = snapshot["you"]["device"].as_str().expect("the device's name").to_owned();
-    (page, socket, name)
+    (page, socket, name, token.to_owned())
 }
 
 #[test]
@@ -8241,7 +8249,7 @@ fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     let id = added.data["id"].as_str().expect("the song's id");
     let file = run.data.join("Songs").join(format!("{id}.sppres"));
     wait_until(&run, "the song's file", Duration::from_secs(10), || file.is_file());
-    let (page, mut socket, name) = page_for_confirmation_test(&copy);
+    let (page, mut socket, name, _) = page_for_confirmation_test(&copy);
     let asked = page.command(&mut socket, 1, &["song", "delete", "Old Hymn"]);
     assert_eq!(asked["ok"], false, "{asked}");
     assert_eq!(asked["text"], asked["data"]["ask"]["question"], "{asked}");
@@ -8251,7 +8259,12 @@ fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
         "{asked}"
     );
     assert!(copy.ok(&["songs"]).text.contains("Old Hymn") && file.is_file(), "the song is still in the library");
-    let done = page.command(&mut socket, 2, &["song", "delete", "Old Hymn", "--yes"]);
+    let declined = page.command(&mut socket, 5, &["song", "delete", "Old Hymn", "--yes"]);
+    assert_eq!(declined["ok"], false, "{declined}");
+    assert_ne!(declined["data"]["ask"]["token"], asked["data"]["ask"]["token"]);
+    assert!(copy.ok(&["songs"]).text.contains("Old Hymn") && file.is_file(), "the song is still in the library");
+    let done =
+        page.command_with_ask(&mut socket, 2, &["song", "delete", "Old Hymn", "--yes"], &asked["data"]["ask"]["token"]);
     assert_eq!(done["ok"], true, "{done}");
     assert!(!copy.ok(&["songs"]).text.contains("Old Hymn"), "the song left the library");
 
@@ -8267,7 +8280,12 @@ fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
     assert_eq!(asked["text"], asked["data"]["ask"]["question"], "{asked}");
     assert_eq!(asked["data"]["ask"]["yes"], "Reload", "{asked}");
     assert!(!copy.ok(&["songs"]).text.contains("River from the page"), "the file has yet to be read");
-    let done = page.command(&mut socket, 4, &["song", "reload", "River", "--now", "--yes"]);
+    let done = page.command_with_ask(
+        &mut socket,
+        4,
+        &["song", "reload", "River", "--now", "--yes"],
+        &asked["data"]["ask"]["token"],
+    );
     assert_eq!(done["ok"], true, "{done}");
     assert!(copy.ok(&["songs"]).text.contains("River from the page"), "the page reloaded the file");
     std::fs::write(&river, original.replace("\"River\"", "\"River from the CLI\"")).expect("changed outside again");
@@ -8287,16 +8305,114 @@ fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
 }
 
 #[test]
+fn page_ask_binds_device_and_song() {
+    let Some(run) = Run::new("page_ask_binds_device_and_song") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "First Hymn", "--words", "The first hymn"]);
+    copy.ok(&["song", "new", "Second Hymn", "--words", "The second hymn"]);
+    let (page, mut a, _, _) = page_for_confirmation_test(&copy);
+    let pairing = copy.ok(&["remote", "pair", "--editing"]);
+    let device = page.pair(pairing.data["code"].as_str().expect("pairing code"), "Other device");
+    let mut b = page.socket(&device);
+    page.send(&mut b, serde_json::json!({"type": "hello"}));
+    page.receive_type(&mut b, "snapshot");
+
+    let command = ["song", "delete", "First Hymn", "--yes"];
+    let asked = page.command(&mut a, 1, &command);
+    let token = &asked["data"]["ask"]["token"];
+    let wrong_device = page.command_with_ask(&mut b, 2, &command, token);
+    assert_eq!(wrong_device["ok"], false, "{wrong_device}");
+    assert!(wrong_device["data"]["ask"]["token"].is_string(), "{wrong_device}");
+    let spent = page.command_with_ask(&mut a, 3, &command, token);
+    assert_eq!(spent["ok"], false, "{spent}");
+    let token = &spent["data"]["ask"]["token"];
+    assert!(token.is_string(), "{spent}");
+
+    copy.ok(&["song", "rename", "First Hymn", "to", "Moved Hymn"]);
+    copy.ok(&["song", "rename", "Second Hymn", "to", "First Hymn"]);
+    let replaced = page.command_with_ask(&mut a, 4, &command, token);
+    assert_eq!(replaced["ok"], false, "{replaced}");
+    assert_eq!(replaced["data"]["ask"]["question"], asked["data"]["ask"]["question"]);
+    assert!(replaced["data"]["ask"]["token"].is_string(), "{replaced}");
+    assert_ne!(replaced["data"]["ask"]["token"], *token);
+    let songs = copy.ok(&["songs"]).text;
+    assert!(songs.contains("Moved Hymn") && songs.contains("First Hymn"), "{songs}");
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn page_history_keeps_computer_steps() {
+    let Some(run) = Run::new("page_history_keeps_computer_steps") else { return };
+    let picture = run.file("Backdrop.png");
+    write_png(&picture, [40, 160, 60]);
+    let song = run.file("Imported Hymn.txt");
+    std::fs::write(&song, "[Verse 1]\nThe imported hymn").expect("the song to import");
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", song.to_str().unwrap())]);
+    let (page, mut socket, _, device) = page_for_confirmation_test(&copy);
+
+    let next = |direction: &str| {
+        // A new page's first hello publishes on the app thread before taking its snapshot.
+        let mut snapshot_socket = page.socket(&device);
+        page.send(&mut snapshot_socket, serde_json::json!({"type": "hello"}));
+        let snapshot = page.receive_type(&mut snapshot_socket, "snapshot");
+        let step = snapshot["parts"]["undo"][direction].clone();
+        assert_eq!(step["can"], true, "{step}");
+        assert_eq!(step["at_computer"], true, "{step}");
+        step
+    };
+    let refused = |socket: &mut remote::Socket, id, direction: &str, reason: &str| {
+        let before = next(direction);
+        let reply = page.command(socket, id, &[direction]);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["text"].as_str().is_some_and(|text| text.contains(reason)), "{reply}");
+        assert_eq!(next(direction), before);
+    };
+
+    copy.ok(&["backdrop", "set", picture.to_str().unwrap()]);
+    refused(&mut socket, 1, "undo", "Changing the backdrop is done at the computer");
+    assert!(!copy.status()["backdrop"].is_null());
+    copy.ok(&["undo"]);
+    assert!(copy.status()["backdrop"].is_null());
+
+    let added = copy.ok(&["media", "samples"]).data["added"].clone();
+    let first = added.as_array().unwrap()[0].as_str().unwrap();
+    copy.ok(&["undo"]);
+    refused(&mut socket, 2, "redo", "The sample backgrounds are added at the computer");
+    assert!(!copy.ok(&["media"]).text.contains(first));
+    copy.ok(&["redo"]);
+    assert!(copy.ok(&["media"]).text.contains(first));
+
+    // Undo in All Songs removes the imported copy from disk. Undo in a named
+    // library only removes the song from that library's list.
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the imported hymn", Duration::from_secs(15), |status| status["selected_song"] == "Imported Hymn");
+    let imported = copy.ok(&["song", "info", "Imported Hymn"]);
+    let id = imported.data["id"].as_str().expect("the imported song's id");
+    let saved = run.data.join("Songs").join(format!("{id}.sppres"));
+    wait_until(&run, "the imported song file", Duration::from_secs(10), || saved.is_file());
+    refused(&mut socket, 3, "undo", "Importing songs is done at the computer");
+    assert!(copy.ok(&["songs"]).text.contains("Imported Hymn"));
+    assert!(saved.is_file(), "the refused Undo leaves the imported file in place");
+    copy.ok(&["undo"]);
+    assert!(!copy.ok(&["songs"]).text.contains("Imported Hymn"));
+    wait_until(&run, "the imported song file removed", Duration::from_secs(10), || !saved.exists());
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
 fn the_question_is_in_the_apps_language() {
     let Some(run) = Run::new("the_question_is_in_the_apps_language") else { return };
     let copy = run.start(&[("SOFTPRESENTER_LANGUAGE", "ru")]);
     copy.ok(&["song", "new", "Quiet River", "--words", "The river flows"]);
-    let (page, mut socket, _) = page_for_confirmation_test(&copy);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
     let asked = page.command(&mut socket, 1, &["song", "delete", "Quiet River"]);
     let question = "Удалить «Quiet River»? Презентация, созданная в SoftPresenter, попадёт в Корзину. Презентация, открытая из другого места, останется там, где лежит на вашем Mac. Это нельзя отменить.";
+    let token = &asked["data"]["ask"]["token"];
+    assert!(token.as_str().is_some_and(|token| token.len() >= 22), "{asked}");
     assert_eq!(
         asked,
-        serde_json::json!({"ok": false, "text": question, "data": {"ask": {"question": question, "yes": "Удалить"}}})
+        serde_json::json!({"ok": false, "text": question, "data": {"ask": {"question": question, "yes": "Удалить", "token": token}}})
     );
     copy.quit().assert_clean(&run);
 }
@@ -8469,8 +8585,14 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     assert_eq!(names, ["Green.png", "Red.png", "Blue.png"], "{bin_after}");
     assert_eq!(copy.status()["media"], "Green.png", "and what is on screen stayed on screen");
     // Deleting by id takes that picture out, wherever it is.
-    let (deleted, _) = ask(&mut socket, 11, &["media", "delete", &red, "--yes"]);
-    assert_eq!(deleted["reply"]["ok"], true, "{deleted}");
+    let confirmation = page.command(&mut socket, 11, &["media", "delete", &red]);
+    assert_eq!(confirmation["ok"], false, "{confirmation}");
+    assert_eq!(confirmation["data"]["ask"]["yes"], "Delete", "{confirmation}");
+    let ask_token = &confirmation["data"]["ask"]["token"];
+    assert!(ask_token.is_string(), "{confirmation}");
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Green.png", "Red.png", "Blue.png"]));
+    let deleted = page.command_with_ask(&mut socket, 19, &["media", "delete", &red, "--yes"], ask_token);
+    assert_eq!(deleted["ok"], true, "{deleted}");
     assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Green.png", "Blue.png"]));
     // An id of something gone is refused, never taken for a number.
     let (gone, _) = ask(&mut socket, 12, &["media", "show", &red]);
@@ -8611,7 +8733,7 @@ fn a_page_command_expecting_an_old_playlist_is_refused() {
             b,
             json!({
                 "type": "command", "id": id, "args": ["playlist", "rename", &number, "to", "Page B"],
-                "expect": {"version": version, "parts": ["playlist"]}
+                "expect": {"version": version, "epoch": snapshot["epoch"], "parts": ["playlist"]}
             }),
         );
     };
@@ -8636,6 +8758,17 @@ fn a_page_command_expecting_an_old_playlist_is_refused() {
 
     let new = new.expect("the version with page A's rename");
     assert!(new > old);
+    for expect in [
+        json!({"version": new, "parts": ["playlist", "live"]}),
+        json!({"version": new, "parts": ["playlist", "live"], "epoch": "old-start"}),
+    ] {
+        page.send(&mut b, json!({"type": "command", "id": 4, "args": ["playlist", "rename", &number, "to", "Page B"], "expect": expect}));
+        let reply = page.receive_type(&mut b, "reply");
+        assert_eq!(reply["id"], 4);
+        assert_eq!(reply["reply"]["ok"], false, "{reply}");
+        assert_eq!(reply["reply"]["data"]["moved"], json!(["playlist", "live"]));
+    }
+    assert_eq!(copy.status()["playlist"]["name"], "Page A");
     rename_on_b(&mut b, 3, new);
     let reply = page.receive_type(&mut b, "reply");
     assert_eq!(reply["id"], 3);

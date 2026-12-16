@@ -21,6 +21,7 @@ struct Part {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Expect {
     pub version: u64,
+    pub epoch: Option<String>,
     pub parts: Vec<String>,
 }
 
@@ -53,6 +54,9 @@ impl Hub {
 
     /// Checks the parts the page relied on against the version it saw them at.
     pub fn check(&self, expect: &Expect) -> Expectation {
+        if expect.epoch.as_deref() != Some(self.epoch()) {
+            return Expectation::Moved(expect.parts.clone());
+        }
         let ahead = expect.version > self.version;
         let mut moved = Vec::new();
         for name in &expect.parts {
@@ -144,16 +148,32 @@ mod tests {
     fn expect_holds_until_a_named_part_changes() {
         let mut hub = Hub::new("e1".to_owned());
         publish(&mut hub, &[("live", "1"), ("playlist", "{}")]);
-        let expect = Expect { version: hub.version(), parts: vec!["playlist".to_owned()] };
+        let expect =
+            Expect { version: hub.version(), epoch: Some(hub.epoch().to_owned()), parts: vec!["playlist".to_owned()] };
         assert_eq!(hub.check(&expect), Expectation::Holds);
         publish(&mut hub, &[("live", "2")]);
         assert_eq!(hub.check(&expect), Expectation::Holds);
         publish(&mut hub, &[("playlist", "{\"name\":\"Sunday\"}")]);
         assert_eq!(hub.check(&expect), Expectation::Moved(vec!["playlist".to_owned()]));
-        let unknown = Expect { version: expect.version, parts: vec!["playlist".to_owned(), "nope".to_owned()] };
+        let unknown = Expect {
+            parts: vec!["playlist".to_owned(), "nope".to_owned()],
+            epoch: expect.epoch.clone(),
+            version: expect.version,
+        };
         assert_eq!(hub.check(&unknown), Expectation::UnknownPart("nope".to_owned()));
         let ahead = Expect { version: hub.version() + 1, ..expect };
         assert_eq!(hub.check(&ahead), Expectation::Moved(vec!["playlist".to_owned()]));
+    }
+
+    #[test]
+    fn expect_needs_current_epoch() {
+        let mut hub = Hub::new("this-start".to_owned());
+        publish(&mut hub, &[("live", "1"), ("playlist", "{}")]);
+        for epoch in [None, Some("last-start".to_owned())] {
+            let parts = vec!["playlist".to_owned(), "live".to_owned()];
+            let expect = Expect { version: hub.version(), epoch, parts: parts.clone() };
+            assert_eq!(hub.check(&expect), Expectation::Moved(parts));
+        }
     }
 
     #[test]

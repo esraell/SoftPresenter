@@ -44,6 +44,7 @@ pub enum ToApp {
         caller: server::Caller,
         args: Vec<String>,
         expect: Option<hub::Expect>,
+        ask: Option<String>,
         reply: oneshot::Sender<Reply>,
     },
     Thumb {
@@ -84,9 +85,10 @@ impl server::Backend for Bridge {
         caller: server::Caller,
         args: Vec<String>,
         expect: Option<hub::Expect>,
+        ask: Option<String>,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
-        (self.send)(ToApp::Command { caller, args, expect, reply });
+        (self.send)(ToApp::Command { caller, args, expect, ask, reply });
         answer
     }
 
@@ -211,6 +213,7 @@ pub struct Remote {
     password_said: Arc<Mutex<Option<Result<String, String>>>>,
     hashing: bool,
     /// Slides waiting to be drawn for pages, a few at a time.
+    asks: asks::Pending,
     thumbs_waiting: VecDeque<ThumbRequest>,
     thumbs_reading: Vec<(ThumbRequest, HashSet<String>)>,
     /// When the state was last published, and its seldom-changing parts.
@@ -283,6 +286,7 @@ impl Remote {
             problem: None,
             password_said: Arc::default(),
             hashing: false,
+            asks: asks::Pending::default(),
             thumbs_waiting: VecDeque::new(),
             thumbs_reading: Vec::new(),
             published: None,
@@ -535,6 +539,7 @@ impl Remote {
         self.cert_checked = Some(Instant::now());
         self.running = Some(running);
         self.fingerprint = Some(fingerprint);
+        self.asks = asks::Pending::default();
         self.published = None;
         self.published_slow = None;
         self.stirred = true;
@@ -1334,7 +1339,11 @@ impl crate::App {
     /// Something the server asked of the main thread.
     pub(crate) fn remote_event(&mut self, el: &winit::event_loop::ActiveEventLoop, asked: ToApp) {
         match asked {
-            ToApp::Command { caller, mut args, expect, reply } => {
+            ToApp::Command { caller, mut args, expect, ask, reply } => {
+                let now = Instant::now();
+                // Spend the token even if the command is later refused (for example by expect).
+                let confirmation =
+                    if caller.role == Role::Control { self.remote.asks.take(ask.as_deref(), now) } else { None };
                 // The policy was checked by the server; checked again here, where it counts, and
                 // with what is on screen, which only the main thread knows.
                 let ndi_on_screen = self.live_ndi_item().is_some();
@@ -1363,24 +1372,19 @@ impl crate::App {
                                 return;
                             }
                         }
-                        if caller.role == Role::Control {
-                            if asks::confirmed(&args) {
-                                if asks::window_only(&args) {
-                                    asks::strip_page_yes(&mut args);
-                                    // The handler must still see a permitted shape after stripping
-                                    // the flag. A reload must still name one song.
-                                    if let Some(refused) = policy::refusal(caller.role, &args) {
-                                        let _ = reply.send(Reply::failed(refused));
-                                        return;
-                                    }
-                                }
-                            } else if let Some(ask) = asks::window_asks(self, &args) {
-                                let answer = Reply {
-                                    ok: false,
-                                    text: ask.question.clone(),
-                                    data: serde_json::json!({"ask": {"question": ask.question, "yes": ask.yes}}),
-                                };
+                        if caller.role == Role::Control
+                            && let Some(ask) = asks::window_asks(self, &args)
+                        {
+                            if let Err(answer) =
+                                self.remote.asks.confirm(&caller.device, &mut args, ask, confirmation, Instant::now())
+                            {
                                 let _ = reply.send(reply_for_page(answer));
+                                return;
+                            }
+                            // A window-only command has had its --yes removed. Check the final
+                            // shape, including the rule that reload must name one song.
+                            if let Some(refused) = policy::refusal(caller.role, &args) {
+                                let _ = reply.send(Reply::failed(refused));
                                 return;
                             }
                         }
@@ -1613,7 +1617,11 @@ mod tests {
     fn a_change_not_yet_sent_to_pages_counts_against_expect() {
         let mut hub = hub::Hub::new("test".to_owned());
         hub.publish([("playlist", r#"{"name":"Before"}"#.to_owned())]);
-        let expect = hub::Expect { version: hub.version(), parts: vec!["playlist".to_owned()] };
+        let expect = hub::Expect {
+            version: hub.version(),
+            epoch: Some(hub.epoch().to_owned()),
+            parts: vec!["playlist".to_owned()],
+        };
         let hub = std::cell::RefCell::new(hub);
         let playlist_now = r#"{"name":"After"}"#;
         assert_eq!(hub.borrow().check(&expect), hub::Expectation::Holds);

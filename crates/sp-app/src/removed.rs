@@ -145,6 +145,18 @@ fn items_taken_out(name: &str, count: usize) -> String {
 }
 
 impl Removed {
+    /// The policy refusal for a history step a remote page could never make.
+    pub fn at_computer(&self) -> Option<crate::remote::policy::AtComputer> {
+        use crate::remote::policy::AtComputer;
+        match self {
+            Self::Backdrop { .. } => Some(AtComputer::Backdrop),
+            Self::Samples(_) => Some(AtComputer::Samples),
+            Self::Import(_) => Some(AtComputer::ImportSongs),
+            Self::PropDesign { .. } => Some(AtComputer::PropDesign),
+            _ => None,
+        }
+    }
+
     /// What kind of thing it is and its name, as a reply names it.
     fn named(&self) -> (&'static str, &str) {
         match self {

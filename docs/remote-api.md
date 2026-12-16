@@ -508,7 +508,9 @@ happened and who made the original change. For example:
 `data.by` is the same wording as in the `undo` part. A page or a program paired with editing
 allowed gets `ok: false` while a song is open in the computer's Edit view. The app leaves the
 history alone and says "A song is being edited at the computer; Undo there, or once the Edit view
-is closed." The command line still uses the Edit view's own Undo and Redo there.
+is closed." The command line still uses the Edit view's own Undo and Redo there. Changes to the
+backdrop or a prop's design, adding the sample backgrounds, and file imports can only be undone
+or redone at the computer. A page's refusal leaves that step next in the shared history.
 
 Refused before they reach the app, with words saying so (read as the app would read them:
 `song --library NAME import FILE` is an import):
@@ -545,7 +547,9 @@ And to keep the app responsive: every message a page sends counts, whatever it i
 second (forty in a burst) from one page, past which a command is refused with its id and
 anything else is not answered; at most four commands from a page waiting for the app at once;
 forty commands a second (eighty in a burst) from every page together; a device connects at most
-twelve pages a minute (ten at once).
+twelve pages a minute (ten at once). Each page may send up to ten commands with `expect` in
+any one-second period. Further commands with `expect` get the usual “Too many commands at once;
+slow down.” reply.
 
 A message the server can't read gets `{"type": "error", "text": "…"}` (in the app's language:
 `"Eso no es JSON."`).
@@ -557,12 +561,22 @@ For a command that needs confirmation, a page or program with the Control role g
 Show `question` with a Cancel button and a button labelled `yes` from the reply.
 
     {"type":"command","id":8,"args":["theme","delete","Evening"]}
-    {"type":"reply","id":8,"reply":{"ok":false,"text":"Delete the theme \"Evening\"? This can’t be undone.","data":{"ask":{"question":"Delete the theme \"Evening\"? This can’t be undone.","yes":"Delete"}}}}
+    {"type":"reply","id":8,"reply":{"ok":false,"text":"Delete the theme \"Evening\"? This can’t be undone.","data":{"ask":{"question":"Delete the theme \"Evening\"? This can’t be undone.","yes":"Delete","token":"example-token"}}}}
 
-When the person confirms, send the command again with a new id and `"--yes"` added to `args`.
-Send the same `expect`, if there was one. The app checks policy and `expect` on every request.
-It accepts `--yes` on the first request too and logs the device that sent the command. For a
-command whose `sp` form takes no `--yes`, the app takes the flag off before carrying it out.
+When the person confirms, send the same command with a new id and the value of `data.ask.token`
+as the top-level `ask` field, beside `expect` if there was one:
+
+    {"type":"command","id":9,"args":["theme","delete","Evening"],"ask":"example-token"}
+
+The token belongs to the device that got the question, the command's words, and the item those
+words named. A token is valid for less than two minutes and is spent when the app handles a
+command carrying it, including when the command is refused. The app keeps up to 64 tokens per
+device, dropping the oldest first. If the token is missing or fails to match, the app sends a
+fresh question and token. Show that question again before retrying. A page may include an
+optional `--yes` in the command's words. The app ignores that flag when matching the token.
+The app checks policy and `expect` on every request.
+
+These commands ask from a Control page today:
 
 | Command | Where the window asks | `sp` needs `--yes` |
 |---|---|---|
@@ -572,24 +586,22 @@ command whose `sp` form takes no `--yes`, the app takes the flag off before carr
 | `screen delete SCREEN` | Settings › Screens, the minus button | Yes |
 | `theme delete THEME` | Delete in Themes | Yes |
 | `bible remove NAME` | Remove in the Bibles window acts immediately | Yes |
-| `catalog remove LANG` | Remove in Settings › Integrations › Worship Leader App (at the computer) | Yes |
-| `songbook remove NAME` | Remove in Free Songbooks (at the computer) | Yes |
-| `voxlive disconnect` | Disconnect in Settings › Integrations › VoxLive (at the computer) | Yes |
-| `canva disconnect` | Disconnect in Settings › Integrations › Canva Sync (at the computer) | Yes |
-| `timelychurch disconnect` | Disconnect in Settings › Integrations › TimelyChurch (at the computer) | Yes |
 | `song reload SONG --now` | Reload under a song changed outside SoftPresenter, or in Notices | No |
 | `song keep SONG` | Keep mine under a song changed outside SoftPresenter, or in Notices | No |
+
+The asks for `catalog remove`, `songbook remove`, and `voxlive`, `canva` and
+`timelychurch disconnect` will apply once their commands open to pages. Today those commands
+are done at the computer.
 
 ### Commands that say what they relied on
 
 Pages and programs with the Control role may add `expect` to a command.
 
     {"type": "command", "id": 7, "args": ["playlist", "rename", "Sunday", "to", "Morning Service"],
-     "expect": {"version": 41, "parts": ["playlist"]}}
+     "expect": {"version": 41, "epoch": "snapshot-epoch", "parts": ["playlist"]}}
 
-Use the version of the snapshot or change the page had applied when it showed the state the
-operator acted on. The version is an unsigned 64-bit integer in the current epoch. Stay in
-that epoch when sending the command. Name the [state parts](#the-state-part-by-part) the command
+Use the epoch from the snapshot and the version the page had applied when it showed the
+state the operator acted on. The version is an unsigned 64-bit integer. Name the [state parts](#the-state-part-by-part) the command
 relies on, up to 16 names of at most 32 bytes each.
 
 | Command | Parts to name |
@@ -609,8 +621,8 @@ such as `--rev` where the command calls for them.
 If a named part changed after that version, the reply has `ok: false`, the text “That changed
 since this page last showed it. Look again, then try.” and `data` such as
 `{"moved": ["playlist"]}` naming the parts that changed. A version ahead of the app gets the
-same refusal with all the named parts in `moved`. Show the refreshed state before the
-operator tries again.
+same refusal with all the named parts in `moved`, as does a missing or different epoch.
+Show the refreshed state before the operator tries again.
 
 An unknown part gets `ok: false` and “This page asked about a part SoftPresenter doesn't have:
 {part}.” with the part's name. A malformed `expect` is refused with the command's id before the
@@ -676,7 +688,9 @@ open in the Edit view at the computer:
 `null`. Otherwise they describe the original change and who made it, in the app's language.
 The device name is kept as it was when the change was made, so it is still there after the device
 disconnects or is forgotten. `editing` is true for a song in the Edit view. A prop or stage layout
-there leaves it false. While it is true, both commands are refused from a page.
+there leaves it false. While it is true, both commands are refused from a page. A step with
+`"at_computer": true` is available only at the computer. Dim that direction's key on the page
+even when its `can` is true.
 
 **`live`** — what is on screen, and the switches beside it: `sp status --json`'s `data` less what
 ticks (`timers`, `audio`, `token`), plus:

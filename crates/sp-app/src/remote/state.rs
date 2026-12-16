@@ -30,10 +30,27 @@ pub fn app_part(language: Language) -> Value {
     json!({"language": language.code(), "format": crate::i18n::number_format(language)})
 }
 
-fn undo_part(history: &crate::ShowHistory, editing: bool) -> Value {
-    let next = |redo| match history.next(redo) {
-        Some((what, by)) => json!({"can": true, "what": what, "by": by.words()}),
-        None => json!({"can": false, "what": null, "by": null}),
+fn undo_part(history: &crate::ShowHistory, pending: &[crate::removed::Removed], editing: bool) -> Value {
+    let next = |redo| {
+        let step = match pending.last() {
+            None => history.next(redo),
+            Some(step) if !redo => Some((step.label(), &history.by)),
+            Some(_) => None,
+        };
+        match step {
+            Some((what, by)) => {
+                let mut entry = json!({"can": true, "what": what, "by": by.words()});
+                if history
+                    .next_removed_with_pending(redo, pending)
+                    .and_then(crate::removed::Removed::at_computer)
+                    .is_some()
+                {
+                    entry["at_computer"] = json!(true);
+                }
+                entry
+            }
+            None => json!({"can": false, "what": null, "by": null}),
+        }
     };
     json!({"undo": next(false), "redo": next(true), "editing": editing})
 }
@@ -363,7 +380,7 @@ impl crate::App {
             ("macros", self.ctl_macros().data),
             ("screens", self.remote_screens()),
             ("notices", self.remote_notices()),
-            ("undo", undo_part(&self.history, self.song_editing())),
+            ("undo", undo_part(&self.history, self.pending_removed(), self.song_editing())),
         ];
         if slow {
             parts.extend([
@@ -794,12 +811,12 @@ mod tests {
             });
             let deletion = json!({"can": true, "what": "the timer Countdown deleted", "by": "at the computer"});
             assert_eq!(
-                undo_part(&history, false),
+                undo_part(&history, &[], false),
                 json!({"undo": deletion, "redo": {"can": false, "what": null, "by": null}, "editing": false})
             );
             assert!(history.step_removed(false).is_some());
             assert_eq!(
-                undo_part(&history, true),
+                undo_part(&history, &[], true),
                 json!({
                     "undo": {"can": true, "what": "a change to Amazing Grace", "by": "from Safari on an iPad"},
                     "redo": deletion,
@@ -807,6 +824,22 @@ mod tests {
                 })
             );
         });
+    }
+
+    #[test]
+    fn prop_design_history_is_computer_only() {
+        let mut history = crate::ShowHistory::default();
+        let design = crate::removed::Removed::PropDesign {
+            prop: Uuid::new_v4(),
+            name: "Logo".to_owned(),
+            was: Box::new(Slide::new(Vec::new())),
+            now: Box::new(Slide::new(Vec::new())),
+        };
+        assert_eq!(undo_part(&history, std::slice::from_ref(&design), false)["undo"]["at_computer"], true);
+        history.remember_removed(design);
+        assert_eq!(undo_part(&history, &[], false)["undo"]["at_computer"], true);
+        assert!(history.step_removed(false).is_some());
+        assert_eq!(undo_part(&history, &[], false)["redo"]["at_computer"], true);
     }
 
     #[test]

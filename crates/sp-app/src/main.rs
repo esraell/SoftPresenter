@@ -880,7 +880,27 @@ impl ShowHistory {
 
     /// Whether the next undo (or redo) puts back something deleted (or deletes it again).
     fn removed_next(&self, redo: bool) -> bool {
-        matches!(if redo { self.redo.last() } else { self.undo.last() }, Some((ShowStep::Removed(_), _, _)))
+        self.peek_removed(redo).is_some()
+    }
+
+    fn peek_removed(&self, redo: bool) -> Option<&removed::Removed> {
+        match if redo { self.redo.last() } else { self.undo.last() } {
+            Some((ShowStep::Removed(removed), _, _)) => Some(removed),
+            _ => None,
+        }
+    }
+
+    /// The pending steps go into the history first, clearing redo.
+    fn next_removed_with_pending<'a>(
+        &'a self,
+        redo: bool,
+        pending: &'a [removed::Removed],
+    ) -> Option<&'a removed::Removed> {
+        match pending.last() {
+            None => self.peek_removed(redo),
+            Some(step) if !redo => Some(step),
+            Some(_) => None,
+        }
     }
 
     /// Takes the next undo (or redo) step when it changes a song, keeping the song as it is now
@@ -7327,6 +7347,18 @@ impl App {
         wait_for_audio: bool,
         send: impl FnOnce(control::Reply) + 'static,
     ) {
+        if self.remote_call && !self.song_editing() {
+            let command = args.first().map(|word| word.to_lowercase());
+            if let Some(command @ ("undo" | "redo")) = command.as_deref()
+                && let Some(why) = self
+                    .history
+                    .next_removed_with_pending(command == "redo", self.pending_removed())
+                    .and_then(removed::Removed::at_computer)
+            {
+                send(control::Reply::failed(why.words()));
+                return;
+            }
+        }
         self.keep_removed();
         self.history.by = by;
         let reply = self.control(el, args);
@@ -8683,6 +8715,10 @@ impl App {
         self.undo_show(redo);
         // The slide being edited is found again where the change left it.
         self.follow_edited_slide(followed, followed.map_or(0, |(at, _)| at.slide));
+    }
+
+    fn pending_removed(&self) -> &[removed::Removed] {
+        self.running.as_ref().map_or(&[], |running| running.home_state.removed.as_slice())
     }
 
     /// Moves what the window and the command line have just deleted (and Undo can bring back)

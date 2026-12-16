@@ -3924,6 +3924,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   itself: those are refused in words, and are done at the computer; a sub-command added later
   stays closed to pages until it is listed. Any path in what a page is sent is cut to its file
   name.
+- **Confirmations and Undo.** A page's confirmation answers the question for the same item
+  and device. When the next Undo or Redo step is for the computer only, a page's command
+  leaves it in place. [Remote Control API](remote-api.md#commands-that-ask-before-making-a-change)
 - **In the window's language.** The page is sent the language the app speaks, with how it writes
   numbers and quotation marks, and is told at once when the operator changes it (Settings ›
   Language, the setup's first step, `sp settings set language=…`), in the same change
