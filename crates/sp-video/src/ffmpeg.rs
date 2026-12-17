@@ -661,6 +661,41 @@ fn probe(path: &Path) -> Result<Info, String> {
     info_from(&json).ok_or_else(|| format!("{}: not a video SoftPresenter can open.", shown_name(path)))
 }
 
+/// When the key pictures of a video come (the pictures FFmpeg can start from at once), in
+/// seconds into it as its player counts them: those from `from` on, `span` seconds of them.
+/// Runs ffprobe over that part of the file and waits for it (0.2 s for six seconds of a 1080p
+/// file on a Raspberry Pi 5): never on a thread that draws. Empty when it could not be asked.
+pub fn key_pictures(path: &Path, from: f64, span: f64) -> Vec<f64> {
+    let Some(ffprobe) = tool("ffprobe") else { return Vec::new() };
+    let start = probe_remembered(path).map_or(0.0, |(info, _)| info.start);
+    let part = format!("{:.3}%+{:.3}", (from + start).max(0.0), span.max(0.0));
+    let out = quiet(ffprobe)
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags"])
+        .args(["-of", "csv=p=0", "-read_intervals", &part])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output();
+    out.map(|out| key_times(&String::from_utf8_lossy(&out.stdout), start, from)).unwrap_or_default()
+}
+
+/// The key pictures' times in what ffprobe says of a file's packets (a line each: the time,
+/// then its marks, `K` for a key picture), counted from the file's own `start`, in order; none
+/// before `from` (ffprobe begins at the key picture before the place it was asked for).
+fn key_times(said: &str, start: f64, from: f64) -> Vec<f64> {
+    let mut times: Vec<f64> = said
+        .lines()
+        .filter_map(|line| {
+            let (time, marks) = line.trim().split_once(',')?;
+            let time = time.parse::<f64>().ok().filter(|time| time.is_finite())?;
+            marks.contains('K').then_some(time - start)
+        })
+        .filter(|time| *time >= from)
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    times
+}
+
 /// How many files' details are remembered ([`probe_remembered`]): far more than one service
 /// shows, at well under a kilobyte each.
 const REMEMBERED: usize = 256;
@@ -3438,6 +3473,17 @@ mod tests {
         let never = Frames { slot: Arc::default(), pace: Arc::default() };
         never.lend_again();
         assert!(never.next_with(|_| ()).is_none());
+    }
+
+    #[test]
+    fn key_pictures_are_read_from_ffprobes_packets_from_the_place_asked() {
+        let said = "3.966667,K_\n3.983333,__\n5.050000,K_\n5.066667,__\nN/A,K_\n7.033333,K__\n\n";
+        assert_eq!(key_times(said, 0.0, 4.5), vec![5.05, 7.033333]);
+        assert_eq!(key_times(said, 0.0, 0.0), vec![3.966667, 5.05, 7.033333]);
+        // (A file whose own time starts past zero: the player counts from its start.)
+        assert_eq!(key_times("1.5,K_\n3.5,K_\n", 1.5, 0.0), vec![0.0, 2.0]);
+        assert!(key_times("", 0.0, 0.0).is_empty());
+        assert!(key_times("5.0,__\n", 0.0, 0.0).is_empty());
     }
 
     #[test]

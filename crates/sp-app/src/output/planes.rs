@@ -1620,6 +1620,11 @@ fn stays_on_plane(road: StaysRoad) -> bool {
 /// near its end that does not loop, one whose copies kept coming too late), the video's
 /// pictures are copied out of the display's memory for the output, as for any video behind
 /// the slide.
+///
+/// (Copying them out while a copy is still awaited was tried and is worse on a Raspberry
+/// Pi 4: 65 to 72 holds of the screens' thread over 100 ms in 12 s, the longest 371 to 839
+/// ms, against 20 and 217 to 238 ms waiting; and the copy then comes later, the processor
+/// being busy with the copying.)
 const WAITS_FOR_PIXELS: Duration = Duration::from_millis(600);
 
 /// Only while an announcement's video stands in on the displays' planes (`standing_in`) and a

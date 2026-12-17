@@ -83,6 +83,62 @@ fn relend_at(position: f64, ahead: f64, start: f64, end: Option<f64>, looping: b
     }
 }
 
+/// How far ahead of the place a second copy would wait at a key picture is looked for, in
+/// seconds. (Its first picture then comes as soon as FFmpeg has started: nothing before it
+/// is decoded.) And how long the answer is waited for: past it the copy waits at a place of
+/// its own.
+const RELEND_KEY_WITHIN: f64 = 8.0;
+const RELEND_KEYS_SAID_WITHIN: Duration = Duration::from_secs(3);
+
+/// A video's key pictures ahead, being asked of ffprobe on a thread of its own
+/// ([`RelendKeys::ask`]): asked on the app's own thread, the answer held it 2 s on a
+/// Raspberry Pi 4 with three videos open (0.2 s on a Pi 5 at rest).
+pub struct RelendKeys {
+    since: Instant,
+    said: std::sync::mpsc::Receiver<Vec<f64>>,
+}
+
+impl RelendKeys {
+    /// Asks for the key pictures of the video at `path` from `from` seconds in.
+    fn ask(path: &std::path::Path, from: f64) -> Option<RelendKeys> {
+        let (say, said) = std::sync::mpsc::channel();
+        let path = path.to_owned();
+        let asking = move || {
+            let _ = say.send(sp_video::key_pictures(&path, from, 2.0 * RELEND_KEY_WITHIN));
+        };
+        std::thread::Builder::new().name("key pictures".to_owned()).spawn(asking).ok()?;
+        Some(RelendKeys { since: Instant::now(), said })
+    }
+
+    /// The answer, once it is there or has been waited for long enough (then none).
+    fn answer(&self) -> Option<Vec<f64>> {
+        match self.said.try_recv() {
+            Ok(keys) => Some(keys),
+            Err(std::sync::mpsc::TryRecvError::Empty) if self.since.elapsed() < RELEND_KEYS_SAID_WITHIN => None,
+            Err(_) => Some(Vec::new()),
+        }
+    }
+}
+
+/// The key picture a second copy waits at: the first of `keys` (in order) at least `least`
+/// seconds past `position`, and before the video's `end`. `None` when there is none (the
+/// video goes round its end first, or nothing is known of its key pictures): the copy then
+/// waits at a place of its own ([`relend_at`]), decoded from the key picture before it.
+///
+/// A copy sought part way between two key pictures decodes everything from the one before:
+/// on a Raspberry Pi 4 with two more videos playing that took 5 to 10 s for a 1080p60 video,
+/// so it came too late three times over and never took over.
+///
+/// The place is the key picture's time rounded **up** to a thousandth of a second, as FFmpeg
+/// is told it: told 7.033 for a key picture at 7.033333, it starts from the key picture
+/// before (5.05) and decodes the two seconds between, 0.87 s against 0.26 s for one picture
+/// on a Raspberry Pi 5 at rest.
+fn relend_at_key(keys: &[f64], position: f64, least: f64, end: Option<f64>) -> Option<f64> {
+    let before_end = |key: f64| end.is_none_or(|end| key < end - RELEND_LATE);
+    let key = keys.iter().copied().find(|key| *key >= position + least && before_end(*key))?;
+    Some((key * 1000.0).ceil() / 1000.0)
+}
+
 /// How far ahead the next copy waits, after one whose first picture took `took` seconds to
 /// come, too late: a quarter longer than that and three quarters of a second. (A video's
 /// first picture part way in takes as long as decoding from the key picture before it: on a
@@ -134,16 +190,16 @@ struct RelendRoad {
 
 /// A video is opened a second time only while it plays, and takes over only with its picture
 /// there and the playing one at its place: never earlier (the picture would jump ahead), and
-/// not more than [`RELEND_LATE`] after. One whose picture has not come by then is waited for
-/// all the same, [`RELEND_AHEAD_MOST`] at most, to learn how long a picture takes.
+/// not more than [`RELEND_LATE`] after. One whose picture has not come by then is closed at
+/// once: waited for until it came (to learn how long a picture takes), it held two of a
+/// Raspberry Pi 4's four processors for 11 s each of three times, and still never took over.
 fn relend_step(road: RelendRoad) -> RelendStep {
     match road.copy {
         None if road.other_wanted && road.playing && road.tries < RELEND_TRIES => RelendStep::Open,
         None => RelendStep::Nothing,
         Some((wanted, ..)) if !wanted || !road.other_wanted || !road.playing => RelendStep::LetGo,
-        Some((_, true, due_in, _)) if due_in < -RELEND_LATE => RelendStep::Late,
+        Some((.., due_in, _)) if due_in < -RELEND_LATE => RelendStep::Late,
         Some((_, true, due_in, _)) if due_in <= 0.0 => RelendStep::Swap,
-        Some((_, false, _, open)) if open > RELEND_AHEAD_MOST => RelendStep::Late,
         Some(_) => RelendStep::Wait,
     }
 }
@@ -179,6 +235,8 @@ pub struct Announcing {
     /// The same video opened again to lend them the other way, until it takes over; and how
     /// many times one was opened (`App::tick_announcement_relend`).
     pub relend: Option<Relend>,
+    /// The video's key pictures ahead, asked for before such a copy is opened.
+    pub relend_keys: Option<RelendKeys>,
     pub relend_tries: u8,
     /// How far ahead of the playing video the next such copy waits, in seconds.
     pub relend_ahead: f64,
@@ -517,6 +575,7 @@ impl crate::App {
             on_slide_screens,
             lend: crate::lend_announced(),
             relend: None,
+            relend_keys: None,
             relend_tries: 0,
             relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
@@ -607,6 +666,7 @@ impl crate::App {
             on_slide_screens,
             lend: crate::lend_announced(),
             relend: None,
+            relend_keys: None,
             relend_tries: 0,
             relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
@@ -968,7 +1028,9 @@ impl crate::App {
     /// when to look again.
     fn tick_announcement_relend(&mut self) -> Option<Instant> {
         let again = self.step_announcement_relend();
-        crate::say_relending(self.announcing.as_ref().is_some_and(|on| on.relend.is_some()));
+        // (While a copy is open or about to be: an output that began meanwhile waits for it.)
+        let relending = |on: &Announcing| on.relend.is_some() || on.relend_keys.is_some();
+        crate::say_relending(self.announcing.as_ref().is_some_and(relending));
         again
     }
 
@@ -1008,8 +1070,8 @@ impl crate::App {
             let words = if step == RelendStep::Late {
                 on.relend_ahead = relend_ahead_after(took);
                 format!(
-                    "its picture came {took:.1} s after it was opened, after the playing one had passed its place; \
-                     the next waits {:.1} s ahead",
+                    "its picture was not there when the playing one passed its place, {took:.1} s after it was \
+                     opened; the next waits {:.1} s ahead",
                     on.relend_ahead
                 )
             } else {
@@ -1021,6 +1083,9 @@ impl crate::App {
                 RelendRoad { other_wanted: wanted != on.lend && seen, playing, tries: on.relend_tries, copy: None };
             step = relend_step(road);
         }
+        if step != RelendStep::Open {
+            on.relend_keys = None;
+        }
         match step {
             RelendStep::Nothing | RelendStep::LetGo | RelendStep::Late => None,
             RelendStep::Wait => {
@@ -1031,7 +1096,29 @@ impl crate::App {
                 let item = on.item.and_then(|id| self.show.media().iter().find(|item| item.id == id))?;
                 let range = crate::video_range(item.video);
                 let (start, end) = range.bounds(player.duration());
-                let Some(at) = relend_at(position, on.relend_ahead, start, end, player.looping()) else {
+                // (At a key picture when one comes soon enough: where they are is asked first,
+                // and the copy is opened when that is known.)
+                let least = on.relend_ahead;
+                let asked = match on.relend_keys.take() {
+                    Some(asked) => asked,
+                    None => {
+                        on.relend_keys = RelendKeys::ask(&item.path, position + least);
+                        if on.relend_keys.is_some() {
+                            return soon;
+                        }
+                        RelendKeys { since: now, said: std::sync::mpsc::channel().1 }
+                    }
+                };
+                let Some(keys) = asked.answer() else {
+                    on.relend_keys = Some(asked);
+                    return soon;
+                };
+                let at_key = relend_at_key(&keys, position, least, end).map(|key| (key, key - position));
+                let elsewhere = || {
+                    let at = relend_at(position, on.relend_ahead, start, end, player.looping())?;
+                    Some((at, on.relend_ahead))
+                };
+                let Some((at, ahead)) = at_key.or_else(elsewhere) else {
                     // (It ends before a copy could take over: it plays out as it is.)
                     on.relend_tries = RELEND_TRIES;
                     return None;
@@ -1044,15 +1131,15 @@ impl crate::App {
                     Ok(mut copy) => {
                         copy.set_volume(0.0);
                         copy.seek(at);
-                        let due = now + Duration::from_secs_f64(on.relend_ahead);
+                        let due = now + Duration::from_secs_f64(ahead);
                         on.relend = Some(Relend { player: copy, lend: wanted, at, due, opened: now });
                         crate::applog::event(
                             "announcements",
                             &format!(
                                 "the screens take the video's pictures another way now: {} is opened a second time at \
-                                 {at:.2} s, {:.1} s ahead, to take over there",
+                                 {at:.2} s, {ahead:.1} s ahead ({}), to take over there",
                                 crate::file_name(&item.path),
-                                on.relend_ahead
+                                if at_key.is_some() { "a key picture" } else { "between key pictures" }
                             ),
                         );
                         soon
@@ -1341,6 +1428,17 @@ mod tests {
 
     #[test]
     fn the_next_copy_waits_further_ahead_than_the_last_ones_picture_took() {
+        // The key picture it waits at: the first far enough ahead, before the end.
+        let keys = [5.05, 7.03, 9.02, 11.0];
+        assert_eq!(relend_at_key(&keys, 4.5, 1.0, Some(20.0)), Some(7.03));
+        assert_eq!(relend_at_key(&keys, 4.0, 1.0, Some(20.0)), Some(5.05));
+        assert_eq!(relend_at_key(&keys, 4.0, 4.5, None), Some(9.02));
+        assert_eq!(relend_at_key(&keys, 9.5, 1.0, Some(11.1)), None, "too near its end");
+        assert_eq!(relend_at_key(&keys, 10.5, 1.0, Some(20.0)), None);
+        assert_eq!(relend_at_key(&[], 4.0, 1.0, None), None);
+        // Never told to FFmpeg as a time before the key picture's own.
+        assert_eq!(relend_at_key(&[7.033333], 4.0, 1.0, None), Some(7.034));
+        assert_eq!(relend_at_key(&[9.016667], 4.0, 1.0, None), Some(9.017));
         assert_eq!(relend_ahead_after(0.4), RELEND_AHEAD);
         assert_eq!(relend_ahead_after(3.0), 4.5);
         assert_eq!(relend_ahead_after(60.0), RELEND_AHEAD_MOST);
@@ -1371,12 +1469,12 @@ mod tests {
         // There, with its picture: it takes over, up to a quarter of a second after.
         assert_eq!(relend_step(with(true, true, 0.0)), RelendStep::Swap);
         assert_eq!(relend_step(with(true, true, -0.2)), RelendStep::Swap);
-        // Its picture comes too late: closed, not shown from a place long past. It is waited
-        // for until it comes, to know how long it took, twelve seconds at most.
+        // Its picture comes too late, or is not there in time: closed, not shown from a place
+        // long past, and not waited for any longer.
         assert_eq!(relend_step(with(true, true, -0.3)), RelendStep::Late);
-        assert_eq!(relend_step(with(true, false, -0.3)), RelendStep::Wait);
-        assert_eq!(relend_step(with(true, false, -9.0)), RelendStep::Wait);
-        assert_eq!(relend_step(with(true, false, -10.1)), RelendStep::Late);
+        assert_eq!(relend_step(with(true, false, -0.2)), RelendStep::Wait);
+        assert_eq!(relend_step(with(true, false, -0.3)), RelendStep::Late);
+        assert_eq!(relend_step(with(true, false, -9.0)), RelendStep::Late);
         // The screens changed back meanwhile, or again; or the video was paused: closed.
         assert_eq!(relend_step(RelendRoad { other_wanted: false, ..with(true, true, 0.0) }), RelendStep::LetGo);
         assert_eq!(relend_step(with(false, true, 0.0)), RelendStep::LetGo);

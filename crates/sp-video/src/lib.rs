@@ -159,6 +159,13 @@ pub fn ffmpeg_program_with_fetched(fetched: &Path) -> Option<PathBuf> {
     ffmpeg_places_with_fetched(fetched, true).into_iter().find(|place| place.is_file())
 }
 
+/// When a video's key pictures come, in seconds into it: those from `from` on, `span` seconds
+/// of them (FFmpeg gives a picture at once only from one of them). Runs a program and waits
+/// for it: never on a thread that draws. Empty when it could not be asked.
+pub fn key_pictures(path: &Path, from: f64, span: f64) -> Vec<f64> {
+    ffmpeg::key_pictures(path, from, span)
+}
+
 /// What FFmpeg's probe says a video is: its width, its height and its pictures a second. Runs a
 /// program and waits for it (unless the file was looked at before, unchanged): never on a
 /// thread that draws.
