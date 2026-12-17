@@ -4,19 +4,23 @@
 # signature against the keys built into the app (crates/sp-app/src/updates/manifest.rs), and
 # only then believes the version, the file names, the sizes and the SHA-256s it lists.
 #
-#   scripts/release-manifest.sh TAG [--files DIR] [--out FILE] [--no-upload] [--replace] [--with-backup] [--any-key]
+#   scripts/release-manifest.sh TAG --files DIR [--out FILE] [--no-upload] [--replace] [--with-backup] [--any-key]
 #   scripts/release-manifest.sh --keygen                 make the release key, in the Keychain (once)
 #   scripts/release-manifest.sh --to-keychain FILE       put a release key file into the Keychain
 #   scripts/release-manifest.sh --keygen-backup          make the backup key, as a file (once)
 #   scripts/release-manifest.sh --new-release-key NUMBER the backup key names the Keychain's key
 #
-# TAG is the release's tag (v0.9.1). The release's files are downloaded from GitHub with gh,
-# or taken from DIR (--files: a local copy, to try it). Each file is named for the platform it
-# is for: SoftPresenter-<version>-mac.zip (mac), SoftPresenter-<version>-windows.zip (windows),
-# softpresenter_<version>_amd64.deb (linux-amd64) and _arm64.deb (linux-arm64); anything else
-# is left out and said. The manifest is attached to the release as softpresenter-update.txt
-# with gh release upload (refused if the release has one already, unless --replace), or only
-# written (--no-upload, with --out FILE for where).
+# TAG is the release's tag (v0.9.1). DIR holds the release's files as signed on this Mac (or
+# fetched from the signing machine): the SHA-256s and sizes come from them, never from what
+# GitHub serves, so whoever can change the draft can't have a file of theirs vouched for. Each
+# file is named for the platform it is for: SoftPresenter-<version>-mac.zip (mac),
+# SoftPresenter-<version>-windows.zip (windows), softpresenter_<version>_amd64.deb
+# (linux-amd64) and _arm64.deb (linux-arm64); anything else is left out and said. Before
+# anything is signed, the release's own files on GitHub are downloaded with gh and must be the
+# same, byte for byte, as DIR's (the same platforms' files, none more, none fewer); then the
+# manifest is attached to the release as softpresenter-update.txt with gh release upload
+# (refused if the release has one already, unless --replace). --no-upload only writes it (with
+# --out FILE for where) and asks GitHub nothing.
 #
 # Run it after the release's files are final: signed (scripts/macos-sign-notarize.sh,
 # scripts/windows-sign.sh) and in the draft. Signing a file again changes its SHA-256, so a
@@ -55,9 +59,14 @@
 # --any-key skips the checks that the keys are the app's (for a throwaway key; the app refuses
 # what such a key signs), and checks a record against the backup folder's key instead.
 # SOFTPRESENTER_RELEASE_KEY_RECORD names another record file, to try it. Nothing here prints a
-# private key. Needs OpenSSL 3 (Homebrew's openssl@3; macOS's own LibreSSL can't sign with
-# Ed25519 this way).
+# private key, and tracing (sh -x) is turned off before anything else. Needs OpenSSL 3
+# (Homebrew's openssl@3, by its full path; macOS's own LibreSSL can't sign with Ed25519 this
+# way). The system's tools are taken from its own folders only; gh from where the PATH finds it.
+{ set +x; } 2>/dev/null
 set -eu
+gh=$(command -v gh 2>/dev/null || true)
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 repo=esraell/SoftPresenter
 name=softpresenter-update.txt
 service=softpresenter-release-signing
@@ -74,8 +83,8 @@ backup_pub=$backup_dir/backup-signing.pub
 fail() { echo "error: $*" >&2; exit 1; }
 
 openssl=
-for candidate in openssl /opt/homebrew/opt/openssl@3/bin/openssl /opt/homebrew/bin/openssl /usr/local/opt/openssl@3/bin/openssl /usr/local/bin/openssl; do
-    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" version 2>/dev/null | grep -q '^OpenSSL 3'; then
+for candidate in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+    if [ -x "$candidate" ] && "$candidate" version 2>/dev/null | grep -q '^OpenSSL 3'; then
         openssl=$candidate
         break
     fi
@@ -92,7 +101,8 @@ built_in() { sed -n "s/^pub const $1: [&a-z0-9]* = \"*\([0-9a-f]*\)\"*;\$/\1/p" 
 # The Keychain's release key, read once; then decoded only into a pipe.
 release_b64=
 read_release_key() {
-    release_b64=$(security find-generic-password -s "$service" -a release -w ${keychain:+"$keychain"} 2>/dev/null) ||
+    { set +x; } 2>/dev/null
+    release_b64=$(/usr/bin/security find-generic-password -s "$service" -a release -w ${keychain:+"$keychain"} 2>/dev/null) ||
         fail "no release key in the Keychain (service $service, account release)"
     [ -n "$release_b64" ] || fail "the Keychain's release key is empty"
 }
@@ -101,13 +111,13 @@ release_key() { printf '%s' "$release_b64" | base64 --decode; }
 # Puts a key (PEM, on standard input) into the Keychain; the secret goes to security on its
 # standard input, never on a command line.
 store_release_key() {
-    if security find-generic-password -s "$service" -a release ${keychain:+"$keychain"} >/dev/null 2>&1; then
+    if /usr/bin/security find-generic-password -s "$service" -a release ${keychain:+"$keychain"} >/dev/null 2>&1; then
         fail "the Keychain has a release key already; a key is never replaced here"
     fi
     b64=$(base64 | tr -d '\n')
     trust='""'
     [ -z "$keychain" ] || trust=/usr/bin/security
-    printf 'add-generic-password -s %s -a release -l %s -T %s -w %s %s\n' "$service" "$service" "$trust" "$b64" "${keychain:+\"$keychain\"}" | security -i >/dev/null
+    printf 'add-generic-password -s %s -a release -l %s -T %s -w %s %s\n' "$service" "$service" "$trust" "$b64" "${keychain:+\"$keychain\"}" | /usr/bin/security -i >/dev/null
     b64=
 }
 
@@ -188,37 +198,27 @@ if [ -n "$new_number" ]; then
     exit 0
 fi
 
-[ -n "$tag" ] || fail "usage: scripts/release-manifest.sh TAG [--files DIR] [--out FILE] [--no-upload] [--replace] [--with-backup] [--any-key]"
+[ -n "$tag" ] || fail "usage: scripts/release-manifest.sh TAG --files DIR [--out FILE] [--no-upload] [--replace] [--with-backup] [--any-key]"
 version=${tag#v}
 printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || fail "$tag is not a version's tag"
-
-# The release key, and that it is the app's (asked for even when the backup key signs: the
-# record must name it).
-read_release_key
-public=$(release_key | public_of) || fail "the Keychain's release key is not a key"
-if [ -z "$any_key" ]; then
-    [ "$public" = "$(built_in RELEASE_KEY)" ] || fail "this key is not the one built into the app (RELEASE_KEY); nothing signed"
-fi
+[ -n "$files" ] || fail "--files DIR is needed: the release's files as signed on this Mac, whose SHA-256s the manifest vouches for"
+[ -d "$files" ] || fail "$files is not a folder"
+[ -z "$upload" ] || [ -n "$gh" ] || fail "gh is needed to compare the release's files and attach the manifest (or --no-upload)"
 [ -z "$with_backup" ] || check_backup_key
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if [ -z "$files" ]; then
-    files=$work/files
-    mkdir "$files"
-    gh release download "$tag" --repo "$repo" --dir "$files" --pattern '*.zip' --pattern '*.deb' >/dev/null ||
-        fail "could not download $tag's files"
-fi
-[ -d "$files" ] || fail "$files is not a folder"
 
 signed=$work/signed.txt
 printf 'softpresenter-update 1\nversion=%s\n' "$version" >"$signed"
-# The record of the release key's replacement, if there has been one: in every manifest.
+# The record of the release key's replacement, if there has been one: in every manifest. Its
+# shape and the backup key's signature are checked here; that it names the Keychain's key, once
+# the key is read (below).
+record_key=
 if [ -f "$record_file" ]; then
     record=$(cat "$record_file")
     printf '%s' "$record" | grep -Eq '^release-key=[1-9][0-9]{0,3} [0-9a-f]{64} [0-9a-f]{128}$' || fail "$record_file is out of shape"
     set -- $record
     record_number=${1#release-key=} record_key=$2 record_signature=$3
-    [ "$record_key" = "$public" ] || fail "$record_file names another release key"
     if [ -z "$any_key" ]; then
         [ "$record_number" = "$(built_in RELEASE_KEY_NUMBER)" ] || fail "$record_file names release key $record_number, manifest.rs $(built_in RELEASE_KEY_NUMBER)"
     fi
@@ -233,7 +233,10 @@ if [ -f "$record_file" ]; then
         fail "$record_file is not signed by the backup key"
     printf '%s\n' "$record" >>"$signed"
 fi
+
+# Each file of the release, from DIR: its size and SHA-256.
 count=0
+: >"$work/listed"
 for path in "$files"/*; do
     [ -f "$path" ] || continue
     file=$(basename "$path")
@@ -250,10 +253,46 @@ for path in "$files"/*; do
     [ "$size" -gt 0 ] && [ "$size" -le "$most" ] || fail "$file is $size bytes; the app takes 1 to $most"
     sha=$(shasum -a 256 "$path" | cut -d' ' -f1)
     printf 'file=%s %s %s %s\n' "$platform" "$file" "$size" "$sha" >>"$signed"
+    printf '%s\n' "$file" >>"$work/listed"
     echo "$platform: $file, $size bytes, sha256 $sha"
     count=$((count + 1))
 done
 [ "$count" -gt 0 ] || fail "no file of $version found in $files"
+
+# The release's own files on GitHub must be DIR's, byte for byte (the same platforms' files, none
+# more, none fewer), before anything is signed.
+has_manifest=
+if [ -n "$upload" ]; then
+    mkdir "$work/draft"
+    "$gh" release download "$tag" --repo "$repo" --dir "$work/draft" --pattern '*.zip' --pattern '*.deb' >/dev/null ||
+        fail "could not download $tag's files from GitHub to compare them with $files"
+    while IFS= read -r file; do
+        [ -f "$work/draft/$file" ] || fail "$tag on GitHub has no $file; nothing signed"
+        cmp -s "$files/$file" "$work/draft/$file" || fail "$tag's $file on GitHub is not the one in $files; nothing signed"
+    done <"$work/listed"
+    for path in "$work/draft"/*; do
+        [ -f "$path" ] || continue
+        file=$(basename "$path")
+        case "$file" in
+        "SoftPresenter-$version-mac.zip" | "SoftPresenter-$version-windows.zip" | softpresenter_*_amd64.deb | softpresenter_*_arm64.deb)
+            grep -qxF "$file" "$work/listed" || fail "$tag on GitHub has $file, which $files hasn't; nothing signed" ;;
+        esac
+    done
+    echo "$tag's files on GitHub are the ones in $files"
+    if "$gh" release view "$tag" --repo "$repo" --json assets -q '.assets[].name' | grep -qx "$name"; then
+        [ -n "$replace" ] || fail "$tag has a $name already (--replace replaces it)"
+        has_manifest=1
+    fi
+fi
+
+# Only now the release key, and that it is the app's (asked for even when the backup key signs:
+# the record must name it).
+read_release_key
+public=$(release_key | public_of) || fail "the Keychain's release key is not a key"
+if [ -z "$any_key" ]; then
+    [ "$public" = "$(built_in RELEASE_KEY)" ] || fail "this key is not the one built into the app (RELEASE_KEY); nothing signed"
+fi
+[ -z "$record_key" ] || [ "$record_key" = "$public" ] || fail "$record_file names another release key"
 
 # Signed, and the signature checked with the public key before anything leaves this Mac.
 if [ -n "$with_backup" ]; then
@@ -279,11 +318,10 @@ if [ -n "$upload" ]; then
     # gh names the asset after the file.
     mkdir "$work/upload"
     cp "$manifest" "$work/upload/$name"
-    if gh release view "$tag" --repo "$repo" --json assets -q '.assets[].name' | grep -qx "$name"; then
-        [ -n "$replace" ] || fail "$tag has a $name already (--replace replaces it)"
-        gh release upload "$tag" "$work/upload/$name" --repo "$repo" --clobber >/dev/null
+    if [ -n "$has_manifest" ]; then
+        "$gh" release upload "$tag" "$work/upload/$name" --repo "$repo" --clobber >/dev/null
     else
-        gh release upload "$tag" "$work/upload/$name" --repo "$repo" >/dev/null
+        "$gh" release upload "$tag" "$work/upload/$name" --repo "$repo" >/dev/null
     fi
     echo "attached $name to $tag"
 else
