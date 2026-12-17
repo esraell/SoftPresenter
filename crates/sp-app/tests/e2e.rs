@@ -11622,6 +11622,21 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         assert_eq!(refused["ok"], false, "the room's screen's own theme changed: {refused}");
     }
     assert_eq!(boxed.ok(&["theme", "templates", "Evening"]).text, template_before, "{}", run.context());
+    // Its versions too: one added to it, or taken from it, or renamed.
+    for (socket, id) in [(&mut phone, 66), (&mut program, 67)] {
+        let refused = page.command(socket, id, &["version", "add", "Offering", "to", "Evening"]);
+        assert_eq!(refused["ok"], false, "a version added to the room's screen's own theme: {refused}");
+    }
+    assert!(boxed.ok(&["version", "list"]).data.as_array().is_some_and(Vec::is_empty), "{}", run.context());
+    boxed.ok(&["version", "add", "Offering", "to", "Evening"]);
+    for (args, id) in [
+        (&["version", "rename", "Offering", "Gifts"][..], 68),
+        (&["version", "remove", "Offering", "from", "Evening"], 69),
+    ] {
+        let refused = page.command(&mut phone, id, args);
+        assert_eq!(refused["ok"], false, "{args:?} on the room's screen's own theme: {refused}");
+    }
+    boxed.ok(&["version", "remove", "Offering", "from", "Evening"]);
     boxed.ok(&["theme", "box", "Evening", "1", "1", "size=10"]);
     boxed.ok(&["screen", "set", "Room TV", "theme=main"]);
     // It doesn't take the room back by itself, even started again.

@@ -440,6 +440,32 @@ impl crate::App {
 
     /// `version list | add NAME to THEME [from TEMPLATE…] | rename OLD NEW | remove NAME from
     /// THEME | use NAME [--keep] | off | keep on|off`.
+    /// The themes a `version` command changes, read as `ctl_version` reads it: the theme a version
+    /// is added to or taken from, and for a rename every theme that has the version. None for one
+    /// that shows a look, keeps it or reads. For a Room box's rule on a theme an audience screen
+    /// draws with as its own (`App::edits_a_screens_own_theme`).
+    pub(crate) fn themes_a_version_command_changes(&self, args: &[String]) -> Vec<Uuid> {
+        let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
+        let words: Vec<String> = args.iter().skip(2).filter(|w| *w != "--yes" && *w != "--keep").cloned().collect();
+        let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let named = |typed: &[String]| {
+            crate::control::find("theme", &theme_names, &typed.join(" ")).ok().map(|at| self.themes[at].id)
+        };
+        match word.as_str() {
+            "add" => split_at(&words, "to").1.and_then(|rest| named(split_at(rest, "from").0)).into_iter().collect(),
+            "remove" => split_at(&words, "from").1.and_then(named).into_iter().collect(),
+            "rename" => {
+                let old = match split_at(&words, "to") {
+                    (old, Some(_)) if !old.is_empty() => old.join(" "),
+                    _ => words.first().cloned().unwrap_or_default(),
+                };
+                let Ok(version) = self.version_named(&old) else { return Vec::new() };
+                self.themes.iter().filter(|theme| theme.has_version(version.id)).map(|theme| theme.id).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn ctl_version(&mut self, args: &[String]) -> Result<crate::control::Reply, String> {
         use crate::control::{Reply, find};
         let usage = "version list | version add NAME to THEME [from TEMPLATE…] | version rename OLD NEW | \
