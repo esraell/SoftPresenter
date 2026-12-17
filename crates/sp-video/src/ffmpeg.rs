@@ -4448,6 +4448,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A video sought before it ever played, then played, as the second copy of an
+    /// announcement's video is: its place moves on from where it was sought to.
+    #[test]
+    fn a_video_sought_before_it_played_moves_on_from_there_once_played() {
+        let Some((dir, path)) = grey_video("sought-then-played", 4) else { return };
+        let begin = Begin { looping: true, ..Begin::default() };
+        let mut player = Player::open_with(&path, false, Arc::default(), begin, None, Duration::ZERO).expect("opens");
+        player.set_volume(0.0);
+        player.seek(1.0);
+        let began = Instant::now();
+        while !player.ready() && began.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+        }
+        assert!(player.ready() && player.problem().is_none(), "{:?}", player.problem());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!((player.position() - 1.0).abs() < 0.05, "it waits where it was sought to: {}", player.position());
+        player.play();
+        std::thread::sleep(Duration::from_millis(800));
+        let (at, said) = (player.position(), player.told(|told| (told.starts, told.seeks)));
+        assert!(at > 1.3 && at < 2.5, "played, it moves on from there: at {at} ({said:?})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A video for the looping checks, in a folder of the test's own: `seconds` long at 30
     /// pictures a second, each as red as twice its number (stored losslessly), so a picture
     /// says which it is; with `sound` seconds of silence beside it when asked, and with no
