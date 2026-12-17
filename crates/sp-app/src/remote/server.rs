@@ -2242,8 +2242,13 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     // (none is drawn then): any code is told that someone is running the room, untried and
     // uncounted, so the answer says nothing of what was sent. With none drawn and the room not
     // held (a moment after a start, or after a hold ends), the screens are said to be in use,
-    // untried and uncounted too. A copy with a window answers as before.
+    // untried and uncounted too. A copy with a window answers as before. While a main computer
+    // is connected no phone joins, untried and uncounted: a code still drawn a moment after the
+    // main connected (the screen takes it off at its next picture) lets nobody in.
     if shared.is_room_box() {
+        if shared.main_connected() {
+            return refuse(StatusCode::CONFLICT, shared.said(crate::room::follow::main_in_control));
+        }
         if shared.room_holding(now) == RoomHolding::Held {
             return refuse(StatusCode::CONFLICT, room_held_said(&shared));
         }

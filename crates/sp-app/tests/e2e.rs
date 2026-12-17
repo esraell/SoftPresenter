@@ -11702,6 +11702,14 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     }
     // Nor do the pages show a countdown for it that never comes.
     assert!(countdown().is_null(), "a countdown for the cancelled Go to Next: {}", countdown());
+    // While the main is connected no phone joins, even with a code the admin draws: told so,
+    // untried.
+    let url = boxed.ok(&["remote", "room", "open"]).data["url"].as_str().expect("the address to join").to_owned();
+    let drawn = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+    let body = serde_json::json!({ "code": drawn }).to_string();
+    let refused = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(refused.body.contains("The main computer is in control of this room."), "{}", refused.body);
     boxed.ok(&["message", "hide"]);
     main.ok(&["go", "Room Hymn", "1"]);
     wait_until(&run, "the main back after the admin's message", Duration::from_secs(20), || {
