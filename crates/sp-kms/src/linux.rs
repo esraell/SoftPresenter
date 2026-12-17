@@ -527,12 +527,24 @@ enum Below {
 }
 
 /// What the planes show: the lower plane's picture and alpha, and the upper's buffer and
-/// alpha when it is on (`see_through`: its pixels' own alphas count, over a video).
+/// alpha when it is on (`see_through`: its pixels' own alphas count, over a video). `middle`
+/// asks for the plane between the two, at that alpha: on it stays the picture the lower plane
+/// showed of a video when another video's first picture took its place there
+/// (`Flips::kept`), for a dissolve from the one video to the other.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Look {
     bottom: (Below, u16),
+    middle: Option<u16>,
     top: Option<(usize, u16)>,
     see_through: bool,
+}
+
+/// A video's picture on the plane between the video's and the slide's ([`Look::middle`]): held
+/// as a picture on the video's own plane is, and laid as that plane showed it.
+struct Kept {
+    picture: Pic,
+    place: [u64; 8],
+    colours: (u64, u64),
 }
 
 impl Look {
@@ -619,6 +631,9 @@ struct Flips {
     crtc: u32,
     size: (u32, u32),
     bottom: Layer,
+    /// The plane between the two, where the display has one that shows a video's picture as
+    /// the lower plane does (`Screen::open`).
+    middle: Option<Layer>,
     top: Option<Layer>,
     /// The screen's buffers as framebuffers: each whole, and with its pixels' alphas counted.
     fbs: Vec<(u32, Option<u32>)>,
@@ -648,6 +663,9 @@ struct Flips {
     /// the commit in flight reaches the display.
     on_plane: Option<Pic>,
     leaving: Option<Pic>,
+    /// The video's picture the middle plane shows, and the one it stops showing when the commit
+    /// in flight reaches the display.
+    kept: plan::Between<Kept>,
     /// The commit in flight put a new picture of a video on the plane.
     fresh: bool,
     /// The pictures a video's player has put out that no commit has taken yet
@@ -721,6 +739,7 @@ impl Flips {
         // The video's picture that commit took off the display may be written again. (A video
         // decoder's picture that no one holds any longer goes now.)
         self.leaving = None;
+        self.kept.flipped();
         card.chip_sweep();
     }
 
@@ -836,7 +855,7 @@ impl Flips {
     /// card says when it is on the display. `picture` is the video's picture to put on the
     /// lower plane with it (`None`: the one that is there stays).
     fn commit(&mut self, card: &Card, look: Look, picture: Option<Pic>) -> io::Result<()> {
-        let Flips { request, bottom, top, shown, fbs, size, setup, on_plane, .. } = self;
+        let Flips { request, bottom, middle, top, shown, fbs, size, setup, on_plane, kept, .. } = self;
         let crtc = u64::from(self.crtc);
         request.clear();
         let first = shown.is_none();
@@ -858,6 +877,28 @@ impl Flips {
                 Sent { fb, place, alpha: look.bottom.1, colours: Some(colours) }
             }
         };
+        // The middle plane: the picture kept there already, or, as another video's first
+        // picture takes the lower plane, the one that plane showed until now, laid as it was.
+        let takes = plan::keeps_between(
+            look.middle.is_some(),
+            middle.is_some(),
+            on_plane.as_ref().map(|on| on.feed),
+            picture.as_ref().map(|picture| picture.feed),
+        );
+        let taken = match (takes, shown.as_ref().map(|look| look.bottom.0), on_plane.as_ref()) {
+            (true, Some(Below::Video { placed, colours, .. }), Some(on)) => {
+                let [source, onto] = [placed.source, placed.onto].map(|side| side.map(u64::from));
+                Some((on.fb, [source[0], source[1], source[2], source[3], onto[0], onto[1], onto[2], onto[3]], colours))
+            }
+            _ => None,
+        };
+        let between = look.middle.filter(|_| middle.is_some()).and_then(|alpha| {
+            let (fb, place, colours) = match takes {
+                true => taken?,
+                false => kept.on().map(|kept| (kept.picture.fb, kept.place, kept.colours))?,
+            };
+            Some(Sent { fb, place, alpha, colours: Some(colours) })
+        });
         let above = look.top.map(|(buffer, alpha)| {
             let (fb, see_through) = fbs[buffer];
             Sent { fb: see_through.filter(|_| look.see_through).unwrap_or(fb), place: whole, alpha, colours: None }
@@ -901,6 +942,9 @@ impl Flips {
             }
         };
         lay(request, bottom, Some(below));
+        if let Some(middle) = middle {
+            lay(request, middle, between);
+        }
         if let Some(top) = top {
             lay(request, top, above);
         }
@@ -924,6 +968,9 @@ impl Flips {
             &mut request.values,
         )?;
         bottom.sent = Some(below);
+        if let Some(middle) = middle {
+            middle.sent = between;
+        }
         if let Some(top) = top {
             top.sent = above;
         }
@@ -933,7 +980,7 @@ impl Flips {
         // The video's picture the display shows from now on is kept from being written, and
         // the one it showed is free again once this commit has reached the display
         // (`flipped`). (None is on its way off now: no commit was in flight.)
-        let off = match (look.bottom.0, picture) {
+        let mut off = match (look.bottom.0, picture) {
             (Below::Video { .. }, Some(picture)) => {
                 self.fresh = !first;
                 self.on_plane.replace(picture)
@@ -941,6 +988,17 @@ impl Flips {
             (Below::Video { .. }, None) => None,
             (Below::Whole(_), _) => self.on_plane.take(),
         };
+        // The picture that left the lower plane for the middle one is held there; one the
+        // middle plane shows no longer is held until this commit has reached the display.
+        match (between.is_some(), taken) {
+            (true, Some((_, place, colours))) => {
+                if let Some(picture) = off.take() {
+                    self.kept.take(Kept { picture, place, colours });
+                }
+            }
+            (true, None) => {}
+            (false, _) => self.kept.turn_off(),
+        }
         if !first && off.is_some() {
             self.leaving = off;
         }
@@ -962,6 +1020,7 @@ pub struct Screen {
     /// What its planes can do, as found when it was opened: whether there is an upper plane,
     /// whether the lower one has an alpha, and the lower one's values for videos' colours.
     has_top: bool,
+    has_middle: bool,
     bottom_alpha: bool,
     encodings: Option<[Option<u64>; 3]>,
     ranges: Option<[Option<u64>; 2]>,
@@ -1059,7 +1118,7 @@ impl Screen {
 
         // The planes this CRTC can show: its primary one for the lower picture, and the first
         // overlay that takes the same pixels and has an alpha, for the upper.
-        let (mut primary, mut overlay, mut off) = (None, None, Vec::new());
+        let (mut primary, mut overlay, mut between, mut off) = (None, None, None, Vec::new());
         for handle in node.plane_handles()? {
             let info = node.get_plane(handle)?;
             let id = u32::from(handle);
@@ -1074,9 +1133,22 @@ impl Screen {
                 continue;
             }
             if kind == Some(PlaneType::Overlay as u64) && overlay.is_none() {
-                let layer = Layer::new(id, &named, 2)?;
+                // (Above the plane between the two where it can be put there, else where it
+                // was put before there was one.)
+                let layer = match Layer::new(id, &named, 3)? {
+                    layer if layer.zpos.is_some() => layer,
+                    _ => Layer::new(id, &named, 2)?,
+                };
                 if layer.alpha.is_some() {
                     overlay = Some((layer, info.formats().to_vec(), zpos_now));
+                    continue;
+                }
+            } else if kind == Some(PlaneType::Overlay as u64) && between.is_none() {
+                // A second overlay, for the plane between the two: one that can be put there,
+                // has an alpha and takes a video's picture as it was decoded.
+                let layer = Layer::new(id, &named, 2)?;
+                if layer.alpha.is_some() && layer.zpos.is_some() && info.formats().contains(&plan::NV12) {
+                    between = Some(layer);
                     continue;
                 }
             }
@@ -1109,6 +1181,18 @@ impl Screen {
             })
             .and_then(|_| DrmFourcc::try_from(plan::with_alpha(format)).ok());
         let top = overlay.map(|(top, ..)| top);
+        // The plane between the two is used only where it lies between them for certain (each
+        // by the place it is given; the lower one may have a fixed place under both), where a
+        // video goes on the lower plane at all, and where it reads a video's colours by the
+        // same values as the lower plane does.
+        let middle = between.filter(|middle| {
+            let lower = bottom.zpos.map(|(_, place)| place).or(bottom_zpos);
+            let upper = top.as_ref().and_then(|top| top.zpos).map(|(_, place)| place);
+            let place = middle.zpos.map(|(_, place)| place);
+            let ordered = matches!((lower, place, upper), (Some(lower), Some(place), Some(upper)) if lower < place && place < upper);
+            let colours = |layer: &Layer| (layer.encoding.map(|(_, values)| values), layer.range.map(|(_, values)| values));
+            ordered && with_alpha.is_some() && colours(middle) == colours(&bottom) && middle.encoding.is_some()
+        });
 
         let size = (display.w, display.h);
         let mut buffers: Vec<Scanout> = Vec::with_capacity(BUFFERS);
@@ -1159,8 +1243,9 @@ impl Screen {
         taken.push(crtc.into());
         taken.push(bottom.id);
         taken.extend(top.as_ref().map(|top| top.id));
+        taken.extend(middle.as_ref().map(|middle| middle.id));
         drop(taken);
-        let (has_top, bottom_alpha) = (top.is_some(), bottom.alpha.is_some());
+        let (has_top, has_middle, bottom_alpha) = (top.is_some(), middle.is_some(), bottom.alpha.is_some());
         let (encodings, ranges) = (bottom.encoding.map(|(_, values)| values), bottom.range.map(|(_, values)| values));
         let fbs = buffers.iter().map(|scanout| (scanout.fb.into(), scanout.see_through.map(u32::from))).collect();
         let stage = Arc::new(Stage {
@@ -1168,6 +1253,7 @@ impl Screen {
                 crtc: crtc.into(),
                 size,
                 bottom,
+                middle,
                 top,
                 fbs,
                 setup,
@@ -1183,6 +1269,7 @@ impl Screen {
                 refused: None,
                 on_plane: None,
                 leaving: None,
+                kept: plan::Between::default(),
                 fresh: false,
                 waiting: plan::Waiting::default(),
                 video_fbs: Vec::new(),
@@ -1205,6 +1292,7 @@ impl Screen {
             stage,
             buffers,
             has_top,
+            has_middle,
             bottom_alpha,
             encodings,
             ranges,
@@ -1325,7 +1413,7 @@ impl Screen {
     /// did.
     pub fn show(&mut self, picture: Pixels<'_>) -> io::Result<()> {
         let at = self.buffer_with(picture, None)?;
-        self.post(Look { bottom: (Below::Whole(at), SOLID), top: None, see_through: false }, None)
+        self.post(Look { bottom: (Below::Whole(at), SOLID), middle: None, top: None, see_through: false }, None)
     }
 
     /// Shows a step of a fade between two whole pictures (`plan::alphas`), as
@@ -1340,8 +1428,12 @@ impl Screen {
         }
         let lower = self.buffer_with(from, None)?;
         let upper = self.buffer_with(to, Some(lower))?;
-        let look =
-            Look { bottom: (Below::Whole(lower), alphas.from), top: Some((upper, alphas.to)), see_through: false };
+        let look = Look {
+            bottom: (Below::Whole(lower), alphas.from),
+            middle: None,
+            top: Some((upper, alphas.to)),
+            see_through: false,
+        };
         self.post(look, None)
     }
 
@@ -1370,10 +1462,39 @@ impl Screen {
     /// [`SOLID`]) where the plane has an alpha ([`Screen::fades_video`]): under the slide, the
     /// video fades to the black behind the planes. Solid where it has none.
     pub fn show_over_faded(&mut self, video: Video<'_>, slide: Pixels<'_>, video_alpha: u16) -> io::Result<()> {
+        self.show_over_kept(video, slide, video_alpha, None)
+    }
+
+    /// As [`Screen::show_over_faded`], in a dissolve from another video to this one under the
+    /// same slide: with `kept` (an alpha, `plan::between_alpha`), the picture the lower plane
+    /// showed of the video before stays, on the plane between the video's and the slide's at
+    /// that alpha, from the commit that puts this video's first picture on the lower plane.
+    /// Nothing is copied. Ask [`Screen::keeps_video`] first; where nothing can be kept the
+    /// video is shown as by [`Screen::show_over_faded`]. The kept picture goes with the first
+    /// picture shown without `kept`.
+    pub fn show_over_kept(
+        &mut self,
+        video: Video<'_>,
+        slide: Pixels<'_>,
+        video_alpha: u16,
+        kept: Option<u16>,
+    ) -> io::Result<()> {
         let (bottom, picture) = self.video_below(&video)?;
         let at = self.buffer_with(slide, None)?;
         let video_alpha = if self.fades_video() { video_alpha } else { SOLID };
-        self.post(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, Some(picture))
+        let middle = kept.filter(|_| self.has_middle);
+        let look = Look { bottom: (bottom, video_alpha), middle, top: Some((at, SOLID)), see_through: true };
+        self.post(look, Some(picture))
+    }
+
+    /// Where the lower plane shows a video's picture now that a dissolve to another video can
+    /// keep on a plane of its own ([`Screen::show_over_kept`], [`Screen::mix_over_kept`]):
+    /// `None` where the display has no plane for it, or the lower plane shows no video.
+    pub fn keeps_video(&self) -> Option<Placed> {
+        match self.video_shown().filter(|_| self.has_middle)? {
+            Below::Video { placed, .. } => Some(placed),
+            Below::Whole(_) => None,
+        }
     }
 
     /// Whether the video's plane has an alpha, so a video under a slide can be faded out.
@@ -1392,9 +1513,25 @@ impl Screen {
         mix: Mix,
         video_alpha: u16,
     ) -> io::Result<()> {
+        self.mix_over_kept(video, from, to, mix, video_alpha, None)
+    }
+
+    /// As [`Screen::mix_over`], with the video before kept as [`Screen::show_over_kept`] keeps
+    /// it: a step of a dissolve from one video under a slide to another under another slide.
+    pub fn mix_over_kept(
+        &mut self,
+        video: Video<'_>,
+        from: Pixels<'_>,
+        to: Pixels<'_>,
+        mix: Mix,
+        video_alpha: u16,
+        kept: Option<u16>,
+    ) -> io::Result<()> {
         let (bottom, picture) = self.video_below(&video)?;
         let at = self.mixed(from, to, mix)?;
-        self.post(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, Some(picture))
+        let middle = kept.filter(|_| self.has_middle);
+        let look = Look { bottom: (bottom, video_alpha), middle, top: Some((at, SOLID)), see_through: true };
+        self.post(look, Some(picture))
     }
 
     /// Whether the lower plane shows a video's picture (or is about to).
@@ -1420,7 +1557,8 @@ impl Screen {
     pub fn mix_over_last(&mut self, from: Pixels<'_>, to: Pixels<'_>, mix: Mix, video_alpha: u16) -> io::Result<()> {
         let bottom = self.video_shown().ok_or_else(|| other("no video is on the lower plane".to_owned()))?;
         let at = self.mixed(from, to, mix)?;
-        self.post(Look { bottom: (bottom, video_alpha), top: Some((at, SOLID)), see_through: true }, None)
+        let look = Look { bottom: (bottom, video_alpha), middle: None, top: Some((at, SOLID)), see_through: true };
+        self.post(look, None)
     }
 
     /// Mixes two pictures of the display's size into a buffer the display does not show, for
@@ -1554,13 +1692,13 @@ impl Drop for Screen {
         drop(stages);
         let mut state = self.stage.lock();
         if state.shown.is_some() {
-            let Flips { request, setup, bottom, top, .. } = &mut *state;
+            let Flips { request, setup, bottom, middle, top, .. } = &mut *state;
             request.clear();
             // The connector's CRTC, the CRTC's mode and that it is on: all let go.
             for &(object, property, _) in &setup[..3] {
                 request.set(object, property, 0);
             }
-            for layer in std::iter::once(&*bottom).chain(top.as_ref()) {
+            for layer in std::iter::once(&*bottom).chain(middle.as_ref()).chain(top.as_ref()) {
                 request.set(layer.id, layer.fb, 0);
                 request.set(layer.id, layer.crtc, 0);
             }
@@ -1577,6 +1715,7 @@ impl Drop for Screen {
         // are let go, and with them what they held.
         (state.shown, state.on_glass, state.in_flight, state.wanted) = (None, None, None, None);
         (state.on_plane, state.leaving) = (None, None);
+        state.kept.clear();
         state.waiting.clear();
         // (The card's video buffers stay: only this screen's framebuffers on them go.)
         for (_, _, fb) in state.video_fbs.drain(..) {
@@ -1590,7 +1729,8 @@ impl Drop for Screen {
         let mut taken = self.card.0.taken.lock().unwrap_or_else(PoisonError::into_inner);
         let mine = {
             let state = self.stage.lock();
-            [u32::from(self.crtc), state.bottom.id, state.top.as_ref().map_or(0, |top| top.id)]
+            let id = |layer: &Option<Layer>| layer.as_ref().map_or(0, |layer| layer.id);
+            [u32::from(self.crtc), state.bottom.id, id(&state.middle), id(&state.top)]
         };
         taken.retain(|id| !mine.contains(id));
     }

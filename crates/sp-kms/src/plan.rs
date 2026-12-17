@@ -232,6 +232,84 @@ pub fn over_video(from_weight: f32, to_weight: f32, plus: [f32; 3]) -> Option<(M
     Some((mix, (both.clamp(0.0, 1.0) * f32::from(SOLID)).round() as u16))
 }
 
+/// A dissolve from one video under a slide to another video under a slide, with the first
+/// video's last picture kept on a plane of its own between the second video's plane and the
+/// slides' ([`Between`]): that plane's alpha for a step. `None` for a fade that is no dissolve
+/// (the two weights are not the two shares of one whole, or something is added).
+///
+/// The app's sum is `from_weight * (from + (1 - a_from) * old)` and `to_weight * (to + (1 -
+/// a_to) * new)` together. The planes show `mixed + (1 - a) * (alpha * old + (1 - alpha) * new)`,
+/// `mixed` being the two slides in the weights' shares and `a` its alpha ([`over_video`]). With
+/// `alpha = from_weight` the two are the same wherever the two slides are as solid as each
+/// other: the same slide over both videos, and every pixel both leave clear. Where one slide
+/// is more solid than the other, the planes show more by `from_weight * to_weight` times the
+/// difference of the two alphas times the difference of the two videos: nothing at either
+/// end, and half-way at most a quarter of what the two videos differ by, inside the letters
+/// that come or go.
+pub fn between_alpha(from_weight: f32, to_weight: f32, plus: [f32; 3]) -> Option<u16> {
+    let share = |weight: f32| (0.0..=1.0).contains(&weight);
+    if !share(from_weight) || !share(to_weight) || (from_weight + to_weight - 1.0).abs() > 1e-4 || plus != [0.0; 3] {
+        return None;
+    }
+    Some((from_weight * f32::from(SOLID)).round() as u16)
+}
+
+/// Whether a commit keeps the picture the video's plane showed until now on the plane between
+/// it and the slide's: it is `asked` for, the display has such a plane (`has_plane`), and the
+/// commit puts another video's picture (`coming`, the video's number) where one of a video
+/// was (`on_plane`). A picture of the same video is just the video going on; with no picture
+/// there before, or none coming, there is nothing to keep.
+pub fn keeps_between(asked: bool, has_plane: bool, on_plane: Option<Option<u64>>, coming: Option<Option<u64>>) -> bool {
+    asked && has_plane && matches!((on_plane, coming), (Some(was), Some(now)) if was != now)
+}
+
+/// The picture on the plane between a video's and the slide's: a video's last picture, kept
+/// there while a dissolve to the next video fades it out (`P` is whatever keeps the picture's
+/// buffer from being written and its framebuffer from being let go). A picture taken off that
+/// plane is held until the commit that took it off has reached the display, as a video's
+/// picture taken off its own plane is: the display reads from it until then.
+pub struct Between<P> {
+    on: Option<P>,
+    leaving: Option<P>,
+}
+
+impl<P> Default for Between<P> {
+    fn default() -> Self {
+        Between { on: None, leaving: None }
+    }
+}
+
+impl<P> Between<P> {
+    /// A commit put `picture` on the plane, in the place of the one there, if any.
+    pub fn take(&mut self, picture: P) {
+        if let Some(before) = self.on.replace(picture) {
+            self.leaving = Some(before);
+        }
+    }
+
+    /// The picture a commit shows on the plane.
+    pub fn on(&self) -> Option<&P> {
+        self.on.as_ref()
+    }
+
+    /// A commit turned the plane off.
+    pub fn turn_off(&mut self) {
+        if let Some(before) = self.on.take() {
+            self.leaving = Some(before);
+        }
+    }
+
+    /// The last commit has reached the display (or was given up): what it took off is let go.
+    pub fn flipped(&mut self) {
+        self.leaving = None;
+    }
+
+    /// Nothing is shown any more: everything is let go.
+    pub fn clear(&mut self) {
+        (self.on, self.leaving) = (None, None);
+    }
+}
+
 /// The rows of a buffer a picture goes into: `w` pixels of four bytes in each of `h` rows
 /// that are `pitch` bytes apart, with red and blue changing places on the way in when the
 /// buffer's format asks for it (`swap`).
@@ -712,6 +790,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_video_kept_between_the_planes_dissolves_as_the_app_does_under_one_slide() {
+        // (colour multiplied by alpha, alpha) of a pixel of each slide.
+        let pixels = [(0u8, 0u8), (255, 255), (64, 128), (20, 255)];
+        let unit = |byte: u8| f32::from(byte) / 255.0;
+        let mut worst = 0.0f32;
+        for step in 0..=8 {
+            let to_weight = step as f32 / 8.0;
+            let from_weight = 1.0 - to_weight;
+            let (mix, video_alpha) = over_video(from_weight, to_weight, [0.0; 3]).expect("a dissolve");
+            assert_eq!(video_alpha, SOLID, "the new video's plane stays solid");
+            let kept =
+                f32::from(between_alpha(from_weight, to_weight, [0.0; 3]).expect("a dissolve")) / f32::from(SOLID);
+            for from in pixels {
+                for to in pixels {
+                    let mut mixed = [0u8; 4];
+                    let rows = Rows { w: 1, h: 1, pitch: 4, swap: false };
+                    mix_rows(&[from.0, from.0, from.0, from.1], &[to.0, to.0, to.0, to.1], &mut mixed, rows, mix);
+                    for (old, new) in [(0.0f32, 1.0f32), (1.0, 0.0), (0.3, 0.6), (0.5, 0.5)] {
+                        // The hardware: the slide plane, and under what it leaves clear the kept
+                        // picture's plane at its alpha over the new video's.
+                        let shown = unit(mixed[0]) + (1.0 - unit(mixed[3])) * (kept * old + (1.0 - kept) * new);
+                        let wanted = from_weight * (unit(from.0) + (1.0 - unit(from.1)) * old)
+                            + to_weight * (unit(to.0) + (1.0 - unit(to.1)) * new);
+                        let off = (shown - wanted).abs();
+                        if from.1 == to.1 {
+                            // Two slides as solid as each other: the app's own dissolve.
+                            assert!(off <= 1.5 / 255.0, "{from:?} to {to:?} at {to_weight}: {shown} for {wanted}");
+                        } else {
+                            // Else off by the share the notes give, a quarter of the videos'
+                            // difference at most.
+                            let most = from_weight * to_weight * (unit(from.1) - unit(to.1)).abs() * (old - new).abs();
+                            assert!(off <= most + 1.5 / 255.0, "{from:?} to {to:?} at {to_weight}: off by {off}");
+                            worst = worst.max(off);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(worst <= 0.25 + 1.5 / 255.0, "{worst}");
+        // The fade ends with the kept picture's plane clear, and begins with it solid.
+        assert_eq!(between_alpha(1.0, 0.0, [0.0; 3]), Some(SOLID));
+        assert_eq!(between_alpha(0.0, 1.0, [0.0; 3]), Some(0));
+        // No dissolve: a fade through black or white, or weights that are no shares.
+        assert_eq!(between_alpha(0.4, 0.0, [0.0; 3]), None);
+        assert_eq!(between_alpha(0.6, 0.0, [0.4; 3]), None);
+        assert_eq!(between_alpha(0.5, 0.5, [0.1; 3]), None);
+        assert_eq!(between_alpha(1.2, -0.2, [0.0; 3]), None);
+    }
+
+    #[test]
+    fn a_videos_last_picture_is_kept_between_the_planes_only_as_another_videos_first_takes_its_place() {
+        assert!(keeps_between(true, true, Some(Some(1)), Some(Some(2))));
+        // Not asked for; no plane for it; the same video's next picture; no picture coming with
+        // the commit; none on the plane before.
+        assert!(!keeps_between(false, true, Some(Some(1)), Some(Some(2))));
+        assert!(!keeps_between(true, false, Some(Some(1)), Some(Some(2))));
+        assert!(!keeps_between(true, true, Some(Some(1)), Some(Some(1))));
+        assert!(!keeps_between(true, true, Some(Some(1)), None));
+        assert!(!keeps_between(true, true, None, Some(Some(2))));
+        // Two live sources have no numbers to tell them apart by: not kept.
+        assert!(!keeps_between(true, true, Some(None), Some(None)));
+        assert!(keeps_between(true, true, Some(None), Some(Some(2))));
+    }
+
+    #[test]
+    fn a_picture_taken_off_the_plane_between_is_held_until_that_commit_has_reached_the_display() {
+        let shelf = Shelf::new(vec![(), (), ()]);
+        let shown = shelf.shown().clone();
+        let mut between: Between<Hold> = Between::default();
+        between.take(Hold::new(&shown, 0));
+        assert!(between.on().is_some_and(|on| on.buffer() == 0));
+        // Flips while it is on the plane let nothing go.
+        between.flipped();
+        assert!(shown.is(0));
+        // Turned off: still read by the display until the commit that did so is on it.
+        between.turn_off();
+        assert!(between.on().is_none());
+        assert!(shown.is(0), "let go before the display stopped reading it");
+        between.flipped();
+        assert!(!shown.is(0));
+        // Another video's picture in its place: the one before is held the same way.
+        between.take(Hold::new(&shown, 1));
+        between.take(Hold::new(&shown, 2));
+        assert!(shown.is(1) && shown.is(2));
+        between.flipped();
+        assert!(!shown.is(1) && shown.is(2));
+        // The screen goes: everything is let go.
+        between.clear();
+        assert!(!shown.is(2));
     }
 
     #[test]
