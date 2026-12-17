@@ -885,6 +885,49 @@ mod tests {
     }
 
     #[test]
+    fn through_a_dissolve_the_leaving_videos_picture_stays_between_the_planes_as_its_alpha_steps_down() {
+        // The commits of a dissolve from video 1 to video 2, as `Screen::commit` decides them:
+        // what the video's plane shows (a video's number and its buffer), the plane between.
+        let shelf = Shelf::new(vec![(), (), (), ()]);
+        let shown = shelf.shown().clone();
+        let mut between: Between<Hold> = Between::default();
+        let mut on_plane = (Some(1u64), Hold::new(&shown, 0));
+        let steps = 8;
+        let mut alphas = Vec::new();
+        for step in 0..steps {
+            let to_weight = step as f32 / steps as f32;
+            let alpha = between_alpha(1.0 - to_weight, to_weight, [0.0; 3]).expect("a dissolve");
+            // Each step comes with video 2's newest picture, in buffers 1 to 3 in turn.
+            let coming = (Some(2u64), Hold::new(&shown, 1 + step % 3));
+            let takes = keeps_between(true, true, Some(on_plane.0), Some(coming.0));
+            assert_eq!(takes, step == 0, "only video 2's first picture moves video 1's last one up");
+            let left = std::mem::replace(&mut on_plane, coming);
+            if takes {
+                between.take(left.1);
+            }
+            between.flipped();
+            // Video 1's last picture, and no other, is on the plane between at every step.
+            assert!(between.on().is_some_and(|kept| kept.buffer() == 0), "step {step}");
+            assert!(shown.is(0), "step {step}: its buffer was given back while it shows");
+            alphas.push(alpha);
+        }
+        // Solid at the first step (the screen shows what it did), then down by even steps.
+        assert_eq!(alphas[0], SOLID);
+        for pair in alphas.windows(2) {
+            let step = i32::from(pair[0]) - i32::from(pair[1]);
+            assert!((step - i32::from(SOLID) / steps as i32).abs() <= 1, "{alphas:?}");
+        }
+        // The end: the plane is turned off, and the picture let go once that is on the display.
+        assert_eq!(between_alpha(0.0, 1.0, [0.0; 3]), Some(0));
+        between.turn_off();
+        assert!(between.on().is_none() && shown.is(0));
+        between.flipped();
+        assert!(!shown.is(0));
+        // Video 2 goes on by itself: nothing is taken up again.
+        assert!(!keeps_between(true, true, Some(on_plane.0), Some(Some(2))));
+    }
+
+    #[test]
     fn mixed_rows_go_into_a_buffer_with_longer_rows_and_the_other_byte_order() {
         let from = [10u8, 20, 30, 255, 0, 0, 0, 0];
         let to = [0u8, 0, 0, 0, 40, 50, 60, 255];

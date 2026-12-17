@@ -2207,6 +2207,56 @@ mod tests {
     }
 
     #[test]
+    fn a_dissolve_from_one_video_to_another_steps_the_kept_pictures_plane_from_solid_to_clear() {
+        use sp_model::TransitionKind;
+        // The steps the screens' thread draws of a fade, as `over_on_planes` works them out.
+        let walk = |kind: TransitionKind, same: bool| {
+            let mut kept = Some(KeptBelow { same, begun: false });
+            let mut steps = Vec::new();
+            for at in [0.02f32, 0.25, 0.5, 0.75, 0.98, 1.0] {
+                let weights = sp_render::blend_weights(kind, at).expect("a fade that is a sum");
+                let alpha = sp_kms::plan::between_alpha(weights.from, weights.to, weights.plus);
+                let ended = weights == sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
+                steps.push(kept_step(kept, alpha, ended));
+                // (`fade_step` marks the first step shown.)
+                kept = kept.map(|kept| KeptBelow { begun: true, ..kept });
+            }
+            steps
+        };
+        let part = |share: f32| (share * f32::from(sp_kms::plan::SOLID)).round() as u16;
+        // Two slides: the first step shows the kept picture's plane solid under the slide the
+        // fade starts from, then each step mixes the slides over that plane at what is left of
+        // the first video, and the end leaves the new slide alone over the new video.
+        assert_eq!(
+            walk(TransitionKind::Dissolve, false),
+            [
+                KeptStep::First,
+                KeptStep::Mixed(part(0.75)),
+                KeptStep::Mixed(part(0.5)),
+                KeptStep::Mixed(part(0.25)),
+                KeptStep::Mixed(part(0.02)),
+                KeptStep::Ended
+            ]
+        );
+        // One slide over both videos: only the plane's alpha moves, from the first step.
+        assert_eq!(
+            walk(TransitionKind::Dissolve, true),
+            [
+                KeptStep::One(part(0.98)),
+                KeptStep::One(part(0.75)),
+                KeptStep::One(part(0.5)),
+                KeptStep::One(part(0.25)),
+                KeptStep::One(part(0.02)),
+                KeptStep::Ended
+            ]
+        );
+        // A fade that is no dissolve keeps no plane between: it is mixed over the one video.
+        let fade = walk(TransitionKind::Fade, false);
+        assert!(fade[..5].iter().all(|step| *step == KeptStep::Plain), "{fade:?}");
+        assert_eq!(fade[5], KeptStep::Ended);
+    }
+
+    #[test]
     fn a_dissolve_over_a_kept_video_begins_with_a_step_that_mixes_nothing() {
         let two = KeptBelow { same: false, begun: false };
         // Two slides: first the one it starts from, whole; then mixed steps; then the end.
