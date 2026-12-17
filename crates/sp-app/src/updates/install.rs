@@ -6,13 +6,15 @@
 //! The helper waits for the app to quit, checks the download's SHA-256 once more (the file may
 //! have changed since the updater checked it), unpacks it beside the old copy, checks the
 //! system's own signature on the unpacked copy when the plan asks for one ([`Plan::signed_by`]:
-//! on a Mac `codesign --verify` against a requirement, on Windows Authenticode through
-//! WinVerifyTrust with the signer's name), and only then swaps the two. If any step fails the old
-//! copy stays (or is put back), and the helper writes how it went in `result.json`, which the
-//! next start reads ([`finish_previous`]).
+//! on a Mac `codesign --verify` against a requirement, which includes notarization; on Windows
+//! every program and library through WinVerifyTrust, [`check_windows_files`]), and that the copy
+//! is the version the plan names, and only then swaps the two. If any step fails the old copy
+//! stays (or is put back), and the helper writes how it went in `result.json`, which the next
+//! start reads ([`finish_previous`]).
 //!
-//! - **A Mac** runs a small `/bin/sh` script ([`helper_script_mac`]) with `ditto`, `shasum` and
-//!   `codesign`; nothing from outside is built into the script, everything comes as an argument.
+//! - **A Mac** runs a small `/bin/sh` script ([`helper_script_mac`]) with `ditto`, `shasum`,
+//!   `codesign` and `PlistBuddy`, started with none of the app's environment but a plain PATH;
+//!   nothing from outside is built into the script, everything comes as an argument.
 //! - **Windows** runs this program itself, copied beside the download as `updater.exe` and
 //!   started with [`APPLY_UPDATE`] ([`apply_update`]): a program that ran can be renamed but not
 //!   written over, so each file it replaces is set aside first and put back on any failure.
@@ -22,7 +24,7 @@
 //! Nothing here writes words for the window: each failure is a few plain words for the log and
 //! `result.json`, and [`Cant`] says why a copy can't update itself, for the updater to word.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -227,9 +229,11 @@ pub struct Plan {
     pub from: String,
     pub to: String,
     /// What the system's own signature on the unpacked copy must say, checked by the helper just
-    /// before the swap: on a Mac a code requirement (`codesign -R`), on Windows the name its
-    /// programs must be signed by. `None` checks none (a development build's, signed with the
-    /// build machine's own certificate).
+    /// before the swap, with the copy's own version, which must be `to`: on a Mac a code
+    /// requirement (`codesign -R`), on Windows the name its programs must be signed by, which
+    /// asks for every check [`check_windows_files`] makes, with the signers built in ([`OURS`],
+    /// [`MICROSOFT`]). `None` checks none (a development build's, signed with the build
+    /// machine's own certificate).
     pub signed_by: Option<String>,
 }
 
@@ -275,7 +279,20 @@ pub fn start_helper(plan: &Plan, folder: &Path, then: Then) -> Result<(), String
             Then::StartAgain if direct => "direct",
             Then::StartAgain => "open",
         };
-        std::process::Command::new("/bin/sh")
+        // None of this process's environment but what the helper and the copy it starts need:
+        // nothing the shell or the system's tools would take code or a search path from. A test
+        // copy started again as itself keeps its own settings (SOFTPRESENTER_*), which say its
+        // data folder and socket.
+        let mut helper = system_tool("/bin/sh");
+        for keep in ["USER", "LOGNAME", "LANG"] {
+            if let Some(value) = std::env::var_os(keep) {
+                helper.env(keep, value);
+            }
+        }
+        if how == "direct" {
+            helper.envs(std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("SOFTPRESENTER_")));
+        }
+        helper
             .arg(&script)
             .arg(&pid)
             .arg(&plan.zip)
@@ -283,7 +300,6 @@ pub fn start_helper(plan: &Plan, folder: &Path, then: Then) -> Result<(), String
             .arg(&result)
             .args([plan.from.as_str(), plan.to.as_str(), how, plan.sha256.as_str()])
             .arg(plan.signed_by.as_deref().unwrap_or(""))
-            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .process_group(0)
@@ -333,20 +349,39 @@ pub fn start_helper(plan: &Plan, folder: &Path, then: Then) -> Result<(), String
     }
 }
 
+/// One of the system's own programs (an absolute path), started with none of this process's
+/// environment but a plain PATH, the home folder and the temporary folder, and nothing on its
+/// standard input.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn system_tool(program: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_clear().env("PATH", "/usr/bin:/bin").stdin(std::process::Stdio::null());
+    for keep in ["HOME", "TMPDIR"] {
+        if let Some(value) = std::env::var_os(keep) {
+            command.env(keep, value);
+        }
+    }
+    command
+}
+
 /// The Mac helper. Arguments: the app's process, the zip, the running app bundle, the result
-/// file, from, to, how it ends ("direct": started again as itself, with the same environment;
-/// "open": opened as a Mac app; "none": nothing is started), the zip's SHA-256, and the code
-/// requirement the new copy must meet (empty: none is checked). Nothing is built into the script
-/// from outside: everything comes as an argument, quoted. It waits for the app to quit, checks
-/// the zip once more, unpacks it beside the old copy (`ditto`, which keeps the signature, and a
-/// file our own downloader made is never marked as downloaded from the internet), copies the app
-/// out as `X.app.new`, checks that copy's signature against the requirement, swaps the two, and
-/// starts the new one; if any step fails the old copy stays, or is put back, and is started.
+/// file, from, to, how it ends ("direct": started again as itself, with the settings it was
+/// started with; "open": opened as a Mac app; "none": nothing is started), the zip's SHA-256,
+/// and the code requirement the new copy must meet (empty: none is checked). Nothing is built
+/// into the script from outside: everything comes as an argument, quoted, and what it writes to
+/// the result file is escaped for JSON. It waits for the app to quit, checks the zip once more,
+/// unpacks it beside the old copy (`ditto`, which keeps the signature, and a file our own
+/// downloader made is never marked as downloaded from the internet), copies the app out as
+/// `X.app.new`, checks that copy's signature against the requirement and, with a requirement,
+/// that its Info.plist says it is version `to`, swaps the two, and starts the new one; if any
+/// step fails the old copy stays, or is put back, and is started.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub fn helper_script_mac() -> &'static str {
     r#"#!/bin/sh
 pid="$1"; zip="$2"; app="$3"; result="$4"; from="$5"; to="$6"; how="$7"; sha="$8"; requirement="$9"
-say() { printf '{"from":"%s","to":"%s","ok":%s,"why":"%s"}\n' "$from" "$to" "$1" "$2" > "$result"; }
+# Text for a JSON string: backslashes and quotes escaped, control characters left out.
+esc() { printf '%s' "$1" | /usr/bin/sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | /usr/bin/tr -d '\000-\037'; }
+say() { printf '{"from":"%s","to":"%s","ok":%s,"why":"%s"}\n' "$(esc "$from")" "$(esc "$to")" "$1" "$(esc "$2")" > "$result"; }
 start() {
     if [ "$how" = "none" ]; then
         return 0
@@ -375,6 +410,11 @@ rm -rf "$work"
 if [ -n "$requirement" ] && ! /usr/bin/codesign --verify --deep --strict -R="$requirement" "$app.new" >/dev/null 2>&1; then
     rm -rf "$app.new"; say false "the new build is not signed as SoftPresenter"; start "$app"; exit 1
 fi
+# The version that copy says it is: the one the release names, never another build.
+if [ -n "$requirement" ]; then
+    got=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app.new/Contents/Info.plist" 2>/dev/null)
+    if [ "$got" != "$to" ]; then rm -rf "$app.new"; say false "the new build is version $got, not $to"; start "$app"; exit 1; fi
+fi
 rm -rf "$app.old"
 if mv "$app" "$app.old" && mv "$app.new" "$app"; then
     say true ""
@@ -395,7 +435,8 @@ fi
 
 /// What the Windows updater is told: the app's process, the checked download, the program it
 /// replaces, where to write how it went, the versions, the SHA-256 the updater checked the
-/// download has, whether to start the app again, and whose signature its programs must carry.
+/// download has, whether to start the app again, and whose signature its programs must carry
+/// (any name asks for every check [`check_windows_files`] makes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Apply {
@@ -430,13 +471,16 @@ impl Apply {
 }
 
 /// The Windows updater: this program started again with [`APPLY_UPDATE`], from a copy beside the
-/// download. It waits for the app to quit, checks the download once more, unpacks it, checks the
-/// Authenticode signature of its SoftPresenter.exe, sets aside each file it replaces or the new
-/// version no longer has, puts the new ones in, brings the installer's entry in Installed apps to
-/// the new version, and starts the app again if asked; on any failure what was set aside is put
-/// back. Each step goes in a log beside the result.
+/// download. It waits for the app to quit, checks the download once more and unpacks it from
+/// that same opened file, checks every program and library in it ([`check_windows_files`]),
+/// sets aside each file it replaces or the new version no longer has, puts the new ones in,
+/// brings the installer's entry in Installed apps to the new version, and starts the app again if
+/// asked; on any failure what was set aside is put back. Each step goes in a log beside the
+/// result. It runs from a folder of downloads, so first of all a library it loads by name comes
+/// only from Windows's System32.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn apply_update(args: &[String]) -> std::process::ExitCode {
+    let system_only = sp_winapi::load_libraries_from_system_only();
     let Some(plan) = Apply::from_args(args) else { return std::process::ExitCode::from(2) };
     let steps = plan.result.with_extension("log");
     let began = std::time::Instant::now();
@@ -446,7 +490,10 @@ pub fn apply_update(args: &[String]) -> std::process::ExitCode {
             let _ = file.write_all(line.as_bytes());
         }
     };
-    let outcome = apply_with(&plan, sp_winapi::wait_for_process, &windows_signature, &mut note);
+    if !system_only {
+        note("Windows didn't take the setting that loads libraries from System32 only");
+    }
+    let outcome = apply_with(&plan, sp_winapi::wait_for_process, &windows_files_checked, &mut note);
     let (ok, why) = match &outcome {
         Ok(()) => (true, String::new()),
         Err(why) => (false, why.clone()),
@@ -524,29 +571,205 @@ fn size_kb(folder: &Path) -> u32 {
     u32::try_from(bytes / 1024).unwrap_or(u32::MAX)
 }
 
-/// Whether the new version's program is signed as it must be: by `signer`, through
-/// WinVerifyTrust, which checks the signature and that Windows trusts it, and the signer's name
-/// read from that same check. Only SoftPresenter.exe is asked: FFmpeg's two programs ship
-/// unsigned (the app pins their SHA-256s, which a signature would change) and WebView2's loader
-/// comes signed by Microsoft; every file is covered by the release's signed manifest, through
-/// the download's SHA-256.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn windows_signature(file: &Path, signer: &str) -> Result<(), String> {
-    let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    match sp_winapi::authenticode_signer(file) {
-        Ok(got) if got == signer => Ok(()),
-        Ok(got) => Err(format!("{name} is signed by {got}, not {signer}")),
-        Err(why) => Err(format!("{name} was refused: {why}")),
+// ---------------------------------------------------------------------------------------------
+// What a new Windows version's programs and libraries must be
+
+/// Whose signature a program or library of a new Windows version must carry: the signing
+/// certificate's name, and what ties the signature to that one signer rather than to anyone of
+/// that name: key usages the certificate must name one of (none: any), and the roots its chain
+/// may end in (each root certificate's SHA-256).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signed {
+    pub name: &'static str,
+    pub usages: &'static [&'static str],
+    pub roots: &'static [&'static str],
+}
+
+/// SoftPresenter's own signature: Microsoft Artifact Signing's certificate for the verified
+/// identity Esrael Natekin. Its certificates last three days, and each names the identity's own
+/// key usage (1.3.6.1.4.1.311.97, then the numbers of that identity's validation), which no other
+/// identity's certificate carries, and comes through Microsoft's ID Verified chain, whose root is
+/// pinned: Microsoft Identity Verification Root Certificate Authority 2020. If the identity is
+/// ever validated again its usage changes: a release still signed with the old one must add the
+/// new usage here first.
+pub const OURS: Signed = Signed {
+    name: "Esrael Natekin",
+    usages: &["1.3.6.1.4.1.311.97.83546449.244152901.712824523.206457030"],
+    roots: &["5367f20c7ade0e2bca790915056d086b720c33c1fa2a2661acf787e3292e1270"],
+};
+
+/// Microsoft's own signature, on WebView2's loader: Microsoft Corporation, through Microsoft
+/// Root Certificate Authority 2011 or 2010.
+pub const MICROSOFT: Signed = Signed {
+    name: "Microsoft Corporation",
+    usages: &[],
+    roots: &[
+        "847df6a78497943f27fc72eb93f9a637320a02b561d0a91b09e87a7807ed7c61",
+        "df545bf919a2439c36983b54cdfc903dfa4f37d3996d8d84b4c31eec6f3c163e",
+    ],
+};
+
+/// Everything a new Windows version's files are checked against: the two signers, and the
+/// SHA-256s of the app's own FFmpeg programs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pins {
+    pub ours: Signed,
+    pub microsoft: Signed,
+    pub ffmpeg: &'static str,
+    pub ffprobe: &'static str,
+}
+
+/// What a release is checked against: [`OURS`], [`MICROSOFT`], and the FFmpeg the running app
+/// pins (crates/sp-app/src/ffmpeg_fetch.rs).
+pub const PINS: Pins = Pins {
+    ours: OURS,
+    microsoft: MICROSOFT,
+    ffmpeg: crate::ffmpeg_fetch::FFMPEG_SHA256,
+    ffprobe: crate::ffmpeg_fetch::FFPROBE_SHA256,
+};
+
+/// Whether a signature Windows checked and trusts is `want`'s: its name, one of its key usages
+/// (if it names any) and one of its roots.
+pub fn signed_as(signer: &sp_winapi::Signer, want: &Signed) -> Result<(), String> {
+    if signer.name != want.name {
+        return Err(format!("it is signed by {}, not {}", signer.name, want.name));
+    }
+    if !want.usages.is_empty() && !signer.usages.iter().any(|usage| want.usages.contains(&usage.as_str())) {
+        return Err(format!("its certificate isn\u{2019}t {}\u{2019}s own", want.name));
+    }
+    let root = signer.chain.last().map(|der| hex(&Sha256::digest(der)));
+    if !root.is_some_and(|root| want.roots.contains(&root.as_str())) {
+        return Err(format!("its certificate doesn\u{2019}t come from {}\u{2019}s certificate authority", want.name));
+    }
+    Ok(())
+}
+
+/// What a file of a new Windows version must be, by its place and kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Must {
+    /// Signed as SoftPresenter ([`OURS`]): its program, and any other program or library.
+    Ours,
+    /// Signed by Microsoft ([`MICROSOFT`]): WebView2's loader.
+    Microsoft,
+    /// FFmpeg's programs: the app's own FFmpeg (the SHA-256 the running app pins, ffmpeg's or
+    /// ffprobe's), or signed as SoftPresenter (a new FFmpeg, which is signed for its release).
+    PinnedOrOurs(Program),
+    /// Never in a version: a kind of file Windows runs, or that changes how it loads a program,
+    /// which no package has.
+    Refused,
+    /// Data, which the download's SHA-256 covers.
+    Nothing,
+}
+
+/// The kinds of file, besides programs and libraries, that Windows runs or that change how it
+/// loads a program: no package has any, and a version that does is refused.
+const NEVER: &str = "application appx appxbundle bat cmd com cpl gadget hta inf jar js jse lnk local manifest msc msi \
+                     msix msixbundle msp mst pif ps1 psd1 psm1 reg scf scr url vbe vbs wsf wsh";
+
+/// One of FFmpeg's two programs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Program {
+    Ffmpeg,
+    Ffprobe,
+}
+
+/// Whether `file` (relative to the new version's folder) is at its top, beside the program.
+fn at_top(file: &Path) -> bool {
+    file.parent().is_some_and(|parent| parent.as_os_str().is_empty())
+}
+
+/// What the file at `file` (relative to the new version's folder) must be; `program`: whether it
+/// starts as a Windows program or library does ("MZ"), whatever its name.
+fn must_for(file: &Path, program: bool) -> Must {
+    let lower =
+        |part: Option<&std::ffi::OsStr>| part.map(|part| part.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let (name, kind) = (lower(file.file_name()), lower(file.extension()));
+    match name.as_str() {
+        "softpresenter.exe" if at_top(file) => Must::Ours,
+        "webview2loader.dll" if at_top(file) => Must::Microsoft,
+        "ffmpeg.exe" if at_top(file) => Must::PinnedOrOurs(Program::Ffmpeg),
+        "ffprobe.exe" if at_top(file) => Must::PinnedOrOurs(Program::Ffprobe),
+        _ if NEVER.split_whitespace().any(|never| never == kind) => Must::Refused,
+        _ if program || kind == "exe" || kind == "dll" => Must::Ours,
+        _ => Must::Nothing,
     }
 }
 
-/// The updater's work, given how to wait for a process and how to check a program's signature
-/// (so a test can run it anywhere).
+/// Whether a file starts as a Windows program or library does.
+fn starts_as_a_program(path: &Path) -> bool {
+    let mut start = [0u8; 2];
+    std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok() && &start == b"MZ"
+}
+
+/// Checks every file of a new Windows version (`source`, the folder holding its program, as
+/// unpacked: what [`swap_in`] puts in) before it goes in. Each program and library must carry
+/// the signature its place asks for: SoftPresenter.exe and any other program or library
+/// SoftPresenter's own, WebView2Loader.dll Microsoft's, ffmpeg.exe and ffprobe.exe the app's own
+/// FFmpeg's SHA-256 or SoftPresenter's signature; any other kind of file Windows runs is refused;
+/// and SoftPresenter.exe must say it is `version` (its version resource, read once its signature
+/// passed), so neither an older version nor another build goes in under a newer one's name.
+/// `pins` says the signers and FFmpeg's SHA-256s ([`PINS`] for a release), `signer_of` reads a
+/// file's signature and `version_of` a program's version (Windows's own in
+/// [`windows_files_checked`]; a test stands in).
+pub fn check_windows_files(
+    source: &Path,
+    version: &str,
+    pins: &Pins,
+    signer_of: &dyn Fn(&Path) -> Result<sp_winapi::Signer, String>,
+    version_of: &dyn Fn(&Path) -> Option<String>,
+) -> Result<(), String> {
+    let mut has_program = false;
+    for file in files_in(source) {
+        let path = source.join(&file);
+        let shown = file.display().to_string();
+        let signed = |want: &Signed| {
+            signer_of(&path).and_then(|signer| signed_as(&signer, want)).map_err(|why| format!("{shown}: {why}"))
+        };
+        match must_for(&file, starts_as_a_program(&path)) {
+            Must::Nothing => {}
+            Must::Refused => return Err(format!("{shown} is a kind of file no version has")),
+            Must::Microsoft => signed(&pins.microsoft)?,
+            Must::PinnedOrOurs(program) => {
+                let pin = match program {
+                    Program::Ffmpeg => pins.ffmpeg,
+                    Program::Ffprobe => pins.ffprobe,
+                };
+                let own = std::fs::File::open(&path).ok().and_then(|file| sha256_from(file).ok());
+                if own.as_deref() != Some(pin) {
+                    signed(&pins.ours)
+                        .map_err(|why| format!("{why}, and it isn\u{2019}t the app\u{2019}s own FFmpeg"))?;
+                }
+            }
+            Must::Ours => {
+                signed(&pins.ours)?;
+                if at_top(&file) && file.as_os_str().eq_ignore_ascii_case("SoftPresenter.exe") {
+                    has_program = true;
+                    match version_of(&path) {
+                        Some(got) if got == version => {}
+                        Some(got) => return Err(format!("SoftPresenter.exe is version {got}, not {version}")),
+                        None => return Err("SoftPresenter.exe doesn\u{2019}t say its version".to_owned()),
+                    }
+                }
+            }
+        }
+    }
+    if has_program { Ok(()) } else { Err("the download has no SoftPresenter.exe".to_owned()) }
+}
+
+/// [`check_windows_files`] with Windows's own answers: WinVerifyTrust, and the program's version
+/// resource. Off Windows nothing is ever taken as signed.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_files_checked(source: &Path, version: &str) -> Result<(), String> {
+    check_windows_files(source, version, &PINS, &sp_winapi::authenticode, &sp_winapi::product_version)
+}
+
+/// The updater's work, given how to wait for a process and how to check the unpacked version's
+/// files against the version it must be (so a test can run it anywhere).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn apply_with(
     plan: &Apply,
     wait: impl Fn(u32, u32) -> bool,
-    signature: &dyn Fn(&Path, &str) -> Result<(), String>,
+    check: &dyn Fn(&Path, &str) -> Result<(), String>,
     note: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     note(&format!("waiting for {} to quit ({} to {})", plan.pid, plan.from, plan.to));
@@ -554,18 +777,17 @@ pub fn apply_with(
         return Err("the app did not quit".to_owned());
     }
     note("it has quit");
-    if sha256_of(&plan.zip)? != plan.sha256 {
-        return Err("the download changed before it was installed".to_owned());
-    }
+    // Checked and unpacked through one opened file, which nothing else may change meanwhile.
+    let zip = open_checked(&plan.zip, &plan.sha256)?;
     note("checksum matches; unpacking");
     let folder = plan.exe.parent().ok_or("the program has no folder")?.to_path_buf();
     let work = folder.join(format!(".update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
-    let swapped = unpack(&plan.zip, &work).and_then(|()| {
+    let swapped = unpack(zip, &work).and_then(|()| {
         let source = new_folder(&work)?;
-        if let Some(signer) = &plan.signed_by {
-            signature(&new_program(&source)?, signer)?;
-            note(&format!("SoftPresenter.exe is signed by {signer}"));
+        if plan.signed_by.is_some() {
+            check(&source, &plan.to)?;
+            note(&format!("every program is signed as it must be, and SoftPresenter.exe is {}", plan.to));
         }
         note("unpacked; swapping");
         swap_in(&source, &plan.exe)
@@ -576,32 +798,76 @@ pub fn apply_with(
     Ok(())
 }
 
-/// The SHA-256 of a file, as 64 lowercase hex digits.
-pub fn sha256_of(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|_| "the download is not there".to_owned())?;
-    let (mut hash, mut buffer) = (Sha256::new(), vec![0u8; 64 * 1024]);
-    loop {
-        match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(got) => hash.update(&buffer[..got]),
-            Err(_) => return Err("the download could not be read".to_owned()),
-        }
-    }
-    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+/// Bytes as lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Unpacks the zip into `work`, refusing any name that would land outside it, and stopping at
+/// The SHA-256 of what `from` gives, as 64 lowercase hex digits.
+fn sha256_from(mut from: impl Read) -> std::io::Result<String> {
+    let (mut hash, mut buffer) = (Sha256::new(), vec![0u8; 64 * 1024]);
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(got) => hash.update(&buffer[..got]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(hex(&hash.finalize()))
+}
+
+/// The SHA-256 of a file, as 64 lowercase hex digits.
+pub fn sha256_of(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|_| "the download is not there".to_owned())?;
+    sha256_from(file).map_err(|_| "the download could not be read".to_owned())
+}
+
+/// The download, opened once to be checked and then unpacked from: its SHA-256 must be `sha256`,
+/// and the file comes back at its start. On Windows, while it is open no other process may write
+/// to it, rename it or delete it (only read it), so what is unpacked is what was checked.
+pub fn open_checked(zip: &Path, sha256: &str) -> Result<std::fs::File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ, and nothing else.
+        options.share_mode(0x0000_0001);
+    }
+    let mut file = options.open(zip).map_err(|_| "the download is not there".to_owned())?;
+    let got = sha256_from(&mut file).map_err(|_| "the download could not be read".to_owned())?;
+    if got != sha256 {
+        return Err("the download changed before it was installed".to_owned());
+    }
+    file.rewind().map_err(|_| "the download could not be read".to_owned())?;
+    Ok(file)
+}
+
+/// Whether a name in the download is one Windows keeps as it is: no character Windows refuses
+/// in a name, and no dot or space at its end, which Windows would drop (a name such as
+/// `version.dll.` would land as `version.dll`).
+fn kept_as_named(part: &str) -> bool {
+    !part.is_empty()
+        && !part.ends_with(['.', ' '])
+        && !part.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\'))
+}
+
+/// Unpacks the zip (opened by [`open_checked`]) into `work`, refusing any name that would land
+/// outside it or that Windows wouldn't keep as it is ([`kept_as_named`]), and stopping at
 /// `MOST_UNPACKED`.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn unpack(zip: &Path, work: &Path) -> Result<(), String> {
-    let file = std::fs::File::open(zip).map_err(|_| "the download is not there".to_owned())?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|_| "the download could not be unpacked".to_owned())?;
+pub fn unpack(zip: std::fs::File, work: &Path) -> Result<(), String> {
+    let mut archive = zip::ZipArchive::new(zip).map_err(|_| "the download could not be unpacked".to_owned())?;
     let mut total = 0u64;
     for at in 0..archive.len() {
         let mut entry = archive.by_index(at).map_err(|_| "the download could not be unpacked".to_owned())?;
         let Some(name) = entry.enclosed_name() else {
             return Err("the download names a file outside itself".to_owned());
         };
+        if !name.components().all(|part| kept_as_named(&part.as_os_str().to_string_lossy())) {
+            return Err(format!("the download names a file Windows wouldn\u{2019}t keep as named: {}", name.display()));
+        }
         let target = work.join(name);
         if entry.is_dir() {
             std::fs::create_dir_all(&target).map_err(|e| format!("could not unpack: {e}"))?;
@@ -628,12 +894,6 @@ pub fn unpack(zip: &Path, work: &Path) -> Result<(), String> {
 pub(super) fn new_folder(work: &Path) -> Result<PathBuf, String> {
     let program = find_named(work, "SoftPresenter.exe", 3).ok_or("the download has no SoftPresenter.exe")?;
     program.parent().map(Path::to_path_buf).ok_or_else(|| "the download has no folder".to_owned())
-}
-
-/// The new version's program in the folder [`new_folder`] found.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn new_program(source: &Path) -> Result<PathBuf, String> {
-    find_named(source, "SoftPresenter.exe", 0).ok_or_else(|| "the download has no SoftPresenter.exe".to_owned())
 }
 
 /// Every file in `folder` and the folders in it, as paths relative to it, in a steady order.

@@ -201,29 +201,247 @@ const NEW_BUILD: &[(&str, &[u8])] = &[
     ("SoftPresenter-Windows/READ ME.txt", b"read me"),
 ];
 
-/// A stand-in for Windows' check: a program "signed" by whoever its words say after "by ".
-fn stand_in_signature(file: &Path, signer: &str) -> Result<(), String> {
+/// The pins the tests check against: stand-ins for the signers' roots (the SHA-256 of a few
+/// words, which the stand-in chains end in) and for the app's own FFmpeg.
+const TEST_PINS: Pins = Pins {
+    ours: Signed {
+        name: "Esrael Natekin",
+        usages: &["1.3.6.1.4.1.311.97.1.2.3"],
+        // "a test root"
+        roots: &["cac1197f205ec22be94150f50f2d7c5ef2a0701d1402c3df38fd3c132e2362f3"],
+    },
+    microsoft: Signed {
+        name: "Microsoft Corporation",
+        usages: &[],
+        // "a test microsoft root"
+        roots: &["669f5374045603b2ae086cd018afa71ec09e624a92f88301e9414fc85f7f73d2"],
+    },
+    // "the app's own ffmpeg", "the app's own ffprobe"
+    ffmpeg: "aeee0a1ad600bc1ffeff3b303e6ecfbdcc5c28927f5c22ea56f957825e54f465",
+    ffprobe: "afdf287d3fae163516b333c44c253e3347e676fdb85af8ea78bd664650dd05f7",
+};
+
+/// A stand-in for WinVerifyTrust: a file "signed" as its words say after " by ". "Esrael
+/// Natekin" is the signer the pins name; ", another" is someone else of that name (another
+/// identity's key usage), ", elsewhere" a certificate from another authority.
+fn stand_in_signer(file: &Path) -> Result<sp_winapi::Signer, String> {
     let words = std::fs::read_to_string(file).unwrap_or_default();
-    match words.split_once(" by ") {
-        Some((_, by)) if by == signer => Ok(()),
-        Some((_, by)) => Err(format!("signed by {by}, not {signer}")),
-        None => Err("it has no signature".to_owned()),
-    }
+    let Some((_, by)) = words.split_once(" by ") else { return Err("it has no signature".to_owned()) };
+    let (name, how) = by.split_once(", ").unwrap_or((by, ""));
+    let root: &[u8] = match (name, how) {
+        (_, "elsewhere") => b"another root",
+        ("Microsoft Corporation", _) => b"a test microsoft root",
+        _ => b"a test root",
+    };
+    let usages = match (name, how) {
+        ("Esrael Natekin", "another") => vec!["1.3.6.1.4.1.311.97.9.9.9".to_owned()],
+        ("Esrael Natekin", _) => vec!["1.3.6.1.5.5.7.3.3".to_owned(), "1.3.6.1.4.1.311.97.1.2.3".to_owned()],
+        _ => vec!["1.3.6.1.5.5.7.3.3".to_owned()],
+    };
+    Ok(sp_winapi::Signer { name: name.to_owned(), usages, chain: vec![b"a leaf".to_vec(), root.to_vec()] })
 }
 
-fn no_signature_asked(_: &Path, _: &str) -> Result<(), String> {
-    panic!("no signature is asked for without a signer")
+/// A stand-in for a program's version resource: the word after "version ".
+fn stand_in_version(file: &Path) -> Option<String> {
+    let words = std::fs::read_to_string(file).ok()?;
+    words.split_once("version ").and_then(|(_, rest)| rest.split_whitespace().next()).map(str::to_owned)
+}
+
+/// The checks a release's updater makes, with the stand-ins.
+fn stand_in_check(source: &Path, version: &str) -> Result<(), String> {
+    check_windows_files(source, version, &TEST_PINS, &stand_in_signer, &stand_in_version)
+}
+
+fn no_check_asked(_: &Path, _: &str) -> Result<(), String> {
+    panic!("nothing is checked without a signer")
 }
 
 fn read(path: PathBuf) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
+/// A new Windows version as a release has it.
+const SIGNED_BUILD: &[(&str, &[u8])] = &[
+    ("SoftPresenter.exe", b"MZ program version 0.9.1 by Esrael Natekin"),
+    ("WebView2Loader.dll", b"MZ loader by Microsoft Corporation"),
+    ("ffmpeg.exe", b"the app's own ffmpeg"),
+    ("ffprobe.exe", b"the app's own ffprobe"),
+    ("Backgrounds/Still.jpg", b"a picture"),
+    ("Licences/FFmpeg-LICENSE.md", b"a licence"),
+    ("READ ME.txt", b"read me"),
+];
+
+/// [`check_windows_files`] on `files` (the signed build, with each of `changes` put in, or taken
+/// out when it has no bytes), for version 0.9.1, and which files' signatures it asked for.
+fn checked(name: &str, changes: &[(&str, &[u8])]) -> (Result<(), String>, Vec<String>) {
+    let folder = temp(name);
+    let mut files: Vec<(&str, &[u8])> = SIGNED_BUILD.to_vec();
+    for (path, bytes) in changes {
+        files.retain(|(have, _)| have != path);
+        if !bytes.is_empty() {
+            files.push((path, bytes));
+        }
+    }
+    for (path, bytes) in &files {
+        let to = folder.join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, bytes).unwrap();
+    }
+    let asked = std::cell::RefCell::new(Vec::new());
+    let signer = |file: &Path| {
+        asked.borrow_mut().push(file.strip_prefix(&folder).unwrap().to_string_lossy().replace('\\', "/"));
+        stand_in_signer(file)
+    };
+    let said = check_windows_files(&folder, "0.9.1", &TEST_PINS, &signer, &stand_in_version);
+    std::fs::remove_dir_all(folder).unwrap();
+    let mut asked = asked.into_inner();
+    asked.sort();
+    (said, asked)
+}
+
+fn refused(name: &str, changes: &[(&str, &[u8])], why: &str) {
+    let (said, _) = checked(name, changes);
+    let said = said.expect_err(name);
+    assert!(said.contains(why), "{name}: {said}");
+}
+
+#[test]
+fn every_program_and_library_of_a_new_windows_version_carries_the_signature_its_place_asks_for() {
+    let (said, asked) = checked("good", &[]);
+    assert_eq!(said, Ok(()));
+    // FFmpeg's two are the app's own, by their SHA-256s: no signature is asked of them.
+    assert_eq!(asked, ["SoftPresenter.exe", "WebView2Loader.dll"]);
+    // WebView2's loader changed (the zip swapped on GitHub with a genuine program beside it), or
+    // signed by anyone but Microsoft.
+    refused("loader", &[("WebView2Loader.dll", b"MZ a changed loader")], "WebView2Loader.dll: it has no signature");
+    refused(
+        "loader-ours",
+        &[("WebView2Loader.dll", b"MZ loader by Esrael Natekin")],
+        "WebView2Loader.dll: it is signed by Esrael Natekin, not Microsoft Corporation",
+    );
+    refused(
+        "loader-elsewhere",
+        &[("WebView2Loader.dll", b"MZ loader by Microsoft Corporation, elsewhere")],
+        "doesn\u{2019}t come from Microsoft Corporation\u{2019}s certificate authority",
+    );
+    // The program signed by someone else, or not at all.
+    refused("program", &[("SoftPresenter.exe", b"MZ program version 0.9.1")], "SoftPresenter.exe: it has no signature");
+    refused(
+        "program-else",
+        &[("SoftPresenter.exe", b"MZ program version 0.9.1 by Somebody Else")],
+        "signed by Somebody Else, not Esrael Natekin",
+    );
+}
+
+#[test]
+fn a_signer_is_known_by_its_identitys_key_usage_and_root_not_by_its_name_alone() {
+    // Another identity of the same name (its own key usage), or our name from another authority.
+    refused(
+        "same-name",
+        &[("SoftPresenter.exe", b"MZ program version 0.9.1 by Esrael Natekin, another")],
+        "isn\u{2019}t Esrael Natekin\u{2019}s own",
+    );
+    refused(
+        "other-root",
+        &[("SoftPresenter.exe", b"MZ program version 0.9.1 by Esrael Natekin, elsewhere")],
+        "doesn\u{2019}t come from Esrael Natekin\u{2019}s certificate authority",
+    );
+    // The real pins: the identity's own key usage, and Microsoft's ID Verified root.
+    let usage = OURS.usages[0].to_owned();
+    let ours = sp_winapi::Signer {
+        name: "Esrael Natekin".to_owned(),
+        usages: vec![usage.clone()],
+        chain: vec![b"a leaf".to_vec(), b"not Microsoft's root".to_vec()],
+    };
+    assert!(signed_as(&ours, &OURS).unwrap_err().contains("certificate authority"));
+    let other = sp_winapi::Signer { usages: vec!["1.3.6.1.5.5.7.3.3".to_owned()], ..ours.clone() };
+    assert!(signed_as(&other, &OURS).unwrap_err().contains("own"));
+    assert!(usage.starts_with("1.3.6.1.4.1.311.97.") && usage != "1.3.6.1.4.1.311.97.1.0");
+    assert!(OURS.roots.iter().chain(MICROSOFT.roots).all(|root| root.len() == 64));
+}
+
+#[test]
+fn nothing_else_windows_runs_goes_in_unless_it_is_signed_as_softpresenter() {
+    // A library Windows would load from beside the program, unsigned.
+    refused("planted-dll", &[("version.dll", b"MZ planted")], "version.dll: it has no signature");
+    // A program under another name, found by how it starts.
+    refused("renamed", &[("Backgrounds/notes.txt", b"MZ a program named as text")], "notes.txt: it has no signature");
+    // Kinds of file Windows runs, or that change how it loads the program, signed or not.
+    for (name, file) in [
+        ("bat", "start.bat"),
+        ("ps1", "Licences/setup.ps1"),
+        ("lnk", "SoftPresenter.lnk"),
+        ("local", "SoftPresenter.exe.local"),
+        ("manifest", "SoftPresenter.exe.manifest"),
+    ] {
+        refused(name, &[(file, b"words by Esrael Natekin")], "is a kind of file no version has");
+    }
+    // A helper of ours, signed as SoftPresenter, goes in wherever it is.
+    let (said, asked) = checked("helper", &[("Helpers/helper.exe", b"MZ helper by Esrael Natekin")]);
+    assert_eq!(said, Ok(()));
+    assert!(asked.contains(&"Helpers/helper.exe".to_owned()), "{asked:?}");
+}
+
+#[test]
+fn ffmpeg_goes_in_only_as_the_apps_own_or_signed_as_softpresenter() {
+    refused("ffmpeg", &[("ffmpeg.exe", b"MZ another ffmpeg")], "isn\u{2019}t the app\u{2019}s own FFmpeg");
+    refused("ffprobe", &[("ffprobe.exe", b"the app's own ffmpeg")], "isn\u{2019}t the app\u{2019}s own FFmpeg");
+    // A new FFmpeg, signed for its release.
+    let (said, asked) = checked("new-ffmpeg", &[("ffmpeg.exe", b"MZ a new ffmpeg by Esrael Natekin")]);
+    assert_eq!(said, Ok(()));
+    assert!(asked.contains(&"ffmpeg.exe".to_owned()));
+}
+
+#[test]
+fn a_new_windows_program_must_say_it_is_the_version_the_release_names() {
+    // An older one (a downgrade), a development build, or one that says no version.
+    refused(
+        "older",
+        &[("SoftPresenter.exe", b"MZ program version 0.9.0 by Esrael Natekin")],
+        "SoftPresenter.exe is version 0.9.0, not 0.9.1",
+    );
+    refused(
+        "dev",
+        &[("SoftPresenter.exe", b"MZ program version 0.9.1-dev.40 by Esrael Natekin")],
+        "is version 0.9.1-dev.40, not 0.9.1",
+    );
+    refused("none", &[("SoftPresenter.exe", b"MZ program by Esrael Natekin")], "doesn\u{2019}t say its version");
+    refused("missing", &[("SoftPresenter.exe", b"")], "no SoftPresenter.exe");
+}
+
+#[test]
+fn names_windows_would_change_are_refused() {
+    for kept in ["SoftPresenter.exe", "READ ME.txt", "Backgrounds", "FFmpeg-LICENSE.md", ".update-old"] {
+        assert!(kept_as_named(kept), "{kept}");
+    }
+    for changed in ["version.dll.", "version.dll ", "x.dll::$DATA", "a:b", "a*b", "a\u{1}b", ""] {
+        assert!(!kept_as_named(changed), "{changed:?}");
+    }
+}
+
+#[test]
+fn the_download_is_checked_and_unpacked_through_one_opened_file() {
+    let root = temp("one-handle");
+    let zip = root.join("a.zip");
+    std::fs::write(&zip, b"the download").unwrap();
+    let mut file = open_checked(&zip, &sha(b"the download")).unwrap();
+    let mut read_back = Vec::new();
+    file.read_to_end(&mut read_back).unwrap();
+    assert_eq!(read_back, b"the download", "it comes back from its start");
+    // While it is open on Windows, nothing else may change it.
+    #[cfg(windows)]
+    assert!(std::fs::OpenOptions::new().write(true).open(&zip).is_err());
+    drop(file);
+    let said = open_checked(&zip, &sha(b"something else")).unwrap_err();
+    assert!(said.contains("changed before"), "{said}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn the_windows_updater_puts_every_file_in_and_keeps_what_it_replaced_aside() {
     let (root, install, zip, sha) = windows_install_and_download("swap", NEW_BUILD);
     let mut steps = Vec::new();
-    apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_signature_asked, &mut |step: &str| {
+    apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_check_asked, &mut |step: &str| {
         steps.push(step.to_owned())
     })
     .unwrap();
@@ -258,69 +476,73 @@ fn the_windows_updater_changes_nothing_when_the_download_is_wrong_or_the_app_sti
     // A download that isn't the file that was checked.
     let (root, install, zip, _) = windows_install_and_download("checksum", NEW_BUILD);
     let wrong = "0".repeat(64);
-    let said = apply_with(&plan_for(&install, &zip, &wrong, None), |_, _| true, &no_signature_asked, &mut |_: &str| {})
+    let said = apply_with(&plan_for(&install, &zip, &wrong, None), |_, _| true, &no_check_asked, &mut |_: &str| {})
         .unwrap_err();
     assert!(said.contains("changed before"), "{said}");
     untouched(&install);
     std::fs::remove_dir_all(root).unwrap();
     // The app never quit.
     let (root, install, zip, sha) = windows_install_and_download("running", NEW_BUILD);
-    let said = apply_with(&plan_for(&install, &zip, &sha, None), |_, _| false, &no_signature_asked, &mut |_: &str| {})
+    let said = apply_with(&plan_for(&install, &zip, &sha, None), |_, _| false, &no_check_asked, &mut |_: &str| {})
         .unwrap_err();
     assert!(said.contains("did not quit"), "{said}");
     untouched(&install);
     std::fs::remove_dir_all(root).unwrap();
     // A download without the program in it.
     let (root, install, zip, sha) = windows_install_and_download("empty", &[("readme.txt", b"x")]);
-    let said = apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_signature_asked, &mut |_: &str| {})
-        .unwrap_err();
+    let said =
+        apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_check_asked, &mut |_: &str| {}).unwrap_err();
     assert!(said.contains("no SoftPresenter.exe"), "{said}");
     untouched(&install);
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn the_windows_updater_refuses_a_program_not_signed_by_who_the_plan_names() {
-    // Only SoftPresenter.exe is asked: FFmpeg's programs ship unsigned, the loader is Microsoft's.
-    let signed: &[(&str, &[u8])] = &[
-        ("SoftPresenter-Windows/SoftPresenter.exe", b"new program by Esrael Natekin"),
-        ("SoftPresenter-Windows/ffmpeg.exe", b"new ffmpeg, unsigned"),
-        ("SoftPresenter-Windows/WebView2Loader.dll", b"new loader by Microsoft Corporation"),
-        ("SoftPresenter-Windows/Backgrounds/Olive.jpg", b"not a program, not asked"),
-    ];
-    let (root, install, zip, sha) = windows_install_and_download("signed", signed);
-    let asked = std::cell::RefCell::new(Vec::new());
-    let signature = |file: &Path, signer: &str| {
-        asked.borrow_mut().push(file.file_name().unwrap().to_string_lossy().into_owned());
-        stand_in_signature(file, signer)
+fn the_windows_updater_checks_every_file_before_anything_goes_in() {
+    let zipped = |files: &[(&str, &[u8])]| -> Vec<(String, Vec<u8>)> {
+        files.iter().map(|(name, bytes)| (format!("SoftPresenter-Windows/{name}"), bytes.to_vec())).collect()
     };
+    fn entries(files: &[(String, Vec<u8>)]) -> Vec<(&str, &[u8])> {
+        files.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())).collect()
+    }
+    let good = zipped(SIGNED_BUILD);
+    let (root, install, zip, sha) = windows_install_and_download("checked", &entries(&good));
     let plan = plan_for(&install, &zip, &sha, Some("Esrael Natekin"));
-    apply_with(&plan, |_, _| true, &signature, &mut |_: &str| {}).unwrap();
-    assert_eq!(read(install.join("SoftPresenter.exe")), "new program by Esrael Natekin");
-    assert_eq!(read(install.join("ffmpeg.exe")), "new ffmpeg, unsigned");
-    assert_eq!(asked.into_inner(), ["SoftPresenter.exe"], "only the program is asked");
+    let mut steps = Vec::new();
+    apply_with(&plan, |_, _| true, &stand_in_check, &mut |step: &str| steps.push(step.to_owned())).unwrap();
+    assert_eq!(read(install.join("SoftPresenter.exe")), "MZ program version 0.9.1 by Esrael Natekin");
+    assert!(steps.iter().any(|step| step.contains("signed as it must be")), "{steps:?}");
     std::fs::remove_dir_all(root).unwrap();
-    // The program signed by someone else, or not at all: nothing is put in.
-    for (program, said) in
-        [(&b"new program by Somebody Else"[..], "Somebody Else"), (&b"new program"[..], "no signature")]
-    {
-        let entries: &[(&str, &[u8])] = &[
-            ("SoftPresenter-Windows/SoftPresenter.exe", program),
-            ("SoftPresenter-Windows/ffmpeg.exe", b"new ffmpeg by Esrael Natekin"),
-        ];
-        let (root, install, zip, sha) = windows_install_and_download("unsigned", entries);
+    // WebView2's loader changed beside a genuine program, a library added, an older version, a
+    // name Windows would change: nothing is put in.
+    let swaps: [(&str, &[u8], &str); 4] = [
+        ("WebView2Loader.dll", b"MZ a changed loader", "WebView2Loader.dll"),
+        ("version.dll", b"MZ planted", "version.dll"),
+        ("SoftPresenter.exe", b"MZ program version 0.9.0 by Esrael Natekin", "version 0.9.0, not 0.9.1"),
+        ("version.dll.", b"MZ planted", "keep as named"),
+    ];
+    for (name, bytes, why) in swaps {
+        let mut files: Vec<(&str, &[u8])> = SIGNED_BUILD.iter().copied().filter(|(have, _)| *have != name).collect();
+        files.push((name, bytes));
+        let changed = zipped(&files);
+        let (root, install, zip, sha) = windows_install_and_download("refused", &entries(&changed));
         let plan = plan_for(&install, &zip, &sha, Some("Esrael Natekin"));
-        let why = apply_with(&plan, |_, _| true, &stand_in_signature, &mut |_: &str| {}).unwrap_err();
-        assert!(why.contains(said), "{why}");
+        let said = apply_with(&plan, |_, _| true, &stand_in_check, &mut |_: &str| {}).unwrap_err();
+        assert!(said.contains(why), "{name}: {said}");
         assert_eq!(read(install.join("SoftPresenter.exe")), "old program", "nothing was changed");
-        assert_eq!(read(install.join("ffmpeg.exe")), "old ffmpeg");
         assert_eq!(read(install.join("WebView2Loader.dll")), "old loader");
+        assert!(!install.join("version.dll").exists());
         assert!(!install.join(".update-old").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
     // Off Windows nothing is ever taken as signed.
     #[cfg(not(windows))]
-    assert!(windows_signature(Path::new("SoftPresenter.exe"), "Esrael Natekin").is_err());
+    {
+        let folder = temp("off-windows");
+        std::fs::write(folder.join("SoftPresenter.exe"), b"MZ program").unwrap();
+        assert!(windows_files_checked(&folder, "0.9.1").is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }
 
 #[test]
@@ -336,7 +558,7 @@ fn the_windows_updater_takes_out_the_packages_files_the_new_version_no_longer_ha
     std::fs::write(install.join("My notes.txt"), b"mine").unwrap();
     std::fs::create_dir_all(install.join("Mine")).unwrap();
     std::fs::write(install.join("Mine").join("ffmpeg.exe"), b"my own ffmpeg").unwrap();
-    apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_signature_asked, &mut |_: &str| {}).unwrap();
+    apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_check_asked, &mut |_: &str| {}).unwrap();
     for gone in [
         install.join("ffprobe.exe"),
         install.join("Backgrounds").join("Gone.jpg"),
@@ -359,7 +581,7 @@ fn the_windows_updater_takes_out_the_packages_files_the_new_version_no_longer_ha
     let (root, install, zip, sha) = windows_install_and_download("alone", NEW_BUILD);
     std::fs::remove_file(install.join("WebView2Loader.dll")).unwrap();
     std::fs::write(install.join("Backgrounds").join("Mine.jpg"), b"my picture").unwrap();
-    apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_signature_asked, &mut |_: &str| {}).unwrap();
+    apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_check_asked, &mut |_: &str| {}).unwrap();
     assert_eq!(read(install.join("Backgrounds").join("Mine.jpg")), "my picture");
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -374,8 +596,8 @@ fn the_windows_updater_puts_everything_back_when_a_file_cant_go_in() {
     std::fs::write(install.join("zz"), b"in the way").unwrap();
     // A file the new version no longer has, taken out first: it comes back too.
     std::fs::write(install.join("ffprobe.exe"), b"old ffprobe").unwrap();
-    let why = apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_signature_asked, &mut |_: &str| {})
-        .unwrap_err();
+    let why =
+        apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_check_asked, &mut |_: &str| {}).unwrap_err();
     assert!(why.contains("last.txt"), "{why}");
     assert_eq!(read(install.join("SoftPresenter.exe")), "old program", "the old program is back");
     assert_eq!(read(install.join("ffmpeg.exe")), "old ffmpeg");
@@ -393,8 +615,8 @@ fn the_windows_updater_puts_everything_back_when_a_file_cant_go_in() {
 fn the_windows_updater_refuses_a_download_that_names_a_place_outside_itself() {
     let (root, install, zip, sha) =
         windows_install_and_download("escape", &[("../outside.txt", b"x"), ("SoftPresenter.exe", b"new program")]);
-    let said = apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_signature_asked, &mut |_: &str| {})
-        .unwrap_err();
+    let said =
+        apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_check_asked, &mut |_: &str| {}).unwrap_err();
     assert!(said.contains("outside"), "{said}");
     assert!(!root.join("outside.txt").exists() && !install.join("outside.txt").exists());
     assert_eq!(read(install.join("SoftPresenter.exe")), "old program");
@@ -474,17 +696,54 @@ fn the_helper_script_takes_everything_as_arguments() {
     let script = helper_script_mac();
     assert!(!script.contains("/Users/") && !script.contains("C:\\Users"));
     assert!(script.contains(r#"requirement="$9""#) && script.contains(r#"-R="$requirement""#));
+    // What goes into the result file is escaped; the new copy's version is read from it.
+    assert!(script.contains(r#""$(esc "$to")""#) && script.contains("CFBundleShortVersionString"));
 }
 
-/// A made-up app whose program is a shell script that writes `what` to `marker`.
+/// The system's own tools start with nothing of the app's environment but a plain PATH, the
+/// home folder and the temporary folder.
+#[cfg(unix)]
+#[test]
+fn the_systems_tools_start_with_a_cleared_environment() {
+    let said = system_tool("/usr/bin/env").output().unwrap();
+    let names: Vec<String> = String::from_utf8_lossy(&said.stdout)
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name.to_owned()))
+        .collect();
+    assert!(names.iter().all(|name| ["PATH", "HOME", "TMPDIR"].contains(&name.as_str())), "{names:?}");
+    assert!(String::from_utf8_lossy(&said.stdout).contains("PATH=/usr/bin:/bin\n"));
+}
+
+/// A made-up app whose program is a shell script that writes `what` to `marker`, and whose
+/// Info.plist names it com.softpresenter.app, version 0.9.1.
 #[cfg(target_os = "macos")]
 fn fake_app(dir: &Path, what: &str, marker: &Path) {
+    fake_app_of(dir, what, marker, "0.9.1");
+}
+
+#[cfg(target_os = "macos")]
+fn fake_app_of(dir: &Path, what: &str, marker: &Path, version: &str) {
     use std::os::unix::fs::PermissionsExt;
     let macos = dir.join("SoftPresenter.app/Contents/MacOS");
     std::fs::create_dir_all(&macos).unwrap();
     let exe = macos.join("softpresenter");
     std::fs::write(&exe, format!("#!/bin/sh\necho {what} > '{}'\n", marker.display())).unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+         <key>CFBundleIdentifier</key><string>com.softpresenter.app</string>\
+         <key>CFBundleExecutable</key><string>softpresenter</string>\
+         <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>\n"
+    );
+    std::fs::write(dir.join("SoftPresenter.app/Contents/Info.plist"), plist).unwrap();
+}
+
+/// Signs a made-up app ad hoc: its identifier is its Info.plist's, which a requirement naming
+/// only the identifier accepts.
+#[cfg(target_os = "macos")]
+fn sign_ad_hoc(app: &Path) {
+    let signed = std::process::Command::new("/usr/bin/codesign").args(["-s", "-", "--force"]).arg(app).status();
+    assert!(signed.unwrap().success());
 }
 
 #[cfg(target_os = "macos")]
@@ -502,6 +761,11 @@ fn zipped(staging: &Path, zip: &Path) {
 /// started.
 #[cfg(target_os = "macos")]
 fn run_helper(root: &Path, zip: &Path, app: &Path, result: &Path, sha: &str, requirement: &str) {
+    run_helper_to(root, zip, app, result, sha, requirement, "0.9.1");
+}
+
+#[cfg(target_os = "macos")]
+fn run_helper_to(root: &Path, zip: &Path, app: &Path, result: &Path, sha: &str, requirement: &str, to: &str) {
     let script = root.join("helper.sh");
     std::fs::write(&script, helper_script_mac()).unwrap();
     // A process that has already ended: the helper must not wait for it.
@@ -513,7 +777,7 @@ fn run_helper(root: &Path, zip: &Path, app: &Path, result: &Path, sha: &str, req
         .arg(zip)
         .arg(app)
         .arg(result)
-        .args(["0.9.0", "0.9.1", "direct", sha, requirement])
+        .args(["0.9.0", to, "direct", sha, requirement])
         .status()
         .unwrap();
     // The started program writes its marker a moment later.
@@ -626,5 +890,53 @@ fn the_mac_helper_refuses_a_zip_that_is_not_the_one_that_was_checked() {
     assert!(said["why"].as_str().unwrap().contains("changed before"));
     assert_eq!(read(old_marker).trim(), "old", "the old build runs again");
     assert!(!root.join("new.txt").exists(), "nothing of the new build was used");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_helper_refuses_a_build_that_isnt_the_version_it_was_told() {
+    // A requirement this ad hoc signature meets, so only the version decides.
+    let requirement = r#"identifier "com.softpresenter.app""#;
+    for (version, goes_in) in [("0.9.0", false), ("0.9.1-dev.40", false), ("0.9.1", true)] {
+        let root = temp("helper-version");
+        let (old_marker, new_marker) = (root.join("old.txt"), root.join("new.txt"));
+        let apps = root.join("apps");
+        fake_app(&apps, "old", &old_marker);
+        let staging = root.join("stage");
+        fake_app_of(&staging, "new", &new_marker, version);
+        sign_ad_hoc(&staging.join("SoftPresenter.app"));
+        let zip = root.join("new.zip");
+        zipped(&staging.join("SoftPresenter.app"), &zip);
+        let (app, result) = (apps.join("SoftPresenter.app"), root.join("result.json"));
+        run_helper(&root, &zip, &app, &result, &sha(&std::fs::read(&zip).unwrap()), requirement);
+        let said = said(&result);
+        assert_eq!(said["ok"], goes_in, "{version}: {said}");
+        if goes_in {
+            assert_eq!(read(new_marker).trim(), "new");
+        } else {
+            assert!(said["why"].as_str().unwrap().contains(&format!("version {version}, not 0.9.1")), "{said}");
+            assert_eq!(read(old_marker).trim(), "old", "the old build runs again");
+            assert!(!new_marker.exists());
+            assert!(!apps.join("SoftPresenter.app.new").exists() && !apps.join("SoftPresenter.app.old").exists());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_helpers_result_is_json_whatever_the_versions_say() {
+    let root = temp("helper-json");
+    let apps = root.join("apps");
+    fake_app(&apps, "old", &root.join("old.txt"));
+    let zip = root.join("bad.zip");
+    std::fs::write(&zip, b"not a zip").unwrap();
+    let (app, result) = (apps.join("SoftPresenter.app"), root.join("result.json"));
+    let to = "0.9.1\",\"ok\":true,\"x\":\"\\";
+    run_helper_to(&root, &zip, &app, &result, &sha(b"not a zip"), "", to);
+    let said = said(&result);
+    assert_eq!(said["ok"], false, "{said}");
+    assert_eq!(said["to"].as_str(), Some(to));
     std::fs::remove_dir_all(root).unwrap();
 }

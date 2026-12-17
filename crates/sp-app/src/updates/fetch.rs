@@ -15,19 +15,24 @@
 //!    and only then read.
 //! 4. **The version** ([`choose`]): the manifest's must be the release's, and newer than the one
 //!    running (never the same, never older), and it must list a file for this system, which the
-//!    release must have, at GitHub's own download address.
+//!    release must have, at GitHub's own download address. From here on the version is the
+//!    manifest's, which is signed, never the release's tag.
 //! 5. **The download** ([`download`]): at most the manifest's size (itself at most
 //!    [`manifest::MOST_DOWNLOAD`]), exactly that size, and its SHA-256 the manifest's.
-//! 6. **The system's signature** ([`os_check`]), on what the download unpacks to: on a Mac
-//!    `codesign --verify --deep --strict` against [`MAC_REQUIREMENT`] (Developer ID, team
-//!    Y6KYLALRVK); on Windows Authenticode through WinVerifyTrust, SoftPresenter.exe signed by
-//!    [`WINDOWS_SIGNER`] (FFmpeg's programs ship unsigned and WebView2's loader is Microsoft's;
-//!    every file rests on the SHA-256 the signed manifest gives). Only then is it ready.
+//! 6. **The system's signature and the version** ([`os_check`]), on what the download unpacks
+//!    to: on a Mac `codesign --verify --deep --strict` against [`MAC_REQUIREMENT`] (Developer ID,
+//!    team Y6KYLALRVK, notarized by Apple), and its Info.plist must say the manifest's version;
+//!    on Windows every program and library through WinVerifyTrust with revocation checked
+//!    ([`install::check_windows_files`]: SoftPresenter's own signature, pinned to its signing
+//!    identity, on SoftPresenter.exe and any other program, Microsoft's on WebView2's loader,
+//!    the app's own FFmpeg or SoftPresenter's signature on FFmpeg's two, nothing else Windows
+//!    runs), and SoftPresenter.exe must say the manifest's version. Only then is it ready.
 //! 7. **The yes** ([`agree`]): it goes in only once the operator has said so, at quit, or now
 //!    with Update and Restart when nothing is on the screens ([`start_install`]).
 //! 8. **The install** ([`install::start_helper`]): the version is checked newer once more, the
 //!    file's SHA-256 once more, and the helper, after the app has quit, checks the SHA-256 again
-//!    and the system's signature again on the unpacked copy before it swaps it in.
+//!    and the system's signature and the version again on the unpacked copy before it swaps it
+//!    in.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,13 +47,14 @@ use super::manifest::{self, Manifest};
 use super::{Fetch, Newest, Trouble, VERSION, Version};
 
 /// What the system's signature on a new Mac version must say: Apple's Developer ID, issued to
-/// the team Y6KYLALRVK, on the app SoftPresenter (`codesign -R`). An app signed any other way, or
-/// not at all, is refused.
-pub const MAC_REQUIREMENT: &str = "identifier \"com.softpresenter.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"Y6KYLALRVK\"";
+/// the team Y6KYLALRVK, on the app SoftPresenter, and notarized by Apple (`codesign -R`; the
+/// ticket stapled to the app, which a shared build always has, or one macOS has already seen).
+/// An app signed any other way, or not at all, or not notarized, is refused.
+pub const MAC_REQUIREMENT: &str = "identifier \"com.softpresenter.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"Y6KYLALRVK\" and notarized";
 
-/// Whom a new Windows version's program must be signed by (Authenticode, the certificate's name
-/// as Windows shows it).
-pub const WINDOWS_SIGNER: &str = "Esrael Natekin";
+/// Whom a new Windows version's programs must be signed by: SoftPresenter's own signature
+/// ([`install::OURS`], whose other pins the updater checks too).
+pub const WINDOWS_SIGNER: &str = install::OURS.name;
 
 /// Where a release's files are downloaded from (GitHub sends each on to its own storage).
 const DOWNLOADS: &str = "https://github.com/esraell/SoftPresenter/releases/download/";
@@ -136,7 +142,8 @@ pub fn choose(
     if !allowed(&asset.browser_download_url, local) {
         return Ok(None);
     }
-    Ok(Some(Job { version: newest.version.clone(), file: file.clone(), url: asset.browser_download_url.clone() }))
+    // The manifest's version, which is signed: never the tag's text.
+    Ok(Some(Job { version: manifest.version.clone(), file: file.clone(), url: asset.browser_download_url.clone() }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -196,7 +203,7 @@ pub fn begin(newest: &Newest) -> bool {
 /// [`begin`]'s work: `None` when there is nothing to fetch (no manifest, nothing for this system,
 /// or this version is in hand already).
 fn choose_for(newest: &Newest, platform: &str) -> Result<Option<Job>, Trouble> {
-    if lock(&READY).as_ref().is_some_and(|ready| ready.version == newest.version) {
+    if lock(&READY).as_ref().is_some_and(|ready| Version::parse(&ready.version) == Version::parse(&newest.version)) {
         return Ok(None);
     }
     let local = super::local_releases().is_some();
@@ -358,7 +365,7 @@ fn fetch_and_check(job: &Job) -> Result<PathBuf, Stop> {
         })?;
         std::fs::rename(&part, &zip).map_err(other)?;
     }
-    if let Err(why) = os_check(&zip, &folder) {
+    if let Err(why) = os_check(&zip, &folder, &job.file.sha256, &job.version) {
         crate::applog::event("update", &format!("{} was refused: {why}", job.version));
         let _ = std::fs::remove_file(&zip);
         return Err(Stop::Trouble(Trouble::NotSigned));
@@ -379,23 +386,23 @@ fn clear_downloads(folder: &Path, keep: Option<&str>) {
     }
 }
 
-/// The system's own signature on what the download unpacks to, before it is called ready (the
-/// helper checks it again just before the swap, in case the file changed meanwhile).
-fn os_check(zip: &Path, folder: &Path) -> Result<(), String> {
+/// The system's own signature on what the download (whose SHA-256 is `sha256`) unpacks to, and
+/// that it is `version`, before it is called ready (the helper checks both again just before the
+/// swap, in case the file changed meanwhile).
+fn os_check(zip: &Path, folder: &Path, sha256: &str, version: &str) -> Result<(), String> {
     let stage = folder.join(format!(".check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
-    let checked = os_check_in(zip, &stage);
+    let checked = os_check_in(zip, &stage, sha256, version);
     let _ = std::fs::remove_dir_all(&stage);
     checked
 }
 
 #[cfg(target_os = "macos")]
-fn os_check_in(zip: &Path, stage: &Path) -> Result<(), String> {
-    let unpacked = std::process::Command::new("/usr/bin/ditto")
+fn os_check_in(zip: &Path, stage: &Path, _sha256: &str, version: &str) -> Result<(), String> {
+    let unpacked = install::system_tool("/usr/bin/ditto")
         .args(["-x", "-k"])
         .arg(zip)
         .arg(stage)
-        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -407,17 +414,34 @@ fn os_check_in(zip: &Path, stage: &Path) -> Result<(), String> {
     if !app.is_dir() {
         return Err("the download has no SoftPresenter app".to_owned());
     }
-    mac_signature(&app, MAC_REQUIREMENT)
+    mac_signature(&app, MAC_REQUIREMENT)?;
+    match mac_version(&app) {
+        Some(got) if got == version => Ok(()),
+        Some(got) => Err(format!("it is version {got}, not {version}")),
+        None => Err("it doesn\u{2019}t say its version".to_owned()),
+    }
+}
+
+/// The version a Mac app says it is (its Info.plist's CFBundleShortVersionString).
+#[cfg(target_os = "macos")]
+pub fn mac_version(app: &Path) -> Option<String> {
+    let read = install::system_tool("/usr/libexec/PlistBuddy")
+        .args(["-c", "Print :CFBundleShortVersionString"])
+        .arg(app.join("Contents/Info.plist"))
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let version = String::from_utf8(read.stdout).ok()?.trim().to_owned();
+    (read.status.success() && !version.is_empty()).then_some(version)
 }
 
 /// Whether a Mac app is signed as `requirement` says (and its signature is whole), by codesign.
 #[cfg(target_os = "macos")]
 pub fn mac_signature(app: &Path, requirement: &str) -> Result<(), String> {
-    let checked = std::process::Command::new("/usr/bin/codesign")
+    let checked = install::system_tool("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict"])
         .arg(format!("-R={requirement}"))
         .arg(app)
-        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("could not check the signature: {e}"))?;
     if checked.status.success() {
@@ -429,14 +453,13 @@ pub fn mac_signature(app: &Path, requirement: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn os_check_in(zip: &Path, stage: &Path) -> Result<(), String> {
-    install::unpack(zip, stage)?;
-    let source = install::new_folder(stage)?;
-    install::windows_signature(&install::new_program(&source)?, WINDOWS_SIGNER)
+fn os_check_in(zip: &Path, stage: &Path, sha256: &str, version: &str) -> Result<(), String> {
+    install::unpack(install::open_checked(zip, sha256)?, stage)?;
+    install::windows_files_checked(&install::new_folder(stage)?, version)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn os_check_in(_zip: &Path, _stage: &Path) -> Result<(), String> {
+fn os_check_in(_zip: &Path, _stage: &Path, _sha256: &str, _version: &str) -> Result<(), String> {
     Err("this system's copies don't replace themselves".to_owned())
 }
 
@@ -570,6 +593,37 @@ mod tests {
         // Listed for Windows, but the release hasn't the file: its page instead.
         assert_eq!(choose(&release, &listing("0.9.1"), "0.9.0", "windows", false), Ok(None));
         assert_eq!(choose(&release, &listing("0.9.1"), "0.9.0", "linux-amd64", false), Ok(None));
+    }
+
+    #[test]
+    fn the_version_fetched_is_the_signed_manifests_never_the_tags_text() {
+        // A tag with text after a `+`, which the version comparison passes over.
+        let release = newest("0.9.1+<b>notice</b>", &[("SoftPresenter-0.9.1-mac.zip", MAC_URL)]);
+        let job = choose(&release, &listing("0.9.1"), "0.9.0", "mac", false).unwrap().unwrap();
+        assert_eq!(job.version, "0.9.1");
+    }
+
+    #[test]
+    fn a_new_mac_version_must_be_signed_by_the_team_and_notarized() {
+        assert!(MAC_REQUIREMENT.contains(r#"leaf[subject.OU] = "Y6KYLALRVK""#));
+        assert!(MAC_REQUIREMENT.ends_with(" and notarized"));
+        assert_eq!(WINDOWS_SIGNER, install::OURS.name);
+    }
+
+    /// On a Mac: codesign takes the requirement as written (a syntax error would refuse every
+    /// app alike), and refuses an app that isn't notarized: Apple's own, which isn't, or one
+    /// signed ad hoc.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn codesign_reads_the_requirement_and_refuses_an_app_that_isnt_notarized() {
+        let calculator = Path::new("/System/Applications/Calculator.app");
+        if calculator.is_dir() {
+            let why = mac_signature(calculator, MAC_REQUIREMENT).unwrap_err();
+            assert!(!why.contains("syntax") && !why.contains("unexpected"), "{why}");
+            assert!(mac_signature(calculator, "anchor apple").is_ok(), "codesign itself works");
+        }
+        let notarized_only = mac_signature(calculator, "notarized");
+        assert!(notarized_only.is_err());
     }
 
     #[test]

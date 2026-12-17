@@ -678,21 +678,63 @@ pub fn wait_for_process(pid: u32, timeout_ms: u32) -> bool {
     }
 }
 
+/// Whose an Authenticode signature Windows checked and trusts is, read from that same check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Signer {
+    /// The signing certificate's name as Windows shows it ("Esrael Natekin").
+    pub name: String,
+    /// The extended key usages the signing certificate names (OIDs, "1.3.6.1.5.5.7.3.3").
+    pub usages: Vec<String>,
+    /// The chain Windows built and trusted, each certificate's DER encoding: the signing
+    /// certificate first, the root last.
+    pub chain: Vec<Vec<u8>>,
+}
+
 /// Who signed the program or library at `path`, when it carries an Authenticode signature that
-/// Windows checks and trusts (WinVerifyTrust, offline: revocation isn't asked of the network):
-/// the signing certificate's name as Windows shows it ("Esrael Natekin"), read from the same
-/// checked state, so the name is the one whose signature was checked. Any other answer (no
-/// signature, a broken or untrusted one, a file that can't be read) is an error saying which.
-/// Only Windows checks; elsewhere it is always an error.
-pub fn authenticode_signer(path: &std::path::Path) -> Result<String, String> {
+/// Windows checks and trusts (WinVerifyTrust, with every certificate but the root checked for
+/// revocation, from Windows's cache when it is up to date and else from Microsoft's lists):
+/// the signing certificate's name, key usages and chain, read from the same checked state, so
+/// they are the ones whose signature was checked. Any other answer (no signature, a broken or
+/// untrusted one, a revoked certificate, revocation that couldn't be checked, a file that can't
+/// be read) is an error saying which. Only Windows checks; elsewhere it is always an error.
+pub fn authenticode(path: &std::path::Path) -> Result<Signer, String> {
     #[cfg(windows)]
     {
-        windows::trust::authenticode_signer(path)
+        windows::trust::authenticode(path)
     }
     #[cfg(not(windows))]
     {
         let _ = path;
         Err("only Windows checks Authenticode signatures".to_owned())
+    }
+}
+
+/// A Windows program's own version, as its version resource gives it (ProductVersion);
+/// `None` when it has none, or elsewhere than on Windows.
+pub fn product_version(path: &std::path::Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::trust::product_version(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// From now on, a library this process loads by name alone is looked for only in Windows's own
+/// System32 folder, never beside the program or on the PATH (SetDefaultDllDirectories): the
+/// app's updater asks it first thing, since it runs from a folder of downloads. Whether Windows
+/// took it. Elsewhere it does nothing.
+pub fn load_libraries_from_system_only() -> bool {
+    #[cfg(windows)]
+    {
+        windows::load_libraries_from_system_only()
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 

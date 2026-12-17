@@ -860,6 +860,13 @@ pub fn wait_for_process(pid: u32, timeout_ms: u32) -> bool {
     waited != WAIT_TIMEOUT
 }
 
+/// Libraries loaded by name alone come only from System32 from now on.
+pub fn load_libraries_from_system_only() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+    // SAFETY: a plain flag; it changes only where this process looks for libraries later.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) != 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

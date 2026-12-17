@@ -136,7 +136,10 @@ above. Two things happen without asking. Once a day SoftPresenter asks GitHub wh
 version is out (never while anything is on the screens; Settings › About turns it off), and a
 copy that can update itself downloads a newer version from SoftPresenter's release on GitHub,
 checked before it is kept, and puts it in only when you say so. A check and a download send
-nothing but the request and "SoftPresenter/<version>" as who asks. And on Windows, when the
+nothing but the request and "SoftPresenter/<version>" as who asks. Checking the download's
+signature, Windows may ask Microsoft whether the signing certificate was revoked, and macOS may
+ask Apple whether the app was notarized: the system's own requests, which carry nothing of
+SoftPresenter's. And on Windows, when the
 app's own copy of FFmpeg (which plays videos) isn't in your user folder and can't be copied
 there from beside the program, the app downloads the same FFmpeg from SoftPresenter's own
 release on GitHub (23 MB, checked before it is used); it sends nothing but the request for that

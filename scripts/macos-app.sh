@@ -87,7 +87,14 @@ else
     echo "note: this Mac has no code-signing identity named \"$identity\", so the app is signed ad hoc (codesign -s -)"
 fi
 
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# The version the app is, as it shows it (updates::VERSION in crates/sp-app/src/updates.rs): a
+# development build's, else a pre-release's, else the one in Cargo.toml. Info.plist says it, and
+# the app's updater reads it from a new version and refuses one that isn't the version its
+# release names.
+version=${SOFTPRESENTER_DEV_VERSION:-${SOFTPRESENTER_RELEASE_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}}
+case "$version" in
+'' | *[!A-Za-z0-9.+-]*) echo "error: \"$version\" is not a version" >&2; exit 1 ;;
+esac
 app=target/release/SoftPresenter.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"

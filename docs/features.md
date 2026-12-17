@@ -4264,9 +4264,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     backup key named in its place, and the backup key), checks that its version is
     the release's and newer than the one running (never the same, never older), downloads this
     system's file (at most the size the manifest says, and at most 400 MB), checks its SHA-256,
-    and checks the system's own signature on what it unpacks to (on a Mac Apple's Developer ID
-    for team Y6KYLALRVK, by codesign; on Windows SoftPresenter.exe's Authenticode signature by
-    "Esrael Natekin", through Windows). Meanwhile "Downloading 0.9.1… 42%" over "23 of 54 MB.
+    and checks the system's own signature on what it unpacks to, and that it is the manifest's
+    version (on a Mac Apple's Developer ID for team Y6KYLALRVK and Apple's notarization, by
+    codesign, and the version its Info.plist says; on Windows every program and library through
+    Windows, with revocation checked: SoftPresenter.exe and any other program SoftPresenter's
+    own signature, pinned to its signing identity, WebView2Loader.dll Microsoft's, FFmpeg's two
+    the app's own FFmpeg or SoftPresenter's signature, nothing else Windows runs, and the version
+    SoftPresenter.exe's version resource says; a certificate whose revocation Windows can't check,
+    because Microsoft's list can't be reached, is refused). From here on the version is the
+    manifest's, never the release's tag. Meanwhile "Downloading 0.9.1… 42%" over "23 of 54 MB.
     Nothing changes until it is ready.", with a thin bar along the foot of the row's words and a
     Cancel key. Then "Update ready: SoftPresenter 0.9.1." over "It goes in only when you say
     so.", with an amber Update When I Quit, and a notice says once "Update ready: SoftPresenter
@@ -4276,8 +4282,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     Don't Update under it that takes the yes back. The app's own Quit then puts it in once the app
     has gone, unless something was on the screens as the quit began (a restart in the middle of a
     service brings no new version; a log-off or shut-down never does either); Update and Restart puts it in and starts the new
-    version, if the screens are still clear. A helper does it after the app has quit: it checks
-    the file's SHA-256 and the system's signature on the unpacked copy again, swaps it in (the old
+    version, if the screens are still clear. A helper does it after the app has quit (on a Mac a
+    shell script started with none of the app's environment but a plain PATH; on Windows the
+    program itself, which loads libraries from System32 only and checks and unpacks the download
+    through one opened file nothing else may change): it checks the file's SHA-256, the system's
+    signature and the version on the unpacked copy again, swaps it in (the old
     one kept aside, and put back if anything fails; on Windows every file of the new version goes
     in, the package's files it no longer has are taken out, and a copy the installer put in shows
     the new version in Installed apps), and the next start says "SoftPresenter was

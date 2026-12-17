@@ -273,9 +273,13 @@ process, and nextest gives each test a process of its own). One test alone:
   and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`),
   setting the version and size the installer's entry in Installed apps shows (`RegOpenKeyExW`,
   `RegSetValueExW` and `RegCloseKey`, in a key the installer made under the user's own part of
-  the registry), and, in its `trust` part, checking a program's Authenticode signature and reading its
-  signer's name (`WinVerifyTrust`, `WTHelperProvDataFromStateData`,
-  `WTHelperGetProvSignerFromChain` and `CertGetNameStringW`)) and
+  the registry), in its `trust` part checking a program's Authenticode signature with revocation
+  and reading its signer's name, key usages and chain (`WinVerifyTrust`,
+  `WTHelperProvDataFromStateData`, `WTHelperGetProvSignerFromChain`,
+  `WTHelperGetProvCertFromChain`, `CertGetNameStringW` and `CertGetEnhancedKeyUsage`) and a
+  program's version resource (`GetFileVersionInfoSizeW`, `GetFileVersionInfoW` and
+  `VerQueryValueW`), and making the updater load libraries from System32 only
+  (`SetDefaultDllDirectories`)) and
   `sp-decklink`'s `ffi`
   module, and every block says why it is sound. `web_mac` also calls two web view settings outside Apple's published interface
   (window occlusion detection and the page background), only when the web view answers to them;
@@ -452,13 +456,23 @@ matter most:
   notary key through `scripts/macos-developer-id.sh`, call the system's tools by full path, and
   refuse to run under `sh -x`, which would print the notary key's settings.
 - **Signed, then the manifest.** Before it is published, the draft's Mac zip is replaced by one
-  signed with the Developer ID and notarized (`scripts/macos-sign-notarize.sh`) and its Windows
-  zip by one whose programs are Authenticode-signed (`scripts/windows-sign.sh`; FFmpeg's two
-  programs stay unsigned, since the app pins their SHA-256s, and the updater asks Windows only
-  about SoftPresenter.exe; the rest rests on the manifest's SHA-256 of the zip), then
-  `scripts/release-manifest.sh v0.9.1` is run on the owner's Mac. It downloads the draft's
-  files, writes each one's name, size and SHA-256 with the version, signs that with the release
-  key (Ed25519), checks the signature, and attaches it to the draft as
+  signed with the Developer ID and notarized, its ticket stapled (`scripts/macos-sign-notarize.sh`),
+  and its Windows zip by one whose programs are Authenticode-signed (`scripts/windows-sign.sh`;
+  FFmpeg's two programs stay unsigned, since the app pins their SHA-256s, unless they are a new
+  FFmpeg, signed with `--include-pinned`). The updater checks every program and library in the
+  Windows zip before it goes in: SoftPresenter.exe and any other program or library must carry
+  SoftPresenter's own signature (pinned to the Artifact Signing identity's own key usage and
+  Microsoft's ID Verified root, `OURS` in `crates/sp-app/src/updates/install.rs`),
+  WebView2Loader.dll Microsoft's, ffmpeg.exe and ffprobe.exe the running app's FFmpeg SHA-256s or
+  SoftPresenter's signature, and any other kind of file Windows runs is refused. Both systems'
+  new copies must say the release's version (Info.plist's CFBundleShortVersionString, which
+  `scripts/macos-app.sh` writes; the Windows program's version resource, which
+  `crates/sp-app/build.rs` writes), so build them with `SOFTPRESENTER_RELEASE_VERSION` set to
+  the tag's version. Then `scripts/release-manifest.sh v0.9.1 --files DIR` is run on the owner's
+  Mac, DIR holding the release's files as signed there. It writes each one's name, size and
+  SHA-256 from DIR (never from what GitHub serves) with the version, downloads the draft's files
+  and stops unless they are DIR's byte for byte (none more, none fewer), and only then reads the
+  release key, signs (Ed25519), checks the signature, and attaches the manifest to the draft as
   `softpresenter-update.txt` (it refuses to replace one already there without `--replace`).
   The release key is in the owner's login Keychain and nowhere else (a generic password, service
   `softpresenter-release-signing`, account `release`, holding the key's PEM in base64): the
@@ -483,7 +497,7 @@ matter most:
   old one; a record with a lower number, or not signed by the backup key, refuses the manifest.
   `--with-backup` signs a manifest with the backup key instead, should the release key be out of
   reach. To try any of it: `--files DIR --no-upload --out FILE` makes a manifest from a local
-  copy, `SOFTPRESENTER_RELEASE_KEYCHAIN` names a throwaway keychain file (made with `security
+  copy without asking GitHub, `SOFTPRESENTER_RELEASE_KEYCHAIN` names a throwaway keychain file (made with `security
   create-keychain` and a known password, deleted after; the script's items there let `security`
   read them without asking, so the owner sees no prompt), `SOFTPRESENTER_RELEASE_SIGNING_BACKUP_DIR`
   a throwaway backup key, `SOFTPRESENTER_RELEASE_KEY_RECORD` another record, and `--any-key`

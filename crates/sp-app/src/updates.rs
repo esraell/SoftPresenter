@@ -227,7 +227,10 @@ pub fn newest(json: &str) -> Result<Option<Newest>, String> {
         .max_by(|a, b| a.0.cmp(&b.0));
     Ok(newest.map(|(_, release)| {
         let tag = release.tag_name.trim();
-        let version = tag.strip_prefix(['v', 'V']).unwrap_or(tag).to_owned();
+        // The version as the tag says it, without its `v` and without anything after a `+`,
+        // which `Version::parse` passed over unread: what is left, it checked.
+        let version = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
+        let version = version.split_once('+').map_or(version, |(version, _)| version).to_owned();
         let safe = release.html_url.starts_with(PAGES)
             && release.html_url.chars().all(|c| c.is_ascii_graphic())
             && !release.html_url.contains("/../");
@@ -1863,6 +1866,13 @@ mod tests {
         assert_eq!(verdict("0.9.0", WITH_VERSIONS), Found::Newest, "a release is newer than its pre-releases");
         assert!(matches!(verdict("0.9.0", "{\"message\": \"Not Found\"}"), Found::Failed(_)));
         assert!(matches!(verdict("0.9.0", "<html>"), Found::Failed(_)));
+    }
+
+    #[test]
+    fn a_tags_text_after_a_plus_is_never_taken_as_its_version() {
+        let json = r#"[{"tag_name": "v0.9.1+<b>x</b>\"", "html_url": "https://github.com/esraell/SoftPresenter/releases/tag/v0.9.1"}]"#;
+        let found = newest(json).unwrap().unwrap();
+        assert_eq!(found.version, "0.9.1");
     }
 
     #[test]

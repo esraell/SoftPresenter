@@ -172,6 +172,19 @@ for file in SoftPresenter.exe ffmpeg.exe ffprobe.exe WebView2Loader.dll; do
     fi
 done
 
+# The program must say the version it was built as (its version resource, crates/sp-app/build.rs):
+# the app's updater reads it from a new version's program and refuses one that isn't the version
+# its release names, so a program left from an earlier build stops here.
+want=${SOFTPRESENTER_DEV_VERSION:-$version}
+if ! perl -e 'local $/; open(my $f, "<:raw", $ARGV[0]) or exit 2; my $d = <$f>;
+        my $w = sub { join("", map { "$_\0" } split(//, $_[0])) };
+        exit((index($d, $w->("ProductVersion")) >= 0 && index($d, $w->($ARGV[1]) . "\0\0") >= 0) ? 0 : 1)' \
+        "$folder/SoftPresenter.exe" "$want"; then
+    echo "error: SoftPresenter.exe doesn't say it is version $want (its version resource)" >&2
+    exit 1
+fi
+echo "SoftPresenter.exe says it is $want"
+
 # The FFmpeg beside the program must be the app's own, or the app never uses it (above).
 src=crates/sp-app/src/ffmpeg_fetch.rs
 ffmpeg_sha=$(sed -n 's/^pub const FFMPEG_SHA256: &str = "\([0-9a-f]*\)";.*/\1/p' "$src")
