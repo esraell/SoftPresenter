@@ -290,6 +290,18 @@ impl Info {
         }
     }
 
+    /// Whether a looping run from `from` seconds, part way in, may be followed by the video
+    /// from its start in the same run (see [`joins_start`]).
+    fn joins_from(&self, from: f64, start_point: f64, ends_early: bool) -> bool {
+        // The sound and the pictures each go on into their own from the start, where theirs
+        // from part way in end: of lengths further apart than this they would part by as much.
+        let together = match (self.sound_length, self.pictures) {
+            (Some(sound), Some(pictures)) if self.sound => (sound - pictures).abs() <= 0.040,
+            _ => !self.sound,
+        };
+        from > start_point && start_point <= 0.0 && !ends_early && together && self.loops_itself_from(start_point)
+    }
+
     /// Whether FFmpeg may take a looping video round by itself (`-stream_loop`) on a run from
     /// `from` seconds: only from its very start, and only while its sound doesn't outlast its
     /// pictures. From anywhere later, FFmpeg's later passes keep the first pass's times, and
@@ -308,6 +320,20 @@ impl Info {
         let cut = self.pictures.filter(|_| looping && self.sound_outlasts_pictures());
         limit.into_iter().chain(cut.map(|length| (length - from).max(0.0))).reduce(f64::min)
     }
+}
+
+/// Whether a looping video's run from `from` seconds, part way in, is followed by a second
+/// FFmpeg that plays it from its start and round by itself: the first's pictures and sound are
+/// read to their end, then the second's, into the same clock, decoder and screens, so the video
+/// goes round in place. FFmpeg alone takes only a run from the very start round
+/// ([`Info::loops_itself_from`]): any other played to its end once and was started again
+/// there, the last picture standing until the new start's first came (2 to 2.5 s on a
+/// Raspberry Pi 4 with three videos open). Only for a video played whole (no start or end
+/// point), with sound and pictures of one length; and only where asked ([`Player::join_start`]:
+/// a video opened a second time to take over from the one playing, which is always part way
+/// in).
+fn joins_start(info: &Info, from: f64, start_point: f64, ends_early: bool) -> bool {
+    info.joins_from(from, start_point, ends_early)
 }
 
 /// How a video's pictures are coded, as far as the graphics chip's decoders go: each codec
@@ -962,7 +988,7 @@ fn sound_command(ffmpeg: &Path, path: &Path, from: f64, goes_round: bool, rate: 
 /// A file's sound as FFmpeg decodes it: stereo 32-bit floats, read off its output a piece at a
 /// time, whole frames only.
 pub struct SoundReader {
-    out: std::process::ChildStdout,
+    out: Box<dyn Read + Send>,
     bytes: Box<[u8]>,
     carry: Vec<u8>,
 }
@@ -971,8 +997,8 @@ pub struct SoundReader {
 const FRAME_BYTES: usize = 4 * CHANNELS as usize;
 
 impl SoundReader {
-    fn new(out: std::process::ChildStdout) -> SoundReader {
-        SoundReader { out, bytes: vec![0u8; 16384].into_boxed_slice(), carry: Vec::new() }
+    fn new(out: impl Read + Send + 'static) -> SoundReader {
+        SoundReader { out: Box::new(out), bytes: vec![0u8; 16384].into_boxed_slice(), carry: Vec::new() }
     }
 
     /// Reads what FFmpeg has decoded next onto the end of `samples`, left and right side by
@@ -1328,8 +1354,14 @@ impl Sound {
 /// a second either way.
 /// Says in the sync trace (`SOFTPRESENTER_TRACE_SYNC`) that a picture due `due` seconds in is
 /// put out now, `wait` seconds after its time (see [`picture_wait`]).
-fn trace_picture(due: f64, clock: &Clock, wait: f64, heard_after: Option<Duration>) {
+fn trace_picture(feed: u64, due: f64, clock: &Clock, wait: f64, heard_after: Option<Duration>) {
     let now = clock.elapsed().unwrap_or(0.0);
+    if let Some(heard_after) = heard_after {
+        // The picture's due instant is when the clock reaches its time and its wait; the sound
+        // of its time is heard this long after the clock reaches it.
+        let heard = heard_after.as_secs_f64() + clock.handed_behind().unwrap_or(0.0);
+        crate::live::note_heard_after_due(feed, heard - wait);
+    }
     let waits = match heard_after {
         Some(heard_after) => format!(
             " (put out {:.1} ms after: the sound is heard {:.1} ms after the clock, the picture shown {} after it is put out)",
@@ -1787,15 +1819,17 @@ impl Slot {
 
     /// As [`Slot::put`], with the video's counts kept: a picture a display took by itself is
     /// shown, counted here once (and not again when the screens' thread takes it too); one
-    /// that replaced a picture the screens never had says so.
-    fn put_counted(&mut self, frame: Decoded, pace: &crate::pace::Pace) {
+    /// that replaced a picture the screens never had says so. True for that last.
+    fn put_counted(&mut self, frame: Decoded, pace: &crate::pace::Pace) -> bool {
         let (at, due) = (frame.at, frame.due);
-        if self.put(frame) {
+        let replaced = self.put(frame);
+        if replaced {
             pace.replaced_untaken();
         }
         if self.frame_out {
             pace.taken(at, due);
         }
+        replaced
     }
 
     /// Makes the last picture lent the newest again, if no later one has come and its room has
@@ -2023,6 +2057,9 @@ struct Direct {
     /// The start still to be made begins a looping video's next pass, the run before having
     /// reached its end (see [`Direct::start_again_from`]).
     going_round: bool,
+    /// A looping run from part way in is followed by the video from its start
+    /// ([`joins_start`]): asked for by whoever opened it ([`Player::join_start`]).
+    joins_start: bool,
     /// The computer's own H.264 decoder this video has, between two of its runs (a seek, a
     /// going round): the next run goes on with it.
     kept_decoder: crate::chip::KeptDecoder,
@@ -2074,6 +2111,7 @@ impl Direct {
             fell_back: None,
             why: Vec::new(),
             going_round: false,
+            joins_start: false,
             kept_decoder: Arc::default(),
             slot,
             first,
@@ -2130,6 +2168,9 @@ impl Direct {
         // other plays to its end once, and the next pass starts from the start
         // (`start_again_from`).
         let goes_round = self.looping && self.info.loops_itself_from(from);
+        let joins = self.joins_start
+            && self.looping
+            && joins_start(&self.info, from, start_point, limit.is_some() || self.range.ends_at.is_some());
         let sound_limit = self.info.sound_limit(self.looping, from, limit);
         let course = Course {
             goes_round,
@@ -2198,10 +2239,33 @@ impl Direct {
             ),
         };
         let mut child = pictures.spawn().map_err(|e| format!("FFmpeg could not be started: {e}"))?;
-        let (Some(mut out), Some(errors)) = (child.stdout.take(), child.stderr.take()) else {
+        let (Some(out), Some(errors)) = (child.stdout.take(), child.stderr.take()) else {
             return Err("FFmpeg could not be started.".to_owned());
         };
         run.children.push(child);
+        // The same from its start, going round by itself, to follow this run's last picture
+        // (`joins_start`). It decodes its first pictures and waits with its pipe full. One
+        // that can't be started is done without: the run ends at the video's end as before.
+        let mut then = None;
+        if joins {
+            let mut round = match decoded_here {
+                Some(_) => chip::command(&ffmpeg, &self.path, start_point, true, None),
+                None => Pictures { size: self.size, planes, on_chip }.command(
+                    &ffmpeg,
+                    &self.path,
+                    &self.info,
+                    self.hardware,
+                    (start_point, true, None),
+                ),
+            };
+            round.stderr(Stdio::null());
+            if let Ok(mut child) = round.spawn() {
+                then = child.stdout.take();
+                run.children.push(child);
+            }
+        }
+        let joined = then.is_some();
+        run.course.goes_round = goes_round || joined;
         // What FFmpeg says is read as it says it, keeping only the first line, and whether it
         // said it went on without the graphics chip: left unread, a video that keeps logging
         // errors would fill the pipe and stop FFmpeg, and the video.
@@ -2276,10 +2340,15 @@ impl Direct {
                 colours,
                 kept: self.kept_decoder.clone(),
             };
-            chip::spawn(out, run_of, &mut run.threads);
+            chip::spawn(out, then, run_of, &mut run.threads);
         } else {
+            let mut out: Box<dyn Read + Send> = match then {
+                Some(then) => Box::new(out.chain(then)),
+                None => Box::new(out),
+            };
             run.threads.push(std::thread::spawn(move || {
                 let mut shown: u64 = 0;
+                let feed = slot.lock().map_or(0, |slot| slot.feed);
                 loop {
                     let mut bytes = slot
                         .lock()
@@ -2373,17 +2442,20 @@ impl Direct {
                         }
                     }
                     if tracing() && shown.is_multiple_of(fps.round().max(1.0) as u64) {
-                        trace_picture(due, &clock_v, wait, heard_after);
+                        trace_picture(feed, due, &clock_v, wait, heard_after);
                     }
                     // When it was due on screen: as long ago as the clock is past its time.
                     let late = clock_v.elapsed().map_or(0.0, |now| (now - due - wait).max(0.0));
+                    if heard_after.is_some() {
+                        crate::live::note_put_out_late(feed, late);
+                    }
                     let due_at = Instant::now().checked_sub(Duration::from_secs_f64(late)).unwrap_or_else(Instant::now);
                     pace.decoded();
                     // One the screens never took is counted with the slot held, so none is taken
                     // between the two (nothing takes the pace's lock and then the slot's).
                     if let Ok(mut slot) = slot.lock() {
                         let picture = Decoded { width: w, height: h, bytes, planes, at: from + due, due: due_at };
-                        slot.put_counted(picture, &pace);
+                        let _ = slot.put_counted(picture, &pace);
                     }
                     if shown == 1 {
                         picture_out_v.store(true, Ordering::Release);
@@ -2414,8 +2486,14 @@ impl Direct {
                 sound.drm_attempt = self.hardware == Some(DRM);
             }
             let sound = Arc::new(sound);
-            let (child, out) = sound.decode(&ffmpeg, &self.path, from, goes_round, sound_limit)?;
+            let (child, mut out) = sound.decode(&ffmpeg, &self.path, from, goes_round, sound_limit)?;
             run.children.push(child);
+            if joined {
+                // Its sound from the start follows this run's, as its pictures do.
+                let (child, round) = sound.decode(&ffmpeg, &self.path, start_point, true, None)?;
+                run.children.push(child);
+                out = SoundReader::new(out.out.chain(round.out));
+            }
             let reader = sound.clone();
             run.threads.push(std::thread::spawn(move || reader.read(out)));
             let mut source = SoundSource::new(sound.clone());
@@ -2456,6 +2534,8 @@ impl Direct {
             // Looping is part of how FFmpeg is started, so a change starts it again where it is;
             // one that has played to its end stays on its last picture (it is for the next end:
             // Play starts it again from its beginning, as it is set then).
+            // (For its next start: asked before the seek that places it.)
+            Ask::JoinsStart => self.joins_start = true,
             Ask::Looping(looping) => {
                 if self.looping != looping {
                     self.looping = looping;
@@ -2737,6 +2817,7 @@ enum Ask {
     Looping(bool),
     Range(crate::PlaybackRange),
     Volume(f32),
+    JoinsStart,
 }
 
 /// What a player's thread has found out and done, for its holder to read.
@@ -3159,6 +3240,12 @@ impl Player {
             self.looping = looping;
             self.ask(Ask::Looping(looping));
         }
+    }
+
+    /// From its next start on, a looping run from part way in is followed by the video from
+    /// its start without FFmpeg being started again at the end (see [`joins_start`]).
+    pub fn join_start(&mut self) {
+        self.ask(Ask::JoinsStart);
     }
 
     pub fn set_volume(&mut self, volume: f32) {
@@ -4687,6 +4774,47 @@ mod tests {
         assert!(holds[0] < GO_ROUND_HOLD && holds[1] < Duration::from_millis(250), "{holds:?}");
         assert!(seen.behind < Duration::from_millis(150), "the place read before the picture for {:?}", seen.behind);
         assert_eq!(starts, 3, "opened, sought, and once more from the start");
+    }
+
+    /// A looping video asked to join its start (one opened to take over from another that
+    /// plays), sought part way in: it goes round at its end in place, with no new start of
+    /// FFmpeg there and no stand, and every pass after is whole.
+    #[test]
+    fn a_looping_video_that_joins_its_start_goes_round_in_place_from_part_way_in() {
+        let Some((dir, path)) = numbered_video("loop-joined", 4, None, false) else { return };
+        let begin = Begin { looping: true, ..Default::default() };
+        let mut player = Player::open_with(&path, false, Arc::default(), begin, None, Duration::ZERO).expect("opens");
+        let frames = player.frames();
+        player.join_start();
+        player.play();
+        let mut sought = false;
+        let seen = watch(Duration::from_secs(9), |_| {
+            if !sought && player.position() >= 0.3 {
+                player.seek(2.5);
+                sought = true;
+            }
+            (player.position(), frames.next())
+        });
+        let (starts, goes_round) =
+            player.told(|told| (told.starts, told.run.as_ref().map(|run| run.course.goes_round)));
+        let restarts = player.restarts_at_end();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let passes = seen.passes();
+        assert!(passes.len() >= 3, "it went round twice: {:?}", seen.pictures);
+        assert!(passes[0].iter().any(|(_, n)| (75..=77).contains(n)), "it went to 2.5 s: {:?}", passes[0]);
+        assert!(passes[0][passes[0].len() - 1].1 >= 117, "it played to its end from there: {:?}", passes[0]);
+        assert_whole_pass(passes[1], 119, "the pass after the seek");
+        assert!(passes[2][0].1 <= 1, "the next pass began at its start too: {:?}", passes[2]);
+        let holds = seen.holds();
+        eprintln!(
+            "joined, sought to 2.5 s: the last picture held {:?} as it went round, then {:?}",
+            holds[0], holds[1]
+        );
+        assert!(holds[0] < Duration::from_millis(250) && holds[1] < Duration::from_millis(250), "{holds:?}");
+        assert!(seen.furthest <= 4.01, "the place went past the end: {}", seen.furthest);
+        assert_eq!((starts, goes_round), (2, Some(true)), "opened and sought: no start at its end");
+        assert!(!restarts);
     }
 
     /// A video looping from its start is taken round by FFmpeg itself, as before: one start of

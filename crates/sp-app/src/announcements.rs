@@ -1200,6 +1200,8 @@ impl crate::App {
                 match announcement_video_player_as(item, begin, player.uses_ffmpeg(), wanted) {
                     Ok(mut copy) => {
                         copy.set_volume(0.0);
+                        // (It goes round at its end by itself, where FFmpeg plays it.)
+                        copy.join_start();
                         copy.seek(at);
                         let due = now + Duration::from_secs_f64(ahead);
                         let across = across.then_some(end).flatten();

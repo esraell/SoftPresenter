@@ -232,6 +232,9 @@ impl sp_video::ChipDecoder for Decoder {
     fn ended(&self) -> bool {
         self.0.ended()
     }
+    fn queued(&self) -> Option<(usize, usize)> {
+        Some(self.0.queued())
+    }
     fn again(&mut self) -> std::io::Result<()> {
         let took = self.0.again()?;
         if took >= std::time::Duration::from_millis(100) {

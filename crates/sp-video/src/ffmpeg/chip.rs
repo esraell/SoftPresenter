@@ -84,19 +84,34 @@ pub(super) struct ChipRun {
 }
 
 /// Starts the run's two threads, reading FFmpeg's `out`; their handles go to `threads`.
-pub(super) fn spawn(out: ChildStdout, run: ChipRun, threads: &mut Vec<JoinHandle<()>>) {
+pub(super) fn spawn(out: ChildStdout, then: Option<ChildStdout>, run: ChipRun, threads: &mut Vec<JoinHandle<()>>) {
     let (send, units) = sync_channel(UNITS_AHEAD);
     let out = BufReader::with_capacity(1 << 18, out);
     let stop = run.stop.clone();
+    // For a second FFmpeg's units, which follow the first's (`super::joins_start`): where its
+    // pictures' times start, and how far apart two pictures are, in milliseconds.
+    let origin = ((OFFSET + run.start) * 1000.0).round() as i64;
+    let (apart, from) = ((1000.0 / run.fps.max(1.0)).round() as i64, (run.from * 1000.0).round() as i64);
+    let mut then = then.map(|then| BufReader::with_capacity(1 << 18, then));
     // The access units, as FFmpeg gives them; ends at FFmpeg's end (or its pipe closed).
     threads.push(std::thread::spawn(move || {
         let mut flv = Flv::new(out);
+        // The latest picture's time so far, and what is added to a unit's time.
+        let (mut latest, mut added) = (None::<i64>, 0);
         while !stop.load(Ordering::Relaxed) {
             match flv.next_unit() {
-                Ok(Some(unit)) => {
+                Ok(Some(mut unit)) => {
+                    unit.millis += added;
+                    latest = Some(latest.map_or(unit.millis, |latest| latest.max(unit.millis)));
                     if send.send(Ok(unit)).is_err() {
                         return;
                     }
+                }
+                // The second FFmpeg's follow, their times going on from the first's last.
+                Ok(None) if then.is_some() => {
+                    let Some(then) = then.take() else { return };
+                    added = joined_times(latest, origin, from, apart);
+                    flv = Flv::new(then);
                 }
                 Ok(None) => return,
                 Err(e) => {
@@ -108,6 +123,14 @@ pub(super) fn spawn(out: ChildStdout, run: ChipRun, threads: &mut Vec<JoinHandle
     }));
     let run = Pictures { run };
     threads.push(std::thread::spawn(move || run.go(units)));
+}
+
+/// What is added to the times of a second FFmpeg's units, which start at `origin`, so that
+/// its first picture comes one picture's time (`apart`) after the first FFmpeg's `latest`: the
+/// pictures' times go on as one stream's. (After no unit at all, from the place the run was
+/// asked for, `from` past the origin.) All in milliseconds.
+fn joined_times(latest: Option<i64>, origin: i64, from: i64, apart: i64) -> i64 {
+    latest.map_or(from, |latest| latest + apart - origin)
 }
 
 struct Pictures {
@@ -240,12 +263,17 @@ impl Pictures {
         let half = 0.5 / run.fps.max(1.0);
         let mut shown: u64 = 0;
         let mut decoded = false;
+        let mut second = Second::default();
+        let feed = run.slot.lock().map_or(0, |slot| slot.feed);
         loop {
             if run.stop.load(Ordering::Relaxed) {
                 return End::Stopped;
             }
             if let Err(why) = feeder.feed(decoder.as_mut(), units) {
                 return End::Failed(shown, why);
+            }
+            if tracing() {
+                second.say(decoder.as_ref(), &feeder);
             }
             let picture = match decoder.picture() {
                 Ok(Some(picture)) => picture,
@@ -273,14 +301,17 @@ impl Pictures {
                     return End::Failed(shown, format!("no picture came in {} s", FIRST_PICTURE_WITHIN.as_secs()));
                 }
                 Ok(None) => {
+                    let waits = Instant::now();
                     if let Err(e) = decoder.wait(Duration::from_millis(4)) {
                         return End::Failed(shown, e.to_string());
                     }
+                    second.for_decoder += waits.elapsed();
                     continue;
                 }
                 Err(e) => return End::Failed(shown, e.to_string()),
             };
             decoded = true;
+            second.came += 1;
             // Its place in the video, and how long after the run's start it is due.
             let place = picture.micros as f64 / 1e6 - OFFSET - run.start;
             let after = place - run.from;
@@ -315,12 +346,20 @@ impl Pictures {
                     return End::Failed(shown, why);
                 }
                 std::thread::sleep(Duration::from_secs_f64(rest));
+                second.for_time += Duration::from_secs_f64(rest);
             }
             if tracing() && shown.is_multiple_of(run.fps.round().max(1.0) as u64) {
-                trace_picture(due, &run.clock, wait, run.heard_after);
+                trace_picture(feed, due, &run.clock, wait, run.heard_after);
             }
             let late = run.clock.elapsed().map_or(0.0, |now| (now - due - wait).max(0.0));
             let due_at = Instant::now().checked_sub(Duration::from_secs_f64(late)).unwrap_or_else(Instant::now);
+            second.latest = second.latest.max(late);
+            if shown > 1 {
+                feeder.keeps_up.came(late, run.fps, picture.micros / 1000);
+            }
+            if run.heard_after.is_some() {
+                crate::live::note_put_out_late(feed, late);
+            }
             run.pace.decoded();
             let (width, height, chroma_at) = (picture.width, picture.height, picture.chroma_at);
             let len = chroma_at + crate::Planes::bytes(width, height) - width as usize * height as usize;
@@ -333,13 +372,56 @@ impl Pictures {
                 due: due_at,
             };
             if let Ok(mut slot) = run.slot.lock() {
-                slot.put_counted(out, &run.pace);
+                let replaced = slot.put_counted(out, &run.pace);
+                feeder.keeps_up.put_out(replaced);
             }
             if shown == 1 {
                 run.picture_out.store(true, Ordering::Release);
             }
             let _ = run.first.set(Instant::now());
         }
+    }
+}
+
+/// The sync trace's line for a second of the decoder's pictures: how many came, how long the
+/// thread waited for the decoder with none ready and how long for the pictures' times, and how
+/// late the latest was put out.
+#[derive(Default)]
+struct Second {
+    since: Option<Instant>,
+    came: u32,
+    for_decoder: Duration,
+    for_time: Duration,
+    latest: f64,
+}
+
+impl Second {
+    fn say(&mut self, decoder: &dyn crate::ChipDecoder, feeder: &Feeder) {
+        let now = Instant::now();
+        let since = *self.since.get_or_insert(now);
+        let took = now.duration_since(since);
+        if took < Duration::from_secs(1) {
+            return;
+        }
+        let queued = decoder.queued().map_or(String::new(), |(units, pictures)| {
+            format!("; the decoder holds {units} access units and has room for {pictures} pictures")
+        });
+        trace(
+            format!(
+                "sync decoder: {} pictures came in {:.2} s, the thread waited {:.0} ms for the decoder and {:.0} ms for \
+             pictures' times; the latest was put out {:.1} ms after its time{queued}{}",
+                self.came,
+                took.as_secs_f64(),
+                self.for_decoder.as_secs_f64() * 1000.0,
+                self.for_time.as_secs_f64() * 1000.0,
+                self.latest * 1000.0,
+                if feeder.pending.is_some() { "; a unit waits for room in it" } else { "" },
+            ) + &format!(
+                "; {} units left out so far to keep up, {} times up to a key picture",
+                feeder.keeps_up.count.0, feeder.keeps_up.count.1
+            ),
+        );
+        *self = Second { since: Some(now), ..Second::default() };
     }
 }
 
@@ -359,6 +441,128 @@ struct Feeder {
     /// until another decoder takes the rest (`goes_on`). A decoder handed the new set itself
     /// stops with the pictures before the change still in it.
     changes: bool,
+    /// Which units the decoder is not given, while its pictures come after their times.
+    keeps_up: KeepsUp,
+}
+
+/// Pictures this far behind their times, in a stream with no unit that can be left out by
+/// itself (or one where leaving those out has not been enough), are left out up to the next
+/// key picture, in seconds; and so are pictures this far behind in any stream.
+const JUMPS_BEHIND: f64 = 0.5;
+const JUMPS_BEHIND_ANYWAY: f64 = 2.0;
+
+/// How many units back a unit that can be left out by itself must have come for the stream to
+/// count as having such units.
+const UNUSED_WITHIN: u32 = 120;
+
+/// Keeps a decoder's pictures with their times when it can't decode them all: a Raspberry
+/// Pi 4's gives a 1080p60 video about 58 pictures a second while it decodes another video
+/// too, and each picture then came later than the one before (0.8 s behind its sound after
+/// 27 s). Decoding can't be made faster and the sound is never held, so the decoder is given
+/// less: for each picture's time the pictures are behind (from half of one), one access unit
+/// that no other picture is made from is left out, and its picture is never decoded (the one before stays
+/// up for its time). A stream with no such units, once [`JUMPS_BEHIND`] behind, is left out
+/// up to its next key picture instead: the picture stands until then, and is with its sound
+/// from there.
+#[derive(Default)]
+struct KeepsUp {
+    /// How many pictures' times after its own the last picture came out, to the nearest.
+    behind: u32,
+    /// The same in seconds.
+    late: f64,
+    /// The times of the units left out that the pictures coming out have not passed yet:
+    /// their effect is still to come.
+    left_out: std::collections::VecDeque<i64>,
+    /// Everything is left out up to the next key picture.
+    jumps: bool,
+    /// How many units ago one came that could be left out by itself; `None` before any.
+    unused_ago: Option<u32>,
+    /// How large a share of the last pictures put out replaced one that nobody had taken
+    /// (smoothed, 0 to 1), and whether that is most of them: the video is not seen, or the
+    /// screens show a few of its pictures a second.
+    untaken: f32,
+    unseen: bool,
+    /// The time of the key picture the units were left out up to: the pictures from before
+    /// it, which the decoder still holds, come out as late as they were, and say nothing.
+    after: Option<i64>,
+    /// For the trace: how many were left out, and how many jumps were made.
+    count: (u64, u64),
+}
+
+impl KeepsUp {
+    /// A picture of the time `millis` came out `late` seconds after its time, of a video of
+    /// `fps` pictures a second.
+    fn came(&mut self, late: f64, fps: f64, millis: i64) {
+        if self.jumps || self.after.is_some_and(|after| millis < after) {
+            return;
+        }
+        self.after = None;
+        self.late = late.max(0.0);
+        // (From half a picture's time on: left until a whole one, the pictures stayed that
+        // much later, 17 to 35 ms and more for a 60 fps video on a Raspberry Pi 4.)
+        self.behind = (self.late * fps.max(1.0) + 0.5).floor().min(100_000.0) as u32;
+        while self.left_out.front().is_some_and(|left| *left <= millis) {
+            self.left_out.pop_front();
+        }
+    }
+
+    /// A picture was put out; `replaced` when the one before it was never taken. A video most
+    /// of whose pictures nobody takes (it is covered by another, as a slide's video under an
+    /// announcement that fills the screen) has every unit left out that no other picture is
+    /// made from: nothing seen changes, it is where it should be the moment it is seen again,
+    /// and the decoder has that much more time for the videos that are seen. (A Raspberry
+    /// Pi 4's decoder gave a 1080p60 video 52 to 58 pictures a second beside a covered 1080p30
+    /// one decoded whole.)
+    fn put_out(&mut self, replaced: bool) {
+        self.untaken += (f32::from(u8::from(replaced)) - self.untaken) / 8.0;
+        self.unseen = if self.unseen { self.untaken > 0.25 } else { self.untaken > 0.6 };
+    }
+
+    /// Whether the next unit, of the time `millis`, is left out: `key` for a key picture,
+    /// `unused` for one no other picture is made from.
+    fn leaves_out(&mut self, key: bool, unused: bool, millis: i64) -> bool {
+        if key {
+            if std::mem::take(&mut self.jumps) {
+                self.after = Some(millis);
+            }
+            return false;
+        }
+        if self.jumps {
+            self.count.0 += 1;
+            return true;
+        }
+        self.unused_ago = if unused { Some(0) } else { self.unused_ago.map(|ago| ago.saturating_add(1)) };
+        let has_unused = self.unused_ago.is_some_and(|ago| ago <= UNUSED_WITHIN);
+        // (Counted without what was left out already: those pictures' times are made good
+        // once the pictures coming out have passed them.)
+        let owed = (self.behind as usize).saturating_sub(self.left_out.len());
+        if self.late >= JUMPS_BEHIND_ANYWAY || (self.late >= JUMPS_BEHIND && !has_unused && owed > 0) {
+            self.jumps = true;
+            self.count = (self.count.0 + 1, self.count.1 + 1);
+            self.left_out.clear();
+            // (Nothing more is asked until a picture has come out after the jump.)
+            (self.behind, self.late) = (0, 0.0);
+            return true;
+        }
+        if unused && owed > 0 {
+            self.left_out.push_back(millis);
+            self.count.0 += 1;
+            return true;
+        }
+        if unused && self.unseen {
+            self.count.0 += 1;
+            return true;
+        }
+        false
+    }
+}
+
+/// Whether no other picture is made from an access unit's: every slice of it says so (its
+/// NAL units of kinds 1 to 5, with the two bits that say whether it is referred to at 0).
+fn is_unused(unit: &[u8]) -> bool {
+    let mut slices =
+        nal_units(unit).filter(|nal| nal.first().is_some_and(|first| (1..=5).contains(&(first & 0x1f)))).peekable();
+    slices.peek().is_some() && slices.all(|nal| nal[0] & 0x60 == 0)
 }
 
 /// An access unit's NAL units (Annex B, each after a four-byte start code, as `Flv` writes
@@ -423,10 +627,10 @@ impl Feeder {
             if self.changes {
                 return Ok(());
             }
-            let unit = match self.pending.take() {
-                Some(unit) => unit,
+            let (unit, fresh) = match self.pending.take() {
+                Some(unit) => (unit, false),
                 None => match units.try_recv() {
-                    Ok(Ok(unit)) => unit,
+                    Ok(Ok(unit)) => (unit, true),
                     Ok(Err(why)) => return Err(why),
                     Err(TryRecvError::Empty) => return Ok(()),
                     Err(TryRecvError::Disconnected) => {
@@ -456,6 +660,10 @@ impl Feeder {
                     }
                     return Ok(());
                 }
+            }
+            // (Asked once of each unit, as it comes: not again of one that waited for room.)
+            if fresh && self.keeps_up.leaves_out(unit.key, is_unused(&unit.bytes), unit.millis) {
+                continue;
             }
             match decoder.feed(&unit.bytes, unit.millis * 1000) {
                 Ok(true) => {
@@ -534,6 +742,105 @@ mod tests {
     const PICTURE_SET: &[u8] = &[0x68, 5];
     const KEY: &[u8] = &[0x65, 7, 7];
     const BETWEEN: &[u8] = &[0x41, 3];
+
+    /// A decoder that gives 58 pictures of 60 a second: one unit no other picture is made
+    /// from is left out for each picture's time the pictures are behind, and no more
+    /// while what was left out has still to show.
+    #[test]
+    fn a_unit_nothing_is_made_from_is_left_out_for_each_pictures_time_behind() {
+        let mut keeps_up = KeepsUp::default();
+        assert!(!keeps_up.leaves_out(false, true, 100), "in time: everything is decoded");
+        keeps_up.came(0.007, 60.0, 50);
+        assert!(!keeps_up.leaves_out(false, true, 117), "less than half a picture's time behind");
+        keeps_up.came(0.012, 60.0, 67);
+        assert!(!keeps_up.leaves_out(false, false, 133), "other pictures are made from this one");
+        assert!(!keeps_up.leaves_out(true, false, 150), "a key picture never");
+        assert!(keeps_up.leaves_out(false, true, 167));
+        assert!(!keeps_up.leaves_out(false, true, 183), "one picture's time behind: one left out");
+        // The pictures coming out have not reached the one left out: still nothing more.
+        keeps_up.came(0.014, 60.0, 150);
+        assert!(!keeps_up.leaves_out(false, true, 200));
+        // Past it, and behind again by two.
+        keeps_up.came(0.030, 60.0, 183);
+        assert!(keeps_up.leaves_out(false, true, 217));
+        assert!(keeps_up.leaves_out(false, true, 233));
+        assert!(!keeps_up.leaves_out(false, true, 250));
+        assert_eq!(keeps_up.count, (3, 0));
+    }
+
+    /// A stream whose every picture others are made from can only be left out up to its next
+    /// key picture: once half a second behind. One with units to leave out is, only once it is
+    /// two seconds behind.
+    #[test]
+    fn pictures_far_behind_are_left_out_up_to_the_next_key_picture() {
+        let mut keeps_up = KeepsUp::default();
+        keeps_up.came(0.3, 60.0, 0);
+        assert!(!keeps_up.leaves_out(false, false, 17), "not yet half a second behind");
+        keeps_up.came(0.6, 60.0, 17);
+        assert!(keeps_up.leaves_out(false, false, 33));
+        assert!(keeps_up.leaves_out(false, false, 50));
+        assert!(keeps_up.leaves_out(false, true, 67));
+        assert!(!keeps_up.leaves_out(true, false, 83), "the key picture is decoded");
+        assert!(!keeps_up.leaves_out(false, false, 100), "and what follows it");
+        // A picture from before the key picture comes out late still: not a second jump.
+        keeps_up.came(0.7, 60.0, 17);
+        assert!(!keeps_up.leaves_out(false, false, 117));
+        keeps_up.came(0.0, 60.0, 83);
+        keeps_up.came(0.6, 60.0, 100);
+        assert!(keeps_up.leaves_out(false, false, 133), "behind again after it: another");
+        assert_eq!(keeps_up.count, (4, 2));
+
+        let mut keeps_up = KeepsUp::default();
+        assert!(!keeps_up.leaves_out(false, true, 0));
+        keeps_up.came(0.6, 60.0, 0);
+        assert!(!keeps_up.leaves_out(false, false, 17), "units can be left out one by one: no jump");
+        assert!(keeps_up.leaves_out(false, true, 33));
+        assert!(!keeps_up.jumps);
+        keeps_up.came(2.1, 60.0, 17);
+        assert!(keeps_up.leaves_out(false, false, 50), "two seconds behind: up to the next key picture");
+        assert!(keeps_up.jumps);
+    }
+
+    /// A video whose pictures nobody takes is decoded without the units nothing is made from,
+    /// and whole again soon after its pictures are taken.
+    #[test]
+    fn a_video_nobody_takes_pictures_from_has_its_unused_units_left_out() {
+        let mut keeps_up = KeepsUp::default();
+        for _ in 0..4 {
+            keeps_up.put_out(true);
+        }
+        assert!(!keeps_up.leaves_out(false, true, 0), "a few pictures not taken say nothing yet");
+        for _ in 0..30 {
+            keeps_up.put_out(true);
+        }
+        assert!(keeps_up.leaves_out(false, true, 17));
+        assert!(!keeps_up.leaves_out(false, false, 33), "other pictures are made from this one");
+        assert!(!keeps_up.leaves_out(true, false, 50));
+        for _ in 0..30 {
+            keeps_up.put_out(false);
+        }
+        assert!(!keeps_up.leaves_out(false, true, 67), "taken again: decoded whole");
+    }
+
+    /// A 20 s video at 60 pictures a second, opened 13 s in: its last picture is at 19.983 s,
+    /// and the first of the same video from its start, which follows, is given 20.000 s.
+    #[test]
+    fn a_second_ffmpegs_pictures_go_on_from_the_firsts_last() {
+        let origin = 10_000;
+        let added = joined_times(Some(origin + 19_983), origin, 13_000, 17);
+        assert_eq!(origin + added, origin + 20_000);
+        assert_eq!(joined_times(None, origin, 13_000, 17), 13_000, "after no picture: from the place asked for");
+    }
+
+    #[test]
+    fn a_unit_is_one_nothing_is_made_from_when_all_its_slices_say_so() {
+        const UNUSED: &[u8] = &[0x01, 3];
+        const DELIMITER: &[u8] = &[0x09, 0xf0];
+        assert!(is_unused(&unit_of(&[DELIMITER, UNUSED, UNUSED]).bytes));
+        assert!(!is_unused(&unit_of(&[DELIMITER, UNUSED, BETWEEN]).bytes));
+        assert!(!is_unused(&unit_of(&[SMALL, PICTURE_SET, KEY]).bytes));
+        assert!(!is_unused(&unit_of(&[DELIMITER]).bytes), "no slice at all");
+    }
 
     #[test]
     fn an_access_units_nal_units_are_found_between_its_start_codes() {

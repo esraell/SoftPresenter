@@ -51,7 +51,7 @@ pub use chip::{ChipDecoder, ChipDecoders, ChipPicture, decode_on_chip_with};
 mod flv;
 
 mod live;
-pub use live::{LiveFrames, set_shown_after, shown_after, stamp_instant};
+pub use live::{LiveFrames, heard_after_due, put_out_late, set_shown_after, shown_after, stamp_instant};
 
 /// Whether the sync trace is on (`SOFTPRESENTER_TRACE_SYNC`, in any copy): once a second, how
 /// far the sound and the pictures have got, to check they keep in step.
@@ -1160,6 +1160,17 @@ impl Player {
     /// FFmpeg's run of it from part way in, which FFmpeg is started anew after.
     pub fn restarts_at_end(&self) -> bool {
         self.looping && matches!(&self.engine, Engine::Ffmpeg(player) if player.restarts_at_end())
+    }
+
+    /// For a video opened to take over from another that plays (always part way in): where
+    /// FFmpeg plays it, a looping run from part way in goes round at its end in place, with no
+    /// new start there. Asked before the seek that places it.
+    pub fn join_start(&mut self) {
+        match &mut self.engine {
+            Engine::Ffmpeg(engine) => engine.join_start(),
+            #[cfg(target_os = "macos")]
+            _ => {}
+        }
     }
 
     pub fn set_looping(&mut self, looping: bool) {

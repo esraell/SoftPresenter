@@ -43,6 +43,11 @@ pub trait ChipDecoder: Send {
     fn again(&mut self) -> io::Result<()> {
         Err(io::Error::other("this decoder is not used again"))
     }
+    /// For the sync trace: how many access units it holds, and how many pictures it has room
+    /// for, where it can say.
+    fn queued(&self) -> Option<(usize, usize)> {
+        None
+    }
 }
 
 /// A video's decoder between two runs of the video (`ffmpeg::chip`): the run that stops

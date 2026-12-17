@@ -484,6 +484,12 @@ impl ChipDecoder {
         self.ended
     }
 
+    /// For a trace: how many access units the decoder holds, and how many of its pictures'
+    /// buffers are with it to fill.
+    pub fn queued(&self) -> (usize, usize) {
+        (self.device.queued(Queue::Output), self.pictures.as_ref().map_or(0, |_| self.device.queued(Queue::Capture)))
+    }
+
     /// Waits up to `most` for the decoder to have a picture or room for input.
     pub fn wait(&mut self, most: Duration) -> io::Result<()> {
         // An access unit the decoder is done with counts as room for input until its buffer is

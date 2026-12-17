@@ -67,6 +67,56 @@ pub fn shown_after(live: bool) -> Option<Duration> {
     (micros != u64::MAX).then(|| Duration::from_micros(micros))
 }
 
+/// What each video playing (by its feed) last said of its pictures' way out, for the screens,
+/// which know when each picture reached a display: how long after its time the last picture
+/// was put out, and (for the sync trace) how long after the instant a picture is due its sound
+/// is heard, both in seconds.
+static PUT_OUT: std::sync::Mutex<Vec<(u64, f64, Option<f64>)>> = std::sync::Mutex::new(Vec::new());
+
+fn put_out_of(feed: u64, change: impl FnOnce(&mut (u64, f64, Option<f64>))) {
+    let Ok(mut kept) = PUT_OUT.lock() else { return };
+    let at = match kept.iter().position(|(of, ..)| *of == feed) {
+        Some(at) => at,
+        None => {
+            if kept.len() >= 8 {
+                kept.remove(0);
+            }
+            kept.push((feed, 0.0, None));
+            kept.len() - 1
+        }
+    };
+    change(&mut kept[at]);
+}
+
+/// A video's player says how long after its time it put its last picture out (0 for one put
+/// out in time): the decoder gave it late.
+pub(crate) fn note_put_out_late(feed: u64, seconds: f64) {
+    put_out_of(feed, |kept| kept.1 = seconds);
+}
+
+/// How long after its time the video `feed` put its last picture out, in seconds. The screens
+/// take it off how long after it was due a picture reached the display: what is left is the
+/// picture's way from the player to the display, which is what [`set_shown_after`] is for.
+/// (Counted in, the lateness of a video whose decoder could not keep up was taken for the
+/// display's: every video's pictures were then put out earlier, up to a quarter of a second
+/// before their sound, a 30 fps video's beside a late 60 fps one on a Raspberry Pi 4.)
+pub fn put_out_late(feed: u64) -> f64 {
+    PUT_OUT.lock().ok().and_then(|kept| kept.iter().find(|(of, ..)| *of == feed).map(|kept| kept.1)).unwrap_or(0.0)
+}
+
+/// A video's player says, for the sync trace, how long after a picture's due instant (the one
+/// the screens are given with it) the sound of that place in the video is heard.
+pub(crate) fn note_heard_after_due(feed: u64, seconds: f64) {
+    put_out_of(feed, |kept| kept.2 = Some(seconds));
+}
+
+/// For the sync trace, where the screens know when each picture reached the display: how long
+/// after a picture's due instant its sound is heard, for the video `feed`, if its player said.
+/// A picture that reached the display that long after it was due is with its sound.
+pub fn heard_after_due(feed: u64) -> Option<f64> {
+    PUT_OUT.lock().ok()?.iter().find(|(of, ..)| *of == feed).and_then(|kept| kept.2)
+}
+
 #[derive(Default)]
 struct Slot {
     /// The newest picture, not taken yet.

@@ -616,6 +616,8 @@ pub struct Reached {
     pub due: Instant,
     pub at: Instant,
     pub live: bool,
+    /// The video it is a picture of, where its player named it ([`Video::feed`]).
+    pub feed: Option<u64>,
 }
 
 /// A screen's commits: what its display shows, what is on its way there, and what waits to
@@ -732,7 +734,7 @@ impl Flips {
                     if self.reached.len() >= REACHED_KEPT {
                         self.reached.pop_front();
                     }
-                    self.reached.push_back(Reached { due, at, live: picture.live });
+                    self.reached.push_back(Reached { due, at, live: picture.live, feed: picture.feed });
                 }
             }
         }

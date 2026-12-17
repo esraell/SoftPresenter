@@ -74,6 +74,8 @@ pub(super) struct OnPlanes {
     counted: u64,
     /// How long after they were due the video's pictures reached the display.
     reached: Reached,
+    /// For the sync trace: how long after their sound was heard they reached it.
+    with_sound: WithSound,
 }
 
 /// How solid a live source's plane is (`frames`, the video playing): as the screens paint a
@@ -162,6 +164,53 @@ impl Reached {
     }
 }
 
+/// For the sync trace: over each second, how long after its sound was heard each of a video's
+/// pictures reached the display (less than 0: before). The display says when each picture
+/// reached it (the refresh that showed it), and the video's player how long after a picture's
+/// due instant its sound is heard (`sp_video::heard_after_due`): the sound card's place, at the
+/// refresh a picture went out on, against the picture's own time in the video.
+#[derive(Default)]
+struct WithSound {
+    feed: u64,
+    count: u32,
+    sum: f64,
+    least: f64,
+    most: f64,
+    since: Option<Instant>,
+}
+
+impl WithSound {
+    /// A picture of the video `feed` reached the display `after` seconds after its sound was
+    /// heard, at `now`; the line for the second before, once a second or when another video's
+    /// pictures come.
+    fn add(&mut self, feed: u64, after: f64, now: Instant, name: &str) -> Option<String> {
+        let since = *self.since.get_or_insert(now);
+        let said = (self.count > 0 && (feed != self.feed || now.duration_since(since) >= Duration::from_secs(1))).then(|| {
+            format!(
+                "sync at the display \"{name}\": {} pictures of video {} reached it {:.1} ms after their sound was heard \
+                 (least {:.1}, most {:.1})",
+                self.count,
+                self.feed,
+                self.sum / f64::from(self.count) * 1000.0,
+                self.least * 1000.0,
+                self.most * 1000.0,
+            )
+        });
+        if said.is_some() {
+            (self.count, self.sum, self.since) = (0, 0.0, Some(now));
+        }
+        if self.count == 0 {
+            (self.least, self.most) = (after, after);
+        }
+        self.feed = feed;
+        self.count += 1;
+        self.sum += after;
+        self.least = self.least.min(after);
+        self.most = self.most.max(after);
+        said
+    }
+}
+
 impl OnPlanes {
     /// Counts the video's pictures the display has said it showed on its plane since they were
     /// last counted: each once, whoever put it there (the video's player, or a drawing).
@@ -210,6 +259,7 @@ impl Output {
                 video_refused: Refused::default(),
                 counted: 0,
                 reached: Reached::default(),
+                with_sound: WithSound::default(),
             })),
             pass: None,
             // Made at the screen's size when a picture is first painted into it.
@@ -1141,8 +1191,17 @@ impl Output {
                 Some(after) => after.as_secs_f64(),
                 None => -reached.due.duration_since(reached.at).as_secs_f64(),
             };
-            let smoothed = planes.reached.add(after);
+            // (Less how late its player put it out: that is the decoder's time, not the display's.)
+            let late = reached.feed.map_or(0.0, sp_video::put_out_late);
+            let smoothed = planes.reached.add(after - late);
             sp_video::set_shown_after(reached.live, Duration::from_secs_f64(smoothed.max(0.0)));
+            if sp_video::sync_tracing()
+                && let Some(feed) = reached.feed
+                && let Some(heard) = sp_video::heard_after_due(feed)
+                && let Some(words) = planes.with_sound.add(feed, after - heard, reached.at, &target.name)
+            {
+                sp_video::trace_sync(words);
+            }
             if sp_video::sync_tracing()
                 && let Some(words) = planes.reached.said(reached.at, &target.name, reached.live)
             {
