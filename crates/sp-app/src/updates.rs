@@ -2373,8 +2373,20 @@ mod tests {
         assert_eq!(checks.take_notice(), None);
         // Once it reports, the report is what is said, once.
         checks.report(Some(Fetch::Ready { version: "0.9.1".to_owned() }));
-        assert_eq!(checks.take_notice(), Some(("Version 0.9.1 is ready.".to_owned(), false)));
+        assert_eq!(checks.take_notice(), ready_notice("0.9.1"));
         assert_eq!(checks.take_notice(), None);
+    }
+
+    /// What the notices say of a ready version an updater reported: "Version 0.9.1 is ready.",
+    /// or, where this program's own updater is the public one (a test program that could replace
+    /// itself counts as one: on Windows), that it goes in on the yes.
+    fn ready_notice(version: &str) -> Option<Notice> {
+        let words = if fetch::on() {
+            format!("Update ready: SoftPresenter {version}. It goes in when you say so, in Settings \u{203a} About.")
+        } else {
+            format!("Version {version} is ready.")
+        };
+        Some((words, false))
     }
 
     #[test]
@@ -2698,13 +2710,13 @@ mod tests {
         assert!(checks.report(Some(ready.clone())));
         assert!(!checks.report(Some(ready.clone())), "said again, nothing changes");
         // Ready: the notices say so once, however often it is asked or reported.
-        assert_eq!(checks.take_notice(), Some(("Version 0.9.1 is ready.".to_owned(), false)));
+        assert_eq!(checks.take_notice(), ready_notice("0.9.1"));
         assert_eq!(checks.take_notice(), None);
         checks.report(Some(ready));
         assert_eq!(checks.take_notice(), None);
         // The next version is said too.
         checks.report(Some(Fetch::Ready { version: "0.9.2".to_owned() }));
-        assert_eq!(checks.take_notice(), Some(("Version 0.9.2 is ready.".to_owned(), false)));
+        assert_eq!(checks.take_notice(), ready_notice("0.9.2"));
         // Nothing in hand any more: back to what the last check found.
         assert!(checks.report(None));
         assert_eq!(

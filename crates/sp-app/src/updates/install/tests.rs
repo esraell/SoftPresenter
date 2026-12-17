@@ -519,12 +519,14 @@ fn the_windows_updater_checks_every_file_before_anything_goes_in() {
     assert!(steps.iter().any(|step| step.contains("signed as it must be")), "{steps:?}");
     std::fs::remove_dir_all(root).unwrap();
     // WebView2's loader changed beside a genuine program, a library added, an older version, a
-    // name Windows would change: nothing is put in.
+    // name Windows would change (on Windows the zip reader already takes it for a name outside
+    // the folder): nothing is put in.
+    let changed_name = if cfg!(windows) { "outside itself" } else { "keep as named" };
     let swaps: [(&str, &[u8], &str); 4] = [
         ("WebView2Loader.dll", b"MZ a changed loader", "WebView2Loader.dll"),
         ("version.dll", b"MZ planted", "version.dll"),
         ("SoftPresenter.exe", b"MZ program version 0.9.0 by Esrael Natekin", "version 0.9.0, not 0.9.1"),
-        ("version.dll.", b"MZ planted", "keep as named"),
+        ("version.dll.", b"MZ planted", changed_name),
     ];
     for (name, bytes, why) in swaps {
         let mut files: Vec<(&str, &[u8])> = SIGNED_BUILD.iter().copied().filter(|(have, _)| *have != name).collect();
