@@ -502,9 +502,10 @@ impl crate::App {
     /// slide is put up); its media playlist stops going round and its video is paused where it
     /// is, so it neither sounds nor ends and steps on; its announcements go, their round and a
     /// video's sound with them; its slide's videos and its media layer's live source aren't heard
-    /// until its own show is back (`sync_slide_video`, `sync_ndi_sound`). An admin's command that
-    /// brings its own show back plays sound as ever (`video play`, say), and what is put up then
-    /// goes on by itself as ever.
+    /// until its own show is back (`sync_slide_video`, `sync_ndi_sound`); its web pages close
+    /// (`sync_web_pages`: a paid VoxLive page among them) and open again with its own show. An
+    /// admin's command that brings its own show back plays sound as ever (`video play`, say), and
+    /// what is put up then goes on by itself as ever.
     fn room_own_show_stands_still(&mut self) {
         if self.show.live_slide().and_then(|(_, slide)| slide.advance).is_some_and(|seconds| seconds > 0.0) {
             crate::applog::event(
@@ -540,6 +541,10 @@ impl crate::App {
         }
         self.sync_slide_video();
         self.sync_ndi_sound();
+        if !self.web_pages.is_empty() {
+            crate::applog::event("room", "The room's own web pages are closed under the main computer's picture.");
+        }
+        self.sync_web_pages();
     }
 
     /// The main computer has connected (the first state on a new link shut the gate): what the
@@ -670,6 +675,7 @@ impl crate::App {
         output.send(OutputMsg::Announcement(announcement));
         running.overlay_sent = None;
         self.backdrop_sent = None;
+        self.sync_web_pages();
         self.refresh_output();
         self.sync_overlay();
         self.sync_backdrop();

@@ -1363,14 +1363,21 @@ fn pages_waited_for(live: &[&[sp_model::Object]], live_shown: bool) -> Vec<Strin
         .collect()
 }
 
-/// Collects the pages to open or keep, and the live slide's pages the screens wait for.
+/// Collects the pages to open or keep, and the live slide's pages the screens wait for. None at
+/// a Room box while it follows a main computer (`following`): its own show's layers aren't shown
+/// then, and a page behind the main's picture would go on costing (VoxLive's live address) or
+/// sounding; they open again as the box's own show comes back.
 fn web_pages_wanted(
+    following: bool,
     show: &Show,
     behind: Option<&Slide>,
     voxlive_slot: usize,
     state: Option<&HomeState>,
     announcement: Option<&output::Announcement>,
 ) -> (Vec<WantedWeb>, Vec<String>) {
+    if following {
+        return (Vec::new(), Vec::new());
+    }
     let mut live: Vec<&[sp_model::Object]> = Vec::new();
     if let Some((_, slide)) = show.live_slide() {
         live.push(&slide.objects);
@@ -5701,6 +5708,7 @@ impl App {
 
         let behind = self.live_layout_objects();
         let (wanted, waited_for) = web_pages_wanted(
+            self.room_following(),
             &self.show,
             behind.as_ref(),
             self.voxlive_slot,
@@ -19317,6 +19325,26 @@ mod tests {
         assert!(super::pages_waited_for(&[&page.objects], true).is_empty());
     }
 
+    /// A Room box following a main computer opens none of its own show's pages, the live
+    /// slide's (VoxLive's paid live address among them), a prop's or an announcement's; they are
+    /// wanted again as its own show comes back.
+    #[test]
+    fn a_room_box_following_a_main_opens_none_of_its_own_pages() {
+        let mut song = sp_model::parse_song_text("Live", "[Verse 1]\nOne\n");
+        song.groups[0].slides[0].objects.push(sp_model::Object::web("https://example.com/live".to_owned()));
+        let mut show = Show::new(vec![Arc::new(song)]);
+        show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        let mut state = HomeState::default();
+        let mut prop = props::Prop::new("clock".to_owned());
+        prop.slide.objects.push(sp_model::Object::web("https://example.com/clock".to_owned()));
+        state.props_live.push((prop, Instant::now()));
+        let live = |wanted: &[WantedWeb]| wanted.iter().filter(|(.., live)| *live).count();
+        let (wanted, _) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
+        assert_eq!(live(&wanted), 2, "the slide's page and the prop's: {wanted:?}");
+        let (wanted, waited) = web_pages_wanted(true, &show, None, 0, Some(&state), None);
+        assert!(wanted.is_empty() && waited.is_empty(), "behind the main's picture: {wanted:?} {waited:?}");
+    }
+
     #[test]
     fn live_prop_web_boxes_are_wanted_without_a_live_slide() {
         let show = Show::new(Vec::new());
@@ -19327,12 +19355,12 @@ mod tests {
             state.props_live.push((prop, Instant::now()));
         }
         assert!(show.live_slide().is_none());
-        let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
         let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
         assert_eq!(pages, [("https://example.com/clock", true), ("https://example.com/notices", true)]);
         assert!(waited.is_empty());
         assert!(clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Props)));
-        assert!(web_pages_wanted(&show, None, 0, Some(&state), None).0.is_empty());
+        assert!(web_pages_wanted(false, &show, None, 0, Some(&state), None).0.is_empty());
     }
 
     #[test]
@@ -19350,7 +19378,7 @@ mod tests {
         let live = state.props.last().unwrap().clone();
         state.props_live.push((live, Instant::now()));
 
-        let (wanted, _) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        let (wanted, _) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
         assert_eq!(wanted.len(), MOST_WEB_PAGES);
         assert_eq!(wanted[0].1, format!("https://example.com/prop/{}", MOST_WEB_PAGES - 1));
         assert!(wanted[0].4);
@@ -19369,12 +19397,12 @@ mod tests {
         state.props_live.push((prop.clone(), Instant::now()));
         state.props.push(prop);
 
-        let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
         assert_eq!(wanted.len(), 2);
         assert_eq!((wanted[0].1.as_str(), wanted[0].4), (live_url, true));
         assert!(waited.is_empty());
         assert!(clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Props)));
-        let (wanted, _) = web_pages_wanted(&show, None, 0, Some(&state), None);
+        let (wanted, _) = web_pages_wanted(false, &show, None, 0, Some(&state), None);
         assert_eq!(wanted.len(), 1);
         assert_eq!(
             (wanted[0].1.as_str(), wanted[0].4),
@@ -19393,7 +19421,7 @@ mod tests {
         state.props_live.push((prop, Instant::now()));
         let stand_in = format!("{live_url}?demo=1");
         let check = |state: &HomeState, captions, free_live| {
-            let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(state), None);
+            let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(state), None);
             let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
             let caption_page = (if captions { live_url } else { stand_in.as_str() }, captions);
             let free_page = (free_url, free_live);
@@ -19438,11 +19466,11 @@ mod tests {
         };
         let mut state = HomeState::default();
         state.screens[0].look.slides = false;
-        let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(&state), Some(&announcement));
+        let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(&state), Some(&announcement));
         let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
         assert_eq!(pages, [("https://example.com/announcement", true), ("https://example.com/layout", true)]);
         assert!(waited.is_empty());
-        assert!(web_pages_wanted(&show, None, 0, Some(&state), None).0.is_empty());
+        assert!(web_pages_wanted(false, &show, None, 0, Some(&state), None).0.is_empty());
     }
 
     #[test]
@@ -19462,7 +19490,7 @@ mod tests {
             on_slide_screens: false,
         };
         let check = |state: &HomeState, announcement: &output::Announcement, live| {
-            let (wanted, waited) = web_pages_wanted(&show, None, 0, Some(state), Some(announcement));
+            let (wanted, waited) = web_pages_wanted(false, &show, None, 0, Some(state), Some(announcement));
             let pages: Vec<_> = wanted.into_iter().map(|(_, url, .., live)| (url, live)).collect();
             assert_eq!(
                 pages,
