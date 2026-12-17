@@ -2769,37 +2769,36 @@ fn box_picture(
     let fetching = Instant::now();
     let mut copying = Duration::ZERO;
     // A picture lent as planes in the display's own memory (an announcement's video opened to
-    // play on the displays' video planes, which the screens then could not show so: a screen
-    // or a Backdrop changed while it played) is not painted where slides are painted on the
-    // processor: that painter can't draw from it, and the GPU painting each picture and reading
-    // it back held this thread 0.7 s a picture on a Raspberry Pi 5. The box keeps its still.
-    let mut left_as_still = false;
+    // play on the displays' video planes, which the screens then could not show so: a screen's
+    // look changed while it played) is turned into pixels here where slides are painted on the
+    // processor: that painter can't draw from planes, and the GPU painting each picture and
+    // reading it back held this thread 0.7 s a picture on a Raspberry Pi 5.
     let picture = frames.next_with(|lending| {
         let began = Instant::now();
         let picture = match lending {
             sp_video::Lending::Rows(rows) => copied(rows),
             sp_video::Lending::Planes(planes)
-                if keeps_its_still(planes.room.is_some(), painter.paints_on_processor()) =>
+                if turned_on_processor(planes.room.is_some(), painter.paints_on_processor()) =>
             {
-                left_as_still = true;
-                None
+                // (Out of the display's memory in one go first: read there byte by byte, a
+                // picture took 0.5 s on a Raspberry Pi 5.)
+                let luma = planes.luma.to_vec();
+                let pixels = match planes.chroma {
+                    sp_video::Chroma::Interleaved(bytes) => {
+                        let chroma = bytes.to_vec();
+                        let copy =
+                            sp_video::Planes { luma: &luma, chroma: sp_video::Chroma::Interleaved(&chroma), ..*planes };
+                        render_planes(&copy).rgba()
+                    }
+                    sp_video::Chroma::Separate { .. } => render_planes(planes).rgba(),
+                };
+                pixels.and_then(|pixels| Picture::from_rgba(planes.width, planes.height, pixels))
             }
             sp_video::Lending::Planes(planes) => painter.picture_from_planes(device, queue, &render_planes(planes)),
         };
         copying = began.elapsed();
         picture
     });
-    if left_as_still {
-        static SAID_OF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let feed = frames.feed().unwrap_or(0);
-        if SAID_OF.swap(feed, std::sync::atomic::Ordering::Relaxed) != feed {
-            crate::applog::event(
-                "output",
-                "A video over the slide shows its still from now on: its pictures are read into the display's own \
-                 memory, and the screens no longer show it on their video planes (it plays again when it next starts)",
-            );
-        }
-    }
     held.add(Part::VideoFetch, For::Nothing, fetching.elapsed().saturating_sub(copying));
     if picture.is_some() {
         held.add(Part::VideoCopy, For::Nothing, copying);
@@ -3666,11 +3665,37 @@ struct SetAside {
     still: Option<Picture>,
 }
 
-/// Whether a picture lent as planes for a box on a slide is left out, the box keeping its
-/// still: it lies in the display's own memory (`in_display_memory`) and slides are painted on
-/// the processor (`processor`), whose painter can't draw from there. Planes in ordinary memory,
-/// and any planes where the GPU paints the slides, are turned into a picture as always.
-fn keeps_its_still(in_display_memory: bool, processor: bool) -> bool {
+/// What becomes of the picture kept of a video that left (for the dissolve to the one that
+/// follows) when a frame is told.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// The frame has the same video (or none, as before): what is kept stays as it is.
+    Stays,
+    /// The video leaves and none follows: nothing is kept.
+    LetGo,
+    /// Another video follows: the leaving one's picture is kept.
+    Kept,
+}
+
+/// [`Left`] for a frame with the same video as the one shown (`same_video`) or not, and with a
+/// video or none (`has_video`). The same frame told again before its drawing, as the app does
+/// after an announcement's end, must not let go of the picture just kept: the screens then
+/// faded to the video's still and jumped to its picture.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn left_when_told(same_video: bool, has_video: bool) -> Left {
+    match (same_video, has_video) {
+        (true, _) => Left::Stays,
+        (false, true) => Left::Kept,
+        (false, false) => Left::LetGo,
+    }
+}
+
+/// Whether a picture lent as planes for a box on a slide is turned into pixels on the
+/// processor: it lies in the display's own memory (`in_display_memory`) and slides are painted
+/// on the processor (`processor`), whose painter can't draw from planes. Planes in ordinary
+/// memory, and any planes where the GPU paints the slides, are turned by the GPU as always.
+fn turned_on_processor(in_display_memory: bool, processor: bool) -> bool {
     in_display_memory && processor
 }
 
@@ -3728,6 +3753,18 @@ impl Output {
     fn told_show(&mut self, mut frame: Frame) -> bool {
         let was = self.behind.take();
         let wanted = self.standing_in(&frame);
+        #[cfg(target_os = "linux")]
+        if let (Some(_), None, Some(shown)) = (&was, &wanted, &self.announcement) {
+            let on = |look: &crate::screens::Look| shown.shows_on(look);
+            let road = self.stand_in_road_words(&frame, &on);
+            let whole = shown.video.as_ref().map(|(name, _)| crate::announcements::whole_media(&shown.slide, name));
+            crate::applog::event(
+                "output",
+                &format!(
+                    "The announcement's video is on the displays' video planes no longer: {road}; whole {whole:?}"
+                ),
+            );
+        }
         self.stand_in_waits = wanted.as_ref().is_some_and(|(_, video, _)| !video.has_picture());
         if let Some((name, video, fit)) = wanted.filter(|_| !self.stand_in_waits) {
             let same = was.as_ref().is_some_and(|_| self.frame.video.as_ref().is_some_and(|had| had.same(&video)));
@@ -3829,8 +3866,10 @@ impl Output {
         // (Only when the video changes: the same frame told again before its drawing,
         // as after an announcement's end, would let go of the picture just kept.)
         #[cfg(target_os = "linux")]
-        if !same_video {
-            self.keep_left_video(frame.video.is_some());
+        match left_when_told(same_video, frame.video.is_some()) {
+            Left::Stays => {}
+            Left::LetGo => self.keep_left_video(false),
+            Left::Kept => self.keep_left_video(true),
         }
         if !same_video {
             self.video_picture = None;
@@ -5495,7 +5534,9 @@ impl Output {
         let kind = if stage { crate::screens::Kind::Stage } else { crate::screens::Kind::Audience };
         let shows = crate::screens::shows_backdrop(kind, &self.look_of(id)).is_ok();
         ScreenLayers {
-            backdrop: self.backdrop.clone().filter(|_| shows),
+            // (Not under an announcement's video that stands in for what is behind the slide:
+            // the layer shows black beside a video fitted inside the screen.)
+            backdrop: self.backdrop.clone().filter(|_| shows && self.behind.is_none()),
             waiting: self.waiting.clone().filter(|_| {
                 let window = self.targets.iter().any(|target| target.id == id);
                 let sent_out =
@@ -7595,10 +7636,20 @@ impl Output {
         {
             let _ = self.from_ndi.send(OutputMsg::Redraw);
         }
+        // (Nor where no screen shows the layer.)
+        let shown_somewhere = |shown: &Announcement| {
+            let ids = self.targets.iter().map(|target| target.id);
+            let ids = ids.chain(self.ndi.iter().map(|(id, _)| *id)).chain(self.decklink.iter().map(|(id, _)| *id));
+            ids.into_iter().any(|id| shown.shows_on(&self.look_of(id)))
+        };
         let announcement = self.announcement.as_ref().filter(|_| self.behind.is_none() && !self.stand_in_waits);
+        let announcement = announcement.filter(|shown| shown_somewhere(shown));
         let announcement = announcement.and_then(|shown| shown.video.as_ref());
-        let boxes = self.frame.slide_video.len();
-        for (at, (file, frames)) in self.frame.slide_video.iter().chain(announcement).enumerate() {
+        // (Nor the pictures of the slide's own boxes while the announcement's video stands in:
+        // no screen draws the slide then.)
+        let slide_video = if self.behind.is_some() { &[][..] } else { &self.frame.slide_video[..] };
+        let boxes = slide_video.len();
+        for (at, (file, frames)) in slide_video.iter().chain(announcement).enumerate() {
             if let Some(picture) = box_picture(frames, &mut self.painter, &self.device, &self.queue, &mut self.held) {
                 self.over_moved |= at >= boxes;
                 let showing = Instant::now();
@@ -10721,11 +10772,19 @@ mod tests {
 
     /// A frame with this slide on it, for the tests of what is taken off.
     #[test]
-    fn a_box_keeps_its_still_only_for_planes_in_display_memory_under_a_processor_painter() {
-        assert!(keeps_its_still(true, true));
-        assert!(!keeps_its_still(true, false));
-        assert!(!keeps_its_still(false, true));
-        assert!(!keeps_its_still(false, false));
+    fn the_picture_kept_of_a_video_that_left_goes_only_when_the_video_changes() {
+        assert_eq!(left_when_told(true, true), Left::Stays);
+        assert_eq!(left_when_told(true, false), Left::Stays);
+        assert_eq!(left_when_told(false, true), Left::Kept);
+        assert_eq!(left_when_told(false, false), Left::LetGo);
+    }
+
+    #[test]
+    fn a_box_is_turned_on_the_processor_only_for_planes_in_display_memory_under_its_painter() {
+        assert!(turned_on_processor(true, true));
+        assert!(!turned_on_processor(true, false));
+        assert!(!turned_on_processor(false, true));
+        assert!(!turned_on_processor(false, false));
     }
 
     /// What a frame holds behind its slide is set aside whole for a video that stands in for

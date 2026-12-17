@@ -132,6 +132,59 @@ pub struct YuvPlanes<'a> {
     pub colours: YuvColours,
 }
 
+impl YuvPlanes<'_> {
+    /// The picture as red, green, blue and alpha bytes, worked out on the processor: each
+    /// pixel takes its square's colour as it is (no smoothing between squares), within two of
+    /// 255 of [`YuvColours::rgb`]. `None` when a plane is shorter than its size says. For a
+    /// picture nothing on the GPU can be asked to turn (slides painted on the processor).
+    pub fn rgba(&self) -> Option<Vec<u8>> {
+        let (width, height) = (self.width as usize, self.height as usize);
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        if width == 0 || height == 0 || self.luma_row < width {
+            return None;
+        }
+        let needs = |row: usize, across: usize, rows: usize| (rows - 1) * row + across;
+        if self.luma.len() < needs(self.luma_row, width, height) {
+            return None;
+        }
+        match self.chroma {
+            YuvChroma::Interleaved(bytes) if bytes.len() < needs(self.chroma_row, cw * 2, ch) => return None,
+            YuvChroma::Separate { cb, cr } if cb.len().min(cr.len()) < needs(self.chroma_row, cw, ch) => return None,
+            _ => {}
+        }
+        // Each byte's share of each colour, as whole numbers of 1/65536 of a byte.
+        let rows = self.colours.rows();
+        let table = |of: usize, with_one: bool| -> [[i32; 256]; 3] {
+            let mut table = [[0i32; 256]; 3];
+            for (colour, row) in table.iter_mut().zip(rows) {
+                for (byte, share) in colour.iter_mut().enumerate() {
+                    let one = if with_one { row[3] } else { 0.0 };
+                    *share = ((row[of] * byte as f32 / 255.0 + one) * 255.0 * 65536.0).round() as i32;
+                }
+            }
+            table
+        };
+        let (from_y, from_cb, from_cr) = (table(0, true), table(1, false), table(2, false));
+        let mut pixels = vec![255u8; width * height * 4];
+        for (y, out) in pixels.chunks_exact_mut(width * 4).enumerate() {
+            let luma = &self.luma[y * self.luma_row..][..width];
+            let at = (y / 2) * self.chroma_row;
+            for (x, (pixel, &bright)) in out.as_chunks_mut::<4>().0.iter_mut().zip(luma).enumerate() {
+                let (cb, cr) = match self.chroma {
+                    YuvChroma::Interleaved(bytes) => (bytes[at + (x / 2) * 2], bytes[at + (x / 2) * 2 + 1]),
+                    YuvChroma::Separate { cb, cr } => (cb[at + x / 2], cr[at + x / 2]),
+                };
+                let (bright, cb, cr) = (usize::from(bright), usize::from(cb), usize::from(cr));
+                for colour in 0..3 {
+                    let value = from_y[colour][bright] + from_cb[colour][cb] + from_cr[colour][cr] + 32768;
+                    pixel[colour] = (value >> 16).clamp(0, 255) as u8;
+                }
+            }
+        }
+        Some(pixels)
+    }
+}
+
 /// Cb and Cr bytes in one interleaved plane or two separate planes.
 #[derive(Clone, Copy, Debug)]
 pub enum YuvChroma<'a> {
@@ -413,6 +466,53 @@ mod tests {
             assert_eq!(colours.rgb(235, 128, 128), [255, 255, 255], "{matrix:?} white");
             assert_eq!(colours.rgb(16, 128, 128), [0, 0, 0], "{matrix:?} black");
             assert_eq!(colours.rgb(255, 128, 128), [255, 255, 255], "{matrix:?} above white is held to white");
+        }
+    }
+
+    /// The processor's whole-picture conversion gives each pixel what one pixel's formula
+    /// gives, with either chroma layout, an odd size and rows longer than the picture.
+    #[test]
+    fn planes_turned_on_the_processor_match_the_formula_pixel_by_pixel() {
+        let (width, height, row) = (5usize, 3usize, 8usize);
+        let luma: Vec<u8> = (0..row * height).map(|at| (at * 37 % 256) as u8).collect();
+        let (cw, ch) = (3usize, 2usize);
+        let both: Vec<u8> = (0..row * ch).map(|at| (40 + at * 53 % 180) as u8).collect();
+        let cb: Vec<u8> =
+            (0..ch).flat_map(|y| (0..row / 2).map(move |x| (y, x))).map(|(y, x)| both[y * row + x * 2]).collect();
+        let cr: Vec<u8> =
+            (0..ch).flat_map(|y| (0..row / 2).map(move |x| (y, x))).map(|(y, x)| both[y * row + x * 2 + 1]).collect();
+        for colours in [
+            YuvColours { matrix: YuvMatrix::Bt709, full_range: false },
+            YuvColours { matrix: YuvMatrix::Bt601, full_range: true },
+        ] {
+            let planes = |chroma, chroma_row| YuvPlanes {
+                width: width as u32,
+                height: height as u32,
+                luma: &luma,
+                luma_row: row,
+                chroma,
+                chroma_row,
+                colours,
+            };
+            let interleaved = planes(YuvChroma::Interleaved(&both), row).rgba().unwrap();
+            let separate = planes(YuvChroma::Separate { cb: &cb, cr: &cr }, row / 2).rgba().unwrap();
+            assert_eq!(interleaved, separate);
+            assert_eq!(interleaved.len(), width * height * 4);
+            for y in 0..height {
+                for x in 0..width {
+                    let want = colours.rgb(
+                        luma[y * row + x],
+                        both[(y / 2) * row + (x / 2) * 2],
+                        both[(y / 2) * row + (x / 2) * 2 + 1],
+                    );
+                    let got = &interleaved[(y * width + x) * 4..][..4];
+                    assert!(near([got[0], got[1], got[2]], want, 2), "{colours:?} at {x},{y}: {got:?}, not {want:?}");
+                    assert_eq!(got[3], 255);
+                }
+            }
+            let _ = cw;
+            // A plane shorter than its size says gives nothing.
+            assert!(planes(YuvChroma::Interleaved(&both[..row]), row).rgba().is_none());
         }
     }
 

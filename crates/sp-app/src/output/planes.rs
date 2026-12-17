@@ -827,6 +827,16 @@ impl Output {
     /// behind its slide (`Output::told_show`), on the screens there are now: `shows` says
     /// whether a screen of a look shows the layer. See [`stands_in`] for the rule.
     pub(super) fn may_stand_in(&self, frame: &Frame, shows: &dyn Fn(&crate::screens::Look) -> bool) -> bool {
+        stands_in(&self.stand_in_road(frame, shows))
+    }
+
+    /// What [`stands_in`] is asked for `frame` on the screens there are now, in words for the
+    /// log: said when a video that stood in no longer does.
+    pub(super) fn stand_in_road_words(&self, frame: &Frame, shows: &dyn Fn(&crate::screens::Look) -> bool) -> String {
+        format!("{:?}", self.stand_in_road(frame, shows))
+    }
+
+    fn stand_in_road(&self, frame: &Frame, shows: &dyn Fn(&crate::screens::Look) -> bool) -> StandInRoad {
         let screen = |index: usize| {
             let target = &self.targets[index];
             let id = target.id;
@@ -840,14 +850,25 @@ impl Output {
                 shows_layer: shows(&look),
             }
         };
-        stands_in(StandInRoad {
+        // A screen sent out over NDI or SDI is painted with the video as with any video behind
+        // the slide: it need only show the same layers.
+        let sent = |id: Uuid| {
+            let look = self.look_of(id);
+            StandInScreen {
+                on_planes: true,
+                plain: !self.is_stage(id) && self.key_of(id).is_none() && self.see_through(id).is_none(),
+                shows_media: look.media,
+                shows_layer: shows(&look),
+            }
+        };
+        let sent = self.ndi.iter().map(|(id, _)| *id).chain(self.decklink.iter().map(|(id, _)| *id)).map(sent);
+        StandInRoad {
             rooms: crate::planes::video_rooms().is_some(),
             processor: self.painter.paints_on_processor(),
-            boxes: !frame.slide_video.is_empty() || !frame.ndi.is_empty(),
-            other_outputs: !self.ndi.is_empty() || !self.decklink.is_empty(),
-            backdrop: self.backdrop.is_some(),
-            screens: (0..self.targets.len()).map(screen).collect(),
-        })
+            sources: !frame.ndi.is_empty(),
+            windows: self.targets.len(),
+            screens: (0..self.targets.len()).map(screen).chain(sent).collect(),
+        }
     }
 
     /// True when the video's next picture need go into no texture: every screen is on planes
@@ -1459,7 +1480,7 @@ struct ComesRoad {
 }
 
 /// A screen, as [`stands_in`] is asked about it.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct StandInScreen {
     /// Shown through a display's planes, not a window.
     on_planes: bool,
@@ -1472,17 +1493,16 @@ struct StandInScreen {
 }
 
 /// What [`stands_in`] is asked about.
+#[derive(Debug)]
 struct StandInRoad {
     /// Videos' pictures are read into the display's own memory.
     rooms: bool,
     /// Slides are painted on the processor (where a video in the layer's slide costs most).
     processor: bool,
-    /// The slide shows a video, a page or an NDI source in a box.
-    boxes: bool,
-    /// The screens' pictures also go out over NDI or SDI.
-    other_outputs: bool,
-    /// A Backdrop is set.
-    backdrop: bool,
+    /// The slide shows an NDI source in a box.
+    sources: bool,
+    /// How many of `screens` are displays (the first ones); the rest go out over NDI or SDI.
+    windows: usize,
     screens: Vec<StandInScreen>,
 }
 
@@ -1502,18 +1522,19 @@ fn all_alike(slides: &[bool]) -> bool {
 /// is an ordinary audience screen on a display's planes that shows the layer (which hides the
 /// slide and what is behind it) and the media behind (which the video is drawn as). One screen
 /// that does not show the layer would show the slide and the video behind, which the screens'
-/// one video is then not: all of them keep the painted way. So do screens sent out over NDI or
-/// SDI too, a slide with a video or a page in a box (hidden, but taken picture by picture),
-/// and a Backdrop (which a video fitted inside the screen would show beside it, where the
-/// layer shows black). Screens switched off, a test pattern and the screens' names change
-/// nothing: they are drawn over or in place of a video behind the slide as they always are.
-fn stands_in(road: StandInRoad) -> bool {
+/// one video is then not: all of them keep the painted way. A screen sent out over NDI or
+/// SDI counts as one more screen: it is painted with the video as with any video behind the
+/// slide, when it shows the same layers. A slide with an NDI source in a box keeps the painted
+/// way (its pictures come picture by picture). A slide's videos in boxes do not: nothing takes
+/// their pictures meanwhile, as no screen draws the slide. Nor does a Backdrop, which is left
+/// out under the video (the layer shows black beside a video fitted inside the screen).
+/// Screens switched off, a test pattern and the screens' names change nothing: they are drawn
+/// over or in place of a video behind the slide as they always are.
+fn stands_in(road: &StandInRoad) -> bool {
     road.rooms
         && road.processor
-        && !road.boxes
-        && !road.other_outputs
-        && !road.backdrop
-        && !road.screens.is_empty()
+        && !road.sources
+        && road.windows > 0
         && road
             .screens
             .iter()
@@ -1763,28 +1784,31 @@ mod tests {
         let road = || StandInRoad {
             rooms: true,
             processor: true,
-            boxes: false,
-            other_outputs: false,
-            backdrop: false,
+            sources: false,
+            windows: 2,
             screens: vec![screen(), screen()],
         };
-        assert!(stands_in(road()));
+        assert!(stands_in(&road()));
         // No display memory for videos, slides painted on the GPU.
-        assert!(!stands_in(StandInRoad { rooms: false, ..road() }));
-        assert!(!stands_in(StandInRoad { processor: false, ..road() }));
+        assert!(!stands_in(&StandInRoad { rooms: false, ..road() }));
+        assert!(!stands_in(&StandInRoad { processor: false, ..road() }));
         // Something else is taken or sent picture by picture, or would show beside the video.
-        assert!(!stands_in(StandInRoad { boxes: true, ..road() }));
-        assert!(!stands_in(StandInRoad { other_outputs: true, ..road() }));
-        assert!(!stands_in(StandInRoad { backdrop: true, ..road() }));
+        assert!(!stands_in(&StandInRoad { sources: true, ..road() }));
+        // A screen sent out over NDI or SDI is one more screen: it must show the same layers.
+        let sent = |shows_layer| StandInScreen { shows_layer, ..screen() };
+        assert!(stands_in(&StandInRoad { screens: vec![screen(), screen(), sent(true)], ..road() }));
+        assert!(!stands_in(&StandInRoad { screens: vec![screen(), screen(), sent(false)], ..road() }));
+        // Outputs alone, with no display, have no plane to show it on.
+        assert!(!stands_in(&StandInRoad { windows: 0, screens: vec![sent(true)], ..road() }));
         // No screen at all, and one screen that would show another picture.
-        assert!(!stands_in(StandInRoad { screens: Vec::new(), ..road() }));
+        assert!(!stands_in(&StandInRoad { windows: 0, screens: Vec::new(), ..road() }));
         for other in [
             StandInScreen { on_planes: false, ..screen() },
             StandInScreen { plain: false, ..screen() },
             StandInScreen { shows_media: false, ..screen() },
             StandInScreen { shows_layer: false, ..screen() },
         ] {
-            assert!(!stands_in(StandInRoad { screens: vec![screen(), other], ..road() }));
+            assert!(!stands_in(&StandInRoad { screens: vec![screen(), other], ..road() }));
         }
     }
 
