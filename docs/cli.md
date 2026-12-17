@@ -1673,21 +1673,22 @@ the operator's notices (`notices seen|clear|answer`) among it, and so are the pi
 it sends to the media bin. A program paired with the box counts as the room phone, even one paired
 with editing allowed: it only watches while the main is in control, may prepare once the main has
 gone, as a page signed in with the password may but for what stays with the room's admin (settings,
-a screen's setup and a theme a screen has as its own, deleting what is kept), and never sends `room …` (the reply's `data` has `main_in_control: true`; the phone's Leave This Room then leaves
+a screen's setup and a theme a screen has as its own, its versions among it, deleting what is kept), and never sends `room …` (the reply's `data` has `main_in_control: true`; the phone's Leave This Room then leaves
 without clearing, and the main keeps the screens). The room's admin, `sp` at the box, an AI assistant set up there (`sp mcp`, within Settings › AI assistants' own rules) or a page signed in with the password, always acts:
 a command that changes what the box's own show puts on the screens, or one that puts something
 on them or takes it off (`go`, `next`, `clear`, `media show`, `message show`, `prop show`,
 `announce`, `backdrop`, `audience`, `bible … --show`, `timer start|stop|reset`,
 `video play|pause|restart|seek`, `theme main`, `version use|off`, even the same slide again), puts the box's
 own show back on them, and the main's next change takes them again (its link dropping and coming
-back, or its Let go then Take control, isn't a change). Preparing (a song made, a playlist added to, a timer or a theme made or changed) leaves
+back, or its Let go then Take control, isn't a change, unless the box's own show was changed while
+the main was gone). Preparing (a song made, a playlist added to, a timer or a theme made or changed) leaves
 the main's picture there; `identify`, stage screens, a screen's setup and an admin's `test bars|grid|white` go on over it. When the main quits or lets go, the box keeps its last picture; the first command that
 changes the show at the box (from the room phone, a page or `sp`) puts the box's own show back.
 While the box shows the main's picture, nothing of its own show goes on by itself or is heard.
 As the main's picture comes, the slide's Go to Next is cancelled (so its next slide's actions
 don't run, nor once an admin brings the box's own show back, until a slide is put up again), the
 media playlist stops going round, the video is paused, the announcements go, the box's own web
-pages close, its own test pattern goes off, and the slide's
+pages on the audience side close (its stage layouts' stay open), its own test pattern goes off, and the slide's
 videos and the media layer's live source go quiet until the box's own show is back. Its screens
 go by the main's audience switch, not its own, which is switched on again as the main's picture
 comes, so one left off before the main came doesn't black out the room later. As the main

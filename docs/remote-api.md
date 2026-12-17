@@ -468,8 +468,9 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     `bible language`, `theme main`, `macro startup`, `voxlive look … key=value` (saved to
     VoxLive), `canva divider`; and the screens' setup, every `screen` command (adding, setting a
     display, NDI, DeckLink, format, layers or look, the short `screen SCREEN voxlive on|off`,
-    deleting), and `theme box` and `theme template` on a theme an audience screen draws with as
-    its own (`screen SCREEN theme=…`), as that is the screen's setup. Connecting and
+    deleting), and `theme box`, `theme template` and `version add|remove|rename` on a theme an
+    audience screen draws with as its own (`screen SCREEN theme=…`), as that is the screen's
+    setup. Connecting and
     disconnecting a service, and Remote Control itself (`remote …`, the room's code among it),
     are refused to every page;
   - **deleting what is kept on the box:** `song delete`, `bible remove`, `theme
@@ -496,14 +497,15 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   or reset, the video played, paused, started again or moved, the main theme or a look chosen),
   puts the box's own show back on them until the main's next change (the main's link dropping and
   coming back, or the main letting go and taking control again, isn't a change: the same state
-  sent again doesn't take the screens back);
+  sent again doesn't take the screens back, unless the box's own show was changed while the main
+  was gone);
   preparing leaves the main's picture there, and `identify`, the stage screens and a screen's
   setup go on over it, and so does an admin's test pattern (`test bars|grid|white`). What the room phone left behind doesn't act under the main's picture, nor
   once the admin brings the box's own show back: as the main connects, the audio stops,
   `identify` goes off and the stage screens are switched on; behind its picture the slide's Go to
   Next is cancelled with the actions it had queued, the video paused (FFmpeg taking it over
-  doesn't play it), the announcements gone, the box's own web pages closed and its own test pattern
-  switched off. Once the main has gone, has let go of the room or was
+  doesn't play it), the announcements gone, the box's own web pages on the audience side closed (its stage
+  layouts' stay open) and its own test pattern switched off. Once the main has gone, has let go of the room or was
   disconnected by the admin, the room phone runs the room again. A program paired with the box
   (`buttons`, or `control` with editing allowed) counts as the room phone here: it only watches
   while the main is in control, its files included; once the main has gone, editing allowed
