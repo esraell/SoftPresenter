@@ -740,6 +740,46 @@ fn the_helper_script_takes_everything_as_arguments() {
     assert!(script.contains(r#"requirement="$9""#) && script.contains(r#"-R="$requirement""#));
     // What goes into the result file is escaped; the new copy's version is read from it.
     assert!(script.contains(r#""$(esc "$to")""#) && script.contains("CFBundleShortVersionString"));
+    // Launch Services looks at the new copy before it is opened (macOS 11 fails the first open of
+    // an app replaced at the same place otherwise).
+    let register = script.find("lsregister -f \"$1\"").expect("lsregister");
+    assert!(register < script.find("open_app \"$1\"").unwrap());
+    assert!(script.contains(
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    ));
+}
+
+/// Opened as a Mac app, a test copy's own settings go with it, as `open --env`; nothing else of
+/// the helper's environment does.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_helper_opens_a_test_copy_with_its_own_settings_only() {
+    let root = std::env::temp_dir().join(format!("sp-open-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    // The helper's own open_app, with `open` standing in as a script that lists its arguments.
+    let script = helper_script_mac();
+    let open_app = &script[script.find("open_app() {").unwrap()..];
+    let open_app = &open_app[..open_app.find("\n}\n").unwrap() + 3];
+    let said = root.join("said");
+    let stand_in = format!(
+        "{}\nopen_app /some/SoftPresenter.app\n",
+        open_app.replace("/usr/bin/open \"$@\"", &format!("printf '%s\\n' \"$@\" > '{}'; : ", said.display()))
+    );
+    std::fs::write(root.join("open.sh"), stand_in).unwrap();
+    let status = system_tool("/bin/sh")
+        .arg(root.join("open.sh"))
+        .env("SOFTPRESENTER_DATA", "/tmp/a data folder")
+        .env("SOFTPRESENTER_NDI_FOUND", "")
+        .env("OTHER", "kept out")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let args = std::fs::read_to_string(&said).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(args.windows(2).any(|pair| pair == ["--env", "SOFTPRESENTER_DATA=/tmp/a data folder"]), "{args:?}");
+    assert!(args.windows(2).any(|pair| pair == ["--env", "SOFTPRESENTER_NDI_FOUND="]), "{args:?}");
+    assert!(!args.iter().any(|arg| arg.contains("OTHER")), "{args:?}");
 }
 
 /// The system's own tools start with nothing of the app's environment but a plain PATH, the

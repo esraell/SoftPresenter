@@ -331,11 +331,12 @@ pub fn run() {
                 crate::applog::event("update", &format!("{} is downloaded and checked", job.version));
                 super::report(Fetch::Ready { version: job.version });
                 // Testing aid: SOFTPRESENTER_UPDATES_AGREE (a test copy only) gives the yes
-                // Update When I Quit gives, or with `restart` presses Update and Restart, so a
-                // test on a machine nobody sits at can see a real version go in. Every check
-                // before and after it is the same.
+                // Update When I Quit gives, or with `restart` (or `restart-open`, which has a Mac
+                // copy opened again as a Mac app is) presses Update and Restart, so a test on a
+                // machine nobody sits at can see a real version go in. Every check before and
+                // after it is the same.
                 match crate::testing_aids::var("SOFTPRESENTER_UPDATES_AGREE").as_deref() {
-                    Some("restart") => ask_restart(),
+                    Some("restart" | "restart-open") => ask_restart(),
                     Some(_) => agree(true),
                     None => {}
                 }

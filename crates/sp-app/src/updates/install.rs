@@ -274,12 +274,15 @@ pub fn start_helper(plan: &Plan, folder: &Path, then: Then) -> Result<(), String
         // as itself, with the same environment; any other is opened as a Mac app is.
         let direct =
             std::env::var_os("SOFTPRESENTER_DATA").is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+        // Testing aid: SOFTPRESENTER_UPDATES_AGREE=restart-open has a test copy opened as a Mac
+        // app is, its settings with it, to try that ending.
+        let open_test = crate::testing_aids::var("SOFTPRESENTER_UPDATES_AGREE").as_deref() == Some("restart-open");
         let how = match then {
             Then::Nothing => "none",
-            Then::StartAgain if direct => "direct",
+            Then::StartAgain if direct && !open_test => "direct",
             Then::StartAgain => "open",
         };
-        helper_shell(how == "direct")
+        helper_shell(direct && how != "none")
             .arg(&script)
             .arg(&pid)
             .arg(&plan.zip)
@@ -393,8 +396,22 @@ start() {
     elif [ "$how" = "direct" ]; then
         ("$1/Contents/MacOS/softpresenter" >/dev/null 2>&1 &)
     else
-        /usr/bin/open "$1"
+        # Launch Services looks at the copy first: on macOS 11 the first open of an app put in at
+        # the same place fails ("executable is missing", -10827) until it has.
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$1" >/dev/null 2>&1
+        open_app "$1"
     fi
+}
+# Opens the app as a Mac app is opened. A test copy's own settings go with it (only a test copy's
+# helper has any SOFTPRESENTER_ variables; names are letters, digits and _ only).
+open_app() {
+    target="$1"
+    set --
+    for name in $(/usr/bin/env | /usr/bin/sed -n 's/^\(SOFTPRESENTER_[A-Z0-9_]*\)=.*/\1/p'); do
+        eval "value=\${$name}"
+        set -- "$@" --env "$name=$value"
+    done
+    /usr/bin/open "$@" "$target"
 }
 # Wait for the app to quit (a minute at the most).
 n=0
