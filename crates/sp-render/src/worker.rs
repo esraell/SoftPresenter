@@ -282,7 +282,9 @@ impl Worker {
     /// askings, and those of scenes drawn with a moving picture. Otherwise they stay until
     /// others take their place (`keep`), which, once the screens are still, may be never:
     /// after two videos a Raspberry Pi 4 kept six 1080p pictures of them, 50 MB, with its
-    /// screens clear. What the screens show and the slide painted ahead stay.
+    /// screens clear. What the thread painted for the newest drawings stays, and the slide
+    /// painted ahead. A picture the asker painted itself and kept here (`keep`) was never
+    /// asked for, so it goes: its scene is painted again should it be drawn again.
     pub(crate) fn let_stale_go(&self) {
         let mut state = self.shared.state();
         let newest = state.newest;
@@ -659,6 +661,7 @@ mod tests {
         worker.let_stale_go();
         assert!(worker.finished(key_of_frame(40)).is_none() && worker.finished(key_of_frame(39)).is_none());
         assert!(worker.finished(next_key).is_some(), "the slide painted ahead stays");
+        assert!(worker.finished(shown_key).is_none(), "the asker's own picture was never asked for");
     }
 
     /// With the screens still, what nobody asked for in the newest askings goes.
