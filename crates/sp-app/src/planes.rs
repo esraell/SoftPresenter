@@ -50,8 +50,10 @@ type Found = Arc<Mutex<(Vec<sp_kms::Display>, bool)>>;
 /// How many of the card's buffers videos' pictures are read into: one being read into, two
 /// waiting for the display (`sp_kms::VideoTap`), the one on the display, the one that was
 /// until the display says it has changed, the one the screens' thread took last, and one to
-/// spare.
-const VIDEO_ROOMS: usize = 7;
+/// spare. And three for a second video that plays hidden meanwhile (the one behind the slide
+/// while an announcement's video stands in for it, `Output::told_show`): the one it is read
+/// into, its newest and the one before, which nothing takes.
+const VIDEO_ROOMS: usize = 10;
 
 /// The card's memory for videos' pictures: FFmpeg's bytes are read straight into a buffer a
 /// display then shows as it is, on a plane below the slide's (`output/planes.rs`). Made once,
@@ -88,6 +90,22 @@ pub(crate) fn say_video_road(filling: bool, fitted: bool) -> bool {
     let was_filling = VIDEO_ROAD[0].swap(filling, Ordering::Relaxed);
     let was_fitted = VIDEO_ROAD[1].swap(fitted, Ordering::Relaxed);
     (was_filling, was_fitted) != (filling, fitted)
+}
+
+/// Whether a video that starts alone on the Announcements layer now would be shown on the
+/// displays' video planes, as the screens' thread last saw it (`Output::say_video_road`).
+static ANNOUNCED_ROAD: AtomicBool = AtomicBool::new(false);
+
+/// Says whether a video that starts alone on the Announcements layer now would be shown on the
+/// displays' video planes. True when that is news.
+pub(crate) fn say_announcement_road(onto_planes: bool) -> bool {
+    ANNOUNCED_ROAD.swap(onto_planes, Ordering::Relaxed) != onto_planes
+}
+
+/// Whether a video that starts alone on the Announcements layer now is to be read into the
+/// card's memory: the screens would show it on their displays' video planes.
+pub(crate) fn announcement_onto_planes() -> bool {
+    video_rooms().is_some() && ANNOUNCED_ROAD.load(Ordering::Relaxed)
 }
 
 /// Whether a video fitted so, starting now, is to be read into the card's memory: there is

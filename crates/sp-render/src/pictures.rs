@@ -411,6 +411,12 @@ pub fn is_web_key(name: &str) -> bool {
 
 /// Puts a picture in place of a file's, until it is forgotten: how a video on a slide shows its
 /// newest frame where its still would be.
+/// The picture shown under a name now ([`show_picture`]), if one is: a video's still, or its
+/// newest picture.
+pub fn shown_picture(file: &str) -> Option<Picture> {
+    shown(file)
+}
+
 pub fn show_picture(file: &str, picture: Picture) {
     let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
     if let Ok(mut kept) = timed_lock(kept) {

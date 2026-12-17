@@ -36,9 +36,9 @@ fn announcement_end_action(item: &MediaItem) -> VideoEnd {
 fn announcement_video_player(item: &MediaItem, looping: bool, with_ffmpeg: bool) -> Result<sp_video::Player, String> {
     let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
     if with_ffmpeg {
-        sp_video::Player::open_with_ffmpeg(&item.path, crate::lend_over(), begin)
+        sp_video::Player::open_with_ffmpeg(&item.path, crate::lend_announced(), begin)
     } else {
-        sp_video::Player::open(&item.path, crate::lend_over(), begin)
+        sp_video::Player::open(&item.path, crate::lend_announced(), begin)
     }
 }
 
@@ -241,6 +241,21 @@ pub fn media_slide(file: &str, name: &str, fit: sp_model::ImageFit) -> Slide {
     object.frame = Some(sp_model::WHOLE_SLIDE);
     object.kind = sp_model::ObjectKind::Image { file: file.to_owned(), file_name: None, fit };
     Slide::new(vec![object])
+}
+
+/// How a slide that is [`media_slide`] of `file` fills the screen with it; `None` for any
+/// other slide. Such a slide shows the file alone, on the layer's black.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn whole_media(slide: &Slide, file: &str) -> Option<sp_model::ImageFit> {
+    let [object] = slide.objects.as_slice() else { return None };
+    match &object.kind {
+        sp_model::ObjectKind::Image { file: shown, fit, .. }
+            if shown == file && object.frame == Some(sp_model::WHOLE_SLIDE) =>
+        {
+            Some(*fit)
+        }
+        _ => None,
+    }
 }
 
 /// The name a file's box shows it under on the layer: its path, so a file not read yet is read
@@ -1069,6 +1084,22 @@ mod tests {
         assert_eq!(Slide { template: None, ..shown }, video, "nothing else of it changes");
         let words = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Welcome")]);
         assert_eq!(song_slide(&words, &theme), words);
+    }
+
+    #[test]
+    fn a_slide_of_one_file_filling_the_screen_is_known_as_that_and_no_other_slide_is() {
+        for fit in [sp_model::ImageFit::Fill, sp_model::ImageFit::Fit] {
+            let slide = media_slide("/media/welcome.mp4", "Welcome", fit);
+            assert_eq!(whole_media(&slide, "/media/welcome.mp4"), Some(fit));
+            // Another file's video, a box that is not the whole slide, a second object.
+            assert_eq!(whole_media(&slide, "/media/other.mp4"), None);
+            let mut smaller = slide.clone();
+            smaller.objects[0].frame = None;
+            assert_eq!(whole_media(&smaller, "/media/welcome.mp4"), None);
+            let mut two = slide.clone();
+            two.objects.push(two.objects[0].clone());
+            assert_eq!(whole_media(&two, "/media/welcome.mp4"), None);
+        }
     }
 
     #[test]

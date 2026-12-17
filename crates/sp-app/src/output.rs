@@ -2991,6 +2991,9 @@ struct Output {
     /// from that moment until the dissolve has taken it, or the drawing that follows did not fade.
     #[cfg(target_os = "linux")]
     left: Vec<planes::LeftWhole>,
+    /// On displays' planes: what the frame held behind the slide, while the video on the
+    /// Announcements layer stands in for it (`Output::told_show`). `None` everywhere else.
+    behind: Option<SetAside>,
     fonts: Fonts,
     frame: Frame,
     targets: Vec<Target>,
@@ -3624,6 +3627,208 @@ fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter
     Some(painter)
 }
 
+/// What a frame held behind its slide, set aside while the video on the Announcements layer
+/// stands in for it (`Output::told_show`), and the still that video is shown as until its
+/// first picture comes.
+struct SetAside {
+    video: Option<sp_video::Frames>,
+    media: Option<Picture>,
+    media_fit: sp_model::ImageFit,
+    ndi_media: Option<String>,
+    media_transition: sp_model::Transition,
+    still: Option<Picture>,
+}
+
+impl Output {
+    /// The screens are told what they show (`OutputMsg::Show`). True when it asks for a new
+    /// picture, faded to.
+    ///
+    /// On displays' planes, a video that plays on the Announcements layer alone, filling the
+    /// screen on black, hides everything under the layer on every screen that shows it. Where
+    /// every screen does (`Output::standing_in`), the frame is taken with that video in the
+    /// place of what it holds behind the slide, and the screens draw it as a video behind no
+    /// slide (`content_for`): it goes onto each display's video plane, from its player's own
+    /// thread, as any video behind does, with whatever is over the layer on the slide's plane.
+    /// Before, it was painted into the slide over the video behind, picture by picture: 14 to
+    /// 15 of a 60 fps video's pictures a second on a Raspberry Pi 5 and 4 to 5 on a Pi 4. What
+    /// the frame truly holds is set aside (`SetAside`) and comes back with the next frame told
+    /// once the video stands in no longer; nothing takes the hidden video's pictures meanwhile
+    /// (its player and its sound go on).
+    fn told_show(&mut self, mut frame: Frame) -> bool {
+        let was = self.behind.take();
+        if let Some((name, video, fit)) = self.standing_in(&frame) {
+            let same = was.as_ref().is_some_and(|_| self.frame.video.as_ref().is_some_and(|had| had.same(&video)));
+            let still = if same { was.and_then(|was| was.still) } else { sp_render::shown_picture(&name) };
+            let usual = frame.usual;
+            self.behind = Some(SetAside {
+                video: frame.video.replace(video),
+                media: std::mem::replace(&mut frame.media, still.clone()),
+                media_fit: std::mem::replace(&mut frame.media_fit, fit),
+                ndi_media: frame.ndi_media.take(),
+                media_transition: std::mem::replace(&mut frame.media_transition, usual),
+                still,
+            });
+        }
+        self.take_show(frame)
+    }
+
+    /// The screens are told what the Announcements layer shows (`OutputMsg::Announcement`).
+    /// True when it asks for a new picture, faded to.
+    fn told_announcement(&mut self, announcement: Option<Announcement>) -> bool {
+        let new = self.take_announcement(announcement);
+        self.stand_in_again() || new
+    }
+
+    /// The frame as the screens were last told it: what `told_show` set aside is put back.
+    fn told_frame(&self) -> Frame {
+        let mut frame = self.frame.clone();
+        if let Some(behind) = &self.behind {
+            frame.video = behind.video.clone();
+            frame.media = behind.media.clone();
+            frame.media_fit = behind.media_fit;
+            frame.ndi_media = behind.ndi_media.clone();
+            frame.media_transition = behind.media_transition;
+        }
+        frame
+    }
+
+    /// Takes the frame last told again when the video that stands in for what is behind the
+    /// slide is no longer the one that should (`told_show`): an announcement came or went, or
+    /// the screens changed. True when that asks for a new picture, faded to.
+    fn stand_in_again(&mut self) -> bool {
+        if self.behind.is_none() && self.announcement.as_ref().is_none_or(|shown| shown.video.is_none()) {
+            return false;
+        }
+        let told = self.told_frame();
+        let stands = self.behind.as_ref().and(self.frame.video.as_ref());
+        let same = match (self.standing_in(&told), stands) {
+            (Some((_, wanted, _)), Some(stands)) => wanted.same(stands),
+            (None, None) => true,
+            _ => false,
+        };
+        !same && self.told_show(told)
+    }
+
+    /// The video on the Announcements layer that is painted in the layer's slide, if one
+    /// plays: none while it stands in for the video behind (`told_show`).
+    fn announced_video(&self) -> Option<&(String, sp_video::Frames)> {
+        self.announcement.as_ref().filter(|_| self.behind.is_none())?.video.as_ref()
+    }
+
+    /// The screens are told what they show (`told_show`, which may have put a video that
+    /// stands in into the frame). True when it asks for a new picture, faded to.
+    fn take_show(&mut self, mut frame: Frame) -> bool {
+        let mut new = false;
+        if self.taken_off.leave_off_show(&mut frame) {
+            crate::applog::event("output", LEFT_OFF);
+        }
+        let now = Instant::now();
+        // The next slide's pictures are read meanwhile, so it goes on at once.
+        if let Some(next) = frame.next.as_deref() {
+            let asking = Instant::now();
+            sp_render::read_ahead(next);
+            self.held.since(Part::Locks, For::Nothing, asking);
+        }
+        let going = going_on(&self.frame, &frame);
+        if going.new_slide {
+            // Another slide: a mark left out is said again should it come back.
+            self.end_mark_left_out = None;
+            // (And its pictures are waited for again: see `Output::waited_for`.)
+            (self.waits_wasted, self.no_waiting) = (0, false);
+            // Builds that start with the slide wait for its transition to end.
+            let seconds = if self.cuts_only { 0.0 } else { frame.transition.duration() };
+            self.slide_on = now + Duration::from_secs_f32(seconds);
+            self.step_at = now;
+            new = true;
+            // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
+            self.pretend_panic.iter_mut().for_each(PretendPanic::new_slide);
+        } else if frame.build_step > self.frame.build_step {
+            // A click build is drawn moving on the slide already there, not faded to.
+            self.step_at = now;
+        } else if frame.build_step < self.frame.build_step {
+            // Stepping back shows the builds still done as they were, without moving
+            // them again.
+            self.step_at = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);
+        } else {
+            new = true;
+        }
+        // Another video, or none: its last picture goes, and its still shows until
+        // the new one's first picture comes.
+        let same_video = match (&self.frame.video, &frame.video) {
+            (Some(was), Some(now)) => was.same(now),
+            (None, None) => true,
+            _ => false,
+        };
+        // On a display's planes, what a screen shows with the video that leaves is
+        // kept whole while that video's last picture can still be read: a dissolve
+        // to the video that follows starts from it.
+        #[cfg(target_os = "linux")]
+        self.keep_left_video(!same_video && frame.video.is_some());
+        if !same_video {
+            self.video_picture = None;
+            self.video_texture = None;
+            // The GPU memory's blocks before the new video's first picture, to
+            // set beside them should that picture be held.
+            self.look_at_gpu_memory();
+        }
+        // A video box that stops playing goes back to its still.
+        for (file, _) in &self.frame.slide_video {
+            if !frame.slide_video.iter().any(|(still, _)| still == file) {
+                let forgetting = Instant::now();
+                sp_render::forget_picture(file);
+                self.held.since(Part::Locks, For::Nothing, forgetting);
+            }
+        }
+        for page in pages_to_lend_again(&self.frame.slide_video, &frame.slide_video) {
+            page.lend_again();
+        }
+        // Another slide, its words hidden or shown again, another video or picture
+        // behind it: should the GPU be slow with it, it gets all its tries. The same
+        // picture sent again does not: that would put off for good the telling of
+        // the operator.
+        if going.new_slide || going.words || going.new_media || !same_video {
+            self.round.new_picture();
+        }
+        self.look = going.look;
+        self.frame = frame;
+        new
+    }
+
+    /// The screens are told what the Announcements layer shows (`OutputMsg::Announcement`).
+    /// True when it asks for a new picture, faded to.
+    fn take_announcement(&mut self, mut announcement: Option<Announcement>) -> bool {
+        let mut new = false;
+        if self.taken_off.leave_off_announcement(&mut announcement) {
+            crate::applog::event("output", LEFT_OFF);
+        }
+        // A video that stops playing on the layer goes back to its still (unless a
+        // box on the slide plays the same file).
+        let was = self.announcement.as_ref().and_then(Announcement::video_name).map(str::to_owned);
+        let now = announcement.as_ref().and_then(Announcement::video_name);
+        if let Some(was) = was
+            && now != Some(was.as_str())
+            && !self.frame.slide_video.iter().any(|(file, _)| *file == was)
+        {
+            let forgetting = Instant::now();
+            sp_render::forget_picture(&was);
+            self.held.since(Part::Locks, For::Nothing, forgetting);
+        }
+        let same = match (&self.announcement, &announcement) {
+            (Some(before), Some(after)) => before.same_picture(after),
+            _ => false,
+        };
+        self.announcement = announcement;
+        // A new announcement goes on over what is there by the transition set, and
+        // gets all its tries.
+        if !same {
+            self.round.new_picture();
+            self.look = announcement_look(&self.frame);
+            new = true;
+        }
+        new
+    }
+}
+
 impl Output {
     /// The screens' state as the thread starts: nothing on screen, no window, no source.
     #[allow(clippy::too_many_arguments)]
@@ -3657,6 +3862,7 @@ impl Output {
             over_made: OverMade::default(),
             #[cfg(target_os = "linux")]
             left: Vec::new(),
+            behind: None,
             fonts: Fonts::new(),
             frame: Frame {
                 media: None,
@@ -4030,80 +4236,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
             match msg {
-                OutputMsg::Show(mut frame) => {
-                    if output.taken_off.leave_off_show(&mut frame) {
-                        crate::applog::event("output", LEFT_OFF);
-                    }
-                    let now = Instant::now();
-                    // The next slide's pictures are read meanwhile, so it goes on at once.
-                    if let Some(next) = frame.next.as_deref() {
-                        let asking = Instant::now();
-                        sp_render::read_ahead(next);
-                        output.held.since(Part::Locks, For::Nothing, asking);
-                    }
-                    let going = going_on(&output.frame, &frame);
-                    if going.new_slide {
-                        // Another slide: a mark left out is said again should it come back.
-                        output.end_mark_left_out = None;
-                        // (And its pictures are waited for again: see `Output::waited_for`.)
-                        (output.waits_wasted, output.no_waiting) = (0, false);
-                        // Builds that start with the slide wait for its transition to end.
-                        let seconds = if output.cuts_only { 0.0 } else { frame.transition.duration() };
-                        output.slide_on = now + Duration::from_secs_f32(seconds);
-                        output.step_at = now;
-                        new_picture = true;
-                        // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
-                        output.pretend_panic.iter_mut().for_each(PretendPanic::new_slide);
-                    } else if frame.build_step > output.frame.build_step {
-                        // A click build is drawn moving on the slide already there, not faded to.
-                        output.step_at = now;
-                    } else if frame.build_step < output.frame.build_step {
-                        // Stepping back shows the builds still done as they were, without moving
-                        // them again.
-                        output.step_at = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);
-                    } else {
-                        new_picture = true;
-                    }
-                    // Another video, or none: its last picture goes, and its still shows until
-                    // the new one's first picture comes.
-                    let same_video = match (&output.frame.video, &frame.video) {
-                        (Some(was), Some(now)) => was.same(now),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    // On a display's planes, what a screen shows with the video that leaves is
-                    // kept whole while that video's last picture can still be read: a dissolve
-                    // to the video that follows starts from it.
-                    #[cfg(target_os = "linux")]
-                    output.keep_left_video(!same_video && frame.video.is_some());
-                    if !same_video {
-                        output.video_picture = None;
-                        output.video_texture = None;
-                        // The GPU memory's blocks before the new video's first picture, to
-                        // set beside them should that picture be held.
-                        output.look_at_gpu_memory();
-                    }
-                    // A video box that stops playing goes back to its still.
-                    for (file, _) in &output.frame.slide_video {
-                        if !frame.slide_video.iter().any(|(still, _)| still == file) {
-                            let forgetting = Instant::now();
-                            sp_render::forget_picture(file);
-                            output.held.since(Part::Locks, For::Nothing, forgetting);
-                        }
-                    }
-                    for page in pages_to_lend_again(&output.frame.slide_video, &frame.slide_video) {
-                        page.lend_again();
-                    }
-                    // Another slide, its words hidden or shown again, another video or picture
-                    // behind it: should the GPU be slow with it, it gets all its tries. The same
-                    // picture sent again does not: that would put off for good the telling of
-                    // the operator.
-                    if going.new_slide || going.words || going.new_media || !same_video {
-                        output.round.new_picture();
-                    }
-                    output.look = going.look;
-                    output.frame = frame;
-                }
+                OutputMsg::Show(frame) => new_picture |= output.told_show(frame),
                 OutputMsg::AddSurface { id, name, adapter, surface, format, w, h } => {
                     let setting_up = Instant::now();
                     output.adapter = Some(adapter);
@@ -4151,35 +4284,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.targets.retain(|target| target.id != id);
                     output.held.since(Part::Setup, For::Window(id), letting_go);
                 }
-                OutputMsg::Announcement(mut announcement) => {
-                    if output.taken_off.leave_off_announcement(&mut announcement) {
-                        crate::applog::event("output", LEFT_OFF);
-                    }
-                    // A video that stops playing on the layer goes back to its still (unless a
-                    // box on the slide plays the same file).
-                    let was = output.announcement.as_ref().and_then(Announcement::video_name).map(str::to_owned);
-                    let now = announcement.as_ref().and_then(Announcement::video_name);
-                    if let Some(was) = was
-                        && now != Some(was.as_str())
-                        && !output.frame.slide_video.iter().any(|(file, _)| *file == was)
-                    {
-                        let forgetting = Instant::now();
-                        sp_render::forget_picture(&was);
-                        output.held.since(Part::Locks, For::Nothing, forgetting);
-                    }
-                    let same = match (&output.announcement, &announcement) {
-                        (Some(before), Some(after)) => before.same_picture(after),
-                        _ => false,
-                    };
-                    output.announcement = announcement;
-                    // A new announcement goes on over what is there by the transition set, and
-                    // gets all its tries.
-                    if !same {
-                        output.round.new_picture();
-                        output.look = announcement_look(&output.frame);
-                        new_picture = true;
-                    }
-                }
+                OutputMsg::Announcement(announcement) => new_picture |= output.told_announcement(announcement),
                 OutputMsg::Overlay(mut overlay) => {
                     if output.taken_off.leave_off_overlay(&mut overlay) {
                         crate::applog::event("output", LEFT_OFF);
@@ -4300,6 +4405,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             }
             next = rx.try_recv().ok();
         }
+        // (Screens, their looks or the outputs may have changed whether the announcement's
+        // video stands in for the one behind.)
+        new_picture |= output.stand_in_again();
         // The Screens window says how many are watching each source: it looks again.
         if receivers_changed && let Some(wake) = &output.waker {
             let waking = Instant::now();
@@ -5233,6 +5341,13 @@ impl Output {
         // copyright line goes with its words.
         let slide_shown = slide_shown(&look, frame);
         let over = self.overlay.audience_layer(&look, &values, slide_shown, frame.words_hidden).map(Arc::new);
+        // The announcement's video stands in for what is behind the slide (`told_show`): all
+        // this screen shows under the props and the message is that video on the layer's
+        // black, which is the video behind no slide, drawn with the layer's theme.
+        if let Some(shown) = self.stands_in(frame) {
+            let media = self.video_picture.clone().or_else(|| frame.media.clone());
+            return (media, None, over, shown.theme.clone(), None);
+        }
         // The slide as far as its builds have got, with its linked text filled in; in the
         // version that is on, when this screen's theme has it for the slide's kind; without its
         // words while they are hidden; with the end of a song's mark when it is due. (A stage
@@ -5248,6 +5363,33 @@ impl Output {
             .and_then(|shown| shown.for_screen_using(&look, &mut self.voxlive_free.borrow_mut()))
             .map(|shown| filled_announcement(shown, &self.overlay.timers, values.stage_message, values.clock));
         (media.filter(|_| look.media), slide, over, theme, announcement)
+    }
+
+    /// The announcement whose video stands in for what is behind the slide in this frame
+    /// (`told_show`), if one does: the frame's video is the layer's.
+    fn stands_in(&self, frame: &Frame) -> Option<&Announcement> {
+        let shown = self.announcement.as_ref().filter(|_| self.behind.is_some())?;
+        let (_, video) = shown.video.as_ref()?;
+        frame.video.as_ref().is_some_and(|behind| behind.same(video)).then_some(shown)
+    }
+
+    /// The video on the Announcements layer that stands in for what the frame holds behind its
+    /// slide (`told_show`), if it may: the name its box shows it under, where its pictures come
+    /// from, and how it fills the screen.
+    fn standing_in(&self, frame: &Frame) -> Option<(String, sp_video::Frames, sp_model::ImageFit)> {
+        #[cfg(target_os = "linux")]
+        {
+            let shown = self.announcement.as_ref()?;
+            let (name, video) = shown.video.as_ref()?;
+            let fit = crate::announcements::whole_media(&shown.slide, name)?;
+            let on = |look: &crate::screens::Look| shown.shows_on(look);
+            self.may_stand_in(frame, &on).then(|| (name.clone(), video.clone(), fit))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = frame;
+            None
+        }
     }
 
     fn screen_motion(&self) -> ScreenMotion<'_> {
@@ -5462,7 +5604,7 @@ impl Output {
             && frame.slide_video.is_empty()
             && frame.ndi.is_empty()
             && frame.ndi_media.is_none()
-            && (self.announcement.as_ref().is_none_or(|shown| shown.video.is_none()) || self.over_may_move(id))
+            && (self.announced_video().is_none() || self.over_may_move(id))
             && self.overlay.test_pattern.is_none()
             && self.identify.is_empty()
             && !self.dark.contains(&id)
@@ -7376,7 +7518,8 @@ impl Output {
         }
         // Each video in a box on the slide: its newest picture stands in for the box's still.
         // Announcements uses the same cache, so the operator's painter can draw either too.
-        let announcement = self.announcement.as_ref().and_then(|shown| shown.video.as_ref());
+        let announcement = self.announcement.as_ref().filter(|_| self.behind.is_none());
+        let announcement = announcement.and_then(|shown| shown.video.as_ref());
         let boxes = self.frame.slide_video.len();
         for (at, (file, frames)) in self.frame.slide_video.iter().chain(announcement).enumerate() {
             if let Some(picture) = box_picture(frames, &mut self.painter, &self.device, &self.queue, &mut self.held) {

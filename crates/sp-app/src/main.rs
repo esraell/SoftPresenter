@@ -2771,6 +2771,18 @@ fn lend_over() -> sp_video::Lend {
     lend_over_where(SLIDES_ON_PROCESSOR.get().copied().unwrap_or(false), for_planes)
 }
 
+/// How a video alone on the Announcements layer lends its pictures: as [`lend_over`] says, but
+/// as planes where the screens would show it on their displays' video planes
+/// (`planes::announcement_onto_planes`): it is then read or decoded into the display's memory,
+/// as the video behind the slide is.
+fn lend_announced() -> sp_video::Lend {
+    #[cfg(target_os = "linux")]
+    if planes::announcement_onto_planes() {
+        return sp_video::Lend::Planes;
+    }
+    lend_over()
+}
+
 /// [`lend_over`], for where slides are painted and what the screens are shown through.
 fn lend_over_where(slides_on_processor: bool, for_planes: bool) -> sp_video::Lend {
     if slides_on_processor && for_planes { sp_video::Lend::Rows } else { sp_video::Lend::Planes }
