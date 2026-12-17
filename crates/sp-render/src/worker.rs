@@ -278,6 +278,12 @@ impl Worker {
         }
     }
 
+    /// Nothing moves any more: the finished pictures of scenes drawn with a moving picture go
+    /// now, which otherwise stay until another picture is kept (`keep`).
+    pub(crate) fn let_moving_go(&self) {
+        self.shared.state().kept.retain(|kept| !kept.key.moves);
+    }
+
     /// Asks for a scene, for the drawing waited for now or (`ahead`) for later: true when its
     /// picture is finished already (or it is known not to be paintable here), false when it is
     /// now being painted or waiting to be, in which case `wake` is called when it is finished.
@@ -643,5 +649,10 @@ mod tests {
         }
         assert!(worker.finished(shown_key).is_some(), "the slide on screen is still kept");
         assert!(worker.finished(next_key).is_some(), "and so is the one painted ahead");
+        // The video stops: its last pictures go at once, the slides stay.
+        assert!(worker.finished(key_of_frame(40)).is_some(), "kept while it may be asked for again");
+        worker.let_moving_go();
+        assert!(worker.finished(key_of_frame(40)).is_none() && worker.finished(key_of_frame(39)).is_none());
+        assert!(worker.finished(shown_key).is_some() && worker.finished(next_key).is_some());
     }
 }

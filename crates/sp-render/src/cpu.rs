@@ -13,7 +13,7 @@
 //! with a part left out.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
@@ -117,16 +117,25 @@ impl Default for ProcessorPainter {
 pub(crate) struct Painted {
     /// Premultiplied, red first.
     pixmap: Arc<Pixmap>,
-    /// For a picture painted on clear: each pixel's colour as it is, with how solid it is
+    /// Painted on clear: a texture takes each pixel's colour as it is, with how solid it is
     /// beside it. One painted on black is solid all over, and its premultiplied pixels are
     /// those already.
-    straight: Option<Vec<u8>>,
+    on_clear: bool,
+    /// Those straight pixels, made when first asked for ([`Painted::bytes`]). A screen on a
+    /// display's planes never asks: it shows the premultiplied ones as they are. Made with
+    /// every picture, each one kept for such a screen held its pixels twice (8 MB more for a
+    /// 1080p slide over a video) and took a pass over them that nothing used.
+    straight: OnceLock<Vec<u8>>,
 }
 
 impl Painted {
     /// Rows of four bytes a pixel, red first, straight alpha: what a texture is sent.
     pub(crate) fn bytes(&self) -> &[u8] {
-        self.straight.as_deref().unwrap_or_else(|| self.pixmap.data_as_u8_slice())
+        if self.on_clear {
+            self.straight.get_or_init(|| straight_of(&self.pixmap))
+        } else {
+            self.pixmap.data_as_u8_slice()
+        }
     }
 
     /// The pixels as the processor's painter draws them.
@@ -136,7 +145,7 @@ impl Painted {
 
     /// How many bytes of memory the picture holds.
     pub(crate) fn bytes_held(&self) -> usize {
-        self.pixmap.data_as_u8_slice().len() + self.straight.as_ref().map_or(0, Vec::len)
+        self.pixmap.data_as_u8_slice().len() + self.straight.get().map_or(0, Vec::len)
     }
 }
 
@@ -487,9 +496,8 @@ impl ProcessorPainter {
         context.flush();
         let mut pixmap = Pixmap::new(width, height);
         context.render(&mut pixmap, &mut self.resources);
-        let straight = if see_through {
+        if see_through {
             pixmap.set_may_have_transparency(true);
-            Some(straight_of(&pixmap))
         } else {
             // Painted on black every pixel is solid; the painter's arithmetic in bytes leaves
             // some a step or two short of it.
@@ -497,9 +505,8 @@ impl ProcessorPainter {
                 pixel.a = 255;
             }
             pixmap.set_may_have_transparency(false);
-            None
-        };
-        Ok(Painted { pixmap: Arc::new(pixmap), straight })
+        }
+        Ok(Painted { pixmap: Arc::new(pixmap), on_clear: see_through, straight: OnceLock::new() })
     }
 
     /// The scene's draws in their order, each with its shape and what it is drawn with, read
@@ -1096,6 +1103,24 @@ mod tests {
         drop(scene);
         painter.paint(&Scene::new(), w, h, false, &[]).expect("an empty scene");
         assert_eq!(painter.pictures_kept(), 0);
+    }
+
+    /// A picture painted on clear keeps its pixels once until its straight ones are asked for.
+    #[test]
+    fn a_see_through_pictures_straight_pixels_are_made_only_when_asked_for() {
+        let mut scene = Scene::new();
+        let half_red = Color::from_rgba8(255, 0, 0, 128);
+        scene.fill(Fill::NonZero, Affine::IDENTITY, half_red, None, &Rect::new(0.0, 0.0, 8.0, 8.0));
+        let painted = ProcessorPainter::new().paint_kept(&scene, 16, 8, true, &[]).expect("painted");
+        assert_eq!(painted.bytes_held(), 16 * 8 * 4, "the premultiplied pixels alone");
+        let premultiplied = painted.pixmap().data_as_u8_slice()[..4].to_vec();
+        let straight = painted.bytes()[..4].to_vec();
+        assert!(premultiplied[0] < 140 && straight[0] > 250, "{premultiplied:?} then {straight:?}");
+        assert_eq!(painted.bytes_held(), 2 * 16 * 8 * 4, "both, once asked for");
+        // One painted on black never has a second copy.
+        let solid = ProcessorPainter::new().paint_kept(&scene, 16, 8, false, &[]).expect("painted");
+        let _ = solid.bytes();
+        assert_eq!(solid.bytes_held(), 16 * 8 * 4);
     }
 
     /// Painted on clear, a picture is clear where nothing is drawn, and a half-solid colour

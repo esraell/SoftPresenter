@@ -1238,7 +1238,17 @@ impl Painter {
     /// The GPU lets the memory go once the last picture that used it has left it, and only
     /// when the device is next looked at. So this returns `false` while that is still to come:
     /// call it again in a moment (each call looks at the device), until it returns `true`.
+    ///
+    /// What was kept for what moved goes too, where it otherwise stayed until the next
+    /// painting: the textures and pixels of moving pictures nothing holds any longer (a
+    /// fade's side), and on the processor's painter the finished pictures of scenes drawn
+    /// with one (a slide with a video's picture in it). A Raspberry Pi 4 that had shown two
+    /// videos kept 33 MB of such pictures for as long as its screens stayed clear.
     pub fn rest(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if let Some(worker) = self.processor.as_ref().and_then(|on| on.worker.as_ref()) {
+            worker.let_moving_go();
+        }
+        self.forget_unused_moving_pictures(&Scene::new(), false);
         self.renderer.rest(device, queue)
     }
 
