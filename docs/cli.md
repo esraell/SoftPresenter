@@ -1600,7 +1600,7 @@ in [remote-api.md](remote-api.md).
 | `remote forget ID\|all` | Forgets a device (its id from `remote`), or all, a program paired too: it must sign in, or pair, again, and its open pages close now |
 | `remote disconnect N` | Use the page number listed under Pages connected in `sp remote`. Closes that page's connection and removes it from the connected count before replying. Its device stays remembered (the page built in doesn't reconnect by itself after this) |
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
-| `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
+| `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`); at a SoftPresenter Room box, less what a room phone may not send (settings, the screens' setup, deleting what is kept) |
 | `remote pair --main` | At a SoftPresenter Room box: opens the attach for a main computer, the same code with the **key check**, the first 16 figures of the key's fingerprint in four groups (`3FA2-0B1C-9D4E-77AA`), both typed at the main in `sp room attach` ([Rooms](#rooms)). A box has one main computer: a new attach replaces the one before and closes its link. The main computer is listed among the devices as `(main computer)` (`role` `main`) and is forgotten as any device is. Its token opens `/api/room` only: no page, no command (`--json` adds `check`) |
 | `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a change of where it listens, a new certificate, a new password and Forget All close it too |
 | `remote room open` | Draws the room's code and says the address a phone opens to join the room with it, `https://ADDRESS:PORT/join/CODE` (the computer's address on the network as figures, the port it listens on, and a code of 8 letters and figures written `K7M2-Q9XW`, short enough to type and taken in any case, with or without the hyphen), for a QR code: the phone that opens it while nothing is on the audience screens becomes the **room phone**, which runs the presentation as a page signed in with the password does, but can't change settings (the screens' setup among them), delete what is kept on the box or quit the app ([remote-api.md](remote-api.md#what-room-may-send)). No password is typed on the phone. The code works once; a new one is drawn as a phone joins, and the phone before is forgotten (the last to scan runs the room). After 10 wrong codes a new one is drawn and joining waits 30 seconds. A copy that runs its screens only draws its code itself, and draws none while a phone holds the room (see `remote room status`). Opened again, it draws a new code in place of the one before. The code is in this reply only, never in the log (`--json`: `url`). Refused while Remote Control is off ("Switch Remote Control on first: sp remote on.") or listens on this computer only. Switching Remote Control off, listening on this computer only, a new password and Forget All close the code; a new certificate keeps it, and a new port keeps it with the address changed; quitting the app lets it go |
@@ -1672,25 +1672,29 @@ refused with "The main computer is in control of this room.", looks, themes, sta
 the operator's notices (`notices seen|clear|answer`) among it, and so are the pictures and videos
 it sends to the media bin. A program paired with the box counts as the room phone, even one paired
 with editing allowed: it only watches while the main is in control, may prepare once the main has
-gone, as a page signed in with the password may, and never sends `room …` (the reply's `data` has `main_in_control: true`; the phone's Leave This Room then leaves
+gone, as a page signed in with the password may but for what stays with the room's admin (settings,
+a screen's setup and a theme a screen has as its own, deleting what is kept), and never sends `room …` (the reply's `data` has `main_in_control: true`; the phone's Leave This Room then leaves
 without clearing, and the main keeps the screens). The room's admin, `sp` at the box, an AI assistant set up there (`sp mcp`, within Settings › AI assistants' own rules) or a page signed in with the password, always acts:
 a command that changes what the box's own show puts on the screens, or one that puts something
 on them or takes it off (`go`, `next`, `clear`, `media show`, `message show`, `prop show`,
 `announce`, `backdrop`, `audience`, `bible … --show`, `timer start|stop|reset`,
 `video play|pause|restart|seek`, `theme main`, `version use|off`, even the same slide again), puts the box's
-own show back on them, and the main's next change takes them again. Preparing (a song made, a playlist added to, a timer or a theme made or changed) leaves
-the main's picture there; `identify`, stage screens and a screen's setup go on over it. When the main quits or lets go, the box keeps its last picture; the first command that
+own show back on them, and the main's next change takes them again (its link dropping and coming
+back, or its Let go then Take control, isn't a change). Preparing (a song made, a playlist added to, a timer or a theme made or changed) leaves
+the main's picture there; `identify`, stage screens, a screen's setup and an admin's `test bars|grid|white` go on over it. When the main quits or lets go, the box keeps its last picture; the first command that
 changes the show at the box (from the room phone, a page or `sp`) puts the box's own show back.
 While the box shows the main's picture, nothing of its own show goes on by itself or is heard.
 As the main's picture comes, the slide's Go to Next is cancelled (so its next slide's actions
 don't run, nor once an admin brings the box's own show back, until a slide is put up again), the
-media playlist stops going round, the video is paused, the announcements go, and the slide's
+media playlist stops going round, the video is paused, the announcements go, the box's own web
+pages close, its own test pattern goes off, and the slide's
 videos and the media layer's live source go quiet until the box's own show is back. Its screens
 go by the main's audience switch, not its own, which is switched on again as the main's picture
 comes, so one left off before the main came doesn't black out the room later. As the main
 connects, the audio playing stops, `identify` goes off and the stage screens are switched on; an
 admin may play sound, identify the screens or switch the stage screens off over the main's picture
-as ever. No room code is drawn while the main is connected, nor while the box shows its picture.
+as ever. No room code is drawn while the main is connected, nor while the box shows its picture,
+and no phone joins while the main is connected ("The main computer is in control of this room.").
 
     $ sp remote pair --main           # at the box
     Attaching is open for 2 minutes: at the main computer, type the code 482913 and the key check 3FA2-0B1C-9D4E-77AA. It drives this room's screens, and nothing else.

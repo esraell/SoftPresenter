@@ -218,7 +218,8 @@ works until the device is forgotten.
   new certificate, a new password and Forget All close it too.
 - The program is kept in the **role chosen when the pairing was opened**, never one it asks
   for: **Buttons** (`sp remote pair`, runs the show; [below](#what-buttons-may-send))
-  or **Control** (`sp remote pair --editing`, all a page signed in with the password may do).
+  or **Control** (`sp remote pair --editing`, all a page signed in with the password may do; at
+  a SoftPresenter Room box, less [what a room phone may not send](#what-room-may-send)).
 - A SoftPresenter Room box also opens an attach for a **main computer** (`sp remote pair
   --main`, [cli.md](cli.md#rooms)). That role is for another SoftPresenter only: its token opens
   `/api/room`, the room link, and nothing else (no page, no `/api/ws`, every command refused); any
@@ -418,6 +419,7 @@ code up, so the address the QR code opens spends nothing:
 | `200 {"ok": true}` and `Set-Cookie: __Host-sp_device=<token>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000` (a form: `303` to `/` with the cookie) | The code is right, and nothing is on the audience screens. The phone is remembered as the **room phone**, in the Room role, and the code is spent: a new one is drawn in its place, so the address scanned works no more. The room phone before it is forgotten, and its pages close with [`4409`](#close-codes): the last phone to scan runs the room |
 | `200 {"ok": true}`, no cookie (a form: `303` to `/`) | The request carries a signed-in device's cookie already: nothing is spent and its cookie stays as it is (a Control page stays Control) |
 | `403 {"ok": false, "text": "This code doesn't work. Ask whoever is running the screens for the room's code."}` | A wrong code, one used already, or none drawn: one answer for all. It counts toward the address's waits as a wrong password does |
+| `409 {"ok": false, "text": "The main computer is in control of this room."}` | At a SoftPresenter Room box while its main computer is connected: first of all, so whatever was sent gets this answer, untried and uncounted, and no phone holds the room the moment the main's link drops |
 | `409 {"ok": false, "text": "Someone is running this room now. Its code comes back on the screen when they leave."}` | On a box that runs its screens only, while its room phone holds the room (a page of it is connected, or it was here less than 10 minutes ago). No code is drawn then, so whatever was sent gets this answer: it isn't tried and isn't counted |
 | `409 {"ok": false, "text": "The screens are in use; ask whoever is running them."}` | The code is right, but a slide, media, props, a message or an announcement is on the audience screens (asked of the app at that moment, as its layer keys show it). The code isn't spent, and it isn't counted as wrong. On a box whose room phone has been gone 10 minutes or more, a right code is let in over whatever is showing: the phone before isn't coming back to clear it. With no room phone remembered, the screens must be clear. On a box with no code drawn and the room not held (a moment after a start or a hold's end), any code gets this answer, untried and uncounted |
 | `429 {"ok": false, "text": "Too many wrong tries. Try again in 4 s.", "wait": 4}` and `Retry-After` | The address must wait (as for wrong passwords and pairing codes: the same guard); its code isn't even looked at |
@@ -466,15 +468,19 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     `bible language`, `theme main`, `macro startup`, `voxlive look … key=value` (saved to
     VoxLive), `canva divider`; and the screens' setup, every `screen` command (adding, setting a
     display, NDI, DeckLink, format, layers or look, the short `screen SCREEN voxlive on|off`,
-    deleting). Connecting and disconnecting a service, and Remote Control itself (`remote …`, the
-    room's code among it), are refused to every page;
+    deleting), and `theme box` and `theme template` on a theme an audience screen draws with as
+    its own (`screen SCREEN theme=…`), as that is the screen's setup. Connecting and
+    disconnecting a service, and Remote Control itself (`remote …`, the room's code among it),
+    are refused to every page;
   - **deleting what is kept on the box:** `song delete`, `bible remove`, `theme
     delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`
     (`library tidy`, `songbook remove` and `catalog remove` are refused to every page);
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page;
   - **the box's main computer:** `room main` and the admin's `room main disconnect|connect`.
-    A program paired with the box is refused `room …` too, even with editing allowed.
+    A program paired with the box is refused `room …` too, even with editing allowed; at a
+    SoftPresenter Room box it is refused all of this list, in Control's words, as a room phone is
+    (one with editing allowed could otherwise switch the room's screen off while the main was away).
 - **While a main computer drives the box** (a SoftPresenter Room box attached to one, and its
   link connected), the main is in control: every command of a room phone's but reading is
   refused with "The main computer is in control of this room." (in the app's language),
@@ -488,12 +494,16 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   screens, or one that puts something on them or takes it off (a slide, `clear`, media, a
   message, a prop, an announcement, the backdrop, the audience switch, a timer started, stopped
   or reset, the video played, paused, started again or moved, the main theme or a look chosen),
-  puts the box's own show back on them until the main's next change;
+  puts the box's own show back on them until the main's next change (the main's link dropping and
+  coming back, or the main letting go and taking control again, isn't a change: the same state
+  sent again doesn't take the screens back);
   preparing leaves the main's picture there, and `identify`, the stage screens and a screen's
-  setup go on over it. What the room phone left behind doesn't act under the main's picture, nor
+  setup go on over it, and so does an admin's test pattern (`test bars|grid|white`). What the room phone left behind doesn't act under the main's picture, nor
   once the admin brings the box's own show back: as the main connects, the audio stops,
   `identify` goes off and the stage screens are switched on; behind its picture the slide's Go to
-  Next is cancelled, the video paused and the announcements gone. Once the main has gone, has let go of the room or was
+  Next is cancelled with the actions it had queued, the video paused (FFmpeg taking it over
+  doesn't play it), the announcements gone, the box's own web pages closed and its own test pattern
+  switched off. Once the main has gone, has let go of the room or was
   disconnected by the admin, the room phone runs the room again. A program paired with the box
   (`buttons`, or `control` with editing allowed) counts as the room phone here: it only watches
   while the main is in control, its files included; once the main has gone, editing allowed
