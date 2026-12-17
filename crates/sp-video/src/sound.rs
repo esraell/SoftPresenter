@@ -633,19 +633,25 @@ impl Output {
                 let (channels, rate) = (stream.config().channel_count(), stream.config().sample_rate());
                 let (mixer, mixed) = rodio::mixer::mixer(channels, rate);
                 let speakers_silent = std::env::var_os("SOFTPRESENTER_QUIET").is_some();
-                let tap = Kept {
-                    tap: Arc::new(Mutex::new(Tap::new(mixed, channels, rate, speakers_silent))),
-                    channels,
-                    rate,
-                };
+                let tap = Kept::new(Tap::new(mixed, channels, rate, speakers_silent), channels, rate);
                 stream.mixer().add(tap.clone());
                 if tell.send(Ok((mixer, rate))).is_err() {
                     return;
                 }
                 keep(stream, &held, &broken, || {
                     let stream = open_watched(&broken)?;
+                    let opened = (stream.config().channel_count(), stream.config().sample_rate());
+                    if opened != (channels, rate) {
+                        let (now_channels, now_rate) = opened;
+                        eprintln!(
+                            "The sound output was opened again at {now_rate} Hz with {now_channels} channels, not \
+                             {rate} Hz with {channels}: what plays is converted"
+                        );
+                    }
+                    // What the room missed meanwhile is let go first (see `Kept::catch_up`).
+                    let missed = tap.catch_up();
                     stream.mixer().add(tap.clone());
-                    Ok(stream)
+                    Ok((stream, missed))
                 });
             })
             .map_err(|problem| format!("could not start the sound output's thread: {problem}"))?;
@@ -692,9 +698,9 @@ struct Told {
     times: u32,
 }
 
-/// Told of this many errors between two looks, an output is broken: its thread tells of the
-/// same one without end. Fewer are errors it went on from by itself (a write the card took
-/// only part of), and the output is left as it is.
+/// Told of this many errors while they kept coming, look after look, an output is broken: its
+/// thread tells of the same one without end. Fewer, followed by a look with none, are errors it
+/// went on from by itself (a write the card took only part of), and the output is left as it is.
 #[cfg(any(target_os = "linux", test))]
 const BROKEN_TOLD: u32 = 3;
 
@@ -702,9 +708,25 @@ const BROKEN_TOLD: u32 = 3;
 #[cfg(any(target_os = "linux", test))]
 const KEEPER_LOOKS: Duration = Duration::from_millis(100);
 
-/// The least time between two openings of an output that keeps breaking.
+/// The least time from one opening of an output that broke to the next.
 #[cfg(any(target_os = "linux", test))]
 const OPENED_AGAIN_APART: Duration = Duration::from_secs(1);
+
+/// The most time from one opening of an output that broke to the next, for one that can't be
+/// opened (see [`wait_after`]).
+#[cfg(any(target_os = "linux", test))]
+const OPENED_AGAIN_MOST: Duration = Duration::from_secs(30);
+
+/// A line of one kind about an output (an error the sound library went on from, the output
+/// opened again) is written out at most once in this long.
+#[cfg(any(target_os = "linux", test))]
+const SAID_APART: Duration = Duration::from_secs(60);
+
+/// The most of what a broken output missed that is let go when it is opened again (see
+/// [`Kept::catch_up`]): longer gaps (an output that couldn't be opened for a while) are not
+/// worth the processor it takes to run every source through all of it.
+#[cfg(any(target_os = "linux", test))]
+const CATCH_UP_MOST: Duration = Duration::from_secs(60);
 
 /// How long the sound library's thread is made to rest each time it tells of an error: it
 /// may tell of the same one without end, as fast as it can, until the output is opened again.
@@ -744,12 +766,24 @@ fn open_watched(broken: &Broken) -> Result<rodio::OutputStream, String> {
 
 /// Keeps an output's stream open until the output is let go (`held` loses its other end),
 /// and opens it again when its thread told of an error: the stream it has is closed first,
-/// a sound card being open to one at a time, and what played goes on through the new one.
-/// One that cannot be opened is tried again, a second apart. Gives how many times it opened
-/// one.
+/// a sound card being open to one at a time, and what played goes on through the new one
+/// (`open` gives it, and how long the sound had stopped). One that cannot be opened is tried
+/// again less and less often ([`wait_after`]). Gives how many times it opened one.
 #[cfg(any(target_os = "linux", test))]
-fn keep<S>(stream: S, held: &Receiver<()>, broken: &Broken, mut open: impl FnMut() -> Result<S, String>) -> u32 {
-    let (mut stream, mut opened, mut last, mut said) = (Some(stream), 0, None::<Instant>, false);
+fn keep<S>(
+    stream: S,
+    held: &Receiver<()>,
+    broken: &Broken,
+    mut open: impl FnMut() -> Result<(S, Duration), String>,
+) -> u32 {
+    let (mut stream, mut opened, mut said) = (Some(stream), 0, false);
+    // Errors told by the look before, short of a broken output yet, and when one it went on
+    // from was last written out.
+    let (mut seen, mut went_on_said) = (0, None::<Instant>);
+    // Openings that worked since the last written out, and when that was.
+    let (mut unsaid, mut opened_said) = (0, None::<Instant>);
+    // When it may be opened again, and the wait after the opening before.
+    let (mut next, mut apart) = (Instant::now(), OPENED_AGAIN_APART);
     loop {
         if let Err(RecvTimeoutError::Disconnected) = held.recv_timeout(KEEPER_LOOKS) {
             return opened;
@@ -757,57 +791,171 @@ fn keep<S>(stream: S, held: &Receiver<()>, broken: &Broken, mut open: impl FnMut
         let told = || broken.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let times = told().times;
         if stream.is_some() && times < BROKEN_TOLD {
-            if let Some(what) = std::mem::take(&mut *told()).first {
+            // Still coming, they are counted on: a thread telling of the same one without end,
+            // held up itself, may tell of fewer than that in one look.
+            if times > seen {
+                seen = times;
+                continue;
+            }
+            seen = 0;
+            let what = std::mem::take(&mut *told()).first;
+            if let Some(what) = what
+                && went_on_said.is_none_or(|said| said.elapsed() >= SAID_APART)
+            {
+                went_on_said = Some(Instant::now());
                 eprintln!("The sound output told of an error and went on: {what}");
             }
             continue;
         }
-        if last.is_some_and(|last| last.elapsed() < OPENED_AGAIN_APART) {
+        if Instant::now() < next {
             continue;
         }
         // Closed first, which ends its thread: nothing more is told of it after this.
         drop(stream.take());
         let why = std::mem::take(&mut *told()).first;
-        last = Some(Instant::now());
-        match open() {
-            Ok(new) => {
+        seen = 0;
+        let worked = match open() {
+            Ok((new, missed)) => {
                 stream = Some(new);
                 opened += 1;
                 said = false;
-                let why = why.unwrap_or_else(|| "it could not be opened before".to_owned());
-                eprintln!("The sound output stopped working and was opened again ({why})");
+                if opened_said.is_none_or(|at| at.elapsed() >= SAID_APART) {
+                    let why = why.unwrap_or_else(|| "it could not be opened before".to_owned());
+                    let missed = missed.as_millis();
+                    let more = match unsaid {
+                        0 => String::new(),
+                        more => format!("; {more} times more since the last line"),
+                    };
+                    eprintln!(
+                        "The sound output stopped working and was opened again, {missed} ms after it stopped \
+                         ({why}){more}"
+                    );
+                    (unsaid, opened_said) = (0, Some(Instant::now()));
+                } else {
+                    unsaid += 1;
+                }
+                true
             }
-            Err(problem) if !said => {
-                said = true;
-                let why = why.unwrap_or_default();
-                eprintln!("The sound output stopped working ({why}) and could not be opened again yet: {problem}");
+            Err(problem) => {
+                if !said {
+                    said = true;
+                    let why = why.unwrap_or_default();
+                    eprintln!("The sound output stopped working ({why}) and could not be opened again yet: {problem}");
+                }
+                false
             }
-            Err(_) => {}
-        }
+        };
+        // Counted from the end of this opening, however long it took (every output tried in turn).
+        apart = wait_after(apart, worked);
+        next = Instant::now() + apart;
     }
+}
+
+/// The wait from one opening of a broken output to the next, given the wait `before` this
+/// one and whether this one `worked`. [`OPENED_AGAIN_APART`] after one that worked, so an
+/// output that plays but breaks often has its sound back within a second each time; twice the
+/// wait before, up to [`OPENED_AGAIN_MOST`], after one that failed, so an output that can't be
+/// opened doesn't keep a processor busy (each opening can try every output in turn).
+#[cfg(any(target_os = "linux", test))]
+fn wait_after(before: Duration, worked: bool) -> Duration {
+    if worked { OPENED_AGAIN_APART } else { (before * 2).min(OPENED_AGAIN_MOST) }
 }
 
 /// An output's [`Tap`] on Linux, where it outlives the stream it plays into: the stream
 /// opened after one that broke plays the same tap on. One stream at a time has it, so its
 /// lock is never waited for on the sound card's thread.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 #[derive(Clone)]
 struct Kept {
-    tap: Arc<Mutex<Tap>>,
+    played: Arc<Mutex<Played>>,
     channels: u16,
     rate: u32,
 }
 
-#[cfg(target_os = "linux")]
+/// A [`Kept`] tap, and when a stream last took the first sample of one of its chunks.
+#[cfg(any(target_os = "linux", test))]
+struct Played {
+    tap: Tap,
+    taken: Instant,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Kept {
+    fn new(tap: Tap, channels: u16, rate: u32) -> Kept {
+        Kept { played: Arc::new(Mutex::new(Played { tap, taken: Instant::now() })), channels, rate }
+    }
+
+    /// Lets go, unheard, of what the room would have heard since a stream last took from the
+    /// tap: the stream broke, and the next was being opened. What plays then goes on from
+    /// where it would have been, as a video's pictures did meanwhile by the computer's clock,
+    /// so the video's sound is with them again and not behind them for the rest of its run.
+    /// The samples go nowhere: not to the mix for the screens either, whose next chunk starts
+    /// afresh. Called while no stream plays the tap. Gives how long the sound had stopped.
+    fn catch_up(&self) -> Duration {
+        let mut played = self.played.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let missed = played.taken.elapsed();
+        let samples = missed_samples(missed, self.rate, self.channels);
+        while_catching_up(|| {
+            for _ in 0..samples {
+                played.tap.mixed.next();
+            }
+        });
+        played.tap.at = 0;
+        played.taken = Instant::now();
+        missed
+    }
+}
+
+/// How many samples of `channels` channels at `rate` a second a broken output's stream missed
+/// in `missed`, up to [`CATCH_UP_MOST`]: whole frames, so no channel takes another's place.
+#[cfg(any(target_os = "linux", test))]
+fn missed_samples(missed: Duration, rate: u32, channels: u16) -> u64 {
+    (missed.min(CATCH_UP_MOST).as_secs_f64() * f64::from(rate)) as u64 * u64::from(channels)
+}
+
+#[cfg(any(target_os = "linux", test))]
+thread_local! {
+    /// True on a thread while it lets go of what a broken output missed ([`Kept::catch_up`]).
+    static CATCHING_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `catch_up` with [`catching_up`] true on this thread.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn while_catching_up<T>(catch_up: impl FnOnce() -> T) -> T {
+    CATCHING_UP.set(true);
+    let done = catch_up();
+    CATCHING_UP.set(false);
+    done
+}
+
+/// Whether this thread is letting go of what a broken sound output missed, on Linux
+/// ([`Kept::catch_up`]). A video's sound that hasn't begun doesn't begin then, nor its clock
+/// with it: it begins with the stream that plays on, or its beginning would be let go too.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn catching_up() -> bool {
+    CATCHING_UP.get()
+}
+
+/// Never: an output is opened again only on Linux.
+#[cfg(not(any(target_os = "linux", test)))]
+pub(crate) fn catching_up() -> bool {
+    false
+}
+
+#[cfg(any(target_os = "linux", test))]
 impl Iterator for Kept {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        self.tap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next()
+        let mut played = self.played.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if played.tap.at == 0 {
+            played.taken = Instant::now();
+        }
+        played.tap.next()
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 impl rodio::Source for Kept {
     fn current_span_len(&self) -> Option<usize> {
         None
@@ -919,7 +1067,8 @@ mod tests {
     use super::*;
 
     /// The sound thread's endless error on Linux: the output that told of one is closed and
-    /// opened again, once, and its keeper ends when the output is let go.
+    /// opened again, not again within a second however soon it breaks again, and its keeper
+    /// ends when the output is let go.
     #[test]
     fn a_sound_output_that_broke_is_closed_and_opened_again() {
         struct Stream(Arc<Mutex<Vec<&'static str>>>);
@@ -929,23 +1078,28 @@ mod tests {
             }
         }
         let seen = Arc::new(Mutex::new(Vec::new()));
+        let openings = Arc::new(Mutex::new(Vec::new()));
         let broken = Broken::default();
         let (hold, held) = std::sync::mpsc::sync_channel::<()>(0);
         let keeper = std::thread::spawn({
-            let (seen, broken) = (seen.clone(), broken.clone());
+            let (seen, openings, broken) = (seen.clone(), openings.clone(), broken.clone());
             move || {
                 keep(Stream(seen.clone()), &held, &broken, || {
                     seen.lock().unwrap().push("opened");
-                    Ok(Stream(seen.clone()))
+                    openings.lock().unwrap().push(Instant::now());
+                    Ok((Stream(seen.clone()), Duration::ZERO))
                 })
             }
         });
         // Nothing told: nothing is opened.
         std::thread::sleep(KEEPER_LOOKS * 3);
         assert!(seen.lock().unwrap().is_empty());
-        // Told of one error, which it went on from: left as it is.
+        // Told of one error, which it went on from: left as it is, once a look has told of no more.
         *broken.lock().unwrap() = Told { first: Some("a short write".to_owned()), times: 1 };
-        std::thread::sleep(KEEPER_LOOKS * 3);
+        let asked = Instant::now();
+        while broken.lock().unwrap().times > 0 && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(seen.lock().unwrap().is_empty() && broken.lock().unwrap().times == 0);
         // Told of an error over and over, as the library's thread does.
         *broken.lock().unwrap() = Told { first: Some("poll said no".to_owned()), times: 5 };
@@ -955,13 +1109,83 @@ mod tests {
         }
         assert_eq!(*seen.lock().unwrap(), ["closed", "opened"], "the old one closed before the new is opened");
         assert!(broken.lock().unwrap().first.is_none(), "what was told is taken");
-        // One that breaks again at once is not opened again at once.
+        // One that breaks again at once is opened again, but not before a second has passed.
         *broken.lock().unwrap() = Told { first: Some("again".to_owned()), times: 5 };
-        std::thread::sleep(KEEPER_LOOKS * 3);
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        let asked = Instant::now();
+        while openings.lock().unwrap().len() < 2 && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let openings = openings.lock().unwrap().clone();
+        assert_eq!(openings.len(), 2, "opened again");
+        assert!(openings[1] - openings[0] >= OPENED_AGAIN_APART, "{:?} apart", openings[1] - openings[0]);
         drop(hold);
-        assert_eq!(keeper.join().unwrap(), 1);
+        assert_eq!(keeper.join().unwrap(), 2);
         assert_eq!(seen.lock().unwrap().last(), Some(&"closed"), "let go, the stream is closed");
+    }
+
+    /// An output that can't be opened again is tried less and less often, up to half a minute
+    /// apart; one that opened is tried again a second after it breaks, however often it does.
+    #[test]
+    fn a_sound_output_that_cannot_be_opened_is_tried_less_and_less_often() {
+        let second = Duration::from_secs(1);
+        assert_eq!(wait_after(second, false), second * 2, "failed");
+        assert_eq!(wait_after(second * 2, false), second * 4, "failed again");
+        assert_eq!(wait_after(second * 20, false), OPENED_AGAIN_MOST, "never longer than that");
+        assert_eq!(wait_after(OPENED_AGAIN_MOST, true), OPENED_AGAIN_APART, "opened: back to a second");
+        assert_eq!(wait_after(OPENED_AGAIN_APART, true), OPENED_AGAIN_APART, "and so each time it breaks");
+    }
+
+    /// What a broken output's stream missed is let go before the next stream plays on, so a
+    /// source in it is where it would have been had the sound not stopped (a video's sound
+    /// with its pictures). Whole frames only, and only so much of a long gap.
+    #[test]
+    fn what_a_broken_output_missed_is_let_go_so_its_sound_keeps_its_place() {
+        struct Counting(Arc<AtomicU64>);
+        impl Iterator for Counting {
+            type Item = f32;
+            fn next(&mut self) -> Option<f32> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some(0.5)
+            }
+        }
+        impl rodio::Source for Counting {
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> rodio::ChannelCount {
+                2
+            }
+            fn sample_rate(&self) -> rodio::SampleRate {
+                RATE
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
+        }
+        let (mixer, mixed) = rodio::mixer::mixer(2, RATE);
+        let taken = Arc::new(AtomicU64::new(0));
+        mixer.add(Counting(taken.clone()));
+        let kept = Kept::new(Tap::new(mixed, 2, RATE, true), 2, RATE);
+        let mut playing = kept.clone();
+        for _ in 0..1000 {
+            playing.next();
+        }
+        drop(playing);
+        let before = taken.load(Ordering::Relaxed);
+        let stopped = Duration::from_millis(300);
+        {
+            let mut played = kept.played.lock().unwrap();
+            played.taken = played.taken.checked_sub(stopped).expect("the clock goes back that far");
+        }
+        let missed = kept.catch_up();
+        let let_go = taken.load(Ordering::Relaxed) - before;
+        assert!(missed >= stopped, "{missed:?}");
+        let expected = missed_samples(missed, RATE, 2);
+        assert!(let_go.abs_diff(expected) <= 8, "{let_go} let go, {expected} missed in {missed:?}");
+        assert!(!catching_up(), "only while letting go");
+        assert_eq!(kept.played.lock().unwrap().tap.at, 0, "the next chunk for the mix starts afresh");
+        assert_eq!(missed_samples(Duration::from_millis(250), 44_100, 2), 22_050, "whole frames");
+        assert_eq!(missed_samples(CATCH_UP_MOST * 3, 48_000, 1), missed_samples(CATCH_UP_MOST, 48_000, 1));
     }
 
     fn gain(of: f32) -> Arc<AtomicU32> {

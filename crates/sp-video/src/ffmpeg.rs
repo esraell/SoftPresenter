@@ -1683,7 +1683,8 @@ fn sound_may_start(picture_out: bool, waited: Duration) -> bool {
 }
 
 /// What the sound output plays: the decoded sound, as it comes. It plays silence and takes
-/// nothing until the run's first picture is out (see [`sound_may_start`]), then starts the clock
+/// nothing until the run's first picture is out (see [`sound_may_start`]), nor while a broken
+/// output's gap is let go (see [`crate::sound::catching_up`]), then starts the clock
 /// with its first sample, and plays silence for a moment if FFmpeg falls behind. That silence
 /// is made up for: as much of the sound that comes after it is skipped, so the sound is where
 /// the clock is again, with the pictures (before, it stayed behind them by that much until
@@ -1793,7 +1794,9 @@ impl Iterator for SoundSource {
         if self.sound.stop.load(Ordering::Relaxed) {
             return None;
         }
-        if self.sound.paused.load(Ordering::Relaxed) || (!self.started && !self.sound.may_start()) {
+        if self.sound.paused.load(Ordering::Relaxed)
+            || (!self.started && (!self.sound.may_start() || crate::sound::catching_up()))
+        {
             self.right = Some(0.0);
             return Some(0.0);
         }
@@ -5659,6 +5662,29 @@ mod tests {
         let (mut waited, sound) = source(long_ago);
         assert_eq!(waited.next(), Some(0.25), "no picture, but the wait is over");
         assert!(sound.clock.elapsed().is_some());
+    }
+
+    /// A run's sound that hasn't begun doesn't begin while what a broken sound output missed
+    /// is let go (Linux, `sound::catching_up`): that is let go unheard, and the run's first
+    /// sample and its clock would go with it. It begins with the stream that plays on; a run
+    /// already playing is taken on through the gap, as its pictures were.
+    #[test]
+    fn a_runs_sound_does_not_begin_while_a_broken_outputs_gap_is_let_go() {
+        let sound =
+            Arc::new(Sound::new(48_000, Arc::default(), Arc::default(), Instant::now(), Arc::default(), false, 1.0));
+        sound.waiting.lock().unwrap().extend([0.25, -0.25, 0.5, -0.5]);
+        sound.picture_out.store(true, Ordering::Release);
+        let mut source = SoundSource::new(sound.clone());
+        crate::sound::while_catching_up(|| {
+            for _ in 0..100 {
+                assert_eq!(source.next(), Some(0.0));
+            }
+        });
+        assert_eq!(sound.clock.elapsed(), None, "no clock yet");
+        assert_eq!(source.next(), Some(0.25), "the first decoded is the first played after it");
+        assert!(sound.clock.elapsed().is_some());
+        let taken = crate::sound::while_catching_up(|| [source.next(), source.next(), source.next()]);
+        assert_eq!(taken, [Some(-0.25), Some(0.5), Some(-0.5)], "begun, it is taken on");
     }
 
     /// Silence played after the start because FFmpeg's sound hadn't come is made up for: as
