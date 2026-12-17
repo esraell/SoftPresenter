@@ -1870,7 +1870,8 @@ mod tests {
     /// The video behind the slide comes from FFmpeg as planes, and the colours the GPU makes of
     /// them are the ones FFmpeg itself made of the same video as RGBA, as it was asked before
     /// (so nothing shifts colour): for video named BT.709 or BT.601, video naming nothing (taken
-    /// as BT.601 and limited range, at HD size too), and full range; and for an H.264 video
+    /// as limited range, BT.709 from 720 lines up and BT.601 below, [`Matrix::unnamed`]), and
+    /// full range; and for an H.264 video
     /// (where FFmpeg has an H.264 encoder to make one), which the graphics chip decodes, so
     /// that FFmpeg's RGBA is made from the chip's planes rather than its own decoder's. Two videos FFmpeg must
     /// scale for RGBA (an odd size, which planes keep, and one larger than the screens, which
@@ -1887,7 +1888,7 @@ mod tests {
         let limited = |matrix| Colours { matrix, full_range: false };
         let lossless: &[&str] = &["-c:v", "ffv1"];
         let h264: &[&str] = &["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12"];
-        let clips: [(&str, &str, &[&str], Colours); 7] = [
+        let clips: [(&str, &str, &[&str], Colours); 8] = [
             ("bt709", "testsrc2=s=1280x720", &["-colorspace", "bt709", "-color_range", "tv"], limited(Matrix::Bt709)),
             (
                 "bt601",
@@ -1895,7 +1896,8 @@ mod tests {
                 &["-colorspace", "smpte170m", "-color_range", "tv"],
                 limited(Matrix::Bt601),
             ),
-            ("named-nothing", "testsrc2=s=1280x720", &[], limited(Matrix::Bt601)),
+            ("named-nothing", "testsrc2=s=1280x720", &[], limited(Matrix::Bt709)),
+            ("named-nothing-sd", "testsrc2=s=720x480", &[], limited(Matrix::Bt601)),
             (
                 "full",
                 "testsrc2=s=640x360",
