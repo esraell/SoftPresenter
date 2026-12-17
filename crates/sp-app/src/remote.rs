@@ -1966,9 +1966,10 @@ impl crate::App {
                 let asker = crate::room::follow::Asker::of_device(caller.role, caller.paired);
                 let main_drives =
                     crate::room::follow::refused_while_main_drives(asker, &args, self.room_main_in_control());
+                let room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
                 match policy::refusal(caller.role, &args)
                     .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
-                    .or_else(|| crate::room::follow::refused_to_a_paired_program(caller.paired, &args))
+                    .or_else(|| crate::room::follow::refused_to_a_paired_program(caller.paired, room_box, &args))
                 {
                     Some(refused) => {
                         let _ = reply.send(Reply::failed(refused));

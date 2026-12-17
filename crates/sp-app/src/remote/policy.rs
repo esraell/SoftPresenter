@@ -395,7 +395,7 @@ fn room_refused(command: &str) -> String {
 /// updating the app aren't on it, as Control refuses them already (the menu bar's items, `update`),
 /// and so are Remote Control itself (`remote`, the room's code among it) and connecting or
 /// disconnecting a service.
-fn room_refuses(args: &[String]) -> Option<usize> {
+pub(crate) fn room_refuses(args: &[String]) -> Option<usize> {
     let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
     match (word(0).as_str(), word(1).as_str()) {
         // Settings: the choices kept between runs; the language the operator reads the Bible page

@@ -11562,6 +11562,16 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     // The program paired with editing allowed prepares now, as the admin's page may.
     let prepared = page.command(&mut program, 60, &["playlist", "new", "Program Sunday"]);
     assert_eq!(prepared["ok"], true, "{prepared}");
+    // But the screens' setup stays the admin's, as it does for a room phone: the program can't
+    // switch the room's screen off, nor delete it, while the main is away.
+    for (id, args) in
+        [(61, &["screen", "set", "Room TV", "output=off"][..]), (62, &["screen", "delete", "Room TV", "--yes"])]
+    {
+        let refused = page.command(&mut program, id, args);
+        assert_eq!(refused["ok"], false, "the program set up the room's screens: {args:?} {refused}");
+    }
+    assert_ne!(room_tv(&boxed), SWITCHED_OFF, "the program switched the room's screen off{}", run.context());
+    assert!(!room_tv(&boxed).is_empty(), "the program deleted the room's screen{}", run.context());
     // It doesn't take the room back by itself, even started again.
     main.quit().assert_clean(&run);
     let main = run.start(&[]);

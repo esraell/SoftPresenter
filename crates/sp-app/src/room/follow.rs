@@ -364,11 +364,25 @@ pub fn upload_refused_while_main_drives(asker: Asker, main_connected: bool) -> b
 }
 
 /// A program paired with the box is never the room's admin, even one paired with editing allowed
-/// (Control): the room link (`room …`, the admin's `room main disconnect` among it) isn't its. Said
-/// in the words a page gets for a command it can't use. `None` when it may.
-pub fn refused_to_a_paired_program(paired: bool, args: &[String]) -> Option<String> {
+/// (Control): the room link (`room …`, the admin's `room main disconnect` among it) isn't its; and
+/// at a Room box (`room_box`) neither is what stays with the admin there, as a room phone may not
+/// send it (`policy::room_refuses`: settings, the screens' setup, deleting what is kept). One
+/// with editing allowed could otherwise switch the room's screen off while the main was away,
+/// and the screen stayed off when the main came back. Said in the words a page gets for a command
+/// it can't use. `None` when it may.
+pub fn refused_to_a_paired_program(paired: bool, room_box: bool, args: &[String]) -> Option<String> {
+    if !paired {
+        return None;
+    }
     let first = args.first().map(|word| word.to_lowercase()).unwrap_or_default();
-    (paired && first == "room").then(|| crate::remote::policy::refused_command(&args[0]))
+    let words = if first == "room" {
+        Some(1)
+    } else if room_box {
+        crate::remote::policy::room_refuses(args)
+    } else {
+        None
+    };
+    words.map(|words| crate::remote::policy::refused_command(&args[..words.min(args.len())].join(" ")))
 }
 
 /// What a lock says, or `true` when a thread panicked holding it: each question asked this way is
@@ -835,13 +849,37 @@ mod tests {
     /// its role says, and a page's `room` as its policy says.
     #[test]
     fn a_paired_program_never_uses_the_room_link() {
-        for line in ["room main disconnect", "room main connect", "ROOM main", "room"] {
-            assert!(refused_to_a_paired_program(true, &words(line)).is_some(), "{line}");
-            assert!(refused_to_a_paired_program(false, &words(line)).is_none(), "{line}: not paired");
+        for room_box in [false, true] {
+            for line in ["room main disconnect", "room main connect", "ROOM main", "room"] {
+                assert!(refused_to_a_paired_program(true, room_box, &words(line)).is_some(), "{line}");
+                assert!(refused_to_a_paired_program(false, room_box, &words(line)).is_none(), "{line}: not paired");
+            }
+            for line in ["playlist new Sunday", "next", "status", "stage off", "audience off"] {
+                assert!(refused_to_a_paired_program(true, room_box, &words(line)).is_none(), "{line}");
+            }
         }
-        for line in ["playlist new Sunday", "next", "status"] {
-            assert!(refused_to_a_paired_program(true, &words(line)).is_none(), "{line}");
+    }
+
+    /// At a Room box, what stays with its admin stays so for a paired program too, editing
+    /// allowed or not: the screens' setup, settings, deleting what is kept. Elsewhere such a
+    /// program is as its role says.
+    #[test]
+    fn a_paired_program_at_a_room_box_never_sets_up_its_screens() {
+        for line in [
+            "screen set \"Room TV\" output=off",
+            "screen delete \"Room TV\" --yes",
+            "screen add Lobby",
+            "settings set start_audience off",
+            "theme main Evening",
+            "song delete Hymn --yes",
+        ] {
+            let refused = refused_to_a_paired_program(true, true, &words(line));
+            assert!(refused.is_some(), "{line}");
+            assert!(refused_to_a_paired_program(false, true, &words(line)).is_none(), "{line}: not paired");
+            assert!(refused_to_a_paired_program(true, false, &words(line)).is_none(), "{line}: not a Room box");
         }
+        let said = refused_to_a_paired_program(true, true, &words("screen set Lobby output=off")).unwrap();
+        assert!(said.contains("screen"), "{said}");
     }
 
     /// A lock a thread panicked holding answers what refuses (the main connected, the main
