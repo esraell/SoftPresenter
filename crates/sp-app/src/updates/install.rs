@@ -391,16 +391,15 @@ pid="$1"; zip="$2"; app="$3"; result="$4"; from="$5"; to="$6"; how="$7"; sha="$8
 esc() { printf '%s' "$1" | /usr/bin/sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | /usr/bin/tr -d '\000-\037'; }
 say() { printf '{"from":"%s","to":"%s","ok":%s,"why":"%s"}\n' "$(esc "$from")" "$(esc "$to")" "$1" "$(esc "$2")" > "$result"; }
 start() {
-    if [ "$how" = "none" ]; then
-        return 0
-    elif [ "$how" = "direct" ]; then
+    if [ "$how" = "direct" ]; then
         ("$1/Contents/MacOS/softpresenter" >/dev/null 2>&1 &)
-    else
-        # Launch Services looks at the copy first: on macOS 11 the first open of an app put in at
-        # the same place fails ("executable is missing", -10827) until it has.
-        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$1" >/dev/null 2>&1
-        open_app "$1"
+        return 0
     fi
+    # Launch Services looks at the copy first: on macOS 11 the first open of an app put in at
+    # the same place fails ("executable is missing", -10827) until it has. Also when nothing is
+    # started now ("none"): the next open is a person's.
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$1" >/dev/null 2>&1
+    [ "$how" = "none" ] || open_app "$1"
 }
 # Opens the app as a Mac app is opened. A test copy's own settings go with it (only a test copy's
 # helper has any SOFTPRESENTER_ variables; names are letters, digits and _ only).

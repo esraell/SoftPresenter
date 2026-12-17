@@ -749,6 +749,35 @@ fn the_helper_script_takes_everything_as_arguments() {
     ));
 }
 
+/// Installed as the app quits, nothing is started, but Launch Services still looks at the new copy:
+/// on macOS 11 the person's next open fails otherwise.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_helper_registers_the_new_copy_also_when_it_starts_nothing() {
+    let root = std::env::temp_dir().join(format!("sp-register-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    // The helper's own start(), with lsregister and opening standing in as notes of what was asked.
+    let script = helper_script_mac();
+    let start = &script[script.find("start() {").unwrap()..];
+    let start = &start[..start.find("\n}\n").unwrap() + 3];
+    let said = root.join("said");
+    let note = |what: &str| format!("printf '%s\\n' {what} >> '{}'; : ", said.display());
+    let start = start
+        .replace(
+            "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+            &note("registered"),
+        )
+        .replace("open_app ", &note("opened"));
+    for (how, asked) in [("none", "registered\n"), ("open", "registered\nopened\n")] {
+        let _ = std::fs::remove_file(&said);
+        std::fs::write(root.join("start.sh"), format!("how={how}\n{start}\nstart /some/SoftPresenter.app\n")).unwrap();
+        let status = std::process::Command::new("/bin/sh").arg(root.join("start.sh")).status().unwrap();
+        assert!(status.success(), "{how}");
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), asked, "{how}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Opened as a Mac app, a test copy's own settings go with it, as `open --env`; nothing else of
 /// the helper's environment does.
 #[cfg(target_os = "macos")]
