@@ -61,10 +61,12 @@
 # SOFTPRESENTER_RELEASE_KEY_RECORD names another record file, to try it. Nothing here prints a
 # private key, and tracing (sh -x) is turned off before anything else. Needs OpenSSL 3
 # (Homebrew's openssl@3, by its full path; macOS's own LibreSSL can't sign with Ed25519 this
-# way). The system's tools are taken from its own folders only; gh from where the PATH finds it.
+# way). The system's tools are taken from its own folders only; gh and rustc (to build the
+# Windows package check) from where the PATH finds them.
 { set +x; } 2>/dev/null
 set -eu
 gh=$(command -v gh 2>/dev/null || true)
+rustc=$(command -v rustc 2>/dev/null || true)
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 repo=esraell/SoftPresenter
@@ -243,8 +245,9 @@ check_windows_package() {
     mkdir -p "$work/windows"
     unzip -q "$1" -d "$work/windows" || return 1
     [ -d "$work/windows/SoftPresenter-Windows" ] || { echo "error: $1 has no SoftPresenter-Windows folder" >&2; return 1; }
+    [ -n "$rustc" ] || { echo "error: no rustc to build the Windows package check with (https://rustup.rs)" >&2; return 1; }
     [ -x "$work/windows-package-check" ] ||
-        rustc --edition 2024 -O --crate-name windows_package_check "$here/windows-package-check.rs" \
+        "$rustc" --edition 2024 -O --crate-name windows_package_check "$here/windows-package-check.rs" \
             -o "$work/windows-package-check" || return 1
     "$work/windows-package-check" "$work/windows/SoftPresenter-Windows" "$version" --signed || return 1
     for program in ffmpeg ffprobe; do
