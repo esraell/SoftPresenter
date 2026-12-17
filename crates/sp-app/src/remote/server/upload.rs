@@ -318,9 +318,9 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
             shared.said(|| t("remote.upload.role", "This device can't add pictures and videos.").to_owned()),
         );
     }
+    let asker = crate::room::follow::Asker::of_device(role, gate.paired);
     let main_holds = || {
-        let connected = shared.follow.lock().is_ok_and(|follow| follow.connected);
-        crate::room::follow::upload_refused_while_main_drives(role, connected).then(|| {
+        crate::room::follow::upload_refused_while_main_drives(asker, shared.main_connected()).then(|| {
             let refused = shared.said(crate::room::follow::refused_main_in_control);
             json(StatusCode::LOCKED, host, serde_json::to_value(&refused).unwrap_or_default())
         })
@@ -535,7 +535,7 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
     let Some((file, new)) = placed else {
         return no(StatusCode::INTERNAL_SERVER_ERROR, not_written());
     };
-    let caller = Caller { client: 0, device, name: device_name, ip: gate.ip, role };
+    let caller = Caller { client: 0, device, name: device_name, ip: gate.ip, role, paired: gate.paired };
     let answer = shared.backend.media_uploaded(caller, file, new);
     let reply = match tokio::time::timeout(ADD_WITHIN, answer).await {
         Ok(Ok(reply)) => reply,
@@ -547,7 +547,12 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
             )
         })),
     };
-    let status = if reply.ok { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
+    // Refused on the app's main thread because the main computer came in meanwhile: as above.
+    let status = match (reply.ok, reply.data.get("main_in_control") == Some(&serde_json::Value::Bool(true))) {
+        (true, _) => StatusCode::OK,
+        (false, true) => StatusCode::LOCKED,
+        (false, false) => StatusCode::UNPROCESSABLE_ENTITY,
+    };
     json(status, host, serde_json::to_value(&reply).unwrap_or_default())
 }
 

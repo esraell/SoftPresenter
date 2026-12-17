@@ -792,8 +792,14 @@ fn a_disconnected_page_stops_counting_before_its_socket_closes() {
     let test = start_test("disconnect");
     let token = test.token();
     let device = test.shared.store.lock().unwrap().device_of(&token).expect("remembered").id.clone();
-    let caller =
-        Caller { client: 1, device, name: "Page".to_owned(), ip: IpAddr::from([127, 0, 0, 1]), role: Role::Control };
+    let caller = Caller {
+        client: 1,
+        device,
+        name: "Page".to_owned(),
+        ip: IpAddr::from([127, 0, 0, 1]),
+        role: Role::Control,
+        paired: false,
+    };
     let kick = Arc::new(Kick::default());
     // Hold the registration here so the socket's asynchronous cleanup cannot win the race.
     let registered = register(&test.shared, &caller, kick.clone()).expect("registered");
@@ -985,6 +991,7 @@ fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothin
         name: "x".to_owned(),
         ip: IpAddr::from([127, 0, 0, 1]),
         role: Role::Control,
+        paired: false,
     };
     assert!(register(&test.shared, &caller, Arc::new(Kick::default())).is_none());
     assert_eq!(test.shared.page_count(), 0, "and not left listed");

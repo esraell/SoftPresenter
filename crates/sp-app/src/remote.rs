@@ -842,9 +842,16 @@ impl Remote {
         self.store.as_ref().and_then(|store| store.lock().ok()).and_then(|store| store.main_desk().cloned())
     }
 
-    /// Whether the room's admin disconnected this box from its main computer.
+    /// Whether the room's admin disconnected this box from its main computer (`true` too when
+    /// the store's lock was poisoned: the main then isn't followed; `room::follow::or_refused`).
     pub fn main_off(&self) -> bool {
-        self.store.as_ref().and_then(|store| store.lock().ok()).is_some_and(|store| store.main_off())
+        self.store.as_ref().is_some_and(|store| crate::room::follow::or_refused(store, auth::Store::main_off))
+    }
+
+    /// Whether this box's main computer is connected and in control now (`true` too when the
+    /// lock was poisoned). Never with Remote Control off: no main can be connected then.
+    pub fn main_connected(&self) -> bool {
+        self.shared().is_some_and(|shared| shared.main_connected())
     }
 
     /// Disconnects this box from its main computer (the pairing kept), closing its link if one is
@@ -1954,12 +1961,14 @@ impl crate::App {
                 // The policy was checked by the server; checked again here, where it counts, and
                 // with what is on screen, which only the main thread knows.
                 let ndi_on_screen = self.live_ndi_item().is_some();
-                // While the main desk drives this room, its phone only watches; an admin acts.
-                let asker = crate::room::follow::Asker::of(Some(caller.role));
+                // While the main desk drives this room, its phone, and any program paired with
+                // it, only watches; an admin acts. The room link is never a program's.
+                let asker = crate::room::follow::Asker::of_device(caller.role, caller.paired);
                 let main_drives =
                     crate::room::follow::refused_while_main_drives(asker, &args, self.room_main_in_control());
                 match policy::refusal(caller.role, &args)
                     .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
+                    .or_else(|| crate::room::follow::refused_to_a_paired_program(caller.paired, &args))
                 {
                     Some(refused) => {
                         let _ = reply.send(Reply::failed(refused));
@@ -1973,9 +1982,11 @@ impl crate::App {
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
                         self.remote_role = Some(caller.role);
+                        self.remote_paired = caller.paired;
                         self.run_control(el, &args, Some(&from), true, move |answer| {
                             let _ = reply.send(reply_for_page(answer));
                         });
+                        self.remote_paired = false;
                         self.remote_role = None;
                         self.remote_call = false;
                     }
@@ -1998,7 +2009,12 @@ impl crate::App {
             ToApp::ScreensInUse { reply } => {
                 let _ = reply.send(self.audience_screens_in_use());
             }
-            ToApp::Room => self.room_followed(),
+            ToApp::Room => {
+                // The gate shut or opened: the screens go by another audience switch now.
+                if self.room_followed() {
+                    self.sync_screens(el);
+                }
+            }
             ToApp::Uploaded { caller, file, placed, reply } => {
                 let _ = reply.send(reply_for_page(self.media_sent(&caller, &file, placed)));
             }
@@ -2012,6 +2028,16 @@ impl crate::App {
     fn media_sent(&mut self, caller: &server::Caller, file: &Path, placed: bool) -> Reply {
         let name = file.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let from = format!("{} ({}, {})", caller.name, caller.device, caller.ip);
+        // Checked by the server before any of it was kept, and again here, where it counts: the
+        // main computer may have come in while the file came.
+        let asker = crate::room::follow::Asker::of_device(caller.role, caller.paired);
+        if crate::room::follow::upload_refused_while_main_drives(asker, self.room_main_in_control()) {
+            if placed {
+                let _ = std::fs::remove_file(file);
+            }
+            crate::applog::event("remote", &format!("{from} sent {name}: not kept, the main computer is in control"));
+            return crate::room::follow::refused_main_in_control();
+        }
         match self.add_media_file(file) {
             Ok(fresh) => {
                 let said = if fresh { "added to the media bin" } else { "in the media bin already" };

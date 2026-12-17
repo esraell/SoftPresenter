@@ -376,6 +376,11 @@ pub fn refusal_on_screen(role: Role, args: &[String], ndi_on_screen: bool) -> Op
 }
 
 /// What a room phone is told when a command is refused it, named by its words.
+/// What a page or program is told for a command it can't use, naming it.
+pub fn refused_command(command: &str) -> String {
+    tf("remote.refused.command", "The remote page can't use the command {command}.", &[("command", &quoted(command))])
+}
+
 fn room_refused(command: &str) -> String {
     tf(
         "remote.refused.room",
@@ -606,11 +611,7 @@ fn control_refusal(args: &[String]) -> Option<String> {
         return Some(t("remote.refused.which", "Which command?").to_owned());
     }
     if CLOSED.contains(&first.as_str()) || !OPEN.contains(&first.as_str()) {
-        return Some(tf(
-            "remote.refused.command",
-            "The remote page can't use the command {command}.",
-            &[("command", &quoted(&args[0]))],
-        ));
+        return Some(refused_command(&args[0]));
     }
     // Sub-commands: only those listed as open.
     if let Some((_, open)) = OPEN_SUBCOMMANDS.iter().find(|(word, _)| *word == first)
@@ -627,11 +628,7 @@ fn control_refusal(args: &[String]) -> Option<String> {
             ("song", "export") => at_computer(AtComputer::ExportPack),
             ("media", "add") => at_computer(AtComputer::AddMedia),
             ("media", "samples") => at_computer(AtComputer::Samples),
-            _ => Some(tf(
-                "remote.refused.command",
-                "The remote page can't use the command {command}.",
-                &[("command", &quoted(&format!("{} {}", args[0], args.get(1).map_or("", String::as_str))))],
-            )),
+            _ => Some(refused_command(&format!("{} {}", args[0], args.get(1).map_or("", String::as_str)))),
         };
     }
     match (first.as_str(), second.as_str()) {

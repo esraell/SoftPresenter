@@ -474,10 +474,12 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page;
   - **the box's main computer:** `room main` and the admin's `room main disconnect|connect`.
+    A program paired with the box is refused `room …` too, even with editing allowed.
 - **While a main computer drives the box** (a SoftPresenter Room box attached to one, and its
-  link connected), the main is in control: every command of a room phone's that changes the
-  show is refused with "The main computer is in control of this room." (in the app's language),
-  the screens' looks (`version use`, `version off`), `identify`, `stage` and themes among them,
+  link connected), the main is in control: every command of a room phone's but reading is
+  refused with "The main computer is in control of this room." (in the app's language),
+  the screens' looks (`version use`, `version off`), `identify`, `stage`, themes and the
+  operator's notices (`notices seen|clear|answer`) among them,
   with `"main_in_control": true` in the reply's `data`; reading stays open (`status`'s `room`
   part has `connected`), and its pictures and videos sent to the media bin are refused the same
   way ([below](#pictures-and-videos-from-a-page)). The room phone's page leaves the room then without clearing
@@ -489,7 +491,10 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   puts the box's own show back on them until the main's next change;
   preparing leaves the main's picture there, and `identify`, the stage screens and a screen's
   setup go on over it. Once the main has gone, has let go of the room or was
-  disconnected by the admin, the room phone runs the room again.
+  disconnected by the admin, the room phone runs the room again. A program paired with the box
+  (`buttons`, or `control` with editing allowed) counts as the room phone here: it only watches
+  while the main is in control, its files included; once the main has gone, editing allowed
+  still lets it prepare.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
   role limits what it may **send**, not what it is shown.
 
@@ -1084,7 +1089,7 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 `POST /api/media/upload` puts one picture or video in the media bin, as a file dropped on the
 window does. Any computer with Remote Control on takes them, a room's box as any other; only a
 page signed in with the password (Control) or the room's phone (Room) may send one. While a
-main computer is in control of a room's box, its phone only watches, so its files are refused
+main computer is in control of a room's box, its phone and any program paired with it only watch, so their files are refused
 (`423`) before any of it is kept, and asked again once a file has come; once the main has gone
 or let go, they are taken as before.
 
@@ -1128,7 +1133,7 @@ Answers, each `{"ok", "text"}` in the app's language, as a command's reply:
 | `411` | No size, or an empty file |
 | `415` | Not `application/octet-stream`, not a picture's or video's name, or not what its name says |
 | `422` | The app couldn't add it (it is taken away) |
-| `423` | The room's phone, while the box's main computer is in control: "The main computer is in control of this room.", with `"main_in_control": true` in `data` |
+| `423` | The room's phone, or a program paired with the box, while the box's main computer is in control (asked again in the app once the file has come): "The main computer is in control of this room.", with `"main_in_control": true` in `data` |
 | `429` | Two files are coming from other devices |
 | `503` | No library folder on this computer |
 | `507` | Less than 2 GB would be left free (or the free space can't be read), or it couldn't be written |

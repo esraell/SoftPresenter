@@ -83,7 +83,7 @@ pub(super) async fn link(State(shared): State<Arc<Shared>>, request: Request) ->
         return plain(StatusCode::FORBIDDEN, &host, "Not from this box's address.");
     }
     // A main the room's admin disconnected stays paired, and is told why it isn't let in.
-    if gate.main.is_some() && shared.store.lock().is_ok_and(|store| store.main_off()) {
+    if gate.main.is_some() && shared.main_off() {
         return plain(StatusCode::LOCKED, &host, MAIN_OFF_WORDS);
     }
     let may_connect = shared.connects.lock().is_ok_and(|mut connects| {
@@ -183,7 +183,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
         return;
     }
     // Disconnected by the admin since the request was let in: closed as the disconnect closes it.
-    if shared.store.lock().is_ok_and(|store| store.main_off()) {
+    if shared.main_off() {
         close_with(&mut socket, close::MAIN_OFF, MAIN_OFF_WORDS).await;
         return;
     }

@@ -315,6 +315,9 @@ pub struct Caller {
     pub name: String,
     pub ip: IpAddr,
     pub role: Role,
+    /// Paired (a program) rather than signed in with the password or joined to the room: never
+    /// a Room box's admin, whatever its role (`room::follow::Asker::of_device`).
+    pub paired: bool,
 }
 
 /// What the server asks of the app. Each answer comes back on its channel; none blocks.
@@ -557,6 +560,18 @@ impl Shared {
 
     /// Words the server says to a page (a sign-in answer, a refusal, an error), made in the
     /// app's language.
+    /// Whether this box's main computer is connected and in control now: `true` too when its lock
+    /// was poisoned (a phone then only watches; `room::follow::or_refused`).
+    pub fn main_connected(&self) -> bool {
+        crate::room::follow::or_refused(&self.follow, |follow| follow.connected)
+    }
+
+    /// Whether the room's admin disconnected this box from its main computer: `true` too when the
+    /// store's lock was poisoned (the main then isn't let in; `room::follow::or_refused`).
+    pub fn main_off(&self) -> bool {
+        crate::room::follow::or_refused(&self.store, auth::Store::main_off)
+    }
+
     fn said<R>(&self, words: impl FnOnce() -> R) -> R {
         crate::i18n::with_language(self.language(), words)
     }
@@ -1233,6 +1248,8 @@ struct Gate {
     /// The device signed in or paired, by id, name and role, when the request carried a token
     /// that is one. Never a main desk's: its token is good on `/api/room` only.
     device: Option<(String, String, Role)>,
+    /// Whether that device was paired (a program), not signed in with the password or joined.
+    paired: bool,
     /// The main desk, by id and name, when the request carried its token.
     main: Option<(String, String)>,
 }
@@ -1271,10 +1288,12 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         _ => host,
     };
     let ip = conn.peer.ip();
-    let device = cookie(parts).and_then(|token| {
-        let store = shared.store.lock().ok()?;
-        store.device_of(&token).map(|d| (d.id.clone(), d.name.clone(), d.role))
-    });
+    let (device, paired) = cookie(parts)
+        .and_then(|token| {
+            let store = shared.store.lock().ok()?;
+            store.device_of(&token).map(|d| ((d.id.clone(), d.name.clone(), d.role), store.is_paired(&d.id)))
+        })
+        .map_or((None, false), |(device, paired)| (Some(device), paired));
     if let Some((id, _, role)) = &device {
         if *role == Role::Room {
             shared.room_present(id, Instant::now());
@@ -1286,7 +1305,7 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         Some((id, name, Role::Main)) => (None, Some((id, name))),
         other => (other, None),
     };
-    Ok(Gate { host, ip, device, main })
+    Ok(Gate { host, ip, device, paired, main })
 }
 
 /// Whether an address is on a local network: this computer, the private ranges (10/8,
@@ -2539,6 +2558,7 @@ async fn socket(State(shared): State<Arc<Shared>>, request: Request) -> Response
         // What its device may do: Control for a page signed in with the password, the role
         // chosen at the computer for a program that paired.
         role,
+        paired: gate.paired,
     };
     let response = upgrade
         .max_message_size(MOST_MESSAGE_BYTES)

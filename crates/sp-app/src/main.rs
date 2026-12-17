@@ -3740,6 +3740,8 @@ struct App {
     /// at a Room box, who asked decides what a command does while a main computer drives it
     /// (`room::follow::Asker`).
     remote_role: Option<crate::remote::policy::Role>,
+    /// Whether that page is a paired program (`server::Caller::paired`): never the room's admin.
+    remote_paired: bool,
     /// The same while an AI assistant's command (`sp mcp`) is carried out (`mcp::policy`).
     mcp_call: bool,
     /// The jobs an AI assistant started (a Bible download), so the log says how each ended.
@@ -4721,6 +4723,15 @@ impl App {
 
     /// Goes on to the next slide when the one on screen has been there as long as it asks.
     fn tick_advance(&mut self) {
+        // A box that follows a main computer steps nothing of its own show by itself: the main's
+        // states, or an admin's command, are what change its screens (the reviewer's finding,
+        // 16 Dec: a slide's Go to Next, armed before the main came, ran its next slide's macro
+        // under the main's picture). The time on the slide starts again once its own show is
+        // back.
+        if self.room_following() {
+            self.live_since = None;
+            return;
+        }
         // Any step counts: a new slide, a click build, or the same slide at another place in
         // the play order (a group an arrangement plays twice in a row).
         let here = self.show.live().map(|at| (at, self.show.build_step(), self.show.position()));
@@ -5430,6 +5441,11 @@ impl App {
         use sp_model::VideoEnd;
         match (end, layer) {
             (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
+            // Behind the gate of a box that follows a main computer, the show isn't stepped by
+            // itself (`tick_advance`): the video only goes off.
+            (VideoEnd::Next, sp_engine::Layer::Media) if self.room_following() => {
+                self.apply(vec![Command::Clear(layer)]);
+            }
             (VideoEnd::Next, sp_engine::Layer::Media) => {
                 self.step_keys(true);
                 let still_on =
@@ -13090,7 +13106,11 @@ impl App {
         self.sync_backdrop();
         let quiet = self.quiet();
         let quitting = self.quitting.is_some();
-        let audience_on = self.show.output_enabled();
+        // A box that follows a main computer goes by the main's audience switch (its frame's
+        // `enabled`, drawn black when off), never by its own: one left off before the main came
+        // (by a room phone, while it could) doesn't switch the room's screens off under the
+        // main's picture (the reviewer's finding, 16 Dec).
+        let audience_on = self.show.output_enabled() || self.room_following();
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -18654,6 +18674,7 @@ fn main() -> ExitCode {
         remote_pages_seen: 0,
         remote_call: false,
         remote_role: None,
+        remote_paired: false,
         mcp_call: false,
         mcp_jobs: mcp::Jobs::default(),
         _control: control,

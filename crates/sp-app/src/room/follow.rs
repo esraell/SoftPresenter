@@ -16,8 +16,9 @@
 //!   over").
 //! - **While the main is connected** it is in control (owner, 16 Dec: "main should be in control
 //!   while its on"). Who asked decides the rest ([`Asker`]):
-//!   - a room phone (or a program paired to run the show) only watches: its commands that change
-//!     the show are refused, in words that say why ([`refused_while_main_drives`]);
+//!   - a room phone, and any program paired with the box (for buttons, or with editing allowed),
+//!     only watches: whatever it sends but reading is refused, in words that say why, and so are
+//!     its pictures and videos for the media bin ([`refused_while_main_drives`]);
 //!   - an admin, `sp` at the box, an AI assistant set up there or a page signed in with its
 //!     password, always acts ("there should be admin override to box even if main is connected"),
 //!     by one rule ([`Asker::of_call`], used by `run_control` and `mcp_control`): its command
@@ -28,6 +29,12 @@
 //!     ([`takes_the_screens`]). Preparing (a song made, a playlist added to) leaves the
 //!     main's picture where it is; its commands for the box's screens themselves (identify, stage
 //!     screens, a screen's setup) reach them as they are, over the main's picture.
+//! - **Nothing of the box's own steps by itself while it follows** (the reviewer's finding, 16
+//!   Dec): a slide's Go to Next waits (`tick_advance`), and so what the next slide would do, and
+//!   the box's own audience switch doesn't switch its screens off (`sync_screens`; the main's
+//!   frame says whether the room sees its picture). As the gate shuts the box's own audience
+//!   switch is put back on, so one left off before the main came doesn't black the room out once
+//!   an admin's command brings the box's own show back.
 //! - **The admin's disconnect** (`sp room main disconnect`): the box stops following and its own
 //!   show is back; the main stays paired, is closed with 4423 and refused with 423 until an admin
 //!   turns following back on (`sp room main connect`), kept across restarts (`auth::Saved`).
@@ -275,40 +282,46 @@ fn shows(args: &[String]) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asker {
     /// `sp` at the box, an AI assistant set up there (`sp mcp`, within Settings › AI
-    /// assistants' own rules), or a page signed in with its password (Control: so is a program
-    /// paired with editing allowed, which only the admin can pair).
+    /// assistants' own rules), or a page signed in with its password (Control, not paired).
     Admin,
-    /// A phone that joined with the room's code (Room), or a program paired to run the show
-    /// (Buttons).
+    /// A phone that joined with the room's code (Room), or any program paired with the box: one
+    /// to run the show (Buttons), or one with editing allowed (Control, paired), which may
+    /// prepare as an admin's page may once the main has gone, but is never the room's admin.
     Phone,
 }
 
 impl Asker {
-    /// `None` is `sp` at the box (its socket, or an assistant through it).
-    pub fn of(role: Option<Role>) -> Asker {
+    /// A page's or a program's, by its device's role and whether it was paired (a program)
+    /// rather than signed in with the password: only a page signed in with the password is the
+    /// room's admin (owner, 16 Dec: programs count like phones).
+    pub fn of_device(role: Role, paired: bool) -> Asker {
         match role {
-            None | Some(Role::Control) => Asker::Admin,
-            Some(Role::Room | Role::Buttons | Role::Main) => Asker::Phone,
+            Role::Control if !paired => Asker::Admin,
+            Role::Control | Role::Room | Role::Buttons | Role::Main => Asker::Phone,
         }
     }
 
-    /// Who asked for the command being carried out: a remote page's (`remote_call`) is as its
-    /// role says, and one with no role known is no admin; anything else came over the box's own
+    /// Who asked for the command being carried out: a remote page's or program's
+    /// (`remote_call`) is as its device says ([`Asker::of_device`]: its role, and whether it was
+    /// paired), and one with neither known is no admin; anything else came over the box's own
     /// socket, from `sp` at the box or an AI assistant set up there (`sp mcp`), and is the room's
     /// admin (owner, 16 Dec: "AI assistants at the box count as admin").
-    pub fn of_call(remote_call: bool, remote_role: Option<Role>) -> Asker {
-        match (remote_call, remote_role) {
+    pub fn of_call(remote_call: bool, remote: Option<(Role, bool)>) -> Asker {
+        match (remote_call, remote) {
             (false, _) => Asker::Admin,
             (true, None) => Asker::Phone,
-            (true, role) => Asker::of(role),
+            (true, Some((role, paired))) => Asker::of_device(role, paired),
         }
     }
 }
 
-/// Whether a command is refused at a box because its main computer is in control: one that
-/// changes the show, from anyone but an admin, while the main is connected.
+/// Whether a command is refused at a box because its main computer is in control: anything but
+/// reading, from anyone but an admin, while the main is connected (owner, 16 Dec: the phone only
+/// watches). That is more than what opens the gate: the operator's notices (`notices seen`,
+/// `clear`, `answer`) change nothing on the screens, but they are the box's, and a phone that
+/// only watches leaves them.
 pub fn refused_while_main_drives(asker: Asker, args: &[String], main_connected: bool) -> bool {
-    asker == Asker::Phone && main_connected && opens_the_gate(args)
+    asker == Asker::Phone && main_connected && !crate::control::only_reads(args)
 }
 
 /// Whether a file a page sends to the media bin (`server::upload`) is refused because the main
@@ -316,8 +329,23 @@ pub fn refused_while_main_drives(asker: Asker, args: &[String], main_connected: 
 /// by ([`refused_while_main_drives`]): a room phone's is refused (owner, 16 Dec: while the main is
 /// in control the phone only watches), the admin's is taken. Once the main is gone or has let go,
 /// the phone's is taken again.
-pub fn upload_refused_while_main_drives(role: Role, main_connected: bool) -> bool {
-    refused_while_main_drives(Asker::of(Some(role)), &["media".to_owned(), "add".to_owned()], main_connected)
+pub fn upload_refused_while_main_drives(asker: Asker, main_connected: bool) -> bool {
+    refused_while_main_drives(asker, &["media".to_owned(), "add".to_owned()], main_connected)
+}
+
+/// A program paired with the box is never the room's admin, even one paired with editing allowed
+/// (Control): the room link (`room …`, the admin's `room main disconnect` among it) isn't its. Said
+/// in the words a page gets for a command it can't use. `None` when it may.
+pub fn refused_to_a_paired_program(paired: bool, args: &[String]) -> Option<String> {
+    let first = args.first().map(|word| word.to_lowercase()).unwrap_or_default();
+    (paired && first == "room").then(|| crate::remote::policy::refused_command(&args[0]))
+}
+
+/// What a lock says, or `true` when a thread panicked holding it: each question asked this way is
+/// one whose `true` refuses (the main computer connected, so a phone only watches; the main
+/// disconnected by the admin, so it isn't let in), so a poisoned lock fails closed.
+pub fn or_refused<T>(lock: &std::sync::Mutex<T>, ask: impl FnOnce(&T) -> bool) -> bool {
+    lock.lock().map_or(true, |held| ask(&*held))
 }
 
 /// Whether a command carried out at a box that follows a main puts the box's own show back on its
@@ -351,10 +379,13 @@ pub fn refused_main_in_control() -> Reply {
 
 impl crate::App {
     /// The server has something from the main desk: the newest state goes to the screens behind
-    /// the gate, which shuts as the first comes.
-    pub(crate) fn room_followed(&mut self) {
-        let Some(shared) = self.remote.shared().cloned() else { return };
-        let Some(change) = shared.follow.lock().ok().and_then(|mut follow| follow.take_change()) else { return };
+    /// the gate, which shuts as the first comes. Whether the gate shut or opened (the screens are
+    /// to be brought in line: whose audience switch they go by changed).
+    pub(crate) fn room_followed(&mut self) -> bool {
+        let Some(shared) = self.remote.shared().cloned() else { return false };
+        let Some(change) = shared.follow.lock().ok().and_then(|mut follow| follow.take_change()) else {
+            return false;
+        };
         let Some(Followed { frame, overlay }) = change else {
             // Detached at the main: the box forgets it, and its own show is back on its screens.
             let forgotten = shared.follow.lock().is_ok_and(|follow| follow.main.is_none());
@@ -370,10 +401,11 @@ impl crate::App {
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
             }
-            return;
+            return forgotten && following;
         };
-        let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) else { return };
-        if !output.following() {
+        let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) else { return false };
+        let shut = !output.following();
+        if shut {
             // Disconnected from the main by the room's admin: a state that came as its link
             // closed isn't followed, nor kept as applied (the main sends it again when it is let
             // in again).
@@ -381,7 +413,7 @@ impl crate::App {
                 if let Ok(mut follow) = shared.follow.lock() {
                     follow.left();
                 }
-                return;
+                return false;
             }
             output.set_following(true);
             // What the box's own show had over and under its slides goes: the main's state is
@@ -393,17 +425,36 @@ impl crate::App {
         }
         output.send_followed(OutputMsg::Show(frame));
         output.send_followed(OutputMsg::Overlay(overlay));
+        if shut && !self.show.output_enabled() {
+            // The box's own audience switch, left off before the main came (by a phone, while
+            // it could), goes back on: the main's frame says whether the room sees its picture,
+            // and an admin's command that brings the box's own show back later doesn't bring a
+            // blacked-out room with it.
+            crate::applog::event(
+                "room",
+                "The room's own audience screens were switched off; switched on again under the main computer's picture.",
+            );
+            self.apply(vec![sp_engine::Command::SetOutputEnabled(true)]);
+        }
+        shut
+    }
+
+    /// Whether this box follows a main computer now: the gate is shut, and its screens show the
+    /// main's picture (the main connected, or gone and its last picture kept).
+    pub(crate) fn room_following(&self) -> bool {
+        self.running.as_ref().and_then(|running| running.output.as_ref()).is_some_and(|output| output.following())
     }
 
     /// Who asked for the command being carried out now ([`Asker::of_call`]): `run_control` and
     /// `mcp_control` both ask here, so `sp` at the box and an assistant there get one rule.
     pub(crate) fn room_asker(&self) -> Asker {
-        Asker::of_call(self.remote_call, self.remote_role)
+        Asker::of_call(self.remote_call, self.remote_role.map(|role| (role, self.remote_paired)))
     }
 
-    /// Whether the main desk is connected and drives this box's screens now.
+    /// Whether the main desk is connected and drives this box's screens now (and, failing
+    /// closed, when its lock was poisoned: [`or_refused`]).
     pub(crate) fn room_main_in_control(&self) -> bool {
-        self.remote.shared().is_some_and(|shared| shared.follow.lock().is_ok_and(|follow| follow.connected))
+        self.remote.main_connected()
     }
 
     /// What the box's own show puts on its screens ([`OWN_SHOW`]), before an admin's command that
@@ -657,32 +708,71 @@ mod tests {
         }
     }
 
-    /// Who asked: `sp` at the box (no page) and a page signed in with the password are the room's
-    /// admin; a room phone and a program paired to run the show aren't.
+    /// Who asked: a page signed in with the password is the room's admin; a room phone, and a
+    /// program paired with the box, to run the show or with editing allowed, aren't (the
+    /// reviewer's item 5).
     #[test]
-    fn the_admin_is_sp_at_the_box_or_the_password_page() {
-        assert_eq!(Asker::of(None), Asker::Admin);
-        assert_eq!(Asker::of(Some(Role::Control)), Asker::Admin);
-        assert_eq!(Asker::of(Some(Role::Room)), Asker::Phone);
-        assert_eq!(Asker::of(Some(Role::Buttons)), Asker::Phone);
-        assert_eq!(Asker::of(Some(Role::Main)), Asker::Phone);
+    fn the_admin_is_the_password_page_and_never_a_paired_program() {
+        assert_eq!(Asker::of_device(Role::Control, false), Asker::Admin, "the password page");
+        assert_eq!(Asker::of_device(Role::Control, true), Asker::Phone, "a program with editing allowed");
+        for role in [Role::Room, Role::Buttons, Role::Main] {
+            for paired in [false, true] {
+                assert_eq!(Asker::of_device(role, paired), Asker::Phone, "{role:?} {paired}");
+            }
+        }
+    }
+
+    /// The room link isn't a paired program's, even with editing allowed; anything else is as
+    /// its role says, and a page's `room` as its policy says.
+    #[test]
+    fn a_paired_program_never_uses_the_room_link() {
+        for line in ["room main disconnect", "room main connect", "ROOM main", "room"] {
+            assert!(refused_to_a_paired_program(true, &words(line)).is_some(), "{line}");
+            assert!(refused_to_a_paired_program(false, &words(line)).is_none(), "{line}: not paired");
+        }
+        for line in ["playlist new Sunday", "next", "status"] {
+            assert!(refused_to_a_paired_program(true, &words(line)).is_none(), "{line}");
+        }
+    }
+
+    /// A lock a thread panicked holding answers what refuses (the main connected, the main
+    /// disconnected by the admin), whatever it held.
+    #[test]
+    fn a_poisoned_lock_fails_closed() {
+        let lock = std::sync::Arc::new(std::sync::Mutex::new(false));
+        assert!(!or_refused(&lock, |held| *held), "read as it is");
+        let holder = lock.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = holder.lock().unwrap();
+            panic!("poisons the lock (expected in this test)");
+        })
+        .join();
+        assert!(lock.is_poisoned());
+        assert!(or_refused(&lock, |held| *held), "poisoned: refused");
     }
 
     /// A file sent to the media bin from a page: a room phone's is refused while the main is in
     /// control, as its `media add` would be; the admin's never is; with the main gone, nobody's.
     #[test]
     fn a_room_phone_sends_no_files_while_the_main_is_in_control() {
-        assert!(upload_refused_while_main_drives(Role::Room, true));
-        assert!(!upload_refused_while_main_drives(Role::Room, false), "the main gone or let go");
-        assert!(!upload_refused_while_main_drives(Role::Control, true), "the admin's page");
-        assert!(!upload_refused_while_main_drives(Role::Control, false));
+        let (phone, program, admin) = (
+            Asker::of_device(Role::Room, false),
+            Asker::of_device(Role::Control, true),
+            Asker::of_device(Role::Control, false),
+        );
+        assert!(upload_refused_while_main_drives(phone, true));
+        assert!(upload_refused_while_main_drives(program, true), "a program paired with editing allowed");
+        assert!(!upload_refused_while_main_drives(phone, false), "the main gone or let go");
+        assert!(!upload_refused_while_main_drives(program, false));
+        assert!(!upload_refused_while_main_drives(admin, true), "the admin's page");
+        assert!(!upload_refused_while_main_drives(admin, false));
         // The same answer as the rule for the phone's command that adds media.
         for connected in [true, false] {
-            for role in [Role::Room, Role::Buttons, Role::Control, Role::Main] {
+            for asker in [Asker::Admin, Asker::Phone] {
                 assert_eq!(
-                    upload_refused_while_main_drives(role, connected),
-                    refused_while_main_drives(Asker::of(Some(role)), &words("media add a.png"), connected),
-                    "{role:?} {connected}"
+                    upload_refused_while_main_drives(asker, connected),
+                    refused_while_main_drives(asker, &words("media add a.png"), connected),
+                    "{asker:?} {connected}"
                 );
             }
         }
@@ -694,11 +784,12 @@ mod tests {
     #[test]
     fn the_box_socket_is_the_admin_and_a_page_is_its_role() {
         assert_eq!(Asker::of_call(false, None), Asker::Admin, "sp or an assistant at the box");
-        assert_eq!(Asker::of_call(false, Some(Role::Room)), Asker::Admin, "not a page's call");
+        assert_eq!(Asker::of_call(false, Some((Role::Room, false))), Asker::Admin, "not a page's call");
         assert_eq!(Asker::of_call(true, None), Asker::Phone, "a page, its role unknown");
-        assert_eq!(Asker::of_call(true, Some(Role::Control)), Asker::Admin);
+        assert_eq!(Asker::of_call(true, Some((Role::Control, false))), Asker::Admin);
+        assert_eq!(Asker::of_call(true, Some((Role::Control, true))), Asker::Phone, "a paired program");
         for role in [Role::Room, Role::Buttons, Role::Main] {
-            assert_eq!(Asker::of_call(true, Some(role)), Asker::Phone, "{role:?}");
+            assert_eq!(Asker::of_call(true, Some((role, false))), Asker::Phone, "{role:?}");
         }
     }
 
@@ -727,8 +818,17 @@ mod tests {
             assert!(!refused_while_main_drives(Asker::Admin, &args, true), "{line}: the admin, the main connected");
             assert!(!refused_while_main_drives(Asker::Phone, &args, false), "{line}: a phone, the main gone");
         }
-        for line in ["status", "version list", "songs", "room main", "remote room status"] {
+        for line in ["status", "version list", "songs", "room main", "remote status", "notices", "menu"] {
             assert!(!refused_while_main_drives(Asker::Phone, &words(line), true), "{line} only reads");
+        }
+        // The operator's notices open no gate, but they are the box's: a phone that only watches
+        // leaves them (the reviewer's item 1).
+        for line in ["notices seen", "notices clear", "notices answer 3 later"] {
+            let args = words(line);
+            assert!(!opens_the_gate(&args), "{line}");
+            assert!(refused_while_main_drives(Asker::Phone, &args, true), "{line}: a phone, the main connected");
+            assert!(!refused_while_main_drives(Asker::Admin, &args, true), "{line}: the admin");
+            assert!(!refused_while_main_drives(Asker::Phone, &args, false), "{line}: the main gone");
         }
     }
 

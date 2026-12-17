@@ -11129,7 +11129,11 @@ fn a_main_computer_drives_a_room_box_and_both_come_back_after_a_restart() {
 /// stays paired, is told, and is followed again only when the admin says so); the main lets go,
 /// so the room phone may run the room, and takes control again only when told to, even after a
 /// restart. Two quiet copies on this computer's loopback address, the box's started as a Room box
-/// is (`--screens-only`), with a room phone and the admin's page as WebSocket clients.
+/// is (`--screens-only`), with a room phone and the admin's page as WebSocket clients. And the
+/// security review's points (16 Dec): what the phone armed or switched off before the main came
+/// doesn't act under the main's picture, the operator's notices are the box's, a program paired
+/// with editing allowed only watches and never uses the room link, and no room code is drawn
+/// while the main is connected.
 #[test]
 fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let Some(run) = Run::new("the_main_is_in_control_while_on_and_the_rooms_admin_always_acts") else { return };
@@ -11141,7 +11145,14 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     std::fs::create_dir_all(&room_run.data).expect("the box's data folder");
     std::fs::write(room_run.data.join("ai-assistants.json"), r#"{"allowed": true, "screens": true}"#)
         .expect("the assistants' switches");
+    // One audience screen, in a window (a quiet copy's): what it is doing says whether the room
+    // sees anything, or it is switched off.
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e11","name":"Room TV","output":"window"}]}"#;
+    std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
     let boxed = room_run.start_with(&["--screens-only"], &[]);
+    let room_tv = |boxed: &Copy<'_>| boxed.ok(&["screens"]).data[0]["doing"].as_str().unwrap_or_default().to_owned();
+    const SWITCHED_OFF: &str = "Switched off";
     assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
     let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
     boxed.ok(&["remote", "port", &port.to_string()]);
@@ -11195,6 +11206,10 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     };
     let uploads = room_run.data.join("Media").join("Uploads");
     let being_written = || std::fs::read_dir(room_run.data.join(".uploading")).map_or(0, Iterator::count);
+    // The review's finding, its simpler form: the phone switches the room's screens off before
+    // any main has come.
+    assert_eq!(page.command(&mut phone, 5, &["audience", "off"])["ok"], true);
+    wait_until(&run, "the room's screen switched off", Duration::from_secs(20), || room_tv(&boxed) == SWITCHED_OFF);
 
     // The main attached once, and followed.
     let opened = boxed.ok(&["remote", "pair", "--main"]).data;
@@ -11213,12 +11228,26 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the box following slide 2", Duration::from_secs(20), || {
         followed(&boxed, "Sweet the rain's new fall")
     });
+    // The main's picture is on the room's screen: the box's own audience switch, left off, is on
+    // again, and the screen goes by the main's.
+    wait_until(&run, "the room's screen on under the main's picture", Duration::from_secs(20), || {
+        room_tv(&boxed) != SWITCHED_OFF
+    });
+    assert_eq!(boxed.status()["audience_on"], true, "{}", run.context());
 
     // Rule 2: the room phone's commands that change the show are refused, saying why, the
     // screens' own (identify, stage, a look) among them; reading isn't. Disconnecting the box
     // from the main isn't the phone's either.
     let mut id = 10;
-    for args in [&["next"][..], &["clear", "all"], &["identify", "on"], &["stage", "off"], &["version", "off"]] {
+    let refused_to_watchers = [
+        &["next"][..],
+        &["clear", "all"],
+        &["identify", "on"],
+        &["stage", "off"],
+        &["version", "off"],
+        &["notices", "seen"],
+    ];
+    for args in refused_to_watchers {
         id += 1;
         let refused = page.command(&mut phone, id, args);
         assert_eq!(refused["ok"], false, "{args:?}: {refused}");
@@ -11244,6 +11273,25 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     assert!(!uploads.join("Phone.png").exists(), "the phone's picture was kept");
     assert_eq!(being_written(), 0, "something of it was left");
     assert!(!boxed.ok(&["media"]).data.to_string().contains("Phone.png"));
+    // A program paired with editing allowed (as the admin pairs a Stream Deck that edits) is no
+    // admin at a Room box: it only watches while the main is in control, sends no pictures, and
+    // never disconnects the box from the main.
+    let editing = boxed.ok(&["remote", "pair", "--editing"]);
+    assert_eq!(editing.data["role"], "control");
+    let program_token = page.pair(editing.data["code"].as_str().expect("the code"), "Stream Deck that edits");
+    let mut program = page.socket(&program_token);
+    page.send(&mut program, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut program, "snapshot")["you"]["role"], "control");
+    for (id, args) in [(22, &["next"][..]), (23, &["playlist", "new", "Program Sunday"]), (24, &["notices", "clear"])] {
+        let refused = page.command(&mut program, id, args);
+        assert_eq!(refused["data"]["main_in_control"], true, "{args:?}: {refused}");
+    }
+    let disconnect = page.command(&mut program, 25, &["room", "main", "disconnect"]);
+    assert_eq!(disconnect["ok"], false, "{disconnect}");
+    assert!(disconnect["text"].as_str().is_some_and(|text| text.contains("can't use the command")), "{disconnect}");
+    let (asked, sent) = send_picture(&program_token, "Program.png");
+    assert_eq!((asked.status, sent.status), (423, 423), "{} {}", asked.body, sent.body);
+    assert!(followed(&boxed, "Sweet the rain's new fall"), "{}", at_box(&boxed));
     // The admin's is taken, and is preparing: the main's picture stays.
     let (asked, sent) = send_picture(&admin_token, "Admin.png");
     assert_eq!((asked.status, sent.status), (200, 200), "{} {}", asked.body, sent.body);
@@ -11431,6 +11479,9 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     assert_eq!((asked.status, sent.status), (200, 200), "{} {}", asked.body, sent.body);
     assert!(uploads.join("Phone.png").is_file());
     boxed.ok(&["media", "delete", "Phone.png", "--yes"]);
+    // The program paired with editing allowed prepares now, as the admin's page may.
+    let prepared = page.command(&mut program, 60, &["playlist", "new", "Program Sunday"]);
+    assert_eq!(prepared["ok"], true, "{prepared}");
     // It doesn't take the room back by itself, even started again.
     main.quit().assert_clean(&run);
     let main = run.start(&[]);
@@ -11438,6 +11489,23 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(at_box(&boxed)["connected"], false, "{}", at_box(&boxed));
     assert_eq!(main.ok(&["room"]).data["rooms"][0]["let_go"], true);
+    // The review's finding (16 Dec): while the main is gone the phone arms a change, a slide that
+    // goes on to the next by itself, whose next slide runs a macro that switches the room's screens
+    // off.
+    const GOES_ON_AFTER: u64 = 10;
+    let goes_on = GOES_ON_AFTER.to_string();
+    let arming = [
+        (52, &["macro", "new", "Lights out"][..]),
+        (53, &["macro", "add", "Lights out", "audience", "off"]),
+        (54, &["slide", "go-next", "Sample song", "3", goes_on.as_str()]),
+        (55, &["slide", "macro", "Sample song", "4", "Lights out"]),
+        (56, &["go", "Sample song", "3"]),
+    ];
+    for (id, args) in arming {
+        let done = page.command(&mut phone, id, args);
+        assert_eq!(done["ok"], true, "{args:?}: {done}");
+    }
+    let armed = Instant::now();
     // Taking control: followed again, and the room phone refused again.
     main.ok(&["room", "take", &address]);
     wait_until(&run, "the main in control again", Duration::from_secs(20), || {
@@ -11445,6 +11513,18 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     });
     let refused = page.command(&mut phone, 51, &["next"]);
     assert!(refused["text"].as_str().is_some_and(|text| text.contains(IN_CONTROL)), "{refused}");
+    // Past the time the slide would have gone on: the box's own show didn't step by itself under
+    // the main's picture, and the room's screen is still on. (Told only when the main came back
+    // before then: a slow run says so instead.)
+    if armed.elapsed() < Duration::from_secs(GOES_ON_AFTER) {
+        std::thread::sleep(Duration::from_secs(GOES_ON_AFTER + 3).saturating_sub(armed.elapsed()));
+        assert!(followed(&boxed, "Sweet the rain's new fall"), "{}", at_box(&boxed));
+        boxed.assert_live("Sample song", 3);
+        assert_eq!(boxed.status()["audience_on"], true, "the armed macro ran{}", run.context());
+        assert_ne!(room_tv(&boxed), SWITCHED_OFF, "{}", run.context());
+    } else {
+        say("the main came back after the armed slide was due: its stepping under the main's picture wasn't told");
+    }
 
     // The phone leaves while the main is in control, without clearing: the box is told and
     // forgets it, and the main keeps the screens.
@@ -11458,10 +11538,29 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         devices.as_array().is_some_and(|all| !all.iter().any(|d| d["role"] == "room"))
     });
     assert!(followed(&boxed, "Sweet the rain's new fall"), "the main lost the screens: {}", at_box(&boxed));
+    // With no phone holding the room, and the admin's own show on the screens while the main is
+    // connected, no room code is drawn: no new phone joins while the main is in control.
+    boxed.ok(&["message", "show", "--text", "The admin's word"]);
+    wait_until(&run, "the admin's message on the screens", Duration::from_secs(20), || {
+        let room = at_box(&boxed);
+        room["following"] == false && room["connected"] == true
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(boxed.ok(&["remote", "room"]).data["open"], false, "a room code was drawn{}", run.context());
+    boxed.ok(&["message", "hide"]);
+    main.ok(&["go", "Room Hymn", "1"]);
+    wait_until(&run, "the main back after the admin's message", Duration::from_secs(20), || {
+        followed(&boxed, "Morning has broken")
+    });
 
     // Detached: the box forgets this main.
     main.ok(&["room", "detach", &address]);
     wait_until(&run, "the box forgetting the main", Duration::from_secs(20), || boxed.status()["room"].is_null());
+    // Its own show back, the change the phone armed does what it was set to: it was held back,
+    // not lost.
+    boxed.wait_for("the armed slide going on", Duration::from_secs(GOES_ON_AFTER + 20), |status| {
+        status["live"]["slide"] == 4 && status["audience_on"] == false
+    });
     main.quit().assert_clean(&run);
     boxed.quit().assert_clean(&room_run);
 }

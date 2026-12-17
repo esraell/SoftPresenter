@@ -389,8 +389,12 @@ impl crate::App {
                 // box that runs its screens only draws its own, so its TV always has one to
                 // scan (after a start, and when a hold ends).
                 // A box that follows a main desk is held by it the same way: no code over the
-                // main's words, even after the main has gone (`room::follow`).
-                let held = output.following() || remote.room_hold(Instant::now()).is_some();
+                // main's words, even after the main has gone (`room::follow`). So is one whose
+                // main is connected while an admin's command has the box's own show on the
+                // screens: no new phone joins while the main is in control, as the leaving card
+                // says ("use the room's code once it is back on the screen"). A poisoned lock
+                // counts as connected (`Remote::main_connected`).
+                let held = output.following() || remote.main_connected() || remote.room_hold(Instant::now()).is_some();
                 if held {
                     remote.close_room();
                 } else if remote.room_door(lan) == RoomDoor::Closed {
