@@ -15,7 +15,8 @@
 ; needs no administrator: the files as the package has them, a Start menu entry, a desktop icon
 ; if wanted, and an entry in Installed apps. The folder is the user's own, so the app's updater
 ; can replace the program in it. Songs, Bibles and settings are in %APPDATA%\SoftPresenter, which
-; the installer never touches and the uninstaller deletes only when its box is ticked.
+; the installer never touches and the uninstaller deletes only when its box is ticked. Nothing is
+; deleted through a junction or symbolic link (RemoveTree below).
 ;
 ; Command line: /S installs or uninstalls with no questions (a running SoftPresenter is closed);
 ; /NODESKTOP leaves out the desktop icon; the uninstaller's /DELETEDATA deletes the data folder
@@ -194,6 +195,55 @@ FunctionEnd
 !insertmacro CLOSE_RUNNING ""
 !insertmacro CLOSE_RUNNING "un."
 
+; Deletes a folder and everything in it, as RMDir /r does, but never what a junction or symbolic
+; link in it points at. NSIS's RMDir /r goes through a junction: one inside Backgrounds, or in
+; the data folder, pointing at another folder, had that folder's files deleted too (seen on
+; Windows 11 with NSIS 3.13). Here anything marked as a reparse point (a junction or a symbolic
+; link), or a folder that is itself one, is removed as a link: RMDir and Delete take away only
+; the link. The folder's path is passed on the stack.
+!macro REMOVE_TREE UN
+Function ${UN}RemoveTree
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  ${GetFileAttributes} "$0" "REPARSE_POINT" $3
+  ${If} $3 == 1
+    RMDir "$0"
+    Delete "$0"
+  ${ElseIf} ${FileExists} "$0\*.*"
+    FindFirst $1 $2 "$0\*.*"
+    ${DoWhile} $2 != ""
+      ${If} $2 != "."
+      ${AndIf} $2 != ".."
+        ${GetFileAttributes} "$0\$2" "DIRECTORY" $3
+        ${If} $3 == 1
+          Push "$0\$2"
+          Call ${UN}RemoveTree
+        ${Else}
+          Delete "$0\$2"
+        ${EndIf}
+      ${EndIf}
+      FindNext $1 $2
+    ${Loop}
+    FindClose $1
+    RMDir "$0"
+  ${EndIf}
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+!macroend
+!ifndef UNINSTALLER_ONLY
+  !insertmacro REMOVE_TREE ""
+!endif
+!insertmacro REMOVE_TREE "un."
+!macro RMDIR_TREE UN PATH
+  Push "${PATH}"
+  Call ${UN}RemoveTree
+!macroend
+
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "$(T_NEEDS64)" /SD IDOK
@@ -264,8 +314,8 @@ Section "SoftPresenter"
     ; What an earlier version left that this one may no longer have (only in a folder this
     ; installer made: /D may point anywhere).
     ${If} ${FileExists} "$INSTDIR\uninstall.exe"
-      RMDir /r "$INSTDIR\Backgrounds"
-      RMDir /r "$INSTDIR\Licences"
+      !insertmacro RMDIR_TREE "" "$INSTDIR\Backgrounds"
+      !insertmacro RMDIR_TREE "" "$INSTDIR\Licences"
     ${EndIf}
     Delete "$INSTDIR\SoftPresenter.old.exe"
     File /r "${SOURCE}/*"
@@ -381,8 +431,8 @@ Section "Uninstall"
   Delete "$INSTDIR\ffprobe.exe"
   Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\READ ME.txt"
-  RMDir /r "$INSTDIR\Backgrounds"
-  RMDir /r "$INSTDIR\Licences"
+  !insertmacro RMDIR_TREE "un." "$INSTDIR\Backgrounds"
+  !insertmacro RMDIR_TREE "un." "$INSTDIR\Licences"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 
@@ -392,13 +442,14 @@ Section "Uninstall"
 
   ; What the app keeps for itself in this user's local folder, which it makes again: its copy of
   ; FFmpeg, the control socket's folder, the sp command's folder.
-  RMDir /r "$LOCALAPPDATA\SoftPresenter\ffmpeg"
-  RMDir /r "$LOCALAPPDATA\SoftPresenter\ffmpeg.part"
-  RMDir /r "$LOCALAPPDATA\SoftPresenter\control"
+  !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\ffmpeg"
+  !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\ffmpeg.part"
+  !insertmacro RMDIR_TREE "un." "$LOCALAPPDATA\SoftPresenter\control"
   RMDir "$LOCALAPPDATA\SoftPresenter\bin"
   RMDir "$LOCALAPPDATA\SoftPresenter"
 
   ${If} $DeleteData == ${BST_CHECKED}
-    RMDir /r "$APPDATA\SoftPresenter"
+    ; A data folder that is itself a link (moved elsewhere by its owner) loses only the link.
+    !insertmacro RMDIR_TREE "un." "$APPDATA\SoftPresenter"
   ${EndIf}
 SectionEnd

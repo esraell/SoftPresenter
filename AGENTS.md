@@ -468,4 +468,5 @@ matter most:
   `scripts/windows-sign.sh`, and pass the signed copy with `--uninstaller`; then sign the setup
   program the same way. The four steps are at the top of the script. The installer carries
   Microsoft's WebView2 bootstrapper, pinned by size and SHA-256 in the script, and runs it only
-  where the WebView2 runtime is missing.
+  where the WebView2 runtime is missing. Folders are deleted with the script's `RemoveTree`, never
+  NSIS's `RMDir /r`, which goes through a junction and deletes what it points at.
