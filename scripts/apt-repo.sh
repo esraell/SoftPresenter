@@ -42,6 +42,12 @@
 # (empty for a key with no passphrase, as scripts/apt-repo-test.sh's) and SOFTPRESENTER_APT_KEYCHAIN
 # (a keychain file, instead of the keychains macOS searches).
 set -eu
+# Shell tracing would write the passphrase into the signing log (and the terminal): refused.
+case $- in *x*)
+    echo "error: don't run apt-repo.sh with shell tracing (sh -x, set -x): it would print the key's passphrase" >&2
+    exit 1
+    ;;
+esac
 umask 022
 export LC_ALL=C
 
@@ -50,6 +56,9 @@ keyring=${SOFTPRESENTER_APT_KEYRING:-$here/packaging/linux/softpresenter.gpg}
 gnupghome=${SOFTPRESENTER_APT_GNUPGHOME:-$HOME/.config/softpresenter/apt-signing}
 service=${SOFTPRESENTER_APT_KEYCHAIN_SERVICE-softpresenter-apt-signing}
 keychain=${SOFTPRESENTER_APT_KEYCHAIN:-}
+# The Mac's own keychain tool, by its full path: it hands over the passphrase, so never another
+# program of that name found earlier on the PATH.
+security=/usr/bin/security
 bucket=${SOFTPRESENTER_APT_BUCKET:-softpresenter-apt}
 suite=stable
 component=main
@@ -84,21 +93,38 @@ need() {
     done
 }
 
-# Adds the .deb $2 to the pool of the repository $1.
+# Adds the .deb $2 to the pool of the repository $1 (with $3 "check", only checks it). It takes only SoftPresenter's own packages,
+# named softpresenter_<version>_<amd64|arm64>.deb as scripts/linux-deb.sh names them, and the
+# package must say the same name, version and architecture as its file name. GitHub turns the "~"
+# of a pre-release's version into "." in the names of a release's files (0.9.0~dev.38 is
+# downloaded as softpresenter_0.9.0.dev.38_amd64.deb), so that spelling of the version is taken
+# too; the pool keeps the package's own.
 add() {
     repo=$1
     deb=$2
     [ -f "$deb" ] || fail "$deb isn't there"
+    name=$(basename "$deb")
+    case "$name" in
+    softpresenter_*_amd64.deb | softpresenter_*_arm64.deb) ;;
+    *) fail "$deb: the repository takes only softpresenter_<version>_<amd64|arm64>.deb" ;;
+    esac
     control=$(control_of "$deb") || fail "$deb isn't a .deb (no control file found in it)"
     package=$(printf '%s\n' "$control" | field Package)
     version=$(printf '%s\n' "$control" | field Version)
     arch=$(printf '%s\n' "$control" | field Architecture)
-    printf '%s\n' "$package" | grep -qE '^[a-z0-9][a-z0-9.+-]+$' || fail "$deb: \"$package\" isn't a package name"
+    [ "$package" = softpresenter ] || fail "$deb: the package in it is \"$package\", not softpresenter"
     printf '%s\n' "$version" | grep -qE '^[0-9][A-Za-z0-9.+~-]*$' || fail "$deb: \"$version\" isn't a version this repository takes"
     case " $archs " in
     *" $arch "*) ;;
     *) fail "$deb is for \"$arch\"; the repository has $archs" ;;
     esac
+    named_version=${name#softpresenter_}
+    named_version=${named_version%_*.deb}
+    named_arch=${name##*_}
+    named_arch=${named_arch%.deb}
+    [ "$arch" = "$named_arch" ] || fail "$deb: its file name says $named_arch, but the package in it is for $arch"
+    [ "$named_version" = "$version" ] || [ "$named_version" = "$(printf '%s' "$version" | tr '~' '.')" ] ||
+        fail "$deb: its file name says version $named_version, but the package in it is $version"
     # Its control file becomes one entry of an index: no blank line within it, and none of the
     # fields the index adds.
     if printf '%s\n' "$control" | grep -q '^[[:space:]]*$'; then
@@ -112,9 +138,11 @@ add() {
     dest=$dir/${package}_${version}_$arch.deb
     if [ -e "$dest" ]; then
         cmp -s "$deb" "$dest" || fail "$dest is already in the repository with other contents; a version, once out, is never replaced (give it a new version)"
-        echo "already in the repository: ${dest#"$repo"/}"
+        [ "${3:-}" = check ] || echo "already in the repository: ${dest#"$repo"/}"
         return
     fi
+    # "check": only whether it would be taken, so that a build stops before adding any of its .debs.
+    [ "${3:-}" != check ] || return 0
     mkdir -p "$dir"
     cp "$deb" "$dest.new"
     chmod 0644 "$dest.new"
@@ -196,10 +224,10 @@ signing_key() {
     [ "$held" = 1 ] || fail "$gnupghome doesn't hold the secret key of $keyring ($fpr)"
     # The passphrase's keychain item is there (its name only: reading the password is signing's).
     if [ -n "$service" ]; then
-        command -v security >/dev/null ||
-            fail "the key's passphrase is in the Mac's keychain (\"$service\"), and this computer has no keychain; sign on the Mac"
+        [ -x "$security" ] ||
+            fail "the key's passphrase is in the Mac's keychain (\"$service\"), and this computer has no $security; sign on the Mac"
         # shellcheck disable=SC2086 # $keychain is one path or nothing
-        security find-generic-password -s "$service" -a apt $keychain >/dev/null 2>&1 ||
+        "$security" find-generic-password -s "$service" -a apt $keychain >/dev/null 2>&1 ||
             fail "the keychain has no passphrase for the key (an item with service \"$service\" and account \"apt\"); AGENTS.md, Releases, says how it is added"
     fi
 }
@@ -230,7 +258,7 @@ sign() {
     if [ -n "$service" ]; then
         # macOS asks the key's owner to let security read it (the item trusts no program).
         # shellcheck disable=SC2086 # $keychain is one path or nothing
-        passphrase=$(security find-generic-password -s "$service" -a apt -w $keychain) ||
+        passphrase=$("$security" find-generic-password -s "$service" -a apt -w $keychain) ||
             fail "the passphrase couldn't be read from the keychain (\"$service\"): refused, or the keychain is locked"
     fi
     log=$(mktemp "${TMPDIR:-/tmp}/apt-repo.XXXXXX")
@@ -301,12 +329,64 @@ check() {
     echo "checked $repo: signed with $(fingerprint), $packages package(s), every size and hash right"
 }
 
+# The address of the repository: $1, or else the one the package's source names.
+address_of() {
+    if [ -n "$1" ]; then printf '%s\n' "$1"; else "$here/scripts/linux-deb-apt.sh" --address; fi
+}
+
+# A path in the repository as apt asks for it: a version's "~" percent-encoded (%7e), which the
+# server must decode.
+url_path() { printf '%s' "$1" | sed 's/~/%7e/g'; }
+
+# The files the InRelease of the repository $1 names, that never change once there, with their
+# sizes ("<path> <bytes>", one a line): each index by its hash, and each package in the indexes.
+named_files() {
+    awk -v at="dists/$suite/" '/^SHA256:/ { on = 1; next } /^[^ ]/ { on = 0 }
+        on { dir = $3; sub(/\/[^\/]*$/, "", dir); print at dir "/by-hash/SHA256/" $1, $2 }' "$1/dists/$suite/Release"
+    for arch in $archs; do
+        awk '/^Filename:/ { f = $2 } /^Size:/ { s = $2 } /^$/ { if (f != "") print f, s; f = ""; s = "" }' \
+            "$1/dists/$suite/$component/binary-$arch/Packages"
+    done
+}
+
+# Before the new InRelease goes up: every file it names (the indexes by their hashes, and the
+# packages) is in the bucket, at its size. "upload" sends such a file only when $repo/.uploaded
+# doesn't list it, and that list is only this folder's memory: a file deleted from the bucket since,
+# or a bucket made again, would leave an InRelease naming files apt can't get, and every apt update
+# would fail. Each is asked for (HEAD) at the address apt uses, whose cache never keeps a 404. A
+# file not there, or at another size, is taken off the list, so that the next upload sends it again.
+present() {
+    repo=$1
+    address=$2
+    sent=$repo/.uploaded
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/apt-repo.XXXXXX")
+    named_files "$repo" >"$tmp/files"
+    missing=0
+    while read -r file bytes; do
+        headers=$(curl -sSI --max-time 60 "$address/$(url_path "$file")") ||
+            { rm -rf "$tmp"; fail "couldn't ask $address for $file; nothing more was sent (run upload again)"; }
+        got=$(printf '%s\n' "$headers" | tr -d '\r' |
+            awk 'NR == 1 { code = $2 } tolower($1) == "content-length:" { length_ = $2 } END { if (code == 200) print length_ }')
+        if [ "$got" != "$bytes" ]; then
+            echo "not in the bucket at $bytes bytes (${got:-not there}): $file" >&2
+            awk -v f="$file" '$1 != f' "$sent" >"$sent.new"
+            mv "$sent.new" "$sent"
+            missing=$((missing + 1))
+        fi
+    done <"$tmp/files"
+    rm -rf "$tmp"
+    [ "$missing" = 0 ] ||
+        fail "$missing file(s) the new InRelease names aren't in the bucket, so the indexes, Release and InRelease weren't sent; they are off $sent now: run upload again to send them"
+    echo "in the bucket: every file the new InRelease names"
+}
+
 # The repository at the address $2 (by default the package's) is the one in $1: its InRelease is
 # the same (waiting up to two minutes for the cache's to expire) and signed with the key, and its
-# indexes and packages are there by the names apt asks for, with the right sizes and hashes.
+# indexes and packages are there by the names apt asks for, with the right sizes and SHA-256s
+# (each package downloaded once for it).
 live() {
     repo=$1
-    address=${2:-$("$here/scripts/linux-deb-apt.sh" --address)}
+    address=$(address_of "${2:-}")
     dists=$repo/dists/$suite
     need curl
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/apt-repo.XXXXXX")
@@ -324,29 +404,31 @@ live() {
         [ "$(sha256 "$tmp/index")" = "$hash" ] || fail "$address has another $file under its hash"
     done <"$tmp/indexes"
     for arch in $archs; do
-        awk '/^Filename:/ { f = $2 } /^Size:/ { s = $2 } /^$/ { if (f != "") print f, s; f = "" }' \
+        awk '/^Filename:/ { f = $2 } /^Size:/ { s = $2 } /^SHA256:/ { h = $2 } /^$/ { if (f != "") print f, s, h; f = ""; s = ""; h = "" }' \
             "$dists/$component/binary-$arch/Packages"
     done >"$tmp/packages"
-    while read -r file bytes; do
-        # apt asks for a version's "~" percent-encoded (%7e), which the server must decode.
-        path=$(printf '%s' "$file" | sed 's/~/%7e/g')
-        got=$(curl -fsSI "$address/$path" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }' | tail -1) ||
-            fail "$address doesn't have $file"
-        [ "$got" = "$bytes" ] || fail "$address has $file at $got bytes, not $bytes"
+    while read -r file bytes hash; do
+        curl -fsS -o "$tmp/package" "$address/$(url_path "$file")" || { rm -rf "$tmp"; fail "$address doesn't have $file"; }
+        got=$(size "$tmp/package")
+        [ "$got" = "$bytes" ] || { rm -rf "$tmp"; fail "$address has $file at $got bytes, not $bytes"; }
+        [ "$(sha256 "$tmp/package")" = "$hash" ] || { rm -rf "$tmp"; fail "$address has another $file (its SHA-256 isn't the index's)"; }
+        rm -f "$tmp/package"
     done <"$tmp/packages"
     rm -rf "$tmp"
     echo "the repository at $address is the one in $repo"
 }
 
 # Uploads the repository $1 to the R2 bucket: the packages and the indexes by their hashes first
-# (files that never change, sent once), then the indexes by name, Release and Release.gpg, and
-# InRelease last, so that whoever reads the new InRelease finds everything it names. Then checks
-# it at the address $2 (by default the package's; another only to try a stand-in bucket).
+# (files that never change, sent once), then checks that the bucket has every one the new
+# InRelease names ("present"), then the indexes by name, Release and Release.gpg, and InRelease
+# last, so that whoever reads the new InRelease finds everything it names. Then checks it at the
+# address $2 (by default the package's; another only to try a stand-in bucket).
 upload() {
     repo=$1
     wrangler=${WRANGLER:-wrangler}
-    need "$wrangler"
+    need "$wrangler" curl
     [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] || fail "set CLOUDFLARE_ACCOUNT_ID to the Cloudflare account that holds softpresenter.com"
+    address=$(address_of "${2:-}")
     check "$repo"
     "$wrangler" r2 bucket info "$bucket" >/dev/null 2>&1 ||
         fail "the R2 bucket \"$bucket\" isn't there, or this account can't see it (AGENTS.md, Releases)"
@@ -371,6 +453,7 @@ upload() {
     (cd "$repo" && find dists -type f -path '*/by-hash/SHA256/*' | sort) >"$sent.list"
     while IFS= read -r file; do put_once "$file" application/octet-stream; done <"$sent.list"
     rm -f "$sent.list"
+    present "$repo" "$address"
     cp "$keyring" "$repo/softpresenter.gpg"
     put softpresenter.gpg application/pgp-keys "$short"
     for arch in $archs; do
@@ -380,7 +463,7 @@ upload() {
     put "dists/$suite/Release" "text/plain; charset=utf-8" "$short"
     put "dists/$suite/Release.gpg" application/pgp-signature "$short"
     put "dists/$suite/InRelease" "text/plain; charset=utf-8" "$short"
-    live "$repo" "${2:-}"
+    live "$repo" "$address"
 }
 
 command=${1:-}
@@ -394,6 +477,7 @@ build)
     [ "$(uname -s)" = Darwin ] || need dpkg-deb
     signing_key
     mkdir -p "$repo"
+    for deb in "$@"; do add "$repo" "$deb" check; done
     for deb in "$@"; do add "$repo" "$deb"; done
     cp "$keyring" "$repo/softpresenter.gpg"
     index "$repo"

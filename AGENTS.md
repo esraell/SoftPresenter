@@ -494,10 +494,15 @@ matter most:
   CLOUDFLARE_ACCOUNT_ID=<the account with softpresenter.com> scripts/apt-repo.sh upload REPO
   ```
 
-  `build` reads each package's name, version and architecture from the package itself, and won't
-  replace a version already in the repository. `upload` sends the packages and the indexes by
-  their hashes first and `InRelease` last, then checks the live repository against `REPO`;
-  `scripts/apt-repo.sh live REPO` checks it again later. Building the .deb doesn't need the
+  `build` takes only `softpresenter_<version>_<amd64|arm64>.deb` whose package says the same
+  name, version and architecture (GitHub's `.` for the version's `~` is taken), checks every .deb
+  before adding any, and won't replace a version already in the repository. `upload` sends the
+  packages and the indexes by their hashes first; before anything changes in place it asks the
+  address for every file the new `InRelease` names and stops if one isn't there at its size (run
+  `upload` again: it sends those again). `InRelease` goes last, then it checks the live repository
+  against `REPO`, every package by its SHA-256; `scripts/apt-repo.sh live REPO` checks it again
+  later. Never run `apt-repo.sh` with shell tracing (`sh -x`): it refuses, as tracing would print
+  the passphrase. Building the .deb doesn't need the
   repository; publishing a release does. Before the first release whose .deb adds the source,
   the repository must be live, even with no packages yet (`build REPO` with no .debs, then
   `upload`), and `scripts/apt-repo.sh live REPO` must pass: a source that leads nowhere makes
