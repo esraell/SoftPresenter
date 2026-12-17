@@ -41,7 +41,7 @@ pub const DEV_VERSION: Option<&str> = match option_env!("SOFTPRESENTER_DEV_VERSI
 /// for GitHub's releases (`SOFTPRESENTER_RELEASE_VERSION`; an empty one counts as none). Unlike a
 /// development build's, it changes nothing but the version: without it a pre-release would call
 /// itself 0.9.0, which comes after every 0.9.0-dev.N, and never be told of a newer one.
-const RELEASE_VERSION: Option<&str> = match option_env!("SOFTPRESENTER_RELEASE_VERSION") {
+pub const RELEASE_VERSION: Option<&str> = match option_env!("SOFTPRESENTER_RELEASE_VERSION") {
     Some(version) if !version.is_empty() => Some(version),
     _ => None,
 };

@@ -172,6 +172,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   list of the displays (`--list-displays`), only look at the settings, and leave a damaged file to
   the copy that opens the window. A copy kept aside never stops the library's daily tidy: what it
   names still counts.
+- **Going back a version keeps a copy of the settings** (`went_back.rs`). A development build or
+  a pre-release notes its version in the library (`.last-used-by`). When an older one starts on
+  a library a newer one used last, it first copies the settings files, as they are, into
+  `Settings from SoftPresenter <newer>` in the library (then `… 2` the next time), because it
+  leaves out the settings it doesn't know when it saves, and the notices say so once, as a
+  warning (trouble if they couldn't be copied). Then it opens as usual; nothing is put back by
+  itself. Songs, themes and Remote Control's settings aren't copied. Only versions from this one
+  on do this, and a build from the source, which has no version of its own, never does.
 - **Saved whole, never on the window's thread.** Every song, theme and settings file (and the
   note of the theme in use) is written under another name beside it, flushed to the disk, then renamed into place (on Windows by a rename
   written through to the disk), and its folder flushed after (on a Mac and Linux), so a power

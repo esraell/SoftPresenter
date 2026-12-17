@@ -541,6 +541,8 @@
   "notices.unread.stage_layouts": "SoftPresenter не зміг прочитати макети сцени, тож запустився зі звичайними макетами.",
   "notices.unread.bible_page": "SoftPresenter не зміг прочитати, як була налаштована сторінка Біблії, тож вона відкривається як зазвичай.",
   "notices.unread.bible_history": "SoftPresenter не зміг прочитати раніше знайдені уривки Біблії, тож історія порожня.",
+  "notices.went_back.copied": "Останньою цю бібліотеку використовувала новіша версія SoftPresenter {newer}. Налаштування скопійовано в {folder} у бібліотеці, бо ця версія під час збереження пропускає налаштування, яких не знає.",
+  "notices.went_back.not_copied": "Останньою цю бібліотеку використовувала новіша версія SoftPresenter {newer}, і налаштування не вдалося скопіювати ({error}). Ця версія під час збереження пропускає налаштування, яких не знає.",
   "notices.status.words_hidden": "(слова сховано)",
   "notices.songs.unreadable_why": "{title} не вдається прочитати: {reason}",
   "notices.songs.not_written_over": "{title} не збережено: її файл не вдається прочитати, і його залишено як є.",

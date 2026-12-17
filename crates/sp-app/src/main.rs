@@ -131,6 +131,7 @@ mod video_inputs;
 mod video_wait;
 mod voxlive;
 mod web_notices;
+mod went_back;
 mod whats_new;
 mod when;
 mod whole_file;
@@ -16592,6 +16593,12 @@ impl ApplicationHandler<AppEvent> for App {
                 if let Some(said) = library_folder::take_notice() {
                     running.home_state.notices.outcome(said);
                 }
+                // A newer version used the library last: where its settings were copied.
+                match went_back::take_notice() {
+                    Some(Ok(said)) => running.home_state.notices.warning(said),
+                    Some(Err(said)) => running.home_state.notices.trouble(said),
+                    None => {}
+                }
                 // The sp command, put where a terminal finds it once for each place the app is
                 // installed in (never by a test copy), said once.
                 if let Some(said) = cli_install::at_start(self.quiet()) {
@@ -18069,6 +18076,13 @@ fn main() -> ExitCode {
     }
     if let Some(said) = &one_copy_said {
         applog::event("start", said);
+    }
+    // A library a newer SoftPresenter used last has its settings copied aside before anything
+    // here reads or saves them (`went_back`). Not for a list of the displays.
+    if !options.list_displays {
+        for done in went_back::at_start() {
+            applog::event("library", &done);
+        }
     }
     // Songs named by path or title in files from before songs were found by id are named by id,
     // once, in whichever library folder is in use, and a song file copied in the Finder is given

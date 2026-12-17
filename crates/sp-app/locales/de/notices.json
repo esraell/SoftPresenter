@@ -541,6 +541,8 @@
   "notices.unread.stage_layouts": "SoftPresenter konnte seine Bühnenlayouts nicht lesen und ist deshalb mit den üblichen gestartet.",
   "notices.unread.bible_page": "SoftPresenter konnte nicht lesen, wie die Bibelseite eingerichtet war, deshalb öffnet sie sich wie üblich.",
   "notices.unread.bible_history": "SoftPresenter konnte die zuvor nachgeschlagenen Bibelstellen nicht lesen, deshalb ist der Verlauf leer.",
+  "notices.went_back.copied": "Zuletzt hat SoftPresenter {newer}, eine neuere Version, diese Bibliothek benutzt. Die Einstellungen wurden nach {folder} in der Bibliothek kopiert, weil diese Version beim Speichern Einstellungen weglässt, die sie nicht kennt.",
+  "notices.went_back.not_copied": "Zuletzt hat SoftPresenter {newer}, eine neuere Version, diese Bibliothek benutzt, und die Einstellungen konnten nicht kopiert werden ({error}). Diese Version lässt beim Speichern Einstellungen weg, die sie nicht kennt.",
   "notices.status.words_hidden": "(Text verborgen)",
   "notices.songs.unreadable_why": "{title} kann nicht gelesen werden: {reason}",
   "notices.songs.not_written_over": "{title} wurde nicht gespeichert: Seine Datei kann nicht gelesen werden und bleibt, wie sie ist.",
