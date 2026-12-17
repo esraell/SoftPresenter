@@ -1,21 +1,24 @@
 //! Checks a Windows package folder against the rules the app's updater applies to every new
 //! version before it puts one in (crates/sp-app/src/updates/install/rules.rs, compiled in from
 //! there), so that no release goes out that installed copies would refuse. scripts/windows-package.sh
-//! builds and runs it before it zips the package:
+//! builds and runs it before it zips the package, and scripts/release-manifest.sh, with --signed,
+//! on the signed package before the manifest vouches for it:
 //!
-//!   rustc --edition 2024 -O scripts/windows-package-check.rs -o CHECK && CHECK FOLDER VERSION
+//!   rustc --edition 2024 -O scripts/windows-package-check.rs -o CHECK && CHECK FOLDER VERSION [--signed]
 //!
-//! Signatures can't be checked here: SoftPresenter.exe is signed after the package is made, and
-//! only Windows checks a signature as the updater does. So it lists which files the updater asks
-//! what of, and stops at any file it would refuse whatever the signing does:
+//! Whose a signature is only Windows can tell, as the updater asks it. So this lists what the
+//! updater will ask of each file, and stops at any file it would refuse whatever the signing does:
 //!
 //! - a kind of file no version may hold, or a name Windows wouldn't keep as it is;
-//! - a program or library that needs SoftPresenter's signature but isn't SoftPresenter.exe (the
-//!   signing step signs only that one);
+//! - a program or library that must carry SoftPresenter's signature, and that the signing step
+//!   (scripts/windows-sign.sh, which signs each .exe and .dll that carries no signature, but
+//!   FFmpeg's) won't sign: one already signed by someone else, or a program under another name;
+//!   with --signed, one that carries no signature;
+//! - WebView2's loader without a signature;
 //! - no SoftPresenter.exe, one that doesn't say it is VERSION (its version resource, which the
 //!   updater reads), or more than the updater unpacks.
 //!
-//! WebView2's loader and FFmpeg's two programs are checked by windows-package.sh by their SHA-256.
+//! WebView2's loader and FFmpeg's two programs are checked by their SHA-256 too, by the scripts.
 
 #[path = "../crates/sp-app/src/updates/install/rules.rs"]
 mod rules;
@@ -51,11 +54,34 @@ fn says_version(path: &Path, version: &str) -> bool {
     has(&wide("ProductVersion")) && has(&value)
 }
 
+/// Whether a Windows program or library carries an Authenticode signature: its certificate table
+/// (the fifth of the optional header's data directories) isn't empty.
+fn carries_signature(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let u16_at = |at: usize| bytes.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let Some(pe) = u32_at(0x3c).map(|at| at as usize) else { return false };
+    if bytes.get(pe..pe + 4) != Some(b"PE\0\0") {
+        return false;
+    }
+    let optional = pe + 24;
+    let directories = match u16_at(optional) {
+        Some(0x10b) => optional + 96,
+        Some(0x20b) => optional + 112,
+        _ => return false,
+    };
+    u32_at(directories + 4 * 8 + 4).is_some_and(|size| size > 0)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [folder, version] = args.as_slice() else {
-        eprintln!("usage: windows-package-check FOLDER VERSION");
-        return ExitCode::from(2);
+    let (folder, version, signed) = match args.as_slice() {
+        [folder, version] => (folder, version, false),
+        [folder, version, flag] if flag == "--signed" => (folder, version, true),
+        _ => {
+            eprintln!("usage: windows-package-check FOLDER VERSION [--signed]");
+            return ExitCode::from(2);
+        }
     };
     let folder = Path::new(folder);
     let mut files = Vec::new();
@@ -76,20 +102,36 @@ fn main() -> ExitCode {
         match rules::must_for(file, rules::starts_as_a_program(&path)) {
             Must::Nothing => {}
             Must::Refused => wrong.push(format!("{shown}: a kind of file the updater refuses in any version")),
-            Must::Microsoft => println!("updater: {shown} must be signed by Microsoft"),
+            Must::Microsoft if carries_signature(&path) => println!("updater: {shown} must be signed by Microsoft"),
+            Must::Microsoft => wrong.push(format!("{shown}: the updater asks Microsoft's signature of it, and it has none")),
             Must::PinnedOrOurs(_) => println!("updater: {shown} must be the app's own FFmpeg"),
-            Must::Ours if rules::is_the_program(file) => {
-                has_program = true;
-                println!("updater: {shown} must be signed as SoftPresenter (the signing step signs it)");
-                if says_version(&path, version) {
-                    println!("updater: {shown} says it is {version}");
-                } else {
-                    wrong.push(format!("{shown} doesn't say it is version {version} (its version resource)"));
+            Must::Ours => {
+                let kind = file.extension().map(|kind| kind.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let has = carries_signature(&path);
+                match (signed, has) {
+                    (true, true) => println!("updater: {shown} must be signed as SoftPresenter (it carries a signature)"),
+                    (true, false) => wrong.push(format!(
+                        "{shown}: the updater asks SoftPresenter's signature of it, and it carries none"
+                    )),
+                    (false, true) => wrong.push(format!(
+                        "{shown}: the updater asks SoftPresenter's signature of it, and it is signed already, so the signing step leaves it"
+                    )),
+                    (false, false) if kind == "exe" || kind == "dll" => {
+                        println!("updater: {shown} must be signed as SoftPresenter (the signing step signs it)")
+                    }
+                    (false, false) => wrong.push(format!(
+                        "{shown}: the updater asks SoftPresenter's signature of it, and the signing step signs only .exe and .dll files"
+                    )),
+                }
+                if rules::is_the_program(file) {
+                    has_program = true;
+                    if says_version(&path, version) {
+                        println!("updater: {shown} says it is {version}");
+                    } else {
+                        wrong.push(format!("{shown} doesn't say it is version {version} (its version resource)"));
+                    }
                 }
             }
-            Must::Ours => wrong.push(format!(
-                "{shown}: the updater asks SoftPresenter's signature of it, and the signing step signs only SoftPresenter.exe"
-            )),
         }
     }
     if !has_program {

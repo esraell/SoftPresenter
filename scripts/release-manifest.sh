@@ -235,9 +235,9 @@ if [ -f "$record_file" ]; then
 fi
 
 # A Windows package against the rules the app's updater applies to a new version
-# (scripts/windows-package-check.rs, built from the updater's own rules), with its FFmpeg the app's
-# own. Its signatures only Windows can check: windows-package.sh made it, and the signing step signs
-# SoftPresenter.exe.
+# (scripts/windows-package-check.rs, built from the updater's own rules): every program and library
+# carries the signature its place asks for (whose it is, only Windows can tell), and its FFmpeg is
+# the app's own.
 check_windows_package() {
     rm -rf "$work/windows"
     mkdir -p "$work/windows"
@@ -246,7 +246,7 @@ check_windows_package() {
     [ -x "$work/windows-package-check" ] ||
         rustc --edition 2024 -O --crate-name windows_package_check "$here/windows-package-check.rs" \
             -o "$work/windows-package-check" || return 1
-    "$work/windows-package-check" "$work/windows/SoftPresenter-Windows" "$version" || return 1
+    "$work/windows-package-check" "$work/windows/SoftPresenter-Windows" "$version" --signed || return 1
     for program in ffmpeg ffprobe; do
         want=$(sed -n "s/^pub const $(printf %s "$program" | tr a-z A-Z)_SHA256: &str = \"\([0-9a-f]*\)\";.*/\1/p" "$here/../crates/sp-app/src/ffmpeg_fetch.rs")
         have=$(shasum -a 256 "$work/windows/SoftPresenter-Windows/$program.exe" | cut -d' ' -f1)
