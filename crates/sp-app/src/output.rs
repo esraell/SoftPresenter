@@ -4628,6 +4628,9 @@ impl Output {
             shared_locks: sp_render::lock_waits(),
             log: crate::applog::time_writing(),
             work: self.painter.work(),
+            textures: sp_render::moving_textures_made().0,
+            texture_making: sp_render::moving_textures_made().1,
+            on_processor: self.painter.processor_paints().1,
         }
     }
 
@@ -6420,6 +6423,12 @@ impl Output {
                 });
                 continue;
             }
+            // On a display's planes, a whole drawing of the very slide the screen keeps over the
+            // video on its plane paints nothing (`slide_stands_over_video`).
+            #[cfg(target_os = "linux")]
+            if which == Which::All && self.slide_stands_over_video(index, frame, false) {
+                continue;
+            }
             // A whole drawing that doesn't fade keeps the slide over the video's own plane on a
             // display's planes, and paints only the slide's part over it (`draw_now`).
             #[cfg(target_os = "linux")]
@@ -6862,6 +6871,17 @@ impl Output {
                 continue;
             }
             let fades = self.window_fades(index, new_picture);
+            // On a display's planes, a whole drawing that would show the very slide the screen
+            // keeps over the video on its plane keeps that slide: nothing is painted, and no
+            // fade from the slide to itself is begun.
+            #[cfg(target_os = "linux")]
+            let fades = {
+                let stands = which == Which::All && self.slide_stands_over_video(index, &frame, true);
+                if let Some(kept) = stands.then(|| self.take_steady_before(id, w, h)).flatten() {
+                    self.keep_steady(kept);
+                }
+                fades && !stands
+            };
             // A screen that shows the video on a display plane of its own keeps the slide over
             // it in a whole drawing too (a new slide that cuts in): painted whole, the picture
             // would leave the plane for this one drawing and come back with the next.

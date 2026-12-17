@@ -39,6 +39,13 @@ pub(crate) struct Key {
     moves: bool,
 }
 
+impl Key {
+    /// Whether the scene is drawn with a moving picture.
+    pub(crate) fn moves(self) -> bool {
+        self.moves
+    }
+}
+
 /// The key of a scene painted `w` by `h`, on clear or on black. `moving` are the pictures whose
 /// pixels change under one name (a playing video's, a fade's side), each with the count of
 /// its changes: a scene drawn with one is another picture after each.

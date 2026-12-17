@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use vello::low_level::vello_encoding::Patch;
@@ -34,12 +34,12 @@ pub struct Painter {
     /// by its picture's name and with its texture: sent when the GPU's renderer is about to
     /// paint ([`Painter::send_unsent`]). (By name: a copy of the picture kept here would
     /// count as a scene that still draws it, and it would never be let go.)
-    unsent: Vec<(wgpu::Texture, u64)>,
+    unsent: Vec<(MovingTexture, u64)>,
     /// Whether a fade's side painted on the processor is sent to its texture only when
     /// something draws from the texture ([`Painter::send_sides_late`]), and the sides still
     /// owed their pixels, each by its picture's name.
     sides_late: bool,
-    unsent_sides: Vec<(wgpu::Texture, u64, Owed)>,
+    unsent_sides: Vec<(MovingTexture, u64, Owed)>,
     /// How many times the pixels of any moving picture have changed.
     changes: u64,
 }
@@ -63,6 +63,74 @@ fn send_owed(queue: &wgpu::Queue, texture: &wgpu::Texture, owed: &Owed) -> bool 
         wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
     true
+}
+
+/// How many textures were made for moving pictures, and how long making them took, in
+/// nanoseconds: by every painter, since the program began ([`moving_textures_made`]).
+static TEXTURES_MADE: (AtomicU64, AtomicU64) = (AtomicU64::new(0), AtomicU64::new(0));
+
+/// How many textures have been made for moving pictures (a playing video's, a fade's sides)
+/// and how long making them took in all: running totals, to be read before and after some
+/// painting. Making one is mostly quick, but the graphics library takes the GPU's memory from
+/// the system in blocks, and the texture that needs a new block waits for it: 0.4 s for a block
+/// of 128 MB on a Raspberry Pi 4.
+pub fn moving_textures_made() -> (u64, std::time::Duration) {
+    let (made, nanos) = &TEXTURES_MADE;
+    (made.load(Ordering::Relaxed), std::time::Duration::from_nanos(nanos.load(Ordering::Relaxed)))
+}
+
+/// Makes a moving picture's texture, and counts it ([`moving_textures_made`]).
+fn moving_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    let making = std::time::Instant::now();
+    // The renderer copies this texture into its own, which holds RGBA bytes, so it is made
+    // the same kind whatever the order of the bytes sent: the order is said by the picture
+    // drawn, and put right by the renderer as it draws.
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("sp-render moving picture"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        // Pixels are written by the queue (`show_rows`) or by a compute pass (`show_texture`).
+        usage: wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let (made, nanos) = &TEXTURES_MADE;
+    made.fetch_add(1, Ordering::Relaxed);
+    nanos.fetch_add(u64::try_from(making.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    texture
+}
+
+/// A moving picture's texture: made with the picture, or, for a fade's side that is kept as
+/// pixels on the processor's side and shown from those ([`Painter::send_sides_late`]), only
+/// when something first draws from it. On a display's planes nothing ever does for most sides,
+/// and a texture nobody draws from still took its 8 MB of the GPU's memory: the one that did
+/// not fit the graphics library's block made it take another from the system, which held the
+/// thread that draws the screens for 0.4 to 0.5 s on a Raspberry Pi 4.
+#[derive(Clone)]
+struct MovingTexture {
+    made: Arc<OnceLock<wgpu::Texture>>,
+    size: (u32, u32),
+}
+
+impl MovingTexture {
+    fn later(width: u32, height: u32) -> MovingTexture {
+        MovingTexture { made: Arc::new(OnceLock::new()), size: (width, height) }
+    }
+
+    /// The texture, if it has been made.
+    fn made(&self) -> Option<&wgpu::Texture> {
+        self.made.get()
+    }
+
+    /// The texture, made now if it was not.
+    fn get(&self, device: &wgpu::Device) -> &wgpu::Texture {
+        self.made.get_or_init(|| moving_texture(device, self.size.0, self.size.1))
+    }
 }
 
 /// The processor's painter of a [`Painter`], and how it has gone.
@@ -226,7 +294,7 @@ impl From<vello::Error> for PaintError {
 /// goes in the pictures every thread shares. Scenes drawn with it show whatever was sent last,
 /// and go on showing that after this is let go, for as long as they are kept.
 pub struct MovingPicture {
-    texture: wgpu::Texture,
+    texture: MovingTexture,
     picture: Picture,
     /// Says, while this is held, that more pixels may come.
     _held: Arc<()>,
@@ -576,13 +644,13 @@ impl Painter {
 
     /// Sends every moving picture's texture the pixels it is still owed (`moved_unsent`):
     /// before the GPU's renderer paints, which draws from the textures.
-    fn send_unsent(&mut self, queue: &wgpu::Queue) {
+    fn send_unsent(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         for (texture, name) in std::mem::take(&mut self.unsent) {
             let Some(kept) = self.moving.iter().find(|kept| kept.image.data.id() == name) else { continue };
             let Some(pixels) = &kept.pixels else { continue };
             let (width, height) = (u32::from(pixels.width()), u32::from(pixels.height()));
             queue.write_texture(
-                texture.as_image_copy(),
+                texture.get(device).as_image_copy(),
                 pixels.data_as_u8_slice(),
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
                 wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -591,10 +659,25 @@ impl Painter {
         }
         // The sides of fades that were painted on the processor and not sent
         // (`send_sides_late`), unless a fade's blend has sent them since.
+        // (A side's texture is made here if nothing has drawn from it before, or told to the
+        // renderer if a fade's blend made it.)
         for (texture, name, owed) in std::mem::take(&mut self.unsent_sides) {
-            let Some(kept) = self.moving.iter().find(|kept| kept.image.data.id() == name) else { continue };
-            if send_owed(queue, &texture, &owed) {
-                self.renderer.mark_override_image_dirty(&kept.image);
+            let Some(image) =
+                self.moving.iter().find(|kept| kept.image.data.id() == name).map(|kept| kept.image.clone())
+            else {
+                continue;
+            };
+            let fresh = texture.made().is_none();
+            let texture = texture.get(device).clone();
+            let whole = wgpu::TexelCopyTextureInfoBase {
+                texture: texture.clone(),
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            };
+            self.renderer.override_image(&image, Some(whole));
+            if send_owed(queue, &texture, &owed) || fresh {
+                self.renderer.mark_override_image_dirty(&image);
             }
         }
     }
@@ -685,27 +768,41 @@ impl Painter {
         height: u32,
         order: PixelOrder,
     ) -> Option<MovingPicture> {
+        self.moving_picture_made(device, width, height, order, true)
+    }
+
+    /// A moving picture's texture, made now if it was not, and then told to the renderer, which
+    /// takes the picture's pixels from it by the picture's name.
+    fn texture_of(&mut self, device: &wgpu::Device, texture: &MovingTexture, image: &ImageData) -> wgpu::Texture {
+        if let Some(made) = texture.made() {
+            return made.clone();
+        }
+        let made = texture.get(device).clone();
+        let whole = wgpu::TexelCopyTextureInfoBase {
+            texture: made.clone(),
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        };
+        self.renderer.override_image(image, Some(whole));
+        made
+    }
+
+    /// [`Painter::moving_picture`], with its texture made at once (`now`) or only when
+    /// something first draws from it ([`MovingTexture`], [`Painter::texture_of`]).
+    fn moving_picture_made(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        order: PixelOrder,
+        now: bool,
+    ) -> Option<MovingPicture> {
         let most = device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > most || height > most {
             return None;
         }
-        // The renderer copies this texture into its own, which holds RGBA bytes, so it is made
-        // the same kind whatever the order of the bytes sent: the order is said by the picture
-        // drawn, and put right by the renderer as it draws.
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("sp-render moving picture"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            // Pixels are written by the queue (`show_rows`) or by a compute pass (`show_texture`).
-            usage: wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        let texture = MovingTexture::later(width, height);
         // The renderer takes the pixels from the texture, by the picture's name. The picture's
         // own are clear and never looked at while the texture is kept; they are there because
         // the renderer stops the thread if it is ever asked to draw a picture with neither,
@@ -718,13 +815,9 @@ impl Painter {
             width,
             height,
         };
-        let whole = wgpu::TexelCopyTextureInfoBase {
-            texture: texture.clone(),
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        };
-        self.renderer.override_image(&image, Some(whole));
+        if now {
+            self.texture_of(device, &texture, &image);
+        }
         let held = Arc::new(());
         self.changes += 1;
         self.moving.push(KeptMoving {
@@ -766,8 +859,10 @@ impl Painter {
             self.moved_unsent(moving, pixels.clone());
             return true;
         }
+        // (A moving picture made by `moving_picture` has its texture from the start.)
+        let Some(texture) = moving.texture.made() else { return false };
         queue.write_texture(
-            moving.texture.as_image_copy(),
+            texture.as_image_copy(),
             rows,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -806,7 +901,7 @@ impl Painter {
         self.retire_finished();
         let swizzle = self.swizzle.get_or_insert_with(|| Swizzle::new(device));
         let from = source.create_view(&wgpu::TextureViewDescriptor::default());
-        let to = moving.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let to = moving.texture.get(device).create_view(&wgpu::TextureViewDescriptor::default());
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sp-render texture copy"),
             layout: &swizzle.pipeline.get_bind_group_layout(0),
@@ -856,7 +951,7 @@ impl Painter {
         // texture is sent them only if the GPU's renderer comes to paint (`moved_unsent`).
         if self.processor.is_some() {
             let (width, height) = (planes.width, planes.height);
-            if (moving.texture.width(), moving.texture.height()) != (width, height) {
+            if (moving.picture.width(), moving.picture.height()) != (width, height) {
                 return false;
             }
             let Some(pixels) = crate::cpu::pixmap_of_planes(planes) else { return false };
@@ -864,7 +959,7 @@ impl Painter {
             return true;
         }
         let to_colours = self.to_colours.get_or_insert_with(|| ToColours::new(device));
-        if !to_colours.convert(device, queue, planes, &moving.texture) {
+        if !to_colours.convert(device, queue, planes, moving.texture.get(device)) {
             return false;
         }
         self.renderer.mark_override_image_dirty(&moving.picture.image);
@@ -1084,7 +1179,7 @@ impl Painter {
         base_color: Color,
     ) -> Result<(), PaintError> {
         let params = RenderParams { base_color, width: w, height: h, antialiasing_method: AaConfig::Area };
-        self.send_unsent(queue);
+        self.send_unsent(device, queue);
         // A scene of plain colour fills only (no text, gradient or picture) makes vello 0.12 take
         // a shortcut that throws its picture atlas away while still counting the pictures in it
         // as uploaded, so the next picture drawn from it comes out black. Such a scene is given a
@@ -1466,7 +1561,15 @@ pub struct CachedSide {
     scene: Scene,
     /// The pixels its texture is still owed ([`Painter::send_sides_late`]); nothing otherwise.
     owed: Owed,
+    /// What the picture of a side cached in two parts was painted from
+    /// ([`Painter::over_content`]), when that is a picture that stays the same.
+    content: Option<OverContent>,
 }
+
+/// What decides the pixels of a slide's own part painted on clear, at a size: two such parts
+/// with the same content are the same picture ([`Painter::over_content`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverContent(crate::worker::Key);
 
 impl CachedSide {
     /// What draws this side.
@@ -1500,6 +1603,13 @@ impl CachedSide {
         scene
     }
 
+    /// Whether the picture of a side cached in two parts ([`Painter::cache_split`]) was painted
+    /// from this content: a slide's part with the same content need not be painted again, and
+    /// a fade from this side to it would be one between two pictures that are the same.
+    pub fn over_is(&self, content: OverContent) -> bool {
+        self.content == Some(content)
+    }
+
     /// The side's size in pixels.
     pub fn size(&self) -> (u32, u32) {
         (self.picture.picture.width(), self.picture.picture.height())
@@ -1508,14 +1618,15 @@ impl CachedSide {
     /// A view of the side's texture, for [`FadeBlend`](crate::FadeBlend). Only a whole side is a
     /// picture by itself; a split one's texture is clear where the picture below shows, with
     /// each pixel's colour as it is and how solid it is beside it (straight alpha).
-    pub(crate) fn view(&self) -> wgpu::TextureView {
-        self.picture.texture.create_view(&wgpu::TextureViewDescriptor::default())
+    /// (Made now, if nothing has drawn from the side before: [`MovingTexture`].)
+    pub(crate) fn view(&self, device: &wgpu::Device) -> wgpu::TextureView {
+        self.picture.texture.get(device).create_view(&wgpu::TextureViewDescriptor::default())
     }
 
     /// Sends the side's texture the pixels it is still owed ([`Painter::send_sides_late`]),
     /// before something that is not the painter draws from it.
-    pub(crate) fn send(&self, queue: &wgpu::Queue) {
-        send_owed(queue, &self.picture.texture, &self.owed);
+    pub(crate) fn send(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        send_owed(queue, self.picture.texture.get(device), &self.owed);
     }
 
     /// The bytes of GPU memory the side's own texture takes (the renderer keeps a copy of its
@@ -1536,7 +1647,6 @@ impl Painter {
         into: &MovingPicture,
         transparent: bool,
     ) -> Result<Owed, PaintError> {
-        let view = into.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (w, h) = (into.picture.width(), into.picture.height());
         // Painted on the processor, the side keeps its pixels there too, and the scenes of its
         // fade are painted from them.
@@ -1555,6 +1665,9 @@ impl Painter {
         }
         // (Asked once: a scene the processor's painter left to the GPU just above is not
         // asked of it again.)
+        let view = self
+            .texture_of(device, &into.texture, &into.picture.image)
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let painted =
             if self.sides_late { None } else { self.paint_with_processor(queue, scene, &view, w, h, transparent) };
         if let Some(painted) = painted {
@@ -1570,8 +1683,11 @@ impl Painter {
         Ok(Owed::default())
     }
 
+    /// (Where sides are sent late, a side's texture is made only when something draws from it:
+    /// one painted on the processor is shown from its pixels, and most often nothing does.)
     fn cache_texture(&mut self, device: &wgpu::Device, w: u32, h: u32) -> Result<MovingPicture, PaintError> {
-        self.moving_picture(device, w, h, PixelOrder::Rgba)
+        let now = !(self.sides_late && self.processor.is_some());
+        self.moving_picture_made(device, w, h, PixelOrder::Rgba, now)
             .ok_or_else(|| PaintError::Failed("a picture this size cannot be kept on the GPU".to_owned()))
     }
 
@@ -1587,7 +1703,7 @@ impl Painter {
     ) -> Result<CachedSide, PaintError> {
         let picture = self.cache_texture(device, w, h)?;
         let owed = self.paint_into(device, queue, scene, &picture, false)?;
-        Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed })
+        Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed, content: None })
     }
 
     /// Keeps a whole, solid picture put together outside the painter (a slide over a video's
@@ -1610,10 +1726,10 @@ impl Painter {
         let owed: Owed = Arc::new(Mutex::new(Some((pixels.0.clone(), false))));
         if self.sides_late {
             self.unsent_sides.push((picture.texture.clone(), picture.picture.image.data.id(), owed.clone()));
-        } else if send_owed(queue, &picture.texture, &owed) {
+        } else if send_owed(queue, &self.texture_of(device, &picture.texture, &picture.picture.image), &owed) {
             self.renderer.mark_override_image_dirty(&picture.picture.image);
         }
-        Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed })
+        Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed, content: None })
     }
 
     /// Keeps a picture already painted whole (a screen's window's, into a texture
@@ -1636,13 +1752,19 @@ impl Painter {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         encoder.copy_texture_to_texture(
             painted.as_image_copy(),
-            picture.texture.as_image_copy(),
+            self.texture_of(device, &picture.texture, &picture.picture.image).as_image_copy(),
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         queue.submit([encoder.finish()]);
         self.renderer.mark_override_image_dirty(&picture.picture.image);
         self.moved(&picture.picture.image, None);
-        Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed: Owed::default() })
+        Ok(CachedSide {
+            scene: CachedSide::compose(None, &picture),
+            picture,
+            under: None,
+            owed: Owed::default(),
+            content: None,
+        })
     }
 
     /// Paints the part of a picture above its media (`over`, see [`Parts`](crate::Parts)) once
@@ -1656,9 +1778,20 @@ impl Painter {
         w: u32,
         h: u32,
     ) -> Result<CachedSide, PaintError> {
+        let content = self.over_content(over, w, h);
         let picture = self.cache_texture(device, w, h)?;
         let owed = self.paint_into(device, queue, over, &picture, true)?;
-        Ok(CachedSide { scene: CachedSide::compose(Some(&under), &picture), picture, under: Some(under), owed })
+        let scene = CachedSide::compose(Some(&under), &picture);
+        Ok(CachedSide { scene, picture, under: Some(under), owed, content })
+    }
+
+    /// What decides the pixels of a slide's own part (`over`, see [`Parts`](crate::Parts))
+    /// painted on clear at a size, to be held against a side kept before
+    /// ([`CachedSide::over_is`]). `None` for a part drawn with a picture that moves (a video
+    /// on a layer above the slide): its pixels are others each time.
+    pub fn over_content(&self, over: &Scene, w: u32, h: u32) -> Option<OverContent> {
+        let key = crate::worker::key_of(over, w, h, true, &self.moving_now(over));
+        (!key.moves()).then_some(OverContent(key))
     }
 }
 

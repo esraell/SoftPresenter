@@ -190,6 +190,12 @@ pub(super) struct Totals {
     pub log: Duration,
     /// Where the painter's own time has gone (see `paint_work`).
     pub work: vello::PaintWork,
+    /// How many textures were made for moving pictures (a fade's sides, a video's picture), and
+    /// how long making them took (`sp_render::moving_textures_made`); and how long this thread
+    /// painted on the processor, where slides are painted there.
+    pub textures: u64,
+    pub texture_making: Duration,
+    pub on_processor: Duration,
 }
 
 /// One pass's steps: when it began, each part's time and count, its longest step and what that
@@ -323,6 +329,7 @@ impl Pass {
                 let reruns = now.reruns.saturating_sub(self.at_begin.reruns);
                 said.push_str(&format!(" (GPU wait {}, {runs} runs, {reruns} again for room", ms(waited)));
                 said.push_str(&paint_work(self.at_begin.work, now.work));
+                said.push_str(&paint_parts(self.at_begin, now));
                 said.push(')');
             }
             parts.push(said);
@@ -372,6 +379,24 @@ fn paint_work(began: vello::PaintWork, now: vello::PaintWork) -> String {
         ms(now.handing_over.saturating_sub(began.handing_over)),
         ms(now.recording.saturating_sub(began.recording))
     ));
+    said
+}
+
+/// What else a pass's painting was made of, each said only when it happened: textures made for
+/// moving pictures, and painting on the processor on this thread. (A fade's side painted in
+/// 20 ms was once a paint of 0.4 s, all but those 20 ms waiting for the texture it was never
+/// drawn from.)
+fn paint_parts(began: Totals, now: Totals) -> String {
+    let mut said = String::new();
+    let made = now.textures.saturating_sub(began.textures);
+    if made > 0 {
+        let making = now.texture_making.saturating_sub(began.texture_making);
+        said.push_str(&format!("; {} made {}", count(made as u32, "texture", "textures"), ms(making)));
+    }
+    let painting = now.on_processor.saturating_sub(began.on_processor);
+    if painting > Duration::ZERO {
+        said.push_str(&format!("; painting on the processor {}", ms(painting)));
+    }
     said
 }
 
@@ -661,6 +686,33 @@ mod tests {
         // What no part covers is said, so the parts add up to the whole.
         assert!(line.contains("other 7.0 ms."), "{line}");
         assert!(!line.contains("scene build"), "parts that did not happen are left out: {line}");
+    }
+
+    #[test]
+    fn a_held_pass_says_the_textures_made_in_it_and_the_painting_on_the_processor() {
+        let start = Instant::now();
+        let mut held = Held::new(start);
+        let began = Totals { textures: 7, texture_making: Duration::from_millis(9), ..Totals::default() };
+        held.begin(start, began);
+        held.add(Part::Paint, For::Nothing, Duration::from_millis(441));
+        let took = held.end(start + Duration::from_millis(450)).expect("held over 100 ms");
+        let at_end = Totals {
+            textures: 8,
+            texture_making: Duration::from_millis(424),
+            on_processor: Duration::from_millis(21),
+            ..Totals::default()
+        };
+        let line = held.words(took, "21:19:08.343", at_end, named);
+        assert!(
+            line.contains("commands 0.0 ms; 1 texture made 415.0 ms; painting on the processor 21.0 ms)"),
+            "{line}"
+        );
+        // Neither is said of a pass that made no texture and painted nothing on the processor.
+        held.begin(start, at_end);
+        held.add(Part::Paint, For::Nothing, Duration::from_millis(441));
+        let took = held.end(start + Duration::from_millis(450)).expect("held over 100 ms");
+        let line = held.words(took, "21:19:08.343", at_end, named);
+        assert!(line.contains("commands 0.0 ms)"), "{line}");
     }
 
     #[test]

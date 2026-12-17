@@ -23,8 +23,8 @@ pub use edit::{CaretLine, TextLine, TextPlace, text_place};
 pub use fade_blend::{FadeBlend, Weights, blend_weights};
 pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches};
 pub use gpu::{
-    CachedSide, MovingPicture, PaintError, Painter, Pixels, early_stages_on_processor, read_pixels, read_pixels_gently,
-    target_texture, target_texture_for,
+    CachedSide, MovingPicture, OverContent, PaintError, Painter, Pixels, early_stages_on_processor,
+    moving_textures_made, read_pixels, read_pixels_gently, target_texture, target_texture_for,
 };
 pub use picture::{Picture, PixelOrder};
 pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};

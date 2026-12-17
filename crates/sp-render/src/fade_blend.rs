@@ -243,9 +243,9 @@ impl FadeBlend {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         queue.write_buffer(&self.uniform, 0, &bytes);
         // (A side painted on the processor may not have been sent to its texture yet.)
-        from.send(queue);
-        to.send(queue);
-        let (from, to) = (from.view(), to.view());
+        from.send(device, queue);
+        to.send(device, queue);
+        let (from, to) = (from.view(device), to.view(device));
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sp-render fade blend"),
             layout: &self.layout,

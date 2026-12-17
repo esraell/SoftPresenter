@@ -453,6 +453,45 @@ impl Output {
             && self.steady_allowed(target.id, frame)
     }
 
+    /// Whether a whole drawing would show a screen the very slide it keeps over the video on
+    /// its plane, over the same video: the slide's own part has the content the kept one was
+    /// painted from, what lies under it is the same, and no fade is under way. The kept slide
+    /// then stands (`draw_now`): nothing is painted for the screen, and no fade is begun from
+    /// the slide to itself. `before` looks among the slides kept before the whole drawing
+    /// under way, as `draw_now` has put them aside.
+    ///
+    /// The screens are told what they show again whenever anything is asked of the app, also
+    /// when it changes nothing they show: a video asked for while another plays (the one
+    /// playing goes on until the new one's first picture has come). Each time, the slide over
+    /// the video was painted again and a dissolve from it to itself was shown: 10 to 16 steps
+    /// mixed on the processor, 20 to 60 ms each on a Raspberry Pi 4, while the new video opened.
+    pub(super) fn slide_stands_over_video(&mut self, index: usize, frame: &Frame, before: bool) -> bool {
+        let target = &self.targets[index];
+        let (id, w, h) = (target.id, target.config.width, target.config.height);
+        let on_plane = matches!(&target.onto, Onto::Planes(planes) if planes.video_on_plane);
+        if !on_plane || target.fade.is_some() || !self.keeps_video_on_plane(index, frame) {
+            return false;
+        }
+        let Some(video) = self.video_picture.clone() else { return false };
+        let kept = if before { &self.steady_before } else { &self.steady };
+        if !kept.iter().any(|kept| kept.id == id && kept.size == (w, h) && kept.video.same_as(&video)) {
+            return false;
+        }
+        let building = self.held.scene_begins();
+        let (parts, under) = self.show_with(id, frame, |fonts, layers, theme| {
+            (sp_render::build_layer_parts(fonts, layers, theme, w, h), sp_render::under_of(layers, theme, w, h))
+        });
+        self.held.scene_built(building, For::Screen(id));
+        let content = self.painter.over_content(&parts.over, w, h);
+        let kept = if before { &self.steady_before } else { &self.steady };
+        let Some(kept) = kept.iter().find(|kept| kept.id == id && kept.size == (w, h)) else { return false };
+        slide_stands(StandsRoad {
+            same_under: kept.under == under,
+            same_over: content.is_some_and(|content| kept.side.over_is(content)),
+            kept_as_pixels: self.painter.over_pixels(&kept.side).is_some(),
+        })
+    }
+
     /// Whether a drawing for the video's new picture paints nothing for a screen: it showed the
     /// last picture on the video's own plane, under the slide kept over it (`laid_on_planes`),
     /// and the new one is in the display's memory too. The slide painter is then asked for
@@ -1377,6 +1416,25 @@ struct ComesRoad {
     on_processor: bool,
 }
 
+/// What decides whether the slide a screen keeps over the video on its plane stands for a whole
+/// drawing (`Output::slide_stands_over_video`), once the screen, the video and the fade allow it.
+#[derive(Clone, Copy)]
+struct StandsRoad {
+    /// What lies under the slide is drawn from the same things as under the kept one.
+    same_under: bool,
+    /// The slide's own part has the content the kept one was painted from (never so for a
+    /// part with a picture that moves in it).
+    same_over: bool,
+    /// The kept slide's pixels are still held on the processor.
+    kept_as_pixels: bool,
+}
+
+/// The kept slide stands when the whole picture would be the same one: the same part under the
+/// slide and the same slide's part, still held as the pixels the plane shows.
+fn slide_stands(road: StandsRoad) -> bool {
+    road.same_under && road.same_over && road.kept_as_pixels
+}
+
 /// A dissolve, with what it starts from to be had as pixels on the processor: a whole picture
 /// the screen showed, or, where a video was on the screen's plane, that picture put together
 /// as the video left. Any other fade goes on as before.
@@ -1600,6 +1658,18 @@ mod tests {
         assert!(refused.holds(Some(None)));
         refused.goes_on(None);
         assert!(!refused.holds(Some(None)));
+    }
+
+    #[test]
+    fn a_slide_kept_over_a_video_stands_only_for_the_same_whole_picture() {
+        let same = StandsRoad { same_under: true, same_over: true, kept_as_pixels: true };
+        assert!(slide_stands(same), "told again what it shows, a screen paints nothing and begins no fade");
+        // Another slide, or a message over the same one: its own part is other content.
+        assert!(!slide_stands(StandsRoad { same_over: false, ..same }));
+        // Another Backdrop or theme colour where the video leaves it showing.
+        assert!(!slide_stands(StandsRoad { same_under: false, ..same }));
+        // The kept slide's pixels were let go: it is painted again.
+        assert!(!slide_stands(StandsRoad { kept_as_pixels: false, ..same }));
     }
 
     #[test]
