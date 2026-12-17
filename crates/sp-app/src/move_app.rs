@@ -49,6 +49,12 @@ const NEVER: &str = "never";
 /// move to the Trash.
 const MOVED_FILE: &str = "moved-to-applications.txt";
 
+/// What the copy's signature must say before macOS's mark of a download comes off it: Apple's
+/// Developer ID, issued to SoftPresenter's team (Y6KYLALRVK), on the app SoftPresenter, and
+/// notarized by Apple (`codesign -R`), the requirement the updater holds a new version to. A copy
+/// signed any other way (ad hoc, another team, a changed file) keeps its mark and isn't moved.
+pub const SIGNED_BY_US: &str = "identifier \"com.softpresenter.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"Y6KYLALRVK\" and notarized";
+
 /// Where the copy offering runs from, as the offer says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -387,9 +393,14 @@ impl From<String> for Problem {
 }
 
 /// The move itself (on its own thread): the app copied beside its place under a hidden name,
-/// unmarked, checked, the one there handed to `trash`, the copy renamed into place. Where it is
-/// now.
-fn carry_out(from: &Path, folder: &Path, trash: impl Fn(&Path) -> Result<(), String>) -> Result<PathBuf, Problem> {
+/// checked to be whole and signed as `signed` says (still marked as a download), unmarked, the one
+/// there handed to `trash`, the copy renamed into place. Where it is now.
+fn carry_out(
+    from: &Path,
+    folder: &Path,
+    signed: &str,
+    trash: impl Fn(&Path) -> Result<(), String>,
+) -> Result<PathBuf, Problem> {
     std::fs::create_dir_all(folder).map_err(|e| {
         tf(
             "install.failed.folder",
@@ -407,6 +418,13 @@ fn carry_out(from: &Path, folder: &Path, trash: impl Fn(&Path) -> Result<(), Str
     let result = (|| -> Result<(), Problem> {
         run("/usr/bin/ditto", &[from.as_os_str(), copy.as_os_str()])
             .map_err(|why| tf("install.failed.copy", "the copy couldn\u{2019}t be made ({why})", &[("why", &why)]))?;
+        // The copy itself is checked, before its mark comes off: whole, and ours.
+        let requirement = format!("-R={signed}");
+        run(
+            "/usr/bin/codesign",
+            &["--verify".as_ref(), "--deep".as_ref(), "--strict".as_ref(), requirement.as_ref(), copy.as_os_str()],
+        )
+        .map_err(|why| tf("install.failed.check", "the copy didn\u{2019}t check out ({why})", &[("why", &why)]))?;
         // The mark is taken off every file; xattr says so of each file that had none.
         let _ = run("/usr/bin/xattr", &["-dr".as_ref(), "com.apple.quarantine".as_ref(), copy.as_os_str()]);
         let marked = output_of(
@@ -416,8 +434,6 @@ fn carry_out(from: &Path, folder: &Path, trash: impl Fn(&Path) -> Result<(), Str
         if marked.is_none_or(|found| !found.trim().is_empty()) {
             return Err(t("install.failed.mark", "the copy kept the mark of a download").to_owned().into());
         }
-        run("/usr/bin/codesign", &["--verify".as_ref(), "--deep".as_ref(), "--strict".as_ref(), copy.as_os_str()])
-            .map_err(|why| tf("install.failed.check", "the copy didn\u{2019}t check out ({why})", &[("why", &why)]))?;
         if app.exists() {
             if running_at(&app) {
                 return Err(Problem::Open);
@@ -447,7 +463,7 @@ fn begin(offer: &mut Offer, ctx: &egui::Context) {
     let (from, folder, outcome, ctx) =
         (offer.bundle.clone(), offer.to.folder.clone(), offer.outcome.clone(), ctx.clone());
     let started = std::thread::Builder::new().name("move to applications".to_owned()).spawn(move || {
-        let done = carry_out(&from, &folder, crate::sweep::to_trash);
+        let done = carry_out(&from, &folder, SIGNED_BY_US, crate::sweep::to_trash);
         if let Ok(mut slot) = outcome.lock() {
             *slot = Some(done);
         }
@@ -1060,6 +1076,26 @@ mod tests {
         assert!(!said.contains("ejected") && !said.contains("Downloads"), "{said}");
     }
 
+    /// codesign reads the requirement as written (a syntax error would refuse every copy alike)
+    /// and holds Apple's own apps, which aren't ours, to it.
+    #[test]
+    fn the_copy_must_be_signed_by_softpresenters_team() {
+        assert!(
+            SIGNED_BY_US.contains(r#"leaf[subject.OU] = "Y6KYLALRVK""#) && SIGNED_BY_US.ends_with(" and notarized")
+        );
+        let calculator = Path::new("/System/Applications/Calculator.app");
+        if !cfg!(target_os = "macos") || !calculator.is_dir() {
+            return;
+        }
+        let check = |requirement: &str| {
+            let requirement = format!("-R={requirement}");
+            run("/usr/bin/codesign", &["--verify".as_ref(), requirement.as_ref(), calculator.as_os_str()])
+        };
+        let why = check(SIGNED_BY_US).unwrap_err();
+        assert!(!why.contains("syntax") && !why.contains("unexpected"), "{why}");
+        assert!(check("anchor apple").is_ok(), "codesign itself works");
+    }
+
     #[test]
     fn a_move_copies_unmarks_and_replaces_the_copy_there() {
         if !cfg!(target_os = "macos") {
@@ -1098,13 +1134,20 @@ mod tests {
             let n = trashed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             std::fs::rename(path, bin.join(n.to_string())).map_err(|e| e.to_string())
         };
-        let app = carry_out(&source, &folder, trash).unwrap();
+        // A copy signed ad hoc isn't ours: it keeps its mark, and nothing is put in place.
+        let refused = carry_out(&source, &folder, SIGNED_BY_US, trash);
+        assert!(matches!(&refused, Err(Problem::Why(_))), "{refused:?}");
+        assert!(std::fs::read_dir(&folder).unwrap().next().is_none(), "nothing left in the folder");
+        assert_eq!(trashed.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // The test's own app passes a requirement it meets (its identifier, signed ad hoc).
+        let ours = "identifier \"com.softpresenter.app\"";
+        let app = carry_out(&source, &folder, ours, trash).unwrap();
         assert_eq!(app, folder.join(BUNDLE));
         assert!(app.join(PROGRAM).exists() && source.exists(), "copied, the original left for the moved copy");
         let marked = output_of("/usr/bin/find", &[&app.to_string_lossy(), "-xattrname", "com.apple.quarantine"]);
         assert_eq!(marked.as_deref().map(str::trim), Some(""), "the mark is taken off");
         // Again over it: the one there is replaced, and no hidden copy is left beside it.
-        let app = carry_out(&source, &folder, trash).unwrap();
+        let app = carry_out(&source, &folder, ours, trash).unwrap();
         assert!(app.join(PROGRAM).exists());
         assert_eq!(trashed.load(std::sync::atomic::Ordering::Relaxed), 1, "the one there went to the Trash");
         let names: Vec<String> = std::fs::read_dir(&folder)
@@ -1115,7 +1158,7 @@ mod tests {
         assert_eq!(names, [BUNDLE]);
         // One that doesn't check out is never put in place, and the one there stays.
         std::fs::write(source.join(PROGRAM), b"changed after signing").unwrap();
-        assert!(matches!(carry_out(&source, &folder, trash), Err(Problem::Why(_))));
+        assert!(matches!(carry_out(&source, &folder, ours, trash), Err(Problem::Why(_))));
         assert_eq!(trashed.load(std::sync::atomic::Ordering::Relaxed), 1, "the one there wasn't touched");
         assert!(app.join(PROGRAM).exists());
         std::fs::remove_dir_all(&dir).unwrap();

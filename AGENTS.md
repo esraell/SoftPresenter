@@ -434,13 +434,15 @@ matter most:
   draft's. A new entitlement is added only when something stops working without it, with the
   reason beside it in that file.
 - **Then it goes in a disk image.** `scripts/macos-dmg.sh` on that notarized zip, on the same
-  Mac, makes the `.dmg` people download: the app as it is (never signed again) and a shortcut
+  Mac, makes the `.dmg` people download: the app as it is (never signed again, and refused unless
+  `codesign -R` finds it signed by the team Y6KYLALRVK and notarized) and a shortcut
   to the Applications folder, in a compressed HFS+ image macOS 11 opens, made with macOS's own
   `hdiutil`. The image is signed with the Developer ID, notarized and stapled, then checked as a
   download is: marked as from the internet, `spctl -a -t open --context
   context:primary-signature` on the image, and, opened, `spctl -a -t exec` on the app inside.
   The zip stays beside it: the updater installs the zip. Both scripts read the identity and the
-  notary key through `scripts/macos-developer-id.sh`.
+  notary key through `scripts/macos-developer-id.sh`, call the system's tools by full path, and
+  refuse to run under `sh -x`, which would print the notary key's settings.
 - **A person publishes it,** by hand on the Releases page, after reading and editing the notes
   and trying the downloads. The workflow never publishes, and leaves alone a release already
   made for the tag.

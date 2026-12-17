@@ -18,8 +18,11 @@
 # background are plain for now.
 #
 # What it needs, never from this repository, is read by scripts/macos-developer-id.sh: the
-# identity by its SHA-1, and the notary key.
+# identity by its SHA-1, and the notary key. The system's tools are called by their full paths,
+# and it refuses to run with the shell's tracing on (sh -x), which would print the notary key's
+# settings.
 set -eu
+case $- in *x*) echo "error: shell tracing (set -x) would print the signing settings: run it without" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/macos-developer-id.sh"
 
@@ -44,7 +47,7 @@ developer_id
 work=$(mktemp -d "${TMPDIR:-/tmp}/sp-dmg.XXXXXX")
 mounted=
 cleanup() {
-    if [ -n "$mounted" ]; then hdiutil detach -quiet "$mounted" 2>/dev/null || true; fi
+    if [ -n "$mounted" ]; then /usr/bin/hdiutil detach -quiet "$mounted" 2>/dev/null || true; fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -57,7 +60,7 @@ case "$input" in
     ;;
 *.zip)
     mkdir "$work/unpacked"
-    ditto -x -k "$input" "$work/unpacked"
+    /usr/bin/ditto -x -k "$input" "$work/unpacked"
     app=$(find "$work/unpacked" -maxdepth 2 -name SoftPresenter.app -type d | head -1)
     [ -n "$app" ] || fail "$input holds no SoftPresenter.app at its top or one folder down"
     name=$(basename "$input" .zip)
@@ -67,25 +70,27 @@ case "$input" in
 esac
 case "$out" in /*) ;; *) out="$(pwd)/$out" ;; esac
 
-# The app as macos-sign-notarize.sh left it: signed with the Developer ID, its ticket stapled.
-codesign --verify --deep --strict "$app" || fail "$app's signature does not verify"
-codesign -dvv "$app" 2>&1 | grep -q '^Authority=Developer ID Application: ' ||
-    fail "$app is not signed with a Developer ID; run scripts/macos-sign-notarize.sh on it first"
-xcrun stapler validate "$app" >/dev/null 2>&1 ||
+# The app as macos-sign-notarize.sh left it: signed with SoftPresenter's Developer ID (the team
+# Y6KYLALRVK, checked in the certificates, as the updater and Move to Applications check it),
+# notarized, its ticket stapled.
+signed_by_us='identifier "com.softpresenter.app" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "Y6KYLALRVK" and notarized'
+/usr/bin/codesign --verify --deep --strict -R="$signed_by_us" "$app" ||
+    fail "$app is not signed with SoftPresenter's Developer ID and notarized, or its signature is not whole; run scripts/macos-sign-notarize.sh on it first"
+/usr/bin/xcrun stapler validate "$app" >/dev/null 2>&1 ||
     fail "$app has no stapled ticket; run scripts/macos-sign-notarize.sh on it first"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 echo "disk image of SoftPresenter $version ($app)"
 
 # What the image holds: the app and the shortcut to drag it onto.
 mkdir "$work/stage"
-ditto "$app" "$work/stage/SoftPresenter.app"
+/usr/bin/ditto "$app" "$work/stage/SoftPresenter.app"
 ln -s /Applications "$work/stage/Applications"
 
 # hdiutil can find the folder busy for a moment (Spotlight looking at the new files): tried again.
 image="$work/SoftPresenter.dmg"
 made=
 for try in 1 2 3; do
-    if hdiutil create -quiet -volname SoftPresenter -srcfolder "$work/stage" -fs HFS+ -format UDZO \
+    if /usr/bin/hdiutil create -quiet -volname SoftPresenter -srcfolder "$work/stage" -fs HFS+ -format UDZO \
         -imagekey zlib-level=9 -ov "$image" 2>"$work/create.err"; then
         made=1
         break
@@ -95,38 +100,39 @@ done
 [ -n "$made" ] || { cat "$work/create.err" >&2; fail "hdiutil could not make the disk image"; }
 
 # The image's own signature (no hardened runtime or entitlements: those are for programs).
-codesign --force --sign "$identity" --timestamp --identifier com.softpresenter.dmg "$image"
-codesign --verify --strict "$image" || fail "the disk image's signature does not verify"
+/usr/bin/codesign --force --sign "$identity" --timestamp --identifier com.softpresenter.dmg "$image"
+/usr/bin/codesign --verify --strict "$image" || fail "the disk image's signature does not verify"
 if [ -n "$notarize" ]; then
     notarize "$image" "$work"
     # The ticket in the image, so macOS needn't ask Apple when it opens it.
     staple "$image" "$work"
 fi
 rm -f "$out"
-ditto "$image" "$out"
+/usr/bin/ditto "$image" "$out"
 
 # The result, as a download is: marked as from the internet, assessed, opened and looked inside.
 mark="0083;$(printf '%x' "$(date +%s)");Safari;"
-ditto "$out" "$work/check.dmg"
-xattr -w com.apple.quarantine "$mark" "$work/check.dmg"
-assessed=$(spctl -a -vvv -t open --context context:primary-signature "$work/check.dmg" 2>&1 || true)
+/usr/bin/ditto "$out" "$work/check.dmg"
+/usr/bin/xattr -w com.apple.quarantine "$mark" "$work/check.dmg"
+assessed=$(/usr/sbin/spctl -a -vvv -t open --context context:primary-signature "$work/check.dmg" 2>&1 || true)
 echo "$assessed" | sed 's/^/  /'
 mkdir "$work/mount"
-hdiutil attach -quiet -nobrowse -noautoopen -readonly -mountpoint "$work/mount" "$work/check.dmg" ||
+/usr/bin/hdiutil attach -quiet -nobrowse -noautoopen -readonly -mountpoint "$work/mount" "$work/check.dmg" ||
     fail "the disk image does not open"
 mounted=$work/mount
 [ "$(readlink "$mounted/Applications")" = /Applications ] || fail "the image has no shortcut to /Applications"
 inside=$(find "$mounted" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename {} \; | sort | tr '\n' ' ')
 [ "$inside" = "Applications SoftPresenter.app " ] || fail "the image holds more than the app and the shortcut: $inside"
-codesign --verify --deep --strict "$mounted/SoftPresenter.app" || fail "the app in the image does not verify"
-app_assessed=$(spctl -a -vvv -t exec "$mounted/SoftPresenter.app" 2>&1 || true)
+/usr/bin/codesign --verify --deep --strict -R="$signed_by_us" "$mounted/SoftPresenter.app" ||
+    fail "the app in the image does not verify as SoftPresenter's"
+app_assessed=$(/usr/sbin/spctl -a -vvv -t exec "$mounted/SoftPresenter.app" 2>&1 || true)
 echo "$app_assessed" | sed 's/^/  /'
 echo "$app_assessed" | grep -q 'source=Notarized Developer ID' || fail "macOS would not open the app in the image without a warning"
-hdiutil detach -quiet "$mounted"
+/usr/bin/hdiutil detach -quiet "$mounted"
 mounted=
 if [ -n "$notarize" ]; then
     echo "$assessed" | grep -q 'source=Notarized Developer ID' || fail "macOS would not open the disk image without a warning"
-    xcrun stapler validate "$work/check.dmg" >/dev/null || fail "the disk image's ticket does not validate"
+    /usr/bin/xcrun stapler validate "$work/check.dmg" >/dev/null || fail "the disk image's ticket does not validate"
     echo "done: $out (SHA-256 $(shasum -a 256 "$out" | cut -d' ' -f1))"
 else
     echo "signed, not notarized: $out (macOS warns about the image until it is notarized)"

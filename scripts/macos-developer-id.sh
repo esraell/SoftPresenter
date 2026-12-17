@@ -12,7 +12,11 @@
 #   on anything but Accepted it prints Apple's log and stops. WORK is a folder for its files.
 # - staple PATH WORK: staples the ticket to an app or a disk image, and checks it.
 #
-# `fail` must be defined by the script that reads this.
+# `fail` must be defined by the script that reads this. The system's tools are called by their
+# full paths, and it refuses to be read with the shell's tracing on (sh -x), which would print the
+# notary key's settings.
+
+case $- in *x*) echo "error: shell tracing (set -x) would print the signing settings: run it without" >&2; exit 2 ;; esac
 
 config="$HOME/.config/softpresenter"
 
@@ -22,7 +26,7 @@ developer_id() {
         identity=$(tr -d ' \n' <"$config/developer-id/identity.sha1")
     fi
     [ -n "$identity" ] || fail "no identity: set SOFTPRESENTER_SIGN_IDENTITY or write its SHA-1 to $config/developer-id/identity.sha1"
-    security find-identity -v -p codesigning | grep -F "$identity" | grep -q '"Developer ID Application: ' ||
+    /usr/bin/security find-identity -v -p codesigning | grep -F "$identity" | grep -q '"Developer ID Application: ' ||
         fail "$identity is not a valid Developer ID Application identity in this Mac's keychains"
 }
 
@@ -42,15 +46,15 @@ notarize() {
     work=$2
     echo "sending it to Apple's notary service (a few minutes)"
     set +e
-    xcrun notarytool submit "$file" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" \
+    /usr/bin/xcrun notarytool submit "$file" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" \
         --issuer "$NOTARY_ISSUER" --wait --timeout 1h --output-format json >"$work/submit.json" 2>"$work/submit.err"
     sent=$?
     set -e
-    status=$(plutil -extract status raw "$work/submit.json" 2>/dev/null || echo "unknown")
-    id=$(plutil -extract id raw "$work/submit.json" 2>/dev/null || echo "")
+    status=$(/usr/bin/plutil -extract status raw "$work/submit.json" 2>/dev/null || echo "unknown")
+    id=$(/usr/bin/plutil -extract id raw "$work/submit.json" 2>/dev/null || echo "")
     rm -f "$work/notary-log.json"
     if [ -n "$id" ]; then
-        xcrun notarytool log "$id" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" \
+        /usr/bin/xcrun notarytool log "$id" --key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" \
             "$work/notary-log.json" >/dev/null 2>&1 || true
     fi
     if [ "$sent" != 0 ] || [ "$status" != "Accepted" ]; then
@@ -58,7 +62,7 @@ notarize() {
         [ -f "$work/notary-log.json" ] && cat "$work/notary-log.json" >&2
         fail "the notary service did not accept it (status: $status, submission ${id:-none})"
     fi
-    issues=$(plutil -extract issues raw "$work/notary-log.json" 2>/dev/null || echo "")
+    issues=$(/usr/bin/plutil -extract issues raw "$work/notary-log.json" 2>/dev/null || echo "")
     echo "notarized: submission $id accepted${issues:+ (it noted: see the log)}"
     if [ -n "$issues" ] && [ "$issues" != "<null>" ]; then cat "$work/notary-log.json"; fi
 }
@@ -69,9 +73,9 @@ staple() {
     # The ticket may take a moment to be served after the submission is accepted.
     stapled=
     for try in 1 2 3 4 5; do
-        if xcrun stapler staple "$path" >"$work/staple.txt" 2>&1; then stapled=1; break; fi
+        if /usr/bin/xcrun stapler staple "$path" >"$work/staple.txt" 2>&1; then stapled=1; break; fi
         sleep $((try * 10))
     done
     [ -n "$stapled" ] || { cat "$work/staple.txt" >&2; fail "the ticket could not be stapled to $path"; }
-    xcrun stapler validate "$path" >/dev/null || fail "the ticket stapled to $path does not validate"
+    /usr/bin/xcrun stapler validate "$path" >/dev/null || fail "the ticket stapled to $path does not validate"
 }

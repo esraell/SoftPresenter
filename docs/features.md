@@ -8,22 +8,24 @@ line.
 SoftPresenter is young: some of this is rough, and file formats may still change. When a
 feature changes, this page changes in the same commit.
 
-On a Mac it runs on macOS 11 (Big Sur) and later, on Apple silicon and on Intel: one app, built
-for both (`scripts/macos-app.sh --universal`). A build the project shares is signed with its
-Developer ID and notarized by Apple (`scripts/macos-sign-notarize.sh`), so macOS opens a
-downloaded copy without a warning. It comes as a disk image: open it and drag SoftPresenter onto
-the Applications shortcut beside it (the disk image is signed and notarized too). Started from
-anywhere else (the disk image itself, the Downloads folder, a USB drive), SoftPresenter offers,
-over its window as it starts, to move itself into the Applications folder: Move to Applications,
-Not Now (asked again next time) or Don't Ask Again. Move copies it into `/Applications` when the
-account may add apps there, otherwise into the account's own `~/Applications`, so nobody is asked
-for a password, and replaces a SoftPresenter already there (that one goes to the Trash; if it is
-open, perhaps for another account, it asks for it to be quit first and never closes it itself).
-SoftPresenter then closes and opens again from there, ejects the disk image it came from and puts
-a copy from Downloads in the Trash; the notices say what was done. macOS asks once before
-SoftPresenter uses a camera, controls Keynote or PowerPoint for an import, or uses the local
-network. On a Mac that ran an earlier build, macOS asks for each of these once more after the
-first Developer ID build, and once for each sign-in SoftPresenter kept in the Keychain.
+On a Mac it runs on macOS 11 (Big Sur) and later, on Apple silicon and on Intel: one app, built for
+both (`scripts/macos-app.sh --universal`). A build the project shares is signed with its Developer
+ID and notarized by Apple (`scripts/macos-sign-notarize.sh`), so macOS opens a downloaded copy
+without a warning. It comes as a disk image: open it and drag SoftPresenter onto the Applications
+shortcut beside it (the disk image is signed and notarized too). Started from anywhere else (the
+disk image itself, the Downloads folder, a USB drive), SoftPresenter offers, over its window as it
+starts, to move itself into the Applications folder: Move to Applications, Not Now (asked again
+next time) or Don't Ask Again. Move copies it into `/Applications` when the account may add apps
+there, otherwise into the account's own `~/Applications`, so nobody is asked for a password, but
+only a copy whose signature macOS finds whole and SoftPresenter's own (its team's Developer ID,
+notarized), checked before the download's mark comes off it. It replaces a SoftPresenter already
+there (that one goes to the Trash; if it is open, perhaps for another account, it asks for it to be
+quit first and never closes it itself). SoftPresenter then closes and opens again from there,
+ejects the disk image it came from and puts a copy from Downloads in the Trash; the notices say
+what was done. macOS asks once before SoftPresenter uses a camera, controls Keynote or PowerPoint
+for an import, or uses the local network. On a Mac that ran an earlier build, macOS asks for each
+of these once more after the first Developer ID build, and once for each sign-in SoftPresenter kept
+in the Keychain.
 
 One copy runs per library. Starting SoftPresenter again while it runs (a second click on its
 icon, or several while an update installs) opens no second copy: the copy running comes to the
