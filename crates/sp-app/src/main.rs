@@ -3822,6 +3822,10 @@ struct App {
     /// since when, for a slide that goes on to the next by itself; and true once it has.
     live_since: Option<(AdvanceAt, Instant)>,
     advanced: bool,
+    /// Where the box's own show was as the main computer's picture took its screens (`room::
+    /// follow`): that slide's Go to Next is cancelled, and it doesn't go on by itself once its
+    /// own show is back, until a slide is put up (the same one again among them).
+    step_cancelled: Option<AdvanceAt>,
     /// While the slide on screen goes on to the next by itself (Go to Next, `tick_advance`):
     /// a timer the next slide starts that has finished is then left at its end
     /// (`macros::slide_does`), not started again from the top as for a slide the operator puts on.
@@ -4650,6 +4654,11 @@ impl App {
             output_changed |= self.follow_version();
             self.last_sung.set(None);
         }
+        // The slide whose Go to Next was cancelled as the main computer's picture came (`room::
+        // follow`), put up again by a command: shown afresh, its time counts from now.
+        if reselected && live == live_before && self.step_cancelled.take().is_some() {
+            self.live_since = None;
+        }
         if output_changed {
             self.refresh_output();
         }
@@ -4726,15 +4735,14 @@ impl App {
         // A box that follows a main computer steps nothing of its own show by itself: the main's
         // states, or an admin's command, are what change its screens (the reviewer's finding,
         // 16 Dec: a slide's Go to Next, armed before the main came, ran its next slide's macro
-        // under the main's picture). The time on the slide starts again once its own show is
-        // back.
+        // under the main's picture). The slide it had up as the main's picture came has its Go
+        // to Next cancelled (`step_cancelled`); one put up once its own show is back counts its
+        // time from then.
         if self.room_following() {
             self.live_since = None;
             return;
         }
-        // Any step counts: a new slide, a click build, or the same slide at another place in
-        // the play order (a group an arrangement plays twice in a row).
-        let here = self.show.live().map(|at| (at, self.show.build_step(), self.show.position()));
+        let here = self.advance_at();
         if here != self.live_since.map(|(at, _)| at) {
             // Testing aid: say when each slide went on screen.
             if std::env::var_os("SOFTPRESENTER_TRACE_LIVE").is_some() {
@@ -4743,7 +4751,11 @@ impl App {
                 eprintln!("live {slide:?} at {:?}, operator window drawn {drawn} times", self.started.elapsed());
             }
             self.live_since = here.map(|at| (at, Instant::now()));
-            self.advanced = false;
+            let cancelled = here.is_some() && here == self.step_cancelled;
+            if !cancelled {
+                self.step_cancelled = None;
+            }
+            self.advanced = cancelled;
         }
         let Some((_, since)) = self.live_since else { return };
         let Some(seconds) = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0) else {
@@ -4760,6 +4772,13 @@ impl App {
         } else if let Some(running) = self.running.as_mut() {
             repaints::wake_at(&mut running.next_repaint, due, repaints::Timer::Advance);
         }
+    }
+
+    /// Where the show is, for a slide that goes on to the next by itself: any step counts (a new
+    /// slide, a click build, or the same slide at another place in the play order, a group an
+    /// arrangement plays twice in a row).
+    fn advance_at(&self) -> Option<AdvanceAt> {
+        self.show.live().map(|at| (at, self.show.build_step(), self.show.position()))
     }
 
     /// Plays a media playlist item after item on the media layer, starting with its first.
@@ -5607,7 +5626,9 @@ impl App {
             }
         };
         let mut wanted: Vec<String> = Vec::new();
-        if let Some((_, slide)) = self.show.live_slide() {
+        // Behind the gate of a box that follows a main computer, its own slide's videos don't
+        // play (nor are heard): they start again with its own show (`room::follow`).
+        if let Some((_, slide)) = self.show.live_slide().filter(|_| !self.room_following()) {
             videos_in(&slide.objects, &mut wanted);
             if let Some(behind) = self.live_layout_objects() {
                 videos_in(&behind.objects, &mut wanted);
@@ -5967,7 +5988,10 @@ impl App {
 
     fn sync_ndi_sound(&mut self) {
         let (on_screen, source) = (self.ndi_media_on_screens_item, self.ndi_media_on_screens.as_deref());
-        let live = ndi_in::audible_media(&self.show, on_screen, source, self.quiet());
+        // Behind the gate of a box that follows a main computer, its own media layer's source
+        // isn't heard, as in a quiet run; it is again with its own show (`room::follow`).
+        let silent = self.quiet() || self.room_following();
+        let live = ndi_in::audible_media(&self.show, on_screen, source, silent);
         self.ndi.sync_sound(live);
     }
 
@@ -18704,6 +18728,7 @@ fn main() -> ExitCode {
         action_depth: None,
         live_since: None,
         advanced: false,
+        step_cancelled: None,
         by_itself: false,
         started: Instant::now(),
         video: None,

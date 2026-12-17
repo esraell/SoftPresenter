@@ -490,7 +490,10 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   or reset, the video played, paused, started again or moved, the main theme or a look chosen),
   puts the box's own show back on them until the main's next change;
   preparing leaves the main's picture there, and `identify`, the stage screens and a screen's
-  setup go on over it. Once the main has gone, has let go of the room or was
+  setup go on over it. What the room phone left behind doesn't act under the main's picture, nor
+  once the admin brings the box's own show back: as the main connects, the audio stops,
+  `identify` goes off and the stage screens are switched on; behind its picture the slide's Go to
+  Next is cancelled, the video paused and the announcements gone. Once the main has gone, has let go of the room or was
   disconnected by the admin, the room phone runs the room again. A program paired with the box
   (`buttons`, or `control` with editing allowed) counts as the room phone here: it only watches
   while the main is in control, its files included; once the main has gone, editing allowed

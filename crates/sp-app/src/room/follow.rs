@@ -29,12 +29,26 @@
 //!     ([`takes_the_screens`]). Preparing (a song made, a playlist added to) leaves the
 //!     main's picture where it is; its commands for the box's screens themselves (identify, stage
 //!     screens, a screen's setup) reach them as they are, over the main's picture.
-//! - **Nothing of the box's own steps by itself while it follows** (the reviewer's finding, 16
-//!   Dec): a slide's Go to Next waits (`tick_advance`), and so what the next slide would do, and
-//!   the box's own audience switch doesn't switch its screens off (`sync_screens`; the main's
-//!   frame says whether the room sees its picture). As the gate shuts the box's own audience
-//!   switch is put back on, so one left off before the main came doesn't black the room out once
-//!   an admin's command brings the box's own show back.
+//! - **Nothing of the box's own goes on by itself, or is heard, while it follows** (the
+//!   reviewer's finding, 16 Dec, and the owner's rule: while the main is connected, only the main
+//!   or an admin decides what the room sees and hears). As the gate shuts
+//!   (`App::room_own_show_stands_still`):
+//!   - its slide's Go to Next is cancelled, and so what the next slide would do: the slide
+//!     doesn't go on once the box's own show is back, until a slide is put up, the same one
+//!     again among them (`tick_advance`);
+//!   - its media playlist stops going round and its video is paused, so it neither sounds nor
+//!     ends and steps on; its announcements go;
+//!   - its slide's videos and its media layer's live source aren't heard until its own show is
+//!     back;
+//!   - its audience switch is put back on, and doesn't switch the screens off while it follows
+//!     (`sync_screens`; the main's frame says whether the room sees its picture), so one left off
+//!     before the main came doesn't black the room out once an admin's command brings the box's
+//!     own show back.
+//!
+//!   As the main connects (the first state on a new link, `App::room_main_came`), the audio
+//!   playing stops, Identify Screens goes off and the stage screens' switch goes on. An admin's
+//!   commands then act as ever: sound played, the screens identified or the stage screens
+//!   switched off over the main's picture, and what is put up goes on by itself.
 //! - **The admin's disconnect** (`sp room main disconnect`): the box stops following and its own
 //!   show is back; the main stays paired, is closed with 4423 and refused with 423 until an admin
 //!   turns following back on (`sp room main connect`), kept across restarts (`auth::Saved`).
@@ -103,6 +117,10 @@ pub struct Follower {
     newest: Option<Followed>,
     /// Whether the main thread has anything to do: a new state, or the link opened or closed.
     changed: bool,
+    /// The main said hello on a new link, and the main thread hasn't followed a state of it yet:
+    /// what the box's own show left switched for the room is reset as the first is
+    /// (`App::room_followed`).
+    came: bool,
 }
 
 impl Follower {
@@ -138,6 +156,12 @@ impl Follower {
         self.connected = true;
         self.let_go = false;
         self.changed = true;
+        self.came = true;
+    }
+
+    /// Whether the main said hello on a new link since this was last asked (`came`).
+    pub fn take_came(&mut self) -> bool {
+        std::mem::take(&mut self.came)
     }
 
     /// The main let go of this room: its link closes next.
@@ -379,8 +403,8 @@ pub fn refused_main_in_control() -> Reply {
 
 impl crate::App {
     /// The server has something from the main desk: the newest state goes to the screens behind
-    /// the gate, which shuts as the first comes. Whether the gate shut or opened (the screens are
-    /// to be brought in line: whose audience switch they go by changed).
+    /// the gate, which shuts as the first comes. Whether the gate shut or opened, or the main's
+    /// coming switched Identify or the stage screens (the screens are to be brought in line).
     pub(crate) fn room_followed(&mut self) -> bool {
         let Some(shared) = self.remote.shared().cloned() else { return false };
         let Some(change) = shared.follow.lock().ok().and_then(|mut follow| follow.take_change()) else {
@@ -425,6 +449,12 @@ impl crate::App {
         }
         output.send_followed(OutputMsg::Show(frame));
         output.send_followed(OutputMsg::Overlay(overlay));
+        if shut {
+            self.room_own_show_stands_still();
+        }
+        // The first state on a new link: the main has connected (a poisoned lock counts as so).
+        let came = shared.follow.lock().map_or(true, |mut follow| follow.take_came());
+        let switched = came && self.room_main_came();
         if shut && !self.show.output_enabled() {
             // The box's own audience switch, left off before the main came (by a phone, while
             // it could), goes back on: the main's frame says whether the room sees its picture,
@@ -436,7 +466,74 @@ impl crate::App {
             );
             self.apply(vec![sp_engine::Command::SetOutputEnabled(true)]);
         }
-        shut
+        shut || switched
+    }
+
+    /// The gate has shut: the box's own show stands behind the main computer's picture, and
+    /// nothing of it goes on by itself or is heard there (owner's rule, 16 Dec: while the main is
+    /// connected, only the main or an admin decides what the room sees and hears). Its slide's Go
+    /// to Next is cancelled (`tick_advance`: it doesn't go on once its own show is back, until a
+    /// slide is put up); its media playlist stops going round and its video is paused where it
+    /// is, so it neither sounds nor ends and steps on; its announcements go, their round and a
+    /// video's sound with them; its slide's videos and its media layer's live source aren't heard
+    /// until its own show is back (`sync_slide_video`, `sync_ndi_sound`). An admin's command that
+    /// brings its own show back plays sound as ever (`video play`, say), and what is put up then
+    /// goes on by itself as ever.
+    fn room_own_show_stands_still(&mut self) {
+        if self.show.live_slide().and_then(|(_, slide)| slide.advance).is_some_and(|seconds| seconds > 0.0) {
+            crate::applog::event(
+                "room",
+                "The room's own slide's Go to Next is cancelled under the main computer's picture.",
+            );
+        }
+        self.step_cancelled = self.advance_at();
+        self.stop_media_playlist();
+        let paused = self.video.as_mut().is_some_and(|(_, player)| {
+            let playing = player.playing();
+            if playing {
+                player.pause();
+            }
+            playing
+        });
+        if paused {
+            if let Some(live) = self.running.as_mut().and_then(|running| running.home_state.video_live.as_mut()) {
+                live.playing = false;
+            }
+            crate::applog::event("room", "The room's own video is paused under the main computer's picture.");
+        }
+        if self.announcing.is_some() {
+            crate::applog::event("room", "The room's own announcements are cleared under the main computer's picture.");
+            self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
+        }
+        self.sync_slide_video();
+        self.sync_ndi_sound();
+    }
+
+    /// The main computer has connected (the first state on a new link): what the room was left
+    /// with before it came is put back for it (owner's rule, 16 Dec). The audio playing stops (the
+    /// main's show governs the room's sound; an admin may play some again as ever); Identify
+    /// Screens goes off; the stage screens' switch, left off, goes on (they are on unless an admin
+    /// switches them off; an admin's switch reaches them over the main's picture). Whether a
+    /// switch of the screens' changed, for them to be brought in line.
+    fn room_main_came(&mut self) -> bool {
+        if self.player.playing().track.is_some() {
+            crate::applog::event("room", "The room's own audio stopped: the main computer connected.");
+            self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Audio)]);
+        }
+        let Some(running) = self.running.as_mut() else { return false };
+        let state = &mut running.home_state;
+        let identified = std::mem::take(&mut state.identify);
+        if identified {
+            crate::applog::event("room", "Identify Screens is off: the main computer connected.");
+        }
+        let stage_off = !std::mem::replace(&mut state.stage_on, true);
+        if stage_off {
+            crate::applog::event(
+                "room",
+                "The room's stage screens were switched off; switched on again as the main computer connected.",
+            );
+        }
+        identified || stage_off
     }
 
     /// Whether this box follows a main computer now: the gate is shut, and its screens show the
@@ -922,5 +1019,29 @@ mod tests {
         assert_eq!(follow.status_json(true)["let_go"], true);
         follow.connect(main());
         assert!(!follow.let_go && follow.connected);
+    }
+
+    /// Each hello is the main connecting, said once to the main thread (which resets Identify,
+    /// the stage screens and the audio then): not again for the states that follow on the same
+    /// link, nor for the link closing; again at the next hello.
+    #[test]
+    fn the_main_coming_is_said_once_for_each_hello() {
+        let mut follow = Follower::default();
+        let main = || MainSeen {
+            id: Uuid::new_v4(),
+            name: "Hall Mac".to_owned(),
+            device: "d".to_owned(),
+            epoch: "one".to_owned(),
+            since: SystemTime::now(),
+        };
+        assert!(!follow.take_came(), "no main yet");
+        follow.connect(main());
+        assert!(follow.take_came());
+        assert!(!follow.take_came(), "said once");
+        follow.disconnect();
+        follow.left();
+        assert!(!follow.take_came(), "a link closing isn't a coming");
+        follow.connect(main());
+        assert!(follow.take_came(), "the next hello");
     }
 }
