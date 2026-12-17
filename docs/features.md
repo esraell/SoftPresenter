@@ -4260,7 +4260,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   own, sending only "SoftPresenter/<version>" as who asks; it gives up after 10 seconds.
   - **A copy that updates itself** (a Mac app, or a Windows program, in a folder this user can
     write to) fetches a newer version from its release: it downloads the release's manifest,
-    checks its signature against the release key built into the app, checks that its version is
+    checks its signature against the two keys built into the app (the release key, or one a
+    backup key named in its place, and the backup key), checks that its version is
     the release's and newer than the one running (never the same, never older), downloads this
     system's file (at most the size the manifest says, and at most 400 MB), checks its SHA-256,
     and checks the system's own signature on what it unpacks to (on a Mac Apple's Developer ID

@@ -1,11 +1,14 @@
 #!/bin/sh
 # Makes a release's update manifest, signs it and attaches it to the release, on the Mac that
 # holds the release key. The app's Check for Updates downloads it from the release, checks its
-# signature against the public key built into the app (crates/sp-app/src/updates/manifest.rs),
-# and only then believes the version, the file names, the sizes and the SHA-256s it lists.
+# signature against the keys built into the app (crates/sp-app/src/updates/manifest.rs), and
+# only then believes the version, the file names, the sizes and the SHA-256s it lists.
 #
-#   scripts/release-manifest.sh --keygen            make the key pair, once (never replaces one)
-#   scripts/release-manifest.sh TAG [--files DIR] [--out FILE] [--no-upload] [--replace] [--any-key]
+#   scripts/release-manifest.sh TAG [--files DIR] [--out FILE] [--no-upload] [--replace] [--with-backup] [--any-key]
+#   scripts/release-manifest.sh --keygen                 make the release key, in the Keychain (once)
+#   scripts/release-manifest.sh --to-keychain FILE       put a release key file into the Keychain
+#   scripts/release-manifest.sh --keygen-backup          make the backup key, as a file (once)
+#   scripts/release-manifest.sh --new-release-key NUMBER the backup key names the Keychain's key
 #
 # TAG is the release's tag (v0.9.1). The release's files are downloaded from GitHub with gh,
 # or taken from DIR (--files: a local copy, to try it). Each file is named for the platform it
@@ -23,27 +26,50 @@
 #
 #   softpresenter-update 1
 #   version=<version, as the tag without its v>
+#   release-key=<number> <key> <signature>     (only once the release key has been replaced)
 #   file=<platform> <file name> <size in bytes> <SHA-256, 64 lowercase hex>
 #   ...
 #
 # and the manifest is that, then one line `signature=<128 hex>`.
 #
-# The key: ~/.config/softpresenter/release-signing/release-signing.key (PKCS8 PEM, mode 600,
-# folder mode 700), with its public key as 64 hex digits in release-signing.pub beside it.
-# SOFTPRESENTER_RELEASE_SIGNING_DIR names another folder (to try the script with a throwaway
-# key). The public key must be the one built into the app, or nothing is signed (--any-key
-# skips that, for a throwaway key; the app refuses what such a key signs). Nothing here prints
-# the private key. Needs OpenSSL 3 (Homebrew's openssl@3; macOS's own LibreSSL can't sign with
+# The release key lives in the owner's login Keychain, never in a file: a generic password with
+# service softpresenter-release-signing and account release, holding the key (PKCS8 PEM) in
+# base64. Each run reads it once with `security find-generic-password`, and macOS asks the owner
+# to allow it (answer Allow, not Always Allow, so that it keeps asking); it is decoded in memory
+# and handed to OpenSSL through a pipe, never written to disk. Its public half must be the one
+# built into the app (RELEASE_KEY), or nothing is signed. SOFTPRESENTER_RELEASE_KEYCHAIN names
+# another keychain file to read it from instead, to try the script with a throwaway key; an item
+# this script puts there lets security read it without asking.
+#
+# The backup key: ~/.config/softpresenter/release-signing-backup/backup-signing.key (PKCS8 PEM,
+# mode 600, folder mode 700; SOFTPRESENTER_RELEASE_SIGNING_BACKUP_DIR names another folder). It
+# is kept offline, and signs no release routinely. Its two uses:
+#   - Replacing the release key, if it is ever lost or stolen: make a new one (--keygen, after
+#     taking the old one out of the Keychain), then --new-release-key NUMBER (one more than
+#     RELEASE_KEY_NUMBER in manifest.rs). The backup key signs a record naming the new key, written
+#     to packaging/release-key-record.txt; commit it, and put the new key and its number in
+#     RELEASE_KEY and RELEASE_KEY_NUMBER. Every manifest from then on carries the record, so every
+#     copy, even one that missed a release, learns the new key, and stops trusting the old one.
+#   - --with-backup signs a manifest with the backup key instead (the app accepts either key).
+#
+# --any-key skips the checks that the keys are the app's (for a throwaway key; the app refuses
+# what such a key signs), and checks a record against the backup folder's key instead.
+# SOFTPRESENTER_RELEASE_KEY_RECORD names another record file, to try it. Nothing here prints a
+# private key. Needs OpenSSL 3 (Homebrew's openssl@3; macOS's own LibreSSL can't sign with
 # Ed25519 this way).
 set -eu
 repo=esraell/SoftPresenter
 name=softpresenter-update.txt
+service=softpresenter-release-signing
 # The most a file may be: the app refuses a larger one (MOST_DOWNLOAD in manifest.rs).
 most=$((400 * 1024 * 1024))
 here=$(cd "$(dirname "$0")" && pwd)
-keys=${SOFTPRESENTER_RELEASE_SIGNING_DIR:-$HOME/.config/softpresenter/release-signing}
-key=$keys/release-signing.key
-pub=$keys/release-signing.pub
+source_file=$here/../crates/sp-app/src/updates/manifest.rs
+record_file=${SOFTPRESENTER_RELEASE_KEY_RECORD:-$here/../packaging/release-key-record.txt}
+keychain=${SOFTPRESENTER_RELEASE_KEYCHAIN:-}
+backup_dir=${SOFTPRESENTER_RELEASE_SIGNING_BACKUP_DIR:-$HOME/.config/softpresenter/release-signing-backup}
+backup_key=$backup_dir/backup-signing.key
+backup_pub=$backup_dir/backup-signing.pub
 
 fail() { echo "error: $*" >&2; exit 1; }
 
@@ -56,24 +82,77 @@ for candidate in openssl /opt/homebrew/opt/openssl@3/bin/openssl /opt/homebrew/b
 done
 [ -n "$openssl" ] || fail "no OpenSSL 3 found (brew install openssl@3)"
 
-# The public key of the private key, as 64 hex digits.
-public_of() { "$openssl" pkey -in "$1" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'; }
+# A key's public half as 64 hex digits, from the private key on standard input.
+public_of() { "$openssl" pkey -in /dev/stdin -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'; }
+# A public key (64 hex digits) as a PEM file for OpenSSL, at $2.
+public_pem() { { printf '302a300506032b6570032100'; printf '%s' "$1"; } | xxd -r -p | "$openssl" pkey -pubin -inform DER -out "$2"; }
+# A constant in manifest.rs.
+built_in() { sed -n "s/^pub const $1: [&a-z0-9]* = \"*\([0-9a-f]*\)\"*;\$/\1/p" "$source_file"; }
 
-if [ "${1:-}" = "--keygen" ]; then
+# The Keychain's release key, read once; then decoded only into a pipe.
+release_b64=
+read_release_key() {
+    release_b64=$(security find-generic-password -s "$service" -a release -w ${keychain:+"$keychain"} 2>/dev/null) ||
+        fail "no release key in the Keychain (service $service, account release)"
+    [ -n "$release_b64" ] || fail "the Keychain's release key is empty"
+}
+release_key() { printf '%s' "$release_b64" | base64 --decode; }
+
+# Puts a key (PEM, on standard input) into the Keychain; the secret goes to security on its
+# standard input, never on a command line.
+store_release_key() {
+    if security find-generic-password -s "$service" -a release ${keychain:+"$keychain"} >/dev/null 2>&1; then
+        fail "the Keychain has a release key already; a key is never replaced here"
+    fi
+    b64=$(base64 | tr -d '\n')
+    trust='""'
+    [ -z "$keychain" ] || trust=/usr/bin/security
+    printf 'add-generic-password -s %s -a release -l %s -T %s -w %s %s\n' "$service" "$service" "$trust" "$b64" "${keychain:+\"$keychain\"}" | security -i >/dev/null
+    b64=
+}
+
+case "${1:-}" in
+--keygen)
+    pem=$("$openssl" genpkey -algorithm ed25519)
+    printf '%s\n' "$pem" | store_release_key
+    public=$(printf '%s\n' "$pem" | public_of)
+    pem=
+    echo "made the release key in the Keychain (service $service, account release)"
+    echo "public key (RELEASE_KEY in crates/sp-app/src/updates/manifest.rs): $public"
+    exit 0 ;;
+--to-keychain)
+    [ -f "${2:-}" ] || fail "usage: scripts/release-manifest.sh --to-keychain FILE"
+    public=$(public_of <"$2") || fail "$2 is not a key"
+    store_release_key <"$2"
+    echo "put the key in the Keychain (service $service, account release); public key $public"
+    echo "the file is still there: delete it once a signing run has worked"
+    exit 0 ;;
+--keygen-backup)
     umask 077
-    mkdir -p "$keys"
-    chmod 700 "$keys"
-    [ ! -e "$key" ] || fail "$key is there already; a key is never replaced"
-    "$openssl" genpkey -algorithm ed25519 -out "$key"
-    chmod 600 "$key"
-    public_of "$key" >"$pub"
-    chmod 600 "$pub"
-    echo "made the release key in $keys"
-    echo "public key (put it in RELEASE_KEY in crates/sp-app/src/updates/manifest.rs): $(cat "$pub")"
-    exit 0
-fi
+    mkdir -p "$backup_dir"
+    chmod 700 "$backup_dir"
+    [ ! -e "$backup_key" ] || fail "$backup_key is there already; a key is never replaced"
+    "$openssl" genpkey -algorithm ed25519 -out "$backup_key"
+    chmod 600 "$backup_key"
+    public_of <"$backup_key" >"$backup_pub"
+    chmod 600 "$backup_pub"
+    echo "made the backup key in $backup_dir"
+    echo "public key (BACKUP_KEY in crates/sp-app/src/updates/manifest.rs): $(cat "$backup_pub")"
+    exit 0 ;;
+esac
 
-tag= files= out= upload=1 replace= any_key=
+# The backup key, and that it is the app's.
+check_backup_key() {
+    [ -f "$backup_key" ] || fail "no backup key in $backup_dir"
+    perms=$(stat -f %Lp "$backup_key" 2>/dev/null || stat -c %a "$backup_key")
+    [ "$perms" = 600 ] || fail "$backup_key must be mode 600 (it is $perms)"
+    backup_public=$(public_of <"$backup_key")
+    if [ -z "$any_key" ]; then
+        [ "$backup_public" = "$(built_in BACKUP_KEY)" ] || fail "this backup key is not the one built into the app (BACKUP_KEY); nothing signed"
+    fi
+}
+
+tag= files= out= upload=1 replace= any_key= with_backup= new_number=
 while [ $# -gt 0 ]; do
     case "$1" in
     --files) files=$2; shift 2 ;;
@@ -81,26 +160,46 @@ while [ $# -gt 0 ]; do
     --no-upload) upload=; shift ;;
     --replace) replace=1; shift ;;
     --any-key) any_key=1; shift ;;
+    --with-backup) with_backup=1; shift ;;
+    --new-release-key) new_number=$2; shift 2 ;;
     -*) fail "unknown option $1" ;;
     *) [ -z "$tag" ] || fail "one tag only"; tag=$1; shift ;;
     esac
 done
-[ -n "$tag" ] || fail "usage: scripts/release-manifest.sh TAG [--files DIR] [--out FILE] [--no-upload] [--replace] [--any-key]"
+
+if [ -n "$new_number" ]; then
+    # The backup key names the Keychain's release key as release key NUMBER.
+    printf '%s' "$new_number" | grep -Eq '^[1-9][0-9]{0,3}$' || fail "NUMBER is 1 to 9999"
+    [ -z "$any_key" ] && [ "$new_number" -le "$(built_in RELEASE_KEY_NUMBER)" ] &&
+        fail "NUMBER must be higher than RELEASE_KEY_NUMBER in manifest.rs"
+    check_backup_key
+    read_release_key
+    new_public=$(release_key | public_of)
+    release_b64=
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    printf 'softpresenter-release-key %s %s' "$new_number" "$new_public" >"$work/record.txt"
+    "$openssl" pkeyutl -sign -inkey "$backup_key" -rawin -in "$work/record.txt" -out "$work/record.sig"
+    record_signature=$(od -An -v -tx1 "$work/record.sig" | tr -d ' \n')
+    record_out=${out:-$record_file}
+    printf 'release-key=%s %s %s\n' "$new_number" "$new_public" "$record_signature" >"$record_out"
+    echo "the backup key named $new_public release key $new_number: $record_out"
+    echo "commit it, and put the key and $new_number in RELEASE_KEY and RELEASE_KEY_NUMBER"
+    exit 0
+fi
+
+[ -n "$tag" ] || fail "usage: scripts/release-manifest.sh TAG [--files DIR] [--out FILE] [--no-upload] [--replace] [--with-backup] [--any-key]"
 version=${tag#v}
 printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || fail "$tag is not a version's tag"
 
-# The key, and that it is the app's.
-[ -f "$key" ] || fail "no release key in $keys (scripts/release-manifest.sh --keygen makes one)"
-perms=$(stat -f %Lp "$key" 2>/dev/null || stat -c %a "$key")
-[ "$perms" = 600 ] || fail "$key must be mode 600 (it is $perms)"
-public=$(public_of "$key")
-[ "$public" = "$(tr -d ' \n' <"$pub")" ] || fail "$pub is not the public key of $key"
+# The release key, and that it is the app's (asked for even when the backup key signs: the
+# record must name it).
+read_release_key
+public=$(release_key | public_of) || fail "the Keychain's release key is not a key"
 if [ -z "$any_key" ]; then
-    built_in=$(sed -n 's/^pub const RELEASE_KEY: &str = "\([0-9a-f]\{64\}\)";$/\1/p' "$here/../crates/sp-app/src/updates/manifest.rs")
-    [ -n "$built_in" ] || fail "RELEASE_KEY not found in crates/sp-app/src/updates/manifest.rs"
-    [ "$public" = "$built_in" ] || fail "this key is not the one built into the app (RELEASE_KEY); nothing signed"
+    [ "$public" = "$(built_in RELEASE_KEY)" ] || fail "this key is not the one built into the app (RELEASE_KEY); nothing signed"
 fi
-
+[ -z "$with_backup" ] || check_backup_key
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if [ -z "$files" ]; then
@@ -113,6 +212,27 @@ fi
 
 signed=$work/signed.txt
 printf 'softpresenter-update 1\nversion=%s\n' "$version" >"$signed"
+# The record of the release key's replacement, if there has been one: in every manifest.
+if [ -f "$record_file" ]; then
+    record=$(cat "$record_file")
+    printf '%s' "$record" | grep -Eq '^release-key=[1-9][0-9]{0,3} [0-9a-f]{64} [0-9a-f]{128}$' || fail "$record_file is out of shape"
+    set -- $record
+    record_number=${1#release-key=} record_key=$2 record_signature=$3
+    [ "$record_key" = "$public" ] || fail "$record_file names another release key"
+    if [ -z "$any_key" ]; then
+        [ "$record_number" = "$(built_in RELEASE_KEY_NUMBER)" ] || fail "$record_file names release key $record_number, manifest.rs $(built_in RELEASE_KEY_NUMBER)"
+    fi
+    if [ -z "$any_key" ]; then
+        public_pem "$(built_in BACKUP_KEY)" "$work/backup.pem"
+    else
+        public_pem "$(tr -d ' \n' <"$backup_pub")" "$work/backup.pem"
+    fi
+    printf 'softpresenter-release-key %s %s' "$record_number" "$record_key" >"$work/record.txt"
+    printf '%s' "$record_signature" | xxd -r -p >"$work/record.sig"
+    "$openssl" pkeyutl -verify -pubin -inkey "$work/backup.pem" -rawin -in "$work/record.txt" -sigfile "$work/record.sig" >/dev/null ||
+        fail "$record_file is not signed by the backup key"
+    printf '%s\n' "$record" >>"$signed"
+fi
 count=0
 for path in "$files"/*; do
     [ -f "$path" ] || continue
@@ -136,15 +256,24 @@ done
 [ "$count" -gt 0 ] || fail "no file of $version found in $files"
 
 # Signed, and the signature checked with the public key before anything leaves this Mac.
-"$openssl" pkeyutl -sign -inkey "$key" -rawin -in "$signed" -out "$work/signature.bin"
-"$openssl" pkey -in "$key" -pubout -out "$work/public.pem"
+if [ -n "$with_backup" ]; then
+    "$openssl" pkeyutl -sign -inkey "$backup_key" -rawin -in "$signed" -out "$work/signature.bin"
+    signer=$backup_public
+else
+    release_key | "$openssl" pkeyutl -sign -inkey /dev/stdin -rawin -in "$signed" -out "$work/signature.bin"
+    signer=$public
+fi
+release_b64=
+public_pem "$signer" "$work/public.pem"
 "$openssl" pkeyutl -verify -pubin -inkey "$work/public.pem" -rawin -in "$signed" -sigfile "$work/signature.bin" >/dev/null ||
     fail "the signature does not verify"
 signature=$(od -An -v -tx1 "$work/signature.bin" | tr -d ' \n')
 [ ${#signature} -eq 128 ] || fail "the signature is not 64 bytes"
 manifest=${out:-$work/$name}
 { cat "$signed"; printf 'signature=%s\n' "$signature"; } >"$manifest"
-echo "signed $count files of $version with key ${public%"${public#????????????????}"}…"
+which=release
+[ -z "$with_backup" ] || which=backup
+echo "signed $count files of $version with the $which key ${signer%"${signer#????????????????}"}…"
 
 if [ -n "$upload" ]; then
     # gh names the asset after the file.

@@ -72,6 +72,7 @@ those it left alone (`[testing]`).
 
 | Switch | What it does |
 |---|---|
+| `SOFTPRESENTER_UPDATE_TEST_KEYS="<release hex> <backup hex>"` (when building) | A test build trusts these two keys instead of the built-in ones, so the public updater can be tried end to end with throwaway keys (`scripts/release-manifest.sh` with a throwaway keychain and `--any-key`). Only a build whose `SOFTPRESENTER_RELEASE_VERSION` has `-updatetest.` in it may have them: any other doesn't build. Never for a release |
 | `SOFTPRESENTER_RELEASE_VERSION=<version>` (when building) | A pre-release made from the public source for GitHub's releases calls itself this (`0.9.0-dev.16`) in About, the log and Check for Updates, so it is told of newer pre-releases; nothing else changes (unlike a development build, it offers no song catalog) |
 | `SOFTPRESENTER_QUIET=1` | Windows open behind everything, no full screen, no NDI, no DeckLink card, and no camera or capture card of this computer is listed or opened (`SOFTPRESENTER_CAPTURE_ALLOW`); no anonymous reports are sent, and the one-time notice about them is not shown (the same in any copy with `SOFTPRESENTER_DATA`, or one that only saves a picture); Remote Control, if switched on, listens on 127.0.0.1 only and announces nothing; so does AirPlay, which then announces nothing; sound plays, timed and mixed as usual (NDI included), but the speakers get silence |
 | `SOFTPRESENTER_DATA=<folder>` | Keep the library, Bibles, settings and log in that folder instead of the owner's |
@@ -143,7 +144,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_REPORTS_TEST_URL=http://127.0.0.1:<port>` | A test copy sends its anonymous reports to a server on this computer (the reports Worker run locally), as a person's own copy sends them to the project's: the one-time notice is shown, the first report goes a minute later, then one every fifteen minutes and one at quit. Honoured only together with `SOFTPRESENTER_DATA`, and only for `http://127.0.0.1` or `http://localhost`; with any other address the copy sends nowhere. `sp reports`, `reports show`, `reports on|off` drive it without a pointer; `SOFTPRESENTER_SETUP=ready` opens the setup at its Ready step, where the Reports line is (`ready-reports` with What the reports send opened) and `SOFTPRESENTER_CAPTURE_PREFERENCES=reports-sent` Settings › About with it opened |
 | `SOFTPRESENTER_REQUEST_TEST_URL=http://127.0.0.1:<port>` | A test copy's Report a Problem or Ask for Something window (Settings' Report or Request…, About's row, Integrations' last card) sends to a server on this computer (the reports Worker run locally, `POST /v1/request`) instead of saying that a test copy sends nothing. Honoured only together with `SOFTPRESENTER_DATA`, and only for `http://127.0.0.1` or `http://localhost`; with any other address the copy sends nowhere |
 | `SOFTPRESENTER_UPDATES_SHOW=<state>` | In a test copy (with `SOFTPRESENTER_DATA`), Settings › About's Updates row is shown in that state, for pictures of states no check on this computer reaches: `never`, `checking`, `newest`, `found`, `check-failed`, `check-blocked`; a newer version offered as its page to a copy that can't update itself: `found-move` (a Mac copy in Downloads), `found-admin`, `found-package`, `found-package-off` (the Linux package with its updates turned off), `found-source`; the public updater's `public-downloading`, `public-ready`, `public-agreed`, `public-agreed-live` (something on screen), `public-refused`, `public-older`; and those of a development build's updater: `downloading`, `ready`, `ready-live` (something on screen), `failed`, `blocked`, `refused`, `cancelled`. Nothing is asked of the network, and Cancel, Update and Restart, Update When I Quit and Don't Update do nothing |
-| `SOFTPRESENTER_UPDATES_AGREE=1` | In a test copy, the public updater gives the yes Update When I Quit gives as soon as a version is downloaded and checked, so a test on a machine nobody sits at sees it go in at quit (with `SOFTPRESENTER_RELEASES_URL`, then `softpresenter ctl update check` and `softpresenter ctl menu Quit`). Every check before it and at quit is the same: the release key built into the app, the size, the SHA-256 and the system's signature |
+| `SOFTPRESENTER_UPDATES_AGREE=1` | In a test copy, the public updater gives the yes Update When I Quit gives as soon as a version is downloaded and checked, so a test on a machine nobody sits at sees it go in at quit (with `SOFTPRESENTER_RELEASES_URL`, then `softpresenter ctl update check` and `softpresenter ctl menu Quit`). Every check before it and at quit is the same: the keys built into the app, the size, the SHA-256 and the system's signature |
 | `SOFTPRESENTER_WEB_TEST_HOSTS=<name>=<address>[!],…` | In a test copy on Windows or Linux, the web boxes' proxy takes these names as standing for these addresses instead of asking the network (`outside.test=127.0.0.1!,rebind.test=127.0.0.1`), for the block's probe (`examples/web_probe.rs`): a name ending in `!` stands for a site on the internet although its address is on this computer; one without is a public-looking name for a local address, refused as any other. On Linux the probe's certificate is trusted for these names only. Names that are addresses or local names (`localhost`, `.local`) are left out |
 | `SOFTPRESENTER_WEB_TEST_CERTIFICATE=<file.pem>` | In a test copy on Linux, the web boxes trust this certificate for the names in `SOFTPRESENTER_WEB_TEST_HOSTS` only (the probe writes it into its data folder as `web-test-certificate.pem`) |
 | `SOFTPRESENTER_REGION=<DE>` | Stands in for the computer's region (a country's two-letter code), which decides whether anonymous reports start on or off (off in the EU, the EEA and the UK): a test copy then starts as a computer there does |
@@ -455,18 +456,38 @@ matter most:
   zip by one whose programs are Authenticode-signed (`scripts/windows-sign.sh`; FFmpeg's two
   programs stay unsigned, since the app pins their SHA-256s, and the updater asks Windows only
   about SoftPresenter.exe; the rest rests on the manifest's SHA-256 of the zip), then
-  `scripts/release-manifest.sh v0.9.1` is run on the Mac that holds the release key
-  (`~/.config/softpresenter/release-signing/`, never anywhere else). It downloads the draft's
-  files, writes each one's name, size and SHA-256 with the version, signs that with the key
-  (Ed25519), checks the signature, and attaches it to the draft as `softpresenter-update.txt`
-  (it refuses to replace one already there without `--replace`). Copies of the app fetch a
-  newer version themselves only from a release with this file, signed with the key whose
-  public half is built into the app (`RELEASE_KEY` in `crates/sp-app/src/updates/manifest.rs`;
-  the script refuses any other key), and only files whose SHA-256 it lists, so a file changed
+  `scripts/release-manifest.sh v0.9.1` is run on the owner's Mac. It downloads the draft's
+  files, writes each one's name, size and SHA-256 with the version, signs that with the release
+  key (Ed25519), checks the signature, and attaches it to the draft as
+  `softpresenter-update.txt` (it refuses to replace one already there without `--replace`).
+  The release key is in the owner's login Keychain and nowhere else (a generic password, service
+  `softpresenter-release-signing`, account `release`, holding the key's PEM in base64): the
+  script reads it once with `security find-generic-password`, so macOS asks the owner each run
+  (answer Allow, not Always Allow), and decodes it into a pipe to OpenSSL, never onto the disk.
+  `--keygen` makes a release key straight into the Keychain, and `--to-keychain FILE` puts a key
+  file there (delete the file once a signing run has worked); both hand the secret to `security`
+  on its standard input, never on a command line. Copies of the app fetch a newer version
+  themselves only from a release with this file, signed by a key built into the app (the release
+  key, `RELEASE_KEY` in `crates/sp-app/src/updates/manifest.rs`, which the script insists on,
+  or the backup key, `BACKUP_KEY`), and only files whose SHA-256 it lists, so a file changed
   after the manifest (signed again, say) is refused: make the manifest last. A release without
-  one is offered as its download page, as before. `--files DIR --no-upload --out FILE` makes
-  one from a local copy to try it, and `SOFTPRESENTER_RELEASE_SIGNING_DIR` points the script at a
-  throwaway key (with `--any-key`, since it isn't the app's).
+  one is offered as its download page, as before.
+- **The backup key** (`~/.config/softpresenter/release-signing-backup/`, kept offline once
+  copied there) signs no release routinely. If the release key is lost or stolen: take it out of
+  the Keychain, `--keygen` a new one, then `--new-release-key N` (N one more than
+  `RELEASE_KEY_NUMBER`): the backup key signs a record naming the new key, written to
+  `packaging/release-key-record.txt`. Commit that, put the new key and N in `RELEASE_KEY` and
+  `RELEASE_KEY_NUMBER`, and release as usual: every manifest from then on carries the record,
+  and a copy that meets it (even one that missed releases) checks it against the backup key,
+  keeps it in its data folder (`release-key.txt`) and trusts the new key from then on, never the
+  old one; a record with a lower number, or not signed by the backup key, refuses the manifest.
+  `--with-backup` signs a manifest with the backup key instead, should the release key be out of
+  reach. To try any of it: `--files DIR --no-upload --out FILE` makes a manifest from a local
+  copy, `SOFTPRESENTER_RELEASE_KEYCHAIN` names a throwaway keychain file (made with `security
+  create-keychain` and a known password, deleted after; the script's items there let `security`
+  read them without asking, so the owner sees no prompt), `SOFTPRESENTER_RELEASE_SIGNING_BACKUP_DIR`
+  a throwaway backup key, `SOFTPRESENTER_RELEASE_KEY_RECORD` another record, and `--any-key`
+  takes keys that aren't the app's. Never try it with the real keys.
 - **A person publishes it,** by hand on the Releases page, after reading and editing the notes
   and trying the downloads. The workflow never publishes, and leaves alone a release already
   made for the tag.

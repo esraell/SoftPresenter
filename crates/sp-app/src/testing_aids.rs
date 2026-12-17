@@ -206,6 +206,7 @@ pub const ANY_COPY: &[&str] = &[
     // Read when the program is built, not when it runs.
     "SOFTPRESENTER_DEV_VERSION",
     "SOFTPRESENTER_RELEASE_VERSION",
+    "SOFTPRESENTER_UPDATE_TEST_KEYS",
     "SOFTPRESENTER_GIT_COMMIT",
     // Read only by the tests and the tools, never by the app.
     "SOFTPRESENTER_E2E",

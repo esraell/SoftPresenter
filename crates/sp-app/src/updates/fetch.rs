@@ -10,7 +10,8 @@
 //!    write to, a Windows program in a folder it can write to. Any other copy is told why not and
 //!    offered the download page ([`install::Cant`]).
 //! 3. **The manifest** ([`begin`]): downloaded (at most [`manifest::MOST_MANIFEST`]), its
-//!    signature checked against the release key built into the app ([`manifest::RELEASE_KEY`]),
+//!    signature checked against the keys the app trusts ([`manifest::trusted`]: the release key,
+//!    or one the backup key named in its place, and the backup key),
 //!    and only then read.
 //! 4. **The version** ([`choose`]): the manifest's must be the release's, and newer than the one
 //!    running (never the same, never older), and it must list a file for this system, which the
@@ -208,8 +209,19 @@ fn choose_for(newest: &Newest, platform: &str) -> Result<Option<Job>, Trouble> {
         .take(manifest::MOST_MANIFEST + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| Trouble::Unreached)?;
-    let manifest = manifest::read(&bytes, manifest::RELEASE_KEY).map_err(|_| Trouble::NotSigned)?;
-    choose(newest, &manifest, VERSION, platform, local)
+    let data = crate::bible_store::data_dir();
+    let accepted = manifest::read(&bytes, &manifest::trusted(data.as_deref())).map_err(|why| {
+        crate::applog::event("update", &format!("the manifest of {} was refused: {why:?}", newest.version));
+        Trouble::NotSigned
+    })?;
+    // A new release key, named by the backup key: trusted from now on, whatever is chosen.
+    if let (Some(record), Some(data)) = (&accepted.new_key, &data) {
+        match manifest::keep(data, record) {
+            Ok(()) => crate::applog::event("update", &format!("the release key is now key {}", record.number)),
+            Err(why) => crate::applog::event("update", &format!("the new release key couldn't be kept: {why}")),
+        }
+    }
+    choose(newest, &accepted.manifest, VERSION, platform, local)
 }
 
 /// A file from `url`, as it comes: https only (but for a server on this computer, in a test), a
