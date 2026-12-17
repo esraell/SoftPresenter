@@ -3041,6 +3041,14 @@ struct Output {
     stand_in_waits: bool,
     /// When a screen last began to go out over NDI or SDI (`Output::output_waits_for_pixels`).
     sent_added_at: Option<Instant>,
+    /// When the video's picture was last copied out of the display's memory for such a screen
+    /// while it waits for the video's pixels, and how long the copy took
+    /// (`Output::copy_for_waiting_output`).
+    #[cfg(target_os = "linux")]
+    stood_in: Option<(Instant, Duration)>,
+    /// The screens that go out over NDI or SDI and are painted with that copy, in a drawing
+    /// for which it was not made anew: a new picture of the video does not draw them again.
+    held_still: Vec<Uuid>,
     fonts: Fonts,
     frame: Frame,
     targets: Vec<Target>,
@@ -3270,6 +3278,9 @@ struct ScreenMotion<'a> {
     props: &'a [Slide],
     targets: &'a [Target],
     ndi_fades: &'a [NdiFade],
+    /// The screens whose picture of the playing video stands still in this drawing
+    /// (`Output::held_still`).
+    held_still: &'a [Uuid],
     /// For a drawing made because new pictures came (`draw_video`), what gave them: only a
     /// screen that shows one of those moves. None counts everything that plays.
     changed: Option<Changed<'a>>,
@@ -3298,6 +3309,11 @@ impl ScreenMotion<'_> {
 
     fn shows_playing(&self, id: Uuid, pages: bool) -> bool {
         if self.dark.contains(&id) {
+            return false;
+        }
+        // A screen painted with a picture of the video that stands still for now is not drawn
+        // again for the video's new pictures: it would be the same picture, painted again.
+        if self.changed.is_some() && self.held_still.contains(&id) {
             return false;
         }
         // In a drawing made because new pictures came, only what gave one counts: a video's
@@ -3990,6 +4006,9 @@ impl Output {
             behind: None,
             stand_in_waits: false,
             sent_added_at: None,
+            #[cfg(target_os = "linux")]
+            stood_in: None,
+            held_still: Vec::new(),
             fonts: Fonts::new(),
             frame: Frame {
                 media: None,
@@ -5474,11 +5493,13 @@ impl Output {
         // black, which is the video behind no slide, drawn with the layer's theme.
         if let Some(shown) = self.stands_in(frame) {
             // (A screen that began to go out over NDI or SDI while the video plays on the
-            // displays' planes shows the layer's black until the video's pixels come: the
-            // picture there is of that video is kept on the GPU, and painting with it held
-            // the screens 1 s on a Raspberry Pi 4. See `Output::output_waits_for_pixels`.)
+            // displays' planes is painted with a picture of the video copied out of the
+            // display's memory every so often, from its first picture on, until the video's
+            // pixels come: `Output::copy_for_waiting_output`. Before one is copied, with the
+            // layer's black: the picture there is of that video then is kept on the GPU, and
+            // painting with it held the screens 1 s on a Raspberry Pi 4.)
             #[cfg(target_os = "linux")]
-            let waits = self.output_waits_for_pixels() && self.is_sent_out(id);
+            let waits = self.output_waits_for_pixels() && self.is_sent_out(id) && !self.stood_in_since_added();
             #[cfg(not(target_os = "linux"))]
             let waits = false;
             let media = self.video_picture.clone().or_else(|| frame.media.clone()).filter(|_| !waits);
@@ -5545,6 +5566,7 @@ impl Output {
             props: &self.overlay.props,
             targets: &self.targets,
             ndi_fades: &self.ndi_fades,
+            held_still: &self.held_still,
             changed: None,
         }
     }
@@ -6535,6 +6557,8 @@ impl Output {
     /// Draws the screens: all of them, or just those `which` takes.
     fn draw_with(&mut self, new_picture: bool, which: Which) {
         let started = Instant::now();
+        #[cfg(target_os = "linux")]
+        self.copy_for_waiting_output();
         // Where slides are painted on a thread of their own, the drawing waits for them there,
         // not here: it is made when they are finished (`draw_owed`).
         let Some(Owed { new_picture, which, picture_changes, since }) = self.due_now(new_picture, which) else {
@@ -11438,6 +11462,7 @@ mod tests {
             props: &[],
             targets: &[],
             ndi_fades: &[],
+            held_still: &[],
             changed: None,
         };
         assert!(motion.ndi_moves(id), "draw when captions change");
@@ -11449,6 +11474,15 @@ mod tests {
         let motion = ScreenMotion { frame: &with_video, ..motion };
         assert!(motion.shows_steady_video(id));
         assert!(motion.ndi_moves_steadily(id), "the video keeps moving alongside captions");
+        // A screen painted with a picture of the video that stands still for now (one that
+        // began to go out while the video plays on a display's plane) is not drawn again for
+        // the video's new pictures, but is in any other drawing.
+        let ndi = NdiPictures::default();
+        let came = Some(Changed { video: true, ndi: &ndi });
+        let still = [id];
+        assert!(ScreenMotion { changed: came, ..motion }.ndi_moves(id));
+        assert!(!ScreenMotion { changed: came, held_still: &still, ..motion }.ndi_moves(id));
+        assert!(ScreenMotion { held_still: &still, ..motion }.ndi_moves(id));
 
         let looks = [(id, crate::screens::Look { voxlive: false, ..Default::default() })];
         let motion = ScreenMotion { looks: &looks, ..motion };
@@ -11510,6 +11544,7 @@ mod tests {
             props: &props,
             targets: &[],
             ndi_fades: &[],
+            held_still: &[],
             changed: None,
         };
         assert!(!motion.shows_video(id), "the only live page is on a prop this screen leaves out");
@@ -11554,6 +11589,7 @@ mod tests {
             props: &[],
             targets: &[],
             ndi_fades: &[],
+            held_still: &[],
             changed: None,
         };
         assert!(motion.ndi_moves(id), "the source plays behind the words");

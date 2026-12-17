@@ -967,6 +967,52 @@ impl Output {
         waits_for_pixels(self.behind.is_some(), sent_out, since, crate::planes::relending())
     }
 
+    /// Whether the video's picture has been copied out for a screen that waits for its pixels
+    /// since the newest such screen began to go out: that screen is painted with the copy.
+    pub(super) fn stood_in_since_added(&self) -> bool {
+        self.video_picture.is_some() && stands_in_since(self.stood_in.map(|(at, _)| at), self.sent_added_at)
+    }
+
+    /// For a screen that began to go out over NDI or SDI while the announcement's video plays
+    /// on the displays' video planes, and waits for that video's pixels
+    /// (`output_waits_for_pixels`): the video's newest picture is copied out of the display's
+    /// memory and turned into colours on the processor, at the first drawing after the screen
+    /// began and then every so often ([`stand_in_due`]), and the screen is painted with it. So
+    /// what goes out has the video from its first picture, standing or a few pictures a second
+    /// until the second copy of the video takes over, where it had the layer's black for 3 to
+    /// 4.5 s. Only while someone is sent that screen's pictures: nothing is copied for nobody.
+    ///
+    /// (Every picture copied out so held the screens' thread over 100 ms 63 to 72 times in
+    /// 12 s on a Raspberry Pi 4, and the video's second copy came later or never.)
+    pub(super) fn copy_for_waiting_output(&mut self) {
+        self.held_still.clear();
+        if !self.output_waits_for_pixels() {
+            return;
+        }
+        let since_added = stands_in_since(self.stood_in.map(|(at, _)| at), self.sent_added_at);
+        let last = self.stood_in.filter(|_| since_added).map(|(at, took)| (at.elapsed(), took));
+        let due = self.video_room.stale && stand_in_due(last) && self.ndi_seen().iter().any(|source| source.wanted);
+        if !due {
+            // (Painted with the copy there is: the video's new pictures change nothing in it.)
+            if since_added {
+                let sent = self.ndi.iter().map(|(id, _)| *id).chain(self.decklink.iter().map(|(id, _)| *id));
+                self.held_still = sent.collect();
+            }
+            return;
+        }
+        let copying = Instant::now();
+        self.video_copied_out();
+        let took = copying.elapsed();
+        if !since_added {
+            let words = format!(
+                "a screen began to go out while the video plays on the display's video plane: its pictures have the video from the first, copied out of the display's memory ({:.1} ms), and again now and then until the video's pixels come",
+                took.as_secs_f64() * 1000.0
+            );
+            crate::applog::event("output", &words);
+        }
+        self.stood_in = Some((copying, took));
+    }
+
     /// True when the video's next picture is about to be shown by every screen from the
     /// display's memory, though the last was not (the video's first picture, most often): each
     /// screen is on planes and would keep the video on its plane in a whole drawing of what is
@@ -1000,6 +1046,11 @@ impl Output {
         if self.video_room.stale && self.video_picture.is_some() && self.output_waits_for_pixels() {
             return;
         }
+        self.video_copied_out();
+    }
+
+    /// The video's newest picture, which went into no texture, sent into its texture now.
+    fn video_copied_out(&mut self) {
         if !std::mem::take(&mut self.video_room.stale) {
             return;
         }
@@ -1627,6 +1678,31 @@ fn stays_on_plane(road: StaysRoad) -> bool {
 /// being busy with the copying.)
 const WAITS_FOR_PIXELS: Duration = Duration::from_millis(600);
 
+/// How often the video's picture is copied out of the display's memory for a screen that
+/// waits for the video's pixels (`Output::copy_for_waiting_output`): 25 times as long after one
+/// as the copying took, within these. The painting and sending that follow a copy cost as much
+/// again and more, all on the screens' thread, which also puts the video's pictures on the
+/// displays' planes: so standing in takes about a tenth of it. (A Raspberry Pi 4 copies a
+/// 1920 x 1080 picture out in 0.2 s and paints the screen with it in 0.3 s: one at the start,
+/// the next five seconds on. Made a second apart they held the thread all the time: the
+/// display's video stood, the second copy came late or never, and the sound output broke 7
+/// times in 15 s.)
+const STAND_IN_MOST_OFTEN: Duration = Duration::from_millis(100);
+const STAND_IN_LEAST_OFTEN: Duration = Duration::from_secs(10);
+const STAND_IN_SHARE: u32 = 25;
+
+/// Whether the video's picture is copied out again for a screen that waits for its pixels:
+/// `last` is how long ago it last was, since that screen began, and how long that took.
+fn stand_in_due(last: Option<(Duration, Duration)>) -> bool {
+    last.is_none_or(|(ago, took)| ago >= (took * STAND_IN_SHARE).clamp(STAND_IN_MOST_OFTEN, STAND_IN_LEAST_OFTEN))
+}
+
+/// Whether a picture copied out at `copied` is of the time since the newest screen began to
+/// go out (`added`).
+fn stands_in_since(copied: Option<Instant>, added: Option<Instant>) -> bool {
+    copied.is_some_and(|copied| added.is_none_or(|added| copied >= added))
+}
+
 /// Only while an announcement's video stands in on the displays' planes (`standing_in`) and a
 /// screen goes out (`sent_out`): while the app has the video open a second time (`relending`),
 /// or the newest such screen began no longer ago than [`WAITS_FOR_PIXELS`].
@@ -2109,6 +2185,25 @@ mod tests {
         assert!(waits_for_pixels(true, true, later, true));
         assert!(!waits_for_pixels(true, true, later, false));
         assert!(!waits_for_pixels(true, true, Some(WAITS_FOR_PIXELS), false));
+        // The picture such a screen is painted with meanwhile: copied out at once, then four
+        // times as long after a copy as it took, ten times a second at most and once at least.
+        let ms = Duration::from_millis;
+        assert!(stand_in_due(None));
+        assert!(!stand_in_due(Some((ms(99), ms(2)))));
+        assert!(stand_in_due(Some((ms(100), ms(2)))));
+        assert!(!stand_in_due(Some((ms(490), ms(20)))));
+        assert!(stand_in_due(Some((ms(500), ms(20)))));
+        // A copy of 0.2 s (a Raspberry Pi 4): the next one five seconds on.
+        assert!(!stand_in_due(Some((ms(4990), ms(200)))));
+        assert!(stand_in_due(Some((ms(5000), ms(200)))));
+        assert!(!stand_in_due(Some((ms(9990), ms(700)))));
+        assert!(stand_in_due(Some((ms(10000), ms(700)))));
+        // A picture copied before the newest screen began to go out is not that screen's.
+        let now = Instant::now();
+        assert!(!stands_in_since(None, Some(now)));
+        assert!(stands_in_since(Some(now), None));
+        assert!(stands_in_since(Some(now + ms(5)), Some(now)));
+        assert!(!stands_in_since(Some(now), Some(now + ms(5))));
     }
 
     #[test]
