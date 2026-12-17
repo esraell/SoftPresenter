@@ -18317,6 +18317,14 @@ fn main() -> ExitCode {
     // Whether this copy keeps the videos' FFmpeg in a folder of its own (Windows), worked out
     // before anything looks for FFmpeg.
     ffmpeg_fetch::prepare(options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some());
+    // Which kinds of video this computer had to decode lighter is kept in a place of this
+    // computer's own: a library copied or synced to another computer must not bring it (a run
+    // that only saves pictures keeps nothing).
+    if options.capture_home.is_none()
+        && let Some(file) = applog::learned_decoding_file()
+    {
+        sp_video::set_learned_decoding_file(file);
+    }
     for done in &moved {
         applog::event("renamed", done);
     }

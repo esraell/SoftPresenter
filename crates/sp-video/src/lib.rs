@@ -70,6 +70,7 @@ pub fn trace_sync(line: String) {
 /// The largest picture FFmpeg is asked for: a larger video's pictures are made to fit within it.
 pub const LARGEST_PICTURE: (u32, u32) = (ffmpeg::MAX_W, ffmpeg::MAX_H);
 
+mod behind;
 mod pace;
 pub use pace::{PaceMinute, fps_words, take_pace_totals};
 
@@ -126,6 +127,13 @@ pub fn ffmpeg_found() -> bool {
 /// separate program that receives phone screens, which is handed it to decode with.
 pub fn ffmpeg_program() -> Option<std::path::PathBuf> {
     ffmpeg::tool("ffmpeg")
+}
+
+/// Tells the video code the file in the app's own folder where it keeps which kinds of video
+/// this computer had to decode lighter for their pictures to keep up with their sound, and
+/// reads it: such a video then starts so from its first picture. The first one set stays.
+pub fn set_learned_decoding_file(file: PathBuf) {
+    ffmpeg::set_learned_file(file);
 }
 
 /// Where FFmpeg is looked for, in order (see `ffmpeg::places`), for the log to say when none is
