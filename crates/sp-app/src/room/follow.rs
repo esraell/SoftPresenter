@@ -139,6 +139,9 @@ impl Follower {
     /// whatever its sequence). Whether it was applied.
     pub fn take_state(&mut self, state: RoomState, text: &str, skipped: SkippedObjects) -> bool {
         if self.applied.as_ref().is_some_and(|applied| applied.epoch == state.epoch && state.seq <= applied.seq) {
+            // The first state on a link back is one already applied (a blip; the main sent it
+            // again): the main hasn't come to anything new, and its coming is let go (`came`).
+            self.came = false;
             return false;
         }
         let (frame, missing) = state.frame.to_frame(&self.docs);
@@ -182,11 +185,18 @@ impl Follower {
         }
     }
 
-    /// The box's own show is back on its screens: what the main sent is applied no more, so the
-    /// same state sent again (the link back, the main not started again) is taken, and puts the
-    /// main's picture back. A coming not yet acted on is let go (`came`).
+    /// The box's own show is back on its screens with the main gone (a command then, the main's
+    /// detach, the admin's disconnect): what the main sent is applied no more, so the same state
+    /// sent again (the link back, the main not started again) is taken, and puts the main's
+    /// picture back. A coming not yet acted on is let go (`came`), and a state not yet followed
+    /// with it; unless the main is connected again now: it said hello while the command that
+    /// opened the gate ran (let in with the main gone), and its coming and its state take the
+    /// screens next, the connect steps with them.
     pub fn left(&mut self) {
-        self.came = false;
+        if !self.connected {
+            self.came = false;
+            self.newest = None;
+        }
         self.applied = None;
         self.state_hash = None;
         self.words = None;
@@ -194,6 +204,15 @@ impl Follower {
         self.left_out.clear();
         self.unknown_objects = 0;
         self.unknown_objects_with_builds = 0;
+        self.changed = true;
+    }
+
+    /// The box's own show is back on its screens by the room's admin, with the main connected:
+    /// what the main sent stays applied, so the same state sent again (its link back after a
+    /// blip) doesn't take the screens back; the main's next change does (`take_state`). A state
+    /// not yet followed is let go (the admin's command is the newer), and so is a coming.
+    pub fn set_aside(&mut self) {
+        self.came = false;
         self.newest = None;
         self.changed = true;
     }
@@ -345,6 +364,16 @@ impl Asker {
     }
 }
 
+/// The room link as a command was let in at a box (`App::room_admitted`), what it is carried out
+/// by afterwards (`App::room_gate_after_command`): whether the box followed a main, whether the
+/// main was connected, and, for an admin's command that may change the show while the main
+/// drives the box, what the box's own show put on its screens before ([`OWN_SHOW`]).
+pub struct Admitted {
+    pub following: bool,
+    pub main_connected: bool,
+    pub own_before: Option<serde_json::Value>,
+}
+
 /// Whether a command is refused at a box because its main computer is in control: anything but
 /// reading, from anyone but an admin, while the main is connected (owner, 16 Dec: the phone only
 /// watches). That is more than what opens the gate: the operator's notices (`notices seen`,
@@ -440,7 +469,7 @@ impl crate::App {
                 .is_some_and(|output| output.following());
             if forgotten && following {
                 crate::applog::event("room", "The main computer detached; the room's own show is back on its screens.");
-                self.room_leave_following();
+                self.room_leave_following(false);
             }
             if let Some(running) = self.running.as_ref() {
                 running.home_window.request_redraw();
@@ -514,6 +543,17 @@ impl crate::App {
             );
         }
         self.step_cancelled = self.advance_at();
+        // What a slide put up just before queued to do (its actions and macros, run later in the
+        // loop) doesn't run under the main's picture either.
+        if let Some(running) = self.running.as_mut()
+            && !running.home_state.actions_to_run.is_empty()
+        {
+            running.home_state.actions_to_run.clear();
+            crate::applog::event(
+                "room",
+                "The room's own slide's actions are cancelled under the main computer's picture.",
+            );
+        }
         self.stop_media_playlist();
         // Its test pattern goes (one a phone left mustn't stand over the main's picture); an
         // admin's put up afterwards shows over it (`output::OverFollowed`).
@@ -618,14 +658,15 @@ impl crate::App {
         self.remote.main_connected()
     }
 
-    /// What the box's own show puts on its screens ([`OWN_SHOW`]), before an admin's command that
-    /// may change the show while the main drives this box: `None` otherwise, when there is
-    /// nothing to compare.
-    pub(crate) fn room_own_show_before(&self, args: &[String], asker: Asker) -> Option<serde_json::Value> {
-        let following =
-            self.running.as_ref().and_then(|running| running.output.as_ref()).is_some_and(|output| output.following());
-        (asker == Asker::Admin && following && opens_the_gate(args) && self.room_main_in_control())
-            .then(|| self.room_own_show())
+    /// The room link as a command is let in ([`Admitted`]): a remote page's was checked against
+    /// the main's connection read then (`remote_main_connected`), and is carried out by it,
+    /// though the main may connect while it runs.
+    pub(crate) fn room_admitted(&self, args: &[String], asker: Asker) -> Admitted {
+        let following = self.room_following();
+        let main_connected = self.remote_main_connected.unwrap_or_else(|| self.room_main_in_control());
+        let own_before = (asker == Asker::Admin && following && opens_the_gate(args) && main_connected)
+            .then(|| self.room_own_show());
+        Admitted { following, main_connected, own_before }
     }
 
     fn room_own_show(&self) -> serde_json::Value {
@@ -633,19 +674,15 @@ impl crate::App {
         OWN_SHOW.iter().map(|key| ((*key).to_owned(), data.get(*key).cloned().unwrap_or_default())).collect()
     }
 
-    /// After a command carried out at this box (by `asker`; `own_before` what its own show put on
-    /// the screens before, from [`Self::room_own_show_before`]): one that takes the screens
-    /// ([`takes_the_screens`]) opens the gate, and the box's own show is sent again, every layer
-    /// of it.
-    pub(crate) fn room_gate_after_command(
-        &mut self,
-        args: &[String],
-        asker: Asker,
-        own_before: Option<serde_json::Value>,
-    ) {
-        let following =
-            self.running.as_ref().and_then(|running| running.output.as_ref()).is_some_and(|output| output.following());
-        let main_connected = self.room_main_in_control();
+    /// After a command carried out at this box (by `asker`, let in as `admitted` says): one that
+    /// takes the screens ([`takes_the_screens`]) opens the gate, and the box's own show is sent
+    /// again, every layer of it. Judged by the room link as the command was let in: a phone's let
+    /// in with the main gone takes the screens though the main said hello as it ran (its state
+    /// then takes them back at once, the connect steps with it; `Follower::left`).
+    pub(crate) fn room_gate_after_command(&mut self, args: &[String], asker: Asker, admitted: Admitted) {
+        let Admitted { following, main_connected, own_before } = admitted;
+        // Still following: the command itself may have opened the gate (the admin's disconnect).
+        let following = following && self.room_following();
         let own_changed = own_before.is_some_and(|before| before != self.room_own_show());
         if !takes_the_screens(asker, args, following, main_connected, own_changed) {
             return;
@@ -658,18 +695,24 @@ impl crate::App {
                 "The room's own show is back on its screens: a command changed it, with the main computer gone."
             },
         );
-        self.room_leave_following();
+        self.room_leave_following(main_connected);
     }
 
-    /// The gate opens: every layer of the box's own show goes to the screens again.
-    pub(crate) fn room_leave_following(&mut self) {
+    /// The gate opens: every layer of the box's own show goes to the screens again. `set_aside`:
+    /// by the room's admin with the main connected, whose re-sent state then doesn't take the
+    /// screens back (`Follower::set_aside`); otherwise the main is gone (`Follower::left`).
+    pub(crate) fn room_leave_following(&mut self, set_aside: bool) {
         let Some(running) = self.running.as_mut() else { return };
         let Some(output) = running.output.as_ref() else { return };
         output.set_following(false);
         if let Some(shared) = self.remote.shared()
             && let Ok(mut follow) = shared.follow.lock()
         {
-            follow.left();
+            if set_aside {
+                follow.set_aside();
+            } else {
+                follow.left();
+            }
         }
         let announcement = self.announcing.as_ref().map(|on| on.shown.clone());
         output.send(OutputMsg::Announcement(announcement));
@@ -768,7 +811,7 @@ impl crate::App {
                     .and_then(|running| running.output.as_ref())
                     .is_some_and(|output| output.following());
                 if following {
-                    self.room_leave_following();
+                    self.room_leave_following(false);
                 }
                 crate::applog::event(
                     "room",
@@ -1136,7 +1179,79 @@ mod tests {
         // A hello whose state isn't followed (refused as already applied) before the box's own
         // show comes back: let go then, never said at a later state.
         follow.connect(main());
+        follow.disconnect();
         follow.left();
         assert!(!follow.take_came(), "a coming from before the box's own show came back");
+    }
+
+    /// A state from the main as the link sends it, numbered `seq`.
+    fn a_state(seq: u64) -> (RoomState, String) {
+        let mut docs = super::super::wire::ThemeDocs::default();
+        let (frame, _) = super::super::wire::FrameWire::from_frame(&super::super::wire::tests::frame(), &mut docs);
+        let state = RoomState {
+            epoch: "one".to_owned(),
+            seq,
+            main_ms: 0,
+            docs: vec![frame.theme.clone()],
+            frame,
+            overlay: super::super::wire::OverlayWire::from_overlay(&Overlay::default()),
+        };
+        let text = serde_json::to_string(&RoomMsg::State(state.clone())).unwrap();
+        (state, text)
+    }
+
+    fn take(follow: &mut Follower, seq: u64) -> bool {
+        let (state, text) = a_state(seq);
+        follow.take_state(state, &text, SkippedObjects::default())
+    }
+
+    fn seen() -> MainSeen {
+        MainSeen {
+            id: Uuid::new_v4(),
+            name: "Main".to_owned(),
+            device: "d".to_owned(),
+            epoch: "one".to_owned(),
+            since: SystemTime::now(),
+        }
+    }
+
+    /// An admin's take with the main connected sets what the main sent aside: the same state sent
+    /// again on its link back after a blip is refused (no coming either), and the main's next
+    /// change is taken. With the main gone, the same state sent again is taken.
+    #[test]
+    fn an_admins_take_survives_the_mains_link_coming_back() {
+        let mut follow = Follower::default();
+        follow.connect(seen());
+        assert!(take(&mut follow, 1));
+        assert!(follow.take_came());
+        follow.set_aside();
+        assert!(follow.take_change().is_some_and(|newest| newest.is_none()), "nothing to follow");
+        follow.disconnect();
+        follow.connect(seen());
+        assert!(!take(&mut follow, 1), "the same state sent again took the screens back");
+        assert!(!follow.take_came(), "a link back with the same state is no coming");
+        assert!(take(&mut follow, 2), "the main's next change");
+        follow.disconnect();
+        follow.left();
+        follow.connect(seen());
+        assert!(take(&mut follow, 2), "with the main gone, the same state puts its picture back");
+        assert!(follow.take_came());
+    }
+
+    /// The gate opened by a command let in with the main gone, though the main said hello as it
+    /// ran: its coming and its state stand, and take the screens next. With the main gone they
+    /// go.
+    #[test]
+    fn a_main_connecting_as_a_command_opens_the_gate_still_takes_the_screens() {
+        let mut follow = Follower::default();
+        follow.connect(seen());
+        assert!(take(&mut follow, 1));
+        follow.left();
+        assert!(follow.take_change().is_some_and(|newest| newest.is_some()), "the main's state is followed next");
+        assert!(follow.take_came(), "and its coming acted on");
+        assert!(take(&mut follow, 2));
+        follow.disconnect();
+        follow.left();
+        assert!(follow.take_change().is_some_and(|newest| newest.is_none()), "a gone main's last state isn't followed");
     }
 }

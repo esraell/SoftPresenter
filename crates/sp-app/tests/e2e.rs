@@ -11365,18 +11365,19 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     // refused as applied, and the gate stays shut. That coming isn't acted on later: neither at the
     // main's next slide, nor after an admin's command opens the gate and the main's next change
     // shuts it. The admin's stage switch stays off through both.
-    let blip = |what: &str| {
+    let blip_with = |what: &str, following: bool| {
         main.ok(&["room", "release", &address]);
         wait_until(&run, &format!("{what}: the main let go"), Duration::from_secs(20), || {
             let room = at_box(&boxed);
-            room["connected"] == false && room["following"] == true
+            room["connected"] == false && room["following"] == following
         });
         main.ok(&["room", "take", &address]);
         wait_until(&run, &format!("{what}: the main back"), Duration::from_secs(20), || {
             let room = at_box(&boxed);
-            room["connected"] == true && room["following"] == true
+            room["connected"] == true && room["following"] == following
         });
     };
+    let blip = |what: &str| blip_with(what, true);
     blip("the first blip");
     main.ok(&["go", "Room Hymn", "1"]);
     wait_until(&run, "the main's next slide after the blip", Duration::from_secs(20), || {
@@ -11393,6 +11394,28 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         followed(&boxed, "Sweet the rain's new fall")
     });
     assert_eq!(room_stage(&boxed), SWITCHED_OFF, "a stale coming switched the stage screens on{}", run.context());
+    // An admin's take survives the main's link coming back: its state, sent again, doesn't take
+    // the screens back; the main's next change does, and the admin's stage switch stays off.
+    boxed.ok(&["go", "Sample song", "1"]);
+    wait_until(&run, "the admin's take", Duration::from_secs(20), || at_box(&boxed)["following"] == false);
+    blip_with("the blip under the admin's take", false);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        at_box(&boxed)["following"],
+        false,
+        "the main's state sent again took the screens back{}",
+        run.context()
+    );
+    boxed.assert_live("Sample song", 1);
+    main.ok(&["go", "Room Hymn", "1"]);
+    wait_until(&run, "the main's change after the take", Duration::from_secs(20), || {
+        followed(&boxed, "Morning has broken")
+    });
+    assert_eq!(room_stage(&boxed), SWITCHED_OFF, "a link back switched the stage screens on{}", run.context());
+    main.ok(&["go", "Room Hymn", "2"]);
+    wait_until(&run, "the main on slide 2 again", Duration::from_secs(20), || {
+        followed(&boxed, "Sweet the rain's new fall")
+    });
     assert_eq!(page.command(&mut admin, 37, &["stage", "on"])["ok"], true);
     wait_until(&run, "the admin's stage on", Duration::from_secs(20), || room_stage(&boxed) != SWITCHED_OFF);
     // Preparing at the box changes nothing its own show puts on the screens: the main's picture

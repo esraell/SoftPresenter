@@ -1363,6 +1363,13 @@ fn pages_waited_for(live: &[&[sp_model::Object]], live_shown: bool) -> Vec<Strin
         .collect()
 }
 
+/// Whether FFmpeg, taking over a video the system's player couldn't play, plays it: as the
+/// video was, so one paused (an operator's pause, or a Room box's own video standing behind a
+/// main computer's picture) stays paused.
+fn plays_on_after_fallback(live: Option<&home::VideoLive>) -> bool {
+    live.is_none_or(|live| live.playing)
+}
+
 /// Collects the pages to open or keep, and the live slide's pages the screens wait for. None at
 /// a Room box while it follows a main computer (`following`): its own show's layers aren't shown
 /// then, and a page behind the main's picture would go on costing (VoxLive's live address) or
@@ -3749,6 +3756,10 @@ struct App {
     remote_role: Option<crate::remote::policy::Role>,
     /// Whether that page is a paired program (`server::Caller::paired`): never the room's admin.
     remote_paired: bool,
+    /// Whether this box's main computer was connected as that page's command was let in
+    /// (`remote_event`): the command is carried out by what it was let in for, though the main
+    /// may connect while it runs (`room::follow::Admitted`).
+    remote_main_connected: Option<bool>,
     /// The same while an AI assistant's command (`sp mcp`) is carried out (`mcp::policy`).
     mcp_call: bool,
     /// The jobs an AI assistant started (a Bible download), so the log says how each ended.
@@ -6893,7 +6904,9 @@ impl App {
                         applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
                         let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);
                         set_video_volume(&mut fallback, running.home_state.video_level, quiet || muted);
-                        fallback.play();
+                        if plays_on_after_fallback(running.home_state.video_live.as_ref()) {
+                            fallback.play();
+                        }
                         self.end_video_wait();
                         self.video_wait = (!fallback.ready())
                             .then(|| video_wait::FirstPicture::new(Instant::now(), video_wait::limit()));
@@ -7535,7 +7548,7 @@ impl App {
         // Who asked, for a Room box's rules while a main computer drives it (`room::follow`): `sp`
         // here is the room's admin; a page is as its role says, and none known is no admin.
         let asker = self.room_asker();
-        let own_before = self.room_own_show_before(args, asker);
+        let admitted = self.room_admitted(args, asker);
         let reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
@@ -7567,7 +7580,7 @@ impl App {
         // A box following a main desk that has gone gets its own show back at the first command
         // that changes it (`room::follow`).
         if changed {
-            self.room_gate_after_command(args, asker, own_before);
+            self.room_gate_after_command(args, asker, admitted);
         }
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
@@ -18714,6 +18727,7 @@ fn main() -> ExitCode {
         remote_call: false,
         remote_role: None,
         remote_paired: false,
+        remote_main_connected: None,
         mcp_call: false,
         mcp_jobs: mcp::Jobs::default(),
         _control: control,
@@ -19323,6 +19337,27 @@ mod tests {
         // A free page on a slide is on the screens at once, as ever.
         let page = sp_model::Slide::new(vec![sp_model::Object::web("https://example.com/clock".to_owned())]);
         assert!(super::pages_waited_for(&[&page.objects], true).is_empty());
+    }
+
+    /// FFmpeg taking over a paused video leaves it paused: under a main computer's picture a Room
+    /// box's own video stays still.
+    #[test]
+    fn a_paused_video_stays_paused_as_ffmpeg_takes_over() {
+        let mut live = home::VideoLive {
+            name: "Clip.mp4".to_owned(),
+            position: 3.0,
+            duration: Some(60.0),
+            playing: true,
+            looping: false,
+            muted: false,
+            end_action: sp_model::VideoEnd::Stop,
+            in_playlist: false,
+            settings: Default::default(),
+        };
+        assert!(plays_on_after_fallback(Some(&live)));
+        live.playing = false;
+        assert!(!plays_on_after_fallback(Some(&live)), "it played a paused video");
+        assert!(plays_on_after_fallback(None));
     }
 
     /// A Room box following a main computer opens none of its own show's pages, the live

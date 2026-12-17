@@ -124,7 +124,7 @@ impl crate::App {
                 // has (`room::follow`): while a main computer drives the room, its change to the
                 // show takes the screens until the main's next change; its preparing doesn't.
                 let asker = self.room_asker();
-                let own_before = self.room_own_show_before(&request.args, asker);
+                let admitted = self.room_admitted(&request.args, asker);
                 self.mcp_call = true;
                 let answer = if kind == policy::Kind::SetsUp {
                     self.mcp_screen_setup(&request.args, &call).unwrap_or_else(Reply::failed)
@@ -175,7 +175,7 @@ impl crate::App {
                     let _ = reply.send(answer);
                 }
                 if changed {
-                    self.room_gate_after_command(&request.args, asker, own_before);
+                    self.room_gate_after_command(&request.args, asker, admitted);
                 }
                 // A change reaches the screens now, not at the window's next redraw, and the
                 // remote pages now, not once the window has been drawn for it (`run_control`).

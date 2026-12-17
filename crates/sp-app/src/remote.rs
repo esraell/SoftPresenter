@@ -1964,8 +1964,9 @@ impl crate::App {
                 // While the main desk drives this room, its phone, and any program paired with
                 // it, only watches; an admin acts. The room link is never a program's.
                 let asker = crate::room::follow::Asker::of_device(caller.role, caller.paired);
-                let main_drives =
-                    crate::room::follow::refused_while_main_drives(asker, &args, self.room_main_in_control());
+                // Read once: what the command is let in for is what it is carried out by.
+                let main_connected = self.room_main_in_control();
+                let main_drives = crate::room::follow::refused_while_main_drives(asker, &args, main_connected);
                 let room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
                 match policy::refusal(caller.role, &args)
                     .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
@@ -1995,9 +1996,11 @@ impl crate::App {
                         self.remote_call = true;
                         self.remote_role = Some(caller.role);
                         self.remote_paired = caller.paired;
+                        self.remote_main_connected = Some(main_connected);
                         self.run_control(el, &args, Some(&from), true, move |answer| {
                             let _ = reply.send(reply_for_page(answer));
                         });
+                        self.remote_main_connected = None;
                         self.remote_paired = false;
                         self.remote_role = None;
                         self.remote_call = false;
