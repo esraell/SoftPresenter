@@ -40,8 +40,17 @@ pub trait ChipDecoder: Send {
 
 /// Opens decoders.
 pub trait ChipDecoders: Send + Sync {
-    /// A decoder for an H.264 stream (of a size the decoder takes: see `chip_decoder`).
+    /// A decoder for an H.264 stream (of a size the decoder takes: see `chip_decoder`). An
+    /// error of the kind `ResourceBusy` when it decodes as many videos as it can already:
+    /// nothing is wrong with it or with the video.
     fn open(&self) -> io::Result<Box<dyn ChipDecoder>>;
+    /// Why the computer's decoder is taken to have stopped answering, once it is (one gave
+    /// nothing back for a second, or its opening or closing has lasted that long): from then
+    /// on no video is given to it, and those it had are decoded by FFmpeg from where they are.
+    /// Never waits.
+    fn stopped(&self) -> Option<String> {
+        None
+    }
 }
 
 static CHIP: OnceLock<Arc<dyn ChipDecoders>> = OnceLock::new();
@@ -55,4 +64,9 @@ pub fn decode_on_chip_with(decoders: Arc<dyn ChipDecoders>) {
 /// The decoders, once set.
 pub(crate) fn decoders() -> Option<&'static Arc<dyn ChipDecoders>> {
     CHIP.get()
+}
+
+/// Why the decoders have stopped answering, if they are set and have ([`ChipDecoders::stopped`]).
+pub(crate) fn stopped() -> Option<String> {
+    CHIP.get().and_then(|decoders| decoders.stopped())
 }

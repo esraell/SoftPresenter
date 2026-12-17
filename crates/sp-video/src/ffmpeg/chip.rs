@@ -58,6 +58,9 @@ pub(super) fn command(ffmpeg: &Path, path: &Path, from: f64, goes_round: bool, l
 /// What a run's picture thread is given, as the pipe's reader is (see `Direct::start_at`).
 pub(super) struct ChipRun {
     pub(super) hardware_failed: Arc<AtomicBool>,
+    /// With `hardware_failed`: the decoder had no place for the video (it decodes as many as
+    /// it can already), which says nothing about the video or its kind.
+    pub(super) refused: Arc<AtomicBool>,
     pub(super) stop: Arc<AtomicBool>,
     pub(super) ended: Arc<AtomicBool>,
     pub(super) ran_out: Arc<AtomicBool>,
@@ -114,6 +117,8 @@ enum End {
     Stream(u64),
     /// The decoder couldn't go on, after `shown` pictures.
     Failed(u64, String),
+    /// The decoder had no place for the video.
+    Refused(String),
     Stopped,
 }
 
@@ -122,13 +127,21 @@ impl Pictures {
         let end = self.pictures(&units);
         // The reader stops at its next unit, and FFmpeg once its pipe is closed.
         drop(units);
-        let ChipRun { hardware_failed, stop, ended, ran_out, clock, limit, looping, .. } = self.run;
+        let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, .. } = self.run;
         if stop.load(Ordering::Relaxed) {
             return;
         }
         let shown = match end {
             End::Stopped => return,
             End::Stream(shown) => shown,
+            End::Refused(why) => {
+                if tracing() {
+                    trace(format!("the computer's own H.264 decoder did not take the video: {why}"));
+                }
+                refused.store(true, Ordering::Relaxed);
+                hardware_failed.store(true, Ordering::Relaxed);
+                return;
+            }
             End::Failed(shown, why) => {
                 // The decoder couldn't take the video, or couldn't go on with it: FFmpeg's own
                 // decoder is asked instead, from where the video is (see `start_again_from`),
@@ -167,6 +180,7 @@ impl Pictures {
         let run = &self.run;
         let mut decoder = match crate::chip::decoders().map(|decoders| decoders.open()) {
             Some(Ok(decoder)) => decoder,
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::ResourceBusy => return End::Refused(e.to_string()),
             Some(Err(e)) => return End::Failed(0, format!("it could not be opened ({e})")),
             None => return End::Failed(0, "there is none".to_owned()),
         };

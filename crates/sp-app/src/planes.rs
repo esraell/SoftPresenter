@@ -198,6 +198,12 @@ impl sp_video::ChipDecoders for Decoders {
     fn open(&self) -> std::io::Result<Box<dyn sp_video::ChipDecoder>> {
         Ok(Box::new(Decoder(sp_kms::ChipDecoder::open(&self.0)?)))
     }
+    fn stopped(&self) -> Option<String> {
+        if sp_kms::chip_decoder_answers() {
+            return None;
+        }
+        sp_kms::chip_decoder_state().3
+    }
 }
 
 struct Decoder(sp_kms::ChipDecoder);

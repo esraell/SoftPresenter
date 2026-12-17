@@ -1912,6 +1912,11 @@ struct Run {
     /// FFmpeg stopped before its first picture, asked to decode on the graphics chip: most
     /// likely the chip's decoder couldn't be set up, so the player asks again without it.
     hardware_failed: Arc<AtomicBool>,
+    /// With `hardware_failed`, on a run the computer's own H.264 decoder was asked for: it had
+    /// no place for the video.
+    chip_refused: Arc<AtomicBool>,
+    /// The run's pictures come from the computer's own H.264 decoder.
+    on_own_decoder: bool,
     /// Present on runs that use the Direct3D 11 scaler.
     scale_start: Option<Arc<Mutex<ScaleStart>>>,
     #[cfg(target_os = "linux")]
@@ -1934,6 +1939,12 @@ impl Drop for Run {
         for child in &mut self.children {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        // A run whose decoder (the computer's own) has stopped answering is not waited for:
+        // its thread may be held in the kernel for many seconds, opening or closing the
+        // decoder, and ends by itself after that. The video goes on without it meanwhile.
+        if self.on_own_decoder && crate::chip::stopped().is_some() {
+            self.threads.clear();
         }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
@@ -2083,6 +2094,7 @@ impl Direct {
         let ended = Arc::new(AtomicBool::new(false));
         let ran_out = Arc::new(AtomicBool::new(false));
         let hardware_failed = Arc::new(AtomicBool::new(false));
+        let chip_refused = Arc::new(AtomicBool::new(false));
         let planes = self.planes.map(|colours| (PlaneLayout::for_run(&self.info, self.hardware), colours));
         let on_chip = scale_on_chip(cfg!(windows), &self.info, self.hardware, planes, || {
             if self.scale_on_chip == Some(false) || !patched_ffmpeg(&ffmpeg) {
@@ -2107,6 +2119,8 @@ impl Direct {
             ended: ended.clone(),
             ran_out: ran_out.clone(),
             hardware_failed: hardware_failed.clone(),
+            chip_refused: chip_refused.clone(),
+            on_own_decoder: self.hardware == Some(CHIP),
             scale_start: scale_start.clone(),
             #[cfg(target_os = "linux")]
             drm_start: drm_first.as_ref().map(|first| (Instant::now(), Arc::clone(first))),
@@ -2195,6 +2209,7 @@ impl Direct {
         if let Some(colours) = decoded_here {
             let run_of = chip::ChipRun {
                 hardware_failed,
+                refused: chip_refused,
                 stop: stop_v,
                 ended: ended_v,
                 ran_out,
@@ -2543,17 +2558,37 @@ impl Direct {
         }
         // FFmpeg stopped before its first picture, asked to decode on the graphics chip: asked
         // again, from the same place, with its own decoder.
-        if let Some(run) = self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed)) {
+        // A run on the computer's own H.264 decoder also when that decoder has stopped answering
+        // (`ChipDecoders::stopped`, which never waits): the run's thread may be held in the
+        // kernel, and the video does not wait for it.
+        let stopped = self.run.as_ref().filter(|run| run.on_own_decoder).and_then(|_| crate::chip::stopped());
+        if let Some(run) =
+            self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed) || stopped.is_some())
+        {
             // From where it is: the computer's own H.264 decoder can stop part way (its clock
             // started with its first picture); any other stops before its first, at its start.
             let from = if run.clock.elapsed().is_some() { self.position() } else { run.from };
+            let refused = run.chip_refused.load(Ordering::Relaxed);
             let decoder = self.hardware.take().unwrap_or_default();
             // Only a video that has given no picture with the chip's decoder: one that has (a
-            // seek since) shows the decoder works for its kind.
-            if self.first.get().is_none() {
+            // seek since) shows the decoder works for its kind. Nor one the decoder had no
+            // place for, or left when it stopped answering: that says nothing of its kind.
+            if self.first.get().is_none() && !refused && stopped.is_none() {
                 self.fell_back = Some(DecoderKind::of(decoder, &self.info));
             }
-            self.note = Some(if decoder == CHIP {
+            self.note = Some(if let Some(why) = &stopped {
+                format!(
+                    "The computer's own H.264 decoder ({decoder}) stopped answering ({why}); FFmpeg decodes {} on \
+                     the processor instead, and every video after it, until the computer is restarted",
+                    shown_name(&self.path)
+                )
+            } else if refused {
+                format!(
+                    "The computer's own H.264 decoder ({decoder}) decodes as many videos as it can already; FFmpeg \
+                     decodes {} on the processor instead",
+                    shown_name(&self.path)
+                )
+            } else if decoder == CHIP {
                 format!(
                     "The computer's own H.264 decoder ({decoder}) couldn't decode {}; FFmpeg decodes it on the \
                      processor instead",
@@ -2749,8 +2784,11 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
         let override_value = std::env::var("SOFTPRESENTER_VIDEO_HWACCEL").ok();
         let override_value = override_value.as_deref();
         let lent = planes && crate::room::planes_lent() && !rgba_forced();
-        drm_decoder(info.codec, override_value, drm_available)
-            .or_else(|| chip_decoder(&info, lent, override_value, || crate::chip::decoders().is_some()))
+        drm_decoder(info.codec, override_value, drm_available).or_else(|| {
+            chip_decoder(&info, lent, override_value, || {
+                crate::chip::decoders().is_some() && crate::chip::stopped().is_none()
+            })
+        })
     });
     let probed = asked_at.elapsed();
     let (hardware, failed_before) = decoder_for(hardware, &info);

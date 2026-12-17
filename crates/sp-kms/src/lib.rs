@@ -32,6 +32,6 @@ mod v4l2;
 mod chip;
 
 #[cfg(target_os = "linux")]
-pub use chip::{ChipDecoder, ChipPicture, Layout, chip_decoder_path};
+pub use chip::{ChipDecoder, ChipPicture, Layout, chip_decoder_answers, chip_decoder_path, chip_decoder_state};
 #[cfg(target_os = "linux")]
 pub use linux::{Card, Display, Encoding, Pixels, Reached, Room, Screen, Video, VideoBuffer, VideoTap, Watch};

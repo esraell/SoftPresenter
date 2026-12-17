@@ -356,6 +356,8 @@ pub(crate) struct Device {
     /// The buffers queued to each queue, by index: the device's until it gives them back.
     output: Vec<Option<Buffer>>,
     capture: Vec<Option<Buffer>>,
+    /// Left open for good ([`Device::park`]): its queues are not stopped as it goes.
+    parked: bool,
 }
 
 /// An ioctl's error as an `io::Error`.
@@ -388,7 +390,7 @@ impl Device {
             return Err(io::Error::other(format!("{} is not a memory-to-memory decoder", path.display())));
         }
         let id = DEVICES.fetch_add(1, Ordering::Relaxed);
-        Ok(Device { file, id, output: Vec::new(), capture: Vec::new() })
+        Ok(Device { file, id, output: Vec::new(), capture: Vec::new(), parked: false })
     }
 
     fn fd(&self) -> libc::c_int {
@@ -582,6 +584,33 @@ impl Device {
         Ok(held.iter_mut().filter_map(Option::take).collect())
     }
 
+    /// How many buffers of a queue the device holds now: queued to it, and not taken back
+    /// (those it has finished with and not yet given back count too).
+    pub(crate) fn queued(&self, queue: Queue) -> usize {
+        let held = match queue {
+            Queue::Output => &self.output,
+            Queue::Capture => &self.capture,
+        };
+        held.iter().flatten().count()
+    }
+
+    /// Leaves the device open for as long as the process lives, and its queues as they are:
+    /// for a decoder that has stopped answering, whose stopping and closing wait on it for
+    /// many seconds and took the computer's other decoders with them (chip.rs). A second
+    /// handle on the open file is made and never closed, so the kernel doesn't close the
+    /// device when this one goes. False when no second handle could be made: the device is
+    /// then stopped and closed as any other.
+    pub(crate) fn park(&mut self) -> bool {
+        match self.file.try_clone() {
+            Ok(second) => {
+                std::mem::forget(second);
+                self.parked = true;
+            }
+            Err(_) => self.parked = false,
+        }
+        self.parked
+    }
+
     /// Asks to be told of an event (`EVENT_…`).
     pub(crate) fn subscribe(&self, event: u32) -> io::Result<()> {
         let subscription = EventSubscription { kind: event, id: 0, flags: 0, reserved: [0; 5] };
@@ -643,6 +672,9 @@ impl Drop for Device {
     /// Stops both queues, so the device touches no buffer of this process's any longer, before
     /// the buffers it held are unmapped.
     fn drop(&mut self) {
+        if self.parked {
+            return;
+        }
         for queue in [Queue::Capture, Queue::Output] {
             let kind = queue.kind() as libc::c_int;
             // SAFETY: as in `stream`.
