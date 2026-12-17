@@ -1370,10 +1370,11 @@ fn plays_on_after_fallback(live: Option<&home::VideoLive>) -> bool {
     live.is_none_or(|live| live.playing)
 }
 
-/// Collects the pages to open or keep, and the live slide's pages the screens wait for. None at
-/// a Room box while it follows a main computer (`following`): its own show's layers aren't shown
-/// then, and a page behind the main's picture would go on costing (VoxLive's live address) or
-/// sounding; they open again as the box's own show comes back.
+/// Collects the pages to open or keep, and the live slide's pages the screens wait for. At a Room
+/// box while it follows a main computer (`following`), only its stage layouts' pages: the stage
+/// screens are the box's own (VoxLive's captions there among them), but its audience-side layers
+/// aren't shown then, and a page behind the main's picture would go on costing (VoxLive's live
+/// address) or sounding; they open again as the box's own show comes back.
 fn web_pages_wanted(
     following: bool,
     show: &Show,
@@ -1382,8 +1383,11 @@ fn web_pages_wanted(
     state: Option<&HomeState>,
     announcement: Option<&output::Announcement>,
 ) -> (Vec<WantedWeb>, Vec<String>) {
+    let stage = state.map(stage::shown_objects).unwrap_or_default();
     if following {
-        return (Vec::new(), Vec::new());
+        let mut wanted = web_boxes_wanted(&[], false, &[(&stage, true, true)], &[]);
+        wanted.truncate(MOST_WEB_PAGES);
+        return (wanted, Vec::new());
     }
     let mut live: Vec<&[sp_model::Object]> = Vec::new();
     if let Some((_, slide)) = show.live_slide() {
@@ -1402,7 +1406,6 @@ fn web_pages_wanted(
             && screen.look.key_of.is_none()
             && (!screen.is_off() || pictured.contains(&screen.id))
     });
-    let stage = state.map(stage::shown_objects).unwrap_or_default();
     let mut layers: Vec<(&[sp_model::Object], bool, bool)> = vec![(&stage, true, true)];
     let mut ahead: Vec<&[sp_model::Object]> = show
         .presentations()
@@ -19360,11 +19363,12 @@ mod tests {
         assert!(plays_on_after_fallback(None));
     }
 
-    /// A Room box following a main computer opens none of its own show's pages, the live
+    /// A Room box following a main computer opens none of its audience-side pages, the live
     /// slide's (VoxLive's paid live address among them), a prop's or an announcement's; they are
-    /// wanted again as its own show comes back.
+    /// wanted again as its own show comes back. Its stage layouts' pages go on: the stage screens
+    /// are its own.
     #[test]
-    fn a_room_box_following_a_main_opens_none_of_its_own_pages() {
+    fn a_room_box_following_a_main_opens_only_its_stage_layouts_pages() {
         let mut song = sp_model::parse_song_text("Live", "[Verse 1]\nOne\n");
         song.groups[0].slides[0].objects.push(sp_model::Object::web("https://example.com/live".to_owned()));
         let mut show = Show::new(vec![Arc::new(song)]);
@@ -19378,6 +19382,16 @@ mod tests {
         assert_eq!(live(&wanted), 2, "the slide's page and the prop's: {wanted:?}");
         let (wanted, waited) = web_pages_wanted(true, &show, None, 0, Some(&state), None);
         assert!(wanted.is_empty() && waited.is_empty(), "behind the main's picture: {wanted:?} {waited:?}");
+        // The stage screens are the box's own: their layout's page goes on.
+        state.stage_layouts[0].objects.push(sp_model::Object::web("https://example.com/stage".to_owned()));
+        let mut stage = screens::Screen::stage("Stage".to_owned(), screens::Output::Window);
+        stage.on = true;
+        state.screens.push(stage);
+        state.stage_on = true;
+        let (wanted, waited) = web_pages_wanted(true, &show, None, 0, Some(&state), None);
+        let pages: Vec<_> = wanted.iter().map(|(_, url, .., live)| (url.as_str(), *live)).collect();
+        assert_eq!(pages, [("https://example.com/stage", true)], "behind the main's picture");
+        assert!(waited.is_empty());
     }
 
     #[test]
