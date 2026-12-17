@@ -3752,11 +3752,11 @@ impl Output {
     /// the dissolve to the video then starts with a picture of it to show.
     fn told_show(&mut self, mut frame: Frame) -> bool {
         let was = self.behind.take();
-        let wanted = self.standing_in(&frame);
+        let wanted = self.standing_in(&frame, was.is_some());
         #[cfg(target_os = "linux")]
         if let (Some(_), None, Some(shown)) = (&was, &wanted, &self.announcement) {
             let on = |look: &crate::screens::Look| shown.shows_on(look);
-            let road = self.stand_in_road_words(&frame, &on);
+            let road = self.stand_in_road_words(&frame, false, &on);
             crate::applog::event(
                 "output",
                 &format!("The announcement's video is on the displays' video planes no longer: {road}"),
@@ -3797,7 +3797,7 @@ impl Output {
         }
         let told = self.told_frame();
         let stands = self.behind.as_ref().and(self.frame.video.as_ref());
-        let wanted = self.standing_in(&told);
+        let wanted = self.standing_in(&told, self.behind.is_some());
         self.stand_in_waits = wanted.as_ref().is_some_and(|(_, video, _)| !video.has_picture());
         let same = match (wanted.filter(|_| !self.stand_in_waits), stands) {
             (Some((_, wanted, _)), Some(stands)) => wanted.same(stands),
@@ -5481,18 +5481,20 @@ impl Output {
     /// The video on the Announcements layer that stands in for what the frame holds behind its
     /// slide (`told_show`), if it may: the name its box shows it under, where its pictures come
     /// from, and how it fills the screen.
-    fn standing_in(&self, frame: &Frame) -> Option<(String, sp_video::Frames, sp_model::ImageFit)> {
+    fn standing_in(&self, frame: &Frame, stood: bool) -> Option<(String, sp_video::Frames, sp_model::ImageFit)> {
         #[cfg(target_os = "linux")]
         {
             let shown = self.announcement.as_ref()?;
             let (name, video) = shown.video.as_ref()?;
             let fit = crate::announcements::whole_media(&shown.slide, name)?;
             let on = |look: &crate::screens::Look| shown.shows_on(look);
-            self.may_stand_in(frame, &on).then(|| (name.clone(), video.clone(), fit))
+            // (Whether this very video stands in now: the frame's video is it.)
+            let standing = stood && self.frame.video.as_ref().is_some_and(|had| had.same(video));
+            self.may_stand_in(frame, standing, &on).then(|| (name.clone(), video.clone(), fit))
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = frame;
+            let _ = (frame, stood);
             None
         }
     }
