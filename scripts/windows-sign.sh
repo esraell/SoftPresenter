@@ -33,8 +33,14 @@
 # jsign-*.jar in ~/.config/softpresenter/windows-signing/tools, or else `jsign` on the PATH, with
 # Java 8 or newer for a .jar. Also curl, openssl, zip and unzip. The secret goes to Microsoft's
 # sign-in on curl's standard input and the access token to jsign in its environment: neither is
-# ever on a command line or printed.
+# ever on a command line or printed. Never run it with shell tracing (sh -x): it refuses, as
+# tracing would print the secret and the access token.
 set -eu
+case $- in *x*)
+    echo "error: don't run windows-sign.sh with shell tracing (sh -x, set -x): it would print CLIENT_SECRET and the access token" >&2
+    exit 1
+    ;;
+esac
 config="$HOME/.config/softpresenter/windows-signing"
 
 input='' out='' include_pinned=''
@@ -52,13 +58,26 @@ case "$input" in
 esac || { echo "usage: scripts/windows-sign.sh ZIP|EXE [--out FILE] [--include-pinned]" >&2; exit 2; }
 kind=${input##*.}
 fail() { echo "error: $*" >&2; exit 1; }
-for tool in curl openssl zip unzip; do
+for tool in openssl zip unzip; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed"
 done
+# The programs that see the secret or the access token are the system's own, by their full paths,
+# never others of those names found earlier on the PATH.
+system_tool() {
+    for dir in /usr/bin /bin; do
+        [ -x "$dir/$1" ] && { printf '%s\n' "$dir/$1"; return; }
+    done
+    fail "$1 is needed in /usr/bin or /bin"
+}
+curl=$(system_tool curl)
+sed=$(system_tool sed)
+tr=$(system_tool tr)
+tail=$(system_tool tail)
+grep=$(system_tool grep)
 
 # The account, read (not run) from its file, unless the environment has it.
 envfile=${SOFTPRESENTER_WINDOWS_SIGNING_ENV:-$config/azure.env}
-read_setting() { sed -n "s/^$1=//p" "$envfile" 2>/dev/null | tail -1 | tr -d '\r' | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"; }
+read_setting() { "$sed" -n "s/^$1=//p" "$envfile" 2>/dev/null | "$tail" -1 | "$tr" -d '\r' | "$sed" -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"; }
 TENANT_ID=${TENANT_ID:-$(read_setting TENANT_ID)}
 CLIENT_ID=${CLIENT_ID:-$(read_setting CLIENT_ID)}
 CLIENT_SECRET=${CLIENT_SECRET:-$(read_setting CLIENT_SECRET)}
@@ -69,9 +88,17 @@ for name in TENANT_ID CLIENT_ID CLIENT_SECRET ACCOUNT_URI ACCOUNT_NAME PROFILE_N
     eval "value=\${$name}"
     [ -n "$value" ] || fail "no $name: set it in the environment or in $envfile (see the top of this script)"
 done
-# jsign wants the endpoint's host name.
-endpoint=$(printf '%s' "$ACCOUNT_URI" | sed -e 's|^[a-z]*://||' -e 's|/.*$||')
-case "$endpoint" in *.codesigning.azure.net) ;; *) fail "ACCOUNT_URI isn't an Artifact Signing endpoint (https://<region>.codesigning.azure.net)" ;; esac
+# jsign wants the endpoint's host name, and is given the access token for it: only
+# <region>.codesigning.azure.net passes, the region one or more lowercase letters and digits
+# (https:// before it and one / after it may be there). Checked by the shell itself, character by
+# character, so that no newline or other character can slip a second name past a line match.
+endpoint=${ACCOUNT_URI#https://}
+endpoint=${endpoint%/}
+region=${endpoint%.codesigning.azure.net}
+case "$region" in
+'' | "$endpoint" | *[!abcdefghijklmnopqrstuvwxyz0123456789]*)
+    fail "ACCOUNT_URI isn't an Artifact Signing endpoint (https://<region>.codesigning.azure.net)" ;;
+esac
 
 # jsign: a jar run with Java, or a command.
 jsign=${SOFTPRESENTER_JSIGN:-}
@@ -84,11 +111,18 @@ fi
 [ -n "$jsign" ] || fail "no jsign: set SOFTPRESENTER_JSIGN, or put jsign-<version>.jar in $config/tools"
 run_jsign() {   # never with the loops' standard input, which holds their file lists
     case "$jsign" in
-    *.jar) java -jar "$jsign" "$@" </dev/null ;;
+    *.jar) "$java" -jar "$jsign" "$@" </dev/null ;;
     *) "$jsign" "$@" </dev/null ;;
     esac
 }
-case "$jsign" in *.jar) command -v java >/dev/null 2>&1 || fail "Java is needed to run $jsign" ;; esac
+# jsign is given the access token: its Java is the system's (/usr/bin/java on a Mac finds the JDK
+# macOS knows of), or JAVA_HOME's.
+java=''
+case "$jsign" in *.jar)
+    if [ -n "${JAVA_HOME:-}" ]; then java=$JAVA_HOME/bin/java; else java=$(system_tool java); fi
+    [ -x "$java" ] || fail "Java is needed to run $jsign ($java isn't there)"
+    ;;
+esac
 
 
 umask 077
@@ -169,14 +203,14 @@ done <"$work/programs"
 if [ -s "$work/to-sign" ]; then
     # An access token for the signing service, by the app registration's secret (on curl's
     # standard input, never its command line). Only the error's code is shown if it fails.
-    code=$(printf '%s' "$CLIENT_SECRET" | curl -sS -o "$work/token.json" -w '%{http_code}' --max-time 60 \
+    code=$(printf '%s' "$CLIENT_SECRET" | "$curl" -sS -o "$work/token.json" -w '%{http_code}' --max-time 60 \
         --data-urlencode "client_secret@-" --data-urlencode "client_id=$CLIENT_ID" \
         --data-urlencode "scope=https://codesigning.azure.net/.default" --data-urlencode "grant_type=client_credentials" \
         "https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token") || fail "couldn't reach Microsoft's sign-in"
-    token=$(sed -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p' "$work/token.json")
+    token=$("$sed" -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p' "$work/token.json")
     if [ "$code" != 200 ] || [ -z "$token" ]; then
-        why=$(sed -n 's/.*"error" *: *"\([^"]*\)".*/\1/p' "$work/token.json")
-        aadsts=$(grep -o 'AADSTS[0-9]*' "$work/token.json" | head -1 || true)
+        why=$("$sed" -n 's/.*"error" *: *"\([^"]*\)".*/\1/p' "$work/token.json")
+        aadsts=$("$grep" -o 'AADSTS[0-9]*' "$work/token.json" | head -1 || true)
         fail "Microsoft's sign-in refused the app registration (HTTP $code, ${why:-no reason given}${aadsts:+, $aadsts})"
     fi
     rm -f "$work/token.json"
