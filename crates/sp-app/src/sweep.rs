@@ -76,7 +76,9 @@ pub fn start(quiet: bool, outside_songs: Vec<PathBuf>, told: impl FnOnce(String)
             return;
         }
         // Noted before it starts, so a tidy that fails is tried again tomorrow, not at every start.
-        if let Err(e) = std::fs::write(library.join(LAST_RUN_FILE), seconds(now).to_string()) {
+        if let Err(e) =
+            crate::whole_file::replace_note(&library.join(LAST_RUN_FILE), seconds(now).to_string().as_bytes())
+        {
             crate::applog::problem(
                 "tidy",
                 &format!("didn't tidy the library: could not note when it was tidied ({e})"),

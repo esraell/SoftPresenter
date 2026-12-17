@@ -109,7 +109,10 @@ fn check(folder: &Path, this: &str) -> (Option<Result<String, String>>, Vec<Stri
             }
         });
     }
-    let noted = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&note, format!("{this}\n")));
+    // Through a file of its own renamed into place: a link put at the note is replaced, never
+    // written through.
+    let noted = std::fs::create_dir_all(folder)
+        .and_then(|()| crate::whole_file::replace_note(&note, format!("{this}\n").as_bytes()));
     if let Err(e) = noted {
         done.push(format!("could not note {this} as the version that used this library last: {e}"));
     }

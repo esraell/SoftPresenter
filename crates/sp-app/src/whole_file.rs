@@ -328,6 +328,22 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// Writes a small note whole: `bytes` go to a new file beside `path`, made new so that it is
+/// never a file already there nor written through a link, flushed to the disk, then renamed over
+/// `path`. A link at `path` is replaced, not followed. For the notes the app keeps in the data
+/// folder now and then, not the library's files, which the writer saves.
+pub fn replace_note(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let temporary = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
+    // One left by a copy that ended part of the way goes first (a link there is removed itself,
+    // not what it points to); anything put there meanwhile makes `write_new` refuse.
+    let _ = std::fs::remove_file(&temporary);
+    write_new(&temporary, bytes)?;
+    rename_into_place(&temporary, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
+}
+
 /// Writes `bytes` into `temporary`, flushes it to the disk and renames it to `path`. The folder
 /// is left for the caller to flush ([`flush_folder`]): the library's writer flushes it once after
 /// a run of files into it. A failure takes `temporary` away.
@@ -495,6 +511,40 @@ pub mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn a_note_replaces_a_link_in_its_place_and_never_writes_through_it() {
+        let dir = TestDir::new("note");
+        let note = dir.0.join(".last-used-by");
+        crate::whole_file::replace_note(&note, b"one\n").unwrap();
+        crate::whole_file::replace_note(&note, b"two\n").unwrap();
+        assert_eq!(std::fs::read(&note).unwrap(), b"two\n");
+        #[cfg(unix)]
+        {
+            // A link put where the note goes (by another program) is replaced; what it points
+            // to stays as it was.
+            let elsewhere = dir.0.join("elsewhere.txt");
+            std::fs::write(&elsewhere, b"not the app's").unwrap();
+            std::fs::remove_file(&note).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &note).unwrap();
+            crate::whole_file::replace_note(&note, b"three\n").unwrap();
+            assert_eq!(std::fs::read(&elsewhere).unwrap(), b"not the app's");
+            assert!(!std::fs::symlink_metadata(&note).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(&note).unwrap(), b"three\n");
+            // So is one put where the part-written file goes.
+            let part = dir.0.join(format!("..last-used-by.{}.part", std::process::id()));
+            std::os::unix::fs::symlink(&elsewhere, &part).unwrap();
+            crate::whole_file::replace_note(&note, b"four\n").unwrap();
+            assert_eq!(std::fs::read(&elsewhere).unwrap(), b"not the app's");
+            assert_eq!(std::fs::read(&note).unwrap(), b"four\n");
+        }
+        let names: Vec<String> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|name| !name.ends_with(".part")), "no part-written file is left: {names:?}");
     }
 
     #[test]

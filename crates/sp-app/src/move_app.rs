@@ -255,7 +255,7 @@ fn never_remembered() -> bool {
 fn remember_never() {
     if let Some(dir) = crate::bible_store::data_dir() {
         let _ = std::fs::create_dir_all(&dir);
-        if let Err(e) = std::fs::write(dir.join(NEVER_FILE), format!("{NEVER}\n")) {
+        if let Err(e) = crate::whole_file::replace_note(&dir.join(NEVER_FILE), format!("{NEVER}\n").as_bytes()) {
             crate::applog::problem("applications", &format!("couldn't remember Don't Ask Again: {e}"));
         }
     }
@@ -739,7 +739,7 @@ pub fn start_moved(moved: &Moved, quiet: bool) {
             lines.push_str(&format!("trash\t{}\n", original.display()));
         }
         if !lines.is_empty()
-            && let Err(e) = std::fs::write(dir.join(MOVED_FILE), lines)
+            && let Err(e) = crate::whole_file::replace_note(&dir.join(MOVED_FILE), lines.as_bytes())
         {
             crate::applog::problem("applications", &format!("couldn't note what the moved copy tidies: {e}"));
         }
