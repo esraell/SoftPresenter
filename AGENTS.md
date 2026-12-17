@@ -506,4 +506,7 @@ matter most:
   repository; publishing a release does. Before the first release whose .deb adds the source,
   the repository must be live, even with no packages yet (`build REPO` with no .debs, then
   `upload`), and `scripts/apt-repo.sh live REPO` must pass: a source that leads nowhere makes
-  every apt update fail on the computers that installed the .deb.
+  every apt update fail on the computers that installed the .deb. `Release` has no `Valid-Until`.
+  apt 2.6, 3.0 and 3.2 quietly keep the newer state they have when served an older signed one.
+  But a computer with no lists yet takes any signed state, however old, and one that is served
+  the same state forever is never told it is stale.
