@@ -2185,8 +2185,9 @@ mod tests {
         assert!(waits_for_pixels(true, true, later, true));
         assert!(!waits_for_pixels(true, true, later, false));
         assert!(!waits_for_pixels(true, true, Some(WAITS_FOR_PIXELS), false));
-        // The picture such a screen is painted with meanwhile: copied out at once, then four
-        // times as long after a copy as it took, ten times a second at most and once at least.
+        // The picture such a screen is painted with meanwhile: copied out at once, then 25
+        // times as long after a copy as it took, ten times a second at most and once every
+        // ten seconds at least.
         let ms = Duration::from_millis;
         assert!(stand_in_due(None));
         assert!(!stand_in_due(Some((ms(99), ms(2)))));
