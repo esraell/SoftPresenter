@@ -3643,6 +3643,38 @@ struct SetAside {
     still: Option<Picture>,
 }
 
+impl SetAside {
+    /// Puts a video (`video`, shown as `still` until its first picture and filling the screen
+    /// as `fit` says) into `frame` in the place of what it holds behind its slide, which is
+    /// handed back to be kept. The video comes and goes by the transition set for everything,
+    /// as the Announcements layer does.
+    fn take(
+        frame: &mut Frame,
+        video: Option<sp_video::Frames>,
+        still: Option<Picture>,
+        fit: sp_model::ImageFit,
+    ) -> SetAside {
+        let usual = frame.usual;
+        SetAside {
+            video: std::mem::replace(&mut frame.video, video),
+            media: std::mem::replace(&mut frame.media, still.clone()),
+            media_fit: std::mem::replace(&mut frame.media_fit, fit),
+            ndi_media: frame.ndi_media.take(),
+            media_transition: std::mem::replace(&mut frame.media_transition, usual),
+            still,
+        }
+    }
+
+    /// Puts back into `frame` what [`SetAside::take`] took out of it.
+    fn put_back(&self, frame: &mut Frame) {
+        frame.video = self.video.clone();
+        frame.media = self.media.clone();
+        frame.media_fit = self.media_fit;
+        frame.ndi_media = self.ndi_media.clone();
+        frame.media_transition = self.media_transition;
+    }
+}
+
 impl Output {
     /// The screens are told what they show (`OutputMsg::Show`). True when it asks for a new
     /// picture, faded to.
@@ -3669,15 +3701,7 @@ impl Output {
         if let Some((name, video, fit)) = wanted.filter(|_| !self.stand_in_waits) {
             let same = was.as_ref().is_some_and(|_| self.frame.video.as_ref().is_some_and(|had| had.same(&video)));
             let still = if same { was.and_then(|was| was.still) } else { sp_render::shown_picture(&name) };
-            let usual = frame.usual;
-            self.behind = Some(SetAside {
-                video: frame.video.replace(video),
-                media: std::mem::replace(&mut frame.media, still.clone()),
-                media_fit: std::mem::replace(&mut frame.media_fit, fit),
-                ndi_media: frame.ndi_media.take(),
-                media_transition: std::mem::replace(&mut frame.media_transition, usual),
-                still,
-            });
+            self.behind = Some(SetAside::take(&mut frame, Some(video), still, fit));
         }
         self.take_show(frame)
     }
@@ -3693,11 +3717,7 @@ impl Output {
     fn told_frame(&self) -> Frame {
         let mut frame = self.frame.clone();
         if let Some(behind) = &self.behind {
-            frame.video = behind.video.clone();
-            frame.media = behind.media.clone();
-            frame.media_fit = behind.media_fit;
-            frame.ndi_media = behind.ndi_media.clone();
-            frame.media_transition = behind.media_transition;
+            behind.put_back(&mut frame);
         }
         frame
     }
@@ -3775,8 +3795,12 @@ impl Output {
         // On a display's planes, what a screen shows with the video that leaves is
         // kept whole while that video's last picture can still be read: a dissolve
         // to the video that follows starts from it.
+        // (Only when the video changes: the same frame told again before its drawing,
+        // as after an announcement's end, would let go of the picture just kept.)
         #[cfg(target_os = "linux")]
-        self.keep_left_video(!same_video && frame.video.is_some());
+        if !same_video {
+            self.keep_left_video(frame.video.is_some());
+        }
         if !same_video {
             self.video_picture = None;
             self.video_texture = None;
@@ -10665,6 +10689,37 @@ mod tests {
     }
 
     /// A frame with this slide on it, for the tests of what is taken off.
+    /// What a frame holds behind its slide is set aside whole for a video that stands in for
+    /// it, and comes back as it was.
+    #[test]
+    fn what_is_behind_the_slide_is_set_aside_for_a_stand_in_and_put_back_as_it_was() {
+        let picture = |shade: u8| Picture::from_rgba(1, 1, vec![shade, 0, 0, 255]).unwrap();
+        let (behind, still) = (picture(200), picture(20));
+        let slow = sp_model::Transition { seconds: 2.5, ..sp_model::Transition::default() };
+        let told = Frame {
+            media: Some(behind.clone()),
+            media_fit: sp_model::ImageFit::Fit,
+            ndi_media: Some("Camera".to_owned()),
+            media_transition: slow,
+            ..frame_with(&slide_saying("Welcome"))
+        };
+        let mut frame = told.clone();
+        let aside = SetAside::take(&mut frame, None, Some(still.clone()), sp_model::ImageFit::Fill);
+        // The stand-in's still and fit are in the frame; it goes on by the transition set for
+        // everything; the slide and all the rest are untouched.
+        assert!(frame.media.as_ref().is_some_and(|media| media.same(&still)));
+        assert_eq!(frame.media_fit, sp_model::ImageFit::Fill);
+        assert_eq!(frame.ndi_media, None);
+        assert_eq!(frame.media_transition, frame.usual);
+        assert_eq!(frame.slide, told.slide);
+        aside.put_back(&mut frame);
+        assert!(frame.media.as_ref().is_some_and(|media| media.same(&behind)));
+        assert_eq!(frame.media_fit, sp_model::ImageFit::Fit);
+        assert_eq!(frame.ndi_media.as_deref(), Some("Camera"));
+        assert_eq!(frame.media_transition, slow);
+        assert_eq!(frame.slide, told.slide);
+    }
+
     fn frame_with(slide: &Arc<Slide>) -> Frame {
         let show = sp_engine::Show::new(Vec::new());
         Frame { slide: Some(slide.clone()), ..frame_of(&show, sp_model::Transition::default()) }

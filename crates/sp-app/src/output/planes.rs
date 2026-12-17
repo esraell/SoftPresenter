@@ -794,8 +794,14 @@ impl Output {
             filling |= under.alone_under(sp_model::ImageFit::Fill);
             fitted |= under.alone_under(sp_model::ImageFit::Fit);
         }
-        // (An announcement that starts now is on every screen that shows the layer at all.)
-        let announced = self.may_stand_in(frame, &|look| look.announcements);
+        // (An announcement that starts now is on every screen that shows the layer at all. Where
+        // some screens show slides and some do not, a slide going on screen takes the layer off
+        // the first and leaves it on the others: the video would then be painted for those, from
+        // pictures in the display's memory, which is slow. It is asked as pixels there.)
+        let slides = |target: &Target| self.look_of(target.id).slides;
+        let alike =
+            self.targets.first().is_none_or(|first| self.targets.iter().all(|other| slides(other) == slides(first)));
+        let announced = alike && self.may_stand_in(frame, &|look| look.announcements);
         if crate::planes::say_announcement_road(announced) {
             let words = if announced {
                 "read into the display's own memory, and shown on each display's video plane"
@@ -839,11 +845,9 @@ impl Output {
         stands_in(StandInRoad {
             rooms: crate::planes::video_rooms().is_some(),
             processor: self.painter.paints_on_processor(),
-            enabled: frame.enabled,
             boxes: !frame.slide_video.is_empty() || !frame.ndi.is_empty(),
             other_outputs: !self.ndi.is_empty() || !self.decklink.is_empty(),
             backdrop: self.backdrop.is_some(),
-            pattern: self.overlay.test_pattern.is_some() || !self.identify.is_empty(),
             screens: (0..self.targets.len()).map(screen).collect(),
         })
     }
@@ -1475,16 +1479,12 @@ struct StandInRoad {
     rooms: bool,
     /// Slides are painted on the processor (where a video in the layer's slide costs most).
     processor: bool,
-    /// The screens are on (not cleared to black).
-    enabled: bool,
     /// The slide shows a video, a page or an NDI source in a box.
     boxes: bool,
     /// The screens' pictures also go out over NDI or SDI.
     other_outputs: bool,
     /// A Backdrop is set.
     backdrop: bool,
-    /// A test pattern or the screens' names are shown.
-    pattern: bool,
     screens: Vec<StandInScreen>,
 }
 
@@ -1499,15 +1499,14 @@ struct StandInRoad {
 /// one video is then not: all of them keep the painted way. So do screens sent out over NDI or
 /// SDI too, a slide with a video or a page in a box (hidden, but taken picture by picture),
 /// and a Backdrop (which a video fitted inside the screen would show beside it, where the
-/// layer shows black).
+/// layer shows black). Screens switched off, a test pattern and the screens' names change
+/// nothing: they are drawn over or in place of a video behind the slide as they always are.
 fn stands_in(road: StandInRoad) -> bool {
     road.rooms
         && road.processor
-        && road.enabled
         && !road.boxes
         && !road.other_outputs
         && !road.backdrop
-        && !road.pattern
         && !road.screens.is_empty()
         && road
             .screens
@@ -1746,23 +1745,19 @@ mod tests {
         let road = || StandInRoad {
             rooms: true,
             processor: true,
-            enabled: true,
             boxes: false,
             other_outputs: false,
             backdrop: false,
-            pattern: false,
             screens: vec![screen(), screen()],
         };
         assert!(stands_in(road()));
-        // No display memory for videos, slides painted on the GPU, the screens cleared.
+        // No display memory for videos, slides painted on the GPU.
         assert!(!stands_in(StandInRoad { rooms: false, ..road() }));
         assert!(!stands_in(StandInRoad { processor: false, ..road() }));
-        assert!(!stands_in(StandInRoad { enabled: false, ..road() }));
         // Something else is taken or sent picture by picture, or would show beside the video.
         assert!(!stands_in(StandInRoad { boxes: true, ..road() }));
         assert!(!stands_in(StandInRoad { other_outputs: true, ..road() }));
         assert!(!stands_in(StandInRoad { backdrop: true, ..road() }));
-        assert!(!stands_in(StandInRoad { pattern: true, ..road() }));
         // No screen at all, and one screen that would show another picture.
         assert!(!stands_in(StandInRoad { screens: Vec::new(), ..road() }));
         for other in [

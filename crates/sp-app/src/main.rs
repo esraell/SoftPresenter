@@ -2777,10 +2777,16 @@ fn lend_over() -> sp_video::Lend {
 /// as the video behind the slide is.
 fn lend_announced() -> sp_video::Lend {
     #[cfg(target_os = "linux")]
-    if planes::announcement_onto_planes() {
-        return sp_video::Lend::Planes;
-    }
-    lend_over()
+    let onto_planes = planes::announcement_onto_planes();
+    #[cfg(not(target_os = "linux"))]
+    let onto_planes = false;
+    lend_announced_where(onto_planes, lend_over())
+}
+
+/// [`lend_announced`], for whether the screens would show the video on their displays' video
+/// planes, and how a video above the slide lends its pictures otherwise.
+fn lend_announced_where(onto_planes: bool, over: sp_video::Lend) -> sp_video::Lend {
+    if onto_planes { sp_video::Lend::Planes } else { over }
 }
 
 /// [`lend_over`], for where slides are painted and what the screens are shown through.
@@ -18950,6 +18956,14 @@ mod tests {
 
     /// A video above the slide gives ready pixels only where slides are painted on the
     /// processor for a display's planes; everywhere else its planes go to the GPU as before.
+    #[test]
+    fn a_video_alone_on_the_layer_gives_planes_where_the_displays_show_it_themselves() {
+        for over in [sp_video::Lend::Rows, sp_video::Lend::Planes] {
+            assert_eq!(lend_announced_where(true, over), sp_video::Lend::Planes);
+            assert_eq!(lend_announced_where(false, over), over);
+        }
+    }
+
     #[test]
     fn a_video_above_the_slide_gives_rows_only_for_a_processor_painter_on_planes() {
         assert_eq!(lend_over_where(true, true), sp_video::Lend::Rows);
