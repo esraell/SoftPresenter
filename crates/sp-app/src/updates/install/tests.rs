@@ -776,7 +776,8 @@ fn run_helper_to(root: &Path, zip: &Path, app: &Path, result: &Path, sha: &str, 
     // A process that has already ended: the helper must not wait for it.
     let mut quick = std::process::Command::new("/usr/bin/true").spawn().unwrap();
     quick.wait().unwrap();
-    let _ = std::process::Command::new("/bin/sh")
+    // In the shell the app starts it in (its environment cleared), as a test copy is.
+    let _ = helper_shell(true)
         .arg(&script)
         .arg(quick.id().to_string())
         .arg(zip)
@@ -817,6 +818,31 @@ fn the_mac_helper_swaps_the_build_in_starts_it_and_keeps_the_old_one_aside() {
     // No mark of having come from the internet, which Gatekeeper would act on.
     let attributes = std::process::Command::new("/usr/bin/xattr").arg(&app).output().unwrap();
     assert!(!String::from_utf8_lossy(&attributes.stdout).contains("quarantine"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_helper_and_the_copy_it_starts_again_have_none_of_the_apps_environment() {
+    let root = temp("helper-env");
+    let (old_marker, env_file) = (root.join("old.txt"), root.join("env.txt"));
+    let apps = root.join("apps");
+    fake_app(&apps, "old", &old_marker);
+    let staging = root.join("stage");
+    fake_app(&staging, "new", &env_file);
+    // The new build's program writes the environment it was started with.
+    let program = staging.join("SoftPresenter.app/Contents/MacOS/softpresenter");
+    std::fs::write(&program, format!("#!/bin/sh\n/usr/bin/env > '{}'\n", env_file.display())).unwrap();
+    let zip = root.join("new.zip");
+    zipped(&staging.join("SoftPresenter.app"), &zip);
+    let (app, result) = (apps.join("SoftPresenter.app"), root.join("result.json"));
+    run_helper(&root, &zip, &app, &result, &sha(&std::fs::read(&zip).unwrap()), "");
+    assert_eq!(said(&result)["ok"], true);
+    let env = read(env_file);
+    let names: Vec<&str> = env.lines().filter_map(|line| line.split_once('=').map(|(name, _)| name)).collect();
+    let kept = ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "PWD", "OLDPWD", "SHLVL", "_"];
+    assert!(names.iter().all(|name| kept.contains(name) || name.starts_with("SOFTPRESENTER_")), "{names:?}");
+    assert!(env.contains("PATH=/usr/bin:/bin\n"), "{env}");
     std::fs::remove_dir_all(root).unwrap();
 }
 

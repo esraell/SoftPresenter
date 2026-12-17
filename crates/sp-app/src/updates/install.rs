@@ -279,20 +279,7 @@ pub fn start_helper(plan: &Plan, folder: &Path, then: Then) -> Result<(), String
             Then::StartAgain if direct => "direct",
             Then::StartAgain => "open",
         };
-        // None of this process's environment but what the helper and the copy it starts need:
-        // nothing the shell or the system's tools would take code or a search path from. A test
-        // copy started again as itself keeps its own settings (SOFTPRESENTER_*), which say its
-        // data folder and socket.
-        let mut helper = system_tool("/bin/sh");
-        for keep in ["USER", "LOGNAME", "LANG"] {
-            if let Some(value) = std::env::var_os(keep) {
-                helper.env(keep, value);
-            }
-        }
-        if how == "direct" {
-            helper.envs(std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("SOFTPRESENTER_")));
-        }
-        helper
+        helper_shell(how == "direct")
             .arg(&script)
             .arg(&pid)
             .arg(&plan.zip)
@@ -347,6 +334,24 @@ pub fn start_helper(plan: &Plan, folder: &Path, then: Then) -> Result<(), String
         let _ = (plan, exe, pid, result, then);
         Err("this system can't update itself".to_owned())
     }
+}
+
+/// The shell the Mac helper runs in, with none of this process's environment but what the helper
+/// and the copy it starts need: nothing the shell or the system's tools would take code or a
+/// search path from. A test copy started again as itself (`direct`) keeps its own settings
+/// (SOFTPRESENTER_*), which say its data folder and socket.
+#[cfg(unix)]
+fn helper_shell(direct: bool) -> std::process::Command {
+    let mut helper = system_tool("/bin/sh");
+    for keep in ["USER", "LOGNAME", "LANG"] {
+        if let Some(value) = std::env::var_os(keep) {
+            helper.env(keep, value);
+        }
+    }
+    if direct {
+        helper.envs(std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("SOFTPRESENTER_")));
+    }
+    helper
 }
 
 /// One of the system's own programs (an absolute path), started with none of this process's
