@@ -4,6 +4,29 @@ Aus CHANGELOG.md übersetzt, Version für Version. Noch nicht von einem Muttersp
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native German speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in German when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.37 — 16 December 2026 (development build)
+
+SoftPresenter ist jetzt auf dem Mac und unter Windows signiert, Videos in Schleife behalten ihren Ton bei jedem Durchlauf im Takt mit dem Bild, Linux dekodiert Videos auf dem Grafikchip, und die Bibliotheken darunter sind auf dem neuesten Stand.
+
+### New
+
+- **Signiert und notarisiert auf dem Mac.** SoftPresenter ist mit der Developer ID des Projekts signiert und von Apple geprüft, sodass macOS eine heruntergeladene Kopie ohne die Warnung öffnet, der Entwickler könne nicht überprüft werden. Weil sich die Signatur ändert, fragt macOS nach diesem Update noch einmal, bevor SoftPresenter jede gespeicherte Anmeldung lesen darf („Immer erlauben“ wählen), und fragt vielleicht erneut nach der Kamera, Keynote oder PowerPoint und dem lokalen Netzwerk.
+- **Signiert unter Windows.** SoftPresenter.exe ist signiert und mit Zeitstempel versehen, sodass Windows den Herausgeber zeigt statt „Unbekannter Herausgeber“.
+- **NDI installiert sich unter macOS 11 und 12 von selbst.** NDI 6 braucht macOS 13, deshalb lädt SoftPresenter auf diesen Macs NDI 5.6.1 (419 MB, geprüft gegen eine feste Größe und Prüfsumme) und behält nur, was es zum Laufen braucht, ohne Fenster und Passwort. Der Download beginnt, wenn NDI gebraucht wird: für einen NDI-Bildschirm, eine NDI-Quelle auf dem Bildschirm oder in der Medienleiste oder das Fenster „+ Videoeingang“. Eine Medienleiste, die nur eine Kamera enthält, startet ihn nicht. Zeigen auf einer NDI-Quelle sagt in der Zwischenzeit „NDI wird vorbereitet…“ und bringt sie auf den Bildschirm, sobald NDI installiert ist.
+
+### Better
+
+- **Linux dekodiert Videos auf dem Grafikchip.** Das FFmpeg von SoftPresenter für Linux hat die Decoder für VA-API und NVIDIA. Über 1080p und für AV1 dekodiert der Chip, der die Bildschirme zeichnet, und wenn er es nicht kann, macht der Prozessor an derselben Stelle weiter. Auf dem Testrechner brauchte ein 4K-Video etwa die Hälfte der Prozessorzeit. Ein Chip, der einmal versagt, etwa weil ihm der Speicher ausgeht, wird beim nächsten Video wieder versucht. Über 1080p nimmt FFmpeg beim Abspielen von Anfang an weniger Threads, wodurch ein 4K-Video etwa ein Drittel weniger Speicher braucht.
+- **Eine Meldung für gespeicherte Anmeldungen.** Wenn macOS SoftPresenter seine gespeicherten Anmeldungen nicht lesen lässt, zeigt Meldungen einen einzigen gelben Eintrag, der alle nennt, mit einer einzigen Taste „Erneut versuchen“. Ist der Bildschirm mit der Menüleiste ein Bildschirm für das Publikum und ist etwas darauf zu sehen, fragt „Erneut versuchen“ nichts und bittet, zuerst die Bildschirme zu leeren, damit die Frage von macOS nie vor der Gemeinde erscheint.
+- **Post-Quanten-Schlüsselaustausch.** Verbindungen zur Fernsteuerung nutzen einen Post-Quanten-Schlüsselaustausch (X25519MLKEM768) mit Browsern, die ihn anbieten.
+- **Darunter auf dem neuesten Stand.** Rust 1.100.1, egui 0.38.1, Vello 0.12.1 und Parley 0.14, und die meisten anderen Bibliotheken in ihrer neuesten passenden Version. Drei sind ersetzt: Das Verschieben in den Papierkorb nutzt den eigenen Aufruf jedes Systems (die Bibliothek trash wurde am 13. Dezember archiviert), Datum und Uhrzeit nutzen jiff statt chrono, und die Verschlüsselung nutzt aws-lc-rs statt ring.
+- **Fernsteuerung für Programme.** Ein Befehl kann sagen, auf welchen Zustand er sich stützte, und wird abgelehnt, wenn sich dieser geändert hat. Ein Befehl, den das Fenster bestätigen lässt, kommt als die Frage des Fensters zurück, und die Antwort gilt nur für dieses Element. Rückgängig und Wiederholen von einer Seite teilen den Verlauf des Computers und sagen, wessen Änderung sie zurücknehmen ([docs/remote-api.md](../../../../docs/remote-api.md)).
+
+### Fixed
+
+- **Der Ton eines Videos in Schleife bleibt bei jedem Durchlauf beim Bild.** Bisher verschob sich bei einem Video, das über FFmpeg läuft (unter Windows und Linux, und MKV oder WebM auf dem Mac), der Ton bei jedem Durchlauf um einige Millisekunden gegen das Bild: um 0,6 s nach zehn Minuten einer 10-Sekunden-Schleife. MKV- und WebM-Videos behalten außerdem ihren ersten Moment Ton, dessen Fehlen den Ton 20 bis 23 ms vorauslaufen ließ. Auf dem Test-iMac blieb der Ton eines MKV-Videos über 49 Schleifen innerhalb von 11 ms am Bild. Kann der Ton eines Durchlaufs nicht starten, spielt das Video Stille, bis er es kann. Eine kurze Schleife nutzt den Ton ihres ersten Durchlaufs wieder, was auf dem Test-PC etwa ein Drittel eines Prozessorkerns sparte.
+- **Die Kamerasuche hält keinen Speicher mehr fest.** Auf dem Mac sucht sie einmal pro Sekunde nach Kameras, solange nach Videoeingängen gesucht wird, und jede Suche behielt 1 bis 2 KB: 4 bis 7 MB pro Stunde.
+
 ## 0.9.0-dev.36 — 15 December 2026 (development build)
 
 Kameras und Capture-Karten kommen als Videoeingänge dazu, Webseiten auf Folien gibt es jetzt auch unter Windows und Linux, Videos brauchen weniger Prozessor, und die Fernsteuerungsseite hat das neue Aussehen, mit einer eigenen Ansicht auf dem Handy.

@@ -4,6 +4,29 @@ Traducido de CHANGELOG.md, versión por versión. Aún no lo ha revisado un habl
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Spanish speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Spanish when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.37 — 16 December 2026 (development build)
+
+SoftPresenter ya está firmado en Mac y en Windows, los vídeos en bucle mantienen el sonido a la par de la imagen en cada pasada, Linux decodifica los vídeos en el chip gráfico y las bibliotecas internas se han puesto al día.
+
+### New
+
+- **Firmado y notarizado en Mac.** SoftPresenter está firmado con el Developer ID del proyecto y revisado por Apple, así que macOS abre una copia descargada sin avisar de que no puede comprobar al desarrollador. Como la firma cambia, después de esta actualización macOS pregunta una vez más antes de que SoftPresenter lea cada inicio de sesión guardado (elige «Permitir siempre»), y puede volver a preguntar por la cámara, Keynote o PowerPoint y la red local.
+- **Firmado en Windows.** SoftPresenter.exe está firmado y con sello de tiempo, así que Windows muestra su editor en lugar de «Editor desconocido».
+- **NDI se instala solo en macOS 11 y 12.** NDI 6 necesita macOS 13, así que en esos Mac SoftPresenter descarga NDI 5.6.1 (419 MB, comprobado con un tamaño y una suma de control fijos) y guarda solo lo que usa, sin ventanas ni contraseña. La descarga empieza cuando hace falta NDI: para una pantalla NDI, una fuente NDI en pantalla o en la tira multimedia, o la ventana «Añadir entrada». Una tira multimedia que solo tiene una cámara no la empieza. Mientras tanto, Mostrar en una fuente NDI dice «Preparando NDI…» y la pone en pantalla en cuanto NDI está instalado.
+
+### Better
+
+- **Linux decodifica los vídeos en el chip gráfico.** El FFmpeg de SoftPresenter para Linux tiene los decodificadores VA-API y NVIDIA. Por encima de 1080p y para AV1, decodifica el chip que dibuja las pantallas, y si no puede, el procesador sigue desde el mismo punto. En el equipo de pruebas, un vídeo 4K usó más o menos la mitad del tiempo de procesador. Un chip que falla una vez, por ejemplo por quedarse sin memoria, se vuelve a probar con el siguiente vídeo. Por encima de 1080p, FFmpeg usa menos hilos al reproducir desde el principio, y así un vídeo 4K ocupa alrededor de un tercio menos de memoria.
+- **Un solo aviso para los inicios de sesión guardados.** Cuando macOS no deja que SoftPresenter lea sus inicios de sesión guardados, Avisos muestra una sola entrada ámbar que los nombra todos, con un solo botón Reintentar. Si la pantalla con la barra de menús es una pantalla del público y hay algo en ella, Reintentar no pregunta nada y pide limpiar las pantallas primero, para que la pregunta de macOS nunca se vea en la sala.
+- **Intercambio de claves poscuántico.** Las conexiones de Control remoto usan intercambio de claves poscuántico (X25519MLKEM768) con los navegadores que lo ofrecen.
+- **Al día por dentro.** Rust 1.100.1, egui 0.38.1, Vello 0.12.1 y Parley 0.14, y la mayoría de las demás bibliotecas en su versión compatible más reciente. Se sustituyen tres: mover a la Papelera usa la llamada propia de cada sistema (la biblioteca trash se archivó el 13 de diciembre), las fechas y horas usan jiff en lugar de chrono, y el cifrado usa aws-lc-rs en lugar de ring.
+- **Control remoto para programas.** Una orden puede decir en qué estado se basaba, y se rechaza si ese estado cambió. Una orden que la ventana confirma vuelve como la pregunta de la ventana, y la respuesta vale solo para ese elemento. Deshacer y Rehacer desde una página comparten el historial del ordenador y dicen de quién es el cambio que deshacen ([docs/remote-api.md](../../../../docs/remote-api.md)).
+
+### Fixed
+
+- **El sonido de un vídeo en bucle sigue a la par de la imagen en cada pasada.** Antes, en un vídeo reproducido con FFmpeg (en Windows y Linux, y MKV o WebM en Mac), el sonido se movía unos milisegundos respecto a la imagen en cada pasada: 0,6 s tras diez minutos de un bucle de 10 segundos. Los vídeos MKV y WebM además conservan su primer instante de sonido, cuya pérdida adelantaba el sonido de 20 a 23 ms. En el iMac de pruebas, el sonido de un vídeo MKV se mantuvo a menos de 11 ms de la imagen durante 49 bucles. Si el sonido de una pasada no puede empezar, el vídeo reproduce silencio hasta que pueda. Un bucle corto reutiliza el sonido de su primera pasada, lo que ahorró alrededor de un tercio de un núcleo del procesador en el PC de pruebas.
+- **La búsqueda de cámaras ya no retiene memoria.** En Mac busca cámaras una vez por segundo mientras se buscan entradas de vídeo, y cada búsqueda retenía de 1 a 2 KB: de 4 a 7 MB por hora.
+
 ## 0.9.0-dev.36 — 15 December 2026 (development build)
 
 Las cámaras y capturadoras llegan como entradas de vídeo, las páginas web en las diapositivas llegan a Windows y Linux, los vídeos usan menos el procesador y la página de Control remoto estrena el nuevo aspecto, con una vista propia en el teléfono.
