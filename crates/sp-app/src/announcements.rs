@@ -60,6 +60,13 @@ pub struct Relend {
     at: f64,
     due: Instant,
     opened: Instant,
+    /// It waits at the video's start for the playing one to reach its end (`relend_at`): the
+    /// end's place.
+    across: Option<f64>,
+    /// Where the playing one was when last looked at, and whether it has gone round its end
+    /// since the copy was opened.
+    seen: (f64, Instant),
+    gone_round: bool,
 }
 
 /// How far ahead of the playing video its second copy waits at first, in seconds; and at most.
@@ -72,16 +79,32 @@ const RELEND_LATE: f64 = 0.25;
 /// too late is given up, and the video goes on as it plays.
 const RELEND_TRIES: u8 = 3;
 
-/// Where a second copy of the layer's video waits: `ahead` seconds past `position`, round to
-/// after `start` for a video that loops and would be past its `end` by then. `None` for one
-/// that does not loop and ends before: it plays out as it is.
-fn relend_at(position: f64, ahead: f64, start: f64, end: Option<f64>, looping: bool) -> Option<f64> {
+/// Where a second copy of the layer's video waits: `ahead` seconds past `position`; at its
+/// `start`, for a video that loops and would be past its `end` by then, and how long until
+/// that end: the copy takes over as the playing one reaches its end, so the take-over is the
+/// going round itself. `None` for one that does not loop and ends before: it plays out as it
+/// is.
+///
+/// (A copy that waited some way past the start, for when the playing one would be there by
+/// the clock, took over while the playing one still stood at its end waiting to be started
+/// again, or was a second in: 5 of 24 take-overs on a Raspberry Pi 4 jumped so, after the
+/// picture had stood up to 2 s.)
+fn relend_at(position: f64, ahead: f64, start: f64, end: Option<f64>, looping: bool) -> Option<(f64, f64, bool)> {
     let at = position + ahead;
     match end {
-        Some(end) if at >= end - RELEND_LATE => (looping && end > start).then(|| start + (at - end).max(0.0)),
-        _ => Some(at),
+        Some(end) if at >= end - RELEND_LATE => {
+            (looping && end > start).then(|| (start, (end - position).max(0.0), true))
+        }
+        _ => Some((at, ahead, false)),
     }
 }
+
+/// How long before the end of a video that plays to its end once and is then started again
+/// from its start (one that took over part way: FFmpeg takes only a run from the start round
+/// by itself) a second copy is opened at its start, to take over there as it ends, in
+/// seconds. Started again at its end, the picture stood there until the new start's first
+/// picture came: 2 to 2.5 s on a Raspberry Pi 4 with three videos open.
+const RELEND_ROUND_LEAD: f64 = 4.0;
 
 /// How far ahead of the place a second copy would wait at a key picture is looked for, in
 /// seconds. (Its first picture then comes as soon as FFmpeg has started: nothing before it
@@ -148,12 +171,23 @@ fn relend_ahead_after(took: f64) -> f64 {
 }
 
 /// How long until the playing video reaches the place `at` where its copy waits, in seconds
-/// (negative once past): by the video's own place `position` when that is near (it says where
-/// the video is even after a stall), and by the clock (`by_clock`, counted from when the copy
-/// was opened) when it is not, as for a video that goes round its end on the way.
-fn relend_due_in(at: f64, position: f64, by_clock: f64) -> f64 {
-    let by_place = at - position;
-    if (by_place - by_clock).abs() < 1.0 { by_place } else { by_clock }
+/// (negative once past): always by the video's own place `position`, which says where the
+/// video is even after a stall, never by the clock. For a copy that waits at the start for
+/// the playing one to go round (`across`: the end's place, and whether the playing one has
+/// gone round since), until the end; nothing once it stands there; and past by as far as the
+/// playing one is in again once it has gone round.
+fn relend_due_in(at: f64, position: f64, across: Option<(f64, bool)>) -> f64 {
+    match across {
+        Some((end, false)) => (end - position).max(0.0),
+        _ => at - position,
+    }
+}
+
+/// Whether the playing video's place moved as no playing does between two looks `apart`
+/// seconds from each other (`before`, `now`): back by half a second or more, or a second
+/// further on than the time between. It was sought, or went round its end.
+fn relend_place_jumped(before: f64, now: f64, apart: f64) -> bool {
+    now <= before - 0.5 || now > before + apart + 1.0
 }
 
 /// What is done about a second copy of the layer's video (`App::tick_announcement_relend`).
@@ -238,6 +272,9 @@ pub struct Announcing {
     /// The video's key pictures ahead, asked for before such a copy is opened.
     pub relend_keys: Option<RelendKeys>,
     pub relend_tries: u8,
+    /// The video playing took over part way in (a second copy did): it plays to its end once,
+    /// and a copy opened at its start takes over there (`RELEND_ROUND_LEAD`).
+    pub took_over: bool,
     /// How far ahead of the playing video the next such copy waits, in seconds.
     pub relend_ahead: f64,
     /// The wait for that video's first picture, while it is on (see `video_wait`): the layer
@@ -577,6 +614,7 @@ impl crate::App {
             relend: None,
             relend_keys: None,
             relend_tries: 0,
+            took_over: false,
             relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
         });
@@ -668,6 +706,7 @@ impl crate::App {
             relend: None,
             relend_keys: None,
             relend_tries: 0,
+            took_over: false,
             relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
         });
@@ -992,7 +1031,7 @@ impl crate::App {
                     *frames = player.frames();
                 }
                 on.video = Some(player);
-                (on.lend, on.relend) = (crate::lend_announced(), None);
+                (on.lend, on.relend, on.took_over) = (crate::lend_announced(), None, false);
                 let shown = on.shown.clone();
                 if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
                     output.send(OutputMsg::Announcement(Some(shown)));
@@ -1046,28 +1085,40 @@ impl crate::App {
         let now = Instant::now();
         let on = self.announcing.as_mut()?;
         let player = on.video.as_mut()?;
-        if let Some(relend) = on.relend.as_mut() {
-            relend.player.tick();
-        }
         let playing = player.playing() && player.ready() && player.next_file().is_none() && !player.ended();
         let position = player.position();
+        // (One that took over part way plays to its end once: a copy at its start takes over
+        // there, lending as it does.)
+        let round = on.took_over && player.restarts_at_end();
+        let other_wanted = (wanted != on.lend || round) && seen;
+        let mut sought = false;
+        if let Some(relend) = on.relend.as_mut() {
+            relend.player.tick();
+            let (before, looked) = relend.seen;
+            if relend_place_jumped(before, position, now.duration_since(looked).as_secs_f64()) {
+                // (Round its end, for a copy that waits at the start for that; anything else
+                // is a seek, and the copy waits at the wrong place.)
+                let round = relend.across.is_some() && position < before && position - relend.at < 1.0;
+                (relend.gone_round, sought) = (relend.gone_round || round, !round);
+            }
+            relend.seen = (position, now);
+        }
         let soon = Some(now + Duration::from_millis(50));
         let mut step = relend_step(RelendRoad {
-            other_wanted: wanted != on.lend && seen,
+            other_wanted: other_wanted && !sought,
             playing,
             tries: on.relend_tries,
             copy: on.relend.as_ref().map(|relend| {
-                let by_clock = match relend.due.checked_duration_since(now) {
-                    Some(left) => left.as_secs_f64(),
-                    None => -now.duration_since(relend.due).as_secs_f64(),
-                };
+                let across = relend.across.map(|end| (end, relend.gone_round));
                 let open = now.duration_since(relend.opened).as_secs_f64();
-                (relend.lend == wanted, relend.player.ready(), relend_due_in(relend.at, position, by_clock), open)
+                (relend.lend == wanted, relend.player.ready(), relend_due_in(relend.at, position, across), open)
             }),
         });
         if matches!(step, RelendStep::LetGo | RelendStep::Late) {
             let took = on.relend.take().map_or(0.0, |relend| now.duration_since(relend.opened).as_secs_f64());
-            let words = if step == RelendStep::Late {
+            let words = if sought {
+                "the playing one was sought meanwhile".to_owned()
+            } else if step == RelendStep::Late {
                 on.relend_ahead = relend_ahead_after(took);
                 format!(
                     "its picture was not there when the playing one passed its place, {took:.1} s after it was \
@@ -1079,8 +1130,7 @@ impl crate::App {
             };
             crate::applog::event("announcements", &format!("the video opened a second time was closed: {words}"));
             // (The next is opened at once: an output that waits for it goes on waiting.)
-            let road =
-                RelendRoad { other_wanted: wanted != on.lend && seen, playing, tries: on.relend_tries, copy: None };
+            let road = RelendRoad { other_wanted, playing, tries: on.relend_tries, copy: None };
             step = relend_step(road);
         }
         if step != RelendStep::Open {
@@ -1096,29 +1146,43 @@ impl crate::App {
                 let item = on.item.and_then(|id| self.show.media().iter().find(|item| item.id == id))?;
                 let range = crate::video_range(item.video);
                 let (start, end) = range.bounds(player.duration());
+                let least = on.relend_ahead;
+                // Only for its going round: opened at its start a few seconds before its end.
+                let for_round = wanted == on.lend;
+                let left = end.map(|end| end - position);
+                if for_round && left.is_none_or(|left| left > RELEND_ROUND_LEAD) {
+                    on.relend_keys = None;
+                    let wait = left.map_or(1.0, |left| (left - RELEND_ROUND_LEAD).clamp(0.05, 1.0));
+                    return Some(now + Duration::from_secs_f64(wait));
+                }
                 // (At a key picture when one comes soon enough: where they are is asked first,
                 // and the copy is opened when that is known.)
-                let least = on.relend_ahead;
-                let asked = match on.relend_keys.take() {
-                    Some(asked) => asked,
-                    None => {
-                        on.relend_keys = RelendKeys::ask(&item.path, position + least);
-                        if on.relend_keys.is_some() {
-                            return soon;
+                let keys = if for_round {
+                    Vec::new()
+                } else {
+                    let asked = match on.relend_keys.take() {
+                        Some(asked) => asked,
+                        None => {
+                            on.relend_keys = RelendKeys::ask(&item.path, position + least);
+                            if on.relend_keys.is_some() {
+                                return soon;
+                            }
+                            RelendKeys { since: now, said: std::sync::mpsc::channel().1 }
                         }
-                        RelendKeys { since: now, said: std::sync::mpsc::channel().1 }
-                    }
+                    };
+                    let Some(keys) = asked.answer() else {
+                        on.relend_keys = Some(asked);
+                        return soon;
+                    };
+                    keys
                 };
-                let Some(keys) = asked.answer() else {
-                    on.relend_keys = Some(asked);
-                    return soon;
-                };
-                let at_key = relend_at_key(&keys, position, least, end).map(|key| (key, key - position));
+                let at_key = relend_at_key(&keys, position, least, end).map(|key| (key, key - position, false));
                 let elsewhere = || {
-                    let at = relend_at(position, on.relend_ahead, start, end, player.looping())?;
-                    Some((at, on.relend_ahead))
+                    let ahead = if for_round { RELEND_ROUND_LEAD + RELEND_LATE } else { on.relend_ahead };
+                    relend_at(position, ahead, start, end, player.looping())
                 };
-                let Some((at, ahead)) = at_key.or_else(elsewhere) else {
+                let Some((at, ahead, across)) = at_key.or_else(elsewhere).filter(|(.., across)| *across || !for_round)
+                else {
                     // (It ends before a copy could take over: it plays out as it is.)
                     on.relend_tries = RELEND_TRIES;
                     return None;
@@ -1132,14 +1196,33 @@ impl crate::App {
                         copy.set_volume(0.0);
                         copy.seek(at);
                         let due = now + Duration::from_secs_f64(ahead);
-                        on.relend = Some(Relend { player: copy, lend: wanted, at, due, opened: now });
+                        let across = across.then_some(end).flatten();
+                        on.relend = Some(Relend {
+                            player: copy,
+                            lend: wanted,
+                            at,
+                            due,
+                            opened: now,
+                            across,
+                            seen: (position, now),
+                            gone_round: false,
+                        });
+                        let why = if for_round {
+                            "the video took over part way in and reaches its end"
+                        } else {
+                            "the screens take the video's pictures another way now"
+                        };
+                        let place = match (at_key.is_some(), across.is_some()) {
+                            (true, _) => "a key picture",
+                            (_, true) => "its start, for when the playing one reaches its end",
+                            _ => "between key pictures",
+                        };
                         crate::applog::event(
                             "announcements",
                             &format!(
-                                "the screens take the video's pictures another way now: {} is opened a second time at \
-                                 {at:.2} s, {ahead:.1} s ahead ({}), to take over there",
+                                "{why}: {} is opened a second time at {at:.2} s, {ahead:.1} s ahead ({place}), to \
+                                 take over there",
                                 crate::file_name(&item.path),
-                                if at_key.is_some() { "a key picture" } else { "between key pictures" }
                             ),
                         );
                         soon
@@ -1154,7 +1237,7 @@ impl crate::App {
                 }
             }
             RelendStep::Swap => {
-                let Relend { player: mut copy, lend, at, opened, .. } = on.relend.take()?;
+                let Relend { player: mut copy, lend, at, opened, across, .. } = on.relend.take()?;
                 crate::set_video_volume(&mut copy, level, silent);
                 copy.play();
                 if let Some((_, frames)) = on.shown.video.as_mut() {
@@ -1163,6 +1246,8 @@ impl crate::App {
                 // (The copy that played is closed here, and its sound with it.)
                 on.video = Some(copy);
                 (on.lend, on.relend_tries, on.relend_ahead) = (lend, 0, RELEND_AHEAD);
+                // (From its start FFmpeg takes it round by itself.)
+                on.took_over = across.is_none();
                 crate::applog::event(
                     "announcements",
                     &format!(
@@ -1414,16 +1499,18 @@ mod tests {
 
     #[test]
     fn a_video_opened_again_waits_ahead_of_the_playing_one_and_round_the_end_of_one_that_loops() {
-        assert_eq!(relend_at(3.0, 2.0, 0.0, Some(60.0), true), Some(5.0));
-        assert_eq!(relend_at(3.0, 4.5, 0.0, None, false), Some(7.5));
+        assert_eq!(relend_at(3.0, 2.0, 0.0, Some(60.0), true), Some((5.0, 2.0, false)));
+        assert_eq!(relend_at(3.0, 4.5, 0.0, None, false), Some((7.5, 4.5, false)));
         // Near the end of a video that loops: where the playing one will be after going round,
         // also between its own points.
-        assert_eq!(relend_at(59.5, 2.0, 0.0, Some(60.0), true), Some(1.5));
-        assert_eq!(relend_at(29.0, 2.0, 10.0, Some(30.0), true), Some(11.0));
+        // (At its start, to take over as the playing one reaches its end: never some way in.)
+        assert_eq!(relend_at(59.5, 2.0, 0.0, Some(60.0), true), Some((0.0, 0.5, true)));
+        assert_eq!(relend_at(29.0, 2.0, 10.0, Some(30.0), true), Some((10.0, 1.0, true)));
+        assert_eq!(relend_at(20.0, 2.0, 0.0, Some(20.0), true), Some((0.0, 0.0, true)));
         // One that does not loop plays out as it is.
         assert_eq!(relend_at(59.5, 2.0, 0.0, Some(60.0), false), None);
         assert_eq!(relend_at(57.9, 2.0, 0.0, Some(60.0), false), None);
-        assert_eq!(relend_at(50.0, 2.0, 0.0, Some(60.0), false), Some(52.0));
+        assert_eq!(relend_at(50.0, 2.0, 0.0, Some(60.0), false), Some((52.0, 2.0, false)));
     }
 
     #[test]
@@ -1444,9 +1531,27 @@ mod tests {
         assert_eq!(relend_ahead_after(60.0), RELEND_AHEAD_MOST);
         // The playing video's own place says when it is there; the clock does for one that
         // goes round its end on the way, whose place is far from the copy's until then.
-        assert_eq!(relend_due_in(12.0, 10.5, 1.4), 1.5);
-        assert_eq!(relend_due_in(12.0, 12.25, -0.3), -0.25);
-        assert_eq!(relend_due_in(1.5, 19.5, 2.0), 2.0);
+        assert_eq!(relend_due_in(12.0, 10.5, None), 1.5);
+        assert_eq!(relend_due_in(12.0, 12.25, None), -0.25);
+        // A stalled video is waited for where it is, however long the copy has been open.
+        assert_eq!(relend_due_in(12.0, 9.0, None), 3.0);
+        // A copy at the start waits for the playing one's end: due when it stands there (it
+        // is not taken over 2 s on by the clock, at some place past the start), and past by
+        // as far as the playing one is in again once it has gone round by itself.
+        assert_eq!(relend_due_in(0.0, 19.5, Some((20.0, false))), 0.5);
+        assert_eq!(relend_due_in(0.0, 20.0, Some((20.0, false))), 0.0);
+        assert_eq!(relend_due_in(0.0, 20.02, Some((20.0, false))), 0.0);
+        assert_eq!(relend_due_in(0.0, 0.1, Some((20.0, true))), -0.1);
+        assert_eq!(relend_due_in(10.0, 10.5, Some((30.0, true))), -0.5);
+        // Playing on moves the place a little forward between two looks; a seek or the end
+        // moves it back or far on.
+        assert!(!relend_place_jumped(4.0, 4.05, 0.05));
+        assert!(!relend_place_jumped(4.0, 4.0, 0.05));
+        assert!(!relend_place_jumped(4.0, 3.9, 0.05));
+        assert!(!relend_place_jumped(4.0, 6.4, 1.5), "the app looked late");
+        assert!(relend_place_jumped(19.98, 0.03, 0.05));
+        assert!(relend_place_jumped(4.0, 12.0, 0.05));
+        assert!(relend_place_jumped(4.0, 3.5, 0.05));
     }
 
     #[test]
