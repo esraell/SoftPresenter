@@ -278,10 +278,15 @@ impl Worker {
         }
     }
 
-    /// Nothing moves any more: the finished pictures of scenes drawn with a moving picture go
-    /// now, which otherwise stay until another picture is kept (`keep`).
-    pub(crate) fn let_moving_go(&self) {
-        self.shared.state().kept.retain(|kept| !kept.key.moves);
+    /// Nothing moves any more: the finished pictures go that nobody asked for in the newest
+    /// askings, and those of scenes drawn with a moving picture. Otherwise they stay until
+    /// others take their place (`keep`), which, once the screens are still, may be never:
+    /// after two videos a Raspberry Pi 4 kept six 1080p pictures of them, 50 MB, with its
+    /// screens clear. What the screens show and the slide painted ahead stay.
+    pub(crate) fn let_stale_go(&self) {
+        let mut state = self.shared.state();
+        let newest = state.newest;
+        state.kept.retain(|kept| !kept.key.moves && kept.asked.kept(newest));
     }
 
     /// Asks for a scene, for the drawing waited for now or (`ahead`) for later: true when its
@@ -649,10 +654,28 @@ mod tests {
         }
         assert!(worker.finished(shown_key).is_some(), "the slide on screen is still kept");
         assert!(worker.finished(next_key).is_some(), "and so is the one painted ahead");
-        // The video stops: its last pictures go at once, the slides stay.
+        // The video stops and nothing moves: its last pictures go at once, the slides stay.
         assert!(worker.finished(key_of_frame(40)).is_some(), "kept while it may be asked for again");
-        worker.let_moving_go();
+        worker.let_stale_go();
         assert!(worker.finished(key_of_frame(40)).is_none() && worker.finished(key_of_frame(39)).is_none());
-        assert!(worker.finished(shown_key).is_some() && worker.finished(next_key).is_some());
+        assert!(worker.finished(next_key).is_some(), "the slide painted ahead stays");
+    }
+
+    /// With the screens still, what nobody asked for in the newest askings goes.
+    #[test]
+    fn at_rest_only_what_was_asked_for_lately_is_kept() {
+        let (worker, wakes) = worker();
+        let scenes: Vec<Scene> = (0..4u8).map(|n| square(100 + n, 10.0)).collect();
+        let keys: Vec<Key> = scenes.iter().map(|scene| key_of(scene, 64, 48, false, &[])).collect();
+        // Four drawings, each asking anew for a scene of its own.
+        for (scene, key) in scenes.iter().zip(&keys) {
+            worker.anew(false);
+            assert!(!worker.ask(*key, (64, 48, false), false, || (scene.clone(), Vec::new())));
+            wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
+        }
+        assert!(keys.iter().all(|key| worker.finished(*key).is_some()), "all four are kept while there is room");
+        worker.let_stale_go();
+        let left: Vec<bool> = keys.iter().map(|key| worker.finished(*key).is_some()).collect();
+        assert_eq!(left, [false, false, true, true], "the newest asking's and the one before's stay");
     }
 }
