@@ -129,6 +129,24 @@ pub const ARGB8888: u32 = fourcc(b"AR24");
 /// A video's picture as FFmpeg writes it here: a plane of brightness, then one of the two
 /// colour values in turn, a pair for every four pixels.
 pub const NV12: u32 = fourcc(b"NV12");
+/// A video's picture in three planes: its brightness, then each of its two colour values by
+/// itself, a byte for every square of four pixels (as FFmpeg's own decoders give it).
+pub const YUV420: u32 = fourcc(b"YU12");
+
+/// Whether a card whose planes take these formats (one list a plane) shows a video's picture
+/// in three planes wherever it shows one in two: a video may be put on any of them (the lower
+/// plane, the one between, another display's), so every plane that takes [`NV12`] must take
+/// [`YUV420`], and one must.
+pub fn all_show_three_planes<'a>(planes: impl Iterator<Item = &'a [u32]>) -> bool {
+    let mut any = false;
+    for formats in planes.filter(|formats| formats.contains(&NV12)) {
+        if !formats.contains(&YUV420) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
 
 /// The format of the same bytes as `whole` with the fourth taken as each pixel's alpha.
 pub fn with_alpha(whole: WholeFormat) -> u32 {
@@ -1036,6 +1054,18 @@ mod tests {
         assert_eq!(whole_format(&[XRGB8888, XBGR8888]), Some(WholeFormat { fourcc: XBGR8888, swap: false }));
         assert_eq!(whole_format(&[XRGB8888]), Some(WholeFormat { fourcc: XRGB8888, swap: true }));
         assert_eq!(whole_format(&[fourcc(b"NV12")]), None);
+    }
+
+    #[test]
+    fn three_planes_are_shown_only_where_every_video_plane_takes_them() {
+        let (slides, two, both) = ([XRGB8888, ARGB8888], [XRGB8888, NV12], [XRGB8888, NV12, YUV420]);
+        assert!(all_show_three_planes([&both[..], &both[..]].into_iter()));
+        // (A plane that takes no video at all, a pointer's, does not count.)
+        assert!(all_show_three_planes([&both[..], &slides[..]].into_iter()));
+        assert!(!all_show_three_planes([&both[..], &two[..]].into_iter()), "one plane takes two only");
+        assert!(!all_show_three_planes([&slides[..]].into_iter()), "no plane takes a video");
+        assert!(!all_show_three_planes(std::iter::empty()));
+        assert_eq!(YUV420, 0x3231_5559);
     }
 
     #[test]

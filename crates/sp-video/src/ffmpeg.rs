@@ -1713,24 +1713,47 @@ pub struct Frames {
 enum PlaneLayout {
     Nv12,
     Yuv420p,
+    /// [`PlaneLayout::Yuv420p`] written as FFmpeg's `yuv4mpegpipe`: a line before the first
+    /// picture and one before each ([`PicturePipe`] takes them out). FFmpeg writes those
+    /// pictures out of the decoder's own memory; its `rawvideo` copies each one first, and a
+    /// Raspberry Pi 5 spent half as much again on that copy as on decoding a 1080p60 video.
+    Yuv420pFramed,
     /// NV12 as a decoder lays it out: the colour pairs not right after the shown lines of
     /// brightness but at this place (after the lines it decoded: 1088 for a 1080-line video).
     Nv12At(usize),
 }
 
 impl PlaneLayout {
-    /// NV12 wherever a display shows the planes from its own memory ([`crate::lend_planes_from`]),
-    /// which takes no other layout, and from the graphics chip's decoder; else 8-bit 4:2:0's own
-    /// three planes, which FFmpeg's decoder gives with nothing to convert.
+    /// NV12 from the graphics chip's decoder, and wherever a display that shows the planes
+    /// from its own memory ([`crate::lend_planes_from`]) takes no other layout; else 8-bit
+    /// 4:2:0's own three planes, which FFmpeg's decoder gives with nothing to convert.
     fn for_run(info: &Info, hardware: Option<&str>) -> Self {
-        if info.planar_420 && hardware.is_none() && !crate::room::planes_lent() { Self::Yuv420p } else { Self::Nv12 }
+        let lent = crate::room::planes_lent().then(|| crate::room::lent_take_three_planes() && !two_planes_forced());
+        Self::choose(info.planar_420 && hardware.is_none(), lent, framed_available)
+    }
+
+    /// See [`PlaneLayout::for_run`]. `decoders_own`: FFmpeg's decoder gives the three planes;
+    /// `lent`: the planes are read into lent rooms, which take three planes or don't;
+    /// `framed`: this FFmpeg writes `yuv4mpegpipe` (asked only where it matters).
+    fn choose(decoders_own: bool, lent: Option<bool>, framed: impl FnOnce() -> bool) -> Self {
+        match (decoders_own, lent) {
+            (true, None) => Self::Yuv420p,
+            (true, Some(true)) if framed() => Self::Yuv420pFramed,
+            (true, Some(true)) => Self::Yuv420p,
+            _ => Self::Nv12,
+        }
     }
 
     fn pixel_format(self) -> &'static str {
         match self {
             Self::Nv12 | Self::Nv12At(_) => "nv12",
-            Self::Yuv420p => "yuv420p",
+            Self::Yuv420p | Self::Yuv420pFramed => "yuv420p",
         }
+    }
+
+    /// Three planes, not two.
+    fn three(self) -> bool {
+        matches!(self, Self::Yuv420p | Self::Yuv420pFramed)
     }
 
     fn read(self, width: u32, height: u32, bytes: &[u8], colours: Colours) -> Option<Planes<'_>> {
@@ -1749,7 +1772,7 @@ impl PlaneLayout {
         let (luma, colour) = bytes.split_at(luma_len);
         let chroma = match self {
             Self::Nv12 | Self::Nv12At(_) => Chroma::Interleaved(colour),
-            Self::Yuv420p => {
+            Self::Yuv420p | Self::Yuv420pFramed => {
                 let (cb, cr) = colour.split_at(colour.len() / 2);
                 Chroma::Separate { cb, cr }
             }
@@ -1779,6 +1802,121 @@ fn scale_on_chip(
         && patched_and_available()
 }
 
+/// FFmpeg's pictures as it writes them to its pipe, read as the pictures' bytes alone. Raw
+/// pictures are that already. Framed ones ([`PlaneLayout::Yuv420pFramed`], each of `picture`
+/// bytes) come after FFmpeg's `yuv4mpegpipe` lines, which are taken out here: one that begins
+/// `YUV4MPEG2` before the first picture, and one that begins `FRAME` before each. A picture's
+/// bytes are read straight into the caller's memory, as raw ones are.
+struct PicturePipe<R = std::process::ChildStdout> {
+    out: R,
+    /// How many bytes a framed picture has, and how many of the one being read are still to
+    /// come; `None` for raw pictures.
+    framed: Option<(usize, usize)>,
+}
+
+impl<R: Read> PicturePipe<R> {
+    fn new(out: R, framed: Option<usize>) -> Self {
+        PicturePipe { out, framed: framed.map(|picture| (picture, 0)) }
+    }
+
+    /// Reads past the lines before the next picture. False at the end of what FFmpeg wrote.
+    fn next_picture(&mut self) -> std::io::Result<bool> {
+        let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a picture of FFmpeg's yuv4mpegpipe");
+        loop {
+            // "FRAME" and the end of its line, as FFmpeg writes it; a longer line (the first
+            // one, or a picture's with something said after "FRAME") is read to its end.
+            let mut line = [0u8; 6];
+            let mut got = 0;
+            while got < line.len() {
+                match self.out.read(&mut line[got..]) {
+                    Ok(0) if got == 0 => return Ok(false),
+                    Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                    Ok(n) => got += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let picture = line.starts_with(b"FRAME") && matches!(line[5], b'\n' | b' ');
+            if !picture && &line != b"YUV4MP" {
+                return Err(bad());
+            }
+            let mut last = line[5];
+            // (A line is a few dozen bytes; this bound only keeps bytes that are no line at
+            // all from being read for ever.)
+            let mut most = 1024;
+            while last != b'\n' {
+                let mut byte = [0u8; 1];
+                self.out.read_exact(&mut byte)?;
+                last = byte[0];
+                most -= 1;
+                if most == 0 {
+                    return Err(bad());
+                }
+            }
+            if picture {
+                return Ok(true);
+            }
+        }
+    }
+}
+
+impl<R: Read> Read for PicturePipe<R> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let Some((picture, left)) = self.framed else { return self.out.read(into) };
+        if into.is_empty() {
+            return Ok(0);
+        }
+        let left = if left == 0 {
+            if !self.next_picture()? {
+                return Ok(0);
+            }
+            picture
+        } else {
+            left
+        };
+        self.framed = Some((picture, left));
+        let most = into.len().min(left);
+        let read = self.out.read(&mut into[..most])?;
+        if read == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.framed = Some((picture, left - read));
+        Ok(read)
+    }
+}
+
+/// Whether FFmpeg's list of what it writes (`-muxers`) has `yuv4mpegpipe`.
+fn lists_framed(muxers: &str) -> bool {
+    muxers.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next().is_some_and(|does| does.contains('E')) && words.next() == Some("yuv4mpegpipe")
+    })
+}
+
+/// Whether the FFmpeg playback uses writes `yuv4mpegpipe` ([`PlaneLayout::Yuv420pFramed`]):
+/// asked of it once. The app's own builds for the desktop don't (they are built with
+/// `rawvideo` alone); a Raspberry Pi's does.
+fn framed_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let Some(ffmpeg) = tool("ffmpeg") else { return false };
+        quiet(ffmpeg)
+            .args(["-hide_banner", "-muxers"])
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|out| out.status.success() && lists_framed(&String::from_utf8_lossy(&out.stdout)))
+    })
+}
+
+/// `SOFTPRESENTER_VIDEO_PLANES=nv12` keeps the pictures read into a display's memory in two
+/// planes, as they were before that memory took three: to compare the two.
+fn two_planes_forced() -> bool {
+    static FORCED: OnceLock<bool> = OnceLock::new();
+    *FORCED.get_or_init(|| {
+        std::env::var("SOFTPRESENTER_VIDEO_PLANES").is_ok_and(|value| value.trim().eq_ignore_ascii_case("nv12"))
+    })
+}
+
 struct Pictures {
     size: (u32, u32),
     planes: Option<PlaneFormat>,
@@ -1799,6 +1937,12 @@ impl Pictures {
         let (w, h) = self.size;
         let (scale, format) = match self.planes {
             Some(_) if self.on_chip => (format!("scale_d3d11={w}:{h}:format=nv12,hwdownload,format=nv12"), "nv12"),
+            // (Framed pictures of a video in the limited range are asked for with no range
+            // named: they come in it, and naming it makes FFmpeg 5.1 pass every picture through
+            // its scaler though there is nothing to change, an eighth more work on a Pi 5.)
+            Some((PlaneLayout::Yuv420pFramed, Colours { full_range: false, .. })) => {
+                (format!("scale={w}:{h}"), "yuv420p")
+            }
             Some((layout, colours)) => {
                 let range = if colours.full_range { "pc" } else { "tv" };
                 (format!("scale={w}:{h}:out_range={range}"), layout.pixel_format())
@@ -1823,9 +1967,13 @@ impl Pictures {
         if let Some(limit) = limit {
             command.args(["-t", &format!("{limit:.6}")]);
         }
+        let written = match self.planes {
+            Some((PlaneLayout::Yuv420pFramed, _)) => "yuv4mpegpipe",
+            _ => "rawvideo",
+        };
         command
             .args(["-an", "-sn", "-vf", &format!("fps={:.4},{scale},setsar=1", info.fps)])
-            .args(["-pix_fmt", format, "-f", "rawvideo", "pipe:1"])
+            .args(["-pix_fmt", format, "-f", written, "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command
@@ -1921,9 +2069,8 @@ impl Slot {
     /// One a display took so is not one the screens never had.
     fn put(&mut self, frame: Decoded) -> bool {
         let out = match (frame.bytes.lent(), frame.planes, crate::room::sink()) {
-            (Some(room), Some((PlaneLayout::Nv12 | PlaneLayout::Nv12At(_), _)), Some(sink)) => {
-                sink.put_out(self.feed, room, (frame.width, frame.height), frame.due)
-            }
+            // (In whichever layout: a room is lent for three planes only where they are shown.)
+            (Some(room), Some(_), Some(sink)) => sink.put_out(self.feed, room, (frame.width, frame.height), frame.due),
             _ => false,
         };
         let out_before = std::mem::replace(&mut self.frame_out, out);
@@ -1964,8 +2111,9 @@ impl Slot {
     }
 
     /// Room for a picture of `len` bytes: a picture's that has been shown, or new (`planes`:
-    /// for a picture that comes as planes, which may be read into lent memory).
-    fn room(&mut self, len: usize, planes: bool) -> Room {
+    /// for a picture that comes as planes, three of them or two, which may be read into lent
+    /// memory).
+    fn room(&mut self, len: usize, planes: Option<PlaneLayout>) -> Room {
         // Lent memory that holds the picture last lent is the display's own, and the display
         // may show it still: it is left as it is, and stays the picture to lend again.
         let shown = self.lent.is_some() && self.spare.as_ref().is_some_and(|spare| spare.lent().is_some());
@@ -1979,7 +2127,10 @@ impl Slot {
                 return spare;
             }
         }
-        if planes { Room::for_planes(len) } else { Room::of(len) }
+        match planes {
+            Some(layout) => Room::for_planes(len, layout.three()),
+            None => Room::of(len),
+        }
     }
 }
 
@@ -2093,8 +2244,8 @@ struct Starting {
     /// The first picture and the rest, from the thread waiting for it, with how many seconds
     /// of pictures a second the decoder gave before it (a try; without end otherwise);
     /// nothing, if none came.
-    coming: std::sync::mpsc::Receiver<(Vec<u8>, std::process::ChildStdout, f64)>,
-    first: Option<(Vec<u8>, std::process::ChildStdout, f64)>,
+    coming: std::sync::mpsc::Receiver<(Vec<u8>, PicturePipe, f64)>,
+    first: Option<(Vec<u8>, PicturePipe, f64)>,
     /// A try of fuller decoding ([`Verdict::TryFuller`]): the pictures before go on at their
     /// own pace, and it takes over only if it was fast enough and in time.
     trial: bool,
@@ -2566,9 +2717,12 @@ impl Direct {
             };
             chip::spawn(out, then, run_of, &mut run.threads);
         } else {
+            // (Each FFmpeg's pictures are read as it writes them: see `PicturePipe`.)
+            let framed = planes.is_some_and(|(layout, _)| layout == PlaneLayout::Yuv420pFramed).then_some(frame_len);
+            let pipe = move |out: std::process::ChildStdout| PicturePipe::new(out, framed);
             let mut out: Box<dyn Read + Send> = match then {
-                Some(then) => Box::new(out.chain(then)),
-                None => Box::new(out),
+                Some(then) => Box::new(pipe(out).chain(pipe(then))),
+                None => Box::new(pipe(out)),
             };
             // Starts the pictures' FFmpeg again from a place in the video, decoded as said, ending
             // the ones before unless they are to be kept (the one giving pictures, while the next
@@ -2578,7 +2732,7 @@ impl Direct {
                 let (ffmpeg, path, info, hardware, size) =
                     (ffmpeg.clone(), self.path.clone(), self.info, self.hardware, self.size);
                 let (stop, children) = (stop.clone(), run.pictures.clone());
-                move |light: Light, place: (f64, bool, Option<f64>), keep: bool| -> Option<std::process::ChildStdout> {
+                move |light: Light, place: (f64, bool, Option<f64>), keep: bool| -> Option<PicturePipe> {
                     let mut command =
                         Pictures { size, planes, on_chip, light }.command(&ffmpeg, &path, &info, hardware, place);
                     command.stderr(Stdio::null());
@@ -2590,7 +2744,7 @@ impl Direct {
                         return None;
                     }
                     let mut child = command.spawn().ok()?;
-                    let out = child.stdout.take();
+                    let out = child.stdout.take().map(pipe);
                     children.push(child);
                     out
                 }
@@ -2636,7 +2790,7 @@ impl Direct {
                 // The next pass's FFmpeg, started ahead of the pass's time so that its first picture
                 // is ready then (started at the end of this pass's, its first pictures came after
                 // their time: 0.4 s after, on a 2014 Mac mini).
-                let mut ahead: Option<std::process::ChildStdout> = None;
+                let mut ahead: Option<PicturePipe> = None;
                 // Pictures being started again, while the ones before go on being shown: the
                 // screens stood for 1.5 s on a 2014 Mac mini while the FFmpeg before was ended first.
                 let mut starting: Option<Starting> = None;
@@ -2649,8 +2803,10 @@ impl Direct {
                 let mut wait = 0.0;
                 loop {
                     let mut bytes = room.take().unwrap_or_else(|| {
-                        slot.lock()
-                            .map_or_else(|_| Room::of(frame_len), |mut slot| slot.room(frame_len, planes.is_some()))
+                        slot.lock().map_or_else(
+                            |_| Room::of(frame_len),
+                            |mut slot| slot.room(frame_len, planes.map(|(layout, _)| layout)),
+                        )
                     });
                     // The pictures started again take over once their first has come and its time
                     // is near; until then the ones before are shown as they come.
@@ -4144,7 +4300,7 @@ mod tests {
         let frames = Frames { slot: Arc::default(), pace: Arc::default() };
         let put = |fill: u8, at: f64| {
             let mut slot = frames.slot.lock().unwrap();
-            let mut bytes = slot.room(8, false);
+            let mut bytes = slot.room(8, None);
             bytes.fill(fill);
             slot.put(Decoded { width: 2, height: 1, bytes, planes: None, at, due: Instant::now() });
         };
@@ -4168,7 +4324,7 @@ mod tests {
         assert_eq!(taken(), Some(vec![8; 8]));
         // Its room filled by the decoder (the video plays on): the old picture is gone, and
         // nothing stale is lent in place of the one being decoded.
-        let filling = frames.slot.lock().unwrap().room(8, false);
+        let filling = frames.slot.lock().unwrap().room(8, None);
         frames.lend_again();
         assert_eq!(taken(), None);
         drop(filling);
@@ -6108,6 +6264,113 @@ mod tests {
         // One with an end point: FFmpeg is given what is left of it.
         let cut = Again::at(2.0, 30.0, 5.0, None, Some(6.0), Some(20.0)).expect("four seconds are left");
         assert!(near(cut.place.0, 7.0) && cut.place.2.is_some_and(|most| near(most, 4.0)));
+    }
+
+    /// Where a display's memory takes three planes, FFmpeg's own decoder's pictures are asked
+    /// for as they are, written without the copy `rawvideo` makes; where it takes two only, or
+    /// the pictures are the graphics chip's, as NV12.
+    #[test]
+    fn pictures_for_a_displays_memory_are_three_planes_where_it_takes_them() {
+        let (yes, no) = (|| true, || false);
+        assert_eq!(PlaneLayout::choose(true, None, yes), PlaneLayout::Yuv420p, "not lent: as before");
+        assert_eq!(PlaneLayout::choose(true, Some(true), yes), PlaneLayout::Yuv420pFramed);
+        assert_eq!(PlaneLayout::choose(true, Some(true), no), PlaneLayout::Yuv420p, "an FFmpeg with rawvideo alone");
+        assert_eq!(PlaneLayout::choose(true, Some(false), yes), PlaneLayout::Nv12, "a display that takes two");
+        for lent in [None, Some(false), Some(true)] {
+            assert_eq!(PlaneLayout::choose(false, lent, yes), PlaneLayout::Nv12, "the chip's pictures, or 10-bit");
+        }
+        assert!(PlaneLayout::Yuv420pFramed.three() && PlaneLayout::Yuv420p.three());
+        assert!(!PlaneLayout::Nv12.three() && !PlaneLayout::Nv12At(16).three());
+        assert!(lists_framed(" File formats:\n  E rawvideo        raw video\n  E yuv4mpegpipe    YUV4MPEG pipe\n"));
+        assert!(!lists_framed(" File formats:\n  E rawvideo        raw video\n D  yuv4mpegpipe    YUV4MPEG pipe\n"));
+
+        let info = large_h264();
+        let arguments = |layout: PlaneLayout, full_range: bool| -> Vec<String> {
+            let planes = Some((layout, Colours { matrix: Matrix::Bt709, full_range }));
+            Pictures { size: (1920, 1080), planes, on_chip: false, light: Light::Whole }
+                .command(Path::new("ffmpeg"), Path::new("movie.mp4"), &info, None, (0.0, true, None))
+                .get_args()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect()
+        };
+        let tail = |arguments: &[String]| arguments[arguments.len() - 6..].join(" ");
+        assert_eq!(
+            tail(&arguments(PlaneLayout::Yuv420pFramed, false)),
+            format!("fps={:.4},scale=1920:1080,setsar=1 -pix_fmt yuv420p -f yuv4mpegpipe pipe:1", info.fps)
+        );
+        // (A video in the full range is still told to stay in it.)
+        assert_eq!(
+            tail(&arguments(PlaneLayout::Yuv420pFramed, true)),
+            format!(
+                "fps={:.4},scale=1920:1080:out_range=pc,setsar=1 -pix_fmt yuv420p -f yuv4mpegpipe pipe:1",
+                info.fps
+            )
+        );
+        assert_eq!(
+            tail(&arguments(PlaneLayout::Yuv420p, false)),
+            format!("fps={:.4},scale=1920:1080:out_range=tv,setsar=1 -pix_fmt yuv420p -f rawvideo pipe:1", info.fps)
+        );
+        assert_eq!(
+            tail(&arguments(PlaneLayout::Nv12, false)),
+            format!("fps={:.4},scale=1920:1080:out_range=tv,setsar=1 -pix_fmt nv12 -f rawvideo pipe:1", info.fps)
+        );
+    }
+
+    /// One byte at a time, or as many as asked: what a pipe may give.
+    struct Trickle<'a>(&'a [u8], usize);
+
+    impl Read for Trickle<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            let n = into.len().min(self.1).min(self.0.len());
+            into[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    /// FFmpeg's `yuv4mpegpipe` is read as the pictures alone, however the pipe hands the bytes
+    /// over; two FFmpeg one after the other (a run joined by a second from the start) each
+    /// begin with their own first line; raw pictures are passed through untouched.
+    #[test]
+    fn framed_pictures_are_read_without_their_lines() {
+        let head = b"YUV4MPEG2 W4 H2 F60:1 Ip A1:1 C420jpeg XYSCSS=420JPEG XCOLORRANGE=LIMITED\n";
+        let mut written = head.to_vec();
+        for picture in [*b"FRAMEa", *b"second", *b"YUV4MP"] {
+            written.extend_from_slice(b"FRAME\n");
+            written.extend_from_slice(&picture);
+        }
+        for most in [1, 2, 5, 7, 4096] {
+            let mut pipe = PicturePipe::new(Trickle(&written, most), Some(6));
+            let mut picture = [0u8; 6];
+            for expected in [b"FRAMEa", b"second", b"YUV4MP"] {
+                pipe.read_exact(&mut picture).unwrap();
+                assert_eq!(&picture, expected, "{most} bytes at a time");
+            }
+            assert_eq!(pipe.read(&mut picture).unwrap(), 0, "the end, with nothing left over");
+            // Joined: the second FFmpeg's own first line is taken out too.
+            let mut both = PicturePipe::new(Trickle(&written, most), Some(6))
+                .chain(PicturePipe::new(Trickle(&written, most), Some(6)));
+            let mut all = Vec::new();
+            both.read_to_end(&mut all).unwrap();
+            assert_eq!(all, b"FRAMEasecondYUV4MPFRAMEasecondYUV4MP");
+        }
+        // Something said after FRAME is part of its line.
+        let mut said = PicturePipe::new(Trickle(b"YUV4MPEG2 W4 H2\nFRAME Ip\nabcdef", 3), Some(6));
+        let mut picture = [0u8; 6];
+        said.read_exact(&mut picture).unwrap();
+        assert_eq!(&picture, b"abcdef");
+        // A picture cut short, and bytes that are no picture's line, are errors, not pictures.
+        let mut short = PicturePipe::new(Trickle(b"YUV4MPEG2 W4 H2\nFRAME\nabc", 4096), Some(6));
+        assert!(short.read_exact(&mut picture).is_err());
+        let mut other = PicturePipe::new(Trickle(b"YUV4MPEG2 W4 H2\nabcdefFRAME\n", 4096), Some(6));
+        assert!(other.read_exact(&mut picture).is_err());
+        let mut cut = PicturePipe::new(Trickle(b"YUV4MPEG2 W4 H2\nFRA", 4096), Some(6));
+        assert!(cut.read_exact(&mut picture).is_err());
+        // Raw pictures: every byte is a picture's.
+        let mut raw = PicturePipe::new(Trickle(b"FRAME\nabcdef", 5), None);
+        let mut all = Vec::new();
+        raw.read_to_end(&mut all).unwrap();
+        assert_eq!(all, b"FRAME\nabcdef");
     }
 
     #[test]

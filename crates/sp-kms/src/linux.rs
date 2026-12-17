@@ -373,12 +373,47 @@ impl PlanarBuffer for Nv12 {
     }
 }
 
+/// A part of a buffer of bytes as a framebuffer of a video's picture in three planes: its
+/// plane of brightness in rows as long as the picture is wide, then each of its two planes of
+/// colour, half as wide and half as high (rounded up), as FFmpeg's own decoders give a picture.
+struct Yuv420(DumbBuffer, (u32, u32));
+
+impl PlanarBuffer for Yuv420 {
+    fn size(&self) -> (u32, u32) {
+        self.1
+    }
+    fn format(&self) -> DrmFourcc {
+        DrmFourcc::Yuv420
+    }
+    fn modifier(&self) -> Option<DrmModifier> {
+        None
+    }
+    fn pitches(&self) -> [u32; 4] {
+        [self.1.0, self.1.0.div_ceil(2), self.1.0.div_ceil(2), 0]
+    }
+    fn handles(&self) -> [Option<drm::buffer::Handle>; 4] {
+        [Some(self.0.handle()), Some(self.0.handle()), Some(self.0.handle()), None]
+    }
+    fn offsets(&self) -> [u32; 4] {
+        let (luma, colour) = three_planes(self.1);
+        [0, luma, luma + colour, 0]
+    }
+}
+
+/// How many bytes a picture's plane of brightness takes, and each of its two planes of colour,
+/// laid out one after the other with no padding.
+fn three_planes(size: (u32, u32)) -> (u32, u32) {
+    (size.0 * size.1, size.0.div_ceil(2) * size.1.div_ceil(2))
+}
+
 /// A buffer of the card's that a video's pictures are read into and a display shows as they
 /// are: which one it is, for a screen that is to show it.
 #[derive(Clone, Copy)]
 pub struct VideoBuffer {
     memory: Memory,
     index: usize,
+    /// The picture in it is in three planes ([`plan::YUV420`]), not in two ([`plan::NV12`]).
+    three: bool,
 }
 
 /// Where a [`VideoBuffer`]'s picture is.
@@ -408,7 +443,16 @@ impl VideoBuffer {
     }
 
     pub(crate) fn made(fb: framebuffer::Handle, index: usize) -> VideoBuffer {
-        VideoBuffer { memory: Memory::Made(fb), index }
+        VideoBuffer { memory: Memory::Made(fb), index, three: false }
+    }
+
+    /// The same buffer, holding a picture in three planes (`three`: brightness, then each
+    /// colour value's own plane) or in two (brightness, then the colour pairs): whoever read
+    /// the picture into it says which, for the screen that shows it. Only where
+    /// [`Card::shows_three_planes`]; a decoder's own picture is as its decoder made it.
+    #[must_use]
+    pub fn in_three_planes(self, three: bool) -> VideoBuffer {
+        VideoBuffer { three: three && matches!(self.memory, Memory::Dumb(_)), ..self }
     }
 }
 
@@ -445,9 +489,20 @@ impl Card {
             let buffer = node.create_dumb_buffer((size.0, size.1 + size.1.div_ceil(2)), DrmFourcc::R8, 8)?;
             let kept: &'static mut DumbBuffer = Box::leak(Box::new(buffer));
             let map = node.map_dumb_buffer(kept)?;
-            rooms.push(Room { map, buffer: VideoBuffer { memory: Memory::Dumb(buffer), index } });
+            rooms.push(Room { map, buffer: VideoBuffer { memory: Memory::Dumb(buffer), index, three: false } });
         }
         Ok(rooms)
+    }
+
+    /// Whether the card's planes show a video's picture in three planes too
+    /// ([`VideoBuffer::in_three_planes`]): every plane of the card that takes one in two takes
+    /// it. FFmpeg's own decoders give three, so nothing has to turn each picture into two.
+    pub fn shows_three_planes(&self) -> bool {
+        let node = &self.0.node;
+        let Ok(planes) = node.plane_handles() else { return false };
+        let formats: Vec<Vec<u32>> =
+            planes.iter().filter_map(|&plane| Some(node.get_plane(plane).ok()?.formats().to_vec())).collect();
+        plan::all_show_three_planes(formats.iter().map(Vec::as_slice))
     }
 }
 
@@ -675,7 +730,7 @@ struct Flips {
     waiting: plan::Waiting<Pic>,
     /// The framebuffers made on the card's video buffers, each for the size of the picture
     /// the buffer last held here: (the buffer's number, the size, the framebuffer).
-    video_fbs: Vec<(usize, (u32, u32), framebuffer::Handle)>,
+    video_fbs: Vec<(usize, (u32, u32), bool, framebuffer::Handle)>,
     /// The display refused a video's picture that came by itself: said to the screens' thread
     /// when it next asks for a video.
     /// (Kept with the video whose picture it was: a refusal of one video's picture is not
@@ -830,22 +885,26 @@ impl Flips {
     /// A video buffer's framebuffer for a picture of `size`: a decoder's own, or one made on
     /// the card's buffer of bytes when it first holds a picture of that size here.
     fn video_fb(&mut self, node: &Node, buffer: VideoBuffer, size: (u32, u32)) -> io::Result<u32> {
-        let index = buffer.index;
+        let (index, three) = (buffer.index, buffer.three);
         let dumb = match buffer.memory {
             Memory::Made(fb) => return Ok(fb.into()),
             Memory::Dumb(dumb) => dumb,
         };
         let made = self.video_fbs.iter().position(|(buffer, ..)| *buffer == index);
         let fb = match made {
-            Some(at) if self.video_fbs[at].1 == size => self.video_fbs[at].2,
+            Some(at) if (self.video_fbs[at].1, self.video_fbs[at].2) == (size, three) => self.video_fbs[at].3,
             _ => {
                 // (The buffer was lent to be read into, so no display shows the framebuffer
-                // made on it for another size.)
+                // made on it for another size or another layout.)
                 if let Some(at) = made {
-                    let _ = node.destroy_framebuffer(self.video_fbs.swap_remove(at).2);
+                    let _ = node.destroy_framebuffer(self.video_fbs.swap_remove(at).3);
                 }
-                let fb = node.add_planar_framebuffer(&Nv12(dumb, size), FbCmd2Flags::empty())?;
-                self.video_fbs.push((index, size, fb));
+                let fb = if three {
+                    node.add_planar_framebuffer(&Yuv420(dumb, size), FbCmd2Flags::empty())?
+                } else {
+                    node.add_planar_framebuffer(&Nv12(dumb, size), FbCmd2Flags::empty())?
+                };
+                self.video_fbs.push((index, size, three, fb));
                 fb
             }
         };
@@ -1727,7 +1786,7 @@ impl Drop for Screen {
         state.kept.clear();
         state.waiting.clear();
         // (The card's video buffers stay: only this screen's framebuffers on them go.)
-        for (_, _, fb) in state.video_fbs.drain(..) {
+        for (_, _, _, fb) in state.video_fbs.drain(..) {
             let _ = node.destroy_framebuffer(fb);
         }
         drop(state);

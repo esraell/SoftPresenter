@@ -719,11 +719,10 @@ impl Output {
         frames.lend_again();
         let left = frames.next_with(|lending| {
             let sp_video::Lending::Planes(planes) = lending else { return Vec::new() };
-            let sp_video::Chroma::Interleaved(chroma) = planes.chroma else { return Vec::new() };
             let video = (planes.width, planes.height);
             let picture = Nv12 {
                 luma: planes.luma,
-                chroma,
+                chroma: planes.chroma,
                 size: video,
                 chroma_row: planes.chroma_row(),
                 colours: planes.colours,
@@ -1515,9 +1514,9 @@ impl VideoRoom {
             self.hold(None);
             return None;
         };
-        // (The display shows a room's picture as NV12 only: planes in another layout are painted.)
-        let nv12 = matches!(planes.chroma, sp_video::Chroma::Interleaved(_));
-        self.room = planes.room.filter(|_| nv12).map(|room| (room, (planes.width, planes.height), planes.colours));
+        // (In two planes or in three: a picture is read into a room only in a layout the display
+        // shows, `sp_video::Lender::takes_three_planes`.)
+        self.room = planes.room.map(|room| (room, (planes.width, planes.height), planes.colours));
         self.hold(self.room.map(|(room, ..)| room));
         self.stale = false;
         self.room?;
@@ -1933,11 +1932,12 @@ fn left_kept_words(screens: usize, took: Duration) -> String {
     )
 }
 
-/// A video's picture in two planes, out of the display's memory: `size.0` bytes of brightness
-/// a row, then `chroma_row` bytes a row of the two colour values in turn.
+/// A video's picture in planes, out of the display's memory: `size.0` bytes of brightness a
+/// row, then `chroma_row` bytes a row of the two colour values in turn, or of each in a plane
+/// of its own.
 struct Nv12<'a> {
     luma: &'a [u8],
-    chroma: &'a [u8],
+    chroma: sp_video::Chroma<'a>,
     size: (u32, u32),
     chroma_row: usize,
     colours: sp_video::Colours,
@@ -1964,12 +1964,21 @@ fn compose_whole(video: &Nv12<'_>, placed: sp_kms::plan::Placed, slide: &[u8], s
     let (screen_w, screen_h) = (screen.0 as usize, screen.1 as usize);
     let row = screen_w * 4;
     let chroma_rows = h.div_ceil(2);
+    // (Each colour value's place in a row copied out: in turn, or one row after the other.)
+    let (second, step, chroma_held) = match video.chroma {
+        sp_video::Chroma::Interleaved(pairs) => {
+            (1, 2, video.chroma_row >= w.div_ceil(2) * 2 && pairs.len() >= video.chroma_row * chroma_rows)
+        }
+        sp_video::Chroma::Separate { cb, cr } => {
+            let held = video.chroma_row >= w.div_ceil(2) && cb.len().min(cr.len()) >= video.chroma_row * chroma_rows;
+            (video.chroma_row, 1, held)
+        }
+    };
     if w == 0
         || h == 0
         || row == 0
         || video.luma.len() < w * h
-        || video.chroma_row < w.div_ceil(2) * 2
-        || video.chroma.len() < video.chroma_row * chroma_rows
+        || !chroma_held
         || slide.len() < row * screen_h
         || into.len() < row * screen_h
     {
@@ -1996,7 +2005,7 @@ fn compose_whole(video: &Nv12<'_>, placed: sp_kms::plan::Placed, slide: &[u8], s
     // (A video shown at its own size needs no taking between pixels.)
     let exact = columns.iter().chain(&rows).all(|(_, share)| *share == 0);
     let band = |first_row: usize, slide: &[u8], into: &mut [u8]| {
-        let (mut upper, mut lower, mut chroma) = (vec![0u8; w], vec![0u8; w], vec![0u8; video.chroma_row]);
+        let (mut upper, mut lower, mut chroma) = (vec![0u8; w], vec![0u8; w], vec![0u8; video.chroma_row * (3 - step)]);
         // Which of the video's rows each of the three holds.
         let mut held = [usize::MAX; 3];
         for (at, (slide, into)) in slide.chunks_exact(row).zip(into.chunks_exact_mut(row)).enumerate() {
@@ -2022,7 +2031,15 @@ fn compose_whole(video: &Nv12<'_>, placed: sp_kms::plan::Placed, slide: &[u8], s
                 held[1] = below;
             }
             if held[2] != nearest / 2 {
-                chroma.copy_from_slice(&video.chroma[(nearest / 2) * video.chroma_row..][..video.chroma_row]);
+                let at = (nearest / 2) * video.chroma_row;
+                match video.chroma {
+                    sp_video::Chroma::Interleaved(pairs) => chroma.copy_from_slice(&pairs[at..][..video.chroma_row]),
+                    sp_video::Chroma::Separate { cb, cr } => {
+                        let (first, rest) = chroma.split_at_mut(video.chroma_row);
+                        first.copy_from_slice(&cb[at..][..video.chroma_row]);
+                        rest.copy_from_slice(&cr[at..][..video.chroma_row]);
+                    }
+                }
                 held[2] = nearest / 2;
             }
             let (upper, lower, chroma) = (&upper[..], &lower[..], &chroma[..]);
@@ -2041,9 +2058,9 @@ fn compose_whole(video: &Nv12<'_>, placed: sp_kms::plan::Placed, slide: &[u8], s
                     let mix = |row: &[u8]| u32::from(row[before]) * (256 - across) + u32::from(row[after]) * across;
                     ((mix(upper) * (256 - down) + mix(lower) * down + 32768) >> 16) as u8
                 };
-                let square = (if across >= 128 { after } else { before }) / 2 * 2;
+                let square = (if across >= 128 { after } else { before }) / 2 * step;
                 if square != square_of {
-                    (square_of, colour) = (square, colours.of_colour(chroma[square], chroma[square + 1]));
+                    (square_of, colour) = (square, colours.of_colour(chroma[square], chroma[square + second]));
                 }
                 let under = colours.rgb(bright, colour);
                 if over[3] == 0 {
@@ -2354,7 +2371,8 @@ mod tests {
     fn what_a_screen_showed_over_a_videos_plane_is_put_together_whole() {
         let colours = sp_video::Colours { matrix: sp_video::Matrix::Bt709, full_range: false };
         let (luma, chroma) = grey_video(4, 4, false);
-        let video = Nv12 { luma: &luma, chroma: &chroma, size: (4, 4), chroma_row: 4, colours };
+        let video =
+            Nv12 { luma: &luma, chroma: sp_video::Chroma::Interleaved(&chroma), size: (4, 4), chroma_row: 4, colours };
         // A screen 8 x 4 with the video, as it is, in its right half; the slide is clear but
         // for a solid white top row and a half-clear red pixel over the video.
         let mut slide = vec![0u8; 8 * 4 * 4];
@@ -2387,7 +2405,8 @@ mod tests {
         // edge is in the middle, one pixel of it between the two (the brightness is taken
         // between the pixels nearest each place).
         let (luma, chroma) = grey_video(8, 8, true);
-        let video = Nv12 { luma: &luma, chroma: &chroma, size: (8, 8), chroma_row: 8, colours };
+        let video =
+            Nv12 { luma: &luma, chroma: sp_video::Chroma::Interleaved(&chroma), size: (8, 8), chroma_row: 8, colours };
         let placed = sp_kms::plan::Placed { source: [0, 0, 8 << 16, 8 << 16], onto: [0, 0, 16, 16] };
         let slide = vec![0u8; 16 * 16 * 4];
         let mut whole = vec![0u8; 16 * 16 * 4];
@@ -2403,10 +2422,29 @@ mod tests {
         let placed = sp_kms::plan::Placed { source: [2 << 16, 2 << 16, 4 << 16, 4 << 16], onto: [0, 0, 16, 16] };
         compose_whole(&video, placed, &slide, (16, 16), &mut whole);
         assert_eq!((whole[5 * 4], whole[10 * 4]), (0, 128));
+        // The same picture with each colour value in a plane of its own comes out the same.
+        let mut pairs = vec![0u8; 8 * 4];
+        for (at, pair) in pairs.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *pair = [(at * 7 % 200) as u8 + 20, (at * 13 % 200) as u8 + 30];
+        }
+        let (cb, cr): (Vec<u8>, Vec<u8>) = pairs.as_chunks::<2>().0.iter().map(|pair| (pair[0], pair[1])).unzip();
+        let two = Nv12 { chroma: sp_video::Chroma::Interleaved(&pairs), ..video };
+        let three = Nv12 { chroma: sp_video::Chroma::Separate { cb: &cb, cr: &cr }, chroma_row: 4, ..video };
+        let (mut from_two, mut from_three) = (vec![0u8; 16 * 16 * 4], vec![1u8; 16 * 16 * 4]);
+        compose_whole(&two, placed, &slide, (16, 16), &mut from_two);
+        compose_whole(&three, placed, &slide, (16, 16), &mut from_three);
+        assert_eq!(from_two, from_three);
+        assert!(from_two.as_chunks::<4>().0.iter().any(|pixel| pixel[0] != pixel[2]), "the colours are told apart");
+        // (A plane of colour too short for the picture: nothing is written.)
+        let short = Nv12 { chroma: sp_video::Chroma::Separate { cb: &cb[..15], cr: &cr }, chroma_row: 4, ..video };
+        let mut untouched = vec![7u8; 16 * 16 * 4];
+        compose_whole(&short, placed, &slide, (16, 16), &mut untouched);
+        assert!(untouched.iter().all(|byte| *byte == 7));
         // A screen tall enough to be shared out among the cores comes out as on one.
         let tall = COMPOSE_BAND_ROWS * 4 + 3;
         let (luma, chroma) = grey_video(6, 6, true);
-        let video = Nv12 { luma: &luma, chroma: &chroma, size: (6, 6), chroma_row: 6, colours };
+        let video =
+            Nv12 { luma: &luma, chroma: sp_video::Chroma::Interleaved(&chroma), size: (6, 6), chroma_row: 6, colours };
         let placed = sp_kms::plan::Placed { source: [0, 0, 6 << 16, 6 << 16], onto: [1, 2, 9, tall as u32 - 4] };
         let slide: Vec<u8> = (0..10 * tall * 4).map(|at| if at % 4 == 3 { (at / 4 % 256) as u8 } else { 0 }).collect();
         let mut banded = vec![0u8; 10 * tall * 4];

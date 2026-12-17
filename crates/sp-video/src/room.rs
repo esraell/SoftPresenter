@@ -12,7 +12,9 @@
 //!
 //! Where a display shows a video's pictures as they are decoded (on its own hardware planes,
 //! with no window system), the room is the display's own memory, lent by whoever drives it
-//! ([`lend_planes_from`]): FFmpeg's bytes are read straight into what the display shows.
+//! ([`lend_planes_from`]): FFmpeg's bytes are read straight into what the display shows. Where
+//! the display shows a picture in three planes too ([`Lender::takes_three_planes`]), FFmpeg's
+//! own decoders' pictures are read as they are decoded, with nothing to turn them into two.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -23,6 +25,11 @@ pub trait LentRoom: Send {
     fn bytes_mut(&mut self) -> &mut [u8];
     /// Which of the lender's rooms this is, for whoever shows the picture in it.
     fn number(&self) -> usize;
+    /// The picture about to be read into it is in three planes (brightness, then each colour
+    /// value's own), not in two (brightness, then the colour pairs): said each time the room is
+    /// lent, before it is written. Only a lender that [`Lender::takes_three_planes`] is told
+    /// of three.
+    fn holds_three_planes(&mut self, _three: bool) {}
 }
 
 /// Lends memory for pictures that come as planes, and takes it back.
@@ -33,6 +40,11 @@ pub trait Lender: Send + Sync {
     /// A room whose picture nobody here holds any longer. (Whoever shows it may still: the
     /// lender knows.)
     fn take_back(&self, room: Box<dyn LentRoom>);
+    /// Whether a picture may be read into its rooms in three planes too (see
+    /// [`LentRoom::holds_three_planes`]): whoever shows the rooms shows those as well.
+    fn takes_three_planes(&self) -> bool {
+        false
+    }
 }
 
 static LENDER: OnceLock<Arc<dyn Lender>> = OnceLock::new();
@@ -47,6 +59,18 @@ pub fn lend_planes_from(lender: Arc<dyn Lender>) {
 /// Whether pictures that come as planes are read into lent rooms ([`lend_planes_from`]).
 pub(crate) fn planes_lent() -> bool {
     LENDER.get().is_some()
+}
+
+/// Whether the lent rooms take a picture in three planes ([`Lender::takes_three_planes`]).
+pub(crate) fn lent_take_three_planes() -> bool {
+    LENDER.get().is_some_and(|lender| lender.takes_three_planes())
+}
+
+/// A room of `len` bytes lent now, told how the picture to be read into it is laid out.
+fn lend(lender: &Arc<dyn Lender>, len: usize, three: bool) -> Option<Box<dyn LentRoom>> {
+    let mut room = lender.lend(len).filter(|room| room.bytes().len() >= len)?;
+    room.holds_three_planes(three);
+    Some(room)
 }
 
 /// Shows pictures that are in lent rooms by itself, as each is put out.
@@ -124,21 +148,22 @@ impl Room {
         Room { plain: kept.unwrap_or_else(|| vec![0u8; len]), lent: None, decoded: false }
     }
 
-    /// A room for a picture's planes: lent, where planes are read into lent rooms and one is
-    /// free, else as [`Room::of`].
-    pub(crate) fn for_planes(len: usize) -> Room {
-        let lent = LENDER.get().and_then(|lender| lender.lend(len)).filter(|room| room.bytes().len() >= len);
+    /// A room for a picture's planes (`three` of them, or two): lent, where planes are read
+    /// into lent rooms and one is free, else as [`Room::of`].
+    pub(crate) fn for_planes(len: usize, three: bool) -> Room {
+        let lent = LENDER.get().and_then(|lender| lend(lender, len, three));
         match lent {
             Some(room) => Room { plain: Vec::new(), lent: Some((room, len)), decoded: false },
             None => Room::of(len),
         }
     }
 
-    /// A room lent for a picture's planes, if a lender lends one now; `Err(())` where planes are
-    /// read into ordinary memory (no lender), `Ok(None)` where one lends but has none free.
+    /// A room lent for a picture's two planes, if a lender lends one now; `Err(())` where
+    /// planes are read into ordinary memory (no lender), `Ok(None)` where one lends but has
+    /// none free.
     pub(crate) fn lent_only(len: usize) -> Result<Option<Room>, ()> {
         let lender = LENDER.get().ok_or(())?;
-        let lent = lender.lend(len).filter(|room| room.bytes().len() >= len);
+        let lent = lend(lender, len, false);
         Ok(lent.map(|room| Room { plain: Vec::new(), lent: Some((room, len)), decoded: false }))
     }
 

@@ -61,6 +61,12 @@ const VIDEO_ROOMS: usize = 10;
 pub(crate) struct VideoRooms {
     shelf: sp_kms::plan::Shelf<Box<dyn sp_video::LentRoom>>,
     buffers: Vec<sp_kms::VideoBuffer>,
+    /// Which of them hold a picture in three planes, not two, as whoever last read one into
+    /// each said (`sp_video::LentRoom::holds_three_planes`): the screen that shows a buffer
+    /// reads its picture so.
+    three: Arc<[AtomicBool]>,
+    /// The card's planes show a picture in three planes too (`sp_kms::Card::shows_three_planes`).
+    takes_three: bool,
     /// How many bytes each holds.
     len: usize,
     /// The card, for the pictures of its own H.264 decoder (rooms from [`DECODED`]).
@@ -155,7 +161,8 @@ impl VideoRooms {
         if let Some(slot) = number.checked_sub(DECODED) {
             return Some((self.card.chip_buffer(slot)?, self.card.chip_shown()));
         }
-        Some((*self.buffers.get(number)?, self.shelf.shown()))
+        let three = self.three.get(number)?.load(Ordering::Relaxed);
+        Some((self.buffers.get(number)?.in_three_planes(three), self.shelf.shown()))
     }
 
     /// Lets the card's framebuffers of decoders' pictures go that nothing keeps any longer:
@@ -262,7 +269,9 @@ impl sp_video::LentRoom for DecodedRoom {
     }
 }
 
-struct VideoRoom(sp_kms::Room);
+/// One of the card's buffers for a video's picture, and where it is said how the picture in
+/// each is laid out (`VideoRooms::three`).
+struct VideoRoom(sp_kms::Room, Arc<[AtomicBool]>);
 
 impl sp_video::LentRoom for VideoRoom {
     fn bytes(&self) -> &[u8] {
@@ -274,6 +283,11 @@ impl sp_video::LentRoom for VideoRoom {
     fn number(&self) -> usize {
         self.0.buffer().index()
     }
+    fn holds_three_planes(&mut self, three: bool) {
+        if let Some(said) = self.1.get(self.0.buffer().index()) {
+            said.store(three, Ordering::Relaxed);
+        }
+    }
 }
 
 impl sp_video::Lender for &'static VideoRooms {
@@ -282,6 +296,9 @@ impl sp_video::Lender for &'static VideoRooms {
     }
     fn take_back(&self, room: Box<dyn sp_video::LentRoom>) {
         self.shelf.give_back(room.number(), room);
+    }
+    fn takes_three_planes(&self) -> bool {
+        self.takes_three
     }
 }
 
@@ -334,17 +351,33 @@ impl Planes {
             Ok(rooms) => {
                 let len = rooms.first().map_or(0, |room| room.bytes().len());
                 let buffers = rooms.iter().map(sp_kms::Room::buffer).collect();
-                let boxed: Vec<Box<dyn sp_video::LentRoom>> =
-                    rooms.into_iter().map(|room| Box::new(VideoRoom(room)) as Box<dyn sp_video::LentRoom>).collect();
+                let three: Arc<[AtomicBool]> = rooms.iter().map(|_| AtomicBool::new(false)).collect();
+                let takes_three = self.card.shows_three_planes();
+                let boxed: Vec<Box<dyn sp_video::LentRoom>> = rooms
+                    .into_iter()
+                    .map(|room| Box::new(VideoRoom(room, three.clone())) as Box<dyn sp_video::LentRoom>)
+                    .collect();
                 applog::event(
                     "screens",
                     &format!(
                         "Videos' pictures are read into the display's own memory from now on: {VIDEO_ROOMS} buffers \
-                             for pictures of up to {w} x {h}, {} MB in all",
-                        (len * VIDEO_ROOMS) >> 20
+                             for pictures of up to {w} x {h}, {} MB in all; {}",
+                        (len * VIDEO_ROOMS) >> 20,
+                        if takes_three {
+                            "the display shows FFmpeg's own decoders' pictures as they are decoded (three planes)"
+                        } else {
+                            "the display takes pictures in two planes only (NV12)"
+                        }
                     ),
                 );
-                Some(VideoRooms { shelf: sp_kms::plan::Shelf::new(boxed), buffers, len, card: self.card.clone() })
+                Some(VideoRooms {
+                    shelf: sp_kms::plan::Shelf::new(boxed),
+                    buffers,
+                    three,
+                    takes_three,
+                    len,
+                    card: self.card.clone(),
+                })
             }
             Err(e) => {
                 applog::event(

@@ -7,12 +7,15 @@
 //! place of the colour pairs and the colours are right.
 //!
 //! ```text
-//! writeback_check VIDEO PICTURE OUT_FOLDER [--software]
+//! writeback_check VIDEO PICTURE OUT_FOLDER [--software | --three-planes]
 //! ```
 //!
 //! The picture comes from the computer's own H.264 decoder (a Raspberry Pi 4's), as the app
 //! shows it; with `--software` FFmpeg decodes it into a buffer of the card's, as the app reads
-//! FFmpeg's pictures. The writeback connector has a pipeline of its own: this checks the
+//! FFmpeg's pictures in two planes (NV12), and with `--three-planes` as it reads them in three
+//! (FFmpeg's own decoders' yuv420p, laid out as the crate's `Yuv420` framebuffer is): the two
+//! captures of one picture are then the same, byte for byte, if the controller reads both
+//! layouts alike. The writeback connector has a pipeline of its own: this checks the
 //! controller's composition of a plane set like the screen's, not the signal on HDMI. It takes
 //! the card, so it runs where nothing else draws on it.
 
@@ -109,6 +112,32 @@ mod linux {
         }
         fn offsets(&self) -> [u32; 4] {
             [0, self.2, 0, 0]
+        }
+    }
+
+    /// The same picture in three planes in one buffer of bytes: lines of `size.0`, then each
+    /// colour value's plane, half as wide and half as high (as `sp_kms`'s own is laid out).
+    struct Yuv420(DumbBuffer, (u32, u32));
+
+    impl PlanarBuffer for Yuv420 {
+        fn size(&self) -> (u32, u32) {
+            self.1
+        }
+        fn format(&self) -> DrmFourcc {
+            DrmFourcc::Yuv420
+        }
+        fn modifier(&self) -> Option<DrmModifier> {
+            None
+        }
+        fn pitches(&self) -> [u32; 4] {
+            [self.1.0, self.1.0.div_ceil(2), self.1.0.div_ceil(2), 0]
+        }
+        fn handles(&self) -> [Option<drm::buffer::Handle>; 4] {
+            [Some(self.0.handle()), Some(self.0.handle()), Some(self.0.handle()), None]
+        }
+        fn offsets(&self) -> [u32; 4] {
+            let (luma, colour) = (self.1.0 * self.1.1, self.1.0.div_ceil(2) * self.1.1.div_ceil(2));
+            [0, luma, luma + colour, 0]
         }
     }
 
@@ -225,8 +254,9 @@ mod linux {
         }
     }
 
-    /// Picture number `wanted` decoded by FFmpeg as NV12, in a buffer of the card's.
-    fn from_ffmpeg(dev: &Dev<'_>, path: &str, wanted: u64) -> io::Result<(u32, (u32, u32), Vec<u8>)> {
+    /// Picture number `wanted` decoded by FFmpeg as NV12 (or, `three`, as its decoder's own
+    /// three planes), in a buffer of the card's.
+    fn from_ffmpeg(dev: &Dev<'_>, path: &str, wanted: u64, three: bool) -> io::Result<(u32, (u32, u32), Vec<u8>)> {
         let probe = Command::new("ffprobe")
             .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height"])
             .args(["-of", "csv=p=0:s=x", path])
@@ -237,7 +267,7 @@ mod linux {
         let out = Command::new("ffmpeg")
             .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i", path])
             .args(["-vf", &format!("select=eq(n\\,{wanted})"), "-frames:v", "1"])
-            .args(["-pix_fmt", "nv12", "-f", "rawvideo", "pipe:1"])
+            .args(["-pix_fmt", if three { "yuv420p" } else { "nv12" }, "-f", "rawvideo", "pipe:1"])
             .output()?;
         let len = (w * h * 3 / 2) as usize;
         if out.stdout.len() != len {
@@ -246,24 +276,29 @@ mod linux {
         let mut buffer = dev.create_dumb_buffer((w, h + h.div_ceil(2)), DrmFourcc::R8, 8)?;
         let pitch = buffer.pitch() as usize;
         let mut map = dev.map_dumb_buffer(&mut buffer)?;
-        for (row, line) in out.stdout.chunks_exact(w as usize).enumerate() {
-            map[row * pitch..row * pitch + w as usize].copy_from_slice(line);
-        }
-        drop(map);
         if pitch != w as usize {
             return Err(other(format!("the card's lines are {pitch} bytes for {w}")));
         }
-        let fb = dev.add_planar_framebuffer(&Nv12(buffer, (w, h), w * h), FbCmd2Flags::empty())?;
+        // (FFmpeg's bytes as they come, as the app reads them into the card's memory.)
+        map[..len].copy_from_slice(&out.stdout);
+        drop(map);
+        let fb = if three {
+            dev.add_planar_framebuffer(&Yuv420(buffer, (w, h)), FbCmd2Flags::empty())?
+        } else {
+            dev.add_planar_framebuffer(&Nv12(buffer, (w, h), w * h), FbCmd2Flags::empty())?
+        };
         Ok((fb.into(), (w, h), out.stdout))
     }
 
     pub(super) fn run() -> io::Result<()> {
         let mut args = std::env::args().skip(1);
-        let usage = "usage: writeback_check VIDEO PICTURE OUT_FOLDER [--software]";
+        let usage = "usage: writeback_check VIDEO PICTURE OUT_FOLDER [--software | --three-planes]";
         let path = args.next().ok_or_else(|| other(usage))?;
         let wanted: u64 = args.next().and_then(|n| n.parse().ok()).ok_or_else(|| other(usage))?;
         let out = args.next().ok_or_else(|| other(usage))?;
-        let software = args.next().as_deref() == Some("--software");
+        let road = args.next();
+        let three = road.as_deref() == Some("--three-planes");
+        let software = three || road.as_deref() == Some("--software");
         let card = Card::open()?;
         let dev = Dev(card.as_fd());
         // (DRM_CLIENT_CAP_WRITEBACK_CONNECTORS: the writeback connector is listed from now on.)
@@ -301,7 +336,8 @@ mod linux {
         for handle in dev.plane_handles()? {
             let info = dev.get_plane(handle)?;
             let fits = resources.filter_crtcs(info.possible_crtcs()).contains(&crtc);
-            if fits && info.crtc().is_none() && info.formats().contains(&(DrmFourcc::Nv12 as u32)) {
+            let wanted = if three { DrmFourcc::Yuv420 } else { DrmFourcc::Nv12 };
+            if fits && info.crtc().is_none() && info.formats().contains(&(wanted as u32)) {
                 plane = Some((handle, properties(&dev, handle)?));
                 break;
             }
@@ -309,15 +345,22 @@ mod linux {
         let (plane, plane_named) = plane.ok_or_else(|| other("no free plane takes NV12 on the writeback pipeline"))?;
 
         let (fb, size, shown, _kept) = if software {
-            let (fb, size, shown) = from_ffmpeg(&dev, &path, wanted)?;
+            let (fb, size, shown) = from_ffmpeg(&dev, &path, wanted, three)?;
             (fb, size, shown, None)
         } else {
             let (fb, size, shown, picture) = from_chip(&card, &path, wanted)?;
             (fb, size, shown, Some(picture))
         };
         std::fs::create_dir_all(&out)?;
-        let road = if software { "ffmpeg" } else { "chip" };
-        std::fs::write(Path::new(&out).join(format!("picture-{road}-{}x{}.nv12", size.0, size.1)), &shown)?;
+        let road = if three {
+            "three"
+        } else if software {
+            "ffmpeg"
+        } else {
+            "chip"
+        };
+        let layout = if three { "yuv420p" } else { "nv12" };
+        std::fs::write(Path::new(&out).join(format!("picture-{road}-{}x{}.{layout}", size.0, size.1)), &shown)?;
 
         let mut capture = dev.create_dumb_buffer((1920, 1080), DrmFourcc::Xrgb8888, 32)?;
         let capture_fb = dev.add_planar_framebuffer(&Whole(&capture), FbCmd2Flags::empty())?;
