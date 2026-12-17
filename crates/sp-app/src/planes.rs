@@ -108,6 +108,37 @@ pub(crate) fn announcement_onto_planes() -> bool {
     video_rooms().is_some() && ANNOUNCED_ROAD.load(Ordering::Relaxed)
 }
 
+/// Whether a screen or an output shows the Announcements layer at all, as the screens' thread
+/// last saw it; and whether the app has the layer's video open a second time, to lend its
+/// pictures the other way (`App::tick_announcement_relend`).
+static ANNOUNCED_SEEN: AtomicBool = AtomicBool::new(true);
+/// (Kept as the time until which it is so, in milliseconds since [`relend_clock`] began: the
+/// app says it again at each look, so it ends by itself when the layer's item goes.)
+static RELENDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn relend_clock() -> u64 {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+pub(crate) fn say_announcement_seen(seen: bool) {
+    ANNOUNCED_SEEN.store(seen, Ordering::Relaxed);
+}
+
+/// Whether a video on the Announcements layer is seen anywhere: one that is not is left to
+/// lend its pictures as it does.
+pub(crate) fn announcement_seen() -> bool {
+    ANNOUNCED_SEEN.load(Ordering::Relaxed)
+}
+
+pub(crate) fn say_relending(relending: bool) {
+    RELENDING.store(if relending { relend_clock() + 1000 } else { 0 }, Ordering::Relaxed);
+}
+
+pub(crate) fn relending() -> bool {
+    relend_clock() < RELENDING.load(Ordering::Relaxed)
+}
+
 /// Whether a video fitted so, starting now, is to be read into the card's memory: there is
 /// such memory, and a screen would show the video from it. A video no screen would show so
 /// (it would lie over a picture or a colour, or the screens are see-through or keyed) is

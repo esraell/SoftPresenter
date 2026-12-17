@@ -835,6 +835,11 @@ impl Output {
         let ids = ids.chain(self.ndi.iter().map(|(id, _)| *id)).chain(self.decklink.iter().map(|(id, _)| *id));
         let slides: Vec<bool> = ids.map(|id| self.look_of(id).slides).collect();
         let announced = all_alike(&slides) && self.may_stand_in(frame, false, &|look| look.announcements);
+        let seen = (self.targets.iter().map(|target| target.id))
+            .chain(self.ndi.iter().map(|(id, _)| *id))
+            .chain(self.decklink.iter().map(|(id, _)| *id))
+            .any(|id| self.look_of(id).announcements);
+        crate::planes::say_announcement_seen(seen);
         if crate::planes::say_announcement_road(announced) {
             let words = if announced {
                 "read into the display's own memory, and shown on each display's video plane"
@@ -941,7 +946,23 @@ impl Output {
     /// and showed the last one from the display's memory, and nothing else draws it.
     pub(super) fn video_stays_on_planes(&self) -> bool {
         let on_plane = |target: &Target| matches!(&target.onto, Onto::Planes(planes) if planes.video_on_plane);
-        !self.targets.is_empty() && self.targets.iter().all(on_plane) && self.ndi.is_empty() && self.decklink.is_empty()
+        let sent_out = !self.ndi.is_empty() || !self.decklink.is_empty();
+        !self.targets.is_empty() && self.targets.iter().all(on_plane) && (!sent_out || self.output_waits_for_pixels())
+    }
+
+    /// Whether a screen that began to go out over NDI or SDI a moment ago is painted with the
+    /// picture it found of the announcement's video that plays on the displays' video planes,
+    /// standing still (`waits_for_pixels`): the app opens that video again as pixels and has
+    /// the copy take over a few seconds on (`App::tick_announcement_relend`), and until then
+    /// none of its pictures is copied out of the display's memory for the output.
+    pub(super) fn is_sent_out(&self, id: Uuid) -> bool {
+        self.ndi.iter().any(|(sent, _)| *sent == id) || self.decklink.iter().any(|(sent, _)| *sent == id)
+    }
+
+    pub(super) fn output_waits_for_pixels(&self) -> bool {
+        let sent_out = !self.ndi.is_empty() || !self.decklink.is_empty();
+        let since = self.sent_added_at.map(|at| at.elapsed());
+        waits_for_pixels(self.behind.is_some(), sent_out, since, crate::planes::relending())
     }
 
     /// True when the video's next picture is about to be shown by every screen from the
@@ -973,6 +994,10 @@ impl Output {
     /// Sends the video's newest picture into its texture, if it went into none
     /// (`VideoRoom::take`): something is about to be painted with it.
     fn video_into_texture(&mut self) {
+        // (Not for an output that waits for the video's pixels: `output_waits_for_pixels`.)
+        if self.video_room.stale && self.video_picture.is_some() && self.output_waits_for_pixels() {
+            return;
+        }
         if !std::mem::take(&mut self.video_room.stale) {
             return;
         }
@@ -1579,6 +1604,21 @@ fn stays_on_plane(road: StaysRoad) -> bool {
     road.numbered && covers
 }
 
+/// How long a screen that began to go out over NDI or SDI waits for the app to open the
+/// announcement's video that plays on the displays' video planes a second time, as pixels:
+/// the app looks at least this often. Past it, with no second copy open (a paused video, one
+/// near its end that does not loop, one whose copies kept coming too late), the video's
+/// pictures are copied out of the display's memory for the output, as for any video behind
+/// the slide.
+const WAITS_FOR_PIXELS: Duration = Duration::from_millis(600);
+
+/// Only while an announcement's video stands in on the displays' planes (`standing_in`) and a
+/// screen goes out (`sent_out`): while the app has the video open a second time (`relending`),
+/// or the newest such screen began no longer ago than [`WAITS_FOR_PIXELS`].
+fn waits_for_pixels(standing_in: bool, sent_out: bool, since_added: Option<Duration>, relending: bool) -> bool {
+    standing_in && sent_out && (relending || since_added.is_some_and(|since| since < WAITS_FOR_PIXELS))
+}
+
 /// How a step of a fade between two slides over a video is shown on a display's planes
 /// (`Output::over_on_planes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2039,6 +2079,21 @@ mod tests {
         assert!(!stays_on_plane(StaysRoad { numbered: false, ..road }));
         assert!(left_on_plane_words(1).contains("on 1 screen for"));
         assert!(left_on_plane_words(2).contains("on 2 screens for"));
+    }
+
+    #[test]
+    fn a_new_output_waits_for_an_announcement_videos_pixels_while_it_is_opened_again() {
+        let just = Some(Duration::from_millis(400));
+        assert!(waits_for_pixels(true, true, just, false));
+        // No video standing in on the planes, or no screen sent out.
+        assert!(!waits_for_pixels(false, true, just, true));
+        assert!(!waits_for_pixels(true, false, just, true));
+        assert!(!waits_for_pixels(true, true, None, false));
+        // Later: only while the app has the video open a second time.
+        let later = Some(Duration::from_secs(4));
+        assert!(waits_for_pixels(true, true, later, true));
+        assert!(!waits_for_pixels(true, true, later, false));
+        assert!(!waits_for_pixels(true, true, Some(WAITS_FOR_PIXELS), false));
     }
 
     #[test]

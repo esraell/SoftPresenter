@@ -77,6 +77,7 @@ impl Output {
                     Ok(output) => {
                         let entry = Entry::Started(output.watch());
                         self.decklink.push((id, output));
+                        self.sent_added_at = Some(std::time::Instant::now());
                         Some(entry)
                     }
                     Err(why) => Some(Entry::Refused(why)),

@@ -2783,6 +2783,25 @@ fn lend_announced() -> sp_video::Lend {
     lend_announced_where(onto_planes, lend_over())
 }
 
+/// Whether a screen or an output shows the Announcements layer at all (always, where there are
+/// no display planes: nothing changes how a video lends its pictures there).
+fn announced_seen() -> bool {
+    #[cfg(target_os = "linux")]
+    let seen = planes::announcement_seen();
+    #[cfg(not(target_os = "linux"))]
+    let seen = true;
+    seen
+}
+
+/// Tells the screens' thread whether the Announcements layer's video is open a second time to
+/// lend its pictures the other way: an output that began meanwhile waits for it.
+fn say_relending(relending: bool) {
+    #[cfg(target_os = "linux")]
+    planes::say_relending(relending);
+    #[cfg(not(target_os = "linux"))]
+    let _ = relending;
+}
+
 /// [`lend_announced`], for whether the screens would show the video on their displays' video
 /// planes, and how a video above the slide lends its pictures otherwise.
 fn lend_announced_where(onto_planes: bool, over: sp_video::Lend) -> sp_video::Lend {

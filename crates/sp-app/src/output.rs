@@ -3035,6 +3035,8 @@ struct Output {
     /// (`Output::told_show`): the layer's slide shows its still until then, and none of its
     /// pictures is taken for that slide.
     stand_in_waits: bool,
+    /// When a screen last began to go out over NDI or SDI (`Output::output_waits_for_pixels`).
+    sent_added_at: Option<Instant>,
     fonts: Fonts,
     frame: Frame,
     targets: Vec<Target>,
@@ -3983,6 +3985,7 @@ impl Output {
             left: Vec::new(),
             behind: None,
             stand_in_waits: false,
+            sent_added_at: None,
             fonts: Fonts::new(),
             frame: Frame {
                 media: None,
@@ -5375,6 +5378,7 @@ impl Output {
                 Ok(ndi) => {
                     let entry = NdiEntry::Started(ndi.name().to_owned(), rate, ndi.watch());
                     self.ndi.push((id, ndi));
+                    self.sent_added_at = Some(Instant::now());
                     entry
                 }
                 Err(reason) => NdiEntry::Refused(reason),
@@ -5465,7 +5469,15 @@ impl Output {
         // this screen shows under the props and the message is that video on the layer's
         // black, which is the video behind no slide, drawn with the layer's theme.
         if let Some(shown) = self.stands_in(frame) {
-            let media = self.video_picture.clone().or_else(|| frame.media.clone());
+            // (A screen that began to go out over NDI or SDI while the video plays on the
+            // displays' planes shows the layer's black until the video's pixels come: the
+            // picture there is of that video is kept on the GPU, and painting with it held
+            // the screens 1 s on a Raspberry Pi 4. See `Output::output_waits_for_pixels`.)
+            #[cfg(target_os = "linux")]
+            let waits = self.output_waits_for_pixels() && self.is_sent_out(id);
+            #[cfg(not(target_os = "linux"))]
+            let waits = false;
+            let media = self.video_picture.clone().or_else(|| frame.media.clone()).filter(|_| !waits);
             return (media, None, over, shown.theme.clone(), None);
         }
         // The slide as far as its builds have got, with its linked text filled in; in the
