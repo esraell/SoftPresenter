@@ -11171,9 +11171,30 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let login = serde_json::json!({ "password": PASSWORD }).to_string();
     let signed = page.http("POST", "/api/login", &[("Origin", &origin), ("Content-Type", "application/json")], &login);
     assert_eq!(signed.status, 200, "{}", signed.body);
-    let mut admin = page.socket(&token_of(&signed));
+    let admin_token = token_of(&signed);
+    let mut admin = page.socket(&admin_token);
     page.send(&mut admin, serde_json::json!({"type": "hello"}));
     assert_eq!(page.receive_type(&mut admin, "snapshot")["you"]["role"], "control");
+    // A picture sent from a page as the page sends one: asked about first, then sent.
+    let picture = run.file("Sent.png");
+    write_png(&picture, [200, 40, 40]);
+    let bytes = std::fs::read(&picture).expect("the picture");
+    let size = bytes.len().to_string();
+    let send_picture = |token: &str, name: &str| {
+        let cookie = format!("{}={token}", remote::COOKIE);
+        let headers = [
+            ("Origin", origin.as_str()),
+            ("Cookie", cookie.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-SP-Name", name),
+        ];
+        let mut asking = headers.to_vec();
+        asking.push(("X-SP-Size", size.as_str()));
+        let asked = page.post_bytes("/api/media/upload?check", &asking, &bytes[..bytes.len().min(64)]);
+        (asked, page.post_bytes("/api/media/upload", &headers, &bytes))
+    };
+    let uploads = room_run.data.join("Media").join("Uploads");
+    let being_written = || std::fs::read_dir(room_run.data.join(".uploading")).map_or(0, Iterator::count);
 
     // The main attached once, and followed.
     let opened = boxed.ok(&["remote", "pair", "--main"]).data;
@@ -11211,6 +11232,24 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     assert_eq!(read["data"]["room"]["connected"], true, "{read}");
     assert_eq!(page.command(&mut phone, 21, &["room", "main", "disconnect"])["ok"], false);
     assert!(followed(&boxed, "Sweet the rain's new fall"), "{}", at_box(&boxed));
+    // Nor does it send a picture to the media bin: refused in the same words, asked first or
+    // sent, before any of it is kept.
+    let (asked, sent) = send_picture(&phone_token, "Phone.png");
+    for answer in [&asked, &sent] {
+        assert_eq!(answer.status, 423, "{}", answer.body);
+        let said: Value = serde_json::from_str(&answer.body).expect("JSON");
+        assert_eq!(said["text"], IN_CONTROL, "{said}");
+        assert_eq!(said["data"]["main_in_control"], true, "{said}");
+    }
+    assert!(!uploads.join("Phone.png").exists(), "the phone's picture was kept");
+    assert_eq!(being_written(), 0, "something of it was left");
+    assert!(!boxed.ok(&["media"]).data.to_string().contains("Phone.png"));
+    // The admin's is taken, and is preparing: the main's picture stays.
+    let (asked, sent) = send_picture(&admin_token, "Admin.png");
+    assert_eq!((asked.status, sent.status), (200, 200), "{} {}", asked.body, sent.body);
+    assert!(uploads.join("Admin.png").is_file());
+    assert!(followed(&boxed, "Sweet the rain's new fall"), "the admin's picture took the screens: {}", at_box(&boxed));
+    boxed.ok(&["media", "delete", "Admin.png", "--yes"]);
 
     // Rule 3: the admin's page acts while the main is connected: the room's own show is on the
     // screens; the main's next change takes them again.
@@ -11387,6 +11426,11 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let taken = page.command(&mut phone, 50, &["go", "Sample song", "1"]);
     assert_eq!(taken["ok"], true, "{taken}");
     wait_until(&run, "the phone running the room", Duration::from_secs(20), || at_box(&boxed)["following"] == false);
+    // Its pictures are taken again.
+    let (asked, sent) = send_picture(&phone_token, "Phone.png");
+    assert_eq!((asked.status, sent.status), (200, 200), "{} {}", asked.body, sent.body);
+    assert!(uploads.join("Phone.png").is_file());
+    boxed.ok(&["media", "delete", "Phone.png", "--yes"]);
     // It doesn't take the room back by itself, even started again.
     main.quit().assert_clean(&run);
     let main = run.start(&[]);

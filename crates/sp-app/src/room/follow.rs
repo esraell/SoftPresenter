@@ -311,6 +311,15 @@ pub fn refused_while_main_drives(asker: Asker, args: &[String], main_connected: 
     asker == Asker::Phone && main_connected && opens_the_gate(args)
 }
 
+/// Whether a file a page sends to the media bin (`server::upload`) is refused because the main
+/// computer is in control: sending one is adding media, so it goes by the rule `media add` goes
+/// by ([`refused_while_main_drives`]): a room phone's is refused (owner, 16 Dec: while the main is
+/// in control the phone only watches), the admin's is taken. Once the main is gone or has let go,
+/// the phone's is taken again.
+pub fn upload_refused_while_main_drives(role: Role, main_connected: bool) -> bool {
+    refused_while_main_drives(Asker::of(Some(role)), &["media".to_owned(), "add".to_owned()], main_connected)
+}
+
 /// Whether a command carried out at a box that follows a main puts the box's own show back on its
 /// screens: one that changes the show, once the main isn't connected; and while it is, an
 /// admin's that changed what the box's own show puts on the screens (`own_show_changed`), or one
@@ -657,6 +666,26 @@ mod tests {
         assert_eq!(Asker::of(Some(Role::Room)), Asker::Phone);
         assert_eq!(Asker::of(Some(Role::Buttons)), Asker::Phone);
         assert_eq!(Asker::of(Some(Role::Main)), Asker::Phone);
+    }
+
+    /// A file sent to the media bin from a page: a room phone's is refused while the main is in
+    /// control, as its `media add` would be; the admin's never is; with the main gone, nobody's.
+    #[test]
+    fn a_room_phone_sends_no_files_while_the_main_is_in_control() {
+        assert!(upload_refused_while_main_drives(Role::Room, true));
+        assert!(!upload_refused_while_main_drives(Role::Room, false), "the main gone or let go");
+        assert!(!upload_refused_while_main_drives(Role::Control, true), "the admin's page");
+        assert!(!upload_refused_while_main_drives(Role::Control, false));
+        // The same answer as the rule for the phone's command that adds media.
+        for connected in [true, false] {
+            for role in [Role::Room, Role::Buttons, Role::Control, Role::Main] {
+                assert_eq!(
+                    upload_refused_while_main_drives(role, connected),
+                    refused_while_main_drives(Asker::of(Some(role)), &words("media add a.png"), connected),
+                    "{role:?} {connected}"
+                );
+            }
+        }
     }
 
     /// The command being carried out: over the box's own socket (`sp`, or an AI assistant set up

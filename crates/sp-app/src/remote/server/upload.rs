@@ -4,7 +4,11 @@
 //! app's language, and comes before anything is written wherever it can:
 //! 1. What every POST goes through: the `Host` ([`gate`]), and an `Origin` of this server's own.
 //! 2. A device that runs the show: one signed in with the password (Control) or the room's phone
-//!    (Room). A program paired for buttons is refused; a main desk's token is no device here.
+//!    (Room). A program paired for buttons is refused; a main desk's token is no device here. At
+//!    a box whose main computer is in control, the room's phone only watches: its file is refused
+//!    in the words its commands get, with `main_in_control: true`
+//!    ([`crate::room::follow::upload_refused_while_main_drives`]), asked again once the file has
+//!    come, before it is kept (one cut short that way leaves nothing behind, as below).
 //! 3. `Content-Type: application/octet-stream` (which no page of another site can send without
 //!    asking first, and is never let), the file's name in `X-SP-Name` (percent-encoded UTF-8),
 //!    and its size in `Content-Length`.
@@ -314,6 +318,16 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
             shared.said(|| t("remote.upload.role", "This device can't add pictures and videos.").to_owned()),
         );
     }
+    let main_holds = || {
+        let connected = shared.follow.lock().is_ok_and(|follow| follow.connected);
+        crate::room::follow::upload_refused_while_main_drives(role, connected).then(|| {
+            let refused = shared.said(crate::room::follow::refused_main_in_control);
+            json(StatusCode::LOCKED, host, serde_json::to_value(&refused).unwrap_or_default())
+        })
+    };
+    if let Some(refused) = main_holds() {
+        return refused;
+    }
     if !is_octets(&parts) {
         return no(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Send the file as application/octet-stream.".to_owned());
     }
@@ -498,6 +512,10 @@ async fn answer_to(shared: Arc<Shared>, request: Request) -> Response<Body> {
                 t("remote.upload.signed_out", "Sign in again to add pictures and videos from here.").to_owned()
             }),
         );
+    }
+    // The main computer came in while it came: the phone only watches now, and the file goes.
+    if let Some(refused) = main_holds() {
+        return refused;
     }
     // Into the Media folder, under its own name made safe; one with the same contents already
     // there is used as it is (and this copy goes with the leftover).

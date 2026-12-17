@@ -479,7 +479,8 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   show is refused with "The main computer is in control of this room." (in the app's language),
   the screens' looks (`version use`, `version off`), `identify`, `stage` and themes among them,
   with `"main_in_control": true` in the reply's `data`; reading stays open (`status`'s `room`
-  part has `connected`). The room phone's page leaves the room then without clearing
+  part has `connected`), and its pictures and videos sent to the media bin are refused the same
+  way ([below](#pictures-and-videos-from-a-page)). The room phone's page leaves the room then without clearing
   (`/api/logout`), and says the main computer keeps the screens. A page signed in with the password, `sp` at the box and an AI assistant set up there are the room's
   admin and always act: a command of theirs that changes what the box's own show puts on the
   screens, or one that puts something on them or takes it off (a slide, `clear`, media, a
@@ -1082,7 +1083,10 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 
 `POST /api/media/upload` puts one picture or video in the media bin, as a file dropped on the
 window does. Any computer with Remote Control on takes them, a room's box as any other; only a
-page signed in with the password (Control) or the room's phone (Room) may send one.
+page signed in with the password (Control) or the room's phone (Room) may send one. While a
+main computer is in control of a room's box, its phone only watches, so its files are refused
+(`423`) before any of it is kept, and asked again once a file has come; once the main has gone
+or let go, they are taken as before.
 
     POST /api/media/upload
     Origin: https://<host>
@@ -1124,6 +1128,7 @@ Answers, each `{"ok", "text"}` in the app's language, as a command's reply:
 | `411` | No size, or an empty file |
 | `415` | Not `application/octet-stream`, not a picture's or video's name, or not what its name says |
 | `422` | The app couldn't add it (it is taken away) |
+| `423` | The room's phone, while the box's main computer is in control: "The main computer is in control of this room.", with `"main_in_control": true` in `data` |
 | `429` | Two files are coming from other devices |
 | `503` | No library folder on this computer |
 | `507` | Less than 2 GB would be left free (or the free space can't be read), or it couldn't be written |

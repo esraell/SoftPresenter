@@ -1669,7 +1669,7 @@ At the box, `status` gains `room` once a main computer has connected: `following
 `connected`, `let_go`, `main_off`, `main`, `epoch`, `applied_seq`, `state_hash` and `words`.
 While the main is connected it is in control: what the room phone sends that changes the show is
 refused with "The main computer is in control of this room.", looks, themes, stage and identify
-among it (the reply's `data` has `main_in_control: true`; the phone's Leave This Room then leaves
+among it, and so are the pictures and videos it sends to the media bin (the reply's `data` has `main_in_control: true`; the phone's Leave This Room then leaves
 without clearing, and the main keeps the screens). The room's admin, `sp` at the box, an AI assistant set up there (`sp mcp`, within Settings › AI assistants' own rules) or a page signed in with the password, always acts:
 a command that changes what the box's own show puts on the screens, or one that puts something
 on them or takes it off (`go`, `next`, `clear`, `media show`, `message show`, `prop show`,

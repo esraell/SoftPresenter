@@ -3400,7 +3400,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Room box attached to a main computer (`sp room attach`) follows it whenever both are on, and
   stays attached until the main is forgotten at the box. While the main is connected, the room
   phone only watches: what it sends that changes the show, looks, themes, stage and identify
-  among it, is refused with "The main computer is in control of this room." The room's admin
+  among it, and pictures or videos for the media bin, is refused with "The main computer is in control of this room." The room's admin
   (`sp` at the box, an AI assistant set up there, or a page signed in with its password) always acts: what it puts on the
   screens or takes off them (a slide, Clear, media, a message, a prop, a timer started, the
   video played or paused, the main theme or a look chosen) shows the box's own show until the main's next
