@@ -13034,8 +13034,11 @@ impl App {
             running.ndi_checked = None;
         }
         // Whether NDI is installed, looked at again every few seconds (a few file checks), so
-        // installing it while the app runs is noticed.
-        if running.ndi_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(3)) {
+        // installing it while the app runs is noticed; soon while a runtime's check is being
+        // found out (on a Mac every runtime's signature is), so NDI found at the start is not late.
+        let again =
+            if ndi_download::trust::finding_out() { Duration::from_millis(250) } else { Duration::from_secs(3) };
+        if running.ndi_checked.is_none_or(|at| at.elapsed() >= again) {
             let found = sp_ndi::installed();
             if running.ndi_checked.is_none() || found != running.home_state.ndi_available {
                 applog::event("ndi", if found { "the NDI runtime was found" } else { "the NDI runtime was not found" });
@@ -18069,12 +18072,13 @@ fn main() -> ExitCode {
     // download a quit left part of the way through is deleted.
     // (Not on Windows, where NDI's own installer puts NDI in its own place: nothing of the
     // app's is ever in that folder there, so nothing is looked for in it.)
-    if !ndi_download::way().installer()
-        && let Some(folder) = ndi_download::folder()
-    {
-        ndi_download::settle(&folder);
-        sp_ndi::set_own_folder(folder);
-        // What is in that folder is checked each time before it is used (`trust`).
+    if !ndi_download::way().installer() {
+        if let Some(folder) = ndi_download::folder() {
+            ndi_download::settle(&folder);
+            sp_ndi::set_own_folder(folder);
+        }
+        // What is in that folder is checked each time before it is used, and on a Mac every NDI
+        // runtime, wherever it is, must carry NDI's own signature (`trust`).
         sp_ndi::set_own_check(Box::new(ndi_download::trust::check));
     }
     // Picture objects on slides are read from the app's Images folder.

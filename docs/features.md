@@ -3008,7 +3008,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     or can't be opened, is passed over: the computer's own NDI is used if it has one, else NDI
     "isn't installed"; the log says why, and Install NDI puts a good one in its place. The
     answer is kept only while the file is the very same one, unchanged, as the system tells it
-    (its inode and change time), and is found on a thread of its own, never the window's.
+    (its inode and change time), and is found on a thread of its own, never the window's. On a
+    Mac every NDI runtime is held to NDI's signature, wherever it is: the one NDI's runtime
+    installer puts in `/usr/local/lib`, the one inside NDI Tools' apps, and one in a folder
+    `NDI_RUNTIME_DIR_V6` names. SoftPresenter is signed with library validation off (NDI's
+    runtime is signed by NDI's team, not ours), so a library without NDI's signature, wherever
+    another program put it, is never opened: the next place is tried and the log says why. The
+    app's own NDI is tried first there.
   NDI screens that found no NDI start at once after an install, without a restart.
 - **DeckLink outputs** (SoftPresenter for Blackmagic Design DeckLink). With Blackmagic's driver,
   Desktop Video 16.0 or later, installed, each output the card offers is a choice for any

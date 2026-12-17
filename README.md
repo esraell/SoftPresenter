@@ -249,7 +249,7 @@ Two things are optional:
   accept NDI's licence: into SoftPresenter's own folder on a Mac and Linux, with no password;
   through NDI's own installer on Windows. On macOS 11 and 12, where NDI 6 doesn't run,
   SoftPresenter fetches NDI 5.6.1 by itself the first time NDI is needed. An NDI already on the
-  computer (NDI Tools) is used as it is.
+  computer (NDI Tools) is used as it is; on a Mac, only one that carries NDI's own signature.
 - **Desktop Video** 16.0 or later (free, from Blackmagic Design) to play a screen out of a
   DeckLink card, on a Mac or Linux. The Windows version has no DeckLink outputs yet. Without
   Desktop Video there are no DeckLink outputs to choose.

@@ -1,5 +1,8 @@
 //! Whether the NDI in the app's own folder is still the one the app put there, asked each time
-//! before it counts as installed or is opened.
+//! before it counts as installed or is opened; and on a Mac, of every NDI runtime the app would
+//! open, wherever it is (a folder `NDI_RUNTIME_DIR_V6` names, `/usr/local/lib`, NDI Tools' apps),
+//! whether it carries NDI's own signature. SoftPresenter is signed there with library validation
+//! off, as NDI's runtime is signed by NDI's team, so macOS would load any library into it.
 //!
 //! That folder is in the user's data, often in Documents, which other programs can write to and
 //! which a syncing service may bring in from another computer. A library there is code the app
@@ -107,8 +110,14 @@ fn verify(runtime: &Path) -> Result<(), String> {
     }
 }
 
-/// The check sp-ndi asks before a runtime in the app's own folder counts or is opened: yes, no,
-/// or, when it may not wait and nothing is known of this file yet, not known (a thread of its
+/// Whether a check is being found out on a thread of its own now: the window then looks for NDI
+/// again soon, not in its usual few seconds, so NDI found at the start isn't late.
+pub fn finding_out() -> bool {
+    known().lock().is_ok_and(|known| !known.asking.is_empty())
+}
+
+/// The check sp-ndi asks before a runtime in the app's own folder (on a Mac, any runtime) counts
+/// or is opened: yes, no, or, when it may not wait and nothing is known of this file yet, not known (a thread of its
 /// own then finds out).
 pub fn check(runtime: &Path, may_wait: bool) -> Option<bool> {
     check_with(runtime, may_wait, verify)
@@ -132,7 +141,7 @@ fn check_with(runtime: &Path, may_wait: bool, verify: fn(&Path) -> Result<(), St
     let find_out = move || {
         let found = verify(&path);
         if let Err(why) = &found {
-            crate::applog::problem("ndi", &format!("the NDI in SoftPresenter's own folder is not used: {why}"));
+            crate::applog::problem("ndi", &format!("the NDI at {} is not used: {why}", path.display()));
         }
         if let Ok(mut known) = known().lock() {
             known.asking.remove(&path);
