@@ -2297,14 +2297,34 @@ fn a_refused_video_command_says_why_at_once_and_leaves_nothing_for_the_next() {
         assert!(began.elapsed() < Duration::from_secs(30), "length never arrived{}", run.context());
         std::thread::sleep(Duration::from_millis(50));
     }
-    copy.ok(&["video", "seek", "0"]);
+    // The start point goes where the paused video stands, so End Here is at the start point. (A
+    // seek to 0 may stand on the first picture's own time, 0.027 s into this file, not on 0.)
+    let began = Instant::now();
+    let mut last = None;
+    let mut same = 0;
+    loop {
+        let status = copy.ok(&["video", "status"]).data;
+        let position = status["position"].as_f64();
+        same = if status["playing"] == false && position.is_some() && position == last { same + 1 } else { 0 };
+        if same == 4 {
+            break;
+        }
+        last = position;
+        assert!(began.elapsed() < Duration::from_secs(30), "never stood still paused: {status}{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["video", "starts-at", "here"]);
     let began = Instant::now();
     loop {
         let status = copy.ok(&["video", "status"]).data;
-        if status["position"].as_f64() == Some(0.0) && status["playing"] == false {
+        if status["playing"] == false && status["position"].is_f64() && status["position"] == status["starts_at"] {
             break;
         }
-        assert!(began.elapsed() < Duration::from_secs(30), "never paused at its start: {status}{}", run.context());
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "never paused at its start point: {status}{}",
+            run.context()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 
