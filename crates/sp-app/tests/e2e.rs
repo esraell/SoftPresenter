@@ -11348,6 +11348,19 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     wait_until(&run, "the main back after the clear", Duration::from_secs(20), || {
         followed(&boxed, "Morning has broken")
     });
+    // So is the admin's audience switch: off, the room's screen is switched off at once; the
+    // main's next change takes the screens again, the box's own switch on again with them.
+    boxed.ok(&["audience", "off"]);
+    wait_until(&run, "the admin's audience off on the room's screen", Duration::from_secs(20), || {
+        at_box(&boxed)["following"] == false && room_tv(&boxed) == SWITCHED_OFF
+    });
+    main.ok(&["go", "Room Hymn", "2"]);
+    wait_until(&run, "the main back, the room's screen on", Duration::from_secs(20), || {
+        followed(&boxed, "Sweet the rain's new fall") && room_tv(&boxed) != SWITCHED_OFF
+    });
+    assert_eq!(boxed.status()["audience_on"], true, "{}", run.context());
+    main.ok(&["go", "Room Hymn", "1"]);
+    wait_until(&run, "the main on slide 1 again", Duration::from_secs(20), || followed(&boxed, "Morning has broken"));
     // A timer started, and the main theme chosen, are meant for the room too; making the timer, or
     // a theme, is preparing.
     boxed.ok(&["timer", "new", "Kids", "countdown", "5:00"]);
@@ -11557,7 +11570,9 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     main.ok(&["room", "detach", &address]);
     wait_until(&run, "the box forgetting the main", Duration::from_secs(20), || boxed.status()["room"].is_null());
     // Its own show back, the change the phone armed does what it was set to: it was held back,
-    // not lost.
+    // not lost. (Put up again at the box, so the time on it is counted from here, whatever ran
+    // while the admin's message was up.)
+    boxed.ok(&["go", "Sample song", "3"]);
     boxed.wait_for("the armed slide going on", Duration::from_secs(GOES_ON_AFTER + 20), |status| {
         status["live"]["slide"] == 4 && status["audience_on"] == false
     });
