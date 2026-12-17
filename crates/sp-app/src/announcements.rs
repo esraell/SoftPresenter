@@ -1090,6 +1090,12 @@ impl crate::App {
         // (One that took over part way plays to its end once: a copy at its start takes over
         // there, lending as it does.)
         let round = on.took_over && player.restarts_at_end();
+        // (Lent as the screens take them, nothing is owed: the next output that comes or goes
+        // has its own tries. Counted on, three copies let go as outputs went again left every
+        // later output with each picture copied out for as long as the video played.)
+        if wanted == on.lend && !round {
+            on.relend_tries = 0;
+        }
         let other_wanted = (wanted != on.lend || round) && seen;
         let mut sought = false;
         if let Some(relend) = on.relend.as_mut() {
