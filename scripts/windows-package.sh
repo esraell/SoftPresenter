@@ -117,9 +117,10 @@ To start
 
 "Windows protected your PC"
 ---------------------------
-SoftPresenter isn't signed yet, so the first time Windows may show a blue box saying
-"Windows protected your PC". Click "More info", then "Run anyway". Windows asks only once
-for each copy of the program.
+SoftPresenter's own builds are signed, so Windows names their publisher when it asks
+whether to run the program. A new program can still get a blue box saying "Windows
+protected your PC" the first time: click "More info", then "Run anyway". Windows asks
+only once for each copy. A copy built from source isn't signed, and gets that box.
 
 NDI (sending slides to other computers on the network)
 ------------------------------------------------------
