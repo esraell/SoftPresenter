@@ -2778,7 +2778,9 @@ fn box_picture(
         let began = Instant::now();
         let picture = match lending {
             sp_video::Lending::Rows(rows) => copied(rows),
-            sp_video::Lending::Planes(planes) if planes.room.is_some() && painter.paints_on_processor() => {
+            sp_video::Lending::Planes(planes)
+                if keeps_its_still(planes.room.is_some(), painter.paints_on_processor()) =>
+            {
                 left_as_still = true;
                 None
             }
@@ -3662,6 +3664,14 @@ struct SetAside {
     ndi_media: Option<String>,
     media_transition: sp_model::Transition,
     still: Option<Picture>,
+}
+
+/// Whether a picture lent as planes for a box on a slide is left out, the box keeping its
+/// still: it lies in the display's own memory (`in_display_memory`) and slides are painted on
+/// the processor (`processor`), whose painter can't draw from there. Planes in ordinary memory,
+/// and any planes where the GPU paints the slides, are turned into a picture as always.
+fn keeps_its_still(in_display_memory: bool, processor: bool) -> bool {
+    in_display_memory && processor
 }
 
 impl SetAside {
@@ -10710,6 +10720,14 @@ mod tests {
     }
 
     /// A frame with this slide on it, for the tests of what is taken off.
+    #[test]
+    fn a_box_keeps_its_still_only_for_planes_in_display_memory_under_a_processor_painter() {
+        assert!(keeps_its_still(true, true));
+        assert!(!keeps_its_still(true, false));
+        assert!(!keeps_its_still(false, true));
+        assert!(!keeps_its_still(false, false));
+    }
+
     /// What a frame holds behind its slide is set aside whole for a video that stands in for
     /// it, and comes back as it was.
     #[test]

@@ -798,10 +798,8 @@ impl Output {
         // some screens show slides and some do not, a slide going on screen takes the layer off
         // the first and leaves it on the others: the video would then be painted for those, from
         // pictures in the display's memory, which is slow. It is asked as pixels there.)
-        let slides = |target: &Target| self.look_of(target.id).slides;
-        let alike =
-            self.targets.first().is_none_or(|first| self.targets.iter().all(|other| slides(other) == slides(first)));
-        let announced = alike && self.may_stand_in(frame, &|look| look.announcements);
+        let slides: Vec<bool> = self.targets.iter().map(|target| self.look_of(target.id).slides).collect();
+        let announced = all_alike(&slides) && self.may_stand_in(frame, &|look| look.announcements);
         if crate::planes::say_announcement_road(announced) {
             let words = if announced {
                 "read into the display's own memory, and shown on each display's video plane"
@@ -1488,6 +1486,14 @@ struct StandInRoad {
     screens: Vec<StandInScreen>,
 }
 
+/// True when every screen says the same of showing slides (`slides`, one per screen): all show
+/// them or none does. Only then does a slide going on screen take the Announcements layer off
+/// all the screens or off none, so a video opened for the displays' video planes is never left
+/// to be painted for some.
+fn all_alike(slides: &[bool]) -> bool {
+    slides.windows(2).all(|pair| pair[0] == pair[1])
+}
+
 /// Whether a video that plays alone on the Announcements layer, filling the screen on black,
 /// stands in for what the frame holds behind its slide (`Output::told_show`), so it is shown on
 /// each display's video plane and not painted in the layer's slide.
@@ -1738,6 +1744,18 @@ impl Refused {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_announcement_video_is_asked_for_the_planes_only_where_all_screens_show_slides_or_none_does() {
+        assert!(all_alike(&[]));
+        assert!(all_alike(&[true]));
+        assert!(all_alike(&[true, true, true]));
+        assert!(all_alike(&[false, false]));
+        // A lobby screen beside a slides screen: a slide going on screen would leave the video
+        // on one of them only.
+        assert!(!all_alike(&[true, false]));
+        assert!(!all_alike(&[false, false, true]));
+    }
 
     #[test]
     fn an_announcement_video_stands_in_only_where_every_screen_shows_it_alone() {
