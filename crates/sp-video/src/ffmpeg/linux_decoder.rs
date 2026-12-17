@@ -270,7 +270,8 @@ mod tests {
 
     fn node(name: &str, bus: &str, vendor: u32, device: u32, driver: &str) -> Node {
         Node {
-            path: Path::new("/dev/dri").join(name),
+            // Written whole, so the test reads the same on Windows, where `join` puts a `\` in.
+            path: PathBuf::from(format!("/dev/dri/{name}")),
             bus_id: bus.to_owned(),
             vendor,
             device,
