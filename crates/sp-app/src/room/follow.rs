@@ -705,6 +705,25 @@ impl crate::App {
         let following = following && self.room_following();
         let own_changed = own_before.is_some_and(|before| before != self.room_own_show());
         if !takes_the_screens(asker, args, following, main_connected, own_changed) {
+            // The gate open already (an admin's take, with the main connected then, set what the
+            // main sent aside), and the box's own show changed with the main gone: what the main
+            // sent is applied no more, so its state sent again as it comes back takes the
+            // screens, the connect steps with it. With nobody acting while it was gone (a blip),
+            // the admin's take stands.
+            if !following
+                && !main_connected
+                && opens_the_gate(args)
+                && !self.room_following()
+                && let Some(shared) = self.remote.shared()
+                && let Ok(mut follow) = shared.follow.lock()
+                && follow.applied.is_some()
+            {
+                follow.left();
+                crate::applog::event(
+                    "room",
+                    "The room's own show changed with the main computer gone: its picture takes the screens as it comes back.",
+                );
+            }
             return;
         }
         crate::applog::event(

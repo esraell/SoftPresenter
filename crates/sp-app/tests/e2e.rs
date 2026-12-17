@@ -11418,6 +11418,24 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     });
     assert_eq!(page.command(&mut admin, 37, &["stage", "on"])["ok"], true);
     wait_until(&run, "the admin's stage on", Duration::from_secs(20), || room_stage(&boxed) != SWITCHED_OFF);
+    // An admin's take, then the main gone and the phone running the room (the stage screens
+    // switched off): the main's state, sent again as it comes back, takes the screens, the connect
+    // steps with it.
+    boxed.ok(&["go", "Sample song", "1"]);
+    wait_until(&run, "the admin's take again", Duration::from_secs(20), || at_box(&boxed)["following"] == false);
+    main.ok(&["room", "release", &address]);
+    wait_until(&run, "the main let go after the admin's take", Duration::from_secs(20), || {
+        at_box(&boxed)["connected"] == false
+    });
+    assert_eq!(page.command(&mut phone, 43, &["stage", "off"])["ok"], true);
+    wait_until(&run, "the phone's stage off", Duration::from_secs(20), || room_stage(&boxed) == SWITCHED_OFF);
+    main.ok(&["room", "take", &address]);
+    wait_until(&run, "the main's picture back after the phone ran the room", Duration::from_secs(20), || {
+        followed(&boxed, "Sweet the rain's new fall")
+    });
+    wait_until(&run, "the stage screens on as the main came back", Duration::from_secs(20), || {
+        room_stage(&boxed) != SWITCHED_OFF
+    });
     // Preparing at the box changes nothing its own show puts on the screens: the main's picture
     // stays.
     let prepared = song_text(&[("Verse 1", "Evening comes to the town")]);
