@@ -206,8 +206,8 @@ It leaves `target/windows-package/SoftPresenter-Windows.zip`: `SoftPresenter.exe
 FFmpeg for Windows (`ffmpeg.exe`, `ffprobe.exe`), the sample backgrounds, the licences and a
 READ ME. The FFmpeg is the project's own build, downloaded from its release and checked against
 the SHA-256s the app expects (`SP_FFMPEG_LOCAL=1` builds it from source instead, but the app
-then fetches its own the first time it starts). The program isn't signed yet, so Windows asks the first time ("More info", then "Run
-anyway").
+then fetches its own the first time it starts). A package built this way isn't signed, so Windows asks the first
+time ("More info", then "Run anyway"); `scripts/windows-sign.sh` signs the project's own builds.
 
 **On Windows** (10 or 11, 64-bit), download `SoftPresenter-<version>-windows.zip` from the
 releases page and unzip it. Keep the `SoftPresenter-Windows` folder together, in Documents, say:
@@ -247,8 +247,9 @@ Two things are optional:
   camera in a slide. Without it, NDI screens say NDI isn't installed and everything else
   works. Install NDI, in Settings › Integrations, downloads it from NDI's own server once you
   accept NDI's licence: into SoftPresenter's own folder on a Mac and Linux, with no password;
-  through NDI's own installer on Windows. An NDI already on the computer (NDI Tools) is used
-  as it is.
+  through NDI's own installer on Windows. On macOS 11 and 12, where NDI 6 doesn't run,
+  SoftPresenter fetches NDI 5.6.1 by itself the first time NDI is needed. An NDI already on the
+  computer (NDI Tools) is used as it is.
 - **Desktop Video** 16.0 or later (free, from Blackmagic Design) to play a screen out of a
   DeckLink card, on a Mac or Linux. The Windows version has no DeckLink outputs yet. Without
   Desktop Video there are no DeckLink outputs to choose.
