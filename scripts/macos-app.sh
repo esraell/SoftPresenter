@@ -214,6 +214,9 @@ if [ -n "$universal" ]; then
         fi
     done
 fi
+# The app's identifier and version as the app's updater checks them in a new version (its
+# signature is checked once it is signed and notarized: scripts/macos-update-check.sh on the zip).
+scripts/macos-update-check.sh --unsigned "$app" "$version"
 if [ "$sign" = "-" ]; then
     echo "built $app, $kind, for macOS $macos and later (signed ad hoc)"
 else

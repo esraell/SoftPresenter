@@ -234,6 +234,26 @@ if [ -f "$record_file" ]; then
     printf '%s\n' "$record" >>"$signed"
 fi
 
+# A Windows package against the rules the app's updater applies to a new version
+# (scripts/windows-package-check.rs, built from the updater's own rules), with its FFmpeg the app's
+# own. Its signatures only Windows can check: windows-package.sh made it, and the signing step signs
+# SoftPresenter.exe.
+check_windows_package() {
+    rm -rf "$work/windows"
+    mkdir -p "$work/windows"
+    unzip -q "$1" -d "$work/windows" || return 1
+    [ -d "$work/windows/SoftPresenter-Windows" ] || { echo "error: $1 has no SoftPresenter-Windows folder" >&2; return 1; }
+    [ -x "$work/windows-package-check" ] ||
+        rustc --edition 2024 -O --crate-name windows_package_check "$here/windows-package-check.rs" \
+            -o "$work/windows-package-check" || return 1
+    "$work/windows-package-check" "$work/windows/SoftPresenter-Windows" "$version" || return 1
+    for program in ffmpeg ffprobe; do
+        want=$(sed -n "s/^pub const $(printf %s "$program" | tr a-z A-Z)_SHA256: &str = \"\([0-9a-f]*\)\";.*/\1/p" "$here/../crates/sp-app/src/ffmpeg_fetch.rs")
+        have=$(shasum -a 256 "$work/windows/SoftPresenter-Windows/$program.exe" | cut -d' ' -f1)
+        [ -n "$want" ] && [ "$have" = "$want" ] || { echo "error: $program.exe isn't the app's own FFmpeg" >&2; return 1; }
+    done
+}
+
 # Each file of the release, from DIR: its size and SHA-256.
 count=0
 : >"$work/listed"
@@ -251,6 +271,12 @@ for path in "$files"/*; do
     grep -q "^file=$platform " "$signed" && fail "two files for $platform"
     size=$(wc -c <"$path" | tr -d ' ')
     [ "$size" -gt 0 ] && [ "$size" -le "$most" ] || fail "$file is $size bytes; the app takes 1 to $most"
+    # The package as installed copies will check it before they put it in, so that the manifest
+    # never vouches for one they would all refuse.
+    case "$platform" in
+    mac) "$here/macos-update-check.sh" "$path" "$version" || fail "$file would be refused; nothing signed" ;;
+    windows) check_windows_package "$path" || fail "$file would be refused; nothing signed" ;;
+    esac
     sha=$(shasum -a 256 "$path" | cut -d' ' -f1)
     printf 'file=%s %s %s %s\n' "$platform" "$file" "$size" "$sha" >>"$signed"
     printf '%s\n' "$file" >>"$work/listed"

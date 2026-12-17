@@ -172,19 +172,6 @@ for file in SoftPresenter.exe ffmpeg.exe ffprobe.exe WebView2Loader.dll; do
     fi
 done
 
-# The program must say the version it was built as (its version resource, crates/sp-app/build.rs):
-# the app's updater reads it from a new version's program and refuses one that isn't the version
-# its release names, so a program left from an earlier build stops here.
-want=${SOFTPRESENTER_DEV_VERSION:-$version}
-if ! perl -e 'local $/; open(my $f, "<:raw", $ARGV[0]) or exit 2; my $d = <$f>;
-        my $w = sub { join("", map { "$_\0" } split(//, $_[0])) };
-        exit((index($d, $w->("ProductVersion")) >= 0 && index($d, $w->($ARGV[1]) . "\0\0") >= 0) ? 0 : 1)' \
-        "$folder/SoftPresenter.exe" "$want"; then
-    echo "error: SoftPresenter.exe doesn't say it is version $want (its version resource)" >&2
-    exit 1
-fi
-echo "SoftPresenter.exe says it is $want"
-
 # The FFmpeg beside the program must be the app's own, or the app never uses it (above).
 src=crates/sp-app/src/ffmpeg_fetch.rs
 ffmpeg_sha=$(sed -n 's/^pub const FFMPEG_SHA256: &str = "\([0-9a-f]*\)";.*/\1/p' "$src")
@@ -194,13 +181,22 @@ for pair in "ffmpeg.exe=$ffmpeg_sha" "ffprobe.exe=$ffprobe_sha"; do
     have=$(shasum -a 256 "$folder/$file" | cut -d' ' -f1)
     if [ -n "${pair#*=}" ] && [ "$have" = "${pair#*=}" ]; then
         echo "$file: the app's own FFmpeg (SHA-256 $have)"
-    elif [ "${SP_FFMPEG_LOCAL:-}" = 1 ]; then
+    elif [ "${SP_FFMPEG_LOCAL:-}" = 1 ] && [ -z "${SOFTPRESENTER_RELEASE_VERSION:-}" ]; then
         echo "warning: $file was built here (SP_FFMPEG_LOCAL=1), with SHA-256 $have, not the app's own (${pair#*=}). SoftPresenter won't use it: at its first start on each computer it downloads its own (23 MB, over the internet)." >&2
     else
+        # (A release's updater refuses an FFmpeg that is neither the app's own nor signed.)
         echo "error: $file in the package has SHA-256 $have; the app expects ${pair#*=} ($src)" >&2
         exit 1
     fi
 done
+
+# Every file against the rules the app's updater applies to a new version before it puts it in
+# (crates/sp-app/src/updates/install/rules.rs, compiled into the check from there), and the
+# program must say the version it was built as (its version resource, crates/sp-app/build.rs),
+# which the updater reads: a package installed copies would refuse stops here.
+want=${SOFTPRESENTER_DEV_VERSION:-$version}
+rustc --edition 2024 -O --crate-name windows_package_check scripts/windows-package-check.rs -o "$root/windows-package-check"
+"$root/windows-package-check" "$folder" "$want"
 
 (cd "$root" && zip -qr -X SoftPresenter-Windows.zip SoftPresenter-Windows)
 echo "built $root/SoftPresenter-Windows.zip: $(du -h "$root/SoftPresenter-Windows.zip" | cut -f1)"
