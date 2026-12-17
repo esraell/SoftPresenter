@@ -11,7 +11,11 @@
 //! STEP: `serial` (open, play, close), `beside` (the same beside one that plays on), `stood`
 //! (beside one that plays on: open, stand still 3 s, play 0.3 s, close, open at once),
 //! `kept` (as `beside`, the closed decoder's last picture held on), `race` (beside one that
-//! plays on: one closes on another thread as the next opens), `three` (three at once).
+//! plays on: one closes on another thread as the next opens), `three` (three at once),
+//! `again` (beside one that plays on: one decoder played, then made ready again for another
+//! place in the video and played from there, its last picture held meanwhile, TIMES times
+//! over, never closed between), `againend` (the same, its stream ended and its last picture
+//! taken before each time).
 //! It takes the card: the app must not be running.
 
 #[cfg(not(target_os = "linux"))]
@@ -152,6 +156,57 @@ mod linux {
             Ok(())
         }
 
+        /// The same decoder goes on from another place in the video: FFmpeg is started there,
+        /// and the decoder made ready again (after its stream was ended and its pictures
+        /// taken to the last, with `ended`). Its last picture stays held.
+        fn again(&mut self, path: &str, from: f64, ended: bool) -> io::Result<()> {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            if ended {
+                // (What FFmpeg gave before it was stopped is fed, then the end told.)
+                let began = Instant::now();
+                self.feed()?;
+                self.decoder.finish()?;
+                let had = self.pictures;
+                while !self.decoder.ended() {
+                    match self.decoder.picture()? {
+                        Some(picture) => {
+                            self.pictures += 1;
+                            self.last = Some(picture);
+                        }
+                        None if began.elapsed() > Duration::from_secs(5) => {
+                            return Err(io::Error::other(format!(
+                                "{}: its stream's END did not come in 5 s ({} pictures came after it was told)",
+                                self.name,
+                                self.pictures - had
+                            )));
+                        }
+                        None => self.decoder.wait(Duration::from_millis(4))?,
+                    }
+                }
+                println!("  {}: its stream ended in {:.1} ms", self.name, ms(began));
+            }
+            let mut child = Command::new("ffmpeg")
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1"])
+                .args(["-ss", &format!("{from:.3}"), "-i", path, "-map", "0:v:0", "-an", "-c:v", "copy"])
+                .args(["-bsf:v", "h264_mp4toannexb,h264_metadata=aud=insert", "-f", "h264", "pipe:1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let out = child.stdout.take().ok_or_else(|| io::Error::other("no pipe"))?;
+            let (send, units) = sync_channel(16);
+            std::thread::spawn(move || split(out, send));
+            (self.child, self.units, self.pending) = (child, units, None);
+            let took = self.decoder.again()?;
+            println!(
+                "  {}: made ready again in {:.1} ms, after {} pictures",
+                self.name,
+                took.as_secs_f64() * 1000.0,
+                self.pictures
+            );
+            Ok(())
+        }
+
         /// Closes it; its last picture comes back when it is to be held on.
         fn close(mut self, keep: bool) -> Option<ChipPicture> {
             let _ = self.child.kill();
@@ -204,7 +259,8 @@ mod linux {
 
     pub(super) fn run() -> io::Result<()> {
         let mut args = std::env::args().skip(1);
-        let usage = || io::Error::other("usage: chip_cycle VIDEO serial|beside|stood|kept|race|three [TIMES]");
+        let usage =
+            || io::Error::other("usage: chip_cycle VIDEO serial|beside|stood|kept|race|three|again|againend [TIMES]");
         let path = args.next().ok_or_else(usage)?;
         let step = args.next().ok_or_else(usage)?;
         let times: u32 = args.next().and_then(|n| n.parse().ok()).unwrap_or(5);
@@ -280,6 +336,24 @@ mod linux {
                             Some(c) => Some(played(c, short, true)?),
                             None => None,
                         };
+                    }
+                    "again" | "againend" => {
+                        let mut b = match other.take() {
+                            Some(b) => b,
+                            None => match open(from, "b")? {
+                                Some(b) => played(b, short, true)?,
+                                None => continue,
+                            },
+                        };
+                        let had = b.pictures;
+                        let began = Instant::now();
+                        b.again(&path, from + 0.4, step == "againend")?;
+                        let mut b = played(b, Duration::from_millis(30), true)?;
+                        while b.pictures == had && began.elapsed() < Duration::from_secs(2) {
+                            b = played(b, Duration::from_millis(10), true)?;
+                        }
+                        println!("  b: its first picture after came {:.1} ms after it was asked", ms(began));
+                        other = Some(played(b, short, true)?);
                     }
                     "three" => {
                         let b = open(from, "b")?;

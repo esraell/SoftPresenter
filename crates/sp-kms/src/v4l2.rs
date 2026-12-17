@@ -60,7 +60,8 @@ const MEMORY_MMAP: u32 = 1;
 const FIELD_NONE: u32 = 1;
 /// `V4L2_SEL_TGT_COMPOSE`.
 const SELECTION_COMPOSE: u32 = 0x0100;
-/// `V4L2_DEC_CMD_STOP`.
+/// `V4L2_DEC_CMD_START`, `V4L2_DEC_CMD_STOP`.
+const DECODER_START: u32 = 0;
 const DECODER_STOP: u32 = 1;
 /// `V4L2_CAP_VIDEO_M2M_MPLANE`, `V4L2_CAP_STREAMING`, `V4L2_CAP_DEVICE_CAPS`.
 const CAP_M2M_MPLANE: u32 = 0x0000_4000;
@@ -642,7 +643,18 @@ impl Device {
     /// Tells the decoder the stream has ended: it gives every picture it still holds, the last
     /// marked `FLAG_LAST`.
     pub(crate) fn stop(&self) -> io::Result<()> {
-        let mut command = DecoderCommand { cmd: DECODER_STOP, flags: 0, raw: [0; 16] };
+        self.decoder_command(DECODER_STOP)
+    }
+
+    /// Tells the decoder another stream begins after one that ended ([`Device::stop`]): its
+    /// pictures can be taken again (after the one marked `FLAG_LAST` the kernel gives none
+    /// until told this).
+    pub(crate) fn start(&self) -> io::Result<()> {
+        self.decoder_command(DECODER_START)
+    }
+
+    fn decoder_command(&self, cmd: u32) -> io::Result<()> {
+        let mut command = DecoderCommand { cmd, flags: 0, raw: [0; 16] };
         // SAFETY: `command` is a `v4l2_decoder_cmd` the kernel reads and writes back.
         unsafe { vidioc_decoder_cmd(self.fd(), &mut command) }.map_err(said)?;
         Ok(())

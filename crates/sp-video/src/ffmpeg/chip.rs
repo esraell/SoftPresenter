@@ -78,6 +78,9 @@ pub(super) struct ChipRun {
     pub(super) looping: bool,
     pub(super) fps: f64,
     pub(super) colours: Colours,
+    /// The video's decoder from its run before, if that left one; and where this run leaves
+    /// its own.
+    pub(super) kept: crate::chip::KeptDecoder,
 }
 
 /// Starts the run's two threads, reading FFmpeg's `out`; their handles go to `threads`.
@@ -124,7 +127,16 @@ enum End {
 
 impl Pictures {
     fn go(self, units: Receiver<Result<Unit, String>>) {
-        let end = self.pictures(&units);
+        let mut decoder = None;
+        let end = self.pictures(&units, &mut decoder);
+        // The decoder is left for the video's next run (a seek, or its going round), unless
+        // it failed or the pictures changed their layout on the way (`pictures`).
+        if matches!(end, End::Stream(_) | End::Stopped)
+            && let Ok(mut kept) = self.run.kept.lock()
+        {
+            *kept = decoder.take();
+        }
+        drop(decoder);
         // The reader stops at its next unit, and FFmpeg once its pipe is closed.
         drop(units);
         let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, .. } = self.run;
@@ -176,14 +188,54 @@ impl Pictures {
 
     /// Decodes and puts out the run's pictures until the stream ends, the decoder fails, or
     /// the run is stopped.
-    fn pictures(&self, units: &Receiver<Result<Unit, String>>) -> End {
+    ///
+    /// The decoder is the one the video's run before left, made ready again, when there is
+    /// one: opened anew beside it (the closed one's last picture is still shown), it would be
+    /// one more than the video had, and a Raspberry Pi 4's firmware runs two. It is put in
+    /// `holder`, and stays there for whoever keeps it for the next run; taken out where it
+    /// must not be used again.
+    fn pictures(
+        &self,
+        units: &Receiver<Result<Unit, String>>,
+        holder: &mut Option<Box<dyn crate::ChipDecoder>>,
+    ) -> End {
         let run = &self.run;
-        let mut decoder = match crate::chip::decoders().map(|decoders| decoders.open()) {
-            Some(Ok(decoder)) => decoder,
-            Some(Err(e)) if e.kind() == std::io::ErrorKind::ResourceBusy => return End::Refused(e.to_string()),
-            Some(Err(e)) => return End::Failed(0, format!("it could not be opened ({e})")),
-            None => return End::Failed(0, "there is none".to_owned()),
+        let kept = run.kept.lock().ok().and_then(|mut kept| kept.take());
+        let again = kept.and_then(|mut decoder| match decoder.again() {
+            Ok(()) => Some(decoder),
+            Err(e) => {
+                if tracing() {
+                    trace(format!("the video's decoder could not be used again ({e}): another is opened"));
+                }
+                None
+            }
+        });
+        let opened = match again {
+            Some(decoder) => decoder,
+            None => match crate::chip::decoders().map(|decoders| decoders.open()) {
+                Some(Ok(decoder)) => decoder,
+                Some(Err(e)) if e.kind() == std::io::ErrorKind::ResourceBusy => return End::Refused(e.to_string()),
+                Some(Err(e)) => return End::Failed(0, format!("it could not be opened ({e})")),
+                None => return End::Failed(0, "there is none".to_owned()),
+            },
         };
+        let decoder = holder.insert(opened);
+        let mut changed = false;
+        let end = self.decode(units, decoder, &mut changed);
+        if changed || !matches!(end, End::Stream(_) | End::Stopped) {
+            *holder = None;
+        }
+        end
+    }
+
+    /// [`Pictures::pictures`] with the decoder; `changed` when another was opened on the way.
+    fn decode(
+        &self,
+        units: &Receiver<Result<Unit, String>>,
+        decoder: &mut Box<dyn crate::ChipDecoder>,
+        changed: &mut bool,
+    ) -> End {
+        let run = &self.run;
         let mut feeder = Feeder::default();
         let half = 0.5 / run.fps.max(1.0);
         let mut shown: u64 = 0;
@@ -202,7 +254,8 @@ impl Pictures {
                 // Its buffers are of one size for good, and a display may still show one, so
                 // they are not made again in place.
                 Ok(None) if decoder.ended() && feeder.changes => {
-                    decoder = match crate::chip::decoders().map(|decoders| decoders.open()) {
+                    *changed = true;
+                    *decoder = match crate::chip::decoders().map(|decoders| decoders.open()) {
                         Some(Ok(decoder)) => decoder,
                         Some(Err(e)) => return End::Failed(shown, format!("it could not be opened again ({e})")),
                         None => return End::Failed(shown, "there is none".to_owned()),

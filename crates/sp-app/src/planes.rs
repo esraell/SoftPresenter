@@ -232,6 +232,17 @@ impl sp_video::ChipDecoder for Decoder {
     fn ended(&self) -> bool {
         self.0.ended()
     }
+    fn again(&mut self) -> std::io::Result<()> {
+        let took = self.0.again()?;
+        if took >= std::time::Duration::from_millis(100) {
+            let words = format!(
+                "The computer's own H.264 decoder took {:.0} ms to be made ready for another place in its video",
+                took.as_secs_f64() * 1000.0
+            );
+            crate::applog::event("video", &words);
+        }
+        Ok(())
+    }
 }
 
 struct DecodedRoom(sp_kms::ChipPicture);

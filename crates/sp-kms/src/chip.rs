@@ -154,6 +154,19 @@ pub(crate) fn has_place(open: usize, lingering: usize) -> bool {
     open + lingering < MOST_AT_ONCE
 }
 
+/// How long a decoder made ready again ([`ChipDecoder::again`]) is first waited on for the
+/// access units it still has, and how many access units' times are kept since.
+const AGAIN_WAITS: Duration = Duration::from_millis(60);
+const TIMES_KEPT: usize = 256;
+
+/// Whether a picture's time is one of the access units' handed to the decoder since it was
+/// made ready again (`times`): that one is then forgotten.
+pub(crate) fn is_since_again(times: &mut std::collections::VecDeque<i64>, micros: i64) -> bool {
+    let Some(at) = times.iter().position(|time| *time == micros) else { return false };
+    times.remove(at);
+    true
+}
+
 /// Numbers the program's decoders.
 static DECODERS: AtomicU64 = AtomicU64::new(1);
 
@@ -274,6 +287,10 @@ pub struct ChipDecoder {
     answered: Instant,
     /// It stopped answering: it is left open, not closed (`Drop`).
     silent: bool,
+    /// Since it was last made ready for another place in its stream ([`ChipDecoder::again`]):
+    /// the times of the access units handed to it. A picture with another time is one from
+    /// before, and is not given.
+    since_again: Option<std::collections::VecDeque<i64>>,
     /// The turn its closing takes. (After `device`, so that it is given back once the device
     /// has been stopped and closed.)
     closing: Option<Turn<'static>>,
@@ -377,8 +394,47 @@ impl ChipDecoder {
             drain_owed: None,
             answered: Instant::now(),
             silent: false,
+            since_again: None,
             closing: None,
         })
+    }
+
+    /// Makes the decoder ready for its stream from another place (a seek, or a video going
+    /// round its end), in place of closing it and opening another: the access units it has
+    /// not decoded are dropped, and the pictures still to come from them are not given. The
+    /// next unit handed to it must start with the stream's parameter sets and a key picture.
+    /// Its pictures' buffers stay as they are, the one a display shows too.
+    ///
+    /// (Closed and opened instead, a Raspberry Pi 4's decoder counted as a third while the
+    /// closed one's last picture was still shown beside another video, which the firmware does
+    /// not run: the video sought was decoded on the processor from then on.)
+    ///
+    /// How long it took; an error leaves the decoder to be closed.
+    pub fn again(&mut self) -> io::Result<Duration> {
+        if self.silent || STOPPED.get().is_some() {
+            return Err(other("the decoder stopped answering".to_owned()));
+        }
+        // (The kernel waits two seconds for the last access unit the decoder still has, when
+        // it is the only one: they are waited for here first, a moment.)
+        let asked = Instant::now();
+        while self.device.queued(Queue::Output) > 0 && asked.elapsed() < AGAIN_WAITS {
+            self.take_back_inputs()?;
+            if self.device.queued(Queue::Output) > 0 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let began = Instant::now();
+        let back = self.device.stream(Queue::Output, false)?;
+        self.inputs.extend(back);
+        // (After a stream's last picture the kernel gives no more until told another begins.)
+        if self.finishing && self.drain_owed.is_none() {
+            self.device.start()?;
+        }
+        self.device.stream(Queue::Output, true)?;
+        (self.finishing, self.ended, self.drain_owed) = (false, false, None);
+        self.answered = Instant::now();
+        self.since_again = Some(std::collections::VecDeque::new());
+        Ok(began.elapsed())
     }
 
     /// Hands the decoder one access unit (Annex B), with the time its picture is to come back
@@ -397,6 +453,12 @@ impl ChipDecoder {
             self.inputs.push(input);
             e
         })?;
+        if let Some(times) = &mut self.since_again {
+            if times.len() >= TIMES_KEPT {
+                times.pop_front();
+            }
+            times.push_back(micros);
+        }
         Ok(true)
     }
 
@@ -471,10 +533,18 @@ impl ChipDecoder {
             let Some((buffer, done)) = self.device.dequeue(Queue::Capture)? else { return Ok(None) };
             self.answered = Instant::now();
             if done.flags & v4l2::FLAG_LAST != 0 {
-                self.ended = true;
+                if self.finishing || self.since_again.is_none() {
+                    self.ended = true;
+                } else {
+                    // The end of the stream before the decoder was made ready again, come
+                    // only now: the pictures after it are asked for.
+                    self.device.start()?;
+                }
             }
             let slot = pictures.slots.get(buffer.index() as usize).copied();
-            let usable = done.bytes > 0 && done.flags & v4l2::FLAG_ERROR == 0;
+            // (Not a picture of the access units from before the decoder was made ready again.)
+            let from_now = self.since_again.as_mut().is_none_or(|times| is_since_again(times, done.micros));
+            let usable = done.bytes > 0 && done.flags & v4l2::FLAG_ERROR == 0 && from_now;
             match slot.filter(|_| usable) {
                 Some(slot) => {
                     self.card.chip_hold(slot);
@@ -803,6 +873,18 @@ mod tests {
     /// devpi4, 17 Dec 2026: a third decoder, opened while a closed one's picture was still
     /// held, never started, and closing it took every decoder down. A place is counted for
     /// each open decoder and for each closed one with a picture left.
+    #[test]
+    fn after_a_decoder_is_made_ready_again_only_pictures_of_units_handed_since_are_given() {
+        let mut times: std::collections::VecDeque<i64> = [10_000_000, 10_033_333, 10_016_666].into();
+        // A picture from before (its unit was dropped or decoded before the seek): not given.
+        assert!(!is_since_again(&mut times, 29_983_333));
+        // Those of the units handed since, in whatever order they come; each once.
+        assert!(is_since_again(&mut times, 10_000_000));
+        assert!(is_since_again(&mut times, 10_016_666));
+        assert!(!is_since_again(&mut times, 10_016_666));
+        assert_eq!(times, [10_033_333]);
+    }
+
     #[test]
     fn a_decoder_has_a_place_only_while_fewer_than_two_are_open_or_left_with_a_picture() {
         assert!(has_place(0, 0) && has_place(1, 0) && has_place(0, 1));

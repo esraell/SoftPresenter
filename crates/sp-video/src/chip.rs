@@ -36,7 +36,19 @@ pub trait ChipDecoder: Send {
     /// A picture, if one is ready.
     fn picture(&mut self) -> io::Result<Option<ChipPicture>>;
     fn ended(&self) -> bool;
+    /// Makes it ready for the same stream from another place (a seek, or a video going round
+    /// its end): what it has not decoded is dropped, and the next unit handed to it starts
+    /// with the stream's parameter sets and a key picture. An error (the default: it can't)
+    /// has it closed, and another opened.
+    fn again(&mut self) -> io::Result<()> {
+        Err(io::Error::other("this decoder is not used again"))
+    }
 }
+
+/// A video's decoder between two runs of the video (`ffmpeg::chip`): the run that stops
+/// leaves it here, and the next takes it, so one video has one decoder through its seeks and
+/// its goings round. Closed with the player.
+pub(crate) type KeptDecoder = Arc<std::sync::Mutex<Option<Box<dyn ChipDecoder>>>>;
 
 /// Opens decoders.
 pub trait ChipDecoders: Send + Sync {

@@ -1156,6 +1156,12 @@ impl Player {
         self.looping
     }
 
+    /// Whether, looping, it stands at its end for a moment each time before it starts again:
+    /// FFmpeg's run of it from part way in, which FFmpeg is started anew after.
+    pub fn restarts_at_end(&self) -> bool {
+        self.looping && matches!(&self.engine, Engine::Ffmpeg(player) if player.restarts_at_end())
+    }
+
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
         self.engine.set_looping(looping && self.range == PlaybackRange::default());

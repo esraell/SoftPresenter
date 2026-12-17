@@ -2020,6 +2020,9 @@ struct Direct {
     /// The start still to be made begins a looping video's next pass, the run before having
     /// reached its end (see [`Direct::start_again_from`]).
     going_round: bool,
+    /// The computer's own H.264 decoder this video has, between two of its runs (a seek, a
+    /// going round): the next run goes on with it.
+    kept_decoder: crate::chip::KeptDecoder,
     slot: Arc<Mutex<Slot>>,
     /// When the first picture of all came (see [`Player::ready`]).
     first: Arc<OnceLock<Instant>>,
@@ -2068,6 +2071,7 @@ impl Direct {
             fell_back: None,
             why: Vec::new(),
             going_round: false,
+            kept_decoder: Arc::default(),
             slot,
             first,
             pace,
@@ -2084,6 +2088,12 @@ impl Direct {
         let ended_at = self.position();
         let scale_start = self.run.as_ref().and_then(|run| run.scale_start.clone());
         self.run = None;
+        // (A decoder of the computer's own left by the run before is for a run on it only.)
+        if self.hardware != Some(CHIP)
+            && let Ok(mut kept) = self.kept_decoder.lock()
+        {
+            *kept = None;
+        }
         // A seek can arrive just as the run it replaces reports a scaler failure.
         if let Some(why) = scale_start.as_deref().and_then(scale_failure) {
             self.remember_scale_failure(why);
@@ -2261,6 +2271,7 @@ impl Direct {
                 looping,
                 fps,
                 colours,
+                kept: self.kept_decoder.clone(),
             };
             chip::spawn(out, run_of, &mut run.threads);
         } else {
@@ -2670,6 +2681,7 @@ impl Direct {
         self.run.as_ref().map(|run| Seen {
             from: run.from,
             course: run.course,
+            on_own_decoder: run.on_own_decoder,
             clock: run.clock.clone(),
             ended: run.ended.clone(),
             problem: run.problem.clone(),
@@ -2750,6 +2762,8 @@ struct Told {
 struct Seen {
     from: f64,
     course: Course,
+    /// Its pictures come from the computer's own H.264 decoder.
+    on_own_decoder: bool,
     clock: Arc<Clock>,
     ended: Arc<AtomicBool>,
     problem: Arc<Mutex<Option<String>>>,
@@ -3123,6 +3137,18 @@ impl Player {
     /// How long it is, once that is known.
     pub fn duration(&self) -> Option<f64> {
         self.told(|told| told.info.and_then(|info| info.duration))
+    }
+
+    /// Whether the video, set to loop, plays to its end once as it runs now and has FFmpeg
+    /// started again there, the picture standing until the new start's first comes: a run
+    /// from part way in (FFmpeg takes only one from the start round by itself). Not one
+    /// decoded by the computer's own H.264 decoder, which is kept for the next start.
+    pub fn restarts_at_end(&self) -> bool {
+        self.looping
+            && self.told(|told| {
+                told.seeks >= self.seeks
+                    && told.run.as_ref().is_some_and(|run| !run.course.goes_round && !run.on_own_decoder)
+            })
     }
 
     pub fn set_looping(&mut self, looping: bool) {
