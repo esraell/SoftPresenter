@@ -2768,15 +2768,36 @@ fn box_picture(
 ) -> Option<Picture> {
     let fetching = Instant::now();
     let mut copying = Duration::ZERO;
+    // A picture lent as planes in the display's own memory (an announcement's video opened to
+    // play on the displays' video planes, which the screens then could not show so: a screen
+    // or a Backdrop changed while it played) is not painted where slides are painted on the
+    // processor: that painter can't draw from it, and the GPU painting each picture and reading
+    // it back held this thread 0.7 s a picture on a Raspberry Pi 5. The box keeps its still.
+    let mut left_as_still = false;
     let picture = frames.next_with(|lending| {
         let began = Instant::now();
         let picture = match lending {
             sp_video::Lending::Rows(rows) => copied(rows),
+            sp_video::Lending::Planes(planes) if planes.room.is_some() && painter.paints_on_processor() => {
+                left_as_still = true;
+                None
+            }
             sp_video::Lending::Planes(planes) => painter.picture_from_planes(device, queue, &render_planes(planes)),
         };
         copying = began.elapsed();
         picture
     });
+    if left_as_still {
+        static SAID_OF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let feed = frames.feed().unwrap_or(0);
+        if SAID_OF.swap(feed, std::sync::atomic::Ordering::Relaxed) != feed {
+            crate::applog::event(
+                "output",
+                "A video over the slide shows its still from now on: its pictures are read into the display's own \
+                 memory, and the screens no longer show it on their video planes (it plays again when it next starts)",
+            );
+        }
+    }
     held.add(Part::VideoFetch, For::Nothing, fetching.elapsed().saturating_sub(copying));
     if picture.is_some() {
         held.add(Part::VideoCopy, For::Nothing, copying);
