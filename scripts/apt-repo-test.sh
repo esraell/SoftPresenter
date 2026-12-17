@@ -46,7 +46,7 @@ if [ "$1" = --repo ]; then
     keyring=${SOFTPRESENTER_APT_KEYRING:-$here/packaging/linux/softpresenter.gpg}
     other=""
 else
-    # A key for this test only, made as the real one was (Ed25519, signing only, no passphrase).
+    # A key for this test only, made as the real one was (Ed25519, signing only), with no passphrase.
     mkdir -m 700 "$work/gnupg"
     gpg --homedir "$work/gnupg" --batch --pinentry-mode loopback --passphrase '' \
         --quick-gen-key 'apt-repo-test (a key for one test)' ed25519 sign never 2>/dev/null
@@ -55,7 +55,7 @@ else
     keyring=$work/test.gpg
     other=$here/packaging/linux/softpresenter.gpg
     repo=$work/repo
-    SOFTPRESENTER_APT_GNUPGHOME=$work/gnupg SOFTPRESENTER_APT_KEYRING=$keyring \
+    SOFTPRESENTER_APT_GNUPGHOME=$work/gnupg SOFTPRESENTER_APT_KEYRING=$keyring SOFTPRESENTER_APT_KEYCHAIN_SERVICE='' \
         "$here/scripts/apt-repo.sh" build "$repo" "$@" >"$work/build.log" 2>&1 || { cat "$work/build.log" >&2; fail "apt-repo.sh build"; }
     gpgconf --homedir "$work/gnupg" --kill all 2>/dev/null || true
     ok "built with apt-repo.sh: $(grep -c '^added:' "$work/build.log") package(s), signed with a key made for the test"

@@ -476,7 +476,15 @@ matter most:
   Cache-Control says and never caches a 404; `upload` sets each file's headers. The package adds
   the repository's source as it installs, so a computer that installed one .deb gets every later
   version with the system's own updates. The repository is signed on the Mac that holds the key
-  (the secret half of `packaging/linux/softpresenter.gpg`), never on GitHub's machines. It takes
+  (the secret half of `packaging/linux/softpresenter.gpg`), never on GitHub's machines. The key
+  has a passphrase, kept in the login keychain as the password of the item with service
+  `softpresenter-apt-signing` and account `apt`. The item trusts no program, so each signing asks
+  the key's owner to let `security` read it, and `apt-repo.sh` passes it to gpg through a pipe.
+  To add it: `security add-generic-password -s softpresenter-apt-signing -a apt -T "" -w`
+  (with `-w` last, `security` asks for the passphrase). A fork or test names its own key
+  folder with `SOFTPRESENTER_APT_GNUPGHOME`, and its own item with
+  `SOFTPRESENTER_APT_KEYCHAIN_SERVICE` (empty for a key with no passphrase) and
+  `SOFTPRESENTER_APT_KEYCHAIN` (a keychain file). It takes
   only .debs downloaded from the published release, so the key signs what GitHub built from the
   tag. For each release, with a folder `REPO` kept from one release to the next:
 

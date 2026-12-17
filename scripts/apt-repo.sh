@@ -34,6 +34,13 @@
 # them). The key: the GnuPG home folder SOFTPRESENTER_APT_GNUPGHOME, or else
 # ~/.config/softpresenter/apt-signing, holding the secret half of packaging/linux/softpresenter.gpg
 # (SOFTPRESENTER_APT_KEYRING names another public key, for scripts/apt-repo-test.sh's own).
+#
+# The key has a passphrase, kept in the Mac's login keychain as the password of the item whose
+# service is softpresenter-apt-signing and account apt, so each signing asks the key's owner to
+# let it be read. It goes from the keychain to gpg through a pipe: never on a command line, in
+# the environment or on disk. Another setup names its own: SOFTPRESENTER_APT_KEYCHAIN_SERVICE
+# (empty for a key with no passphrase, as scripts/apt-repo-test.sh's) and SOFTPRESENTER_APT_KEYCHAIN
+# (a keychain file, instead of the keychains macOS searches).
 set -eu
 umask 022
 export LC_ALL=C
@@ -41,6 +48,8 @@ export LC_ALL=C
 here=$(cd "$(dirname "$0")/.." && pwd)
 keyring=${SOFTPRESENTER_APT_KEYRING:-$here/packaging/linux/softpresenter.gpg}
 gnupghome=${SOFTPRESENTER_APT_GNUPGHOME:-$HOME/.config/softpresenter/apt-signing}
+service=${SOFTPRESENTER_APT_KEYCHAIN_SERVICE-softpresenter-apt-signing}
+keychain=${SOFTPRESENTER_APT_KEYCHAIN:-}
 bucket=${SOFTPRESENTER_APT_BUCKET:-softpresenter-apt}
 suite=stable
 component=main
@@ -185,6 +194,30 @@ signing_key() {
     gpg --homedir "$gnupghome" --batch --list-secret-keys "$fpr" >/dev/null 2>&1 && held=1
     gpgconf --homedir "$gnupghome" --kill all 2>/dev/null || true
     [ "$held" = 1 ] || fail "$gnupghome doesn't hold the secret key of $keyring ($fpr)"
+    # The passphrase's keychain item is there (its name only: reading the password is signing's).
+    if [ -n "$service" ]; then
+        command -v security >/dev/null ||
+            fail "the key's passphrase is in the Mac's keychain (\"$service\"), and this computer has no keychain; sign on the Mac"
+        # shellcheck disable=SC2086 # $keychain is one path or nothing
+        security find-generic-password -s "$service" -a apt $keychain >/dev/null 2>&1 ||
+            fail "the keychain has no passphrase for the key (an item with service \"$service\" and account \"apt\"); AGENTS.md, Releases, says how it is added"
+    fi
+}
+
+# Signs $1 into $2 with the repository's key, in the way the gpg options after them say. The
+# passphrase, read from the keychain once per build into $passphrase, reaches gpg through a pipe
+# from the shell's own printf: never a command line, the environment or a file.
+gpg_sign() {
+    from=$1
+    to=$2
+    shift 2
+    if [ -n "$service" ]; then
+        printf '%s\n' "$passphrase" | gpg --homedir "$gnupghome" --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "$fpr!" --digest-algo SHA512 --output "$to" "$@" "$from"
+    else
+        gpg --homedir "$gnupghome" --batch --yes --pinentry-mode error \
+            --local-user "$fpr!" --digest-algo SHA512 --output "$to" "$@" "$from" </dev/null
+    fi
 }
 
 # Signs Release (InRelease and Release.gpg) with the repository's key, then puts the new indexes,
@@ -193,15 +226,21 @@ sign() {
     repo=$1
     dists=$repo/dists/$suite
     signing_key
-    # The key has no passphrase: it is kept by the folder's permissions and the disk's encryption.
+    passphrase=""
+    if [ -n "$service" ]; then
+        # macOS asks the key's owner to let security read it (the item trusts no program).
+        # shellcheck disable=SC2086 # $keychain is one path or nothing
+        passphrase=$(security find-generic-password -s "$service" -a apt -w $keychain) ||
+            fail "the passphrase couldn't be read from the keychain (\"$service\"): refused, or the keychain is locked"
+    fi
     log=$(mktemp "${TMPDIR:-/tmp}/apt-repo.XXXXXX")
     signed=0
-    if gpg --homedir "$gnupghome" --batch --yes --pinentry-mode error --local-user "$fpr!" --digest-algo SHA512 \
-        --clearsign --output "$dists/InRelease.new" "$dists/Release.new" 2>"$log" &&
-        gpg --homedir "$gnupghome" --batch --yes --pinentry-mode error --local-user "$fpr!" --digest-algo SHA512 \
-            --armor --detach-sign --output "$dists/Release.gpg.new" "$dists/Release.new" 2>>"$log"; then
+    if gpg_sign "$dists/Release.new" "$dists/InRelease.new" --clearsign 2>"$log" &&
+        gpg_sign "$dists/Release.new" "$dists/Release.gpg.new" --armor --detach-sign 2>>"$log"; then
         signed=1
     fi
+    passphrase=""
+    # The agent goes, and with it any passphrase it kept.
     gpgconf --homedir "$gnupghome" --kill all 2>/dev/null || true
     if [ "$signed" != 1 ]; then
         cat "$log" >&2
