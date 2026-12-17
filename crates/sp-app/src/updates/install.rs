@@ -734,28 +734,44 @@ fn starts_as_a_program(path: &Path) -> bool {
 /// file's signature and `version_of` a program's version (Windows's own in
 /// [`windows_files_checked`]; a test stands in). `note` is told what each program and library
 /// was found to be, and how long finding it out took.
+///
+/// What each file must be is decided first, in the files' order; the slow part, the signatures
+/// and FFmpeg's SHA-256s (most of which is reading the files), then runs for several files at
+/// once, each on its own thread. The answer is the same as one by one: the first refusal in the
+/// files' order.
 pub fn check_windows_files(
     source: &Path,
     version: &str,
     pins: &Pins,
-    signer_of: &dyn Fn(&Path) -> Result<sp_winapi::Signer, String>,
-    version_of: &dyn Fn(&Path) -> Option<String>,
+    signer_of: &(dyn Fn(&Path) -> Result<sp_winapi::Signer, String> + Sync),
+    version_of: &(dyn Fn(&Path) -> Option<String> + Sync),
     note: &mut dyn FnMut(&str),
 ) -> Result<(), Refusal> {
-    let mut has_program = false;
+    let mut slow = Vec::new();
     for file in files_in(source) {
-        let path = source.join(&file);
+        match must_for(&file, starts_as_a_program(&source.join(&file))) {
+            Must::Nothing => {}
+            Must::Refused => {
+                return Err(Refusal::Unsigned(format!("{} is a kind of file no version has", file.display())));
+            }
+            must => slow.push((file, must)),
+        }
+    }
+    if !slow.iter().any(|(file, _)| is_the_program(file)) {
+        return Err(Refusal::Unsigned("the download has no SoftPresenter.exe".to_owned()));
+    }
+    let one = |file: &Path, must: Must| -> Result<String, Refusal> {
+        let path = source.join(file);
         let shown = file.display().to_string();
-        let began = std::time::Instant::now();
         let signed = |want: &Signed| {
             signer_of(&path)
                 .and_then(|signer| signed_as(&signer, want))
+                .map(|()| format!("signed by {}", want.name))
                 .map_err(|why| Refusal::Unsigned(format!("{shown}: {why}")))
         };
-        let found = match must_for(&file, starts_as_a_program(&path)) {
-            Must::Nothing => continue,
-            Must::Refused => return Err(Refusal::Unsigned(format!("{shown} is a kind of file no version has"))),
-            Must::Microsoft => signed(&pins.microsoft).map(|()| format!("signed by {}", pins.microsoft.name))?,
+        match must {
+            Must::Nothing | Must::Refused => Ok(String::new()),
+            Must::Microsoft => signed(&pins.microsoft),
             Must::PinnedOrOurs(program) => {
                 let pin = match program {
                     Program::Ffmpeg => pins.ffmpeg,
@@ -763,40 +779,61 @@ pub fn check_windows_files(
                 };
                 let own = std::fs::File::open(&path).ok().and_then(|file| sha256_from(file).ok());
                 if own.as_deref() == Some(pin) {
-                    "the app\u{2019}s own FFmpeg".to_owned()
-                } else {
-                    signed(&pins.ours).map_err(|why| {
-                        Refusal::Unsigned(format!("{why}, and it isn\u{2019}t the app\u{2019}s own FFmpeg"))
-                    })?;
-                    format!("signed by {}", pins.ours.name)
+                    return Ok("the app\u{2019}s own FFmpeg".to_owned());
                 }
+                signed(&pins.ours)
+                    .map_err(|why| Refusal::Unsigned(format!("{why}, and it isn\u{2019}t the app\u{2019}s own FFmpeg")))
             }
             Must::Ours => {
-                signed(&pins.ours)?;
-                if at_top(&file) && file.as_os_str().eq_ignore_ascii_case("SoftPresenter.exe") {
-                    has_program = true;
-                    match version_of(&path) {
-                        Some(got) if got == version => {}
-                        Some(got) => {
-                            return Err(Refusal::OtherVersion(format!(
-                                "SoftPresenter.exe is version {got}, not {version}"
-                            )));
-                        }
-                        None => {
-                            return Err(Refusal::OtherVersion(
-                                "SoftPresenter.exe doesn\u{2019}t say its version".to_owned(),
-                            ));
-                        }
+                let said = signed(&pins.ours)?;
+                if !is_the_program(file) {
+                    return Ok(said);
+                }
+                match version_of(&path) {
+                    Some(got) if got == version => Ok(format!("{said}, version {version}")),
+                    Some(got) => {
+                        Err(Refusal::OtherVersion(format!("SoftPresenter.exe is version {got}, not {version}")))
                     }
-                    format!("signed by {}, version {version}", pins.ours.name)
-                } else {
-                    format!("signed by {}", pins.ours.name)
+                    None => Err(Refusal::OtherVersion("SoftPresenter.exe doesn\u{2019}t say its version".to_owned())),
                 }
             }
-        };
-        note(&format!("{shown}: {found} ({:.2} s)", began.elapsed().as_secs_f64()));
+        }
+    };
+    // At most this many files at once.
+    const AT_ONCE: usize = 8;
+    for group in slow.chunks(AT_ONCE) {
+        let found: Vec<(Result<String, Refusal>, f64)> = std::thread::scope(|scope| {
+            let checks: Vec<_> = group
+                .iter()
+                .map(|(file, must)| {
+                    let one = &one;
+                    scope.spawn(move || {
+                        let began = std::time::Instant::now();
+                        (one(file, *must), began.elapsed().as_secs_f64())
+                    })
+                })
+                .collect();
+            checks
+                .into_iter()
+                .zip(group)
+                .map(|(check, (file, _))| {
+                    check.join().unwrap_or_else(|_| {
+                        (Err(Refusal::Unsigned(format!("{} couldn\u{2019}t be checked", file.display()))), 0.0)
+                    })
+                })
+                .collect()
+        });
+        for ((file, _), (said, took)) in group.iter().zip(found) {
+            note(&format!("{}: {} ({took:.2} s)", file.display(), said?));
+        }
     }
-    if has_program { Ok(()) } else { Err(Refusal::Unsigned("the download has no SoftPresenter.exe".to_owned())) }
+    Ok(())
+}
+
+/// Whether `file` (relative to the new version's folder) is its program, SoftPresenter.exe at its
+/// top.
+fn is_the_program(file: &Path) -> bool {
+    at_top(file) && file.as_os_str().eq_ignore_ascii_case("SoftPresenter.exe")
 }
 
 /// [`check_windows_files`] with Windows's own answers: WinVerifyTrust, and the program's version
@@ -1056,7 +1093,12 @@ pub fn swap_in(source: &Path, exe: &Path) -> Result<(), String> {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{shown} could not be put in place: {e}"))?;
             }
             done.push((to.clone(), true, was_there));
-            std::fs::copy(source.join(file), &target).map_err(|e| format!("{shown} could not be put in place: {e}"))?;
+            // The very file that was checked moves in (the unpacked version is beside the
+            // program, on the same drive), which writes nothing; copied only if it can't move.
+            if std::fs::rename(source.join(file), &target).is_err() {
+                std::fs::copy(source.join(file), &target)
+                    .map_err(|e| format!("{shown} could not be put in place: {e}"))?;
+            }
         }
         Ok(())
     };

@@ -287,14 +287,14 @@ fn checked(name: &str, changes: &[(&str, &[u8])]) -> (Result<(), Refusal>, Vec<S
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::write(to, bytes).unwrap();
     }
-    let asked = std::cell::RefCell::new(Vec::new());
+    let asked = std::sync::Mutex::new(Vec::new());
     let signer = |file: &Path| {
-        asked.borrow_mut().push(file.strip_prefix(&folder).unwrap().to_string_lossy().replace('\\', "/"));
+        asked.lock().unwrap().push(file.strip_prefix(&folder).unwrap().to_string_lossy().replace('\\', "/"));
         stand_in_signer(file)
     };
     let said = check_windows_files(&folder, "0.9.1", &TEST_PINS, &signer, &stand_in_version, &mut |_: &str| {});
     std::fs::remove_dir_all(folder).unwrap();
-    let mut asked = asked.into_inner();
+    let mut asked = asked.into_inner().unwrap();
     asked.sort();
     (said, asked)
 }
@@ -380,6 +380,31 @@ fn nothing_else_windows_runs_goes_in_unless_it_is_signed_as_softpresenter() {
     let (said, asked) = checked("helper", &[("Helpers/helper.exe", b"MZ helper by Esrael Natekin")]);
     assert_eq!(said, Ok(()));
     assert!(asked.contains(&"Helpers/helper.exe".to_owned()), "{asked:?}");
+}
+
+#[test]
+fn files_checked_side_by_side_are_refused_as_one_by_one_would_be() {
+    // Two unsigned libraries and a program of another version: the first in the files' order is
+    // what is said, whichever check ends first.
+    refused(
+        "order",
+        &[
+            ("Helpers/a.dll", b"MZ unsigned"),
+            ("Helpers/b.dll", b"MZ unsigned too"),
+            ("SoftPresenter.exe", b"MZ program version 0.9.0 by Esrael Natekin"),
+        ],
+        "a.dll: it has no signature",
+    );
+    // More programs than are checked at once: each one still is.
+    let many: Vec<(String, Vec<u8>)> =
+        (0..20).map(|at| (format!("Helpers/h{at:02}.dll"), b"MZ helper by Esrael Natekin".to_vec())).collect();
+    let changes: Vec<(&str, &[u8])> = many.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())).collect();
+    let (said, asked) = checked("many", &changes);
+    assert_eq!(said, Ok(()));
+    assert_eq!(asked.len(), 22, "{asked:?}");
+    let mut last = changes.clone();
+    last.push(("Helpers/h99.dll", b"MZ unsigned"));
+    refused("many-last", &last, "h99.dll: it has no signature");
 }
 
 #[test]
