@@ -149,6 +149,14 @@ impl Pixels {
         Some(Pixels(Arc::new(pixmap)))
     }
 
+    /// A picture of a size whose bytes `fill` writes (they start clear): as
+    /// [`Pixels::from_bytes`], with nothing copied.
+    pub fn filled(w: u16, h: u16, fill: impl FnOnce(&mut [u8])) -> Pixels {
+        let mut pixmap = vello_cpu::Pixmap::new(w, h);
+        fill(pixmap.data_as_u8_slice_mut());
+        Pixels(Arc::new(pixmap))
+    }
+
     pub fn bytes(&self) -> &[u8] {
         self.0.data_as_u8_slice()
     }
@@ -1579,6 +1587,32 @@ impl Painter {
     ) -> Result<CachedSide, PaintError> {
         let picture = self.cache_texture(device, w, h)?;
         let owed = self.paint_into(device, queue, scene, &picture, false)?;
+        Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed })
+    }
+
+    /// Keeps a whole, solid picture put together outside the painter (a slide over a video's
+    /// last picture, made from the display's own memory: a screen on a display's planes) as a
+    /// side of a fade, as [`Painter::cache_whole`] keeps one it paints on the processor: its
+    /// pixels are kept there ([`Painter::side_pixels`]), and its texture is sent them when
+    /// something draws from it. Only a painter that paints on the processor keeps pixels.
+    pub fn cache_pixels(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pixels: &Pixels,
+    ) -> Result<CachedSide, PaintError> {
+        if !self.paints_on_processor() {
+            return Err(PaintError::Failed("pictures are not kept as pixels by this painter".to_owned()));
+        }
+        let (w, h) = (u32::from(pixels.0.width()), u32::from(pixels.0.height()));
+        let picture = self.cache_texture(device, w, h)?;
+        self.moved(&picture.picture.image, Some(pixels.0.clone()));
+        let owed: Owed = Arc::new(Mutex::new(Some((pixels.0.clone(), false))));
+        if self.sides_late {
+            self.unsent_sides.push((picture.texture.clone(), picture.picture.image.data.id(), owed.clone()));
+        } else if send_owed(queue, &picture.texture, &owed) {
+            self.renderer.mark_override_image_dirty(&picture.picture.image);
+        }
         Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed })
     }
 

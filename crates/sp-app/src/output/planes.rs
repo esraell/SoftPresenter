@@ -526,16 +526,141 @@ impl Output {
         let (id, w, h) = (target.id, target.config.width, target.config.height);
         let dissolves = self.fading.is_some_and(|(_, look)| look.kind == sp_model::TransitionKind::Dissolve);
         let shown_whole = matches!(&target.onto, Onto::Planes(planes) if !planes.video_on_plane);
-        if !dissolves || !shown_whole || !self.painter.paints_on_processor() || !self.keeps_video_on_plane(index, frame)
-        {
+        let left = self.left.iter().position(|left| left.id == id && left.size == (w, h));
+        let road = ComesRoad {
+            dissolves,
+            shown_whole,
+            left_kept: left.is_some(),
+            on_processor: self.painter.paints_on_processor(),
+        };
+        if !comes_on_plane(road) || !self.keeps_video_on_plane(index, frame) {
             return None;
         }
         let from = target.fade.as_ref()?.from.clone();
         let to = self.split_side(For::Window(id), id, frame, w, h)?;
         to.under.media_alone()?;
-        let from =
-            self.cache_with(For::Window(id), |painter, device, queue| painter.cache_whole(device, queue, &from, w, h))?;
+        let from = match left.filter(|_| !shown_whole) {
+            // What the screen showed, put together as the video before left (`keep_left_video`).
+            Some(at) => {
+                let pixels = self.left.swap_remove(at).pixels;
+                self.cache_with(For::Window(id), |painter, device, queue| painter.cache_pixels(device, queue, &pixels))?
+            }
+            None => self.cache_with(For::Window(id), |painter, device, queue| {
+                painter.cache_whole(device, queue, &from, w, h)
+            })?,
+        };
         Some(OverVideo { from, to })
+    }
+
+    /// As one video takes another's place on the Media layer (the frame about to be shown holds
+    /// another video than the one playing): for each screen that shows the playing video on its
+    /// own plane under a slide kept as pixels, what the screen shows now is put together on the
+    /// processor as one whole picture, the video's newest picture (copied out of the display's
+    /// memory, turned into colours and placed as its plane places it) with the kept slide over
+    /// it. A dissolve to the new video then starts from that picture, on the upper plane, with
+    /// the new video on the lower one from its first picture (`video_comes_on_plane`), as a
+    /// window's dissolve does from its last painted picture.
+    ///
+    /// Before, the old video's last picture stayed on the plane for the whole dissolve, and
+    /// the new video's first pictures waited for its end: the new video's own picture stood
+    /// still for 0.4 s while its sound went on.
+    ///
+    /// Nothing is kept where it could not be used: slides painted on the GPU, a screen in a
+    /// fade that is not one between two slides over the video, a video that is not alone under
+    /// its slide, or one whose picture is not NV12.
+    pub(super) fn keep_left_video(&mut self, another_follows: bool) {
+        self.left.clear();
+        if !another_follows || !self.painter.paints_on_processor() {
+            return;
+        }
+        let Some(frames) = self.frame.video.clone() else { return };
+        let keeping = Instant::now();
+        let mut screens = Vec::new();
+        for target in &self.targets {
+            let size = (target.config.width, target.config.height);
+            let on_plane = matches!(&target.onto, Onto::Planes(planes) if planes.video_on_plane);
+            // (A fade between two slides over the video, cut short here, hands on the slide it
+            // was going to, as it does to any fade that cuts it short.)
+            let kept = match &target.fade {
+                None => self.steady.iter().find(|steady| steady.id == target.id && steady.size == size),
+                Some(fade) => fade.over.as_ref().map(|over| &over.to).filter(|to| to.size == size),
+            };
+            let Some(steady) = kept.filter(|_| on_plane) else { continue };
+            let (Some(fit), Some(slide)) = (steady.under.media_alone(), self.painter.over_pixels(&steady.side)) else {
+                continue;
+            };
+            screens.push((target.id, size, plane_fit(fit), slide));
+        }
+        if screens.is_empty() {
+            return;
+        }
+        // (The video's newest picture, whether or not it was taken before.)
+        frames.lend_again();
+        let left = frames.next_with(|lending| {
+            let sp_video::Lending::Planes(planes) = lending else { return Vec::new() };
+            let sp_video::Chroma::Interleaved(chroma) = planes.chroma else { return Vec::new() };
+            let video = (planes.width, planes.height);
+            let picture = Nv12 {
+                luma: planes.luma,
+                chroma,
+                size: video,
+                chroma_row: planes.chroma_row(),
+                colours: planes.colours,
+            };
+            let whole = |(id, size, fit, slide): (Uuid, (u32, u32), sp_kms::plan::Fit, sp_render::Pixels)| {
+                let (w, h) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
+                let placed = sp_kms::plan::place(video, fit, slide_area(size))?;
+                let pixels = sp_render::Pixels::filled(w, h, |into| {
+                    compose_whole(&picture, placed, slide.bytes(), size, into);
+                });
+                Some(LeftWhole { id, size, pixels })
+            };
+            screens.into_iter().filter_map(whole).collect()
+        });
+        self.left = left.unwrap_or_default();
+        self.held.since(Part::VideoCopy, For::Nothing, keeping);
+        if !self.left.is_empty() {
+            crate::applog::event("output", &left_kept_words(self.left.len(), keeping.elapsed()));
+        }
+    }
+
+    /// Whether a fade that starts now on a screen is one in which another video takes the
+    /// place of the one on the screen's plane, with what the screen showed kept whole
+    /// (`keep_left_video`): the fade then waits for the new video's first picture, which is
+    /// there (the window's side tells of a video only once it has one), and goes on over the
+    /// new video's own plane (`video_comes_on_plane`).
+    pub(super) fn video_follows_on_plane(&self, index: usize, frame: &Frame) -> bool {
+        let target = &self.targets[index];
+        let (id, size) = (target.id, (target.config.width, target.config.height));
+        let refused = matches!(&target.onto, Onto::Planes(planes) if planes.video_refused.holds(playing(frame)));
+        let road = ComesRoad {
+            dissolves: self.look.kind == sp_model::TransitionKind::Dissolve,
+            shown_whole: false,
+            left_kept: self.left.iter().any(|left| left.id == id && left.size == size),
+            on_processor: self.painter.paints_on_processor(),
+        };
+        comes_on_plane(road)
+            && target.fade.as_ref().is_none_or(|fade| fade.over.is_some())
+            && !refused
+            && frame.video.is_some()
+            && self.fade_cache
+            && !self.round.slow
+            && self.steady_allowed_with_video(id, frame)
+    }
+
+    /// How many of videos' pictures the screens on planes have shown on a video's plane so far,
+    /// and how many that came for one were passed over or refused: all such screens' together.
+    /// `None` with no screen on planes.
+    pub(super) fn plane_counts(&self) -> Option<(u64, u64)> {
+        let mut counts = None;
+        for target in &self.targets {
+            if let Onto::Planes(planes) = &target.onto {
+                let (reached, missed) = planes.screen.video_pictures();
+                let (all, lost) = counts.unwrap_or((0, 0));
+                counts = Some((all + reached, lost + missed));
+            }
+        }
+        counts
     }
 
     /// On a display's planes, a fade in which the video goes (it is taken off, it ends, or
@@ -728,15 +853,8 @@ impl Output {
         let Some((buffer, shown)) = crate::planes::video_rooms().and_then(|rooms| rooms.shown(number)) else {
             return Err("the video's picture is not in the display's memory");
         };
-        let fit = match fit {
-            sp_model::ImageFit::Fill => sp_kms::plan::Fit::Fill,
-            sp_model::ImageFit::Fit => sp_kms::plan::Fit::Fit,
-            sp_model::ImageFit::Stretch => sp_kms::plan::Fit::Stretch,
-        };
-        // The slide's place on the screen, on whole pixels.
-        let (x, y, wide, tall) = sp_render::fit_rect(target.config.width, target.config.height);
-        let area = [x, y, wide, tall].map(|side| side.round().max(0.0) as u32);
-        let placed = sp_kms::plan::place(size, fit, area).ok_or("the video's picture has no size")?;
+        let area = slide_area((target.config.width, target.config.height));
+        let placed = sp_kms::plan::place(size, plane_fit(fit), area).ok_or("the video's picture has no size")?;
         let frames = self.frame.video.as_ref();
         let (feed, due) = (frames.and_then(sp_video::Frames::feed), frames.and_then(sp_video::Frames::lent_due));
         let live = frames.is_some_and(sp_video::Frames::is_live);
@@ -1221,6 +1339,210 @@ fn compose_still(
     }
 }
 
+/// How a video is fitted on its plane, for how the slide's media is.
+fn plane_fit(fit: sp_model::ImageFit) -> sp_kms::plan::Fit {
+    match fit {
+        sp_model::ImageFit::Fill => sp_kms::plan::Fit::Fill,
+        sp_model::ImageFit::Fit => sp_kms::plan::Fit::Fit,
+        sp_model::ImageFit::Stretch => sp_kms::plan::Fit::Stretch,
+    }
+}
+
+/// The slide's place on a screen of a size, on whole pixels: left, top, width, height.
+fn slide_area(screen: (u32, u32)) -> [u32; 4] {
+    let (x, y, wide, tall) = sp_render::fit_rect(screen.0, screen.1);
+    [x, y, wide, tall].map(|side| side.round().max(0.0) as u32)
+}
+
+/// What a screen showed as the video on its plane left for another, as one whole picture
+/// (`Output::keep_left_video`): what a dissolve to the next video starts from.
+pub(super) struct LeftWhole {
+    id: Uuid,
+    size: (u32, u32),
+    pixels: sp_render::Pixels,
+}
+
+/// What decides whether a video that comes in a fade goes onto its own plane at once, under
+/// the fade's two pictures (`Output::video_comes_on_plane`).
+#[derive(Clone, Copy)]
+struct ComesRoad {
+    /// The fade is a dissolve.
+    dissolves: bool,
+    /// The screen's last picture was a whole one: no video was on its plane.
+    shown_whole: bool,
+    /// What the screen showed with the video before on its plane is kept whole
+    /// (`Output::keep_left_video`).
+    left_kept: bool,
+    /// Slides are painted on the processor.
+    on_processor: bool,
+}
+
+/// A dissolve, with what it starts from to be had as pixels on the processor: a whole picture
+/// the screen showed, or, where a video was on the screen's plane, that picture put together
+/// as the video left. Any other fade goes on as before.
+fn comes_on_plane(road: ComesRoad) -> bool {
+    road.dissolves && road.on_processor && (road.shown_whole || road.left_kept)
+}
+
+/// The log's line for what the screens showed with a video that leaves, kept whole
+/// (`Output::keep_left_video`): on how many screens, and how long it took.
+fn left_kept_words(screens: usize, took: Duration) -> String {
+    let on = if screens == 1 { "1 screen".to_owned() } else { format!("{screens} screens") };
+    format!(
+        "As one video takes another's place, what {on} showed was kept as one picture for the dissolve to start \
+         from, in {:.1} ms",
+        took.as_secs_f64() * 1000.0
+    )
+}
+
+/// A video's picture in two planes, out of the display's memory: `size.0` bytes of brightness
+/// a row, then `chroma_row` bytes a row of the two colour values in turn.
+struct Nv12<'a> {
+    luma: &'a [u8],
+    chroma: &'a [u8],
+    size: (u32, u32),
+    chroma_row: usize,
+    colours: sp_video::Colours,
+}
+
+/// The fewest rows of a screen given to one core in [`compose_whole`], and the most cores.
+const COMPOSE_BAND_ROWS: usize = 64;
+const COMPOSE_BANDS: usize = 4;
+
+/// What a screen shows with a video on a plane under its slide, as one whole picture (`into`:
+/// rows of four bytes a pixel of a `screen` of that size, every pixel solid): the video's
+/// picture turned into colours where the plane shows it (`placed`), black elsewhere, with the
+/// slide's pixel over it (`slide`: the screen's size, colours multiplied by alpha). The
+/// brightness is taken between the four pixels nearest each place (a video of another size
+/// than its place is scaled so, about as the display scales it), the colour from the nearest
+/// square. Nothing is written when anything is too small.
+///
+/// In bands, each on a core of its own: this runs on the screens' thread as one video takes
+/// another's place, while the new video's first pictures wait. The video's picture is read
+/// where it is lent (a display's or a decoder's memory), a row at a time on each band's core:
+/// copied out whole first on one core, a Raspberry Pi 4 took 20 to 70 ms for that copy alone.
+fn compose_whole(video: &Nv12<'_>, placed: sp_kms::plan::Placed, slide: &[u8], screen: (u32, u32), into: &mut [u8]) {
+    let (w, h) = (video.size.0 as usize, video.size.1 as usize);
+    let (screen_w, screen_h) = (screen.0 as usize, screen.1 as usize);
+    let row = screen_w * 4;
+    let chroma_rows = h.div_ceil(2);
+    if w == 0
+        || h == 0
+        || row == 0
+        || video.luma.len() < w * h
+        || video.chroma_row < w.div_ceil(2) * 2
+        || video.chroma.len() < video.chroma_row * chroma_rows
+        || slide.len() < row * screen_h
+        || into.len() < row * screen_h
+    {
+        return;
+    }
+    let [left, top, wide, tall] = placed.onto.map(|side| side as usize);
+    let (right, bottom) = ((left + wide).min(screen_w), (top + tall).min(screen_h));
+    // Where in the video the middle of each of the place's columns (and rows) is, in 256ths
+    // of a pixel from the middle of the video's first: the pixel before, and the share of the
+    // one after.
+    let along = |from: u32, part: u32, onto: usize, most: usize| -> Vec<(usize, u32)> {
+        (0..onto)
+            .map(|at| {
+                let middle = (f64::from(from) + (at as f64 + 0.5) * f64::from(part) / onto as f64) / 65536.0 - 0.5;
+                let fixed = (middle.clamp(0.0, (most - 1) as f64) * 256.0).round() as usize;
+                ((fixed >> 8).min(most - 1), (fixed & 255) as u32)
+            })
+            .collect()
+    };
+    let [from_x, from_y, part_w, part_h] = placed.source;
+    let columns = along(from_x, part_w, wide, w);
+    let rows = along(from_y, part_h, tall, h);
+    let colours = super::yuv_colours(video.colours).whole();
+    // (A video shown at its own size needs no taking between pixels.)
+    let exact = columns.iter().chain(&rows).all(|(_, share)| *share == 0);
+    let band = |first_row: usize, slide: &[u8], into: &mut [u8]| {
+        let (mut upper, mut lower, mut chroma) = (vec![0u8; w], vec![0u8; w], vec![0u8; video.chroma_row]);
+        // Which of the video's rows each of the three holds.
+        let mut held = [usize::MAX; 3];
+        for (at, (slide, into)) in slide.chunks_exact(row).zip(into.chunks_exact_mut(row)).enumerate() {
+            let y = first_row + at;
+            if !(top..bottom).contains(&y) {
+                // Above and below the video: the slide over black.
+                for (over, pixel) in slide.as_chunks::<4>().0.iter().zip(into.as_chunks_mut::<4>().0) {
+                    *pixel = [over[0], over[1], over[2], 255];
+                }
+                continue;
+            }
+            let (above, down) = rows[y - top];
+            let below = (above + 1).min(h - 1);
+            let nearest = if down >= 128 { below } else { above };
+            // (Each row of the video is copied out whole before its bytes are read one at a
+            // time: a display's or a decoder's memory is slow at that, and quick at this.)
+            if held[0] != above {
+                upper.copy_from_slice(&video.luma[above * w..][..w]);
+                held[0] = above;
+            }
+            if !exact && held[1] != below {
+                lower.copy_from_slice(&video.luma[below * w..][..w]);
+                held[1] = below;
+            }
+            if held[2] != nearest / 2 {
+                chroma.copy_from_slice(&video.chroma[(nearest / 2) * video.chroma_row..][..video.chroma_row]);
+                held[2] = nearest / 2;
+            }
+            let (upper, lower, chroma) = (&upper[..], &lower[..], &chroma[..]);
+            // (The colour of a square is worked out once for the pixels that share it.)
+            let (mut square_of, mut colour) = (usize::MAX, [0; 3]);
+            for (x, (over, pixel)) in slide.as_chunks::<4>().0.iter().zip(into.as_chunks_mut::<4>().0).enumerate() {
+                if over[3] == 255 || !(left..right).contains(&x) {
+                    *pixel = [over[0], over[1], over[2], 255];
+                    continue;
+                }
+                let (before, across) = columns[x - left];
+                let after = (before + 1).min(w - 1);
+                let bright = if exact {
+                    upper[before]
+                } else {
+                    let mix = |row: &[u8]| u32::from(row[before]) * (256 - across) + u32::from(row[after]) * across;
+                    ((mix(upper) * (256 - down) + mix(lower) * down + 32768) >> 16) as u8
+                };
+                let square = (if across >= 128 { after } else { before }) / 2 * 2;
+                if square != square_of {
+                    (square_of, colour) = (square, colours.of_colour(chroma[square], chroma[square + 1]));
+                }
+                let under = colours.rgb(bright, colour);
+                if over[3] == 0 {
+                    *pixel = [under[0], under[1], under[2], 255];
+                    continue;
+                }
+                let left_of_under = 255 - u32::from(over[3]);
+                for part in 0..3 {
+                    pixel[part] =
+                        (u32::from(over[part]) + (u32::from(under[part]) * left_of_under + 127) / 255).min(255) as u8;
+                }
+                pixel[3] = 255;
+            }
+        }
+    };
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let bands =
+        if screen_h >= COMPOSE_BAND_ROWS * 2 { cores.min(COMPOSE_BANDS).min(screen_h / COMPOSE_BAND_ROWS) } else { 1 };
+    let each = screen_h.div_ceil(bands.max(1));
+    let (slide, into) = (&slide[..row * screen_h], &mut into[..row * screen_h]);
+    if bands <= 1 {
+        band(0, slide, into);
+        return;
+    }
+    let band = &band;
+    std::thread::scope(|scope| {
+        let mut parts = slide.chunks(row * each).zip(into.chunks_mut(row * each)).enumerate();
+        let first = parts.next();
+        for (at, (slide, into)) in parts {
+            scope.spawn(move || band(at * each, slide, into));
+        }
+        if let Some((_, (slide, into))) = first {
+            band(0, slide, into);
+        }
+    });
+}
+
 /// Which video a frame shows behind the slide, as far as the screens' thread can tell one
 /// from the next: its player's number, where it has one (`sp_video::Frames::feed`); `Some(None)`
 /// for a source without (a live one, a web page). `None` with no video.
@@ -1278,6 +1600,112 @@ mod tests {
         assert!(refused.holds(Some(None)));
         refused.goes_on(None);
         assert!(!refused.holds(Some(None)));
+    }
+
+    #[test]
+    fn a_video_that_comes_in_a_dissolve_goes_onto_its_plane_from_what_the_screen_showed() {
+        let road = ComesRoad { dissolves: true, shown_whole: true, left_kept: false, on_processor: true };
+        assert!(comes_on_plane(road), "from a whole picture");
+        // From a video on the screen's plane: only with what the screen showed kept whole.
+        assert!(!comes_on_plane(ComesRoad { shown_whole: false, ..road }));
+        assert!(comes_on_plane(ComesRoad { shown_whole: false, left_kept: true, ..road }));
+        // Never another kind of fade, nor where slides are painted on the GPU.
+        assert!(!comes_on_plane(ComesRoad { dissolves: false, left_kept: true, ..road }));
+        assert!(!comes_on_plane(ComesRoad { on_processor: false, left_kept: true, ..road }));
+    }
+
+    #[test]
+    fn the_log_says_how_long_keeping_what_a_screen_showed_took() {
+        let words = left_kept_words(1, Duration::from_micros(23_400));
+        assert!(words.contains("what 1 screen showed") && words.ends_with("in 23.4 ms"), "{words}");
+        assert!(left_kept_words(2, Duration::ZERO).contains("what 2 screens showed"));
+    }
+
+    /// A video of one grey (brightness 126 of 16..235, no colour: 128 as red, green and blue),
+    /// `w` by `h`, its left half darker (brightness 16: black) when `halves`.
+    fn grey_video(w: usize, h: usize, halves: bool) -> (Vec<u8>, Vec<u8>) {
+        let mut luma = vec![126u8; w * h];
+        if halves {
+            luma.chunks_exact_mut(w).for_each(|row| row[..w / 2].fill(16));
+        }
+        (luma, vec![128u8; w.div_ceil(2) * 2 * h.div_ceil(2)])
+    }
+
+    #[test]
+    fn what_a_screen_showed_over_a_videos_plane_is_put_together_whole() {
+        let colours = sp_video::Colours { matrix: sp_video::Matrix::Bt709, full_range: false };
+        let (luma, chroma) = grey_video(4, 4, false);
+        let video = Nv12 { luma: &luma, chroma: &chroma, size: (4, 4), chroma_row: 4, colours };
+        // A screen 8 x 4 with the video, as it is, in its right half; the slide is clear but
+        // for a solid white top row and a half-clear red pixel over the video.
+        let mut slide = vec![0u8; 8 * 4 * 4];
+        slide[..8 * 4].fill(255);
+        slide[(8 * 3 + 7) * 4..][..4].copy_from_slice(&[128, 0, 0, 128]);
+        let placed = sp_kms::plan::Placed { source: [0, 0, 4 << 16, 4 << 16], onto: [4, 0, 4, 4] };
+        let mut whole = vec![7u8; 8 * 4 * 4];
+        compose_whole(&video, placed, &slide, (8, 4), &mut whole);
+        let pixel = |x: usize, y: usize| whole[(y * 8 + x) * 4..][..4].to_vec();
+        assert_eq!(pixel(0, 0), [255, 255, 255, 255], "the slide where it is solid");
+        assert_eq!(pixel(6, 0), [255, 255, 255, 255], "also over the video");
+        assert_eq!(pixel(1, 2), [0, 0, 0, 255], "black where neither the video nor the slide is");
+        assert_eq!(pixel(5, 2), [128, 128, 128, 255], "the video where its plane is");
+        assert_eq!(pixel(7, 3), [192, 64, 64, 255], "the slide's half-clear red over the video");
+        assert!(whole.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255), "every pixel is solid");
+        // Too small a buffer, or a video with rows missing: nothing is written.
+        let mut short = vec![7u8; 8 * 4 * 4 - 1];
+        compose_whole(&video, placed, &slide, (8, 4), &mut short);
+        assert!(short.iter().all(|byte| *byte == 7));
+        let cut = Nv12 { luma: &luma[..15], ..video };
+        let mut whole = vec![7u8; 8 * 4 * 4];
+        compose_whole(&cut, placed, &slide, (8, 4), &mut whole);
+        assert!(whole.iter().all(|byte| *byte == 7));
+    }
+
+    #[test]
+    fn a_video_of_another_size_is_scaled_to_its_place_and_in_bands_as_on_one_core() {
+        let colours = sp_video::Colours { matrix: sp_video::Matrix::Bt709, full_range: false };
+        // Black on the left, grey on the right, 8 x 8, onto 16 x 16 of a screen 16 x 16: the
+        // edge is in the middle, one pixel of it between the two (the brightness is taken
+        // between the pixels nearest each place).
+        let (luma, chroma) = grey_video(8, 8, true);
+        let video = Nv12 { luma: &luma, chroma: &chroma, size: (8, 8), chroma_row: 8, colours };
+        let placed = sp_kms::plan::Placed { source: [0, 0, 8 << 16, 8 << 16], onto: [0, 0, 16, 16] };
+        let slide = vec![0u8; 16 * 16 * 4];
+        let mut whole = vec![0u8; 16 * 16 * 4];
+        compose_whole(&video, placed, &slide, (16, 16), &mut whole);
+        for row in whole.as_chunks::<{ 16 * 4 }>().0 {
+            let reds: Vec<u8> = row.as_chunks::<4>().0.iter().map(|pixel| pixel[0]).collect();
+            assert!(reds[..7].iter().all(|red| *red == 0), "{reds:?}");
+            assert!(reds[9..].iter().all(|red| *red == 128), "{reds:?}");
+            assert!(reds[7] < reds[8] && reds[7] > 0 && reds[8] < 128, "{reds:?}");
+        }
+        // The middle half of the video (its source rectangle) fills the place: the edge stays
+        // in the middle.
+        let placed = sp_kms::plan::Placed { source: [2 << 16, 2 << 16, 4 << 16, 4 << 16], onto: [0, 0, 16, 16] };
+        compose_whole(&video, placed, &slide, (16, 16), &mut whole);
+        assert_eq!((whole[5 * 4], whole[10 * 4]), (0, 128));
+        // A screen tall enough to be shared out among the cores comes out as on one.
+        let tall = COMPOSE_BAND_ROWS * 4 + 3;
+        let (luma, chroma) = grey_video(6, 6, true);
+        let video = Nv12 { luma: &luma, chroma: &chroma, size: (6, 6), chroma_row: 6, colours };
+        let placed = sp_kms::plan::Placed { source: [0, 0, 6 << 16, 6 << 16], onto: [1, 2, 9, tall as u32 - 4] };
+        let slide: Vec<u8> = (0..10 * tall * 4).map(|at| if at % 4 == 3 { (at / 4 % 256) as u8 } else { 0 }).collect();
+        let mut banded = vec![0u8; 10 * tall * 4];
+        compose_whole(&video, placed, &slide, (10, tall as u32), &mut banded);
+        // (Each row alone, as a screen of one row placed where that row is.)
+        for (y, row) in banded.as_chunks::<{ 10 * 4 }>().0.iter().enumerate() {
+            let pixel = &row[8 * 4..][..4];
+            let over = slide[(y * 10 + 8) * 4 + 3];
+            let in_place = (2..tall - 2).contains(&y);
+            assert_eq!(pixel[3], 255);
+            if !in_place || over == 255 {
+                assert_eq!(pixel[..3], [0, 0, 0], "row {y}");
+            } else {
+                // Grey (the video's right half) under the slide's own alpha.
+                let wanted = ((128 * (255 - u32::from(over)) + 127) / 255) as u8;
+                assert_eq!(pixel[..3], [wanted; 3], "row {y}");
+            }
+        }
     }
 
     #[test]

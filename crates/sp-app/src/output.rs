@@ -2246,6 +2246,11 @@ struct Fade {
     /// (`Output::video_leaves_plane`): the slide that was kept over it, and the new picture
     /// whole. `None` everywhere else.
     leaves: Option<(sp_render::CachedSide, sp_render::CachedSide)>,
+    /// On a display's planes, a dissolve in which another video takes the place of the one on
+    /// the screen's plane (`Output::video_follows_on_plane`): no step is drawn until the new
+    /// video's first picture is taken, which sets the fade up over that video's own plane
+    /// (`Output::video_comes_on_plane`). False everywhere else.
+    waits_for_video: bool,
 }
 
 /// The two slides of a fade over a playing video, each kept in a texture above the video.
@@ -2379,6 +2384,23 @@ struct FadeDrawn {
     cached: bool,
     over: bool,
     sent: u32,
+    /// On displays' planes: how many of videos' pictures the planes had shown, and how many
+    /// had been passed over, when the fade began (`Output::plane_counts`).
+    planes: Option<(u64, u64)>,
+}
+
+/// What a fade's log line says of the video on a display's plane meanwhile: how many of its
+/// pictures the display showed during the fade and how many were passed over, from the counts
+/// as the fade began and as it ended. Nothing for a fade during which no picture came.
+fn fade_plane_words(began: Option<(u64, u64)>, ended: Option<(u64, u64)>) -> String {
+    match (began, ended) {
+        (Some((shown, missed)), Some((shown_now, missed_now))) if shown_now > shown || missed_now > missed => format!(
+            "; a video's own plane showed {} pictures meanwhile, {} passed over",
+            shown_now.saturating_sub(shown),
+            missed_now.saturating_sub(missed)
+        ),
+        _ => String::new(),
+    }
 }
 
 /// How a fade was drawn, for the log line it ends with.
@@ -2418,8 +2440,10 @@ fn step_never_drawn(painted: bool, undrawn: Option<Undrawn>) -> bool {
 /// Whether the slide's part over a video is painted ahead while the video opens
 /// (`OutputMsg::VideoOpening`): the window side says one is opening, none of its pictures
 /// has come, and a screen would show it on a display plane of its own under that part.
-fn paints_for_opening(opening: bool, has_picture: bool, onto_planes: bool) -> bool {
-    opening && !has_picture && onto_planes
+/// (`has_picture` is of the video in the frame. While another video plays on until the one
+/// opening has its first picture, `another_plays`, that picture is the other video's.)
+fn paints_for_opening(opening: bool, has_picture: bool, another_plays: bool, onto_planes: bool) -> bool {
+    opening && (!has_picture || another_plays) && onto_planes
 }
 
 /// True when such a fade is drawn from textures: only the kinds that are a plain sum of their
@@ -2962,6 +2986,11 @@ struct Output {
     /// (`steady_kept`).
     over_moved: bool,
     over_made: OverMade,
+    /// On displays' planes: what each screen showed as the video on its plane left for another,
+    /// kept whole for the dissolve to the next video (`Output::keep_left_video`). Empty but
+    /// from that moment until the dissolve has taken it, or the drawing that follows did not fade.
+    #[cfg(target_os = "linux")]
+    left: Vec<planes::LeftWhole>,
     fonts: Fonts,
     frame: Frame,
     targets: Vec<Target>,
@@ -3626,6 +3655,8 @@ impl Output {
             video_opening: false,
             over_moved: false,
             over_made: OverMade::default(),
+            #[cfg(target_os = "linux")]
+            left: Vec::new(),
             fonts: Fonts::new(),
             frame: Frame {
                 media: None,
@@ -4040,6 +4071,11 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         (None, None) => true,
                         _ => false,
                     };
+                    // On a display's planes, what a screen shows with the video that leaves is
+                    // kept whole while that video's last picture can still be read: a dissolve
+                    // to the video that follows starts from it.
+                    #[cfg(target_os = "linux")]
+                    output.keep_left_video(!same_video && frame.video.is_some());
                     if !same_video {
                         output.video_picture = None;
                         output.video_texture = None;
@@ -6409,7 +6445,15 @@ impl Output {
             let leaves = self.targets[index].fade.is_none() && self.video_leaves(index, frame, kept);
             #[cfg(not(target_os = "linux"))]
             let leaves = false;
-            if leaves {
+            // (And one in which another video takes its place paints only the new slide's part,
+            // to lie over the new video's plane: `video_follows_on_plane`.)
+            #[cfg(target_os = "linux")]
+            let follows = self.video_follows_on_plane(index, frame);
+            #[cfg(not(target_os = "linux"))]
+            let follows = false;
+            if follows {
+                wanted.push(Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true });
+            } else if leaves {
                 wanted.push(Wanted { scene, w, h, see_through: false });
             } else if kept.is_some_and(|from| fades_over_video(self.over_video_road(id, frame, from, w, h))) {
                 wanted.push(Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true });
@@ -6481,7 +6525,8 @@ impl Output {
         let onto_planes = self.video_would_go_onto_planes();
         #[cfg(not(target_os = "linux"))]
         let onto_planes = false;
-        let opening = paints_for_opening(self.video_opening, self.video_picture.is_some(), onto_planes);
+        let another_plays = self.frame.video.is_some();
+        let opening = paints_for_opening(self.video_opening, self.video_picture.is_some(), another_plays, onto_planes);
         if next.is_none() && !opening {
             return;
         }
@@ -6607,7 +6652,7 @@ impl Output {
                     let sides = Sides { from: &from, painted: None, to: &scene };
                     self.cache_sides(For::Preview, self.see_through(looking).is_some(), sides, w, h)
                 };
-                self.preview_fade = Some(Fade { from, to: scene, cache, over, leaves: None });
+                self.preview_fade = Some(Fade { from, to: scene, cache, over, leaves: None, waits_for_video: false });
                 self.step_live_preview(Some(0.0));
             }
             // A picture that was not painted is not the one the preview shows.
@@ -6833,6 +6878,12 @@ impl Output {
             };
             let laid = steady.is_some();
             let scene = steady.unwrap_or_else(|| self.scene_for(id, &frame, w, h));
+            // On a display's planes, a dissolve in which another video takes the place of the
+            // one on the screen's plane starts from what the screen showed, kept whole.
+            #[cfg(target_os = "linux")]
+            let follows = fades && self.video_follows_on_plane(index, &frame);
+            #[cfg(not(target_os = "linux"))]
+            let follows = false;
             // What the next fade starts from: the last whole picture, or for a fade cut short,
             // one of its two whole pictures.
             let target = &mut self.targets[index];
@@ -6857,20 +6908,23 @@ impl Output {
                     // On a display's planes, a video that goes in the fade stays on its own
                     // plane until the fade has ended, under the two pictures of the fade, kept.
                     #[cfg(target_os = "linux")]
-                    let (kept, leaves) = self.video_leaves_plane(index, &frame, kept, &scene);
+                    let (kept, leaves) =
+                        if follows { (kept, None) } else { self.video_leaves_plane(index, &frame, kept, &scene) };
                     #[cfg(not(target_os = "linux"))]
                     let leaves = None;
                     let over = match leaves {
                         Some(_) => None,
+                        None if follows => None,
                         None => self.sides_over_video(For::Window(id), id, &frame, kept, w, h),
                     };
-                    let cache = if over.is_some() || leaves.is_some() {
+                    let cache = if over.is_some() || leaves.is_some() || follows {
                         None
                     } else {
                         let sides = Sides { from: &from, painted: painted.as_ref(), to: &scene };
                         self.cache_sides(For::Window(id), see_through, sides, w, h)
                     };
-                    self.targets[index].fade = Some(Fade { from, to: scene, cache, over, leaves });
+                    self.targets[index].fade =
+                        Some(Fade { from, to: scene, cache, over, leaves, waits_for_video: follows });
                     fading = true;
                 }
                 // A picture that could not be painted was never shown: the next fade starts
@@ -6905,6 +6959,11 @@ impl Output {
         self.over_moved = false;
         if fading || ndi_fading {
             self.fade_step();
+        }
+        // (What a screen showed with a video that left, kept for a dissolve: no fade took it.)
+        #[cfg(target_os = "linux")]
+        if which == Which::All && self.fading.is_none() {
+            self.left.clear();
         }
         self.end_round();
     }
@@ -7613,7 +7672,7 @@ impl Output {
                 let sides = Sides { from: &from, painted: None, to: &to };
                 self.cache_sides(For::Ndi(of), self.see_through(of).is_some(), sides, w, h)
             };
-            let fade = Fade { from, to, cache, over, leaves: None };
+            let fade = Fade { from, to, cache, over, leaves: None, waits_for_video: false };
             self.ndi_fades.push(NdiFade { of, fade, built: self.video_moves });
         }
         !self.ndi_fades.is_empty()
@@ -7790,6 +7849,19 @@ impl Output {
     }
 
     /// The step itself, as part of the drawing under way.
+    /// What the screens on displays' planes have shown on a video's plane so far
+    /// (`plane_counts`), for a fade's line in the log; `None` where there are no such screens.
+    fn fade_plane_counts(&self) -> Option<(u64, u64)> {
+        #[cfg(target_os = "linux")]
+        {
+            self.plane_counts()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
     fn fade_step(&mut self) {
         let Some((started, look)) = self.fading else { return };
         self.panic_aid(PanicPlace::Fade);
@@ -7799,12 +7871,13 @@ impl Output {
             || self.ndi_fades.iter().any(|fading| fading.fade.cache.is_some());
         let over = self.targets.iter().any(|target| target.fade.as_ref().is_some_and(|fade| fade.over.is_some()))
             || self.ndi_fades.iter().any(|fading| fading.fade.over.is_some());
-        let mut drawn = self.fade_drawn.filter(|drawn| drawn.since == started).unwrap_or(FadeDrawn {
+        let mut drawn = self.fade_drawn.filter(|drawn| drawn.since == started).unwrap_or_else(|| FadeDrawn {
             since: started,
             steps: 0,
             cached: false,
             over: false,
             sent: 0,
+            planes: self.fade_plane_counts(),
         });
         drawn.steps += 1;
         drawn.cached |= cached;
@@ -7842,6 +7915,9 @@ impl Output {
                         fade.cache = None;
                         fade.over = over;
                         fade.to = fresh;
+                        // (The picture a fade waited for has come: set up over the video's
+                        // plane, or drawn from its two slides.)
+                        fade.waits_for_video = false;
                     }
                 }
             }
@@ -7857,8 +7933,16 @@ impl Output {
         let mut stepped = Vec::new();
         // Whether a window's step could not be drawn.
         let mut failed = false;
+        // Whether a window's step waits for a video's first picture.
+        let mut waited = false;
         for index in 0..self.targets.len() {
             let Some(mut fade) = self.targets[index].fade.take() else { continue };
+            if fade.waits_for_video && amount < 1.0 {
+                // (What the screen shows stays: the video before on its plane, under its slide.)
+                waited = true;
+                self.targets[index].fade = Some(fade);
+                continue;
+            }
             if amount >= 1.0 {
                 // The last picture is the new one whole. A cached fade that is a plain sum of
                 // its two pictures holds it in a texture already, painted from the same scene,
@@ -7942,7 +8026,7 @@ impl Output {
         self.step_live_preview(Some(amount));
         // A step failed and no window's was shown, so no display's refresh was waited for: the
         // next step waits a moment itself.
-        if failed && stepped.is_empty() {
+        if (failed || waited) && stepped.is_empty() {
             std::thread::sleep(Duration::from_millis(4));
         }
         // NDI pictures that have come back from the GPU are handed over at every step, and the
@@ -7960,10 +8044,14 @@ impl Output {
                 } else {
                     format!("; {} of its pictures went to NDI and DeckLink", drawn.sent)
                 };
+                #[cfg(target_os = "linux")]
+                let on_planes = fade_plane_words(drawn.planes, self.plane_counts());
+                #[cfg(not(target_os = "linux"))]
+                let on_planes = fade_plane_words(drawn.planes, None);
                 crate::applog::event(
                     "output",
                     &format!(
-                        "A {} fade of {seconds:.1} s drew {} pictures ({:.0} a second), {}{sent}",
+                        "A {} fade of {seconds:.1} s drew {} pictures ({:.0} a second), {}{sent}{on_planes}",
                         look.kind.name(),
                         drawn.steps,
                         drawn.steps as f32 / seconds,
@@ -7972,6 +8060,8 @@ impl Output {
                 );
             }
             self.set_fading(None);
+            #[cfg(target_os = "linux")]
+            self.left.clear();
             self.end_ndi_fades(whole, followed_on_ndi);
             // An NDI picture that could not be drawn as the fade began, or during it, had no
             // drawing to be tried again in: a fade's steps give NDI nothing more once one of
@@ -8706,11 +8796,25 @@ mod tests {
     }
 
     #[test]
+    fn a_fades_log_line_says_what_the_videos_plane_showed_meanwhile() {
+        assert_eq!(fade_plane_words(None, None), "");
+        assert_eq!(fade_plane_words(Some((10, 1)), None), "", "the screens on planes are gone");
+        assert_eq!(fade_plane_words(Some((10, 1)), Some((10, 1))), "", "no picture came");
+        assert_eq!(
+            fade_plane_words(Some((100, 2)), Some((124, 3))),
+            "; a video's own plane showed 24 pictures meanwhile, 1 passed over"
+        );
+    }
+
+    #[test]
     fn the_slide_over_a_video_is_painted_ahead_only_while_the_video_opens_for_a_plane() {
-        assert!(paints_for_opening(true, false, true));
-        assert!(!paints_for_opening(false, false, true), "no video is opening");
-        assert!(!paints_for_opening(true, true, true), "its first picture has come: the drawing paints it");
-        assert!(!paints_for_opening(true, false, false), "the video would be painted with the slide");
+        assert!(paints_for_opening(true, false, false, true));
+        assert!(!paints_for_opening(false, false, false, true), "no video is opening");
+        assert!(!paints_for_opening(true, true, false, true), "its first picture has come: the drawing paints it");
+        assert!(!paints_for_opening(true, false, false, false), "the video would be painted with the slide");
+        // Another video plays on while this one opens: the picture is that one's.
+        assert!(paints_for_opening(true, true, true, true));
+        assert!(!paints_for_opening(false, true, true, true) && !paints_for_opening(true, true, true, false));
     }
 
     #[test]
