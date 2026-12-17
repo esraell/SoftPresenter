@@ -4,6 +4,27 @@ Aus CHANGELOG.md übersetzt, Version für Version. Noch nicht von einem Muttersp
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native German speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in German when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.38 — 17 December 2026 (development build)
+
+Kopien aus den Veröffentlichungen auf GitHub aktualisieren sich jetzt selbst und prüfen jeden Download, bevor er installiert wird. Eine Kopie auf dem Mac bietet an, sich in den Ordner „Programme“ zu verschieben, und auf dem Mac wird nur noch die echte Bibliothek von NDI geöffnet.
+
+### New
+
+- **SoftPresenter aktualisiert sich selbst.** Eine Kopie aus den Veröffentlichungen auf GitHub (eine Mac-App im Ordner „Programme“ oder ein Windows-Programm in einem Ordner, in den du schreiben kannst) lädt eine neuere Version herunter und installiert sie erst, nachdem du unter Einstellungen › Info „Beim Beenden aktualisieren“ gewählt hast: beim nächsten Beenden oder sofort mit „Aktualisieren und neu starten“. Nichts wird installiert, solange etwas auf den Bildschirmen ist. Entwicklungsversionen behalten ihren eigenen Updater.
+- **Jedes Update wird vor der Installation geprüft.** Eine Veröffentlichung enthält ein Manifest, das mit dem Veröffentlichungsschlüssel von SoftPresenter signiert ist. SoftPresenter prüft diese Signatur, Größe und SHA-256 des Downloads, die eigene Signatur des Systems (auf dem Mac die Developer ID und die Notarisierung durch Apple; unter Windows jedes Programm und jede Bibliothek, mit Prüfung auf Widerruf) und dass der Build genau die Version ist, die seine Veröffentlichung nennt. Schlägt eine Prüfung fehl, ändert sich nichts, und SoftPresenter sagt, warum.
+- **Eine Suche am Tag.** Eine Kopie aus den Veröffentlichungen auf GitHub fragt einmal am Tag, ob eine neuere Version da ist, nie während etwas auf den Bildschirmen ist. „Einmal am Tag suchen“ unter Einstellungen › Info schaltet das aus. Eine Suche sendet nur „SoftPresenter/<version>“.
+- **Kopien, die sich nicht selbst aktualisieren können, sagen, warum.** Eine Mac-Kopie auf ihrem Disk-Image oder in „Downloads“, eine Kopie in einem Ordner, in den du nicht schreiben kannst, das Linux-Paket (über die Updates des Systems aktualisiert oder mit ausgeschalteten Updates) und eine aus dem Quellcode gebaute Kopie bieten die Seite der Veröffentlichung an und nennen den Grund.
+- **In „Programme“ verschieben.** Vom Disk-Image, aus „Downloads“ oder von anderswo gestartet, bietet SoftPresenter auf dem Mac an, sich in den Ordner „Programme“ zu verschieben und eine ältere Kopie zu ersetzen, wirft dann das Disk-Image aus und legt den Download in den Papierkorb. Nur eine von SoftPresenter signierte und notarisierte Kopie wird verschoben.
+
+### Better
+
+- **Webseiten auf Folien unter Linux mit neueren Bibliotheken.** Webseiten auf Folien nutzen unter Linux gtk 0.19 und webkit2gtk 3.1 auf glib 0.22, mit denselben Systembibliotheken wie bisher. Die ältere glib-Version hatte eine unsichere Funktion (RUSTSEC-2024-0429), die nichts in SoftPresenter aufrief.
+
+### Fixed
+
+- **NDI auf dem Mac.** SoftPresenter öffnet eine NDI-Laufzeitbibliothek nur, wenn sie die eigene Signatur von NDI trägt, egal wo sie liegt, sodass kein anderes Programm seine eigene Bibliothek an die Stelle der von NDI setzen kann.
+- **Einstellungen bleiben beim Wechsel zu einer älteren Version erhalten.** Bisher ließ eine ältere Version beim Speichern der Einstellungen alles weg, was sie nicht kannte, sodass es beim erneuten Wechsel zur neueren Version verloren war. Ab diesem Build vermerkt SoftPresenter seine Version in der Bibliothek, und ein Build, der eine Bibliothek öffnet, die zuletzt ein neuerer benutzt hat, kopiert zuerst die Einstellungsdateien unverändert in der Bibliothek in einen Ordner namens „Settings from SoftPresenter“ mit der Nummer jener Version. Meldungen sagt das einmal.
+
 ## 0.9.0-dev.37 — 16 December 2026 (development build)
 
 SoftPresenter ist jetzt auf dem Mac und unter Windows signiert, Videos in Schleife behalten ihren Ton bei jedem Durchlauf im Takt mit dem Bild, Linux dekodiert Videos auf dem Grafikchip, und die Bibliotheken darunter sind auf dem neuesten Stand.

@@ -7,6 +7,27 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 Nothing yet.
 
+## 0.9.0-dev.38 — 17 December 2026 (development build)
+
+Copies from GitHub's releases can now update themselves, checking every download before it goes in. A Mac copy offers to move itself into Applications, and on a Mac only NDI's own library is ever opened.
+
+### New
+
+- **SoftPresenter updates itself.** A copy from GitHub's releases (a Mac app in Applications, or a Windows program in a folder you can write to) downloads a newer version and puts it in only after you choose Update When I Quit in Settings › About: at the next quit, or at once with Update and Restart. Nothing goes in while anything is on the screens. Development builds keep their own updater.
+- **Each update is checked before it goes in.** A release carries a manifest signed with SoftPresenter's release key. The app checks that signature, the download's size and SHA-256, the system's own signature (on a Mac the Developer ID and Apple's notarization; on Windows every program and library, with revocation checked), and that the build is the version its release names. If a check fails, nothing changes and the app says why.
+- **A check once a day.** A copy from GitHub's releases asks once a day whether a newer version is out, never while anything is on the screens. "Check once a day" in Settings › About turns it off. A check sends only "SoftPresenter/<version>".
+- **Copies that can't update themselves say why.** A Mac copy on its disk image or in Downloads, a copy in a folder you can't write to, the Linux package (updated through the system's updates, or with its updates turned off) and a build from source are offered the release's page, with the reason.
+- **Move to Applications.** Started from a disk image, Downloads or elsewhere, SoftPresenter on a Mac offers to move itself into the Applications folder, replacing an older copy, then ejects the disk image and puts the download in the Trash. Only a copy signed by SoftPresenter and notarized is moved.
+
+### Better
+
+- **Linux web boxes on newer libraries.** Web boxes on Linux use gtk 0.19 and webkit2gtk 3.1, on glib 0.22, with the same system libraries as before. The older glib had an unsound function (RUSTSEC-2024-0429) that nothing in SoftPresenter called.
+
+### Fixed
+
+- **NDI on a Mac.** SoftPresenter opens an NDI runtime only if it carries NDI's own signature, wherever it is, so another program can't put its own library in NDI's place.
+- **Going back a version keeps your settings.** An older version used to leave out of the settings whatever it didn't know when it saved them, so going forward again lost them. From this build on, SoftPresenter notes its version in the library, and a build that opens a library a newer one used last first copies the settings files, as they are, into "Settings from SoftPresenter" and that version's number, in the library. Notices says so once.
+
 ## 0.9.0-dev.37 — 16 December 2026 (development build)
 
 SoftPresenter is now signed on the Mac and on Windows, looping videos keep their sound in step on every pass, Linux decodes videos on the graphics chip, and the libraries underneath are brought up to date.

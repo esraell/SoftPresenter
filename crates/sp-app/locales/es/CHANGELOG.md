@@ -4,6 +4,27 @@ Traducido de CHANGELOG.md, versión por versión. Aún no lo ha revisado un habl
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Spanish speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Spanish when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.38 — 17 December 2026 (development build)
+
+Las copias de las versiones publicadas en GitHub ya se actualizan solas y comprueban cada descarga antes de instalarla. Una copia en Mac se ofrece a moverse a Aplicaciones, y en Mac solo se abre la biblioteca auténtica de NDI.
+
+### New
+
+- **SoftPresenter se actualiza solo.** Una copia de las versiones publicadas en GitHub (una aplicación de Mac en Aplicaciones, o un programa de Windows en una carpeta en la que puedes escribir) descarga una versión más reciente y solo la instala después de que elijas “Actualizar al salir” en Ajustes › Acerca de: al salir la próxima vez, o en el momento con “Actualizar y reiniciar”. Nada se instala mientras haya algo en las pantallas. Las versiones de desarrollo siguen con su propio actualizador.
+- **Cada actualización se comprueba antes de instalarse.** Cada versión publicada lleva un manifiesto firmado con la clave de publicación de SoftPresenter. La aplicación comprueba esa firma, el tamaño y el SHA-256 de la descarga, la firma propia del sistema (en Mac, el Developer ID y la notarización de Apple; en Windows, cada programa y cada biblioteca, comprobando que su certificado no esté revocado) y que lo descargado sea la versión que nombra su publicación. Si una comprobación falla, nada cambia y la aplicación dice por qué.
+- **Una búsqueda al día.** Una copia de las versiones publicadas en GitHub pregunta una vez al día si ha salido una versión más reciente, nunca mientras haya algo en las pantallas. En Ajustes › Acerca de, “Buscar una vez al día” la desactiva. Una búsqueda solo envía “SoftPresenter/<version>”.
+- **Las copias que no pueden actualizarse solas dicen por qué.** A una copia de Mac en su imagen de disco o en Descargas, a una copia en una carpeta en la que no puedes escribir, al paquete de Linux (que se actualiza con las actualizaciones del sistema, o tiene sus actualizaciones desactivadas) y a una copia compilada desde el código fuente se les ofrece la página de la versión, con el motivo.
+- **Mover a Aplicaciones.** Abierto desde una imagen de disco, desde Descargas o desde otro sitio, SoftPresenter en Mac se ofrece a moverse a la carpeta Aplicaciones, sustituyendo una copia anterior, y luego expulsa la imagen de disco y manda la descarga a la Papelera. Solo se mueve una copia firmada por SoftPresenter y notarizada.
+
+### Better
+
+- **Páginas web en las diapositivas de Linux con bibliotecas más nuevas.** Las páginas web en las diapositivas usan en Linux gtk 0.19 y webkit2gtk 3.1, sobre glib 0.22, con las mismas bibliotecas del sistema que antes. La glib anterior tenía una función no segura (RUSTSEC-2024-0429) a la que nada en SoftPresenter llamaba.
+
+### Fixed
+
+- **NDI en Mac.** SoftPresenter abre un entorno de ejecución de NDI solo si lleva la firma propia de NDI, esté donde esté, para que otro programa no pueda poner su propia biblioteca en lugar de la de NDI.
+- **Volver a una versión anterior conserva tus ajustes.** Antes, una versión más antigua dejaba fuera de los ajustes, al guardarlos, todo lo que no conocía, así que al volver a la versión nueva se perdía. Desde esta versión, SoftPresenter anota su número de versión en la biblioteca, y una versión que abre una biblioteca usada por última vez por otra más reciente copia primero los archivos de ajustes, tal cual, a la carpeta “Settings from SoftPresenter” seguida del número de esa versión, dentro de la biblioteca. Avisos lo dice una vez.
+
 ## 0.9.0-dev.37 — 16 December 2026 (development build)
 
 SoftPresenter ya está firmado en Mac y en Windows, los vídeos en bucle mantienen el sonido a la par de la imagen en cada pasada, Linux decodifica los vídeos en el chip gráfico y las bibliotecas internas se han puesto al día.
