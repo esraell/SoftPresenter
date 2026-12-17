@@ -489,30 +489,40 @@ fn remember_decoder_failed(memory: &DecoderFailures, kind: DecoderKind) {
 /// The decoder's name in a [`DecoderKind`] for a video FFmpeg decodes on the processor.
 const ON_PROCESSOR: &str = "processor";
 
-/// A kind of video as far as how light it has to be decoded goes: its [`DecoderKind`], and
-/// whether it has more than 30 pictures a second.
+/// A kind of video as far as how light it has to be decoded goes: its [`DecoderKind`], whether
+/// it has more than 30 pictures a second, and whether FFmpeg also turns each picture into
+/// colours (`rgba`: pictures asked for as RGBA, not as planes). That is work of its own, most
+/// of it on a small computer, which decoding lighter hardly lessens: a Raspberry Pi 5 that had
+/// to decode a 1080p60 video lighter to feed an NDI output with RGBA then decoded every such
+/// video lighter, the ones its display shows as planes too, which it decodes whole with room
+/// to spare.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LightKind {
     kind: DecoderKind,
     fast: bool,
+    rgba: bool,
 }
 
 impl LightKind {
-    fn of(decoder: Option<&'static str>, info: &Info) -> LightKind {
-        LightKind { kind: DecoderKind::of(decoder.unwrap_or(ON_PROCESSOR), info), fast: info.fps > 30.5 }
+    fn of(decoder: Option<&'static str>, info: &Info, planes: bool) -> LightKind {
+        let kind = DecoderKind::of(decoder.unwrap_or(ON_PROCESSOR), info);
+        LightKind { kind, fast: info.fps > 30.5, rgba: !planes }
     }
 
     /// Its line in the file, without how light: the decoder, the codec (FFmpeg's name), the
-    /// size and the rate, with tabs between.
+    /// size and the rate, then `rgba` for pictures FFmpeg turns into colours, with tabs between.
     fn line(self) -> String {
         let codec = CODEC_NAMES.iter().find(|name| Codec::named(name) == self.kind.codec).unwrap_or(&"other");
-        format!("{}\t{codec}\t{}\t{}", self.kind.decoder, self.kind.size, if self.fast { "over-30" } else { "to-30" })
+        let rate = if self.fast { "over-30" } else { "to-30" };
+        let rgba = if self.rgba { "\trgba" } else { "" };
+        format!("{}\t{codec}\t{}\t{rate}{rgba}", self.kind.decoder, self.kind.size)
     }
 
     fn read(line: &str) -> Option<(LightKind, Light)> {
         let mut parts = line.split('\t');
-        let (decoder, codec, size, rate, light) =
+        let (decoder, codec, size, rate, next) =
             (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let (rgba, light) = if next == "rgba" { (true, parts.next()?) } else { (false, next) };
         let decoder = LIGHT_DECODERS.iter().copied().find(|known| *known == decoder)?;
         let codec =
             if codec == "other" { Codec::Other } else { Some(Codec::named(codec)).filter(|c| *c != Codec::Other)? };
@@ -523,7 +533,7 @@ impl LightKind {
             _ => return None,
         };
         let light = [Light::NoUnused].into_iter().find(|l| l.arguments()[1] == light)?;
-        Some((LightKind { kind, fast }, light))
+        Some((LightKind { kind, fast, rgba }, light))
     }
 }
 
@@ -2466,7 +2476,7 @@ impl Direct {
             paused: true,
             volume: 1.0,
             hardware,
-            light: remembered_light(&LIGHT, LightKind::of(hardware, &info)),
+            light: remembered_light(&LIGHT, LightKind::of(hardware, &info, planes.is_some())),
             scale_on_chip: None,
             scale_stamp: None,
             #[cfg(target_os = "linux")]
@@ -2779,7 +2789,7 @@ impl Direct {
                 }
             };
             let lighter = run.light.clone();
-            let kind = LightKind::of(self.hardware, &self.info);
+            let kind = LightKind::of(self.hardware, &self.info, self.planes.is_some());
             run.threads.push(std::thread::spawn(move || {
                 let mut shown: u64 = 0;
                 let feed = slot.lock().map_or(0, |slot| slot.feed);
@@ -2796,6 +2806,8 @@ impl Direct {
                 // screens stood for 1.5 s on a 2014 Mac mini while the FFmpeg before was ended first.
                 let mut starting: Option<Starting> = None;
                 let mut behind = Behind::new(fps, light);
+                // (For `Behind::early`: FFmpeg was started just before this thread.)
+                let thread_began = Instant::now();
                 // The room of a picture skipped, for the next.
                 let mut room: Option<Room> = None;
                 // How long after its time on the clock a picture is put out, where the sound card's
@@ -3018,6 +3030,11 @@ impl Direct {
                     #[cfg(target_os = "linux")]
                     if shown == 0 && drm_first.as_ref().is_some_and(|first| first.set(true).is_err()) {
                         return;
+                    }
+                    // On a Room box (a display lends its memory) a decoder plainly too slow is given
+                    // up on early, and a start is asked as far ahead as this one took.
+                    if shown == 0 && crate::room::planes_lent() {
+                        behind.early(thread_began.elapsed().as_secs_f64());
                     }
                     if !sound_drives {
                         clock_v.start();
@@ -6272,13 +6289,21 @@ mod tests {
     #[test]
     fn every_decoder_a_kind_is_written_with_is_read_back() {
         for decoder in ["videotoolbox", "d3d11va", "cuda", "vaapi", "drm"] {
-            let kind = LightKind::of(Some(decoder), &large_h264());
+            let kind = LightKind::of(Some(decoder), &large_h264(), true);
             let line = format!("{}\t{}", kind.line(), Light::NoUnused.arguments()[1]);
             assert_eq!(LightKind::read(&line), Some((kind, Light::NoUnused)), "{decoder}");
         }
-        let kind = LightKind::of(None, &large_h264());
+        let kind = LightKind::of(None, &large_h264(), true);
         let line = format!("{}\t{}", kind.line(), Light::NoUnused.arguments()[1]);
         assert_eq!(LightKind::read(&line), Some((kind, Light::NoUnused)));
+        assert_eq!(line, "processor\th264\t1\tto-30\tnoref", "as the file had it before");
+        // The same video with its pictures turned into colours by FFmpeg is a kind of its own.
+        let painted = LightKind::of(None, &large_h264(), false);
+        assert_ne!(painted, kind);
+        let line = format!("{}\t{}", painted.line(), Light::NoUnused.arguments()[1]);
+        assert_eq!(line, "processor\th264\t1\tto-30\trgba\tnoref");
+        assert_eq!(LightKind::read(&line), Some((painted, Light::NoUnused)));
+        assert_eq!(LightKind::read("processor\th264\t1\tto-30\trgba"), None);
         assert_eq!(LightKind::read(&line.replace(ON_PROCESSOR, "something-else")), None);
         #[cfg(target_os = "linux")]
         assert!(LIGHT_DECODERS.contains(&DRM));
@@ -6418,8 +6443,8 @@ mod tests {
     #[test]
     fn how_light_a_kind_of_video_had_to_be_decoded_is_remembered_for_the_next() {
         let memory = Mutex::new(Learned::default());
-        let kind = LightKind::of(Some("videotoolbox"), &large_h264());
-        let other = LightKind::of(None, &large_h264());
+        let kind = LightKind::of(Some("videotoolbox"), &large_h264(), true);
+        let other = LightKind::of(None, &large_h264(), true);
         let fast = LightKind { fast: true, ..kind };
         assert_eq!(remembered_light(&memory, kind), Light::Whole);
         remember_light(&memory, kind, Light::NoUnused);
@@ -6444,7 +6469,8 @@ mod tests {
         let memory = Mutex::new(Learned::default());
         learn_from(&memory, file.clone());
         let hevc = Info { codec: Codec::Hevc, ..large_h264() };
-        let (kind, other) = (LightKind::of(Some("videotoolbox"), &hevc), LightKind::of(None, &large_h264()));
+        let (kind, other) =
+            (LightKind::of(Some("videotoolbox"), &hevc, true), LightKind::of(None, &large_h264(), true));
         let fast = LightKind { fast: true, ..other };
         remember_light(&memory, kind, Light::NoUnused);
         remember_light(&memory, other, Light::NoUnused);

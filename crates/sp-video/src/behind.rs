@@ -17,6 +17,12 @@
 //!   were held a while), they are to be started again as they are, from where the clock will
 //!   be.
 //!
+//! Where a start of FFmpeg is quick and the processor small (a Room box, [`Behind::early`]), a
+//! decoder plainly too slow is not watched for the whole [`WATCH`]: after [`WATCH_EARLY`], if
+//! the pictures came at less than [`PLAINLY_SLOW`] of their speed over all of it and are not
+//! catching up in its second half, they are started again lighter then, and a start is asked
+//! for less far ahead ([`Behind::early`] says how far).
+//!
 //! The other way: pictures decoded lighter that have all come well before their times for
 //! [`ROOM_FOR`] are to be **tried fuller** (one step back), beside the ones shown: the fuller
 //! decoder's own speed is measured as it starts, and it takes over only if it gives
@@ -125,6 +131,20 @@ const WATCH: f64 = 1.0;
 /// can't keep up, or hardly (it needs room to make good the next hold-up).
 const KEEPS_UP: f64 = 1.05;
 
+/// How long the pictures are watched, behind, before a decoder plainly too slow is given up
+/// on, where that is asked for ([`Behind::early`]): half a second. On a Raspberry Pi 5 the
+/// whole [`WATCH`] and [`LEAD`] left the first three seconds of a video it could not decode in
+/// time at five pictures a second, up to two seconds late.
+const WATCH_EARLY: f64 = 0.5;
+
+/// Pictures that came at less than this of their speed over [`WATCH_EARLY`], and at less than
+/// their speed in its second half (a hold-up being made good comes faster than that), are a
+/// decoder's that plainly can't keep up.
+const PLAINLY_SLOW: f64 = 0.9;
+
+/// The least a start is asked ahead where [`Behind::early`] is told how long a start takes.
+const LEAD_LEAST: f64 = 1.0;
+
 /// Pictures that would take longer than this to be back with the clock are started again from
 /// where the clock is instead: two seconds.
 const BACK_WITHIN: f64 = 2.0;
@@ -179,6 +199,10 @@ pub(crate) struct Behind {
     roomy_since: Option<f64>,
     /// How long that must last before fuller decoding is tried.
     room_for: f64,
+    /// A decoder plainly too slow is given up on after [`WATCH_EARLY`] ([`Behind::early`]).
+    early: bool,
+    /// The clock and the picture due half way through [`WATCH_EARLY`] of this watch.
+    half: Option<(f64, f64)>,
 }
 
 impl Behind {
@@ -196,7 +220,21 @@ impl Behind {
             off: false,
             roomy_since: None,
             room_for: ROOM_FOR,
+            early: false,
+            half: None,
         }
+    }
+
+    /// For a computer where FFmpeg starts quickly and has few cores (a Room box): a decoder
+    /// plainly too slow is started again lighter after [`WATCH_EARLY`], not [`WATCH`], and a
+    /// start is asked for as far ahead as this run's own start took (`start_took` seconds from
+    /// FFmpeg being started to its first picture), half as long again and half a second (it
+    /// also has to decode up to its place, beside the decoder still giving pictures): no less
+    /// than [`LEAD_LEAST`], no more than [`LEAD`]. It still grows by however late a start's
+    /// first picture comes.
+    pub(crate) fn early(&mut self, start_took: f64) {
+        self.early = true;
+        self.lead = (start_took * 1.5 + 0.5).clamp(LEAD_LEAST, LEAD);
     }
 
     /// How the pictures are decoded now.
@@ -245,6 +283,7 @@ impl Behind {
         }
         if late < self.picture {
             self.since = None;
+            self.half = None;
             self.shown = now;
             if let Some(light) = self.light.fuller()
                 && !self.off
@@ -257,6 +296,20 @@ impl Behind {
         self.roomy_since = None;
         let (since, first_due) = *self.since.get_or_insert((now, due));
         let watched = now - since;
+        if self.early && watched < WATCH && !self.off && now >= self.none_before {
+            if watched >= WATCH_EARLY / 2.0 && self.half.is_none() {
+                self.half = Some((now, due));
+            }
+            if watched >= WATCH_EARLY
+                && let Some((half_at, half_due)) = self.half
+                && let Some(light) = self.light.lighter()
+                && now > half_at
+                && (due - first_due) / watched < PLAINLY_SLOW
+                && (due - half_due) / (now - half_at) < 1.0
+            {
+                return Verdict::StartAgain { light, lead: self.lead };
+            }
+        }
         if watched >= WATCH && !self.off && now >= self.none_before {
             // How many seconds of pictures came in each second.
             let came = (due - first_due) / watched;
@@ -271,6 +324,7 @@ impl Behind {
             }
             // Catching up, or nothing more to be done for now: watched afresh.
             self.since = Some((now, due));
+            self.half = None;
         }
         if now - self.shown >= SHOW_EVERY {
             self.shown = now;
@@ -285,6 +339,7 @@ impl Behind {
     pub(crate) fn started_again(&mut self, light: Light, now: f64) {
         self.light = light;
         self.since = None;
+        self.half = None;
         self.roomy_since = None;
         self.first_of_start = true;
         self.as_they_are_from = now + self.lead + AGAIN_AFTER;
@@ -294,6 +349,7 @@ impl Behind {
     /// nothing is said again for a while.
     pub(crate) fn let_be(&mut self, now: f64) {
         self.since = None;
+        self.half = None;
         self.none_before = now + AGAIN_AFTER;
     }
 
@@ -306,6 +362,7 @@ impl Behind {
     pub(crate) fn give_up(&mut self) {
         self.off = true;
         self.since = None;
+        self.half = None;
     }
 }
 
@@ -446,6 +503,64 @@ mod tests {
             said.iter().filter(|(_, _, verdict)| *verdict == Verdict::Show).map(|(at, _, _)| *at).collect();
         assert!(shown.windows(2).all(|pair| pair[1] - pair[0] < 0.25), "the screens never stood");
         assert!(said.iter().any(|(_, _, verdict)| *verdict == Verdict::Skip));
+    }
+
+    /// On a Room box ([`Behind::early`]): a decoder at 0.7 of the video's speed (a Raspberry Pi
+    /// 5's, with an NDI output to feed) is asked to decode lighter after half a second's
+    /// watching, to start as far ahead as a start takes there; one that can hardly keep up is
+    /// still watched for the whole second; a hold-up being made good is left alone; and without
+    /// the asking nothing changes.
+    #[test]
+    fn a_decoder_plainly_too_slow_is_given_up_on_after_half_a_second_where_asked() {
+        let mut behind = Behind::new(60.0, Light::Whole);
+        behind.early(0.25);
+        let said = play(&mut behind, 60.0, 0.0, 0.0, 0.7, 60.0);
+        let (at, late, last) = *said.last().unwrap();
+        assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD_LEAST });
+        // Behind by a picture's time after 0.04 s, watched for half a second.
+        assert!(at < 0.62 && late < 0.2, "said at {at:.2} s, {late:.3} s behind");
+        // The same decoder without the asking: after the whole second, two seconds ahead.
+        let mut behind = Behind::new(60.0, Light::Whole);
+        let said = play(&mut behind, 60.0, 0.0, 0.0, 0.7, 60.0);
+        let (at, _, last) = *said.last().unwrap();
+        assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
+        assert!((1.0..1.2).contains(&at), "{at}");
+        // Hardly slower than the video (0.95): not plain in half a second, said after the whole.
+        let mut behind = Behind::new(60.0, Light::Whole);
+        behind.early(0.25);
+        let said = play(&mut behind, 60.0, 0.0, 0.0, 0.95, 60.0);
+        let (at, _, last) = *said.last().unwrap();
+        assert!(matches!(last, Verdict::StartAgain { light: Light::NoUnused, .. }), "{last:?}");
+        assert!(at > 1.2, "{at}");
+        // A little behind, then nothing for 0.3 s, then decoding at twice the speed: slow over
+        // the half second, but catching up in its second half. Left alone, and back with the
+        // clock before the whole second is over.
+        let mut behind = Behind::new(60.0, Light::Whole);
+        behind.early(0.25);
+        assert_eq!(behind.picture(9.95, 10.0), Verdict::Show);
+        let (mut back, mut k) = (None, 0.0);
+        while back.is_none() {
+            let (due, now) = (9.95 + (k + 1.0) / 60.0, 10.3 + k / 120.0);
+            let verdict = behind.picture(due, now);
+            assert!(!matches!(verdict, Verdict::StartAgain { .. }), "at {now:.3}: {verdict:?}");
+            if now - due < 1.0 / 60.0 {
+                back = Some(now);
+            }
+            k += 1.0;
+        }
+        assert!(back.is_some_and(|back| back > 10.5 && back < 10.7), "{back:?}");
+        // A start that takes long is asked no nearer than it takes, and never further than
+        // before.
+        for (took, lead) in [(0.0, LEAD_LEAST), (0.25, LEAD_LEAST), (0.6, 1.4), (1.5, LEAD), (9.0, LEAD)] {
+            let mut behind = Behind::new(60.0, Light::Whole);
+            behind.early(took);
+            assert!((behind.lead() - lead).abs() < 1e-9, "{took}: {}", behind.lead());
+        }
+        // Nothing lighter left: the early look says nothing, the second's watch goes on as before.
+        let mut behind = Behind::new(60.0, Light::NoUnused);
+        behind.early(0.25);
+        let said = play(&mut behind, 60.0, 0.0, 0.0, 0.7, 60.0);
+        assert!(said.last().unwrap().0 >= 1.0);
     }
 
     #[test]
