@@ -34,8 +34,9 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW, RegOpenKeyExW,
+    RegSetKeyValueW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetCurrentThreadId};
@@ -197,6 +198,37 @@ pub fn user_texts(key: &str, name: &str) -> Vec<String> {
     registry_value(HKEY_CURRENT_USER, key, name, RRF_RT_REG_MULTI_SZ)
         .map(|data| crate::texts_of(&data))
         .unwrap_or_default()
+}
+
+/// Sets a value in a key that is already there under the signed-in user's own part of the
+/// registry; a key that isn't there is not made.
+fn set_user_value(key: &str, name: &str, kind: u32, data: &[u8]) -> Result<(), String> {
+    let (key_name, value_name) = (wide(key), wide(name));
+    let mut opened: HKEY = null_mut();
+    // SAFETY: the key's name is NUL-terminated and lives through the call; `opened` is written by
+    // it, and only on success.
+    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key_name.as_ptr(), 0, KEY_SET_VALUE, &mut opened) };
+    if status != ERROR_SUCCESS {
+        return Err(format!("{key} could not be opened (error {status})"));
+    }
+    // SAFETY: `opened` is the key just opened; the value's name is NUL-terminated; `data` and its
+    // length in bytes are what the call is told.
+    let status = unsafe { RegSetValueExW(opened, value_name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32) };
+    // SAFETY: the key opened above, closed once.
+    unsafe { RegCloseKey(opened) };
+    if status != ERROR_SUCCESS {
+        return Err(format!("{name} could not be written (error {status})"));
+    }
+    Ok(())
+}
+
+pub fn set_user_text(key: &str, name: &str, value: &str) -> Result<(), String> {
+    let data: Vec<u8> = wide(value).iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    set_user_value(key, name, REG_SZ, &data)
+}
+
+pub fn set_user_number(key: &str, name: &str, value: u32) -> Result<(), String> {
+    set_user_value(key, name, REG_DWORD, &value.to_le_bytes())
 }
 
 pub fn add_to_user_path(folder: &str) -> Result<bool, String> {

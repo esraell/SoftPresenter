@@ -431,9 +431,10 @@ impl Apply {
 
 /// The Windows updater: this program started again with [`APPLY_UPDATE`], from a copy beside the
 /// download. It waits for the app to quit, checks the download once more, unpacks it, checks the
-/// Authenticode signature of every program in it, sets aside each file it replaces, puts the new
-/// ones in, and starts the app again if asked; on any failure what was set aside is put back.
-/// Each step goes in a log beside the result.
+/// Authenticode signature of its SoftPresenter.exe, sets aside each file it replaces or the new
+/// version no longer has, puts the new ones in, brings the installer's entry in Installed apps to
+/// the new version, and starts the app again if asked; on any failure what was set aside is put
+/// back. Each step goes in a log beside the result.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn apply_update(args: &[String]) -> std::process::ExitCode {
     let Some(plan) = Apply::from_args(args) else { return std::process::ExitCode::from(2) };
@@ -450,6 +451,19 @@ pub fn apply_update(args: &[String]) -> std::process::ExitCode {
         Ok(()) => (true, String::new()),
         Err(why) => (false, why.clone()),
     };
+    // A copy the installer put in: Installed apps shows the new version.
+    if ok && let Some(folder) = plan.exe.parent() {
+        let read = |name: &str| sp_winapi::user_text(INSTALLED_ENTRY, name);
+        let mut write = |name: &str, value: EntryValue| match value {
+            EntryValue::Text(text) => sp_winapi::set_user_text(INSTALLED_ENTRY, name, &text),
+            EntryValue::Number(number) => sp_winapi::set_user_number(INSTALLED_ENTRY, name, number),
+        };
+        match update_installed_entry(folder, &plan.to, &read, &mut write) {
+            Ok(true) => note(&format!("Installed apps says {}", plan.to)),
+            Ok(false) => {}
+            Err(why) => note(&format!("Installed apps couldn't be brought up to date: {why}")),
+        }
+    }
     note(if ok { "done" } else { "failed; the old build stays" });
     let said = serde_json::json!({ "from": plan.from, "to": plan.to, "ok": ok, "why": why });
     let _ = std::fs::write(&plan.result, said.to_string());
@@ -459,37 +473,71 @@ pub fn apply_update(args: &[String]) -> std::process::ExitCode {
     if ok { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE }
 }
 
-/// Whether a program or library of the new version is signed as it must be: a program by
-/// `signer`, a library by `signer` or by Microsoft (WebView2's loader comes signed by Microsoft
-/// and is left so). Through WinVerifyTrust, which checks the signature and that Windows trusts
-/// it, and the signer's name read from that same check. FFmpeg's two programs are the one
-/// exception ([`pinned_ffmpeg`]).
+/// The entry the Windows installer (packaging/windows/SoftPresenter.nsi) makes in Installed apps,
+/// in the user's own part of the registry.
+pub const INSTALLED_ENTRY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SoftPresenter";
+
+/// A value written to that entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryValue {
+    Text(String),
+    Number(u32),
+}
+
+/// Brings the installer's entry in Installed apps to the version just put in, when there is one
+/// and it is this copy's (its InstallLocation is `folder`): what the installer writes there that
+/// changes from one version to the next, DisplayVersion and EstimatedSize (the folder's size in
+/// KB, as NSIS's GetSize gives it). `Ok(false)`: no entry for this folder (a copy from the zip,
+/// or one installed elsewhere), and nothing is written. The registry through `read` (a value's
+/// text) and `write`, so a test can stand in for it.
+pub fn update_installed_entry(
+    folder: &Path,
+    version: &str,
+    read: &dyn Fn(&str) -> Option<String>,
+    write: &mut dyn FnMut(&str, EntryValue) -> Result<(), String>,
+) -> Result<bool, String> {
+    let Some(location) = read("InstallLocation") else { return Ok(false) };
+    let plain = |text: &str| {
+        let text = text.trim();
+        let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+        text.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    };
+    if plain(&location) != plain(&folder.to_string_lossy()) {
+        return Ok(false);
+    }
+    write("DisplayVersion", EntryValue::Text(version.to_owned()))?;
+    write("EstimatedSize", EntryValue::Number(size_kb(folder)))?;
+    Ok(true)
+}
+
+/// The size of the files in a program's folder, in KB, but for what the updater sets aside or
+/// works in (`.update-…`, gone at the next start).
+fn size_kb(folder: &Path) -> u32 {
+    let bytes: u64 = files_in(folder)
+        .iter()
+        .filter(|file| {
+            !file.components().next().is_some_and(|first| first.as_os_str().to_string_lossy().starts_with(".update-"))
+        })
+        .filter_map(|file| std::fs::metadata(folder.join(file)).ok())
+        .map(|meta| meta.len())
+        .sum();
+    u32::try_from(bytes / 1024).unwrap_or(u32::MAX)
+}
+
+/// Whether the new version's program is signed as it must be: by `signer`, through
+/// WinVerifyTrust, which checks the signature and that Windows trusts it, and the signer's name
+/// read from that same check. Only SoftPresenter.exe is asked: FFmpeg's two programs ship
+/// unsigned (the app pins their SHA-256s, which a signature would change) and WebView2's loader
+/// comes signed by Microsoft; every file is covered by the release's signed manifest, through
+/// the download's SHA-256.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_signature(file: &Path, signer: &str) -> Result<(), String> {
     let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let library = file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll"));
     match sp_winapi::authenticode_signer(file) {
-        Ok(got) if got == signer || (library && got == "Microsoft Corporation") => Ok(()),
-        _ if pinned_ffmpeg(file, crate::ffmpeg_fetch::FFMPEG_SHA256, crate::ffmpeg_fetch::FFPROBE_SHA256) => Ok(()),
+        Ok(got) if got == signer => Ok(()),
         Ok(got) => Err(format!("{name} is signed by {got}, not {signer}")),
         Err(why) => Err(format!("{name} was refused: {why}")),
     }
-}
-
-/// FFmpeg's two programs (`ffmpeg.exe`, `ffprobe.exe`) are shipped unsigned, as their maker
-/// builds them: the app pins their SHA-256s, which a signature would change, so
-/// scripts/windows-sign.sh leaves them as they are. One passes when it is exactly the build the
-/// version running pins (`ffmpeg`, `ffprobe`). A new version with another FFmpeg that isn't
-/// signed is refused (and offered as its page); a new FFmpeg is signed when it is made
-/// (windows-sign.sh --include-pinned), and its new SHA-256s pinned.
-fn pinned_ffmpeg(file: &Path, ffmpeg: &str, ffprobe: &str) -> bool {
-    let name = file.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let pin = match name.as_str() {
-        "ffmpeg.exe" => ffmpeg,
-        "ffprobe.exe" => ffprobe,
-        _ => return false,
-    };
-    sha256_of(file).is_ok_and(|sha| sha.eq_ignore_ascii_case(pin))
 }
 
 /// The updater's work, given how to wait for a process and how to check a program's signature
@@ -516,10 +564,8 @@ pub fn apply_with(
     let swapped = unpack(&plan.zip, &work).and_then(|()| {
         let source = new_folder(&work)?;
         if let Some(signer) = &plan.signed_by {
-            for program in programs_in(&source) {
-                signature(&program, signer)?;
-            }
-            note(&format!("every program is signed by {signer}"));
+            signature(&new_program(&source)?, signer)?;
+            note(&format!("SoftPresenter.exe is signed by {signer}"));
         }
         note("unpacked; swapping");
         swap_in(&source, &plan.exe)
@@ -584,17 +630,10 @@ pub(super) fn new_folder(work: &Path) -> Result<PathBuf, String> {
     program.parent().map(Path::to_path_buf).ok_or_else(|| "the download has no folder".to_owned())
 }
 
-/// Every program and library in a folder and the folders in it.
+/// The new version's program in the folder [`new_folder`] found.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(super) fn programs_in(folder: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for file in files_in(folder) {
-        let path = folder.join(&file);
-        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll")) {
-            found.push(path);
-        }
-    }
-    found
+pub(super) fn new_program(source: &Path) -> Result<PathBuf, String> {
+    find_named(source, "SoftPresenter.exe", 0).ok_or_else(|| "the download has no SoftPresenter.exe".to_owned())
 }
 
 /// Every file in `folder` and the folders in it, as paths relative to it, in a steady order.
@@ -618,12 +657,46 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// What a Windows package has beside its program (scripts/windows-package.sh): the files at its
+/// top, and the folders whose every file is the package's. Only these are taken out when a new
+/// version no longer has them; nothing else in the program's folder is touched (the installer's
+/// uninstall.exe, or anything a person put there).
+const PACKAGE_FILES: [&str; 4] = ["ffmpeg.exe", "ffprobe.exe", "WebView2Loader.dll", "READ ME.txt"];
+const PACKAGE_FOLDERS: [&str; 2] = ["Backgrounds", "Licences"];
+
+/// Whether a Windows program's folder is the package's (or the installer's), with the files it
+/// came with: WebView2's loader, which every package has, beside the program. A program copied
+/// out on its own (onto the Desktop, say) is not, and nothing beside it is taken out.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn package_folder(folder: &Path) -> bool {
+    folder.join("WebView2Loader.dll").is_file()
+}
+
+/// Whether a file at `path` (relative to the program's folder) is one of the package's.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn package_owned(path: &Path) -> bool {
+    let parts: Vec<String> = path.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+    match parts.as_slice() {
+        [name] => PACKAGE_FILES.iter().any(|own| own.eq_ignore_ascii_case(name)),
+        [folder, _, ..] => PACKAGE_FOLDERS.iter().any(|own| own.eq_ignore_ascii_case(folder)),
+        [] => false,
+    }
+}
+
+/// A relative path as Windows compares names: without regard to case, either slash.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn compared(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
 /// Puts the unpacked version (`source`, the folder holding its program) in place of the one at
 /// `exe`: every file of it goes into the program's folder, at the same place, the program renamed
-/// to the running one's name. Each file it replaces is first set aside in `.update-old/` beside
-/// the program (a program that ran can be renamed, not written over), and on any failure the
-/// files put in are taken out and those set aside put back. What was set aside is deleted at the
-/// next start ([`finish_previous`]).
+/// to the running one's name, and, in a package's folder ([`package_folder`]), every file of the
+/// package ([`package_owned`]) that the new version no longer has is taken out. Each file it
+/// replaces or takes out is first set aside in `.update-old/` beside the program (a program that
+/// ran can be renamed, not written over), and on any failure the files put in are taken out and
+/// those set aside put back. What was set aside is deleted at the next start
+/// ([`finish_previous`]).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn swap_in(source: &Path, exe: &Path) -> Result<(), String> {
     let folder = exe.parent().ok_or("the program has no folder")?;
@@ -631,10 +704,18 @@ pub fn swap_in(source: &Path, exe: &Path) -> Result<(), String> {
     let aside = folder.join(".update-old");
     let _ = std::fs::remove_dir_all(&aside);
     std::fs::create_dir_all(&aside).map_err(|e| format!("could not make room to set the old files aside: {e}"))?;
-    // (where it goes, and whether a file there was set aside)
-    let mut done: Vec<(PathBuf, bool)> = Vec::new();
-    let mut put_in = || -> Result<(), String> {
-        for file in files_in(source) {
+    let set_aside = |to: &Path| -> Result<(), String> {
+        let kept = aside.join(to);
+        let shown = to.display();
+        if let Some(parent) = kept.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{shown} could not be set aside: {e}"))?;
+        }
+        std::fs::rename(folder.join(to), &kept).map_err(|e| format!("{shown} could not be set aside: {e}"))
+    };
+    // Each file of the new version, and where it goes.
+    let files: Vec<(PathBuf, PathBuf)> = files_in(source)
+        .into_iter()
+        .map(|file| {
             let to = if file.file_name().is_some_and(|name| name.eq_ignore_ascii_case("SoftPresenter.exe"))
                 && file.parent().is_some_and(|parent| parent.as_os_str().is_empty())
             {
@@ -642,31 +723,44 @@ pub fn swap_in(source: &Path, exe: &Path) -> Result<(), String> {
             } else {
                 file.clone()
             };
-            let target = folder.join(&to);
+            (file, to)
+        })
+        .collect();
+    let new: std::collections::HashSet<String> = files.iter().map(|(_, to)| compared(to)).collect();
+    let package = package_folder(folder);
+    // (where it is, whether a new file was put there, and whether an old one was set aside)
+    let mut done: Vec<(PathBuf, bool, bool)> = Vec::new();
+    let mut put_in = || -> Result<(), String> {
+        // What the old version had and the new one doesn't, first.
+        for file in if package { files_in(folder) } else { Vec::new() } {
+            if package_owned(&file) && !new.contains(&compared(&file)) {
+                set_aside(&file)?;
+                done.push((file, false, true));
+            }
+        }
+        for (file, to) in &files {
+            let target = folder.join(to);
             let shown = to.display().to_string();
-            let set_aside = target.exists();
-            if set_aside {
-                let kept = aside.join(&to);
-                if let Some(parent) = kept.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| format!("{shown} could not be set aside: {e}"))?;
-                }
-                std::fs::rename(&target, &kept).map_err(|e| format!("{shown} could not be set aside: {e}"))?;
+            let was_there = target.exists();
+            if was_there {
+                set_aside(to)?;
             } else if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{shown} could not be put in place: {e}"))?;
             }
-            done.push((to.clone(), set_aside));
-            std::fs::copy(source.join(&file), &target)
-                .map_err(|e| format!("{shown} could not be put in place: {e}"))?;
+            done.push((to.clone(), true, was_there));
+            std::fs::copy(source.join(file), &target).map_err(|e| format!("{shown} could not be put in place: {e}"))?;
         }
         Ok(())
     };
     let outcome = put_in();
     if outcome.is_err() {
         // Back as it was: the new files out, the old ones in, last first.
-        for (to, set_aside) in done.iter().rev() {
+        for (to, placed, was_there) in done.iter().rev() {
             let target = folder.join(to);
-            let _ = std::fs::remove_file(&target);
-            if *set_aside {
+            if *placed {
+                let _ = std::fs::remove_file(&target);
+            }
+            if *was_there {
                 let _ = std::fs::rename(aside.join(to), &target);
             }
         }

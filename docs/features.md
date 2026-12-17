@@ -4264,7 +4264,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     the release's and newer than the one running (never the same, never older), downloads this
     system's file (at most the size the manifest says, and at most 400 MB), checks its SHA-256,
     and checks the system's own signature on what it unpacks to (on a Mac Apple's Developer ID
-    for team Y6KYLALRVK, by codesign; on Windows every program's Authenticode signature by
+    for team Y6KYLALRVK, by codesign; on Windows SoftPresenter.exe's Authenticode signature by
     "Esrael Natekin", through Windows). Meanwhile "Downloading 0.9.1… 42%" over "23 of 54 MB.
     Nothing changes until it is ready.", with a thin bar along the foot of the row's words and a
     Cancel key. Then "Update ready: SoftPresenter 0.9.1." over "It goes in only when you say
@@ -4277,7 +4277,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     service brings no new version; a log-off or shut-down never does either); Update and Restart puts it in and starts the new
     version, if the screens are still clear. A helper does it after the app has quit: it checks
     the file's SHA-256 and the system's signature on the unpacked copy again, swaps it in (the old
-    one kept aside, and put back if anything fails), and the next start says "SoftPresenter was
+    one kept aside, and put back if anything fails; on Windows every file of the new version goes
+    in, the package's files it no longer has are taken out, and a copy the installer put in shows
+    the new version in Installed apps), and the next start says "SoftPresenter was
     updated to 0.9.1." or "The update to 0.9.1 didn't go in. Nothing was changed." Why it
     couldn't: "0.9.1 couldn't be downloaded: there is no internet connection.", the blocked
     network as above, "0.9.1 was refused: it isn't signed by SoftPresenter." (or "the download

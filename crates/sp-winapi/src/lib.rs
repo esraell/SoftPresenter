@@ -261,6 +261,35 @@ pub fn user_texts(key: &str, name: &str) -> Vec<String> {
     }
 }
 
+/// Sets a text value (`REG_SZ`) in a key that is already there under the signed-in user's own part
+/// of the registry, such as the version Installed apps shows for a program the user installed; a
+/// key that isn't there is not made. On other systems it does nothing.
+pub fn set_user_text(key: &str, name: &str, value: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::set_user_text(key, name, value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name, value);
+        Ok(())
+    }
+}
+
+/// Sets a number value (`REG_DWORD`) in a key that is already there under the signed-in user's own
+/// part of the registry; a key that isn't there is not made. On other systems it does nothing.
+pub fn set_user_number(key: &str, name: &str, value: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::set_user_number(key, name, value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name, value);
+        Ok(())
+    }
+}
+
 /// The texts in a list as Windows hands one over (`REG_MULTI_SZ`, or the languages of
 /// `GetUserPreferredUILanguages`): wide characters, each text ended by a NUL, the list by one
 /// more; an empty text is passed over.

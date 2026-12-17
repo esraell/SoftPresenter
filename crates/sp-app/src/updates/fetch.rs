@@ -19,8 +19,9 @@
 //!    [`manifest::MOST_DOWNLOAD`]), exactly that size, and its SHA-256 the manifest's.
 //! 6. **The system's signature** ([`os_check`]), on what the download unpacks to: on a Mac
 //!    `codesign --verify --deep --strict` against [`MAC_REQUIREMENT`] (Developer ID, team
-//!    Y6KYLALRVK); on Windows Authenticode through WinVerifyTrust, every program signed by
-//!    [`WINDOWS_SIGNER`]. Only then is it ready.
+//!    Y6KYLALRVK); on Windows Authenticode through WinVerifyTrust, SoftPresenter.exe signed by
+//!    [`WINDOWS_SIGNER`] (FFmpeg's programs ship unsigned and WebView2's loader is Microsoft's;
+//!    every file rests on the SHA-256 the signed manifest gives). Only then is it ready.
 //! 7. **The yes** ([`agree`]): it goes in only once the operator has said so, at quit, or now
 //!    with Update and Restart when nothing is on the screens ([`start_install`]).
 //! 8. **The install** ([`install::start_helper`]): the version is checked newer once more, the
@@ -44,8 +45,8 @@ use super::{Fetch, Newest, Trouble, VERSION, Version};
 /// not at all, is refused.
 pub const MAC_REQUIREMENT: &str = "identifier \"com.softpresenter.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"Y6KYLALRVK\"";
 
-/// Whom every program of a new Windows version must be signed by (Authenticode, the certificate's
-/// name as Windows shows it).
+/// Whom a new Windows version's program must be signed by (Authenticode, the certificate's name
+/// as Windows shows it).
 pub const WINDOWS_SIGNER: &str = "Esrael Natekin";
 
 /// Where a release's files are downloaded from (GitHub sends each on to its own storage).
@@ -419,10 +420,7 @@ pub fn mac_signature(app: &Path, requirement: &str) -> Result<(), String> {
 fn os_check_in(zip: &Path, stage: &Path) -> Result<(), String> {
     install::unpack(zip, stage)?;
     let source = install::new_folder(stage)?;
-    for program in install::programs_in(&source) {
-        install::windows_signature(&program, WINDOWS_SIGNER)?;
-    }
-    Ok(())
+    install::windows_signature(&install::new_program(&source)?, WINDOWS_SIGNER)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]

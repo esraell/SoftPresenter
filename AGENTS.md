@@ -269,8 +269,10 @@ process, and nextest gives each test a process of its own). One test alone:
   reading the timer's resolution for the log (`NtQueryTimerResolution`), holding the timer finer and letting it go again (`timeBeginPeriod` and `timeEndPeriod`), in its `security` part, reading and setting who owns and may open the
   control socket's folder and finding the user the app runs as, and, in its `credentials` part,
   reading, writing and removing the user's entries in Credential Manager, where keys are kept,
-  and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`)
-  and, in its `trust` part, checking a program's Authenticode signature and reading its
+  and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`),
+  setting the version and size the installer's entry in Installed apps shows (`RegOpenKeyExW`,
+  `RegSetValueExW` and `RegCloseKey`, in a key the installer made under the user's own part of
+  the registry), and, in its `trust` part, checking a program's Authenticode signature and reading its
   signer's name (`WinVerifyTrust`, `WTHelperProvDataFromStateData`,
   `WTHelperGetProvSignerFromChain` and `CertGetNameStringW`)) and
   `sp-decklink`'s `ffi`
@@ -451,9 +453,8 @@ matter most:
 - **Signed, then the manifest.** Before it is published, the draft's Mac zip is replaced by one
   signed with the Developer ID and notarized (`scripts/macos-sign-notarize.sh`) and its Windows
   zip by one whose programs are Authenticode-signed (`scripts/windows-sign.sh`; FFmpeg's two
-  programs stay unsigned, and the updater takes them only as exactly the build the running
-  version pins, so a release with a new FFmpeg has it signed with `--include-pinned` before its
-  SHA-256s are pinned, or its Windows copies are offered the page instead), then
+  programs stay unsigned, since the app pins their SHA-256s, and the updater asks Windows only
+  about SoftPresenter.exe; the rest rests on the manifest's SHA-256 of the zip), then
   `scripts/release-manifest.sh v0.9.1` is run on the Mac that holds the release key
   (`~/.config/softpresenter/release-signing/`, never anywhere else). It downloads the draft's
   files, writes each one's name, size and SHA-256 with the version, signs that with the key

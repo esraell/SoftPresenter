@@ -280,22 +280,33 @@ fn the_windows_updater_changes_nothing_when_the_download_is_wrong_or_the_app_sti
 }
 
 #[test]
-fn the_windows_updater_refuses_programs_not_signed_by_who_the_plan_names() {
+fn the_windows_updater_refuses_a_program_not_signed_by_who_the_plan_names() {
+    // Only SoftPresenter.exe is asked: FFmpeg's programs ship unsigned, the loader is Microsoft's.
     let signed: &[(&str, &[u8])] = &[
         ("SoftPresenter-Windows/SoftPresenter.exe", b"new program by Esrael Natekin"),
-        ("SoftPresenter-Windows/ffmpeg.exe", b"new ffmpeg by Esrael Natekin"),
+        ("SoftPresenter-Windows/ffmpeg.exe", b"new ffmpeg, unsigned"),
+        ("SoftPresenter-Windows/WebView2Loader.dll", b"new loader by Microsoft Corporation"),
         ("SoftPresenter-Windows/Backgrounds/Olive.jpg", b"not a program, not asked"),
     ];
     let (root, install, zip, sha) = windows_install_and_download("signed", signed);
+    let asked = std::cell::RefCell::new(Vec::new());
+    let signature = |file: &Path, signer: &str| {
+        asked.borrow_mut().push(file.file_name().unwrap().to_string_lossy().into_owned());
+        stand_in_signature(file, signer)
+    };
     let plan = plan_for(&install, &zip, &sha, Some("Esrael Natekin"));
-    apply_with(&plan, |_, _| true, &stand_in_signature, &mut |_: &str| {}).unwrap();
+    apply_with(&plan, |_, _| true, &signature, &mut |_: &str| {}).unwrap();
     assert_eq!(read(install.join("SoftPresenter.exe")), "new program by Esrael Natekin");
+    assert_eq!(read(install.join("ffmpeg.exe")), "new ffmpeg, unsigned");
+    assert_eq!(asked.into_inner(), ["SoftPresenter.exe"], "only the program is asked");
     std::fs::remove_dir_all(root).unwrap();
-    // One program signed by someone else, or not at all: nothing is put in.
-    for (who, said) in [(&b"new ffmpeg by Somebody Else"[..], "Somebody Else"), (&b"new ffmpeg"[..], "no signature")] {
+    // The program signed by someone else, or not at all: nothing is put in.
+    for (program, said) in
+        [(&b"new program by Somebody Else"[..], "Somebody Else"), (&b"new program"[..], "no signature")]
+    {
         let entries: &[(&str, &[u8])] = &[
-            ("SoftPresenter-Windows/SoftPresenter.exe", b"new program by Esrael Natekin"),
-            ("SoftPresenter-Windows/ffmpeg.exe", who),
+            ("SoftPresenter-Windows/SoftPresenter.exe", program),
+            ("SoftPresenter-Windows/ffmpeg.exe", b"new ffmpeg by Esrael Natekin"),
         ];
         let (root, install, zip, sha) = windows_install_and_download("unsigned", entries);
         let plan = plan_for(&install, &zip, &sha, Some("Esrael Natekin"));
@@ -303,23 +314,54 @@ fn the_windows_updater_refuses_programs_not_signed_by_who_the_plan_names() {
         assert!(why.contains(said), "{why}");
         assert_eq!(read(install.join("SoftPresenter.exe")), "old program", "nothing was changed");
         assert_eq!(read(install.join("ffmpeg.exe")), "old ffmpeg");
+        assert_eq!(read(install.join("WebView2Loader.dll")), "old loader");
+        assert!(!install.join(".update-old").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
-}
-
-#[test]
-fn a_library_may_be_signed_by_microsoft_and_a_program_may_not() {
-    // windows_signature's rule, apart from Windows' own check (which only Windows can make).
-    let rule = |name: &str, got: &str| {
-        let library = Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll"));
-        got == "Esrael Natekin" || (library && got == "Microsoft Corporation")
-    };
-    assert!(rule("WebView2Loader.dll", "Microsoft Corporation"));
-    assert!(!rule("ffmpeg.exe", "Microsoft Corporation"));
-    assert!(rule("SoftPresenter.exe", "Esrael Natekin"));
     // Off Windows nothing is ever taken as signed.
     #[cfg(not(windows))]
     assert!(windows_signature(Path::new("SoftPresenter.exe"), "Esrael Natekin").is_err());
+}
+
+#[test]
+fn the_windows_updater_takes_out_the_packages_files_the_new_version_no_longer_has() {
+    let (root, install, zip, sha) = windows_install_and_download("gone", NEW_BUILD);
+    // The old version had these, and the new one doesn't.
+    std::fs::write(install.join("ffprobe.exe"), b"old ffprobe").unwrap();
+    std::fs::write(install.join("Backgrounds").join("Gone.jpg"), b"old gone").unwrap();
+    std::fs::create_dir_all(install.join("Licences")).unwrap();
+    std::fs::write(install.join("Licences").join("Old.txt"), b"old licence").unwrap();
+    // Not the package's: the installer's uninstaller, and the person's own.
+    std::fs::write(install.join("uninstall.exe"), b"uninstaller").unwrap();
+    std::fs::write(install.join("My notes.txt"), b"mine").unwrap();
+    std::fs::create_dir_all(install.join("Mine")).unwrap();
+    std::fs::write(install.join("Mine").join("ffmpeg.exe"), b"my own ffmpeg").unwrap();
+    apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_signature_asked, &mut |_: &str| {}).unwrap();
+    for gone in [
+        install.join("ffprobe.exe"),
+        install.join("Backgrounds").join("Gone.jpg"),
+        install.join("Licences").join("Old.txt"),
+    ] {
+        assert!(!gone.exists(), "{} is taken out", gone.display());
+    }
+    let aside = install.join(".update-old");
+    assert_eq!(read(aside.join("ffprobe.exe")), "old ffprobe", "set aside until the next start");
+    assert_eq!(read(aside.join("Backgrounds").join("Gone.jpg")), "old gone");
+    assert_eq!(read(install.join("uninstall.exe")), "uninstaller");
+    assert_eq!(read(install.join("My notes.txt")), "mine");
+    assert_eq!(read(install.join("Mine").join("ffmpeg.exe")), "my own ffmpeg");
+    for (entry, bytes) in NEW_BUILD {
+        let to = install.join(entry.strip_prefix("SoftPresenter-Windows/").unwrap());
+        assert_eq!(std::fs::read(&to).unwrap(), *bytes, "{entry} is in place");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    // A program copied out on its own (no WebView2 loader beside it): nothing beside it goes.
+    let (root, install, zip, sha) = windows_install_and_download("alone", NEW_BUILD);
+    std::fs::remove_file(install.join("WebView2Loader.dll")).unwrap();
+    std::fs::write(install.join("Backgrounds").join("Mine.jpg"), b"my picture").unwrap();
+    apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_signature_asked, &mut |_: &str| {}).unwrap();
+    assert_eq!(read(install.join("Backgrounds").join("Mine.jpg")), "my picture");
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -330,6 +372,8 @@ fn the_windows_updater_puts_everything_back_when_a_file_cant_go_in() {
     entries.push(("SoftPresenter-Windows/zz/last.txt", b"last"));
     let (root, install, zip, sha) = windows_install_and_download("back", &entries);
     std::fs::write(install.join("zz"), b"in the way").unwrap();
+    // A file the new version no longer has, taken out first: it comes back too.
+    std::fs::write(install.join("ffprobe.exe"), b"old ffprobe").unwrap();
     let why = apply_with(&plan_for(&install, &zip, &sha, None), |_, _| true, &no_signature_asked, &mut |_: &str| {})
         .unwrap_err();
     assert!(why.contains("last.txt"), "{why}");
@@ -340,6 +384,7 @@ fn the_windows_updater_puts_everything_back_when_a_file_cant_go_in() {
     assert!(!install.join("Backgrounds").join("Olive.jpg").exists(), "what was put in is taken out");
     assert!(!install.join("READ ME.txt").exists());
     assert_eq!(read(install.join("zz")), "in the way");
+    assert_eq!(read(install.join("ffprobe.exe")), "old ffprobe", "what was taken out is back");
     assert!(!install.join(".update-old").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -353,6 +398,45 @@ fn the_windows_updater_refuses_a_download_that_names_a_place_outside_itself() {
     assert!(said.contains("outside"), "{said}");
     assert!(!root.join("outside.txt").exists() && !install.join("outside.txt").exists());
     assert_eq!(read(install.join("SoftPresenter.exe")), "old program");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn installed_apps_shows_the_new_version_only_for_the_installers_own_copy() {
+    let root = temp("entry");
+    let folder = root.join("Programs").join("SoftPresenter");
+    std::fs::create_dir_all(folder.join("Backgrounds")).unwrap();
+    std::fs::write(folder.join("SoftPresenter.exe"), vec![0u8; 3 * 1024]).unwrap();
+    std::fs::write(folder.join("Backgrounds").join("Still.jpg"), vec![0u8; 2 * 1024]).unwrap();
+    // What the updater set aside isn't counted: it is gone at the next start.
+    std::fs::create_dir_all(folder.join(".update-old")).unwrap();
+    std::fs::write(folder.join(".update-old").join("SoftPresenter.exe"), vec![0u8; 9 * 1024]).unwrap();
+    let run = |location: Option<String>| {
+        let mut written = Vec::new();
+        let read = |name: &str| (name == "InstallLocation").then(|| location.clone()).flatten();
+        let said = update_installed_entry(&folder, "0.9.1", &read, &mut |name: &str, value: EntryValue| {
+            written.push((name.to_owned(), value));
+            Ok(())
+        });
+        (said, written)
+    };
+    let shown = folder.to_string_lossy().into_owned();
+    let expected = vec![
+        ("DisplayVersion".to_owned(), EntryValue::Text("0.9.1".to_owned())),
+        ("EstimatedSize".to_owned(), EntryValue::Number(5)),
+    ];
+    // The installer wrote this folder: as it is, in other letters, with a slash at the end.
+    for location in [shown.clone(), shown.to_uppercase(), format!("{shown}/"), format!("{shown}\\")] {
+        assert_eq!(run(Some(location.clone())), (Ok(true), expected.clone()), "{location}");
+    }
+    // No entry (a copy from the zip), or the entry is another copy's: nothing is written.
+    assert_eq!(run(None), (Ok(false), vec![]));
+    assert_eq!(run(Some(root.join("Elsewhere").to_string_lossy().into_owned())), (Ok(false), vec![]));
+    assert_eq!(run(Some(format!("{shown}-old"))), (Ok(false), vec![]));
+    // A value that can't be written is said.
+    let read = |_: &str| Some(shown.clone());
+    let said = update_installed_entry(&folder, "0.9.1", &read, &mut |_: &str, _| Err("refused".to_owned()));
+    assert_eq!(said, Err("refused".to_owned()));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -543,35 +627,4 @@ fn the_mac_helper_refuses_a_zip_that_is_not_the_one_that_was_checked() {
     assert_eq!(read(old_marker).trim(), "old", "the old build runs again");
     assert!(!root.join("new.txt").exists(), "nothing of the new build was used");
     std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn ffmpegs_unsigned_programs_pass_only_as_the_build_this_version_pins() {
-    let folder = std::env::temp_dir().join(format!("sp-install-pinned-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).unwrap();
-    let write = |name: &str, bytes: &[u8]| {
-        let path = folder.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        (path.clone(), sha256_of(&path).unwrap())
-    };
-    let (ffmpeg, ffmpeg_sha) = write("ffmpeg.exe", b"the pinned ffmpeg");
-    let (ffprobe, ffprobe_sha) = write("FFPROBE.EXE", b"the pinned ffprobe");
-    assert!(pinned_ffmpeg(&ffmpeg, &ffmpeg_sha, &ffprobe_sha));
-    assert!(pinned_ffmpeg(&ffprobe, &ffmpeg_sha, &ffprobe_sha));
-    // Another build under the same name, one pinned under the other's name, or any other
-    // program with a pinned SHA-256: refused.
-    assert!(!pinned_ffmpeg(&ffmpeg, &ffprobe_sha, &ffprobe_sha));
-    let (other, other_sha) = write("SoftPresenter.exe", b"the pinned ffmpeg");
-    assert_eq!(other_sha, ffmpeg_sha);
-    assert!(!pinned_ffmpeg(&other, &ffmpeg_sha, &ffprobe_sha));
-    assert!(!pinned_ffmpeg(&folder.join("missing").join("ffmpeg.exe"), &ffmpeg_sha, &ffprobe_sha));
-    // Off Windows nothing is signed, so only the pinned FFmpeg gets through the whole check;
-    // with this build's real pins, the made-up one doesn't.
-    #[cfg(not(windows))]
-    {
-        assert!(windows_signature(&ffmpeg, "Esrael Natekin").is_err());
-        assert!(windows_signature(&other, "Esrael Natekin").is_err());
-    }
-    std::fs::remove_dir_all(&folder).unwrap();
 }
