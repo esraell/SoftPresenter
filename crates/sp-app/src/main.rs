@@ -4757,21 +4757,28 @@ impl App {
             }
             self.advanced = cancelled;
         }
-        let Some((_, since)) = self.live_since else { return };
-        let Some(seconds) = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0) else {
-            return;
-        };
-        let due = since + Duration::from_secs_f32(seconds);
+        let Some(due) = self.advance_due() else { return };
         if Instant::now() >= due {
-            if !self.advanced {
-                self.advanced = true;
-                self.by_itself = true;
-                self.apply(vec![Command::Next]);
-                self.by_itself = false;
-            }
+            self.advanced = true;
+            self.by_itself = true;
+            self.apply(vec![Command::Next]);
+            self.by_itself = false;
         } else if let Some(running) = self.running.as_mut() {
             repaints::wake_at(&mut running.next_repaint, due, repaints::Timer::Advance);
         }
+    }
+
+    /// When the slide on screen goes on to the next by itself, while it is yet to (`tick_advance`,
+    /// and the pages' countdown): never once it has, nor for a slide whose Go to Next was
+    /// cancelled as a main computer's picture came (`step_cancelled`), nor while the box follows
+    /// a main (its time isn't counted then).
+    fn advance_due(&self) -> Option<Instant> {
+        if self.advanced {
+            return None;
+        }
+        let (_, since) = self.live_since?;
+        let seconds = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0)?;
+        Some(since + Duration::from_secs_f32(seconds))
     }
 
     /// Where the show is, for a slide that goes on to the next by itself: any step counts (a new

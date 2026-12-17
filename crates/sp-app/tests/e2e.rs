@@ -11195,6 +11195,12 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let mut admin = page.socket(&admin_token);
     page.send(&mut admin, serde_json::json!({"type": "hello"}));
     assert_eq!(page.receive_type(&mut admin, "snapshot")["you"]["role"], "control");
+    // The Go to Next countdown a page is sent (a snapshot on a socket of its own).
+    let countdown = || {
+        let mut look = page.socket(&admin_token);
+        page.send(&mut look, serde_json::json!({"type": "hello"}));
+        page.receive_type(&mut look, "snapshot")["parts"]["live"]["advance_at"].clone()
+    };
     // A picture sent from a page as the page sends one: asked about first, then sent.
     let picture = run.file("Sent.png");
     write_png(&picture, [200, 40, 40]);
@@ -11355,6 +11361,38 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         room_stage(&boxed) == SWITCHED_OFF
     });
     assert!(followed(&boxed, "Sweet the rain's new fall"), "stage took the screens: {}", at_box(&boxed));
+    // The main's link blips (let go and taken again, nothing changed): its state, sent again, is
+    // refused as applied, and the gate stays shut. That coming isn't acted on later: neither at the
+    // main's next slide, nor after an admin's command opens the gate and the main's next change
+    // shuts it. The admin's stage switch stays off through both.
+    let blip = |what: &str| {
+        main.ok(&["room", "release", &address]);
+        wait_until(&run, &format!("{what}: the main let go"), Duration::from_secs(20), || {
+            let room = at_box(&boxed);
+            room["connected"] == false && room["following"] == true
+        });
+        main.ok(&["room", "take", &address]);
+        wait_until(&run, &format!("{what}: the main back"), Duration::from_secs(20), || {
+            let room = at_box(&boxed);
+            room["connected"] == true && room["following"] == true
+        });
+    };
+    blip("the first blip");
+    main.ok(&["go", "Room Hymn", "1"]);
+    wait_until(&run, "the main's next slide after the blip", Duration::from_secs(20), || {
+        followed(&boxed, "Morning has broken")
+    });
+    assert_eq!(room_stage(&boxed), SWITCHED_OFF, "a stale coming switched the stage screens on{}", run.context());
+    blip("the second blip");
+    boxed.ok(&["go", "Sample song", "1"]);
+    wait_until(&run, "the admin's slide after the blip", Duration::from_secs(20), || {
+        at_box(&boxed)["following"] == false
+    });
+    main.ok(&["go", "Room Hymn", "2"]);
+    wait_until(&run, "the main's change after the admin's", Duration::from_secs(20), || {
+        followed(&boxed, "Sweet the rain's new fall")
+    });
+    assert_eq!(room_stage(&boxed), SWITCHED_OFF, "a stale coming switched the stage screens on{}", run.context());
     assert_eq!(page.command(&mut admin, 37, &["stage", "on"])["ok"], true);
     wait_until(&run, "the admin's stage on", Duration::from_secs(20), || room_stage(&boxed) != SWITCHED_OFF);
     // Preparing at the box changes nothing its own show puts on the screens: the main's picture
@@ -11641,6 +11679,8 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     if room_clip.is_some() {
         assert_eq!(video_playing(&boxed), false, "the phone's video played on with the box's own show back");
     }
+    // Nor do the pages show a countdown for it that never comes.
+    assert!(countdown().is_null(), "a countdown for the cancelled Go to Next: {}", countdown());
     boxed.ok(&["message", "hide"]);
     main.ok(&["go", "Room Hymn", "1"]);
     wait_until(&run, "the main back after the admin's message", Duration::from_secs(20), || {
@@ -11650,9 +11690,12 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     // Detached: the box forgets this main.
     main.ok(&["room", "detach", &address]);
     wait_until(&run, "the box forgetting the main", Duration::from_secs(20), || boxed.status()["room"].is_null());
-    // The slide put up again at the box (the same one, already up) is shown afresh: it goes on
-    // by itself as set, and its next slide's macro runs.
+    // The slide put up again at the box (the same one, already up) is shown afresh: the pages count
+    // down to it, it goes on by itself as set, and its next slide's macro runs.
     boxed.ok(&["go", "Sample song", "3"]);
+    wait_until(&run, "the pages' countdown for the slide put up again", Duration::from_secs(5), || {
+        countdown().is_number()
+    });
     boxed.wait_for("the armed slide going on", Duration::from_secs(GOES_ON_AFTER + 20), |status| {
         status["live"]["slide"] == 4 && status["audience_on"] == false
     });

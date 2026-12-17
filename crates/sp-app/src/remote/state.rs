@@ -394,10 +394,9 @@ impl crate::App {
             Some((at, slide)) => (Some(slide.id), Some(self.thumb_address(at, &slide, version_on))),
             None => (None, None),
         };
-        let advance_at = self.live_since.and_then(|(_, since)| {
-            let seconds = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0)?;
-            Some(clock.ms(since + Duration::from_secs_f32(seconds)))
-        });
+        // No countdown for a slide that won't go on by itself now (`App::advance_due`): one whose
+        // Go to Next was cancelled under a main computer's picture showed one that never came.
+        let advance_at = self.advance_due().map(|due| clock.ms(due));
         let state = self.running.as_ref().map(|r| &r.home_state);
         let extra = json!({
             "build": self.show.build_step(),

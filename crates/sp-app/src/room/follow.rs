@@ -45,10 +45,13 @@
 //!     before the main came doesn't black the room out once an admin's command brings the box's
 //!     own show back.
 //!
-//!   As the main connects (the first state on a new link, `App::room_main_came`), the audio
-//!   playing stops, Identify Screens goes off and the stage screens' switch goes on. An admin's
-//!   commands then act as ever: sound played, the screens identified or the stage screens
-//!   switched off over the main's picture, and what is put up goes on by itself.
+//!   As the main connects (the first state on a new link shuts the gate, `App::room_main_came`),
+//!   the audio playing stops, Identify Screens goes off and the stage screens' switch goes on. A
+//!   link back with the gate still shut (a blip, or a let go no phone took up) changes none of
+//!   them, then or at a later state: with the main gone, any command opens the gate, so nothing
+//!   of a phone's is left. An admin's commands then act as ever: sound played, the screens
+//!   identified or the stage screens switched off over the main's picture, and what is put up
+//!   goes on by itself.
 //! - **The admin's disconnect** (`sp room main disconnect`): the box stops following and its own
 //!   show is back; the main stays paired, is closed with 4423 and refused with 423 until an admin
 //!   turns following back on (`sp room main connect`), kept across restarts (`auth::Saved`).
@@ -117,9 +120,11 @@ pub struct Follower {
     newest: Option<Followed>,
     /// Whether the main thread has anything to do: a new state, or the link opened or closed.
     changed: bool,
-    /// The main said hello on a new link, and the main thread hasn't followed a state of it yet:
-    /// what the box's own show left switched for the room is reset as the first is
-    /// (`App::room_followed`).
+    /// The main said hello on a new link, and the main thread hasn't followed a state since: what
+    /// the box's own show left switched for the room is reset as the first one shuts the gate
+    /// (`App::room_followed`). Taken with the first state followed, whether it shut the gate or
+    /// not, and let go as the box's own show comes back (`left`): a coming is never acted on
+    /// after a newer state.
     came: bool,
 }
 
@@ -179,8 +184,9 @@ impl Follower {
 
     /// The box's own show is back on its screens: what the main sent is applied no more, so the
     /// same state sent again (the link back, the main not started again) is taken, and puts the
-    /// main's picture back.
+    /// main's picture back. A coming not yet acted on is let go (`came`).
     pub fn left(&mut self) {
+        self.came = false;
         self.applied = None;
         self.state_hash = None;
         self.words = None;
@@ -452,9 +458,15 @@ impl crate::App {
         if shut {
             self.room_own_show_stands_still();
         }
-        // The first state on a new link: the main has connected (a poisoned lock counts as so).
+        // The first state followed on a new link, shutting the gate: the main has come to the box's
+        // own show. One that comes with the gate shut already (the link back after a blip, or
+        // after a let go no phone took up, its state the same or newer) finds nothing of a phone's
+        // to reset: with the main gone, any phone's change opens the gate. Its coming is let go
+        // here either way, so it is never acted on at a later state (16 Dec: one whose state was
+        // refused as already applied waited for the main's next slide, and undid the admin's
+        // switches).
         let came = shared.follow.lock().map_or(true, |mut follow| follow.take_came());
-        let switched = came && self.room_main_came();
+        let switched = came && shut && self.room_main_came();
         if shut && !self.show.output_enabled() {
             // The box's own audience switch, left off before the main came (by a phone, while
             // it could), goes back on: the main's frame says whether the room sees its picture,
@@ -509,12 +521,12 @@ impl crate::App {
         self.sync_ndi_sound();
     }
 
-    /// The main computer has connected (the first state on a new link): what the room was left
-    /// with before it came is put back for it (owner's rule, 16 Dec). The audio playing stops (the
-    /// main's show governs the room's sound; an admin may play some again as ever); Identify
-    /// Screens goes off; the stage screens' switch, left off, goes on (they are on unless an admin
-    /// switches them off; an admin's switch reaches them over the main's picture). Whether a
-    /// switch of the screens' changed, for them to be brought in line.
+    /// The main computer has connected (the first state on a new link shut the gate): what the
+    /// room was left with before it came is put back for it (owner's rule, 16 Dec). The audio
+    /// playing stops (the main's show governs the room's sound; an admin may play some again as
+    /// ever); Identify Screens goes off; the stage screens' switch, left off, goes on (they are on
+    /// unless an admin switches them off; an admin's switch reaches them over the main's picture).
+    /// Whether a switch of the screens' changed, for them to be brought in line.
     fn room_main_came(&mut self) -> bool {
         if self.player.playing().track.is_some() {
             crate::applog::event("room", "The room's own audio stopped: the main computer connected.");
@@ -1023,7 +1035,8 @@ mod tests {
 
     /// Each hello is the main connecting, said once to the main thread (which resets Identify,
     /// the stage screens and the audio then): not again for the states that follow on the same
-    /// link, nor for the link closing; again at the next hello.
+    /// link, nor for the link closing; again at the next hello; and let go as the box's own show
+    /// comes back.
     #[test]
     fn the_main_coming_is_said_once_for_each_hello() {
         let mut follow = Follower::default();
@@ -1043,5 +1056,10 @@ mod tests {
         assert!(!follow.take_came(), "a link closing isn't a coming");
         follow.connect(main());
         assert!(follow.take_came(), "the next hello");
+        // A hello whose state isn't followed (refused as already applied) before the box's own
+        // show comes back: let go then, never said at a later state.
+        follow.connect(main());
+        follow.left();
+        assert!(!follow.take_came(), "a coming from before the box's own show came back");
     }
 }
