@@ -1970,7 +1970,18 @@ impl crate::App {
                 match policy::refusal(caller.role, &args)
                     .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
                     .or_else(|| crate::room::follow::refused_to_a_paired_program(caller.paired, room_box, &args))
-                {
+                    .or_else(|| {
+                        // A theme an audience screen draws with as its own is that screen's setup.
+                        let admin_only = caller.role == policy::Role::Room || (caller.paired && room_box);
+                        (admin_only && self.edits_a_screens_own_theme(&args)).then(|| {
+                            let command = args[..2].join(" ");
+                            if caller.role == policy::Role::Room {
+                                policy::room_refused(&command)
+                            } else {
+                                policy::refused_command(&command)
+                            }
+                        })
+                    }) {
                     Some(refused) => {
                         let _ = reply.send(Reply::failed(refused));
                     }

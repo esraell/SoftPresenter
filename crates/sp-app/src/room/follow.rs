@@ -564,6 +564,32 @@ impl crate::App {
 
     /// Whether this box follows a main computer now: the gate is shut, and its screens show the
     /// main's picture (the main connected, or gone and its last picture kept).
+    /// Whether a command changes the look of a theme an audience screen draws its slides with as
+    /// its own (`screen set … theme=`; `theme box`, `theme template`): that is the screen's setup,
+    /// which stays with the admin at a Room box (`policy::room_refuses`), since it moves or hides
+    /// the words on the room's screen, the main's among them.
+    pub(crate) fn edits_a_screens_own_theme(&self, args: &[String]) -> bool {
+        let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+        if word(0) != "theme" || !matches!(word(1).as_str(), "box" | "template") {
+            return false;
+        }
+        let names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
+        let Some(id) = args
+            .get(2)
+            .and_then(|typed| crate::control::find("theme", &names, typed).ok())
+            .map(|at| self.themes[at].id)
+        else {
+            return false;
+        };
+        self.running.as_ref().is_some_and(|running| {
+            running
+                .home_state
+                .screens
+                .iter()
+                .any(|screen| screen.kind == crate::screens::Kind::Audience && screen.theme == Some(id))
+        })
+    }
+
     pub(crate) fn room_following(&self) -> bool {
         self.running.as_ref().and_then(|running| running.output.as_ref()).is_some_and(|output| output.following())
     }

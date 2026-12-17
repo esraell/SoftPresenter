@@ -11572,6 +11572,17 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     }
     assert_ne!(room_tv(&boxed), SWITCHED_OFF, "the program switched the room's screen off{}", run.context());
     assert!(!room_tv(&boxed).is_empty(), "the program deleted the room's screen{}", run.context());
+    // A theme the room's screen draws with as its own is its setup too: the room phone and the
+    // program can't move or hide its words; the admin can.
+    boxed.ok(&["screen", "set", "Room TV", "theme=Evening"]);
+    let template_before = boxed.ok(&["theme", "templates", "Evening"]).text;
+    for (socket, id) in [(&mut phone, 64), (&mut program, 65)] {
+        let refused = page.command(socket, id, &["theme", "box", "Evening", "1", "1", "size=10", "x=0"]);
+        assert_eq!(refused["ok"], false, "the room's screen's own theme changed: {refused}");
+    }
+    assert_eq!(boxed.ok(&["theme", "templates", "Evening"]).text, template_before, "{}", run.context());
+    boxed.ok(&["theme", "box", "Evening", "1", "1", "size=10"]);
+    boxed.ok(&["screen", "set", "Room TV", "theme=main"]);
     // It doesn't take the room back by itself, even started again.
     main.quit().assert_clean(&run);
     let main = run.start(&[]);

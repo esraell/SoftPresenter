@@ -381,7 +381,7 @@ pub fn refused_command(command: &str) -> String {
 }
 
 /// What a room phone is told when a command is refused it, named by its words.
-fn room_refused(command: &str) -> String {
+pub(crate) fn room_refused(command: &str) -> String {
     tf(
         "remote.refused.room",
         "A phone joined to the room can't use {command}; sign in with the password for that.",
