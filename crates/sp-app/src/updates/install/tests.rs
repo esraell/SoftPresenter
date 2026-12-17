@@ -248,11 +248,11 @@ fn stand_in_version(file: &Path) -> Option<String> {
 }
 
 /// The checks a release's updater makes, with the stand-ins.
-fn stand_in_check(source: &Path, version: &str) -> Result<(), String> {
+fn stand_in_check(source: &Path, version: &str) -> Result<(), Refusal> {
     check_windows_files(source, version, &TEST_PINS, &stand_in_signer, &stand_in_version)
 }
 
-fn no_check_asked(_: &Path, _: &str) -> Result<(), String> {
+fn no_check_asked(_: &Path, _: &str) -> Result<(), Refusal> {
     panic!("nothing is checked without a signer")
 }
 
@@ -273,7 +273,7 @@ const SIGNED_BUILD: &[(&str, &[u8])] = &[
 
 /// [`check_windows_files`] on `files` (the signed build, with each of `changes` put in, or taken
 /// out when it has no bytes), for version 0.9.1, and which files' signatures it asked for.
-fn checked(name: &str, changes: &[(&str, &[u8])]) -> (Result<(), String>, Vec<String>) {
+fn checked(name: &str, changes: &[(&str, &[u8])]) -> (Result<(), Refusal>, Vec<String>) {
     let folder = temp(name);
     let mut files: Vec<(&str, &[u8])> = SIGNED_BUILD.to_vec();
     for (path, bytes) in changes {
@@ -301,7 +301,7 @@ fn checked(name: &str, changes: &[(&str, &[u8])]) -> (Result<(), String>, Vec<St
 
 fn refused(name: &str, changes: &[(&str, &[u8])], why: &str) {
     let (said, _) = checked(name, changes);
-    let said = said.expect_err(name);
+    let said = said.expect_err(name).to_string();
     assert!(said.contains(why), "{name}: {said}");
 }
 
@@ -407,6 +407,11 @@ fn a_new_windows_program_must_say_it_is_the_version_the_release_names() {
     );
     refused("none", &[("SoftPresenter.exe", b"MZ program by Esrael Natekin")], "doesn\u{2019}t say its version");
     refused("missing", &[("SoftPresenter.exe", b"")], "no SoftPresenter.exe");
+    // A wrong version is told apart from a missing signature (the notice says which).
+    let (older, _) = checked("older-kind", &[("SoftPresenter.exe", b"MZ program version 0.9.0 by Esrael Natekin")]);
+    assert!(matches!(older, Err(Refusal::OtherVersion(_))), "{older:?}");
+    let (unsigned, _) = checked("unsigned-kind", &[("SoftPresenter.exe", b"MZ program version 0.9.1")]);
+    assert!(matches!(unsigned, Err(Refusal::Unsigned(_))), "{unsigned:?}");
 }
 
 #[test]

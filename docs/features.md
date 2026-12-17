@@ -4293,7 +4293,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     updated to 0.9.1." or "The update to 0.9.1 didn't go in. Nothing was changed." Why it
     couldn't: "0.9.1 couldn't be downloaded: there is no internet connection.", the blocked
     network as above, "0.9.1 was refused: it isn't signed by SoftPresenter." (or "the download
-    was damaged", or "it isn't newer than the version you have") over "Nothing was changed.",
+    was damaged", or "it isn't newer than the version you have", also said of a signed build
+    that isn't the version its release names) over "Nothing was changed.",
     with Try Again. Downloads are kept in the user's caches (a test copy's data folder), never in
     the library's folder, and deleted once put in or replaced.
   - **A copy that can't** is offered the newer version's page: "SoftPresenter 0.9.1 is out."

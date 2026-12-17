@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use super::install::{self, Cant, Place, Then};
+use super::install::{self, Cant, Place, Refusal, Then};
 use super::manifest::{self, Manifest};
 use super::{Fetch, Newest, Trouble, VERSION, Version};
 
@@ -368,9 +368,18 @@ fn fetch_and_check(job: &Job) -> Result<PathBuf, Stop> {
     if let Err(why) = os_check(&zip, &folder, &job.file.sha256, &job.version) {
         crate::applog::event("update", &format!("{} was refused: {why}", job.version));
         let _ = std::fs::remove_file(&zip);
-        return Err(Stop::Trouble(Trouble::NotSigned));
+        return Err(Stop::Trouble(trouble_of_refusal(&why)));
     }
     Ok(zip)
+}
+
+/// What the notice says of a refusal: not signed, or (signed, but another version than its
+/// release names) not newer than the version running.
+fn trouble_of_refusal(why: &Refusal) -> Trouble {
+    match why {
+        Refusal::Unsigned(_) => Trouble::NotSigned,
+        Refusal::OtherVersion(_) => Trouble::NotNewer,
+    }
 }
 
 /// Deletes what earlier downloads left in the folder (but `keep`): versions fetched and not put
@@ -389,7 +398,7 @@ fn clear_downloads(folder: &Path, keep: Option<&str>) {
 /// The system's own signature on what the download (whose SHA-256 is `sha256`) unpacks to, and
 /// that it is `version`, before it is called ready (the helper checks both again just before the
 /// swap, in case the file changed meanwhile).
-fn os_check(zip: &Path, folder: &Path, sha256: &str, version: &str) -> Result<(), String> {
+fn os_check(zip: &Path, folder: &Path, sha256: &str, version: &str) -> Result<(), Refusal> {
     let stage = folder.join(format!(".check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     let checked = os_check_in(zip, &stage, sha256, version);
@@ -398,7 +407,7 @@ fn os_check(zip: &Path, folder: &Path, sha256: &str, version: &str) -> Result<()
 }
 
 #[cfg(target_os = "macos")]
-fn os_check_in(zip: &Path, stage: &Path, _sha256: &str, version: &str) -> Result<(), String> {
+fn os_check_in(zip: &Path, stage: &Path, _sha256: &str, version: &str) -> Result<(), Refusal> {
     let unpacked = install::system_tool("/usr/bin/ditto")
         .args(["-x", "-k"])
         .arg(zip)
@@ -406,19 +415,19 @@ fn os_check_in(zip: &Path, stage: &Path, _sha256: &str, version: &str) -> Result
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .map_err(|e| format!("could not unpack: {e}"))?;
+        .map_err(|e| Refusal::Unsigned(format!("could not unpack: {e}")))?;
     if !unpacked.success() {
-        return Err("the download could not be unpacked".to_owned());
+        return Err(Refusal::Unsigned("the download could not be unpacked".to_owned()));
     }
     let app = stage.join("SoftPresenter.app");
     if !app.is_dir() {
-        return Err("the download has no SoftPresenter app".to_owned());
+        return Err(Refusal::Unsigned("the download has no SoftPresenter app".to_owned()));
     }
-    mac_signature(&app, MAC_REQUIREMENT)?;
+    mac_signature(&app, MAC_REQUIREMENT).map_err(Refusal::Unsigned)?;
     match mac_version(&app) {
         Some(got) if got == version => Ok(()),
-        Some(got) => Err(format!("it is version {got}, not {version}")),
-        None => Err("it doesn\u{2019}t say its version".to_owned()),
+        Some(got) => Err(Refusal::OtherVersion(format!("it is version {got}, not {version}"))),
+        None => Err(Refusal::OtherVersion("it doesn\u{2019}t say its version".to_owned())),
     }
 }
 
@@ -453,14 +462,17 @@ pub fn mac_signature(app: &Path, requirement: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn os_check_in(zip: &Path, stage: &Path, sha256: &str, version: &str) -> Result<(), String> {
-    install::unpack(install::open_checked(zip, sha256)?, stage)?;
-    install::windows_files_checked(&install::new_folder(stage)?, version)
+fn os_check_in(zip: &Path, stage: &Path, sha256: &str, version: &str) -> Result<(), Refusal> {
+    install::open_checked(zip, sha256)
+        .and_then(|zip| install::unpack(zip, stage))
+        .and_then(|()| install::new_folder(stage))
+        .map_err(Refusal::Unsigned)
+        .and_then(|source| install::windows_files_checked(&source, version))
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn os_check_in(_zip: &Path, _stage: &Path, _sha256: &str, _version: &str) -> Result<(), String> {
-    Err("this system's copies don't replace themselves".to_owned())
+fn os_check_in(_zip: &Path, _stage: &Path, _sha256: &str, _version: &str) -> Result<(), Refusal> {
+    Err(Refusal::Unsigned("this system's copies don't replace themselves".to_owned()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -593,6 +605,14 @@ mod tests {
         // Listed for Windows, but the release hasn't the file: its page instead.
         assert_eq!(choose(&release, &listing("0.9.1"), "0.9.0", "windows", false), Ok(None));
         assert_eq!(choose(&release, &listing("0.9.1"), "0.9.0", "linux-amd64", false), Ok(None));
+    }
+
+    #[test]
+    fn a_build_that_isnt_the_version_its_release_names_is_told_apart_from_an_unsigned_one() {
+        let older = Refusal::OtherVersion("it is version 0.9.0, not 0.9.1".to_owned());
+        assert_eq!(trouble_of_refusal(&older), Trouble::NotNewer);
+        assert_eq!(trouble_of_refusal(&Refusal::Unsigned("it has no signature".to_owned())), Trouble::NotSigned);
+        assert_eq!(older.to_string(), "it is version 0.9.0, not 0.9.1");
     }
 
     #[test]
