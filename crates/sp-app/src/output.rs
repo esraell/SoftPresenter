@@ -2273,7 +2273,6 @@ struct OverVideo {
     /// On a display's planes, a dissolve from another video to this one in which that video's
     /// last picture stays on a plane of its own under the two slides
     /// (`Output::keep_left_video`). `None` everywhere else.
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     kept_below: Option<KeptBelow>,
 }
 
@@ -2313,6 +2312,11 @@ enum Draw<'a> {
         &'a sp_render::CachedSide,
         sp_render::Weights,
         #[cfg_attr(not(target_os = "linux"), expect(dead_code))] &'a sp_render::UnderOf,
+        /// (And, in a dissolve from another video, that video's last picture on a plane of
+        /// its own under both: `OverVideo::kept_below`. The step is given it here, since the
+        /// fade is out of its screen's hands while one of its steps is shown.)
+        #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+        Option<KeptBelow>,
     ),
     /// A step of a fade from a slide kept over a video on a display's plane to a whole picture
     /// without that video (`Fade::leaves`): only a screen on planes is given one.
@@ -2340,7 +2344,7 @@ impl Fade {
     fn plain(&self, look: sp_model::Transition, amount: f32) -> Option<Draw<'_>> {
         if let Some(over) = &self.over {
             let weights = sp_render::blend_weights(look.kind, amount)?;
-            return Some(Draw::Over(&over.from, &over.to.side, weights, &over.to.under));
+            return Some(Draw::Over(&over.from, &over.to.side, weights, &over.to.under, over.kept_below));
         }
         if let Some((from, to)) = &self.leaves {
             return Some(Draw::Leave(from, to, sp_render::blend_weights(look.kind, amount)?));
@@ -2353,7 +2357,7 @@ impl Fade {
     fn over_ended(&self) -> Option<Draw<'_>> {
         let over = self.over.as_ref()?;
         let whole = sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
-        Some(Draw::Over(&over.from, &over.to.side, whole, &over.to.under))
+        Some(Draw::Over(&over.from, &over.to.side, whole, &over.to.under, over.kept_below))
     }
 
     /// The picture `amount` of the way through the fade, as a scene to paint. (Two slides kept
@@ -7015,7 +7019,7 @@ impl Output {
                     Err(sp_render::PaintError::Failed("the fade's pictures are not the preview's size".to_owned()))
                 }
             }
-            Draw::Over(from, to, weights, _) => self.paint_over_video(from, to, weights, &target, For::Preview),
+            Draw::Over(from, to, weights, ..) => self.paint_over_video(from, to, weights, &target, For::Preview),
             // (Never the preview's: its fades keep nothing for a display's planes.)
             Draw::Leave(_, to, _) => self.paint(to.scene(), &view, w, h, false, For::Preview),
         };
@@ -8307,6 +8311,12 @@ impl Output {
                     if step_never_drawn(painted, self.targets[index].state.undrawn) {
                         (fade.cache, fade.over, fade.leaves) = (None, None, None);
                     }
+                    // (A dissolve from another video kept on a plane of its own has shown its
+                    // first step: the next ones mix its two slides.)
+                    #[cfg(target_os = "linux")]
+                    if painted && let Some(kept) = fade.over.as_mut().and_then(|over| over.kept_below.as_mut()) {
+                        kept.begun = true;
+                    }
                     painted
                 } else {
                     let mixing = Instant::now();
@@ -8500,7 +8510,7 @@ impl Output {
                     Err(sp_render::PaintError::Failed("the fade's pictures are not this window's size".to_owned()))
                 }
             }
-            (None, Draw::Over(from, to, weights, _)) => {
+            (None, Draw::Over(from, to, weights, ..)) => {
                 let texture = self.targets[index].texture.clone();
                 self.paint_over_video(from, to, weights, &texture, For::Window(id))
             }

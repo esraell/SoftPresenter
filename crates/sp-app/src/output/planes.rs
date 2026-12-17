@@ -281,7 +281,9 @@ impl Output {
                     }
                 }
                 (Draw::Blend(from, to, weights), _) => self.blend_on_planes(index, from, to, *weights),
-                (Draw::Over(from, to, weights, under), _) => self.over_on_planes(index, from, to, *weights, under),
+                (Draw::Over(from, to, weights, under, kept), _) => {
+                    self.over_on_planes(index, from, to, *weights, under, *kept)
+                }
                 (Draw::Leave(from, to, weights), _) => self.leave_on_planes(index, from, to, *weights),
             }
         };
@@ -1109,6 +1111,7 @@ impl Output {
         to: &sp_render::CachedSide,
         weights: sp_render::Weights,
         under: &sp_render::UnderOf,
+        kept_below: Option<KeptBelow>,
     ) -> Result<std::io::Result<()>, &'static str> {
         let target = &self.targets[index];
         let (id, size) = (target.id, (target.config.width, target.config.height));
@@ -1127,7 +1130,9 @@ impl Output {
         let video_alpha = (u32::from(video_alpha) * u32::from(alpha) / u32::from(sp_kms::plan::SOLID)) as u16;
         // A dissolve from another video, whose last picture stays on a plane of its own under
         // the two slides (`keep_left_video`): that plane's alpha for this step.
-        let kept_below = self.targets[index].fade.as_ref().and_then(|fade| fade.over.as_ref()?.kept_below);
+        // (`kept_below` comes with the step: the fade itself is out of the screen's hands
+        // while it is stepped, and asked for there it was never found, so the leaving video
+        // cut where it was to dissolve.)
         let kept_alpha = sp_kms::plan::between_alpha(weights.from, weights.to, weights.plus);
         let ended = weights == sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
         let step = kept_step(kept_below, kept_alpha, ended);
@@ -1147,19 +1152,24 @@ impl Output {
                 planes.screen.mix_over_kept(video, from_plane, to_plane, mix, video_alpha, Some(kept))
             }
         };
-        if let Some(kept) = (self.targets[index].fade.as_mut())
-            .and_then(|fade| fade.over.as_mut()?.kept_below.as_mut())
-            .filter(|kept| !kept.begun)
-        {
-            kept.begun = true;
-            let same = kept.same;
+        // (What the display was asked for on the plane between: its picture and its alpha.)
+        let between = planes.screen.kept_now();
+        if let Some(kept) = kept_below.filter(|kept| !kept.begun && step != KeptStep::Ended) {
             let words =
-                if same { "one slide over both, nothing mixed" } else { "two slides, mixed from its second step" };
+                if kept.same { "one slide over both, nothing mixed" } else { "two slides, mixed from its second step" };
             let took = showing.elapsed().as_secs_f64() * 1000.0;
+            let on = if between.is_some() { "" } else { "; the display kept NO picture between" };
             let event = format!(
-                "The dissolve from one video to the other on its own plane began with a step of {took:.1} ms ({words})"
+                "The dissolve from one video to the other on its own plane began with a step of {took:.1} ms ({words}){on}"
             );
             crate::applog::event("output", &event);
+        }
+        if kept_below.is_some() && sp_video::sync_tracing() {
+            let on = match between {
+                Some((picture, alpha)) => format!("picture {picture} at alpha {alpha}"),
+                None => "nothing".to_owned(),
+            };
+            sp_video::trace_sync(format!("kept plane: step {step:?}, the plane between shows {on}"));
         }
         self.held.since(Part::Present, For::Window(id), showing);
         self.picture_reached(index);

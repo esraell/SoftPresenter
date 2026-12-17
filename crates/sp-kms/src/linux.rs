@@ -1497,6 +1497,13 @@ impl Screen {
         }
     }
 
+    /// What the last commit asked of the plane between the video's and the slide's: the
+    /// framebuffer of the picture kept there and its alpha. `None` while it is off.
+    pub fn kept_now(&self) -> Option<(u32, u16)> {
+        let state = self.stage.lock();
+        state.middle.as_ref().and_then(|middle| middle.sent).map(|sent| (sent.fb, sent.alpha))
+    }
+
     /// Whether the video's plane has an alpha, so a video under a slide can be faded out.
     pub fn fades_video(&self) -> bool {
         self.bottom_alpha
