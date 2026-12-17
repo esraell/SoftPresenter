@@ -1071,8 +1071,28 @@ impl Iterator for Kept {
         let mut played = self.played.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if played.tap.at == 0 {
             played.taken = Instant::now();
+            #[cfg(target_os = "linux")]
+            ahead_of_the_rest();
         }
         played.tap.next()
+    }
+}
+
+/// Gives the thread it is called on, the sound card's, its turn ahead of the app's other
+/// threads (nice -11), once: it needs a processor for a moment every few milliseconds, and
+/// waits no longer than its card's buffer lasts (46 ms in the room). At the usual priority,
+/// on a Raspberry Pi 4 painting a screen for NDI on all four processors, it waited 60 to
+/// 105 ms 133 times in 6 minutes: the card ran dry 100 times, and the output had to be opened
+/// again 4 to 9 times. Given this from outside, 8 rounds of the same: at most 30 ms, never
+/// dry. Where the system does not allow it (an app not run by root, as on a desktop), it is
+/// left as it was, silently.
+#[cfg(target_os = "linux")]
+fn ahead_of_the_rest() {
+    thread_local! {
+        static ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !ASKED.replace(true) {
+        let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), -11);
     }
 }
 

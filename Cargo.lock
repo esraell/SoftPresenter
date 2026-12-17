@@ -4542,6 +4542,7 @@ dependencies = [
  "rcgen",
  "regex",
  "rodio",
+ "rustix 1.1.6",
  "rustls",
  "serde_json",
  "sp-render",

@@ -11,6 +11,9 @@ rodio.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Gives the sound card's thread its turn ahead of the painting (`sound::ahead_of_the_rest`):
+# rustix is in Cargo.lock already (no new crate), and its call is a safe one.
+rustix = { version = "1", features = ["process", "thread"] }
 gtk = "0.18"
 webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
 url = "2"
