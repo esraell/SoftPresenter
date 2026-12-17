@@ -303,8 +303,6 @@ impl Store {
         self.saved.main.first()
     }
 
-    /// Whether the room's admin disconnected this box from its main computer (a main is paired,
-    /// and isn't let in until an admin turns following back on).
     /// Whether the device of this id was paired (a program: Companion, a Stream Deck plugin,
     /// with or without editing allowed) rather than signed in with the password or joined to the
     /// room. A paired program is never a Room box's admin (`room::follow::Asker::of_device`).
@@ -312,6 +310,8 @@ impl Store {
         self.saved.paired.iter().any(|device| device.id == id)
     }
 
+    /// Whether the room's admin disconnected this box from its main computer (a main is paired,
+    /// and isn't let in until an admin turns following back on).
     pub fn main_off(&self) -> bool {
         self.saved.main_off && !self.saved.main.is_empty()
     }

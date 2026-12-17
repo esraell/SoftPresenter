@@ -375,12 +375,12 @@ pub fn refusal_on_screen(role: Role, args: &[String], ndi_on_screen: bool) -> Op
     (role == Role::Buttons && ndi_on_screen && mutes).then(|| buttons_refused(&args[..2].join(" ")))
 }
 
-/// What a room phone is told when a command is refused it, named by its words.
 /// What a page or program is told for a command it can't use, naming it.
 pub fn refused_command(command: &str) -> String {
     tf("remote.refused.command", "The remote page can't use the command {command}.", &[("command", &quoted(command))])
 }
 
+/// What a room phone is told when a command is refused it, named by its words.
 fn room_refused(command: &str) -> String {
     tf(
         "remote.refused.room",
