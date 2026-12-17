@@ -2253,6 +2253,16 @@ struct Fade {
     waits_for_video: bool,
 }
 
+/// A dissolve from one video to another on a display's planes, with the first video's last
+/// picture on a plane of its own (`OverVideo::kept_below`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeptBelow {
+    /// The two slides are one and the same picture: no step mixes them.
+    same: bool,
+    /// Its first step has been shown.
+    begun: bool,
+}
+
 /// The two slides of a fade over a playing video, each kept in a texture above the video.
 struct OverVideo {
     /// The slide the fade starts from: the one the screen drew over each picture of the video
@@ -2260,6 +2270,11 @@ struct OverVideo {
     from: sp_render::CachedSide,
     /// The slide it goes to, drawn once, which is kept over the video when the fade has ended.
     to: Steady,
+    /// On a display's planes, a dissolve from another video to this one in which that video's
+    /// last picture stays on a plane of its own under the two slides
+    /// (`Output::keep_left_video`). `None` everywhere else.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
+    kept_below: Option<KeptBelow>,
 }
 
 /// The two pictures a fade goes between, for `Output::cache_sides`: the scenes, and the texture
@@ -5853,7 +5868,7 @@ impl Output {
         let to = self.split_side(what, id, frame, w, h);
         self.caching_fade = false;
         let to = to?;
-        (to.under == from.under).then(|| OverVideo { from: from.side, to })
+        (to.under == from.under).then(|| OverVideo { from: from.side, to, kept_below: None })
     }
 
     /// What `fades_over_video` asks about, for a fade in a place of a size from a slide kept

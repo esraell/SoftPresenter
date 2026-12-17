@@ -44,7 +44,8 @@ use sp_model::Uuid;
 use sp_render::{PaintError, Solid, SolidPass, target_texture, wgpu};
 
 use super::{
-    Draw, For, Frame, Held, Onto, Output, OverVideo, Part, Shown, Steady, Target, copies_preview, into_texture,
+    Draw, For, Frame, Held, KeptBelow, Onto, Output, OverVideo, Part, Shown, Steady, Target, copies_preview,
+    into_texture,
 };
 
 /// A display's planes, as a screen is shown on them.
@@ -578,17 +579,27 @@ impl Output {
         let from = target.fade.as_ref()?.from.clone();
         let to = self.split_side(For::Window(id), id, frame, w, h)?;
         to.under.media_alone()?;
+        let mut kept_below = None;
         let from = match left.filter(|_| !shown_whole) {
-            // What the screen showed, put together as the video before left (`keep_left_video`).
+            // What the screen showed as the video before left (`keep_left_video`): put together
+            // whole, or the slide alone where that video's picture stays on a plane of its own.
             Some(at) => {
-                let pixels = self.left.swap_remove(at).pixels;
+                let left = self.left.swap_remove(at);
+                if left.on_plane {
+                    // (The same picture of the same slide, as the painter keeps one for a
+                    // slide it has painted: nothing is compared byte by byte.)
+                    let same = (self.painter.over_pixels(&to.side))
+                        .is_some_and(|to| Arc::ptr_eq(&to.held(), &left.pixels.held()));
+                    kept_below = Some(KeptBelow { same, begun: false });
+                }
+                let pixels = left.pixels;
                 self.cache_with(For::Window(id), |painter, device, queue| painter.cache_pixels(device, queue, &pixels))?
             }
             None => self.cache_with(For::Window(id), |painter, device, queue| {
                 painter.cache_whole(device, queue, &from, w, h)
             })?,
         };
-        Some(OverVideo { from, to })
+        Some(OverVideo { from, to, kept_below })
     }
 
     /// As one video takes another's place on the Media layer (the frame about to be shown holds
@@ -607,6 +618,14 @@ impl Output {
     /// Nothing is kept where it could not be used: slides painted on the GPU, a screen in a
     /// fade that is not one between two slides over the video, a video that is not alone under
     /// its slide, or one whose picture is not NV12.
+    ///
+    /// Where the display has a third plane, nothing is put together and nothing is copied
+    /// (`stays_on_plane`): the leaving video's last picture stays in the display's memory and
+    /// goes onto the plane between the new video's and the slides' with the new video's first
+    /// picture, and the dissolve fades that plane out (`over_on_planes`). Only the slide that
+    /// was over it is kept here. Putting the picture together held the screens' thread 73 to
+    /// 273 ms on a Raspberry Pi 4 at every such join, while the new video's first pictures
+    /// passed.
     pub(super) fn keep_left_video(&mut self, another_follows: bool) {
         self.left.clear();
         if !another_follows || !self.painter.paints_on_processor() {
@@ -628,7 +647,18 @@ impl Output {
             let (Some(fit), Some(slide)) = (steady.under.media_alone(), self.painter.over_pixels(&steady.side)) else {
                 continue;
             };
+            let placed = match &target.onto {
+                Onto::Planes(planes) => planes.screen.keeps_video(),
+                _ => None,
+            };
+            if stays_on_plane(StaysRoad { placed, screen: size, numbered: frames.feed().is_some() }) {
+                self.left.push(LeftWhole { id: target.id, size, pixels: slide, on_plane: true });
+                continue;
+            }
             screens.push((target.id, size, plane_fit(fit), slide));
+        }
+        if !self.left.is_empty() {
+            crate::applog::event("output", &left_on_plane_words(self.left.len()));
         }
         if screens.is_empty() {
             return;
@@ -652,15 +682,16 @@ impl Output {
                 let pixels = sp_render::Pixels::filled(w, h, |into| {
                     compose_whole(&picture, placed, slide.bytes(), size, into);
                 });
-                Some(LeftWhole { id, size, pixels })
+                Some(LeftWhole { id, size, pixels, on_plane: false })
             };
             screens.into_iter().filter_map(whole).collect()
         });
-        self.left = left.unwrap_or_default();
+        let left = left.unwrap_or_default();
         self.held.since(Part::VideoCopy, For::Nothing, keeping);
-        if !self.left.is_empty() {
-            crate::applog::event("output", &left_kept_words(self.left.len(), keeping.elapsed()));
+        if !left.is_empty() {
+            crate::applog::event("output", &left_kept_words(left.len(), keeping.elapsed()));
         }
+        self.left.extend(left);
     }
 
     /// Whether a fade that starts now on a screen is one in which another video takes the
@@ -1069,19 +1100,42 @@ impl Output {
         };
         let alpha = live_alpha(self.frame.video.as_ref());
         let video_alpha = (u32::from(video_alpha) * u32::from(alpha) / u32::from(sp_kms::plan::SOLID)) as u16;
+        // A dissolve from another video, whose last picture stays on a plane of its own under
+        // the two slides (`keep_left_video`): that plane's alpha for this step.
+        let kept_below = self.targets[index].fade.as_ref().and_then(|fade| fade.over.as_ref()?.kept_below);
+        let kept_alpha = sp_kms::plan::between_alpha(weights.from, weights.to, weights.plus);
+        let ended = weights == sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
+        let step = kept_step(kept_below, kept_alpha, ended);
         let Onto::Planes(planes) = &mut self.targets[index].onto else { return Err("it is a window") };
         let showing = Instant::now();
         let (from_held, to_held) = (from_pixels.held(), to_pixels.held());
         let to_plane = sp_kms::Pixels { bytes: to_pixels.bytes(), held: &to_held };
-        let ended = weights == sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
-        let shown = if ended {
+        let from_plane = sp_kms::Pixels { bytes: from_pixels.bytes(), held: &from_held };
+        let shown = match step {
             // The slide it goes to, whole: kept in its buffer for every picture of the video
             // from now on.
-            planes.screen.show_over_faded(video, to_plane, alpha)
-        } else {
-            let from_plane = sp_kms::Pixels { bytes: from_pixels.bytes(), held: &from_held };
-            planes.screen.mix_over(video, from_plane, to_plane, mix, video_alpha)
+            KeptStep::Ended => planes.screen.show_over_faded(video, to_plane, alpha),
+            KeptStep::Plain => planes.screen.mix_over(video, from_plane, to_plane, mix, video_alpha),
+            KeptStep::One(kept) => planes.screen.show_over_kept(video, to_plane, alpha, Some(kept)),
+            KeptStep::First => planes.screen.show_over_kept(video, from_plane, alpha, Some(sp_kms::plan::SOLID)),
+            KeptStep::Mixed(kept) => {
+                planes.screen.mix_over_kept(video, from_plane, to_plane, mix, video_alpha, Some(kept))
+            }
         };
+        if let Some(kept) = (self.targets[index].fade.as_mut())
+            .and_then(|fade| fade.over.as_mut()?.kept_below.as_mut())
+            .filter(|kept| !kept.begun)
+        {
+            kept.begun = true;
+            let same = kept.same;
+            let words =
+                if same { "one slide over both, nothing mixed" } else { "two slides, mixed from its second step" };
+            let took = showing.elapsed().as_secs_f64() * 1000.0;
+            let event = format!(
+                "The dissolve from one video to the other on its own plane began with a step of {took:.1} ms ({words})"
+            );
+            crate::applog::event("output", &event);
+        }
         self.held.since(Part::Present, For::Window(id), showing);
         self.picture_reached(index);
         self.video_shown(index, shown, &to_pixels, video.placed)
@@ -1496,7 +1550,76 @@ fn slide_area(screen: (u32, u32)) -> [u32; 4] {
 pub(super) struct LeftWhole {
     id: Uuid,
     size: (u32, u32),
+    /// What the screen showed, whole; or, with `on_plane`, only the slide that was over the
+    /// video, whose last picture stays on a plane of the display's.
     pixels: sp_render::Pixels,
+    on_plane: bool,
+}
+
+/// What decides whether a video's last picture stays on a plane of its own for the dissolve to
+/// the video that follows (`Output::keep_left_video`).
+#[derive(Clone, Copy)]
+struct StaysRoad {
+    /// Where the screen's lower plane shows the video now, if the display has a plane to keep
+    /// its picture on (`sp_kms::Screen::keeps_video`).
+    placed: Option<sp_kms::plan::Placed>,
+    /// The screen's size.
+    screen: (u32, u32),
+    /// The video's pictures carry its number (a file's do, a live source's do not): the display
+    /// tells the leaving video's picture from the coming one's by it.
+    numbered: bool,
+}
+
+/// The display has a plane for it, it can tell the two videos apart, and the leaving video's
+/// picture covers the whole screen. One that leaves bars beside it would let the new video
+/// show whole there from the dissolve's first step, where the app's dissolve fades it in over
+/// the black: that screen's picture is put together as before.
+fn stays_on_plane(road: StaysRoad) -> bool {
+    let covers = road.placed.is_some_and(|placed| placed.onto == [0, 0, road.screen.0, road.screen.1]);
+    road.numbered && covers
+}
+
+/// How a step of a fade between two slides over a video is shown on a display's planes
+/// (`Output::over_on_planes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeptStep {
+    /// The fade's end: the slide it goes to, alone over the video.
+    Ended,
+    /// The two slides mixed over the one video, as ever.
+    Plain,
+    /// The video before is on a plane of its own at this alpha under one slide that is both:
+    /// nothing is mixed.
+    One(u16),
+    /// The first step with the video before on a plane of its own, under two slides: the slide
+    /// it starts from as it is (it is in the display's memory already) and that plane solid,
+    /// which is what the screen showed. It costs one commit, so the new video's first picture
+    /// is on its plane, and its next ones follow by themselves, before anything is mixed (a
+    /// mix of two slides takes 40 to 80 ms on a Raspberry Pi 4, four pictures of a 60 fps video).
+    First,
+    /// The two slides mixed, over the video before at this alpha, over the new one.
+    Mixed(u16),
+}
+
+/// The step for a fade that keeps the video before on a plane (`kept`) or does not, whose
+/// weights give that plane the alpha `alpha` (`None`: no dissolve), at its end or not.
+fn kept_step(kept: Option<KeptBelow>, alpha: Option<u16>, ended: bool) -> KeptStep {
+    match (ended, kept, alpha) {
+        (true, ..) => KeptStep::Ended,
+        (false, Some(KeptBelow { same: true, .. }), Some(alpha)) => KeptStep::One(alpha),
+        (false, Some(KeptBelow { begun: false, .. }), Some(_)) => KeptStep::First,
+        (false, Some(_), Some(alpha)) => KeptStep::Mixed(alpha),
+        (false, ..) => KeptStep::Plain,
+    }
+}
+
+/// The log's line for a video's last picture left on a plane of its own
+/// (`Output::keep_left_video`).
+fn left_on_plane_words(screens: usize) -> String {
+    let on = if screens == 1 { "1 screen".to_owned() } else { format!("{screens} screens") };
+    format!(
+        "As one video takes another's place, the leaving video's last picture stays on a plane of its own on {on} \
+         for the dissolve to start from: nothing was copied"
+    )
 }
 
 /// What decides whether a video that comes in a fade goes onto its own plane at once, under
@@ -1900,6 +2023,39 @@ mod tests {
         // Never another kind of fade, nor where slides are painted on the GPU.
         assert!(!comes_on_plane(ComesRoad { dissolves: false, left_kept: true, ..road }));
         assert!(!comes_on_plane(ComesRoad { on_processor: false, left_kept: true, ..road }));
+    }
+
+    #[test]
+    fn a_leaving_videos_picture_stays_on_a_plane_of_its_own_only_where_it_covers_the_screen() {
+        let placed = |onto| Some(sp_kms::plan::Placed { source: [0, 0, 1920 << 16, 1080 << 16], onto });
+        let road = StaysRoad { placed: placed([0, 0, 1920, 1080]), screen: (1920, 1080), numbered: true };
+        assert!(stays_on_plane(road));
+        // No plane for it, or no video on the lower plane.
+        assert!(!stays_on_plane(StaysRoad { placed: None, ..road }));
+        // A video with bars beside it (4:3 fitted on a wide screen), or on a larger screen.
+        assert!(!stays_on_plane(StaysRoad { placed: placed([240, 0, 1440, 1080]), ..road }));
+        assert!(!stays_on_plane(StaysRoad { screen: (3840, 2160), ..road }));
+        // A live source's pictures carry no number.
+        assert!(!stays_on_plane(StaysRoad { numbered: false, ..road }));
+        assert!(left_on_plane_words(1).contains("on 1 screen for"));
+        assert!(left_on_plane_words(2).contains("on 2 screens for"));
+    }
+
+    #[test]
+    fn a_dissolve_over_a_kept_video_begins_with_a_step_that_mixes_nothing() {
+        let two = KeptBelow { same: false, begun: false };
+        // Two slides: first the one it starts from, whole; then mixed steps; then the end.
+        assert_eq!(kept_step(Some(two), Some(60000), false), KeptStep::First);
+        assert_eq!(kept_step(Some(KeptBelow { begun: true, ..two }), Some(40000), false), KeptStep::Mixed(40000));
+        assert_eq!(kept_step(Some(KeptBelow { begun: true, ..two }), Some(0), true), KeptStep::Ended);
+        // One slide over both videos: never mixed, from the first step.
+        let one = KeptBelow { same: true, begun: false };
+        assert_eq!(kept_step(Some(one), Some(60000), false), KeptStep::One(60000));
+        assert_eq!(kept_step(Some(KeptBelow { begun: true, ..one }), Some(100), false), KeptStep::One(100));
+        // No video kept, or a fade that is no dissolve: as between two slides over one video.
+        assert_eq!(kept_step(None, Some(30000), false), KeptStep::Plain);
+        assert_eq!(kept_step(Some(two), None, false), KeptStep::Plain);
+        assert_eq!(kept_step(None, None, true), KeptStep::Ended);
     }
 
     #[test]
