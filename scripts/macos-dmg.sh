@@ -14,8 +14,11 @@
 # still be notarized; macOS warns about the image itself).
 #
 # The image is a compressed read-only image (UDZO) of an HFS+ volume named SoftPresenter, which
-# every macOS since long before 11 opens, made by macOS's own hdiutil. The window's layout and
-# background are plain for now.
+# every macOS since long before 11 opens, made by macOS's own hdiutil. Its window opens as designed:
+# the background picture (packaging/macos/dmg/background.png and @2x, joined here into one file
+# that is sharp on every screen) and its layout (packaging/macos/dmg/DS_Store: the window's size,
+# the icons' places). The layout is a committed file, made by make-ds-store.py beside it, so this
+# script never asks the Finder for anything.
 #
 # What it needs, never from this repository, is read by scripts/macos-developer-id.sh: the
 # identity by its SHA-1, and the notary key. The system's tools are called by their full paths,
@@ -25,6 +28,7 @@ set -eu
 case $- in *x*) echo "error: shell tracing (set -x) would print the signing settings: run it without" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/macos-developer-id.sh"
+look=$(cd "$here/../packaging/macos/dmg" && pwd)
 
 input= out= notarize=1
 while [ $# -gt 0 ]; do
@@ -81,8 +85,14 @@ signed_by_us='identifier "com.softpresenter.app" and anchor apple generic and ce
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 echo "disk image of SoftPresenter $version ($app)"
 
-# What the image holds: the app and the shortcut to drag it onto.
-mkdir "$work/stage"
+# What the image holds: the app and the shortcut to drag it onto, and, hidden, the window's
+# picture and layout. The layout names the picture by this path on a volume of this name.
+mkdir "$work/stage" "$work/stage/.background"
+picture=.background/background.tiff
+/usr/bin/tiffutil -cathidpicheck "$look/background.png" "$look/background@2x.png" \
+    -out "$work/stage/$picture" >"$work/tiff.txt" 2>&1 ||
+    { cat "$work/tiff.txt" >&2; fail "tiffutil could not join the window's pictures"; }
+cp "$look/DS_Store" "$work/stage/.DS_Store"
 /usr/bin/ditto "$app" "$work/stage/SoftPresenter.app"
 ln -s /Applications "$work/stage/Applications"
 
@@ -123,8 +133,16 @@ mounted=$work/mount
 [ "$(readlink "$mounted/Applications")" = /Applications ] || fail "the image has no shortcut to /Applications"
 inside=$(find "$mounted" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename {} \; | sort | tr '\n' ' ')
 [ "$inside" = "Applications SoftPresenter.app " ] || fail "the image holds more than the app and the shortcut: $inside"
+# The window's layout as committed, and its picture at both sizes, the second twice the first.
+cmp -s "$look/DS_Store" "$mounted/.DS_Store" || fail "the image's window layout (.DS_Store) is missing or not the committed one"
+[ -f "$mounted/$picture" ] || fail "the image has no background picture ($picture)"
+sizes=$(/usr/bin/tiffutil -info "$mounted/$picture" 2>/dev/null |
+    sed -n 's/^ *Image Width: \([0-9]*\) Image Length: \([0-9]*\).*/\1x\2/p' | tr '\n' ' ')
+[ "$sizes" = "640x400 1280x800 " ] || fail "the background picture is not 640x400 and 1280x800: ${sizes:-unreadable}"
 /usr/bin/codesign --verify --deep --strict -R="$signed_by_us" "$mounted/SoftPresenter.app" ||
     fail "the app in the image does not verify as SoftPresenter's"
+/usr/bin/xcrun stapler validate "$mounted/SoftPresenter.app" >/dev/null 2>&1 ||
+    fail "the app in the image has lost its stapled ticket"
 app_assessed=$(/usr/sbin/spctl -a -vvv -t exec "$mounted/SoftPresenter.app" 2>&1 || true)
 echo "$app_assessed" | sed 's/^/  /'
 echo "$app_assessed" | grep -q 'source=Notarized Developer ID' || fail "macOS would not open the app in the image without a warning"

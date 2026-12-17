@@ -449,7 +449,9 @@ matter most:
   Mac, makes the `.dmg` people download: the app as it is (never signed again, and refused unless
   `codesign -R` finds it signed by the team Y6KYLALRVK and notarized) and a shortcut
   to the Applications folder, in a compressed HFS+ image macOS 11 opens, made with macOS's own
-  `hdiutil`. The image is signed with the Developer ID, notarized and stapled, then checked as a
+  `hdiutil`. Its window's picture and layout are committed files (`packaging/macos/dmg`); when a
+  number moves, `make-ds-store.py` there writes the layout (`DS_Store`) again, and its first lines
+  say how. Making an image never scripts the Finder. The image is signed with the Developer ID, notarized and stapled, then checked as a
   download is: marked as from the internet, `spctl -a -t open --context
   context:primary-signature` on the image, and, opened, `spctl -a -t exec` on the app inside.
   The zip stays beside it: the updater installs the zip. Both scripts read the identity and the
