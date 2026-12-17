@@ -3379,15 +3379,17 @@ fn a_capture_device_shows_is_timed_goes_missing_and_comes_back() {
         copy.ok(&["clear", "media"]);
         std::thread::sleep(Duration::from_millis(200));
     }
-    // Plugged in again: it is found by itself, and shows.
+    // Plugged in again: it is found by itself, and shows. The log is read from the plugging in,
+    // after its "no longer receiving": the last few hundred bytes were too few on a computer that
+    // draws slowly, where a long line of the screens' timing came after "receiving".
+    let plugged = run.log().len();
     std::fs::remove_file(says.join("Pretend Capture.unplugged")).expect("plugged in again");
     let back = Instant::now();
     while !run.sp(&["media", "show", "Pretend Capture"]).ok {
         assert!(back.elapsed() < Duration::from_secs(20), "never back{}", run.context());
         std::thread::sleep(Duration::from_millis(200));
     }
-    let from = run.log().len();
-    wait_for_log(&run, from.saturating_sub(400), "receiving Pretend Capture", Duration::from_secs(15));
+    wait_for_log(&run, plugged, "receiving Pretend Capture", Duration::from_secs(15));
     copy.ok(&["clear", "media"]);
     let in_use = says.join("Pretend Capture.in-use");
     std::fs::write(&in_use, "").expect("another app holds the camera");
