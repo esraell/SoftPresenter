@@ -531,8 +531,9 @@ impl LightKind {
 const CODEC_NAMES: [&str; 12] =
     ["h264", "hevc", "vp9", "av1", "mpeg1video", "mpeg2video", "mpeg4", "h263", "vc1", "wmv3", "prores", "prores_raw"];
 
-/// The decoders a [`LightKind`] read from the file can name.
-const LIGHT_DECODERS: [&str; 5] = [ON_PROCESSOR, "videotoolbox", "d3d11va", "cuda", "vaapi"];
+/// The decoders a [`LightKind`] read from the file can name: every one a run's pictures are
+/// asked of FFmpeg with (`drm` is a Raspberry Pi's HEVC decoder).
+const LIGHT_DECODERS: [&str; 6] = [ON_PROCESSOR, "videotoolbox", "d3d11va", "cuda", "vaapi", "drm"];
 
 /// How light videos of a kind had to be decoded on this computer for their pictures to keep up
 /// with their sound (see [`crate::behind`]): the next video of the kind is decoded so from its
@@ -6264,6 +6265,23 @@ mod tests {
         // One with an end point: FFmpeg is given what is left of it.
         let cut = Again::at(2.0, 30.0, 5.0, None, Some(6.0), Some(20.0)).expect("four seconds are left");
         assert!(near(cut.place.0, 7.0) && cut.place.2.is_some_and(|most| near(most, 4.0)));
+    }
+
+    /// What was learned of a kind is read back under each decoder FFmpeg is asked for: a line
+    /// written for one that the reader did not know was lost the next time the app ran.
+    #[test]
+    fn every_decoder_a_kind_is_written_with_is_read_back() {
+        for decoder in ["videotoolbox", "d3d11va", "cuda", "vaapi", "drm"] {
+            let kind = LightKind::of(Some(decoder), &large_h264());
+            let line = format!("{}\t{}", kind.line(), Light::NoUnused.arguments()[1]);
+            assert_eq!(LightKind::read(&line), Some((kind, Light::NoUnused)), "{decoder}");
+        }
+        let kind = LightKind::of(None, &large_h264());
+        let line = format!("{}\t{}", kind.line(), Light::NoUnused.arguments()[1]);
+        assert_eq!(LightKind::read(&line), Some((kind, Light::NoUnused)));
+        assert_eq!(LightKind::read(&line.replace(ON_PROCESSOR, "something-else")), None);
+        #[cfg(target_os = "linux")]
+        assert!(LIGHT_DECODERS.contains(&DRM));
     }
 
     /// Where a display's memory takes three planes, FFmpeg's own decoder's pictures are asked
