@@ -315,6 +315,20 @@ impl Frames {
         }
     }
 
+    /// Whether FFmpeg's video has given a picture yet (one waits to be taken, or one was lent):
+    /// asked without taking it, by whoever shows something else until the first has come. True
+    /// for every other source, which is not waited for so.
+    pub fn has_picture(&self) -> bool {
+        match self {
+            Frames::Video(video) => match video.now() {
+                Source::Ffmpeg(frames) => frames.has_picture(),
+                #[cfg(target_os = "macos")]
+                _ => true,
+            },
+            Frames::Web(_) | Frames::Live(_) => true,
+        }
+    }
+
     /// When the picture last lent was due on the screens: a video's when its clock said it
     /// was, a live source's when its sender stamped it (on this computer's clock). `None` where
     /// that isn't known.

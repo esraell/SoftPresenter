@@ -1846,6 +1846,11 @@ impl Frames {
         self.slot.lock().ok()?.lent_due
     }
 
+    /// Whether the video has given a picture yet: one waits to be taken, or one was lent.
+    pub fn has_picture(&self) -> bool {
+        self.slot.lock().is_ok_and(|slot| slot.frame.is_some() || slot.lent_due.is_some())
+    }
+
     /// The video's number, as its pictures are put out under ([`crate::PictureSink::put_out`]).
     pub fn feed(&self) -> Option<u64> {
         Some(self.slot.lock().ok()?.feed)

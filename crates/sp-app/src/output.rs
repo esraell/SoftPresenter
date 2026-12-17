@@ -2994,6 +2994,10 @@ struct Output {
     /// On displays' planes: what the frame held behind the slide, while the video on the
     /// Announcements layer stands in for it (`Output::told_show`). `None` everywhere else.
     behind: Option<SetAside>,
+    /// The video on the Announcements layer is to stand in once its first picture has come
+    /// (`Output::told_show`): the layer's slide shows its still until then, and none of its
+    /// pictures is taken for that slide.
+    stand_in_waits: bool,
     fonts: Fonts,
     frame: Frame,
     targets: Vec<Target>,
@@ -3654,9 +3658,15 @@ impl Output {
     /// the frame truly holds is set aside (`SetAside`) and comes back with the next frame told
     /// once the video stands in no longer; nothing takes the hidden video's pictures meanwhile
     /// (its player and its sound go on).
+    ///
+    /// The plane changes hands at the video's first picture, not before: until it has come the
+    /// layer's slide shows the video's still, as it does everywhere (`stand_in_waits`), and
+    /// the dissolve to the video then starts with a picture of it to show.
     fn told_show(&mut self, mut frame: Frame) -> bool {
         let was = self.behind.take();
-        if let Some((name, video, fit)) = self.standing_in(&frame) {
+        let wanted = self.standing_in(&frame);
+        self.stand_in_waits = wanted.as_ref().is_some_and(|(_, video, _)| !video.has_picture());
+        if let Some((name, video, fit)) = wanted.filter(|_| !self.stand_in_waits) {
             let same = was.as_ref().is_some_and(|_| self.frame.video.as_ref().is_some_and(|had| had.same(&video)));
             let still = if same { was.and_then(|was| was.still) } else { sp_render::shown_picture(&name) };
             let usual = frame.usual;
@@ -3697,11 +3707,14 @@ impl Output {
     /// the screens changed. True when that asks for a new picture, faded to.
     fn stand_in_again(&mut self) -> bool {
         if self.behind.is_none() && self.announcement.as_ref().is_none_or(|shown| shown.video.is_none()) {
+            self.stand_in_waits = false;
             return false;
         }
         let told = self.told_frame();
         let stands = self.behind.as_ref().and(self.frame.video.as_ref());
-        let same = match (self.standing_in(&told), stands) {
+        let wanted = self.standing_in(&told);
+        self.stand_in_waits = wanted.as_ref().is_some_and(|(_, video, _)| !video.has_picture());
+        let same = match (wanted.filter(|_| !self.stand_in_waits), stands) {
             (Some((_, wanted, _)), Some(stands)) => wanted.same(stands),
             (None, None) => true,
             _ => false,
@@ -3863,6 +3876,7 @@ impl Output {
             #[cfg(target_os = "linux")]
             left: Vec::new(),
             behind: None,
+            stand_in_waits: false,
             fonts: Fonts::new(),
             frame: Frame {
                 media: None,
@@ -7518,7 +7532,15 @@ impl Output {
         }
         // Each video in a box on the slide: its newest picture stands in for the box's still.
         // Announcements uses the same cache, so the operator's painter can draw either too.
-        let announcement = self.announcement.as_ref().filter(|_| self.behind.is_none());
+        // (One that stands in for the video behind was taken above. One that is to, once its
+        // first picture has come, is left that picture: the screens are told to look again.)
+        if self.stand_in_waits
+            && let Some((_, video)) = self.announcement.as_ref().and_then(|shown| shown.video.as_ref())
+            && video.has_picture()
+        {
+            let _ = self.from_ndi.send(OutputMsg::Redraw);
+        }
+        let announcement = self.announcement.as_ref().filter(|_| self.behind.is_none() && !self.stand_in_waits);
         let announcement = announcement.and_then(|shown| shown.video.as_ref());
         let boxes = self.frame.slide_video.len();
         for (at, (file, frames)) in self.frame.slide_video.iter().chain(announcement).enumerate() {
