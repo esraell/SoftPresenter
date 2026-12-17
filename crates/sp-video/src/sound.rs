@@ -763,6 +763,14 @@ impl Opened {
                     // taking a whole processor, and nothing would be heard).
                     keep(stream, &held, &broken, || {
                         let stream = open()?;
+                        let opened = (stream.config().channel_count(), stream.config().sample_rate());
+                        if opened != (channels, rate) {
+                            let (now_channels, now_rate) = opened;
+                            eprintln!(
+                                "The sound output was opened again at {now_rate} Hz with {now_channels} channels, \
+                                 not {rate} Hz with {channels}: what plays is converted"
+                            );
+                        }
                         // What the room missed meanwhile is let go first (see `Kept::catch_up`).
                         let missed = tap.catch_up();
                         stream.mixer().add(tap.clone());
