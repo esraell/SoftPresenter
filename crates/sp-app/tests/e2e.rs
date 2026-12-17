@@ -11754,3 +11754,93 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     main.quit().assert_clean(&run);
     boxed.quit().assert_clean(&room_run);
 }
+
+/// At a SoftPresenter Room box, a room phone's command let in with the main computer gone, as the
+/// main says hello (`SOFTPRESENTER_ROOM_HOLD_GATE` holds the command until the main's state has
+/// come): it is carried out as let in, so it takes the screens, and the main's state then takes
+/// them back with the connect steps (the stage screens switched on again). What the phone's
+/// slide queued to do (its macro's `audience off`) never runs under the main's picture.
+#[test]
+fn a_phones_command_as_the_main_comes_back_is_carried_out_as_let_in() {
+    let Some(run) = Run::new("a_phones_command_as_the_main_comes_back_is_carried_out_as_let_in") else { return };
+    const PASSWORD: &str = "a password for this test";
+    let room_run = run.beside();
+    std::fs::create_dir_all(&room_run.data).expect("the box's data folder");
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e21","name":"Room TV","output":"window"},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22","name":"Room Stage","output":"window","kind":"stage"}]}"#;
+    std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
+    let boxed = room_run.start_with(&["--screens-only"], &[("SOFTPRESENTER_ROOM_HOLD_GATE", "8000")]);
+    // A slide whose macro switches the room's screens off when it goes on screen.
+    boxed.ok(&["macro", "new", "Lights out"]);
+    boxed.ok(&["macro", "add", "Lights out", "audience", "off"]);
+    boxed.ok(&["slide", "macro", "Sample song", "2", "Lights out"]);
+    assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    boxed.ok(&["remote", "port", &port.to_string()]);
+    boxed.ok(&["remote", "on"]);
+    let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let url = boxed.ok(&["remote", "room", "open"]).data["url"].as_str().expect("the address to join").to_owned();
+    let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+    let body = serde_json::json!({ "code": code }).to_string();
+    let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let phone_token = joined
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the phone's token")
+        .to_owned();
+    let mut phone = page.socket(&phone_token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+
+    let opened = boxed.ok(&["remote", "pair", "--main"]).data;
+    let (code, check) = (opened["code"].as_str().expect("code"), opened["check"].as_str().expect("check"));
+    let main = run.start(&[]);
+    main.ok(&["song", "new", "Room Hymn", "--words", &song_text(&[("Verse 1", "Morning has broken")])]);
+    let address = format!("127.0.0.1:{port}");
+    main.ok(&["room", "attach", &address, "--code", code, "--check", check]);
+    main.ok(&["go", "Room Hymn", "1"]);
+    let room = |boxed: &Copy<'_>| boxed.status()["room"].clone();
+    wait_until(&run, "the box following the main", Duration::from_secs(20), || {
+        let room = room(&boxed);
+        room["following"] == true && room["connected"] == true
+    });
+    let held = || room_run.log().matches("Testing aid: a phone's command held").count();
+    // The main lets go and comes back, sending the same state, while the phone's command runs.
+    let mut comes_back_as = |what: &str, id: u64, args: &[&str]| {
+        main.ok(&["room", "release", &address]);
+        wait_until(&run, &format!("{what}: the main let go"), Duration::from_secs(20), || {
+            let room = room(&boxed);
+            room["connected"] == false && room["following"] == true
+        });
+        let before = held();
+        assert_eq!(page.command(&mut phone, id, args)["ok"], true, "{what}");
+        main.ok(&["room", "take", &address]);
+        wait_until(&run, &format!("{what}: the main back"), Duration::from_secs(20), || {
+            let room = room(&boxed);
+            room["connected"] == true && room["following"] == true
+        });
+        assert_eq!(held(), before + 1, "{what}: the main came while the phone's command ran{}", run.context());
+    };
+
+    // The phone switches the stage screens off as the main comes back: let in with the main gone,
+    // it takes the screens, and the main's state takes them back with the connect steps.
+    comes_back_as("the stage switched off", 1, &["stage", "off"]);
+    wait_until(&run, "the stage screens switched on as the main came", Duration::from_secs(10), || {
+        boxed.status()["stage_on"] == true
+    });
+
+    // The phone puts up the slide whose macro switches the screens off: the macro, queued as the
+    // slide went up, is cancelled as the main's picture comes, and never runs after.
+    comes_back_as("the slide with the macro", 2, &["go", "Sample song", "2"]);
+    std::thread::sleep(Duration::from_secs(2));
+    let status = boxed.status();
+    assert_eq!(status["audience_on"], true, "the macro queued before the main came ran under its picture: {status}");
+    assert!(room_run.log().contains("The room's own slide's actions are cancelled"), "{}", run.context());
+    main.quit().assert_clean(&run);
+    boxed.quit().assert_clean(&room_run);
+}
