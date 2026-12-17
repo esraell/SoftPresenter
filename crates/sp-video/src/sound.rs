@@ -595,13 +595,66 @@ impl Drop for Feed {
 /// plays is also an input of the mix. The speakers get the same samples as without the tap.
 pub struct Output {
     /// Kept open for as long as this is.
+    #[cfg(not(target_os = "linux"))]
     _stream: rodio::OutputStream,
+    /// On Linux the stream is kept by a thread of its own, which opens it again when it
+    /// breaks ([`keep`]), for as long as this end of its channel is there.
+    #[cfg(target_os = "linux")]
+    _hold: std::sync::mpsc::SyncSender<()>,
     mixer: rodio::mixer::Mixer,
     rate: u32,
 }
 
 impl Output {
     /// Opens the default sound output. The error is the system's reason.
+    ///
+    /// On Linux the output is watched and opened again when it breaks. The sound library's
+    /// thread there waits for the sound card with `poll`, and when the card ran dry while it
+    /// waited (the program held up for a moment, a busy computer) `poll` answers with an
+    /// error from then on, at once, every time: the library tells of each and asks again,
+    /// never putting the card right, so the thread takes a whole processor until the output
+    /// is closed, and nothing is heard. Seen on a Raspberry Pi 4 and 5, where one stop of the
+    /// program for 1.5 s brought it on every time.
+    #[cfg(target_os = "linux")]
+    pub fn open() -> Result<Output, String> {
+        let (tell, answer) = std::sync::mpsc::sync_channel(1);
+        let (hold, held) = std::sync::mpsc::sync_channel::<()>(0);
+        std::thread::Builder::new()
+            .name("sound-output".to_owned())
+            .spawn(move || {
+                let broken = Broken::default();
+                let stream = match open_watched(&broken) {
+                    Ok(stream) => stream,
+                    Err(problem) => {
+                        let _ = tell.send(Err(problem));
+                        return;
+                    }
+                };
+                let (channels, rate) = (stream.config().channel_count(), stream.config().sample_rate());
+                let (mixer, mixed) = rodio::mixer::mixer(channels, rate);
+                let speakers_silent = std::env::var_os("SOFTPRESENTER_QUIET").is_some();
+                let tap = Kept {
+                    tap: Arc::new(Mutex::new(Tap::new(mixed, channels, rate, speakers_silent))),
+                    channels,
+                    rate,
+                };
+                stream.mixer().add(tap.clone());
+                if tell.send(Ok((mixer, rate))).is_err() {
+                    return;
+                }
+                keep(stream, &held, &broken, || {
+                    let stream = open_watched(&broken)?;
+                    stream.mixer().add(tap.clone());
+                    Ok(stream)
+                });
+            })
+            .map_err(|problem| format!("could not start the sound output's thread: {problem}"))?;
+        let (mixer, rate) = answer.recv().map_err(|_| "the sound output's thread ended".to_owned())??;
+        Ok(Output { _hold: hold, mixer, rate })
+    }
+
+    /// Opens the default sound output. The error is the system's reason.
+    #[cfg(not(target_os = "linux"))]
     pub fn open() -> Result<Output, String> {
         let mut stream = rodio::OutputStreamBuilder::open_default_stream().map_err(|problem| problem.to_string())?;
         stream.log_on_drop(false);
@@ -624,6 +677,149 @@ impl Output {
     /// with nothing converted on the sound card's thread.
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+}
+
+/// What the sound library's thread said was wrong with an output on Linux since its keeper
+/// last looked: the first of it, and how many times it told of something.
+#[cfg(any(target_os = "linux", test))]
+type Broken = Arc<Mutex<Told>>;
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Default)]
+struct Told {
+    first: Option<String>,
+    times: u32,
+}
+
+/// Told of this many errors between two looks, an output is broken: its thread tells of the
+/// same one without end. Fewer are errors it went on from by itself (a write the card took
+/// only part of), and the output is left as it is.
+#[cfg(any(target_os = "linux", test))]
+const BROKEN_TOLD: u32 = 3;
+
+/// How often an output's keeper looks whether the output broke.
+#[cfg(any(target_os = "linux", test))]
+const KEEPER_LOOKS: Duration = Duration::from_millis(100);
+
+/// The least time between two openings of an output that keeps breaking.
+#[cfg(any(target_os = "linux", test))]
+const OPENED_AGAIN_APART: Duration = Duration::from_secs(1);
+
+/// How long the sound library's thread is made to rest each time it tells of an error: it
+/// may tell of the same one without end, as fast as it can, until the output is opened again.
+#[cfg(target_os = "linux")]
+const BROKEN_RESTS: Duration = Duration::from_millis(20);
+
+/// Opens the default sound output on Linux, so that an error its thread tells of is kept in
+/// `broken` for the output's keeper, and not written out once for every time it is told.
+#[cfg(target_os = "linux")]
+fn open_watched(broken: &Broken) -> Result<rodio::OutputStream, String> {
+    use rodio::cpal::traits::HostTrait;
+
+    let told = broken.clone();
+    let tells = move |problem: rodio::cpal::StreamError| {
+        if let Ok(mut told) = told.try_lock() {
+            told.first.get_or_insert_with(|| problem.to_string());
+            told.times += 1;
+        }
+        std::thread::sleep(BROKEN_RESTS);
+    };
+    let watched = |builder: rodio::OutputStreamBuilder| builder.with_error_callback(tells.clone());
+    // The default output as it likes to be opened, then the other ways and the other
+    // outputs, as the sound library's own opening of "the default output" goes.
+    let mut stream = rodio::OutputStreamBuilder::from_default_device()
+        .and_then(|builder| watched(builder).open_stream())
+        .or_else(|first| {
+            let devices = rodio::cpal::default_host().output_devices().map_err(|_| ()).into_iter().flatten();
+            devices
+                .filter_map(|device| rodio::OutputStreamBuilder::from_device(device).ok())
+                .find_map(|builder| watched(builder).open_stream_or_fallback().ok())
+                .ok_or(first)
+        })
+        .map_err(|problem| problem.to_string())?;
+    stream.log_on_drop(false);
+    Ok(stream)
+}
+
+/// Keeps an output's stream open until the output is let go (`held` loses its other end),
+/// and opens it again when its thread told of an error: the stream it has is closed first,
+/// a sound card being open to one at a time, and what played goes on through the new one.
+/// One that cannot be opened is tried again, a second apart. Gives how many times it opened
+/// one.
+#[cfg(any(target_os = "linux", test))]
+fn keep<S>(stream: S, held: &Receiver<()>, broken: &Broken, mut open: impl FnMut() -> Result<S, String>) -> u32 {
+    let (mut stream, mut opened, mut last, mut said) = (Some(stream), 0, None::<Instant>, false);
+    loop {
+        if let Err(RecvTimeoutError::Disconnected) = held.recv_timeout(KEEPER_LOOKS) {
+            return opened;
+        }
+        let told = || broken.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let times = told().times;
+        if stream.is_some() && times < BROKEN_TOLD {
+            if let Some(what) = std::mem::take(&mut *told()).first {
+                eprintln!("The sound output told of an error and went on: {what}");
+            }
+            continue;
+        }
+        if last.is_some_and(|last| last.elapsed() < OPENED_AGAIN_APART) {
+            continue;
+        }
+        // Closed first, which ends its thread: nothing more is told of it after this.
+        drop(stream.take());
+        let why = std::mem::take(&mut *told()).first;
+        last = Some(Instant::now());
+        match open() {
+            Ok(new) => {
+                stream = Some(new);
+                opened += 1;
+                said = false;
+                let why = why.unwrap_or_else(|| "it could not be opened before".to_owned());
+                eprintln!("The sound output stopped working and was opened again ({why})");
+            }
+            Err(problem) if !said => {
+                said = true;
+                let why = why.unwrap_or_default();
+                eprintln!("The sound output stopped working ({why}) and could not be opened again yet: {problem}");
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// An output's [`Tap`] on Linux, where it outlives the stream it plays into: the stream
+/// opened after one that broke plays the same tap on. One stream at a time has it, so its
+/// lock is never waited for on the sound card's thread.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+struct Kept {
+    tap: Arc<Mutex<Tap>>,
+    channels: u16,
+    rate: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl Iterator for Kept {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        self.tap.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl rodio::Source for Kept {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        self.channels
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
     }
 }
 
@@ -721,6 +917,52 @@ impl rodio::Source for Tap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sound thread's endless error on Linux: the output that told of one is closed and
+    /// opened again, once, and its keeper ends when the output is let go.
+    #[test]
+    fn a_sound_output_that_broke_is_closed_and_opened_again() {
+        struct Stream(Arc<Mutex<Vec<&'static str>>>);
+        impl Drop for Stream {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().push("closed");
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let broken = Broken::default();
+        let (hold, held) = std::sync::mpsc::sync_channel::<()>(0);
+        let keeper = std::thread::spawn({
+            let (seen, broken) = (seen.clone(), broken.clone());
+            move || {
+                keep(Stream(seen.clone()), &held, &broken, || {
+                    seen.lock().unwrap().push("opened");
+                    Ok(Stream(seen.clone()))
+                })
+            }
+        });
+        // Nothing told: nothing is opened.
+        std::thread::sleep(KEEPER_LOOKS * 3);
+        assert!(seen.lock().unwrap().is_empty());
+        // Told of one error, which it went on from: left as it is.
+        *broken.lock().unwrap() = Told { first: Some("a short write".to_owned()), times: 1 };
+        std::thread::sleep(KEEPER_LOOKS * 3);
+        assert!(seen.lock().unwrap().is_empty() && broken.lock().unwrap().times == 0);
+        // Told of an error over and over, as the library's thread does.
+        *broken.lock().unwrap() = Told { first: Some("poll said no".to_owned()), times: 5 };
+        let asked = Instant::now();
+        while seen.lock().unwrap().len() < 2 && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*seen.lock().unwrap(), ["closed", "opened"], "the old one closed before the new is opened");
+        assert!(broken.lock().unwrap().first.is_none(), "what was told is taken");
+        // One that breaks again at once is not opened again at once.
+        *broken.lock().unwrap() = Told { first: Some("again".to_owned()), times: 5 };
+        std::thread::sleep(KEEPER_LOOKS * 3);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        drop(hold);
+        assert_eq!(keeper.join().unwrap(), 1);
+        assert_eq!(seen.lock().unwrap().last(), Some(&"closed"), "let go, the stream is closed");
+    }
 
     fn gain(of: f32) -> Arc<AtomicU32> {
         Arc::new(AtomicU32::new(of.to_bits()))
