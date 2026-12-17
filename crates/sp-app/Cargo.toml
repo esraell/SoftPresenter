@@ -74,6 +74,8 @@ nix = { version = "0.32", features = ["net", "user"] }
 muda.workspace = true
 # The Keychain, where keys and sign-ins are kept on a Mac (secrets.rs).
 security-framework = "3"
+# The byte buffer used by its add-only Keychain API. Already linked by security-framework.
+core-foundation = "0.10"
 # Where the pointer is while files are dragged onto the window from the Finder, which the
 # window library doesn't say (file_drop.rs). Already linked, for sp-video.
 objc2-core-graphics = "0.3"

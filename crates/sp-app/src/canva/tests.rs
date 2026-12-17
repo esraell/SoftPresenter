@@ -254,7 +254,7 @@ pub(crate) fn reading_for_keychain_test(dir: &Path, read: impl Fn() -> bool + Se
     Client::opening(
         places(dir, 0),
         None,
-        Arc::new(move || {
+        Arc::new(move |_| {
             if read() {
                 Err(crate::secrets::Unread::Denied("turned down".to_owned()))
             } else {
@@ -686,6 +686,49 @@ fn the_pages_come_with_their_pictures_and_a_design_without_page_ids_is_refused()
     canva.canva.lock().unwrap().pages = vec![(1, None)];
     assert!(pages(&places, "ACCESS-SENTINEL-0", DESIGN).unwrap()[0].id.is_none());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_keychain_timeout_uses_the_in_memory_sign_in_or_retries_next_sync() {
+    let timed_out = || Err(crate::secrets::Unread::Failed("the operation timed out".to_owned()));
+    let kept = signed_in("REFRESH-SENTINEL");
+    let mut current = Some(kept.clone());
+    assert_eq!(take_saved_sign_in(&mut current, timed_out(), true), Ok(()));
+    assert_eq!(current, Some(kept.clone()));
+
+    let mut current = None;
+    assert_eq!(
+        take_saved_sign_in(&mut current, timed_out(), true),
+        Err(Failure::Other("the operation timed out".to_owned()))
+    );
+    assert!(current.is_none());
+    assert_eq!(take_saved_sign_in(&mut current, Ok(Some(kept.clone())), true), Ok(()));
+    assert_eq!(current, Some(kept));
+}
+
+#[test]
+fn a_failed_canva_disconnect_keeps_the_sign_in() {
+    let dir = folder("failed-disconnect");
+    let places = places(&dir, 1);
+    let file = dir.join("canva-test-sign-in.json");
+    // A directory at the item's path makes removing it as a file fail.
+    std::fs::create_dir(&file).unwrap();
+    let mut client = Client::opening(places.clone(), None, Arc::new(|_| Ok(None)));
+    let kept = signed_in("REFRESH-SENTINEL");
+    client.secrets = Some(kept.clone());
+    client.status = Status::Connected;
+    let generation = client.read_generation;
+    let problem = places.store.forget().unwrap_err();
+    assert_eq!(client.disconnect(), Err(problem));
+    assert!(file.is_dir());
+    assert_eq!(client.secrets, Some(kept));
+    assert_eq!(client.status, Status::Connected);
+    assert_eq!(client.read_generation, generation);
+    std::fs::remove_dir(&file).unwrap();
+    client.disconnect().unwrap();
+    assert!(client.secrets.is_none());
+    assert_eq!(client.status, Status::NotConnected);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

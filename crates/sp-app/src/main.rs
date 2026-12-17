@@ -6321,13 +6321,11 @@ impl App {
         {
             running.home_state.voxlive.problem = None;
             match request {
-                integrations::Request::Connect(key) => match self.voxlive.connect(&key) {
-                    Ok(()) => applog::event("voxlive", "a key was given; checking it"),
-                    Err(problem) => running.home_state.voxlive.problem = Some(problem),
-                },
+                integrations::Request::Connect(key) => {
+                    running.home_state.voxlive.problem = self.voxlive.connect(&key).err();
+                }
                 integrations::Request::Disconnect => {
-                    self.voxlive.disconnect();
-                    applog::event("voxlive", "the key was forgotten on this computer");
+                    running.home_state.voxlive.problem = self.voxlive.disconnect().err();
                 }
                 integrations::Request::Refresh => self.voxlive.refresh(),
                 // Asked by the operator (a click on VoxLive's card, or Try Again): never by itself.
@@ -6399,6 +6397,13 @@ impl App {
             }
         }
         let mut at = self.voxlive.tick();
+        #[cfg(target_os = "macos")]
+        if std::mem::take(&mut self.voxlive.key_save_failed)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.voxlive.problem = self.voxlive.connection_problem.clone();
+            running.home_window.request_redraw();
+        }
         // How a save went, in the look if it is open (`sp voxlive` has it from the connection).
         if let Some((screen, outcome)) = self.voxlive.saved.take()
             && let Some(look) =

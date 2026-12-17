@@ -388,17 +388,16 @@ impl Connection {
             .and_then(|cached| ServicesReply::read(&cached.body))
             .unwrap_or_default();
         if connection.settings.connected {
-            connection.read_token();
+            connection.read_token(crate::secrets::Access::Silent);
         }
         connection
     }
 
-    /// Reads the kept token on a thread of its own: macOS may first ask whether the app may have
-    /// it, and the window must not wait for that answer.
-    fn read_token(&mut self) {
+    /// Reads the token on a worker. A read asked for in the app can bring up the Keychain question.
+    fn read_token(&mut self, access: crate::secrets::Access) {
         let (tx, address, generation) = (self.tx.clone(), self.settings.address.clone(), self.generation);
         let started = std::thread::Builder::new().name("timelychurch token".to_owned()).spawn(move || {
-            let _ = tx.send(Answer::TokenRead(generation, super::token::load(&address)));
+            let _ = tx.send(Answer::TokenRead(generation, super::token::load_with_access(&address, access)));
         });
         if started.is_ok() {
             self.status = Status::Reading;
@@ -434,7 +433,7 @@ impl Connection {
 
     pub(crate) fn retry_denied_token(&mut self) -> bool {
         if self.keychain.denied && self.status == Status::Reading && !self.reading {
-            self.read_token();
+            self.read_token(crate::secrets::Access::UserRequested);
             return self.reading;
         }
         false
@@ -544,6 +543,10 @@ impl Connection {
     /// Asks for the services now (Check Now; Try Again after a refusal). Says why not, in a
     /// sentence, when it can't.
     pub fn check_now(&mut self) -> Result<(), String> {
+        self.check_now_with_access(crate::secrets::Access::Silent)
+    }
+
+    pub(super) fn check_now_with_access(&mut self, access: crate::secrets::Access) -> Result<(), String> {
         match self.status {
             Status::Connected | Status::Refused if self.checking => {
                 self.check_again = true;
@@ -556,7 +559,7 @@ impl Connection {
             // The kept token couldn't be read: read again now.
             Status::Reading => {
                 if !self.reading {
-                    self.read_token();
+                    self.read_token(access);
                 }
                 Ok(())
             }
@@ -750,14 +753,13 @@ impl Connection {
                 let _ = tx.send(Answer::Sent(generation, sent, not_found, stopped));
             });
         }
-        // The store for secrets couldn't be read: asked again once its wait is over, and only
-        // while nothing is on screen (the system may ask its question over the window).
+        // Retry after the wait, while nothing is on screen.
         if self.status == Status::Reading
             && !self.reading
             && !self.on_screen
             && self.read_again.is_some_and(|at| at <= Instant::now())
         {
-            self.read_token();
+            self.read_token(crate::secrets::Access::Silent);
         }
         let busy = self.checking || self.sending || self.reading || self.status == Status::Pairing;
         // Refused for now, only a check Try Again asked for is waited for, and nothing is sent.

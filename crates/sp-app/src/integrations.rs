@@ -593,7 +593,9 @@ fn screens_card(ui: &mut egui::Ui, view: &mut View) {
 fn connection_card(ui: &mut egui::Ui, view: &mut View, status: &Status, hint: &str) {
     let title = t("integrations.connection.title", "Connection");
     parts::card(ui, title, t("integrations.voxlive.connection.about", "The key, kept on this computer"), None, |ui| {
-        if let Status::Refused(why) | Status::Trouble(why) = status {
+        if let Some(problem) = &view.problem {
+            warn(ui, problem);
+        } else if let Status::Refused(why) | Status::Trouble(why) = status {
             warn(ui, why);
         }
         let line = t(
@@ -657,7 +659,9 @@ fn how_to_get_a_key() -> &'static str {
 fn connect_card(ui: &mut egui::Ui, view: &mut View) {
     let about = t("integrations.voxlive.connect.with", "With a key made in VoxLive");
     parts::card(ui, t("integrations.connect.title", "Connect"), about, None, |ui| {
-        if let Some(problem) = &view.problem {
+        if (view.key_hint.is_none() || view.status == Status::Unread)
+            && let Some(problem) = &view.problem
+        {
             warn(ui, problem);
         }
         let how = how_to_get_a_key();

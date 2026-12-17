@@ -3795,6 +3795,9 @@ impl crate::App {
                     text.push_str(&format!(", {count} screen{}", if count == 1 { "" } else { "s" }));
                 }
                 // How the last look saved went, once one has been.
+                if let Some(problem) = &self.voxlive.connection_problem {
+                    text.push_str(&format!(". {}", problem.trim_end_matches('.')));
+                }
                 if let Some(said) = &self.voxlive.said {
                     text.push_str(&format!(". {}", said.words.trim_end_matches('.')));
                 }
@@ -3845,7 +3848,6 @@ impl crate::App {
             Some("connect") => {
                 let key = args.get(2).map(String::as_str).unwrap_or("");
                 self.voxlive.connect(key)?;
-                crate::applog::event("voxlive", "a key was given; checking it");
                 Ok(Reply::done("Checking the key with VoxLive; sp voxlive says how it went."))
             }
             // `voxlive show N|NAME`: that screen's captions on the screens, in place of what is
@@ -3886,8 +3888,7 @@ impl crate::App {
                 if !args.iter().any(|word| word == "--yes") {
                     return Err("This forgets the VoxLive key on this computer. Add --yes to do it.".to_owned());
                 }
-                self.voxlive.disconnect();
-                crate::applog::event("voxlive", "the key was forgotten on this computer");
+                self.voxlive.disconnect()?;
                 Ok(Reply::done("Forgot the VoxLive key on this computer (it stays in VoxLive until revoked there)."))
             }
             _ => Err(usage.to_owned()),

@@ -34,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::{t, tf, tn};
+use crate::secrets::Access;
 
 /// Canva's Connect API, and where its sign-in page is.
 pub const LIVE_API: &str = "https://api.canva.com/rest/v1";
@@ -261,9 +262,9 @@ impl Store {
         Self::parse(&kept).map(Some)
     }
 
-    fn read(&self) -> Result<Option<Secrets>, crate::secrets::Unread> {
+    fn read(&self, access: Access) -> Result<Option<Secrets>, crate::secrets::Unread> {
         self.0
-            .read(KEPT_SERVICE, KEPT_ACCOUNT)?
+            .read_with_access(KEPT_SERVICE, KEPT_ACCOUNT, access)?
             .map(|kept| Self::parse(&kept).map_err(crate::secrets::Unread::Failed))
             .transpose()
     }
@@ -277,9 +278,11 @@ impl Store {
     /// Keeps the sign-in, as one write, and reads it back to be sure it is there. The error is a
     /// sentence.
     pub fn save(&self, secrets: &Secrets) -> Result<(), String> {
-        let written = serde_json::to_string(secrets)
-            .map_err(|_| t("integrations.canva.not_written", "The Canva sign-in could not be written.").to_owned())?;
-        self.0.set(KEPT_SERVICE, KEPT_ACCOUNT, &written)?;
+        self.save_with_access(secrets, Access::UserRequested)
+    }
+
+    fn save_with_access(&self, secrets: &Secrets, access: Access) -> Result<(), String> {
+        self.write(secrets, access)?;
         match self.load() {
             Ok(Some(kept)) if kept == *secrets => Ok(()),
             _ => Err(t("integrations.canva.not_read_back", "The Canva sign-in was written but couldn't be read back.")
@@ -287,11 +290,19 @@ impl Store {
         }
     }
 
-    /// Forgets the sign-in on this computer. Why it couldn't be goes in the log.
-    pub fn forget(&self) {
-        if let Err(why) = self.0.delete(KEPT_SERVICE, KEPT_ACCOUNT) {
-            crate::applog::event("canva", &format!("the sign-in kept could not be removed: {why}"));
-        }
+    fn write(&self, secrets: &Secrets, access: Access) -> Result<(), String> {
+        let written = serde_json::to_string(secrets)
+            .map_err(|_| t("integrations.canva.not_written", "The Canva sign-in could not be written.").to_owned())?;
+        self.0.set_with_access(KEPT_SERVICE, KEPT_ACCOUNT, &written, access)
+    }
+
+    fn is_keychain(&self) -> bool {
+        cfg!(target_os = "macos") && self.0 == crate::secrets::Store::System
+    }
+
+    /// Forgets the sign-in on this computer. The error is a sentence.
+    pub fn forget(&self) -> Result<(), String> {
+        self.0.delete(KEPT_SERVICE, KEPT_ACCOUNT)
     }
 }
 
@@ -352,6 +363,7 @@ impl Settings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     SignInGone(String),
+    KeychainDenied(String),
     /// Canva answered a refresh but its answer couldn't be read: the sign-in may be used up.
     Doubtful(String),
     Cancelled,
@@ -361,7 +373,9 @@ pub enum Failure {
 impl Failure {
     pub fn words(&self) -> String {
         match self {
-            Failure::SignInGone(why) | Failure::Doubtful(why) | Failure::Other(why) => why.clone(),
+            Failure::SignInGone(why) | Failure::KeychainDenied(why) | Failure::Doubtful(why) | Failure::Other(why) => {
+                why.clone()
+            }
             Failure::Cancelled => t("integrations.canva.stopped", "Stopped.").to_owned(),
         }
     }
@@ -519,7 +533,7 @@ fn access_token(
     let lock = take_lock(&places.lock).map_err(other)?;
     // A sign-in this copy couldn't store before is stored first; otherwise the kept one is newest.
     if *unsaved && let Some(mine) = secrets.as_ref() {
-        places.store.save(mine).map_err(|why| {
+        places.store.save_with_access(mine, Access::Silent).map_err(|why| {
             other(tf(
                 "integrations.canva.held",
                 "{why} The sign-in is held until SoftPresenter quits.",
@@ -527,8 +541,8 @@ fn access_token(
             ))
         })?;
         *unsaved = false;
-    } else if let Ok(Some(kept)) = places.store.load() {
-        *secrets = Some(kept);
+    } else {
+        take_saved_sign_in(secrets, places.store.read(Access::Silent), places.store.is_keychain())?;
     }
     let Some(current) = secrets.as_mut() else {
         return Err(Failure::SignInGone(
@@ -545,7 +559,7 @@ fn access_token(
     let _refreshing = Refreshing::begin(&places.refreshing);
     let reply = token_request(places, current, &[("grant_type", "refresh_token"), ("refresh_token", &refresh)])?;
     take_tokens(current, &reply)?;
-    if let Err(why) = places.store.save(current) {
+    if let Err(why) = places.store.save_with_access(current, Access::Silent) {
         *unsaved = true;
         return Err(other(tf(
             "integrations.canva.unsaved",
@@ -557,6 +571,20 @@ fn access_token(
     let access = current.access_token.clone().unwrap_or_default();
     drop(lock);
     Ok(access)
+}
+
+fn take_saved_sign_in(
+    current: &mut Option<Secrets>,
+    kept: Result<Option<Secrets>, crate::secrets::Unread>,
+    keychain: bool,
+) -> Result<(), Failure> {
+    match kept {
+        Ok(Some(kept)) => *current = Some(kept),
+        Err(why) if why.denied() => return Err(Failure::KeychainDenied(why.words())),
+        Err(why) if keychain && current.is_none() => return Err(other(why.words())),
+        _ => {}
+    }
+    Ok(())
 }
 
 /// How long a token request may take: longer than other calls, since a refresh given up on here
@@ -1721,7 +1749,7 @@ pub enum Status {
     Refused(String),
 }
 
-type Reader = Arc<dyn Fn() -> Result<Option<Secrets>, crate::secrets::Unread> + Send + Sync>;
+type Reader = Arc<dyn Fn(Access) -> Result<Option<Secrets>, crate::secrets::Unread> + Send + Sync>;
 
 /// The connection to Canva, its choices, and the job under way (one at a time).
 pub struct Client {
@@ -1759,11 +1787,10 @@ pub struct Client {
 }
 
 impl Client {
-    /// The connection as it was left: the kept sign-in is read on a thread of its own (macOS may
-    /// first ask whether the app may have it), and the old script looked for.
+    /// The kept sign-in is read silently on a thread of its own, and the old script looked for.
     pub fn new(places: Places, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Client {
         let store = places.store.clone();
-        Self::opening(places, wake, Arc::new(move || store.read()))
+        Self::opening(places, wake, Arc::new(move |access| store.read(access)))
     }
 
     fn opening(places: Places, wake: Option<Arc<dyn Fn() + Send + Sync>>, read: Reader) -> Client {
@@ -1803,16 +1830,16 @@ impl Client {
             rx,
             wake,
         };
-        client.start_reading(true);
+        client.start_reading(Access::Silent, true);
         client
     }
 
-    fn start_reading(&mut self, look_for_old_script: bool) -> bool {
+    fn start_reading(&mut self, access: Access, look_for_old_script: bool) -> bool {
         let (tx, read, wake) = (self.tx.clone(), self.read.clone(), self.wake.clone());
         let look = look_for_old_script.then(|| self.places.clone());
         let generation = self.read_generation;
         let started = std::thread::Builder::new().name("canva sign-in".to_owned()).spawn(move || {
-            let _ = tx.send(Event::SecretsRead(generation, read()));
+            let _ = tx.send(Event::SecretsRead(generation, read(access)));
             if let Some(wake) = &wake {
                 wake();
             }
@@ -1836,7 +1863,10 @@ impl Client {
 
     /// A denied read is tried again only when asked.
     pub(crate) fn read_sign_in_again(&mut self) -> bool {
-        self.keychain.denied && self.status == Status::NotConnected && !self.phase.busy() && self.start_reading(false)
+        self.keychain.denied
+            && self.status == Status::NotConnected
+            && !self.phase.busy()
+            && self.start_reading(Access::UserRequested, false)
     }
 
     /// The client ID's first characters, while signed in.
@@ -1949,7 +1979,7 @@ impl Client {
                 &[("doing", &self.phase.words())],
             ));
         }
-        self.places.store.forget();
+        self.places.store.forget()?;
         self.read_generation += 1;
         self.keychain.record(false);
         self.secrets = None;
@@ -2119,8 +2149,14 @@ impl Client {
                         // store can't be read (a Linux computer with no keyring): that goes
                         // in the log, and is said when it tries to connect.
                         Err(why) if self.settings.design.is_some() => {
-                            self.status = Status::NotConnected;
-                            self.say(why.words(), false);
+                            let denied = why.denied();
+                            let words = why.words();
+                            self.status = if self.places.store.is_keychain() && !denied {
+                                Status::Doubtful(words.clone())
+                            } else {
+                                Status::NotConnected
+                            };
+                            self.say(words, false);
                         }
                         Err(why) => {
                             self.status = Status::NotConnected;
@@ -2302,6 +2338,11 @@ impl Client {
     fn failed(&mut self, failure: Failure) {
         match &failure {
             Failure::SignInGone(why) => self.status = Status::Refused(why.clone()),
+            Failure::KeychainDenied(_) => {
+                self.secrets = None;
+                self.status = Status::NotConnected;
+                self.keychain.record(true);
+            }
             Failure::Doubtful(why) => self.status = Status::Doubtful(why.clone()),
             Failure::Cancelled | Failure::Other(_) => {}
         }
@@ -2329,7 +2370,7 @@ impl Client {
 
     /// The last of quitting, once `may_close` says so: takes in what the job left, and keeps a
     /// sign-in held here that couldn't be kept before (only if no other copy of the app holds the
-    /// lock this moment: quitting doesn't wait for it). Never waits.
+    /// lock this moment). A Mac can wait up to one second for its Keychain turn.
     pub fn shut_down(&mut self) {
         self.stop();
         if let Some(thread) = self.thread.take()
@@ -2344,7 +2385,14 @@ impl Client {
         }
         if self.unsaved
             && let Some(secrets) = &self.secrets
-            && lock_now(&self.places.lock).is_some_and(|_lock| self.places.store.save(secrets).is_ok())
+            && lock_now(&self.places.lock).is_some_and(|_lock| {
+                let store = &self.places.store;
+                if store.is_keychain() {
+                    store.write(secrets, Access::Silent).is_ok()
+                } else {
+                    store.save_with_access(secrets, Access::Silent).is_ok()
+                }
+            })
         {
             self.unsaved = false;
         }

@@ -60,10 +60,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   a warning. An update entry comes from Check for Updates finding a newer version or a development
   build having one ready. A Remote Control page gets ordinary warnings as trouble and updates as
   information. Clear All keeps questions that wait for an answer. The list keeps the last 40
-  other entries. Entries go in the log too. On a Mac, if the Keychain question is turned down,
-  one amber notice names the saved sign-ins that couldn't be read. Try Again asks for each in
-  order. If the display with the menu bar is set up as an output and something is on screen,
-  the notice asks you to clear the screens first. When a saved sign-in is read, including
+  other entries. Entries go in the log too. On a Mac, saved sign-ins are read silently in the
+  background. If the Keychain needs permission or is locked, one amber notice names the
+  sign-ins that couldn't be read. Try Again lets macOS ask for each in order. Once allowed, the
+  signed app moves an older sign-in to its own Keychain entry when it can, so later starts can
+  read it silently. While a Keychain question is open, other sign-in changes may need to be
+  tried again. If the display with
+  the menu bar is set up as an output and something is on screen, the notice asks you to clear
+  the screens first. When a saved sign-in is read, including
   through its Settings card, its name leaves the notice. The notice goes when all are read. The show keys (← → Space Enter)
   still run the show while the list is open. `sp notices` lists it, `sp notices answer N ANSWER` answers a
   question as its button does, and `sp notices seen` and `sp notices clear` do what closing the
@@ -3709,10 +3713,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   whether SoftPresenter may have it, or a keyring stayed locked) isn't taken for no key: the
   card says "Key not read", its page says so with Try Again (and Connect, to paste another),
   and the notices say it once. The key is read again only when the operator asks, with Try
-  Again or a click on VoxLive's card in the list, never by itself (each read may have the
-  computer ask again); a key read at last takes the entry back. On Linux, VoxLive stays
-  disconnected without a notice if the session has no keyring service or `secret-tool`
-  is missing.
+  Again or a click on VoxLive's card in the list. Once the saved key is read, its notice goes away.
+  On Linux, VoxLive stays disconnected without a notice if the session has no keyring service
+  or `secret-tool` is missing.
 - **Where keys and sign-ins are kept:** one store for every key and token the app holds
   (VoxLive's key, Canva Sync's secret and sign-in), on every system, never a plain file or the
   log. On a Mac it is the Keychain. On Windows it is the signed-in user's Credential Manager,

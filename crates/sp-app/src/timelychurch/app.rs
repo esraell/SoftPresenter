@@ -124,7 +124,7 @@ impl crate::App {
         };
         let outcome = match request {
             Request::Connect { code } => self.timelychurch.pair(&code),
-            Request::CheckNow => self.timelychurch.check_now(),
+            Request::CheckNow => self.timelychurch.check_now_with_access(crate::secrets::Access::UserRequested),
             Request::Disconnect => {
                 self.timelychurch.disconnect();
                 crate::applog::event("timelychurch", "the token was forgotten on this computer");

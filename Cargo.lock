@@ -4291,6 +4291,7 @@ dependencies = [
  "argon2",
  "aws-lc-rs",
  "axum",
+ "core-foundation 0.10.1",
  "egui",
  "egui-wgpu",
  "egui-winit",
