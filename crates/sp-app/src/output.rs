@@ -3757,12 +3757,9 @@ impl Output {
         if let (Some(_), None, Some(shown)) = (&was, &wanted, &self.announcement) {
             let on = |look: &crate::screens::Look| shown.shows_on(look);
             let road = self.stand_in_road_words(&frame, &on);
-            let whole = shown.video.as_ref().map(|(name, _)| crate::announcements::whole_media(&shown.slide, name));
             crate::applog::event(
                 "output",
-                &format!(
-                    "The announcement's video is on the displays' video planes no longer: {road}; whole {whole:?}"
-                ),
+                &format!("The announcement's video is on the displays' video planes no longer: {road}"),
             );
         }
         self.stand_in_waits = wanted.as_ref().is_some_and(|(_, video, _)| !video.has_picture());

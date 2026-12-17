@@ -798,7 +798,11 @@ impl Output {
         // some screens show slides and some do not, a slide going on screen takes the layer off
         // the first and leaves it on the others: the video would then be painted for those, from
         // pictures in the display's memory, which is slow. It is asked as pixels there.)
-        let slides: Vec<bool> = self.targets.iter().map(|target| self.look_of(target.id).slides).collect();
+        // (Screens sent out over NDI or SDI count: one that shows slides beside a lobby display
+        // would leave the video to be painted for the display.)
+        let ids = self.targets.iter().map(|target| target.id);
+        let ids = ids.chain(self.ndi.iter().map(|(id, _)| *id)).chain(self.decklink.iter().map(|(id, _)| *id));
+        let slides: Vec<bool> = ids.map(|id| self.look_of(id).slides).collect();
         let announced = all_alike(&slides) && self.may_stand_in(frame, &|look| look.announcements);
         if crate::planes::say_announcement_road(announced) {
             let words = if announced {
@@ -833,7 +837,21 @@ impl Output {
     /// What [`stands_in`] is asked for `frame` on the screens there are now, in words for the
     /// log: said when a video that stood in no longer does.
     pub(super) fn stand_in_road_words(&self, frame: &Frame, shows: &dyn Fn(&crate::screens::Look) -> bool) -> String {
-        format!("{:?}", self.stand_in_road(frame, shows))
+        let road = self.stand_in_road(frame, shows);
+        let yes = |is: bool| if is { "yes" } else { "no" };
+        let fits =
+            |screen: &&StandInScreen| screen.on_planes && screen.plain && screen.shows_media && screen.shows_layer;
+        format!(
+            "display memory for videos {}, slides painted on the processor {}, an NDI source in a box on the slide \
+             {}, {} of {} screens are displays, {} of them show the layer and the media as an ordinary audience \
+             screen on planes",
+            yes(road.rooms),
+            yes(road.processor),
+            yes(road.sources),
+            road.windows,
+            road.screens.len(),
+            road.screens.iter().filter(fits).count(),
+        )
     }
 
     fn stand_in_road(&self, frame: &Frame, shows: &dyn Fn(&crate::screens::Look) -> bool) -> StandInRoad {
@@ -1480,7 +1498,7 @@ struct ComesRoad {
 }
 
 /// A screen, as [`stands_in`] is asked about it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct StandInScreen {
     /// Shown through a display's planes, not a window.
     on_planes: bool,
@@ -1493,7 +1511,6 @@ struct StandInScreen {
 }
 
 /// What [`stands_in`] is asked about.
-#[derive(Debug)]
 struct StandInRoad {
     /// Videos' pictures are read into the display's own memory.
     rooms: bool,
