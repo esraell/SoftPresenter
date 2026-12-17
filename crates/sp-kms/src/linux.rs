@@ -1595,3 +1595,20 @@ impl Drop for Screen {
         taken.retain(|id| !mine.contains(id));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::refusal_of;
+
+    #[test]
+    fn a_refusal_is_told_only_of_the_video_whose_picture_it_was() {
+        // The same video's next look is told, once (the caller takes it).
+        assert_eq!(refusal_of(Some((Some(7), "refused")), Some(7)), Some("refused"));
+        // Another video's look is not, and neither is a source without a number after a video.
+        assert_eq!(refusal_of(Some((Some(7), "refused")), Some(8)), None);
+        assert_eq!(refusal_of(Some((Some(7), "refused")), None), None);
+        // A source without a number is told of its own.
+        assert_eq!(refusal_of(Some((None, "refused")), None), Some("refused"));
+        assert_eq!(refusal_of(None::<(Option<u64>, &str)>, Some(7)), None);
+    }
+}
