@@ -248,11 +248,11 @@ fn stand_in_version(file: &Path) -> Option<String> {
 }
 
 /// The checks a release's updater makes, with the stand-ins.
-fn stand_in_check(source: &Path, version: &str) -> Result<(), Refusal> {
-    check_windows_files(source, version, &TEST_PINS, &stand_in_signer, &stand_in_version)
+fn stand_in_check(source: &Path, version: &str, note: &mut dyn FnMut(&str)) -> Result<(), Refusal> {
+    check_windows_files(source, version, &TEST_PINS, &stand_in_signer, &stand_in_version, note)
 }
 
-fn no_check_asked(_: &Path, _: &str) -> Result<(), Refusal> {
+fn no_check_asked(_: &Path, _: &str, _: &mut dyn FnMut(&str)) -> Result<(), Refusal> {
     panic!("nothing is checked without a signer")
 }
 
@@ -292,7 +292,7 @@ fn checked(name: &str, changes: &[(&str, &[u8])]) -> (Result<(), Refusal>, Vec<S
         asked.borrow_mut().push(file.strip_prefix(&folder).unwrap().to_string_lossy().replace('\\', "/"));
         stand_in_signer(file)
     };
-    let said = check_windows_files(&folder, "0.9.1", &TEST_PINS, &signer, &stand_in_version);
+    let said = check_windows_files(&folder, "0.9.1", &TEST_PINS, &signer, &stand_in_version, &mut |_: &str| {});
     std::fs::remove_dir_all(folder).unwrap();
     let mut asked = asked.into_inner();
     asked.sort();
@@ -517,6 +517,16 @@ fn the_windows_updater_checks_every_file_before_anything_goes_in() {
     apply_with(&plan, |_, _| true, &stand_in_check, &mut |step: &str| steps.push(step.to_owned())).unwrap();
     assert_eq!(read(install.join("SoftPresenter.exe")), "MZ program version 0.9.1 by Esrael Natekin");
     assert!(steps.iter().any(|step| step.contains("signed as it must be")), "{steps:?}");
+    // The log says what each program and library was found to be, and how long that took.
+    for said in [
+        "SoftPresenter.exe: signed by Esrael Natekin, version 0.9.1 (",
+        "WebView2Loader.dll: signed by Microsoft Corporation (",
+        "ffmpeg.exe: the app\u{2019}s own FFmpeg (",
+        "ffprobe.exe: the app\u{2019}s own FFmpeg (",
+    ] {
+        assert!(steps.iter().any(|step| step.starts_with(said) && step.ends_with(" s)")), "{said} {steps:?}");
+    }
+    assert!(!steps.iter().any(|step| step.contains("Still.jpg")), "data isn't listed: {steps:?}");
     std::fs::remove_dir_all(root).unwrap();
     // WebView2's loader changed beside a genuine program, a library added, an older version, a
     // name Windows would change (on Windows the zip reader already takes it for a name outside
@@ -547,7 +557,7 @@ fn the_windows_updater_checks_every_file_before_anything_goes_in() {
     {
         let folder = temp("off-windows");
         std::fs::write(folder.join("SoftPresenter.exe"), b"MZ program").unwrap();
-        assert!(windows_files_checked(&folder, "0.9.1").is_err());
+        assert!(windows_files_checked(&folder, "0.9.1", &mut |_: &str| {}).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

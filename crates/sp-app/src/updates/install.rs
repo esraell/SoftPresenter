@@ -732,37 +732,43 @@ fn starts_as_a_program(path: &Path) -> bool {
 /// passed), so neither an older version nor another build goes in under a newer one's name.
 /// `pins` says the signers and FFmpeg's SHA-256s ([`PINS`] for a release), `signer_of` reads a
 /// file's signature and `version_of` a program's version (Windows's own in
-/// [`windows_files_checked`]; a test stands in).
+/// [`windows_files_checked`]; a test stands in). `note` is told what each program and library
+/// was found to be, and how long finding it out took.
 pub fn check_windows_files(
     source: &Path,
     version: &str,
     pins: &Pins,
     signer_of: &dyn Fn(&Path) -> Result<sp_winapi::Signer, String>,
     version_of: &dyn Fn(&Path) -> Option<String>,
+    note: &mut dyn FnMut(&str),
 ) -> Result<(), Refusal> {
     let mut has_program = false;
     for file in files_in(source) {
         let path = source.join(&file);
         let shown = file.display().to_string();
+        let began = std::time::Instant::now();
         let signed = |want: &Signed| {
             signer_of(&path)
                 .and_then(|signer| signed_as(&signer, want))
                 .map_err(|why| Refusal::Unsigned(format!("{shown}: {why}")))
         };
-        match must_for(&file, starts_as_a_program(&path)) {
-            Must::Nothing => {}
+        let found = match must_for(&file, starts_as_a_program(&path)) {
+            Must::Nothing => continue,
             Must::Refused => return Err(Refusal::Unsigned(format!("{shown} is a kind of file no version has"))),
-            Must::Microsoft => signed(&pins.microsoft)?,
+            Must::Microsoft => signed(&pins.microsoft).map(|()| format!("signed by {}", pins.microsoft.name))?,
             Must::PinnedOrOurs(program) => {
                 let pin = match program {
                     Program::Ffmpeg => pins.ffmpeg,
                     Program::Ffprobe => pins.ffprobe,
                 };
                 let own = std::fs::File::open(&path).ok().and_then(|file| sha256_from(file).ok());
-                if own.as_deref() != Some(pin) {
+                if own.as_deref() == Some(pin) {
+                    "the app\u{2019}s own FFmpeg".to_owned()
+                } else {
                     signed(&pins.ours).map_err(|why| {
                         Refusal::Unsigned(format!("{why}, and it isn\u{2019}t the app\u{2019}s own FFmpeg"))
                     })?;
+                    format!("signed by {}", pins.ours.name)
                 }
             }
             Must::Ours => {
@@ -782,9 +788,13 @@ pub fn check_windows_files(
                             ));
                         }
                     }
+                    format!("signed by {}, version {version}", pins.ours.name)
+                } else {
+                    format!("signed by {}", pins.ours.name)
                 }
             }
-        }
+        };
+        note(&format!("{shown}: {found} ({:.2} s)", began.elapsed().as_secs_f64()));
     }
     if has_program { Ok(()) } else { Err(Refusal::Unsigned("the download has no SoftPresenter.exe".to_owned())) }
 }
@@ -792,9 +802,13 @@ pub fn check_windows_files(
 /// [`check_windows_files`] with Windows's own answers: WinVerifyTrust, and the program's version
 /// resource. Off Windows nothing is ever taken as signed.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn windows_files_checked(source: &Path, version: &str) -> Result<(), Refusal> {
-    check_windows_files(source, version, &PINS, &sp_winapi::authenticode, &sp_winapi::product_version)
+pub fn windows_files_checked(source: &Path, version: &str, note: &mut dyn FnMut(&str)) -> Result<(), Refusal> {
+    check_windows_files(source, version, &PINS, &sp_winapi::authenticode, &sp_winapi::product_version, note)
 }
+
+/// How the updater checks an unpacked version's files (its folder) against the version it must
+/// be, telling its log what it found.
+pub type FileCheck = dyn Fn(&Path, &str, &mut dyn FnMut(&str)) -> Result<(), Refusal>;
 
 /// The updater's work, given how to wait for a process and how to check the unpacked version's
 /// files against the version it must be (so a test can run it anywhere).
@@ -802,7 +816,7 @@ pub fn windows_files_checked(source: &Path, version: &str) -> Result<(), Refusal
 pub fn apply_with(
     plan: &Apply,
     wait: impl Fn(u32, u32) -> bool,
-    check: &dyn Fn(&Path, &str) -> Result<(), Refusal>,
+    check: &FileCheck,
     note: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     note(&format!("waiting for {} to quit ({} to {})", plan.pid, plan.from, plan.to));
@@ -819,7 +833,8 @@ pub fn apply_with(
     let swapped = unpack(zip, &work).and_then(|()| {
         let source = new_folder(&work)?;
         if plan.signed_by.is_some() {
-            check(&source, &plan.to).map_err(|why| why.to_string())?;
+            note("unpacked; checking every program and library");
+            check(&source, &plan.to, &mut *note).map_err(|why| why.to_string())?;
             note(&format!("every program is signed as it must be, and SoftPresenter.exe is {}", plan.to));
         }
         note("unpacked; swapping");

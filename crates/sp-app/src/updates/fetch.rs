@@ -331,10 +331,13 @@ pub fn run() {
                 crate::applog::event("update", &format!("{} is downloaded and checked", job.version));
                 super::report(Fetch::Ready { version: job.version });
                 // Testing aid: SOFTPRESENTER_UPDATES_AGREE (a test copy only) gives the yes
-                // Update When I Quit gives, so a test on a machine nobody sits at can see a real
-                // version go in at quit. Every check before and after it is the same.
-                if crate::testing_aids::set("SOFTPRESENTER_UPDATES_AGREE") {
-                    agree(true);
+                // Update When I Quit gives, or with `restart` presses Update and Restart, so a
+                // test on a machine nobody sits at can see a real version go in. Every check
+                // before and after it is the same.
+                match crate::testing_aids::var("SOFTPRESENTER_UPDATES_AGREE").as_deref() {
+                    Some("restart") => ask_restart(),
+                    Some(_) => agree(true),
+                    None => {}
                 }
             }
             Err(Stop::Cancelled) => super::report(Fetch::Cancelled { version: job.version }),
@@ -463,11 +466,14 @@ pub fn mac_signature(app: &Path, requirement: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 fn os_check_in(zip: &Path, stage: &Path, sha256: &str, version: &str) -> Result<(), Refusal> {
-    install::open_checked(zip, sha256)
+    let began = std::time::Instant::now();
+    let source = install::open_checked(zip, sha256)
         .and_then(|zip| install::unpack(zip, stage))
         .and_then(|()| install::new_folder(stage))
-        .map_err(Refusal::Unsigned)
-        .and_then(|source| install::windows_files_checked(&source, version))
+        .map_err(Refusal::Unsigned)?;
+    let said = |line: &str| crate::applog::event("update", &format!("{version}: {line}"));
+    said(&format!("checksum matches and unpacked ({:.2} s)", began.elapsed().as_secs_f64()));
+    install::windows_files_checked(&source, version, &mut |line: &str| said(line))
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
