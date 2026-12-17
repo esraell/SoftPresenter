@@ -514,6 +514,13 @@ impl crate::App {
         }
         self.step_cancelled = self.advance_at();
         self.stop_media_playlist();
+        // Its test pattern goes (one a phone left mustn't stand over the main's picture); an
+        // admin's put up afterwards shows over it (`output::OverFollowed`).
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.test_pattern.take().is_some()
+        {
+            crate::applog::event("room", "The room's own test pattern is off under the main computer's picture.");
+        }
         let paused = self.video.as_mut().is_some_and(|(_, player)| {
             let playing = player.playing();
             if playing {
