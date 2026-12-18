@@ -847,13 +847,29 @@ macro_rules! say_err {
 }
 
 pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
-    let json = args.iter().any(|a| a == "--json");
-    // `status --wait SECONDS` is the app's to carry out (wait for a change); after any other
-    // command, `--wait` waits here for the job it started.
+    let first = args.iter().position(|word| !matches!(word.as_str(), "--json" | "--wait")).unwrap_or(0);
+    let literal_at = if args
+        .get(first..first + 2)
+        .is_some_and(|words| words[0].eq_ignore_ascii_case("value") && words[1].eq_ignore_ascii_case("set"))
+    {
+        first + 2
+    } else {
+        args.len()
+    };
+    let options = &args[..literal_at];
+    let json = options.iter().any(|a| a == "--json");
+    // `status --wait SECONDS` is the app's to carry out; after other commands `--wait` waits
+    // for the job it started. The name and reading of a value are literal words.
     let status = args.first().is_some_and(|word| word.eq_ignore_ascii_case("status"));
-    let wait = !status && args.iter().any(|a| a == "--wait");
-    let args =
-        with_full_paths(by_old_name(args.into_iter().filter(|a| a != "--json" && (status || a != "--wait")).collect()));
+    let wait = !status && options.iter().any(|a| a == "--wait");
+    let args = with_full_paths(by_old_name(
+        args.into_iter()
+            .enumerate()
+            .filter_map(|(at, arg)| {
+                (at >= literal_at || (arg != "--json" && (status || arg != "--wait"))).then_some(arg)
+            })
+            .collect(),
+    ));
     // `voxlive connect`: the key is read from the standard input (piped in, or pasted), never
     // taken as an argument, where it would stay in the shell's history and show in the list of
     // processes.
@@ -1138,6 +1154,10 @@ pub(crate) const PLAYLIST_CHANGES: &[&str] = &[
     "item",
 ];
 
+pub(crate) fn is_value_command(args: &[String]) -> bool {
+    args.first().is_some_and(|word| word.eq_ignore_ascii_case("value") || word.eq_ignore_ascii_case("values"))
+}
+
 /// Whether a command only reads: it changes nothing, so it isn't written to the log, and a
 /// script or page asking every second or two (`status`) doesn't fill it. Only these shapes
 /// count; any other command, a new one included, is logged.
@@ -1150,6 +1170,8 @@ pub fn only_reads(args: &[String]) -> bool {
         "" | "help" | "status" | "slides" | "playlists" | "libraries" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "groups" | "displays" | "decklink" | "bibles" | "search" | "job"
         | "songbooks" => true,
+        "values" => true,
+        "value" => args.len() == 2 && word(1) == "list",
         "media" | "settings" | "menu" | "backdrop" => alone,
         "media-playlist" => alone || word(1) == "items",
         "version" => alone || (args.len() == 2 && word(1) == "list"),
@@ -1192,6 +1214,8 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
     match word(0).as_str() {
         "" | "help" | "status" | "job" | "playlists" | "libraries" | "songbooks" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" => false,
+        // Live value changes reach the linked boxes through the event loop's live value tick.
+        "value" | "values" => false,
         // `songs` lists (`ctl_songs`); `songs find` looks for songs (a job the window shows), and
         // `songs report` saves one.
         "songs" => matches!(word(1).as_str(), "find" | "report"),
@@ -1204,6 +1228,9 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
 /// password given to `remote password` are left out, and a VoxLive live display's address
 /// anywhere in the words (it can start paid captions) is only its host.
 pub fn shown_args(args: &[String]) -> Vec<String> {
+    if crate::live_values::is_set(args) {
+        return vec![args[0].clone(), args[1].clone(), args[2].clone(), "…".to_owned()];
+    }
     let secret = args.len() > 2
         && (((args[0].eq_ignore_ascii_case("voxlive")
             || args[0].eq_ignore_ascii_case("canva")
@@ -1430,6 +1457,7 @@ const COMMANDS: &[&str] = &[
     "themes",
     "screens",
     "timers",
+    "values",
     "messages",
     "props",
     "macros",
@@ -1450,6 +1478,7 @@ const COMMANDS: &[&str] = &[
     "message",
     "prop",
     "timer",
+    "value",
     "macro",
     "announce",
     "bible",
@@ -1584,6 +1613,13 @@ Layers and controls
   timer set NAME countdown …|to …|up … | overrun on|off | name NEW
   timer rename OLD to NEW
   timer delete NAME
+  values | value list
+  value add NAME [kind=text|number] [decimals=N] [grouping=on|off] [prefix=…] [suffix=…]
+                               [stale=SECONDS|off] [when_stale=keep|hide|text:…]
+  value edit NAME key=value…   the same settings, and name=NEW
+  value set NAME VALUE…
+  value clear NAME
+  value remove NAME
   message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
@@ -2192,6 +2228,7 @@ impl crate::App {
             "screens" => Ok(self.ctl_screens()),
             "timers" => Ok(self.ctl_timers()),
             "messages" => Ok(self.ctl_messages()),
+            "values" => Ok(self.ctl_values()),
             "props" => Ok(self.ctl_props()),
             "macros" => Ok(self.ctl_macros()),
             "audio" => self.ctl_audio(args),
@@ -2262,6 +2299,7 @@ impl crate::App {
             "message" => self.ctl_message(args),
             "prop" => self.ctl_prop(args),
             "timer" => self.ctl_timer(args),
+            "value" => self.ctl_value(args),
             "macro" => self.ctl_macro(args),
             "announce" => self.ctl_announce(args),
             "bible" => self.ctl_bible(args),
@@ -3008,6 +3046,41 @@ impl crate::App {
             })
             .collect();
         Reply::with(numbered(&lines), serde_json::json!(timers))
+    }
+
+    fn ctl_values(&self) -> Reply {
+        use crate::i18n::{current, t};
+        let now = crate::live_values::now_ms();
+        let entries = self.running.as_ref().map_or(&[][..], |r| r.home_state.live_values.entries.as_slice());
+        let mut lines = Vec::new();
+        let mut data = Vec::new();
+        for entry in entries {
+            let mut status = entry.status(now, current());
+            status["id"] = serde_json::json!(entry.definition.id);
+            status["set_at"] = serde_json::json!(entry.reading.set_at);
+            let kind = match entry.definition.kind {
+                sp_model::ValueKind::Text => t("live_values.text", "text"),
+                sp_model::ValueKind::Number => t("live_values.number", "number"),
+            };
+            let shown = status["shown"].as_str().unwrap_or("");
+            let set_at = entry.reading.set_at.map_or_else(
+                || t("live_values.never", "never set").to_owned(),
+                |at| {
+                    i64::try_from(at)
+                        .ok()
+                        .and_then(|at| jiff::Timestamp::from_millisecond(at).ok())
+                        .map_or_else(|| at.to_string(), |time| time.to_string())
+                },
+            );
+            let freshness = if status["stale"].as_bool() == Some(true) {
+                t("live_values.stale", "stale")
+            } else {
+                t("live_values.not_stale", "not stale")
+            };
+            lines.push(format!("{}: {kind}, {shown} ({set_at}, {freshness})", entry.definition.name));
+            data.push(status);
+        }
+        Reply::with(numbered(&lines), serde_json::json!(data))
     }
 
     /// `messages`: each with its words (tokens such as {timer:Sermon} as written), whether it
@@ -4191,6 +4264,81 @@ impl crate::App {
         let at = find("prop", &names, &rest(args, 2))?;
         self.run_action(sp_model::ShowAction::Prop { id: ids[at], show });
         Ok(Reply::done(format!("{} the prop {}.", if show { "Showing" } else { "Hid" }, names[at])))
+    }
+
+    fn ctl_value(&mut self, args: &[String]) -> Result<Reply, String> {
+        use crate::i18n::{t, tf};
+        use crate::live_values::{self, Entry};
+        let sub = args.get(1).map(|word| word.to_ascii_lowercase()).unwrap_or_default();
+        if sub == "list" && args.len() == 2 {
+            return Ok(self.ctl_values());
+        }
+        let usage =
+            || t("live_values.usage", "Use value list, add, edit, set, clear or remove. See sp help.").to_owned();
+        let [_, _, name, settings @ ..] = args else { return Err(usage()) };
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let store = &mut state.live_values;
+        let already_named =
+            |name: &str| tf("live_values.exists", "A live value already has the name {name}.", &[("name", name)]);
+        if sub == "add" {
+            let mut entry = Entry::new(name.clone());
+            live_values::options(&mut entry, settings, false)?;
+            if store.find(name).is_some() {
+                return Err(already_named(name));
+            }
+            store.entries.push(entry);
+            store.changed();
+            return Ok(Reply::done(tf("live_values.added", "Added the live value {name}.", &[("name", name)])));
+        }
+        let at = store
+            .find(name)
+            .ok_or_else(|| tf("live_values.missing", "There is no live value named {name}.", &[("name", name)]))?;
+        let id = store.entries[at].definition.id;
+        let now = live_values::now_ms();
+        let answer = match sub.as_str() {
+            "edit" if !settings.is_empty() => {
+                let mut edited = store.entries[at].clone();
+                live_values::options(&mut edited, settings, true)?;
+                let new_name = &edited.definition.name;
+                if store.find(new_name).is_some_and(|other| at != other) {
+                    return Err(already_named(new_name));
+                }
+                let said = tf("live_values.edited", "Updated the live value {name}.", &[("name", new_name)]);
+                if store.entries[at] != edited {
+                    if store.entries[at].definition.kind != edited.definition.kind {
+                        store.discard_pending(id);
+                    }
+                    store.entries[at] = edited;
+                    store.changed();
+                }
+                said
+            }
+            "set" if !settings.is_empty() => {
+                let typed = settings.join(" ");
+                store.entries[at].validate_reading(&typed)?;
+                if self.remote_call {
+                    store.set_from_page(at, typed, std::time::Instant::now(), now);
+                } else {
+                    store.discard_pending(id);
+                    store.set(at, Some(typed), now);
+                }
+                tf("live_values.set", "Set the live value {name}.", &[("name", name)])
+            }
+            "clear" if settings.is_empty() => {
+                store.discard_pending(id);
+                store.set(at, None, now);
+                tf("live_values.cleared", "Cleared the live value {name}.", &[("name", name)])
+            }
+            "remove" if settings.is_empty() => {
+                store.discard_pending(id);
+                let entry = store.entries.remove(at);
+                store.changed();
+                state.removed.push(crate::removed::Removed::LiveValue { at, entry });
+                tf("live_values.removed", "Removed the live value {name}.", &[("name", name)])
+            }
+            _ => return Err(usage()),
+        };
+        Ok(Reply::done(answer))
     }
 
     fn ctl_timer(&mut self, args: &[String]) -> Result<Reply, String> {
@@ -5461,6 +5609,7 @@ mod tests {
             ("themes", false),
             ("screens", false),
             ("timers", false),
+            ("values", false),
             ("messages", false),
             ("props", false),
             ("macros", false),
@@ -5481,6 +5630,7 @@ mod tests {
             ("message", true),
             ("prop", true),
             ("timer", true),
+            ("value", false),
             ("macro", true),
             ("announce", true),
             ("bible", true),
@@ -5525,6 +5675,9 @@ mod tests {
             ("Status --wait 5 --since abc", false),
             ("job 3", false),
             ("search amazing grace", false),
+            ("value list", false),
+            ("VALUE SET Score 3", false),
+            ("value clear Score", false),
             ("songs find", true),
             ("songs FIND --import 1", true),
             ("songs report 2026-01-01 2026-12-31", true),

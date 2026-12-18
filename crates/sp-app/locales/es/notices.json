@@ -74,6 +74,7 @@
   "notices.undo.kind.library": "biblioteca",
   "notices.undo.kind.audio_playlist": "lista de audio",
   "notices.undo.kind.timer": "temporizador",
+  "notices.undo.kind.live_value": "valor en directo",
   "notices.undo.kind.message": "mensaje",
   "notices.undo.kind.prop": "gráfico",
   "notices.undo.kind.macro": "macro",

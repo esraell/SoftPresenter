@@ -61,6 +61,7 @@ mod libraries;
 mod library_folder;
 mod links;
 mod live_tabs;
+mod live_values;
 mod load;
 mod log_scrub;
 mod logos;
@@ -491,6 +492,7 @@ fn overlay_update(
         props: live_props().cloned().collect(),
         copyright,
         test_pattern: state.test_pattern,
+        live_values: Default::default(),
     })
 }
 
@@ -589,7 +591,7 @@ fn seek_audio(player: &mut audio::Player, state: &HomeState, to: Duration) {
 /// went, unless it only reads (status, a list), which changes nothing worth a line: a page asking
 /// every second or two would fill the log with them.
 fn log_command(args: &[String], from: Option<&str>, ok: bool) {
-    if control::only_reads(args) {
+    if control::only_reads(args) || (ok && live_values::is_set(args)) {
         return;
     }
     let outcome = if ok { "done" } else { "refused" };
@@ -7501,6 +7503,9 @@ impl App {
         }
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
+        if control::is_value_command(args) {
+            return;
+        }
         self.sync_screens_and_show_notices(el);
         self.count_song_report_use();
         // And the remote pages hear of what it changed now, not once the window has been drawn
@@ -7834,14 +7839,16 @@ impl App {
         // The Announcements layer with its linked text filled in, as on the screens.
         let stage_message = state.stage_message_live.then_some(state.stage_message.as_str());
         let clock = clock::Reading::now(state.clock.known().twelve);
-        let announcement =
-            announcement.map(|shown| output::filled_announcement(shown, &state.timers, stage_message, clock));
+        let announcement = announcement.map(|shown| {
+            output::filled_announcement(shown, &state.timers, state.live_values.shown(), stage_message, clock)
+        });
         // The slide as far as its builds have got, with nothing moving, and its linked text filled in.
         let step = self.show.build_step();
         let next_slide = self.show.upcoming_slide();
         let copyright = running.overlay_sent.as_ref().and_then(|sent| sent.copyright.clone());
         let values = links::Values {
             timers: &state.timers,
+            live_values: state.live_values.shown(),
             clock,
             title: about.title.as_deref(),
             group: about.group.as_deref(),
@@ -7893,7 +7900,10 @@ impl App {
         if state.preview_stage {
             // The stage screens' picture: the time, this slide, the next, a timer, the stage message.
             let slide = slide_in(None, false, None);
-            let overlay = running.overlay_sent.clone().unwrap_or_default();
+            let overlay = output::Overlay {
+                live_values: state.live_values.shown().clone(),
+                ..running.overlay_sent.clone().unwrap_or_default()
+            };
             // The layout of the stage screen looked at, or of the first, as the people on stage
             // see it, each picture of an audience screen in it naming the screen it shows.
             let stage_screens = || state.screens.iter().filter(|screen| screen.kind == screens::Kind::Stage);
@@ -9503,6 +9513,12 @@ impl App {
         {
             return;
         }
+        if kind == writer::Kind::Settings(whole_file::What::LiveValues)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.live_values.retry_save();
+            return;
+        }
         if !matches!(kind, writer::Kind::Song | writer::Kind::Theme) {
             match self.current_save(kind) {
                 Some(Ok(save)) if save.path == path => {
@@ -9562,6 +9578,7 @@ impl App {
             Kind::Settings(What::Audio) => audio::to_save(&state.audio),
             Kind::Settings(What::Macros) => macros::to_save(&state.macros),
             Kind::Settings(What::Timers) => timers::to_save(&state.timers),
+            Kind::Settings(What::LiveValues) => live_values::to_save(&state.live_values.entries),
             Kind::Settings(What::Messages) => messages::to_save(&state.messages),
             Kind::Settings(What::Props) => props::to_save(&state.props),
             Kind::Settings(What::StageLayouts) => {
@@ -13761,8 +13778,11 @@ impl App {
                     Some(sp_model::TextLink::Timer { .. }) if stage && stage::item_of(object).is_some() => {}
                     Some(link @ sp_model::TextLink::Timer { id, format }) => {
                         let words = links::timer_value(id, format, &running.home_state.timers)
-                            .unwrap_or_else(|| links::placeholder(link));
+                            .unwrap_or_else(|| links::placeholder(link, &[]));
                         object.set_text(&words);
+                    }
+                    Some(link @ sp_model::TextLink::Value { .. }) => {
+                        object.set_text(&links::placeholder(link, &running.home_state.live_values.entries));
                     }
                     Some(sp_model::TextLink::Clock { format: Some(format) }) => {
                         let clock = clock::Reading::sample(running.home_state.clock.known().twelve);
@@ -16036,10 +16056,52 @@ impl App {
         prefs_at.into_iter().chain(playlist_at).min()
     }
 
+    fn save_live_values(&mut self, now: Instant, quitting: bool) -> Option<Instant> {
+        let state = &mut self.running.as_mut()?.home_state;
+        if quitting {
+            state.live_values.finish_page_sets(live_values::now_ms());
+        }
+        state.live_values.save_due(now, quitting, |entries| match live_values::to_save(entries) {
+            Ok(save) => {
+                self.writer.write(save);
+            }
+            Err(problem) => state.notices.trouble(problem),
+        })
+    }
+
+    /// Takes any page reading whose turn has come and sends the current display strings.
+    /// This clock belongs to the event loop, so it runs even with the window hidden.
+    fn tick_live_values(&mut self, now: Instant) -> Option<Instant> {
+        let running = self.running.as_mut()?;
+        let store = &mut running.home_state.live_values;
+        let timestamp = live_values::now_ms();
+        let pending_at = store.tick_page_sets(now, timestamp);
+        let (status_changed, shown, stale_in) = store.refresh(timestamp, i18n::current());
+        if status_changed {
+            self.remote.stir();
+        }
+        if let Some(shown) = shown {
+            if let Some(output) = &running.output {
+                output.send(OutputMsg::LiveValues(shown));
+            }
+            // The window also draws its own preview when it cannot use one from the screens.
+            if running.output.is_none() || (running.home_state.preview_stage && !running.stage_preview_live) {
+                self.refresh_preview(false);
+                if let Some(running) = &self.running {
+                    running.home_window.request_redraw();
+                }
+            }
+        }
+        pending_at.into_iter().chain(stale_in.and_then(|wait| now.checked_add(wait))).min()
+    }
+
     /// Hands the library's writer changed lists and layouts each loop and at quit. At quit, the
     /// screens are also saved outside test copies. The libraries go after the songs a library
     /// has just been given.
     fn hand_over_lists(&mut self, quitting: bool) {
+        if quitting {
+            self.save_live_values(Instant::now(), true);
+        }
         let quiet = self.quiet();
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
@@ -16504,6 +16566,9 @@ impl ApplicationHandler<AppEvent> for App {
                 let (timers, unread) = timers::load();
                 self.unread.extend(unread);
                 running.home_state.timers = timers;
+                let (values, unread) = live_values::load();
+                self.unread.extend(unread);
+                running.home_state.live_values.entries = values;
                 let (messages, unread) = messages::load();
                 self.unread.extend(unread);
                 running.home_state.messages = messages;
@@ -16639,6 +16704,7 @@ impl ApplicationHandler<AppEvent> for App {
                 start_steps::mark("settings read");
                 running.home_window.request_redraw();
                 self.running = Some(running);
+                self.tick_live_values(Instant::now());
                 self.prefs_settle_until = Some(Instant::now() + Duration::from_secs(1));
                 // On Windows, FFmpeg's own folder in the user's AppData is checked to hold the
                 // app's FFmpeg, and copied there from beside the program or fetched where it
@@ -17644,6 +17710,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         // Hand over changes on the event loop's clock, including when no window is drawn.
         let now = Instant::now();
+        let values_at = self.tick_live_values(now);
         let mut save_at = self.unsaved_since.map(|since| since + writer::SAVE_AFTER);
         if save_at.is_some_and(|at| at <= now) {
             self.save_unsaved();
@@ -17657,6 +17724,7 @@ impl ApplicationHandler<AppEvent> for App {
         for due in self.retries.due(Instant::now(), false) {
             self.save_again(due);
         }
+        let values_save_at = self.save_live_values(now, false);
         let retry_at = self.retries.next();
         // `status --wait`s held: answered now if anything changed, or their time is up.
         let waiting_at = self.answer_waiting();
@@ -17690,6 +17758,8 @@ impl ApplicationHandler<AppEvent> for App {
             (running.next_repaint, "the window's next drawing"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
             (save_at, "saving"),
+            (values_at, "live values"),
+            (values_save_at, "live values to save"),
             (settings_at, "settings to save"),
             (retry_at, "saves tried again"),
             (followed_at, "followed folders"),

@@ -170,6 +170,7 @@ pub fn link_name(link: sp_model::TextLink) -> &'static str {
         TextLink::Clock { .. } => t("inspector.link.clock", "Clock"),
         TextLink::Date => t("inspector.link.date", "Date"),
         TextLink::Timer { .. } => t("inspector.link.timer_kind", "Timer"),
+        TextLink::Value { .. } => t("live_values.link", "Live value"),
         TextLink::SongTitle => t("inspector.link.song_title", "Song Title"),
         TextLink::Group => t("inspector.link.group", "Group"),
         TextLink::SlideLabel => t("inspector.link.slide_label", "Slide Label"),
@@ -3283,7 +3284,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
                 // A stage item keeps the words it stands in with.
                 Some(_) if item.is_some() => {}
                 Some(chosen) if placeholder => {
-                    sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(chosen));
+                    sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(chosen, &[]));
                 }
                 // Unlinked: the words the link put there go too, and the box says the sample
                 // words again ("Text", in the language set), as a new one does. Words of its own

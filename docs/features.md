@@ -4100,6 +4100,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   for assistants that load skills from a server, and a Bible download is a task for those that
   take tasks. See [mcp.md](mcp.md).
 
+## Live values
+
+- Scripts, the phone remote and permitted assistants can update named text or numbers in
+  linked text boxes on slides, props, themes and stage layouts. Numbers follow the app's
+  language. A value can keep its last reading, empty the box or show a message when the
+  reading gets old. Values are set up from the command line and kept between services.
+  See [Live values in the command line guide](cli.md#live-values).
+
 ## From the command line
 - Preparing a service from the command line, as the window does it: `playlist new|rename|delete|
   remove|move|header|media|media-playlist|placeholder|fill`, `bible REF --add [to PLAYLIST]`, `playlist

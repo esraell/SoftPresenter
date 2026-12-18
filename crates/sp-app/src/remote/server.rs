@@ -1969,15 +1969,26 @@ async fn take_message(
     replies: &mpsc::Sender<String>,
     text: &str,
 ) -> Option<String> {
-    // Every message counts, whatever it is, before anything else is done for it: a page sending
-    // too many gets a refusal only for a command (with its id); anything else is not answered,
-    // and nothing is locked.
-    let allowed = state.bucket.take();
     let Ok(message) = serde_json::from_str::<serde_json::Value>(text) else {
-        return allowed.then(|| error_message(shared.said(|| t("remote.error.not_json", "That isn't JSON."))));
+        return state
+            .bucket
+            .take()
+            .then(|| error_message(shared.said(|| t("remote.error.not_json", "That isn't JSON."))));
     };
     let kind = message.get("type").and_then(serde_json::Value::as_str);
-    if !allowed {
+    let args: Option<Vec<String>> = (kind == Some("command"))
+        .then(|| {
+            let args = message.get("args")?.as_array()?;
+            (args.len() <= 64).then(|| args.iter().map(|arg| arg.as_str().map(str::to_owned)).collect())?
+        })
+        .flatten();
+    // An unguarded value update has its own per-value limit in the app. Other messages,
+    // including malformed ones, count against the page's usual allowance.
+    let streamed_value = message.get("expect").is_none()
+        && message.get("ask").is_none()
+        && args.as_deref().is_some_and(crate::live_values::is_set)
+        && message.get("id").is_some_and(|id| id.is_number() || id.as_str().is_some_and(|id| id.len() <= 64));
+    if !streamed_value && !state.bucket.take() {
         return match (kind, message.get("id")) {
             (Some("command"), Some(id)) if id.is_number() || id.as_str().is_some_and(|id| id.len() <= 64) => {
                 let refused = shared.said(|| t("remote.refused.too_many", "Too many commands at once; slow down."));
@@ -2031,10 +2042,6 @@ async fn take_message(
                     shared.said(|| t("remote.error.no_id", "A command needs an id: a number, or a short word.")),
                 ));
             }
-            let args: Option<Vec<String>> =
-                message.get("args").and_then(serde_json::Value::as_array).and_then(|args| {
-                    (args.len() <= 64).then(|| args.iter().map(|arg| arg.as_str().map(str::to_owned)).collect())?
-                });
             let refused = |words: &'static str| reply_message(&id, &Reply::failed(words));
             let Some(args) = args else {
                 return Some(refused(
@@ -2076,13 +2083,24 @@ async fn take_message(
             }
             let ask = message.get("ask").and_then(serde_json::Value::as_str).map(str::to_owned);
             // Every page's commands together are counted too: the app carries each out.
-            if !shared.commands.lock().is_ok_and(|mut all| all.take()) {
+            if !streamed_value && !shared.commands.lock().is_ok_and(|mut all| all.take()) {
                 return Some(refused(shared.said(|| {
                     t(
                         "remote.refused.busy",
                         "Remote Control is busy with other pages' commands; try again in a moment.",
                     )
                 })));
+            }
+            let late = shared.said(|| t("remote.refused.late", "SoftPresenter did not answer in time."));
+            if streamed_value {
+                // Keep one of these requests in flight per page. The app validates each
+                // reading and holds only the latest one waiting for this value's next turn.
+                let answer = shared.backend.command(caller.clone(), args, expect, ask);
+                let reply = match tokio::time::timeout(ANSWER_WITHIN, answer).await {
+                    Ok(Ok(reply)) => reply,
+                    _ => Reply::failed(late),
+                };
+                return Some(reply_message(&id, &reply));
             }
             let Ok(permit) = state.waiting.clone().try_acquire_owned() else {
                 return Some(refused(
@@ -2091,7 +2109,6 @@ async fn take_message(
             };
             let answer = shared.backend.command(caller.clone(), args, expect, ask);
             let replies = replies.clone();
-            let late = shared.said(|| t("remote.refused.late", "SoftPresenter did not answer in time."));
             tokio::spawn(async move {
                 let reply = match tokio::time::timeout(ANSWER_WITHIN, answer).await {
                     Ok(Ok(reply)) => reply,

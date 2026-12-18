@@ -802,6 +802,7 @@ pub struct HomeState {
     pub live_tab: usize,
     /// The timers, and true when their settings have changed and are to be saved.
     pub timers: Vec<crate::timers::Timer>,
+    pub live_values: crate::live_values::Store,
     pub timers_changed: bool,
     /// The timer whose settings are open.
     pub timer_open: Option<sp_model::Uuid>,
@@ -2585,6 +2586,7 @@ impl Default for HomeState {
             prop_rename: None,
             live_tab: 0,
             timers: Vec::new(),
+            live_values: Default::default(),
             timers_changed: false,
             timer_open: None,
             messages: Vec::new(),

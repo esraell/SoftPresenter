@@ -103,7 +103,10 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
     let count = args.len();
     let shape = match (word(0), count) {
         // Reading.
-        ("status" | "screens" | "songs" | "playlists" | "media" | "messages" | "bibles", 1) => Some(Kind::Reads),
+        ("status" | "screens" | "songs" | "playlists" | "media" | "messages" | "bibles" | "values", 1) => {
+            Some(Kind::Reads)
+        }
+        ("value", 2) if word(1) == "list" => Some(Kind::Reads),
         ("playlists", 2) if word(1) == "--rev" => Some(Kind::Reads),
         ("songs", _) if word(1) == "report" && crate::song_report::valid_options(&args[2..]) => Some(Kind::Reads),
         ("job", 2) if number(1) => Some(Kind::Reads),
@@ -149,6 +152,8 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         {
             Some(Kind::Live)
         }
+        ("value", 3) if word(1) == "clear" && sp_model::LiveValue::valid_name(word(2)) => Some(Kind::Live),
+        ("value", 4..) if word(1) == "set" && sp_model::LiveValue::valid_name(word(2)) => Some(Kind::Live),
         ("message", 3) if word(1) == "show" && name(2) => Some(Kind::Live),
         ("message", 4) if word(1) == "show" && word(2) == "--text" && name(3) => Some(Kind::Live),
         _ => None,
@@ -318,6 +323,22 @@ mod tests {
         // Making things needs neither.
         let make = words(&["playlist", "new", "Sunday"]);
         assert_eq!(decide(reading, &make, &not_asked()), Ok(Kind::Prepares));
+    }
+
+    #[test]
+    fn assistant_live_values_need_screens_and_yes_to_change() {
+        let reading = Switches { allowed: true, screens: false };
+        for args in [&["values"][..], &["value", "list"]] {
+            assert_eq!(decide(reading, &words(args), &not_asked()), Ok(Kind::Reads));
+        }
+        for args in [&["value", "set", "Offering", "20"][..], &["value", "clear", "Offering"]] {
+            assert_eq!(decide(on(), &words(args), &yes()), Ok(Kind::Live));
+            assert_eq!(decide(reading, &words(args), &yes()), Err(SCREENS_OFF.to_owned()));
+            assert_eq!(decide(on(), &words(args), &not_asked()), Err(NO_YES.to_owned()));
+        }
+        for sub in ["add", "edit", "remove"] {
+            assert!(decide(on(), &words(&["value", sub, "Offering"]), &yes()).is_err());
+        }
     }
 
     #[test]
@@ -629,6 +650,8 @@ mod tests {
             "playlists",
             "media",
             "messages",
+            "value",
+            "values",
             "bibles",
             "job",
             "search",

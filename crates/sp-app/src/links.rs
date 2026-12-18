@@ -14,6 +14,7 @@ use crate::timers::{self, Timer};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Values<'a> {
     pub timers: &'a [Timer],
+    pub live_values: &'a [(Uuid, String)],
     pub clock: crate::clock::Reading,
     pub title: Option<&'a str>,
     pub group: Option<&'a str>,
@@ -86,6 +87,9 @@ pub fn value(link: TextLink, slide: &Slide, values: &Values) -> String {
         TextLink::Clock { format } => values.clock.text(format),
         TextLink::Date => jiff::ZonedDateTime::now().strftime("%A, %-d %B %Y").to_string(),
         TextLink::Timer { id, format } => timer_value(id, format, values.timers).unwrap_or_default(),
+        TextLink::Value { id } => {
+            values.live_values.iter().find(|(have, _)| *have == id).map_or_else(String::new, |(_, shown)| shown.clone())
+        }
         TextLink::SongTitle => owned(values.title),
         TextLink::Group => owned(values.group),
         TextLink::SlideLabel => owned(slide.label.as_deref()),
@@ -93,7 +97,7 @@ pub fn value(link: TextLink, slide: &Slide, values: &Values) -> String {
         // the slide's order, those of the languages the box is set to.
         TextLink::NextSlide { songs, bible } => values.next.map_or_else(String::new, |next| {
             let chosen = words_chosen(next, songs, bible);
-            timers_now(next, values.timers)
+            readouts_now(next, values)
                 .texts()
                 .into_iter()
                 .filter(|(role, text)| !text.trim().is_empty() && shows_language(chosen, language_of(role.as_ref())))
@@ -166,14 +170,15 @@ pub fn layout_ticks(slide: &Slide, theme: &Theme, version: Option<Uuid>, next: O
 /// screens show it (nothing for a timer that no longer exists), in place of the words it keeps
 /// (`[Timer: name]` in an older box): for a slide's words drawn in another box (the stage's
 /// words on screen now and next, a box showing the next slide). Other links keep their words.
-pub fn timers_now<'s>(slide: &'s Slide, timers: &[Timer]) -> Cow<'s, Slide> {
-    if !shows_a_timer(slide) {
+fn readouts_now<'s>(slide: &'s Slide, values: &Values) -> Cow<'s, Slide> {
+    if !slide.objects.iter().any(|object| matches!(object.link, Some(TextLink::Timer { .. } | TextLink::Value { .. })))
+    {
         return Cow::Borrowed(slide);
     }
     let mut filled = slide.clone();
     for object in &mut filled.objects {
-        if let Some(TextLink::Timer { id, format }) = object.link {
-            object.set_text(&timer_value(id, format, timers).unwrap_or_default());
+        if let Some(link @ (TextLink::Timer { .. } | TextLink::Value { .. })) = object.link {
+            object.set_text(&value(link, slide, values));
         }
     }
     Cow::Owned(filled)
@@ -198,8 +203,49 @@ pub fn ticks(slide: &Slide, next: Option<&Slide>) -> bool {
 /// The words stored in a linked box before it is filled in: `[Clock]`, `[Timer]`. A box linked
 /// to a timer draws a time and never the timer's name, so its words don't name it either (a box
 /// linked before may keep `[Timer: name]`, which nothing draws: see [`at_rest`]).
-pub fn placeholder(link: TextLink) -> String {
-    format!("[{}]", link.name())
+pub fn placeholder(link: TextLink, definitions: &[crate::live_values::Entry]) -> String {
+    let name = match link {
+        TextLink::Value { id } => definitions
+            .iter()
+            .find(|entry| entry.definition.id == id)
+            .map_or_else(|| crate::inspector::link_name(link), |entry| entry.definition.name.as_str()),
+        _ => link.name(),
+    };
+    format!("[{name}]")
+}
+
+/// Whether a changed value is read directly by this box, or in the words it takes from
+/// the next slide.
+pub fn value_changes(
+    object: &sp_model::Object,
+    next: Option<&Slide>,
+    changed: &std::collections::HashSet<Uuid>,
+) -> bool {
+    if object.hidden || object.opacity <= 0.0 || !object.is_linked_text() {
+        return false;
+    }
+    match object.link {
+        Some(TextLink::Value { id }) => changed.contains(&id),
+        Some(TextLink::NextSlide { songs, bible }) => {
+            next.is_some_and(|next| words_value_changes(next, songs, bible, changed))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the words of a slide, drawn in another box in the chosen languages, change.
+pub fn words_value_changes(
+    slide: &Slide,
+    songs: StageWords,
+    bible: StageWords,
+    changed: &std::collections::HashSet<Uuid>,
+) -> bool {
+    let chosen = words_chosen(slide, songs, bible);
+    slide.objects.iter().any(|object| {
+        matches!(object.link, Some(TextLink::Value { id }) if changed.contains(&id))
+            && object.as_text().is_some()
+            && shows_language(chosen, language_of(object.role.as_ref()))
+    })
 }
 
 /// What a box linked to a timer shows where nothing is live (a slide's picture, the slides'
@@ -208,7 +254,7 @@ pub fn placeholder(link: TextLink) -> String {
 /// for the first one running, while none is).
 pub fn timer_at_rest(id: Option<Uuid>, format: TimerFormat, timers: &[Timer]) -> String {
     timer_for(timers, id).map_or_else(
-        || placeholder(TextLink::Timer { id, format }),
+        || placeholder(TextLink::Timer { id, format }, &[]),
         |timer| timers::format_timer(timer.start_value(timers::seconds_into_day()), format),
     )
 }
@@ -250,6 +296,32 @@ pub fn timers_said(timers: &[Timer]) -> u64 {
 mod tests {
     use super::*;
     use sp_model::{Object, Role};
+
+    #[test]
+    fn fill_a_live_value() {
+        let entry = crate::live_values::Entry::new("Score".to_owned());
+        let id = entry.definition.id;
+        let link = TextLink::Value { id };
+        assert_eq!(placeholder(link, &[entry]), "[Score]");
+        let slide = Slide::new(vec![linked(link), linked(TextLink::Value { id: Uuid::new_v4() })]);
+        let shown = [(id, "4".to_owned())];
+        let values = Values { live_values: &shown, ..Values::default() };
+        let filled = fill(&slide, &values);
+        assert_eq!(filled.objects[0].as_text(), Some("4"));
+        assert_eq!(filled.objects[1].as_text(), Some(""));
+        assert!(!ticks(&slide, None), "value changes have their own drawing");
+        let read: Slide = serde_json::from_str(&serde_json::to_string(&slide).unwrap()).unwrap();
+        assert_eq!(read, slide);
+        let next = Slide::new(vec![linked(TextLink::NEXT_SLIDE)]);
+        let values = Values { next: Some(&slide), ..values };
+        assert_eq!(fill(&next, &values).objects[0].as_text(), Some("4"));
+        let mut layout = crate::stage::builtin_layouts().remove(0);
+        layout.objects = vec![linked(link)];
+        layout.boxes.clear();
+        let overlay = crate::output::Overlay { live_values: shown.to_vec().into(), ..Default::default() };
+        let stage = crate::stage::slide(None, None, &overlay, &crate::stage::About::default(), &layout);
+        assert_eq!(stage.objects[0].as_text(), Some("4"));
+    }
 
     #[test]
     fn old_slide_clocks_keep_their_display_and_round_trip() {
@@ -297,11 +369,11 @@ mod tests {
         assert!(!ticks(&unlinked, None));
         // A new box linked to a timer keeps words that don't name it.
         assert_eq!(
-            placeholder(TextLink::Timer { id: Some(sp_model::Uuid::nil()), format: TimerFormat::Automatic }),
+            placeholder(TextLink::Timer { id: Some(sp_model::Uuid::nil()), format: TimerFormat::Automatic }, &[]),
             "[Timer]"
         );
-        assert_eq!(placeholder(TextLink::FIRST_TIMER), "[Timer]");
-        assert_eq!(placeholder(TextLink::CLOCK), "[Clock]");
+        assert_eq!(placeholder(TextLink::FIRST_TIMER, &[]), "[Timer]");
+        assert_eq!(placeholder(TextLink::CLOCK, &[]), "[Clock]");
     }
 
     /// A box linked to a timer, with the words a box linked before this change kept: the
@@ -409,7 +481,7 @@ mod tests {
 
     /// A box on a slide linked to `link`, with its placeholder.
     fn linked(link: TextLink) -> Object {
-        let mut object = Object::text(Role::primary(), placeholder(link));
+        let mut object = Object::text(Role::primary(), placeholder(link, &[]));
         object.link = Some(link);
         object
     }

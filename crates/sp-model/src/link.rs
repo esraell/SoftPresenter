@@ -62,7 +62,7 @@ mod timer_id {
 /// are not the usual ones, so a box saved with those reads as before anywhere; a build from
 /// before a setting reads the link and leaves the setting out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "to", rename_all = "snake_case")]
+#[serde(remote = "TextLink", tag = "to", rename_all = "snake_case")]
 pub enum TextLink {
     /// The time of day.
     Clock {
@@ -81,6 +81,9 @@ pub enum TextLink {
         #[serde(default)]
         format: TimerFormat,
     },
+    /// A live value by its id.
+    #[serde(skip)]
+    Value { id: Uuid },
     /// The title of the song on screen.
     SongTitle,
     /// The group of the slide on screen.
@@ -106,6 +109,43 @@ pub enum TextLink {
     Copyright,
 }
 
+// The timer id is also written for older builds, which find no timer with this id.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "to", rename_all = "snake_case")]
+enum ValueLink {
+    Timer { id: Uuid, value: ValueMarker },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ValueMarker {
+    Live,
+}
+
+impl Serialize for TextLink {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Value { id } => ValueLink::Timer { id, value: ValueMarker::Live }.serialize(to),
+            _ => TextLink::serialize(self, to),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TextLink {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum SavedLink {
+            Value(ValueLink),
+            Other(#[serde(with = "TextLink")] TextLink),
+        }
+        Ok(match SavedLink::deserialize(from)? {
+            SavedLink::Value(ValueLink::Timer { id, .. }) => Self::Value { id },
+            SavedLink::Other(link) => link,
+        })
+    }
+}
+
 fn is_zero(lines: &u8) -> bool {
     *lines == 0
 }
@@ -121,7 +161,7 @@ impl TextLink {
     /// The most lines of the notes a box can be set to show (0 shows them all).
     pub const MOST_LINES: u8 = 40;
 
-    /// The links that need nothing more to choose, in menu order. A timer is chosen by name.
+    /// The links that need nothing more to choose, in menu order. Timers and live values are chosen by name.
     pub const SIMPLE: [TextLink; 9] = [
         Self::CLOCK,
         TextLink::Date,
@@ -139,6 +179,7 @@ impl TextLink {
             TextLink::Clock { .. } => "Clock",
             TextLink::Date => "Date",
             TextLink::Timer { .. } => "Timer",
+            TextLink::Value { .. } => "Live value",
             TextLink::SongTitle => "Song Title",
             TextLink::Group => "Group",
             TextLink::SlideLabel => "Slide Label",
@@ -203,6 +244,18 @@ mod tests {
         Notes,
         StageMessage,
         Copyright,
+    }
+
+    #[test]
+    fn a_live_value_link_reads_in_an_older_build() {
+        let id = Uuid::from_u128(17);
+        let link = TextLink::Value { id };
+        let saved = serde_json::to_string(&link).unwrap();
+        assert_eq!(serde_json::from_str::<TextLink>(&saved).unwrap(), link);
+        assert_eq!(
+            serde_json::from_str::<Dev33Link>(&saved).unwrap(),
+            Dev33Link::Timer { id, format: TimerFormat::Automatic }
+        );
     }
 
     #[test]

@@ -43,6 +43,7 @@ pub enum What {
     Audio,
     Macros,
     Timers,
+    LiveValues,
     Playlists,
     Libraries,
     Messages,
@@ -64,6 +65,7 @@ impl What {
             What::MediaList => tf("media.not_saved", "Could not save the media list: {error}", &error),
             What::Audio => tf("tools.audio.not_saved", "Could not save the audio list: {error}", &error),
             What::Macros => tf("tools.macros.not_saved", "Could not save the macros: {error}", &error),
+            What::LiveValues => tf("live_values.not_saved", "Could not save the live values: {error}", &error),
             What::Timers => tf("tools.timers.not_saved", "Could not save the timers: {error}", &error),
             What::Playlists => tf("notices.save.services", "Could not save the playlists: {error}", &error),
             What::Libraries => tf("notices.save.libraries", "Could not save the libraries: {error}", &error),
@@ -107,6 +109,9 @@ impl Unread {
             }
             What::Macros => {
                 t("notices.unread.macros", "SoftPresenter couldn't read its macros, so it started with none.")
+            }
+            What::LiveValues => {
+                t("live_values.unread", "SoftPresenter couldn't read its live values, so it started with none.")
             }
             What::Timers => {
                 t("notices.unread.timers", "SoftPresenter couldn't read its timers, so it started with none.")

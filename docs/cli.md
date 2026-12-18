@@ -508,6 +508,48 @@ deleted)".
     $ sp macro move Opening 1 to 7
     Opening has 4 steps; there is no step 7.
 
+## Live values
+
+A live value is named text or a number that a script, phone or other program can change during
+a service. Any linked box on a slide, prop, theme layout or stage layout shows the new value.
+
+| Command | Does |
+|---|---|
+| `values`, `value list` | Lists each value's name, kind, displayed text, when it was set and whether it is stale |
+| `value add NAME [key=value…]` | Makes a value. It starts empty |
+| `value edit NAME key=value…` | Changes the settings. Use `name=NEW` to rename it and keep its links |
+| `value set NAME VALUE…` | Sets the value to the rest of the line. Quote the text to keep spaces and line breaks |
+| `value clear NAME` | Empties the value |
+| `value remove NAME` | Removes the value and empties its linked boxes. `sp undo` puts the value back |
+
+Use one argument for a name, including spaces. Names have 1 to 40 characters and can contain
+letters in any language, digits 0–9, spaces, hyphens and underscores. Upper and lower case
+address the same value.
+
+`kind=text` is the default. Text takes up to 500 characters and 10 lines with line breaks as
+the only control characters. `kind=number` accepts a finite number such as `1520`, `-3.5` or
+`1e3`. Enter the number with a decimal point. `decimals=0` to `6` sets the places displayed,
+and `grouping=on` shows thousands separators in the app's language. The default is zero places
+and grouping off. `prefix=` and `suffix=` take up to 20 characters each. Quote the whole
+setting when it has spaces, as in `'suffix= raised'`.
+
+`stale=SECONDS` sets the age at which a reading is stale. `stale=off` is the default.
+`when_stale=keep` keeps showing the last reading, `when_stale=hide` empties the box, and
+`when_stale=text:…` shows up to 100 characters of your choice. The same reading again keeps
+its original time. Definitions and readings are kept in `live-values.json` and come back
+when SoftPresenter opens.
+
+For example, a script updating a giving total can set it as often as the total changes:
+
+    sp value add "Giving total" kind=number decimals=2 grouping=on 'prefix=£' stale=120 'when_stale=text:Waiting for total'
+    sp value set "Giving total" 1520.5
+    sp values --json
+
+In English, a box linked to Giving total now shows £1,520.50. Two minutes after the last
+change it shows “Waiting for total”. The JSON list gives the value's `id`, `name`, `kind`,
+`shown`, `set_at` in milliseconds since 1970 or `null`, and `stale`. For a JSON reply to
+a set, put the option first, as in `sp --json value set "Giving total" 1600`.
+
 ## Audio
 
 | Command | Does |

@@ -213,6 +213,15 @@ mod tests {
         }
     }
 
+    /// Leaves the marker of a run that ended from outside. On Unix a child spawned by a
+    /// parallel test can inherit the descriptor until it execs. Release the lock explicitly
+    /// so the next simulated start sees the marker after the run has fully let go.
+    fn leave_behind(file: File) {
+        #[cfg(unix)]
+        file.unlock().expect("release the last run's marker lock");
+        drop(file);
+    }
+
     /// What the log says of the run started at that time and left without quitting.
     fn said_of(time: &str, how: &str) -> String {
         format!("the last run (0.9.0-dev.7, started {}) ended without quitting: {how}", at(time).strftime("%H:%M"))
@@ -237,8 +246,7 @@ mod tests {
         assert!(!marker.exists(), "quitting leaves no file");
         let (file, said) = start(&folder, "2026-11-26T11:00:00+01:00");
         assert_eq!(said, None, "the run before quit");
-        // Closed from outside: the file is let go without being removed, as when the app is killed.
-        drop(file);
+        leave_behind(file);
         let (file, said) = start(&folder, "2026-11-26T11:30:00+01:00");
         assert_eq!(said.as_deref(), Some(said_of("2026-11-26T11:00:00+01:00", OUTSIDE).as_str()));
         end(file, &marker);
@@ -271,10 +279,10 @@ mod tests {
         let folder = folder("crashed");
         let (mut file, _) = start(&folder, "2026-11-26T10:15:00+01:00");
         note_crash(&mut file);
-        drop(file);
+        leave_behind(file);
         let (file, said) = start(&folder, "2026-11-26T10:20:00+01:00");
         assert_eq!(said.as_deref(), Some(said_of("2026-11-26T10:15:00+01:00", "it crashed").as_str()));
-        drop(file);
+        leave_behind(file);
         let started = at("2026-11-26T10:20:00+01:00");
         let next_day = started.checked_add(jiff::SignedDuration::from_hours(24)).unwrap();
         let said = match begin_in(&folder, "0.9.0-dev.8", next_day.clone()) {

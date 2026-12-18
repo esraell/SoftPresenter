@@ -62,6 +62,7 @@ pub const OPEN: &[&str] = &[
     "themes",
     "screens",
     "timers",
+    "values",
     "messages",
     "props",
     "macros",
@@ -82,6 +83,7 @@ pub const OPEN: &[&str] = &[
     "message",
     "prop",
     "timer",
+    "value",
     "macro",
     "announce",
     "bible",
@@ -127,6 +129,7 @@ pub const CLOSED: &[&str] = &["remote", "timelychurch", "mirror", "mcp", "update
 /// link or a file, stays closed until it is looked at and listed. (`bible` is not here: a word
 /// after it that isn't one of its sub-commands is a reference to look up.)
 pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
+    ("value", &["set", "clear", "list"]),
     ("voxlive", &["", "screens", "show", "look", "refresh"]),
     ("canva", &["", "status", "sync", "pages", "divider"]),
     ("catalog", &["", "status", "languages", "search", "list", "add", "newer", "use-newer", "keep-mine"]),
@@ -165,6 +168,7 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
 /// every sub-command `sp help` shows is one or the other).
 #[cfg(test)]
 pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
+    ("value", &["add", "edit", "remove"]),
     ("voxlive", &["connect", "disconnect"]),
     ("canva", &["connect", "import", "disconnect", "presentation"]),
     ("catalog", &["download", "check", "remove", "sizes"]),
@@ -281,6 +285,8 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("message", &["show", "hide"]),
     ("prop", &["show", "hide"]),
     ("timer", &["start", "stop", "reset"]),
+    ("value", &["set", "clear", "list"]),
+    ("values", &[""]),
     ("macro", &["run"]),
     ("announce", &["*"]),
     ("bible", &["REFERENCE", "text", "search", "history"]),
@@ -406,6 +412,7 @@ pub(super) fn as_carried_out(args: &[String]) -> Vec<String> {
 /// window's language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtComputer {
+    LiveValues,
     MenuBar,
     AudioTracks,
     FollowFolder,
@@ -433,6 +440,7 @@ impl AtComputer {
     /// Why a page can't do it: a whole sentence, in the language set.
     pub fn words(self) -> &'static str {
         match self {
+            AtComputer::LiveValues => t("live_values.at_computer", "Live values are set up at the computer."),
             AtComputer::MenuBar => t(
                 "remote.at_computer.menu",
                 "Choosing from the menu bar is done at the computer, not from the remote page.",
@@ -538,6 +546,7 @@ fn control_refusal(args: &[String]) -> Option<String> {
         && !open.contains(&second.as_str())
     {
         return match (first.as_str(), second.as_str()) {
+            ("value", "add" | "edit" | "remove") => at_computer(AtComputer::LiveValues),
             ("voxlive", _) => at_computer(AtComputer::VoxLive),
             ("canva", _) => at_computer(AtComputer::Canva),
             ("catalog", _) => at_computer(AtComputer::Catalog),
@@ -917,6 +926,19 @@ mod tests {
             assert!(crate::control::only_reads(&args));
             assert_eq!(refusal(Role::Control, &args), None);
             assert!(refusal(Role::Buttons, &args).is_some());
+        }
+    }
+
+    #[test]
+    fn pages_may_read_and_set_live_values() {
+        for role in [Role::Control, Role::Buttons] {
+            for line in ["values", "value list", "VALUE SET Offering 20", "value clear Offering"] {
+                assert_eq!(refusal(role, &words(line)), None, "{line}");
+            }
+            for line in ["value add Offering", "value edit Offering kind=number", "value remove Offering"] {
+                assert_eq!(refusal(role, &words(line)).as_deref(), Some(AtComputer::LiveValues.words()), "{line}");
+            }
+            assert!(refusal(role, &words("value future")).is_some());
         }
     }
 

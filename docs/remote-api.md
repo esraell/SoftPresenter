@@ -331,6 +331,9 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
   change no content, and the same key flips them back.
+- **Live values:** `values` and `value list` read them. `value set` and `value clear` change
+  the reading of a value the operator has set up. Defining, editing and removing live values
+  are done at the computer.
 - **Refused**, with "A device paired to run the show can't use “WORDS”; pair it again with
   editing allowed." (in the app's language): everything else, such as `screen …`, `undo`,
   `redo`, making, renaming or deleting songs, playlists, themes and their versions, `settings
@@ -343,7 +346,7 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   "--json"]`. Buttons refuses a word it doesn't list after a command, `--json` too, and the
   reply's `data` is there either way. The lists that take nothing after them for Buttons are
   `songs`, `playlists`, `libraries`, `songbooks`, `songbook`, `themes`, `screens`, `timers`,
-  `messages`, `props`, `macros`, `bibles`, `settings`, `groups`, `displays`, `decklink`, `menu`
+  `messages`, `props`, `macros`, `values`, `bibles`, `settings`, `groups`, `displays`, `decklink`, `menu`
   (alone, it lists the menu bar) and `notices`; the rest list theirs in `BUTTONS_OPEN`.
 
 ## The rules every request goes through
@@ -509,7 +512,7 @@ happened and who made the original change. For example:
 allowed gets `ok: false` while a song is open in the computer's Edit view. The app leaves the
 history alone and says "A song is being edited at the computer; Undo there, or once the Edit view
 is closed." The command line still uses the Edit view's own Undo and Redo there. Changes to the
-backdrop or a prop's design, adding the sample backgrounds, and file imports can only be undone
+backdrop or a prop's design, adding the sample backgrounds, file imports and live value removals can only be undone
 or redone at the computer. A page's refusal leaves that step next in the shared history.
 
 Refused before they reach the app, with words saying so (read as the app would read them:
@@ -807,6 +810,26 @@ the page like the rest of `audio`.
 A countdown to a time of day also has a localised `description` with the target in the
 computer's 12- or 24-hour format.
 
+**`values`** — the live values set up on the computer, with their readings as displayed.
+
+    {"values": [{"name": "Giving total", "kind": "number", "shown": "£1,520.50", "stale": false},
+                {"name": "Speaker", "kind": "text", "shown": null, "stale": false}]}
+
+`kind` is `text` or `number`. `shown` is a string in the app's number format, including any
+prefix and suffix, or `null` when the box has no reading to show. A stale value may still show
+its last reading or a set text. This part comes with the snapshot and changes in the same way
+as the other parts, including when a reading becomes stale. Treat an absent part on an older
+server as an empty list.
+
+Both roles can send `["value","set","Giving total","1520.5"]`,
+`["value","clear","Giving total"]`, `["value","list"]` or `["values"]`. Send the name as one
+argument and the reading as one argument to keep its spaces and line breaks. Use a decimal
+point when entering a number. Display `shown` as text and take the reading from the typing
+field. Follow the next `values` change for what is on the screens. An accepted update can be
+waiting for its turn or superseded by a later reading. Two rapid readings can therefore give
+two successful replies and one change. The computer sets up values with `sp value add`,
+`sp value edit` and `sp value remove`.
+
 **`messages`**, **`props`**, **`macros`** — as `sp messages|props|macros --json` give them
 (which is on screen included). Each message has a Boolean `quick` field. It is `true` for the
 message used by the typing field and `message show --text` and `false` for saved messages.
@@ -1001,8 +1024,9 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Sign-in and pairing body | 4 KB |
 | Pages (WebSockets) | 16 at once; 4 from one device |
 | A message from a page | 64 KB (more closes the socket) |
-| Messages from a page (any kind) | 20 a second, 40 in a burst; past that a command is refused with its id, and every other message is left unanswered |
-| Commands | 4 waiting per page; 40 a second (80 in a burst) from all pages together; 15 s for an answer |
+| Other messages from a page | 20 a second, 40 in a burst; past that a command is refused with its id, and every other message is left unanswered |
+| Other commands | 4 waiting per page; 40 a second (80 in a burst) from all pages together; 15 s for an answer |
+| Live value updates | 30 sets a second per value across all pages. The newest waiting reading replaces the previous one without an error. An unguarded `value set` uses this limit. A command with `expect` or `ask` also uses the usual command limits |
 | Connecting | 12 pages a minute per device (10 at once) |
 | Hello | within 10 s |
 | Silence | 45 s, then closed |

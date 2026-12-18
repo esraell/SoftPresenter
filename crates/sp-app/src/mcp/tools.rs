@@ -213,6 +213,15 @@ pub const TOOLS: &[Tool] = &[
         schema: nothing,
     },
     Tool {
+        name: "list_live_values",
+        title: "List live values",
+        description: "The live values in SoftPresenter, their displayed text, when they were set and whether they are stale.",
+        need: Need::Reads,
+        screens: false,
+        idempotent: true,
+        schema: nothing,
+    },
+    Tool {
         name: "create_song",
         title: "Make a song from lyrics",
         description: "Makes a new song in the library from its words: its sections in order (Verse 1, Chorus, Bridge…), each made of slides of a few lines, and, for a song shown in two languages, each slide's translation line for line. Only words you were given: never lyrics from memory. Changes nothing on the screens.",
@@ -448,6 +457,32 @@ pub const TOOLS: &[Tool] = &[
                 &[],
             )
         },
+    },
+    Tool {
+        name: "set_live_value",
+        title: "Set a live value",
+        description: "Sets an existing live value by name. Only when the person asks for it now. SoftPresenter asks them first.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: true,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string"},
+                    "value": {"type": "string", "description": "Text, or a number written with a decimal point, such as 1520 or -3.5."}
+                }),
+                &["name", "value"],
+            )
+        },
+    },
+    Tool {
+        name: "clear_live_value",
+        title: "Clear a live value",
+        description: "Empties an existing live value by name. Only when the person asks for it now. SoftPresenter asks them first.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: true,
+        schema: || object(json!({"name": {"type": "string"}}), &["name"]),
     },
 ];
 
@@ -695,6 +730,10 @@ pub fn run(tool: &Tool, args: &Args, app: &dyn App) -> Answer {
             Ok(Answer::with(reply.text, json!({"pictures_and_videos": reply.data})))
         }),
         "list_messages" => only(args, tool, &[]).and_then(|()| list_messages(app, tool.name)),
+        "list_live_values" => only(args, tool, &[]).and_then(|()| {
+            let reply = ask(app, tool.name, words(&["values"]))?;
+            Ok(Answer::with(reply.text, json!({"values": reply.data})))
+        }),
         "create_song" => only(args, tool, &["title", "sections"]).and_then(|()| create_song(args, app, tool.name)),
         "create_playlist" => only(args, tool, &["name"])
             .and_then(|()| word(args, "name", 120))
@@ -1433,6 +1472,42 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
                 binding: format!("clear|{layer}"),
                 commands: vec![vec!["clear".into(), layer]],
             })
+        }
+        "set_live_value" | "clear_live_value" => {
+            use crate::i18n::{t, tf};
+            let set = tool.name == "set_live_value";
+            only(args, tool, if set { &["name", "value"] } else { &["name"] })?;
+            let name = args
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| sp_model::LiveValue::valid_name(name))
+                .ok_or_else(|| {
+                    t(
+                        "live_values.bad_name",
+                        "Use 1 to 40 letters, digits, spaces, hyphens or underscores for the name.",
+                    )
+                    .to_owned()
+                })?;
+            let quoted = quoted_name(name, 40);
+            let mut command = words(&["value", if set { "set" } else { "clear" }, name]);
+            let question = if set {
+                let value = args
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| t("live_values.give_reading", "Give the reading as text.").to_owned())?;
+                if !crate::live_values::valid_reading_text(value) {
+                    return Err(crate::live_values::bad_text().to_owned());
+                }
+                command.push(value.to_owned());
+                tf(
+                    "live_values.ask_set",
+                    "Set the live value {name} to {value}?",
+                    &[("name", &quoted), ("value", &quoted_name(&value.replace('\n', " / "), 530))],
+                )
+            } else {
+                tf("live_values.ask_clear", "Clear the live value {name}?", &[("name", &quoted)])
+            };
+            Ok(Plan { question, binding: json!(command).to_string(), commands: vec![command] })
         }
         "show_message" => {
             only(args, tool, &["message", "text"])?;
