@@ -2585,4 +2585,20 @@ mod tests {
         assert_eq!(without_paths("Can't open /nix/store/a.mp4"), "Can't open a.mp4");
         assert!(is_whole_path("C:/Videos/a.mp4"));
     }
+
+    /// The roots and the forward-slash drive letter cut only paths: an address on the web, with
+    /// `/data/` or `/usr/` in it or a scheme before its colon, is left whole.
+    #[test]
+    fn a_web_address_is_not_taken_for_a_path() {
+        for text in [
+            "See https://example.com/data/feed.json",
+            "Open http://192.168.1.5:8080/usr/a.mp4 (the stream)",
+            "Watch at https://church.example/srv/live",
+            "Stream key rtmp://a.example/etc/live",
+        ] {
+            assert_eq!(without_paths(text), text);
+        }
+        assert!(!is_whole_path("https://example.com/data/feed.json"));
+        assert!(!is_whole_path("rtmp://a.example/etc/live"));
+    }
 }

@@ -154,10 +154,11 @@ pub enum Pass {
     /// Right after a command (from `sp`, a page, an AI assistant) that may have changed
     /// something: published now, whatever the pace. Commands are few, and someone waits for each
     /// one's change: a page may send twenty a second (forty in a burst) and all pages together
-    /// forty a second (eighty in a burst), and `sp` and assistants send one command per
-    /// connection. The seldom-changing parts go
-    /// only when they are due, and what the loop does after it (the clocks it runs, what follows
-    /// from the change) is still the loop's to publish.
+    /// forty a second (eighty in a burst), and `sp`'s and an assistant's come one to a connection
+    /// over the command socket, at most 16 connections at once, each command waiting for its
+    /// reply from the main thread, which takes them up one at a time. The seldom-changing parts
+    /// go only when they are due, and what the loop does after it (the clocks it runs, what
+    /// follows from the change) is still the loop's to publish.
     Command,
     /// For a page just connected: now, every part.
     Connected,
