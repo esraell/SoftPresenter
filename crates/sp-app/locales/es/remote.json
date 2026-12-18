@@ -5,7 +5,7 @@
   "remote.presentation.made_in": "Se creó la presentación {title} en la biblioteca {library}.",
   "remote.presentation.already_named": "Ya había una presentación llamada {title}. Indica su número (sp presentations) para distinguirlas.",
   "remote.presentation.delete_confirm": "No se puede deshacer la eliminación de {title} (una presentación creada en SoftPresenter va a la papelera). Añade --yes para eliminarla.",
-  "_note": "Español de España; see topbar.json. Settings › Remote Control and what Remote Control says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item); the phone's page has its own tables for its own words. lang-tables.js has no rows for it. remote.day.format is a chrono date format (%-d day, %-m month, %Y year), not words.",
+  "_note": "Español de España; see topbar.json. Settings › Remote Control and what Remote Control says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item); the phone's page has its own tables for its own words. lang-tables.js has no rows for it. remote.day.format is a strftime date format (%-d day, %-m month, %Y year), not words.",
   "remote.ago.now": "ahora mismo",
   "remote.ago.minutes": "hace {n} min",
   "remote.ago.hours": "hace {n} h",
@@ -104,6 +104,10 @@
   "remote.error.unknown": "Mensaje desconocido: envía hello, command o preview.",
   "remote.refused.too_many": "Demasiados comandos a la vez; ve más despacio.",
   "remote.refused.args": "Los args de un comando son una lista de palabras.",
+  "remote.refused.expect": "El expect de un comando necesita una versión y una lista de hasta 16 nombres de partes de 32 bytes como máximo cada uno.",
+  "remote.refused.buttons_expect": "Un dispositivo emparejado para llevar el culto no puede usar expect.",
+  "remote.refused.moved": "Eso ha cambiado desde la última vez que se mostró en esta página. Vuelve a mirar e inténtalo de nuevo.",
+  "remote.refused.unknown_part": "Esta página ha pedido una parte que SoftPresenter no tiene: {part}.",
   "remote.refused.busy": "El control remoto está ocupado con los comandos de otras páginas; inténtalo de nuevo en un momento.",
   "remote.refused.waiting": "Aún está ocupado con los comandos anteriores; inténtalo de nuevo.",
   "remote.refused.late": "SoftPresenter no respondió a tiempo.",
@@ -160,6 +164,8 @@
   "remote.at_computer.export": "Exportar un paquete de canciones se hace en el ordenador, no desde la página remota.",
   "remote.at_computer.media": "Añadir imágenes y vídeos se hace en el ordenador, no desde la página remota.",
   "remote.at_computer.samples": "Los fondos de muestra se añaden en el ordenador, no desde la página remota.",
+  "remote.at_computer.backdrop": "Cambiar el telón de fondo se hace en el ordenador, no desde la página remota.",
+  "remote.at_computer.prop_design": "Cambiar el diseño de los elementos se hace en el ordenador, no desde la página remota.",
   "remote.at_computer.mirror": "Dejar que un teléfono, iPad o Mac muestre su pantalla se decide en el ordenador, no desde la página remota.",
   "remote.at_computer.reports": "Los informes anónimos se activan o desactivan en el ordenador, no desde la página remota.",
   "remote.at_computer.language": "El idioma de la aplicación se elige en el ordenador, no desde la página remota.",
@@ -176,5 +182,6 @@
   "remote.device.main": "(computadora principal)",
   "remote.pair.main": "Manejará las pantallas de esta sala, y nada más.",
   "remote.pair.main_open": ["La conexión está abierta durante {n} minuto: en la computadora principal, escribe el código {code} y la comprobación de clave {check}.", "La conexión está abierta durante {n} minutos: en la computadora principal, escribe el código {code} y la comprobación de clave {check}."],
-  "remote.refused.main": "La computadora principal conectada a esta sala maneja sus pantallas por su propio enlace; no envía comandos."
+  "remote.refused.main": "La computadora principal conectada a esta sala maneja sus pantallas por su propio enlace; no envía comandos.",
+  "remote.refused.undo_editing": "Se está editando una canción en el ordenador. Deshaz el cambio allí o cuando se cierre la vista de edición."
 }

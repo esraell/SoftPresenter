@@ -619,16 +619,27 @@ reply:
 
     {"type": "reply", "id": 7, "reply": {"ok": true, "text": "On screen: River Song, slide 1 of 6 (Verse 1).", "data": …}}
 
-`reply` is the reply `sp --json` gets, byte for byte, but for two things: any absolute path in it
+`reply` usually follows the form of `sp --json`. Any absolute path in it
 (a picture's file, a folder) is cut to its file name, so the computer's folders and the user's
-name in them stay on the computer (the state is sent the same way); and its words are in the
-app's language where the app has them in it, where `sp` always gets English
-([below](#the-apps-language)). It is carried out on the
+name in them stay on the computer (the state is sent the same way). The words available in the
+app's language follow that language ([below](#the-apps-language)). Commands are carried out on the
 app's main thread by the same handler as `sp` and the window's own buttons. `ok: false` is a **refusal**; `text` is the
 app's own words for why (show it as the cue chip), such as "River Song has 6 slides; there is no
 slide 9.". Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
 seconds ("SoftPresenter did not answer in time." otherwise).
+
+`["undo"]` and `["redo"]` use the same history as the computer. A successful reply says what
+happened and who made the original change. For example:
+
+    {"type": "reply", "id": 8, "reply": {"ok": true, "text": "Undid a change to Amazing Grace, made from Safari on an iPad.", "data": {"song": "Amazing Grace", "number": 4, "by": "from Safari on an iPad"}}}
+
+`data.by` is the same wording as in the `undo` part. A page or a program paired with editing
+allowed gets `ok: false` while a song is open in the computer's Edit view. The app leaves the
+history alone and says "A song is being edited at the computer; Undo there, or once the Edit view
+is closed." The command line still uses the Edit view's own Undo and Redo there. Changes to the
+backdrop or a prop's design, adding the sample backgrounds, and file imports can only be undone
+or redone at the computer. A page's refusal leaves that step next in the shared history.
 
 Refused before they reach the app, with words saying so (read as the app would read them:
 `song --library NAME import FILE` is an import):
@@ -665,10 +676,87 @@ And to keep the app responsive: every message a page sends counts, whatever it i
 second (forty in a burst) from one page, past which a command is refused with its id and
 anything else is not answered; at most four commands from a page waiting for the app at once;
 forty commands a second (eighty in a burst) from every page together; a device connects at most
-twelve pages a minute (ten at once).
+twelve pages a minute (ten at once). Each page may send up to ten commands with `expect` in
+any one-second period. Further commands with `expect` get the usual “Too many commands at once;
+slow down.” reply.
 
 A message the server can't read gets `{"type": "error", "text": "…"}` (in the app's language:
 `"Eso no es JSON."`).
+
+### Commands that ask before making a change
+
+For a command that needs confirmation, a page or program with the Control role gets an
+`ask` reply in the app's language. Nothing changes. The text and the question are the same.
+Show `question` with a Cancel button and a button labelled `yes` from the reply.
+
+    {"type":"command","id":8,"args":["theme","delete","Evening"]}
+    {"type":"reply","id":8,"reply":{"ok":false,"text":"Delete the theme \"Evening\"? This can’t be undone.","data":{"ask":{"question":"Delete the theme \"Evening\"? This can’t be undone.","yes":"Delete","token":"example-token"}}}}
+
+When the person confirms, send the same command with a new id and the value of `data.ask.token`
+as the top-level `ask` field, beside `expect` if there was one:
+
+    {"type":"command","id":9,"args":["theme","delete","Evening"],"ask":"example-token"}
+
+The token belongs to the device that got the question, the command's words, and the item those
+words named. A token is valid for less than two minutes and is spent when the app handles a
+command carrying it, including when the command is refused. The app keeps up to 64 tokens per
+device, dropping the oldest first. If the token is missing or fails to match, the app sends a
+fresh question and token. Show that question again before retrying. A page may include an
+optional `--yes` in the command's words. The app ignores that flag when matching the token.
+The app checks policy and `expect` on every request.
+
+These commands ask from a Control page today:
+
+| Command | Where the window asks | `sp` needs `--yes` |
+|---|---|---|
+| `song delete SONG` | Delete Song from Library in the song menu. A song made in SoftPresenter goes to the Trash | Yes |
+| `media delete ITEM` | Delete in the media bin | Yes |
+| `media-playlist delete NAME` | The media playlist menu deletes immediately | Yes |
+| `screen delete SCREEN` | Settings › Screens, the minus button | Yes |
+| `theme delete THEME` | Delete in Themes | Yes |
+| `bible remove NAME` | Remove in the Bibles window acts immediately | Yes |
+| `song reload SONG --now` | Reload under a song changed outside SoftPresenter, or in Notices | No |
+| `song keep SONG` | Keep mine under a song changed outside SoftPresenter, or in Notices | No |
+
+The asks for `catalog remove`, `songbook remove`, and `voxlive`, `canva` and
+`timelychurch disconnect` will apply once their commands open to pages. Today those commands
+are done at the computer.
+
+### Commands that say what they relied on
+
+Pages and programs with the Control role may add `expect` to a command.
+
+    {"type": "command", "id": 7, "args": ["playlist", "rename", "Sunday", "to", "Morning Service"],
+     "expect": {"version": 41, "epoch": "snapshot-epoch", "parts": ["playlist"]}}
+
+Use the epoch from the snapshot and the version the page had applied when it showed the
+state the operator acted on. The version is an unsigned 64-bit integer. Name the [state parts](#the-state-part-by-part) the command
+relies on, up to 16 names of at most 32 bytes each.
+
+| Command | Parts to name |
+|---|---|
+| Rename the playlist in front or edit its items | `playlist` |
+| Rename another playlist, reorder playlists or choose one by number | `playlists` |
+| Step from the slide on screen or from an item in the playlist in front | `live` for the slide on screen, `playlist` for the playlist item |
+| Edit a song from the library or add it to the playlist in front | `library`, plus `playlist` for the add |
+| Move or remove a picture or video from the bin | `bin` |
+| Change a timer, message, prop, macro or screen | `timers`, `messages`, `props`, `macros` or `screens`, respectively |
+
+SoftPresenter publishes the current state on the app's main thread before checking the named
+parts, so changes at the computer count even if they were still waiting to be sent. Changes
+to other parts leave the command free to run. Keep sending any command-specific revisions
+such as `--rev` where the command calls for them.
+
+If a named part changed after that version, the reply has `ok: false`, the text “That changed
+since this page last showed it. Look again, then try.” and `data` such as
+`{"moved": ["playlist"]}` naming the parts that changed. A version ahead of the app gets the
+same refusal with all the named parts in `moved`, as does a missing or different epoch.
+Show the refreshed state before the operator tries again.
+
+An unknown part gets `ok: false` and “This page asked about a part SoftPresenter doesn't have:
+{part}.” with the part's name. A malformed `expect` is refused with the command's id before the
+app sees it. The Buttons role is refused if it sends `expect`. Omit the field for the usual
+command behaviour. Refusal text follows the app's language.
 
 ### The live preview
 
@@ -720,6 +808,20 @@ the setting on Automatic, the computer's (English when the computer's isn't one 
 `auto`. `group_from` is how many figures a whole number needs before it is grouped (Spanish writes
 1234 but 13.613; English 1,234). It is sent again, in the same change as every part whose words
 change with it, whenever the language changes ([above](#changes-and-versions)).
+
+**`undo`** — the next step in each direction in the app's shared history, and whether a song is
+open in the Edit view at the computer:
+
+    {"undo": {"undo": {"can": true, "what": "a change to Amazing Grace", "by": "from Safari on an iPad"},
+              "redo": {"can": false, "what": null, "by": null}, "editing": false}}
+
+`can` says whether there is a step in that direction. With no step, `what` and `by` are both
+`null`. Otherwise they describe the original change and who made it, in the app's language.
+The device name is kept as it was when the change was made, so it is still there after the device
+disconnects or is forgotten. `editing` is true for a song in the Edit view. A prop or stage layout
+there leaves it false. While it is true, both commands are refused from a page. A step with
+`"at_computer": true` is available only at the computer. Dim that direction's key on the page
+even when its `can` is true.
 
 **`live`** — what is on screen, and the switches beside it: `sp status --json`'s `data` less what
 ticks (`timers`, `audio`, `token`), plus:
@@ -844,7 +946,7 @@ message used by the typing field and `message show --text` and `false` for saved
 "audience_on", "stage_on", "identify"}`. `doing` is the screen's status in words.
 
 **`notices`** — the list under the app's status button, as the app keeps it (`notices.rs`):
-`[{"id", "kind": "info|trouble|ask", "text", "time" (seconds since 1970), "seen", "actions":
+`[{"id", "kind": "info|trouble|ask|keychain-denied", "text", "time" (seconds since 1970), "seen", "actions":
 [{"id", "label"}]}]`, questions first, then newest first. `text` and each action's `label` are
 the window's own words, in the language the app spoke when it said them (a notice said in
 Spanish stays in Spanish, in the window too, after a switch to English). A page's own button mirrors it with
@@ -855,6 +957,11 @@ of its own actions (`outside:reload`, `outside:keep`; any other is refused), `["
 passwords or pairing codes tried several times in the hour) are the page's to read but not to dismiss: from a
 page, `seen` leaves them unseen and `clear` keeps them until the operator has seen them in the
 app (closing the list there marks them seen).
+
+A `keychain-denied` entry is an amber warning in the app. Its `names` array lists the affected
+sign-ins in order: `VoxLive`, `TimelyChurch`, `Canva Sync`. The entry keeps its id and time as
+the list changes and disappears when the last sign-in is read. Try Again is available at the
+computer, where macOS asks for permission.
 
 **`versions`** — `{"versions": [{"id", "name"}], "on": {"id", "keep", "waiting"}}`.
 
@@ -905,12 +1012,14 @@ itself in that language, as the window says it:
   only the command line words (most usage lines, "No item called …") are still in English;
   show `text` whatever language it is in;
 - `{"type": "error"}` texts;
-- the notices and their answers' labels (as the window said them);
+- confirmation questions and their button labels in `data.ask`, and the notices and their
+  answers' labels (as the window says them);
+- the `undo` part's `what` and `by`, and Undo and Redo replies;
 - a playlist item's `text`, in the `playlist` part and in `["playlist", NAME]` replies.
 
 What stays as it is: names and words the church typed (songs, slides, playlists, headers),
-words for the page to read (`kind`, `media_type`, `test_pattern`, `tone`, ids), and an
-`ok: true` reply's `text`, which is as the command made it. `sp` and the log are always in
+words for the page to read (`kind`, `media_type`, `test_pattern`, `tone`, ids), and the
+other `ok: true` replies' `text`, which is as the command made it. `sp` and the log are always in
 English. A page can't change the app's language: `["settings", "set", "language=…"]` is refused.
 
 ## Times
@@ -1134,13 +1243,8 @@ from the request), answered with a job number; progress and the result come as n
 same importer, with the same limits, as a file dropped on the window (Bible files as the Bible
 importer reads untrusted files).
 
-**8. Undo for everything the page changes.** Every edit a page makes goes through the app's own
-Undo, app-wide (`["undo"]`, `["redo"]`, with what was undone in the reply): playlist items,
-songs and slides, renames, screens, settings, macro steps, and lastly the Edit page's objects.
-An `undo` part gives `{"can": true, "what": "…"}` and the same for redo.
-
-**9. Reliability, further.** A command may carry `"expect": VERSION`: refused if the state moved
-on since (for edits more than for Next).
+**8. Extend Undo.** Add history steps for renames, screens, settings, macro steps, and the Edit
+page's objects.
 
 **10. Roles.** A `view` role (state, pictures and the preview; only commands that read), signed
 in with a second password. Each device already keeps its role (`sp remote --json`'s

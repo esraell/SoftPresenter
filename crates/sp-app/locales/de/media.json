@@ -5,6 +5,7 @@
   "media.add": "Bilder oder Videos hinzufügen",
   "media.ndi.item": "NDI-Quelle",
   "media.ndi.not_installed": "NDI ist auf diesem Computer nicht installiert",
+  "media.ndi.getting_ready": "NDI wird vorbereitet…",
   "media.ndi.unavailable": "NDI kann auf diesem Computer nicht verwendet werden",
   "media.ndi.missing": "Im Netzwerk nicht gefunden",
   "media.capture.missing": "Nicht mit diesem Computer verbunden",

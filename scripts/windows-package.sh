@@ -117,9 +117,10 @@ To start
 
 "Windows protected your PC"
 ---------------------------
-SoftPresenter isn't signed yet, so the first time Windows may show a blue box saying
-"Windows protected your PC". Click "More info", then "Run anyway". Windows asks only once
-for each copy of the program.
+SoftPresenter's own builds are signed, so Windows names their publisher when it asks
+whether to run the program. A new program can still get a blue box saying "Windows
+protected your PC" the first time: click "More info", then "Run anyway". Windows asks
+only once for each copy. A copy built from source isn't signed, and gets that box.
 
 NDI (sending slides to other computers on the network)
 ------------------------------------------------------
@@ -180,13 +181,22 @@ for pair in "ffmpeg.exe=$ffmpeg_sha" "ffprobe.exe=$ffprobe_sha"; do
     have=$(shasum -a 256 "$folder/$file" | cut -d' ' -f1)
     if [ -n "${pair#*=}" ] && [ "$have" = "${pair#*=}" ]; then
         echo "$file: the app's own FFmpeg (SHA-256 $have)"
-    elif [ "${SP_FFMPEG_LOCAL:-}" = 1 ]; then
+    elif [ "${SP_FFMPEG_LOCAL:-}" = 1 ] && [ -z "${SOFTPRESENTER_RELEASE_VERSION:-}" ]; then
         echo "warning: $file was built here (SP_FFMPEG_LOCAL=1), with SHA-256 $have, not the app's own (${pair#*=}). SoftPresenter won't use it: at its first start on each computer it downloads its own (23 MB, over the internet)." >&2
     else
+        # (A release's updater refuses an FFmpeg that is neither the app's own nor signed.)
         echo "error: $file in the package has SHA-256 $have; the app expects ${pair#*=} ($src)" >&2
         exit 1
     fi
 done
+
+# Every file against the rules the app's updater applies to a new version before it puts it in
+# (crates/sp-app/src/updates/install/rules.rs, compiled into the check from there), and the
+# program must say the version it was built as (its version resource, crates/sp-app/build.rs),
+# which the updater reads: a package installed copies would refuse stops here.
+want=${SOFTPRESENTER_DEV_VERSION:-$version}
+rustc --edition 2024 -O --crate-name windows_package_check scripts/windows-package-check.rs -o "$root/windows-package-check"
+"$root/windows-package-check" "$folder" "$want"
 
 (cd "$root" && zip -qr -X SoftPresenter-Windows.zip SoftPresenter-Windows)
 echo "built $root/SoftPresenter-Windows.zip: $(du -h "$root/SoftPresenter-Windows.zip" | cut -f1)"

@@ -10,6 +10,12 @@ mod windows;
 #[cfg(windows)]
 pub use windows::network::network_interfaces;
 
+/// Moves the file or folder at `path` (whole: its folder resolved) to the Recycle Bin, through
+/// the Shell's own recycling, which never erases instead: an item the Bin can't take stays where
+/// it is and the error says why. Windows only.
+#[cfg(windows)]
+pub use windows::to_recycle_bin;
+
 /// The app is a window program on Windows (no console opens beside it), so a command typed in
 /// a console (`SoftPresenter.exe song list`) has nowhere to print. This joins the console it
 /// was typed in, for whichever of the standard input, output and error is not already a pipe
@@ -252,6 +258,35 @@ pub fn user_texts(key: &str, name: &str) -> Vec<String> {
     {
         let _ = (key, name);
         Vec::new()
+    }
+}
+
+/// Sets a text value (`REG_SZ`) in a key that is already there under the signed-in user's own part
+/// of the registry, such as the version Installed apps shows for a program the user installed; a
+/// key that isn't there is not made. On other systems it does nothing.
+pub fn set_user_text(key: &str, name: &str, value: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::set_user_text(key, name, value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name, value);
+        Ok(())
+    }
+}
+
+/// Sets a number value (`REG_DWORD`) in a key that is already there under the signed-in user's own
+/// part of the registry; a key that isn't there is not made. On other systems it does nothing.
+pub fn set_user_number(key: &str, name: &str, value: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::set_user_number(key, name, value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, name, value);
+        Ok(())
     }
 }
 
@@ -626,6 +661,81 @@ pub fn system_time_of(filetime: u64) -> Option<std::time::SystemTime> {
     let since_1970 = filetime.checked_sub(FROM_1601_TO_1970)?;
     let since = std::time::Duration::new(since_1970 / 10_000_000, (since_1970 % 10_000_000) as u32 * 100);
     std::time::UNIX_EPOCH.checked_add(since)
+}
+
+/// Waits up to `timeout_ms` for the process with this number to end: true once it has (or if it
+/// is already gone), false if it still runs when the time is up. Only Windows asks (the app's
+/// updater, waiting for the app to quit); elsewhere it answers at once that it has ended.
+pub fn wait_for_process(pid: u32, timeout_ms: u32) -> bool {
+    #[cfg(windows)]
+    {
+        windows::wait_for_process(pid, timeout_ms)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, timeout_ms);
+        true
+    }
+}
+
+/// Whose an Authenticode signature Windows checked and trusts is, read from that same check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Signer {
+    /// The signing certificate's name as Windows shows it ("Esrael Natekin").
+    pub name: String,
+    /// The extended key usages the signing certificate names (OIDs, "1.3.6.1.5.5.7.3.3").
+    pub usages: Vec<String>,
+    /// The chain Windows built and trusted, each certificate's DER encoding: the signing
+    /// certificate first, the root last.
+    pub chain: Vec<Vec<u8>>,
+}
+
+/// Who signed the program or library at `path`, when it carries an Authenticode signature that
+/// Windows checks and trusts (WinVerifyTrust, with every certificate but the root checked for
+/// revocation, from Windows's cache when it is up to date and else from Microsoft's lists):
+/// the signing certificate's name, key usages and chain, read from the same checked state, so
+/// they are the ones whose signature was checked. Any other answer (no signature, a broken or
+/// untrusted one, a revoked certificate, revocation that couldn't be checked, a file that can't
+/// be read) is an error saying which. Only Windows checks; elsewhere it is always an error.
+pub fn authenticode(path: &std::path::Path) -> Result<Signer, String> {
+    #[cfg(windows)]
+    {
+        windows::trust::authenticode(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("only Windows checks Authenticode signatures".to_owned())
+    }
+}
+
+/// A Windows program's own version, as its version resource gives it (ProductVersion);
+/// `None` when it has none, or elsewhere than on Windows.
+pub fn product_version(path: &std::path::Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::trust::product_version(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// From now on, a library this process loads by name alone is looked for only in Windows's own
+/// System32 folder, never beside the program or on the PATH (SetDefaultDllDirectories): the
+/// app's updater asks it first thing, since it runs from a folder of downloads. Whether Windows
+/// took it. Elsewhere it does nothing.
+pub fn load_libraries_from_system_only() -> bool {
+    #[cfg(windows)]
+    {
+        windows::load_libraries_from_system_only()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
 }
 
 #[cfg(test)]

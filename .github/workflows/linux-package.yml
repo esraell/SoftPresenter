@@ -1,9 +1,15 @@
 name: Linux package
 
 # The .deb for a release: built with scripts/linux-deb.sh on Ubuntu 22.04, the oldest system it
-# is for; checked with lintian; installed with apt; tried as a quiet test copy on a virtual
-# display (scripts/linux-deb-check.sh); removed with apt, checking nothing of it is left; and
-# kept as the run's artifact. It publishes nothing itself.
+# is for; checked with lintian; put in an apt repository with a key made for the run, which apt
+# must take (scripts/apt-repo-test.sh); installed with apt; tried as a quiet test copy on a
+# virtual display (scripts/linux-deb-check.sh); removed with apt, checking that apt's source for
+# the repository goes with it and nothing of it is left; and kept as the run's artifact. It
+# publishes nothing itself.
+#
+# The package adds apt's source for SoftPresenter's repository (scripts/linux-deb-apt.sh). The
+# build doesn't need that repository; that it is live before a release goes out is a release
+# step (AGENTS.md, Releases).
 #
 # Each run makes two: amd64 (PCs) and arm64 (a Raspberry Pi with a 64-bit system, for
 # SoftPresenter Room), each on a machine of its own kind. The release takes only the amd64 one
@@ -84,7 +90,8 @@ jobs:
           app=${version:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
           echo "APP_VERSION=$app" >>"$GITHUB_ENV"
           echo "Building SoftPresenter $app"
-      # To build: a C compiler, nasm (FFmpeg's assembly), zlib and bzip2 (FFmpeg), the
+      # To build: a C compiler, nasm (FFmpeg's assembly), zlib and bzip2 (FFmpeg), libva and
+      # libdrm (FFmpeg's VA-API decoder; NVIDIA's headers are fetched by build-ffmpeg.sh), the
       # libraries the app is built against (sound, fonts, the window system's headers), and
       # the packaging tools; to check: lintian, AppStream's and the menu entry's validators,
       # and a virtual X display for the installed app.
@@ -92,7 +99,7 @@ jobs:
         run: >-
           sudo apt-get update &&
           sudo apt-get install -y --no-install-recommends
-          build-essential pkg-config nasm zlib1g-dev libbz2-dev
+          build-essential pkg-config nasm zlib1g-dev libbz2-dev libva-dev libdrm-dev
           libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-dev
           libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwebkit2gtk-4.1-dev
           dpkg-dev librsvg2-bin lintian appstream desktop-file-utils
@@ -120,6 +127,11 @@ jobs:
           dpkg-deb -x "$deb" target/linux-deb/unpacked
           desktop-file-validate target/linux-deb/unpacked/usr/share/applications/softpresenter.desktop
           appstreamcli validate --no-net target/linux-deb/unpacked/usr/share/metainfo/com.softpresenter.app.metainfo.xml
+      # scripts/apt-repo.sh builds the real repository on the Mac that holds its key; here it
+      # builds one of this package with a key made for the run, and apt takes it, refusing it
+      # changed or under another key.
+      - name: An apt repository of the package
+        run: scripts/apt-repo-test.sh "$DEB"
       # As a person installs it: apt fetches what it depends on, and what it recommends (Mesa's
       # Vulkan drivers, which the app draws with on this machine, in software).
       - name: Install it with apt
@@ -131,8 +143,14 @@ jobs:
         run: >-
           xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"
           scripts/linux-deb-check.sh "$APP_VERSION"
+      # Removed (not purged) first: apt's source and the repository's key go with it, or every
+      # apt update after would fail. Then purged.
       - name: Remove it with apt, and nothing of it is left
         run: |
+          sudo apt-get remove -y softpresenter
+          for path in /etc/apt/sources.list.d/softpresenter.sources /usr/share/keyrings/softpresenter.gpg; do
+            if [ -e "$path" ]; then echo "::error::$path is left after apt-get remove"; exit 1; fi
+          done
           sudo apt-get purge -y softpresenter
           if dpkg-query -W -f='${Status}\n' softpresenter 2>/dev/null | grep -q installed; then
             echo "::error::softpresenter is still installed"; exit 1

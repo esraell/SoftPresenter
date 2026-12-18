@@ -1,7 +1,7 @@
 //! Where the app keeps keys and tokens: the one store for anything that must never sit in a
 //! plain file or the log (VoxLive's API key, Canva Sync's sign-in, a device token).
 //!
-//! - **A Mac:** the Keychain, one generic password for each service and account.
+//! - **A Mac:** the Keychain, with a separate account for sign-ins kept by signed builds.
 //! - **Windows:** the signed-in user's Credential Manager (through `sp_winapi`), which Windows
 //!   encrypts with the user's sign-in. One entry holds 2,560 bytes, so a longer secret is laid
 //!   over several entries (`split`).
@@ -27,11 +27,17 @@ use crate::i18n::{t, tf};
 const LONGEST: usize = 32 * 1024;
 
 /// What is kept under `service` and `account`, or `None` when nothing is, saying why it couldn't
-/// be read in a way the caller can tell apart: whether there is no store here at all, the person
-/// turned the system's question down (the Keychain's Deny), so a caller doesn't ask again by
-/// itself, or the store didn't give it.
-pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
-    Store::for_app().read(service, account)
+/// be read. The caller can distinguish a missing store, a Keychain read that needs the person's
+/// permission, and another read failure.
+pub fn read(service: &str, account: &str, access: Access) -> Result<Option<String>, Unread> {
+    Store::for_app().read_with_access(service, account, access)
+}
+
+/// Whether a person asked for this Keychain operation in the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Silent,
+    UserRequested,
 }
 
 /// Why what is kept couldn't be read. Each holds a sentence.
@@ -41,8 +47,7 @@ pub enum Unread {
     /// Secret Service).
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     NoStore(String),
-    /// The person turned the system's question down: on a Mac, Deny or Cancel when macOS asked
-    /// whether SoftPresenter may use the item. Only a Mac tells this apart from [`Unread::Failed`].
+    /// The Mac needs permission or an unlock, or the person turned the question down.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Denied(String),
     /// The store didn't give it: the keyring stayed locked, the store failed, or it is damaged.
@@ -57,7 +62,7 @@ impl Unread {
         }
     }
 
-    /// Whether the person turned the system's question down ([`Unread::Denied`]).
+    /// Whether a Keychain read needs the person's permission ([`Unread::Denied`]).
     pub fn denied(&self) -> bool {
         matches!(self, Unread::Denied(_))
     }
@@ -72,6 +77,12 @@ pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
 /// Forgets what is kept under `service` and `account`; nothing kept there is no error.
 pub fn delete(service: &str, account: &str) -> Result<(), String> {
     Store::for_app().delete(service, account)
+}
+
+/// Forgets a token on a worker that can wait for an open Keychain question.
+#[cfg(not(test))]
+pub fn delete_waiting(service: &str, account: &str) -> Result<(), String> {
+    Store::for_app().delete_with_wait(service, account, true)
 }
 
 /// A place secrets are kept.
@@ -101,8 +112,15 @@ impl Store {
     /// What is kept under `service` and `account`, as `get` says, with why it couldn't be read
     /// told apart ([`Unread`]).
     pub fn read(&self, service: &str, account: &str) -> Result<Option<String>, Unread> {
+        self.read_with_access(service, account, Access::Silent)
+    }
+
+    pub fn read_with_access(&self, service: &str, account: &str, _access: Access) -> Result<Option<String>, Unread> {
         named(service, account).map_err(Unread::Failed)?;
         match self {
+            #[cfg(target_os = "macos")]
+            Store::System => system::read(service, account, _access),
+            #[cfg(not(target_os = "macos"))]
             Store::System => system::read(service, account),
             Store::TestCopy(folder) => test_copy::get(folder, service, account).map_err(Unread::Failed),
         }
@@ -110,6 +128,10 @@ impl Store {
 
     /// Keeps `secret` under `service` and `account`, in place of what was there.
     pub fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
+        self.set_with_access(service, account, secret, Access::UserRequested)
+    }
+
+    pub fn set_with_access(&self, service: &str, account: &str, secret: &str, _access: Access) -> Result<(), String> {
         named(service, account)?;
         if secret.is_empty() || secret.contains('\0') || secret.len() > LONGEST {
             return Err(
@@ -117,6 +139,9 @@ impl Store {
             );
         }
         match self {
+            #[cfg(target_os = "macos")]
+            Store::System => system::set(service, account, secret, _access),
+            #[cfg(not(target_os = "macos"))]
             Store::System => system::set(service, account, secret),
             Store::TestCopy(folder) => test_copy::set(folder, service, account, secret),
         }
@@ -124,8 +149,15 @@ impl Store {
 
     /// Forgets what is kept under `service` and `account`; nothing kept there is no error.
     pub fn delete(&self, service: &str, account: &str) -> Result<(), String> {
+        self.delete_with_wait(service, account, false)
+    }
+
+    fn delete_with_wait(&self, service: &str, account: &str, _wait: bool) -> Result<(), String> {
         named(service, account)?;
         match self {
+            #[cfg(target_os = "macos")]
+            Store::System => system::delete(service, account, _wait),
+            #[cfg(not(target_os = "macos"))]
             Store::System => system::delete(service, account),
             Store::TestCopy(folder) => test_copy::delete(folder, service, account),
         }
@@ -234,55 +266,13 @@ mod test_copy {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+mod keychain;
+
 /// The Mac's Keychain: a generic password for each service and account.
 #[cfg(target_os = "macos")]
-mod system {
-    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
-
-    use super::*;
-
-    /// The Keychain's answer when there is no such item (`errSecItemNotFound`).
-    const NOT_FOUND: i32 = -25300;
-    /// Its answers when the person turned its question down: Cancel (`errSecUserCanceled`) and
-    /// Deny (`errSecAuthFailed`).
-    const TURNED_DOWN: [i32; 2] = [-128, -25293];
-
-    pub fn read(service: &str, account: &str) -> Result<Option<String>, Unread> {
-        match get_generic_password(service, account) {
-            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| Unread::Failed(damaged())),
-            Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => {
-                let words = tf(
-                    "integrations.kept.mac.unreadable",
-                    "The Keychain could not be read: {error}",
-                    &[("error", &e.to_string())],
-                );
-                Err(if TURNED_DOWN.contains(&e.code()) { Unread::Denied(words) } else { Unread::Failed(words) })
-            }
-        }
-    }
-
-    pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
-        set_generic_password(service, account, secret.as_bytes()).map_err(|e| {
-            tf(
-                "integrations.kept.mac.not_kept",
-                "It could not be kept in the Keychain: {error}",
-                &[("error", &e.to_string())],
-            )
-        })
-    }
-
-    pub fn delete(service: &str, account: &str) -> Result<(), String> {
-        match delete_generic_password(service, account) {
-            Err(e) if e.code() != NOT_FOUND => Err(tf(
-                "integrations.kept.mac.not_removed",
-                "It could not be removed from the Keychain: {error}",
-                &[("error", &e.to_string())],
-            )),
-            _ => Ok(()),
-        }
-    }
-}
+#[path = "secrets/mac.rs"]
+mod system;
 
 /// Windows' Credential Manager, for the signed-in user.
 #[cfg(windows)]

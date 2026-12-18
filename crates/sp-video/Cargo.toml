@@ -14,8 +14,8 @@ serde_json.workspace = true
 # Gives the sound card's thread its turn ahead of the painting (`sound::ahead_of_the_rest`):
 # rustix is in Cargo.lock already (no new crate), and its call is a safe one.
 rustix = { version = "1", features = ["process", "thread"] }
-gtk = "0.18"
-webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
+gtk = "0.19"
+webkit2gtk = { version = "3.1", features = ["v2_40"] }
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
@@ -73,8 +73,8 @@ sp-render.workspace = true
 url = "2"
 # The web block's check (examples/web_probe.rs) serves its outside site over TLS with a
 # certificate made for the run: the rustls and rcgen the app already has.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The web engine's check (examples/web_check.rs) runs outside the app, so it starts AppKit itself.

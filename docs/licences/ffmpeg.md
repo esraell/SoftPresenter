@@ -110,19 +110,35 @@ fetches the zip instead of copying).
 `/usr/bin`, so a distribution's own FFmpeg, often a GPL build, is never the one used). The licence
 and the note of the source are in `/usr/share/doc/softpresenter`: the machine-readable
 `copyright` file (which names `/usr/share/common-licenses/LGPL-2.1`, Debian's copy of the
-licence), `FFmpeg-LICENSE.md` and `FFmpeg-SOURCE.txt` (the exact source, checksum and
-configuration).
+licence), `FFmpeg-LICENSE.md`, `FFmpeg-SOURCE.txt` (the exact source, checksum and
+configuration) and `nv-codec-headers.txt` (below).
 
 - **LGPL 2.1 or later,** as on the Mac: no `--enable-gpl`, `--enable-version3` or
   `--enable-nonfree`, `--disable-autodetect`, and the script refuses a build that says otherwise.
-- **Needs nothing but what every Linux has:** FFmpeg's own libraries are built into the two
-  programs; they need only the C library, zlib and bzip2, from the system. The script refuses a
-  build that needs anything else, and the package's script one that needs a newer C library than
-  Ubuntu 22.04's.
-- **With its x86 assembly** (`--enable-x86asm`; the script refuses to build without nasm), and
-  position-independent with read-only relocations, as Debian builds its own.
-- **No hardware decoding:** SoftPresenter asks for none on Linux; FFmpeg decodes on the
-  processor.
+- **Hardware decoders, on a PC (amd64):** VA-API for Intel and AMD graphics, and NVIDIA's NVDEC,
+  for H.264, HEVC, VP9, AV1 and the other codecs FFmpeg has them for. Neither needs
+  `--enable-nonfree`: FFmpeg's only non-free hardware options are `cuda-nvcc` and `cuda-sdk`, and
+  both stay off.
+  - **VA-API** links the system's libva, libva-drm and libdrm (MIT licence). They aren't in the
+    package; it depends on Debian's and Ubuntu's `libva2`, `libva-drm2` and `libdrm2`. No test
+    machine has Intel or AMD graphics on Linux, so VA-API hasn't decoded a video yet.
+  - **NVDEC** is built with NVIDIA's codec headers as FFmpeg publishes them (nv-codec-headers
+    12.1.14.1, MIT licence), downloaded and checked against their SHA-256 as FFmpeg's source is.
+    Their loader is compiled into the programs, so their notices go with them, in
+    `nv-codec-headers.txt`. As it runs, FFmpeg opens NVIDIA's own libraries (`libcuda.so.1`,
+    `libnvcuvid.so.1`) where NVIDIA's driver is installed. Nothing of NVIDIA's driver is in the
+    package, and the package doesn't depend on it. The headers' README asks for driver 530.41 or
+    newer. NVDEC has decoded with driver 595 on an RTX 2080 Ti; older drivers haven't been tried.
+  - **The app doesn't ask for either yet:** on Linux it still decodes on the processor.
+- **Needs only what every Linux has, and VA-API's libraries:** FFmpeg's own libraries are built
+  into the two programs. From the system they need only the C library, zlib, bzip2, libva,
+  libva-drm and libdrm. The script refuses a build that needs anything else, or that lacks the
+  VA-API libraries or any of `cuda`, `vaapi` and `drm` in `ffmpeg -hwaccels`. The package's
+  script refuses one that needs a newer C library than Ubuntu 22.04's.
+- **With its x86 assembly** (`--enable-x86asm`; on a PC the script refuses to build without
+  nasm), and position-independent with read-only relocations, as Debian builds its own.
+- **On other processors** (arm64): no x86 assembly and no hardware decoders, so the programs
+  need only the C library, zlib and bzip2.
 
 ## Rules
 

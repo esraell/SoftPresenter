@@ -74,6 +74,7 @@ mod media_row;
 mod menubar;
 mod messages;
 mod mirror;
+mod move_app;
 mod ndi_download;
 mod ndi_in;
 mod ndi_network;
@@ -128,6 +129,7 @@ mod thumbs;
 mod tidy_cli;
 mod timelychurch;
 mod timers;
+mod trash;
 mod type_on_slide;
 mod updates;
 mod versions;
@@ -135,7 +137,9 @@ mod video_inputs;
 mod video_wait;
 mod voxlive;
 mod web_notices;
+mod went_back;
 mod whats_new;
+mod when;
 mod whole_file;
 mod window_plan;
 mod writer;
@@ -794,16 +798,40 @@ fn do_state_action(state: &mut home::HomeState, action: &sp_model::ShowAction, n
     }
 }
 
+/// Who made a history step. A page's name is kept even after its device is forgotten.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum By {
+    #[default]
+    Computer,
+    CommandLine,
+    Assistant,
+    Page(String),
+}
+
+impl By {
+    pub(crate) fn words(&self) -> String {
+        use crate::i18n::{t, tf};
+
+        match self {
+            Self::Computer => t("notices.undo.by.computer", "at the computer").to_owned(),
+            Self::CommandLine => t("notices.undo.by.command_line", "from the command line").to_owned(),
+            Self::Assistant => t("notices.undo.by.assistant", "from an assistant").to_owned(),
+            Self::Page(name) => tf("notices.undo.by.page", "from {name}", &[("name", name)]),
+        }
+    }
+}
+
 /// The app's one history, in the order Undo takes it back: songs changed (each step a song's
 /// place and the song as it was: Undo puts the song back and keeps how it is now, to redo), and
 /// things deleted that Undo can bring back (items taken out of a playlist, playlists, libraries,
 /// audio playlists, cards; see `removed`): Undo puts them back, Redo deletes them again.
 #[derive(Default)]
 struct ShowHistory {
-    /// Each step, and when it was taken (a count).
-    undo: Vec<(ShowStep, u64)>,
-    redo: Vec<(ShowStep, u64)>,
+    /// Each step, when it was taken (a count), and who took it.
+    undo: Vec<(ShowStep, u64, By)>,
+    redo: Vec<(ShowStep, u64, By)>,
     next: u64,
+    by: By,
 }
 
 /// One step of the app's history.
@@ -826,7 +854,7 @@ impl ShowHistory {
     }
 
     fn keep(&mut self, step: ShowStep) {
-        self.undo.push((step, self.next));
+        self.undo.push((step, self.next, self.by.clone()));
         self.next += 1;
         if self.undo.len() > 100 {
             self.undo.remove(0);
@@ -841,8 +869,9 @@ impl ShowHistory {
 
     /// Drops a song's steps taken before `mark` (see [`mark`](Self::mark)), keeping later ones.
     fn forget_before(&mut self, index: usize, mark: u64) {
-        let keep =
-            |(step, when): &(ShowStep, u64)| !matches!(step, ShowStep::Song(at, _) if *at == index) || *when >= mark;
+        let keep = |(step, when, _): &(ShowStep, u64, By)| {
+            !matches!(step, ShowStep::Song(at, _) if *at == index) || *when >= mark
+        };
         self.undo.retain(keep);
         self.redo.retain(keep);
     }
@@ -857,17 +886,49 @@ impl ShowHistory {
         self.redo.clear();
     }
 
+    /// What the next step would take back or redo, and who originally made it.
+    fn next(&self, redo: bool) -> Option<(String, &By)> {
+        let (step, _, by) = if redo { self.redo.last()? } else { self.undo.last()? };
+        let what = match step {
+            ShowStep::Song(_, song) => {
+                crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", &song.title)])
+            }
+            ShowStep::Removed(removed) => removed.label(),
+        };
+        Some((what, by))
+    }
+
     /// The song the next undo (or redo) would change, when it changes a song.
     fn peek(&self, redo: bool) -> Option<usize> {
         match if redo { self.redo.last() } else { self.undo.last() } {
-            Some((ShowStep::Song(index, _), _)) => Some(*index),
+            Some((ShowStep::Song(index, _), _, _)) => Some(*index),
             _ => None,
         }
     }
 
     /// Whether the next undo (or redo) puts back something deleted (or deletes it again).
     fn removed_next(&self, redo: bool) -> bool {
-        matches!(if redo { self.redo.last() } else { self.undo.last() }, Some((ShowStep::Removed(_), _)))
+        self.peek_removed(redo).is_some()
+    }
+
+    fn peek_removed(&self, redo: bool) -> Option<&removed::Removed> {
+        match if redo { self.redo.last() } else { self.undo.last() } {
+            Some((ShowStep::Removed(removed), _, _)) => Some(removed),
+            _ => None,
+        }
+    }
+
+    /// The pending steps go into the history first, clearing redo.
+    fn next_removed_with_pending<'a>(
+        &'a self,
+        redo: bool,
+        pending: &'a [removed::Removed],
+    ) -> Option<&'a removed::Removed> {
+        match pending.last() {
+            None => self.peek_removed(redo),
+            Some(step) if !redo => Some(step),
+            Some(_) => None,
+        }
     }
 
     /// Takes the next undo (or redo) step when it changes a song, keeping the song as it is now
@@ -879,8 +940,8 @@ impl ShowHistory {
     ) -> Option<(usize, Arc<sp_model::Presentation>)> {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         match from.pop()? {
-            (ShowStep::Song(index, song), when) => {
-                to.push((ShowStep::Song(index, current), when));
+            (ShowStep::Song(index, song), when, by) => {
+                to.push((ShowStep::Song(index, current), when, by));
                 Some((index, song))
             }
             other => {
@@ -895,8 +956,8 @@ impl ShowHistory {
     fn step_removed(&mut self, redo: bool) -> Option<removed::Removed> {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         match from.pop()? {
-            (ShowStep::Removed(removed), when) => {
-                to.push((ShowStep::Removed(removed.clone()), when));
+            (ShowStep::Removed(removed), when, by) => {
+                to.push((ShowStep::Removed(removed.clone()), when, by));
                 Some(*removed)
             }
             other => {
@@ -934,6 +995,9 @@ enum AppEvent {
     FoldersRead,
     /// The library was tidied on its own thread: what to tell the operator.
     Tidied(String),
+    /// A copy just moved to an Applications folder has tidied what the move left (the disk image
+    /// ejected, the download in the Trash): what to tell the operator.
+    Moved(String),
     /// The DeckLink devices found changed (one plugged in or taken away, the driver found).
     DeckLink,
     /// Canva Sync's thread has something to tell (see `canva`).
@@ -960,6 +1024,8 @@ enum AppEvent {
     UpdateStepped,
     /// A fetch of the videos' FFmpeg began or ended (see `ffmpeg_fetch`).
     FfmpegFetch,
+    /// NDI that the app fetched by itself was downloaded or installed (see `ndi_download`).
+    NdiFetch,
     /// The system says the displays changed (macOS: a display plugged in or out, the main one
     /// changed, a size or the arrangement changed; a Linux box with no window system: one
     /// plugged in or out, `planes`). Nothing else sends it.
@@ -993,6 +1059,7 @@ impl AppEvent {
             AppEvent::SlidePictureRead(_) => "SlidePictureRead",
             AppEvent::FoldersRead => "FoldersRead",
             AppEvent::Tidied(_) => "Tidied",
+            AppEvent::Moved(_) => "Moved",
             AppEvent::DeckLink => "DeckLink",
             AppEvent::Canva => "Canva",
             AppEvent::VoxLive => "VoxLive",
@@ -1004,6 +1071,7 @@ impl AppEvent {
             AppEvent::UpdateChecked => "UpdateChecked",
             AppEvent::UpdateStepped => "UpdateStepped",
             AppEvent::FfmpegFetch => "FfmpegFetch",
+            AppEvent::NdiFetch => "NdiFetch",
             AppEvent::DisplaysChanged => "DisplaysChanged",
             AppEvent::Dialog(_) => "Dialog",
             AppEvent::FilesDropped => "FilesDropped",
@@ -3750,13 +3818,15 @@ struct App {
     dropped: Vec<PathBuf>,
     drop_pointer: Option<egui::Pos2>,
     /// When the first file of the drop waiting came, and the time of day then (for the log).
-    drop_came: Option<(Instant, chrono::DateTime<chrono::Local>)>,
+    drop_came: Option<(Instant, jiff::ZonedDateTime)>,
     /// The file window or question open, if any, and what it is for (see `dialogs`).
     dialogs: dialogs::Dialogs<dialogs::For>,
     /// Bible downloads started from the command line: each job's number, the Bible's id and name.
     bible_jobs: Vec<(u64, String, String)>,
     /// `sp update check`s waiting for the check that is running: their job numbers.
     update_jobs: Vec<u64>,
+    /// How the last update went, read at the start, for the notices once the window is open.
+    update_outcome: Option<updates::install::Outcome>,
     /// What the window has said of fetching the videos' FFmpeg, and the videos added while it
     /// was missing (see `ffmpeg_fetch`).
     ffmpeg_fetch: ffmpeg_fetch::Told,
@@ -3921,6 +3991,15 @@ struct App {
     web_traced: Option<Instant>,
     /// The NDI sources slides on screen or being edited show: finding and receiving them.
     ndi: ndi_in::Inputs,
+    /// Whether an NDI source (not this computer's own cameras) is wanted, as the last look at
+    /// the sources found: on screen, in the media bin, or being chosen (the window looking for
+    /// sources). NDI not installed is then fetched by itself where it can be.
+    ndi_wanted: bool,
+    /// A Show of an NDI source in the media bin asked for while the app was making NDI ready by
+    /// itself (`NdiView::keeps_show_of`): the item, as it was then. It is shown once NDI is
+    /// ready (`show_kept_ndi`), unless the item changes or goes, or something else is shown on
+    /// the Media layer, or it is cleared, meanwhile.
+    ndi_show_kept: Option<(Uuid, sp_model::NdiMedia)>,
     ndi_network: ndi_network::Check,
     ndi_media_thumbnails: std::collections::HashMap<Uuid, sp_render::Picture>,
     /// The live pictures of the cards in the window that chooses a video input, by source:
@@ -4051,6 +4130,9 @@ struct App {
     opened: bool,
     /// Set when a test capture has been saved and the program should end.
     capture_done: bool,
+    /// The app was moved to an Applications folder: this copy quits, and the moved one is
+    /// started once its program has ended (`move_app::start_moved`).
+    moved_to: Option<move_app::Moved>,
     /// How often and how long the operator window is drawn, for the log.
     home_timing: applog::Timing,
     /// When quitting began. Reset after the screens stop, when the wait for Canva Sync starts.
@@ -4371,6 +4453,18 @@ impl App {
             applog::event("gpu", &surface_setup::software_words(&chosen.name, why.as_deref()));
         }
         reports::gpu_chosen(&chosen);
+        // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
+        // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
+        let drawing = sp_video::DrawingGpu {
+            name: chosen.name.clone(),
+            vendor: chosen.vendor,
+            device: chosen.device,
+            pci_bus_id: chosen.device_pci_bus_id.clone(),
+            software: surface_setup::software_graphics(&chosen.name, chosen.device_type),
+        };
+        if let Some(words) = sp_video::set_drawing_gpu(&drawing) {
+            applog::event("video", &words);
+        }
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
         // By default a graphics error ends the program; in a service it is better to say so and carry on.
         gpu.device.on_uncaptured_error(Arc::new(|error| graphics_error(&error.to_string())));
@@ -4730,7 +4824,7 @@ impl App {
             // The passage asked for, as it is kept, not the chapter its slides were made from.
             let bible = &mut running.home_state.bible;
             let (passage, numbering) = bible.passage_held(at.presentation, &title);
-            bible.note_shown(&passage, numbering, chrono::Local::now().naive_local());
+            bible.note_shown(&passage, numbering, jiff::ZonedDateTime::now().datetime());
         }
         if self.show.live() != live_before
             && let Some((_, slide)) = self.show.live_slide()
@@ -4940,15 +5034,29 @@ impl App {
     /// that can't be read) on screen left out, from wherever they came (a click, a slide's media,
     /// `sp`, the phone, an assistant, a macro): nothing on the screens changes for them, as for
     /// an item not in the bin, and the operator is told why in a cue.
+    ///
+    /// An NDI source asked for while the app makes NDI ready by itself is kept instead, and shown
+    /// once NDI is ready (`ndi_show_kept`); a later Show on the Media layer, or a clear of it, lets
+    /// it go.
     fn without_unavailable_media(&mut self, commands: Vec<Command>) -> Vec<Command> {
         let Some(running) = self.running.as_mut() else { return commands };
         let state = &running.home_state;
         let mut refused = None;
+        let mut ndi_kept = self.ndi_show_kept.take();
+        let mut keeping = None;
         let kept = commands
             .into_iter()
             .filter(|command| {
+                if lets_kept_ndi_go(command) {
+                    ndi_kept = None;
+                }
                 let Command::ShowMedia(at) = command else { return true };
                 let Some(item) = self.show.media().get(*at) else { return true };
+                if state.ndi.keeps_show_of(item) {
+                    ndi_kept = item.ndi.clone().map(|ndi| (item.id, ndi));
+                    keeping = Some(item.name.clone());
+                    return false;
+                }
                 let reason = state
                     .media_unavailable
                     .get(&item.id)
@@ -4966,6 +5074,17 @@ impl App {
         if let Some(why) = refused {
             running.home_state.notices.refuse(why);
             running.home_window.request_redraw();
+        }
+        let keeping = keeping.filter(|_| ndi_kept.is_some());
+        if let Some(name) = &keeping {
+            applog::event("ndi", &format!("{name} is shown once NDI is ready (the app is getting NDI ready)"));
+            running.home_state.notices.info(ndi_in::getting_ready_words());
+            running.home_window.request_redraw();
+        }
+        self.ndi_show_kept = ndi_kept;
+        // Other media asked for: a media playlist going round stops, as it does once that is up.
+        if keeping.is_some() {
+            self.stop_media_playlist();
         }
         kept
     }
@@ -6078,6 +6197,10 @@ impl App {
         let cards = running.home_state.choosing_input.is_some();
         let capture_cards = cards && (running.home_picture_visible() || self.options.capture_home.is_some());
         let mut choosing = running.home_state.ndi_media_discovery || cards;
+        // Looking for NDI sources wants NDI here: the window choosing an input, an NDI box's
+        // source being chosen. (Not the open strip as such: a camera of this computer in it needs
+        // no NDI.)
+        let mut looking = cards;
         if let Some(draft) = running.home_state.editing.as_ref() {
             let mut editing = Vec::new();
             ndi_in::wanted_in(&draft.slide.objects, &mut editing);
@@ -6085,6 +6208,7 @@ impl App {
                 ndi_in::want(&source, light, &mut shown);
             }
             choosing |= draft.selected_object().is_some_and(|o| matches!(o.kind, sp_model::ObjectKind::Ndi { .. }));
+            looking |= draft.selected_object().is_some_and(|o| chooses_ndi_source(&o.kind));
         }
         let previews: Vec<String> = self
             .show
@@ -6118,6 +6242,11 @@ impl App {
             .collect();
         // Testing aid: SOFTPRESENTER_NDI also sends under a name, which is no source to show.
         own.extend(testing_aids::var("SOFTPRESENTER_NDI"));
+        // (An NDI source in the media bin counts too: it can't be shown until NDI is here. So
+        // does looking for NDI sources.)
+        let sources = shown.iter().map(|(source, _)| source.as_str()).chain(live.as_deref()).chain(held);
+        self.ndi_wanted =
+            ndi_wanted_by(sources.chain(self.show.media().iter().filter_map(MediaItem::ndi_source)), looking);
         let (view, report) = self.ndi.sync(
             &shown,
             (live.as_deref(), held, next.as_deref()),
@@ -6128,6 +6257,7 @@ impl App {
         );
         let mut view = view;
         view.list_devices_as_kept(self.show.media().iter().filter_map(MediaItem::ndi_source));
+        view.getting_ready = view.not_installed() && running.home_state.ndi_download.getting_ready();
         if view.finder_failure != running.home_state.ndi.finder_failure
             && let Some(reason) = &view.finder_failure
         {
@@ -6266,6 +6396,7 @@ impl App {
     /// editor shows (at most thirty times a second), and when to look again.
     fn tick_ndi(&mut self) -> (Vec<String>, Vec<String>, Option<Instant>) {
         let report = self.sync_ndi();
+        self.show_kept_ndi();
         self.sync_ndi_sound();
         let now = Instant::now();
         let ndi = &self.ndi;
@@ -6338,9 +6469,46 @@ impl App {
         } else {
             None
         };
-        let at =
-            [receiving_at, report.discover_at, self.ndi_media_wait.due(now), network_at].into_iter().flatten().min();
+        // A Show kept until NDI is ready looks again each second, however quiet the app is.
+        let kept_at = self.ndi_show_kept.is_some().then(|| now + Duration::from_secs(1));
+        let at = [receiving_at, report.discover_at, self.ndi_media_wait.due(now), network_at, kept_at]
+            .into_iter()
+            .flatten()
+            .min();
         (report.first, fresh, at)
+    }
+
+    /// Shows the NDI source kept from a Show asked for while the app made NDI ready by itself
+    /// (`ndi_show_kept`), once NDI is here and it can be shown: no second Show is needed. Let
+    /// go, and said, when its item was changed or deleted meanwhile, or NDI couldn't be made
+    /// ready.
+    fn show_kept_ndi(&mut self) {
+        let Some(kept) = &self.ndi_show_kept else { return };
+        let Some(running) = self.running.as_mut() else { return };
+        let view = &running.home_state.ndi;
+        let Some(at) = kept_ndi_at(self.show.media(), kept) else {
+            applog::event(
+                "ndi",
+                "the NDI source asked for while NDI was getting ready was changed or deleted: not shown",
+            );
+            self.ndi_show_kept = None;
+            return;
+        };
+        if view.getting_ready() {
+            return;
+        }
+        let item = &self.show.media()[at];
+        let name = item.name.clone();
+        if let Some(why) = view.media_reason(item) {
+            applog::event("ndi", &format!("{name} wasn't shown once NDI was ready: {why}"));
+            running.home_state.notices.refuse(why.to_owned());
+            running.home_window.request_redraw();
+            self.ndi_show_kept = None;
+            return;
+        }
+        applog::event("ndi", &format!("NDI is ready: showing {name}, as asked while it was getting ready"));
+        self.ndi_show_kept = None;
+        self.apply(vec![Command::ShowMedia(at)]);
     }
 
     fn tick_ndi_network(&mut self, receiving: bool, now: Instant) -> Option<Instant> {
@@ -6391,13 +6559,11 @@ impl App {
         {
             running.home_state.voxlive.problem = None;
             match request {
-                integrations::Request::Connect(key) => match self.voxlive.connect(&key) {
-                    Ok(()) => applog::event("voxlive", "a key was given; checking it"),
-                    Err(problem) => running.home_state.voxlive.problem = Some(problem),
-                },
+                integrations::Request::Connect(key) => {
+                    running.home_state.voxlive.problem = self.voxlive.connect(&key).err();
+                }
                 integrations::Request::Disconnect => {
-                    self.voxlive.disconnect();
-                    applog::event("voxlive", "the key was forgotten on this computer");
+                    running.home_state.voxlive.problem = self.voxlive.disconnect().err();
                 }
                 integrations::Request::Refresh => self.voxlive.refresh(),
                 // Asked by the operator (a click on VoxLive's card, or Try Again): never by itself.
@@ -6469,6 +6635,13 @@ impl App {
             }
         }
         let mut at = self.voxlive.tick();
+        #[cfg(target_os = "macos")]
+        if std::mem::take(&mut self.voxlive.key_save_failed)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.voxlive.problem = self.voxlive.connection_problem.clone();
+            running.home_window.request_redraw();
+        }
         // How a save went, in the look if it is open (`sp voxlive` has it from the connection).
         if let Some((screen, outcome)) = self.voxlive.saved.take()
             && let Some(look) =
@@ -7524,12 +7697,28 @@ impl App {
         el: &dyn Host,
         args: &[String],
         from: Option<&str>,
+        by: By,
         wait_for_audio: bool,
         send: impl FnOnce(control::Reply) + 'static,
     ) {
+        if self.remote_call && !self.song_editing() {
+            let command = args.first().map(|word| word.to_lowercase());
+            if let Some(command @ ("undo" | "redo")) = command.as_deref()
+                && let Some(why) = self
+                    .history
+                    .next_removed_with_pending(command == "redo", self.pending_removed())
+                    .and_then(removed::Removed::at_computer)
+            {
+                send(control::Reply::failed(why.words()));
+                return;
+            }
+        }
+        self.keep_removed();
+        self.history.by = by;
         let reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
+        self.history.by = By::Computer;
         let changed = reply.ok && !control::only_reads(args);
         let audio = self.audio_reply_due.take();
         let capture = self.capture_reply_due.take();
@@ -8067,7 +8256,7 @@ impl App {
             self.drop_pointer = self.running.as_ref().and_then(|running| {
                 file_drop_pointer(running.home_window.window()?, &running.egui_ctx, &running.file_drops)
             });
-            self.drop_came = Some((Instant::now(), chrono::Local::now()));
+            self.drop_came = Some((Instant::now(), jiff::ZonedDateTime::now()));
             if let Some(waker) = &self.waker {
                 let _ = waker.send_event(AppEvent::FilesDropped);
             }
@@ -8086,7 +8275,7 @@ impl App {
         let paths = std::mem::take(&mut self.dropped);
         let pointer = self.drop_pointer.take();
         if let Some((came, at)) = self.drop_came.take() {
-            applog::event("drop", &format!("received {} files at {}", paths.len(), at.format("%H:%M:%S%.3f")));
+            applog::event("drop", &format!("received {} files at {}", paths.len(), at.strftime("%H:%M:%S%.3f")));
             applog::event("drop", &format!("taken in after {} ms ({how})", came.elapsed().as_millis()));
         }
         // On a Mac, a file the system won't let the app open (one dragged out of another
@@ -8916,6 +9105,10 @@ impl App {
         self.follow_edited_slide(followed, followed.map_or(0, |(at, _)| at.slide));
     }
 
+    fn pending_removed(&self) -> &[removed::Removed] {
+        self.running.as_ref().map_or(&[], |running| running.home_state.removed.as_slice())
+    }
+
     /// Moves what the window and the command line have just deleted (and Undo can bring back)
     /// into the app's one history, in the order it went.
     fn keep_removed(&mut self) {
@@ -9011,9 +9204,9 @@ impl App {
         }
     }
 
-    /// Puts back what was last deleted (or, to redo, deletes it again). Returns what was done,
-    /// as `sp undo` says it, or why it couldn't be; `None` when the next step isn't a delete.
-    fn undo_removed(&mut self, redo: bool) -> Option<Result<String, String>> {
+    /// Puts back what was last deleted (or, to redo, deletes it again). Returns the deletion
+    /// or why it couldn't be taken back; `None` when the next step isn't a delete.
+    fn undo_removed(&mut self, redo: bool) -> Option<Result<removed::Removed, String>> {
         let removed = self.history.step_removed(redo)?;
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.
@@ -9032,7 +9225,7 @@ impl App {
         } else {
             removed.redo(&mut self.running.as_mut()?.home_state, !redo)
         };
-        Some(if done { Ok(removed.said(!redo)) } else { Err(removed.changed_since()) })
+        Some(if done { Ok(removed) } else { Err(removed.changed_since()) })
     }
 
     /// Turns a song's looping on or off, from its menu.
@@ -10300,7 +10493,7 @@ impl App {
     /// library's writer has finished, for a song it held back only then.
     fn keep_held_aside(&mut self) {
         let Some(folder) = bible_store::data_dir().map(|dir| dir.join("Not saved")) else { return };
-        let when = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
+        let when = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S");
         let plain = pack::safe_file_name;
         for index in self.held_songs.clone() {
             if self.kept_aside.0.contains(&index) {
@@ -13135,8 +13328,11 @@ impl App {
             running.ndi_checked = None;
         }
         // Whether NDI is installed, looked at again every few seconds (a few file checks), so
-        // installing it while the app runs is noticed.
-        if running.ndi_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(3)) {
+        // installing it while the app runs is noticed; soon while a runtime's check is being
+        // found out (on a Mac every runtime's signature is), so NDI found at the start is not late.
+        let again =
+            if ndi_download::trust::finding_out() { Duration::from_millis(250) } else { Duration::from_secs(3) };
+        if running.ndi_checked.is_none_or(|at| at.elapsed() >= again) {
             let found = sp_ndi::installed();
             if running.ndi_checked.is_none() || found != running.home_state.ndi_available {
                 applog::event("ndi", if found { "the NDI runtime was found" } else { "the NDI runtime was not found" });
@@ -13150,6 +13346,19 @@ impl App {
             running.home_state.ndi_available = found;
             running.ndi_checked = Some(Instant::now());
         }
+        // On a Mac before macOS 13 (which NDI 6 doesn't run on), NDI wanted here and not found
+        // is fetched and installed by itself: wanted for a screen sent over NDI, a source on
+        // screen or in the media bin, or sources being looked for.
+        // A Show kept until NDI is ready counts at once (this runs right after each command).
+        let ndi_wanted = self.ndi_wanted
+            || self.ndi_show_kept.is_some()
+            || running.home_state.screens.iter().any(|screen| matches!(screen.output, screens::Output::Ndi(_)));
+        let waker = self.waker.clone();
+        running.home_state.ndi_download.fetch_by_itself(ndi_wanted, running.home_state.ndi_available, move || {
+            if let Some(waker) = waker {
+                let _ = waker.send_event(AppEvent::NdiFetch);
+            }
+        });
         // The DeckLink devices as last found (never waits on the driver).
         if let Some(found) = running.decklink.as_ref().map(sp_decklink::Discovery::found)
             && found != running.home_state.decklink
@@ -16327,6 +16536,9 @@ impl App {
     /// the screens close (their NDI sources stopped, see `NdiOutput::stop`).
     fn begin_quit(&mut self) {
         applog::event("quit", "quitting: saving, then letting go of everything");
+        // Whether anything is on the screens as the quit begins, before they close: a newer
+        // version goes in at quit only if not.
+        self.updates_at_quit_begin();
         // Words typed in Edit Words and not yet finished with Done are kept, as Done keeps them,
         // and so is a playlist's or library's name typed and not yet confirmed; then they are
         // saved with the rest. Not in `hand_over_all`: Windows asking the app to close runs that
@@ -16550,6 +16762,8 @@ impl App {
         // FFmpeg's programs end with their players (let go without waiting, see
         // `sp_video::wait_for_players_let_go`): waited for here, briefly, so none outlives the app.
         wait_for_videos_let_go();
+        // A newer version the operator said yes to goes in once the app has gone.
+        self.install_update_at_quit();
         // All done: nothing is left for `exiting` to do.
         self.left = true;
         el.exit();
@@ -16730,6 +16944,12 @@ impl App {
             self.save_unsaved();
         }
         if self.capture_done {
+            self.quit(el);
+        }
+        // Moved to an Applications folder: this copy quits as Quit does, and the moved
+        // one starts once it has gone.
+        if let Some(moved) = self.running.as_mut().and_then(|r| move_app::take_moved(&mut r.home_state.move_offer)) {
+            self.moved_to = Some(moved);
             self.quit(el);
         }
     }
@@ -16942,12 +17162,28 @@ impl App {
                 if let Some(said) = library_folder::take_notice() {
                     running.home_state.notices.outcome(said);
                 }
+                // A newer version used the library last: where its settings were copied.
+                match went_back::take_notice() {
+                    Some(Ok(said)) => running.home_state.notices.warning(said),
+                    Some(Err(said)) => running.home_state.notices.trouble(said),
+                    None => {}
+                }
                 // The sp command, put where a terminal finds it once for each place the app is
                 // installed in (never by a test copy), said once.
                 if let Some(said) = cli_install::at_start(self.quiet()) {
                     applog::event("command line", &said);
                     running.home_state.notices.info(said);
                 }
+                // On a Mac, a copy running from anywhere but an Applications folder (its disk
+                // image, Downloads) offers to move there; one just moved there ejects the disk
+                // image and puts the download in the Trash, on a thread of its own.
+                running.home_state.move_offer = move_app::at_start(self.quiet());
+                let waker = self.waker.clone();
+                move_app::finish_at_start(move |said| {
+                    if let Some(waker) = waker {
+                        let _ = waker.send_event(AppEvent::Moved(said));
+                    }
+                });
                 // Pictures, videos and leftovers nothing in the library uses go to the Trash, at
                 // most once a day, on a thread of their own; the window says so if any went.
                 let open_songs = self.sources.iter().flatten().map(|path| load::song_file_for(path)).collect();
@@ -17078,7 +17314,7 @@ impl App {
                 // (`cli_timing`). Unset while the command runs, so a reply sent then is no held one.
                 let carried = std::rc::Rc::new(std::cell::Cell::new(None));
                 let held_from = std::rc::Rc::clone(&carried);
-                self.run_control(el, &request.args, None, reply.waits_for_audio(), move |answer| {
+                self.run_control(el, &request.args, None, By::CommandLine, reply.waits_for_audio(), move |answer| {
                     let mut reply = reply;
                     if let Some(at) = held_from.get() {
                         reply.held_from(at);
@@ -17142,6 +17378,10 @@ impl App {
                 self.tick_ffmpeg_fetch();
                 return;
             }
+            AppEvent::NdiFetch => {
+                self.sync_screens(el);
+                return;
+            }
             AppEvent::MediaRead => {
                 self.take_media_read();
                 return;
@@ -17189,7 +17429,7 @@ impl App {
             }
             // Taken in when the loop next waits (`tick_mirror`, `tick_web`).
             AppEvent::Mirror => return,
-            AppEvent::Tidied(said) => {
+            AppEvent::Tidied(said) | AppEvent::Moved(said) => {
                 if let Some(running) = self.running.as_mut() {
                     running.home_state.notices.info(said);
                     running.home_window.request_redraw();
@@ -17749,6 +17989,8 @@ impl App {
             el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100)));
             return;
         }
+        // Whether anything is on the screens, for the updater; Update and Restart; the daily check.
+        self.updates_tick(el);
         // What the library's writer has written since (its stamps), and what it couldn't; once it
         // is idle, Windows is no longer told the app is saving.
         self.finish_saves();
@@ -17801,6 +18043,7 @@ impl App {
         let find_at = self.tick_find_songs();
         self.count_song_report_use();
         let timelychurch_at = self.tick_timelychurch();
+        let keychain_at = self.tick_keychain_notices();
         let audio_at = self.tick_audio();
         let announce_at = self.tick_announcements();
         self.show_announcement_in_window();
@@ -17896,6 +18139,7 @@ impl App {
             (songbooks_at, "songbooks"),
             (find_at, "finding songs"),
             (timelychurch_at, "TimelyChurch"),
+            (keychain_at, "saved sign-ins"),
             (audio_at, "audio"),
             (announce_at, "announcements"),
             (cycle_at, "a media playlist"),
@@ -18119,7 +18363,7 @@ fn keep_in_not_saved(name: &str, ending: &str, bytes: &[u8]) -> std::io::Result<
         .map(|dir| dir.join("Not saved"))
         .ok_or_else(|| std::io::Error::other("no library folder"))?;
     std::fs::create_dir_all(&folder)?;
-    let when = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
+    let when = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S");
     let base = format!("{} {when}", pack::safe_file_name(name));
     for n in 1..=99 {
         let more = if n == 1 { String::new() } else { format!(" {n}") };
@@ -18153,6 +18397,12 @@ fn main() -> ExitCode {
     // `softpresenter ctl …` (or just `softpresenter next`, `softpresenter status`…) controls
     // the running app, and nothing else: no window, no log.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // An update is put in place through a copy of this program started with this argument
+    // (`updates::install::apply_update`); it opens no window and nothing else.
+    #[cfg(windows)]
+    if args.first().map(String::as_str) == Some(updates::install::APPLY_UPDATE) {
+        return updates::install::apply_update(&args[1..]);
+    }
     // Anything typed after the program's name may print an answer (or a mistake): on Windows
     // that needs the console it was typed in, unless the output already goes to a file or pipe.
     if !args.is_empty() {
@@ -18269,7 +18519,7 @@ fn main() -> ExitCode {
     };
     // When the hold was taken, by the clock too, for the log once it is open: a start turned away
     // meanwhile says so in this copy's log, with its own time (`one_copy::held_words`).
-    let held_at = (Instant::now(), chrono::Local::now());
+    let held_at = (Instant::now(), jiff::ZonedDateTime::now());
     start_steps::mark("folder held");
     // On a Mac the library moves to Documents, once. Not for a list of the displays, which isn't
     // held and may run beside the copy running.
@@ -18307,10 +18557,17 @@ fn main() -> ExitCode {
     let _last_run = (!options.list_displays).then(applog::last_run::begin);
     start_steps::mark("log opened");
     if hold.is_some() {
-        applog::event("start", &one_copy::held_words(held_at.1, held_at.0.elapsed()));
+        applog::event("start", &one_copy::held_words(&held_at.1, held_at.0.elapsed()));
     }
     if let Some(said) = &one_copy_said {
         applog::event("start", said);
+    }
+    // A library a newer SoftPresenter used last has its settings copied aside before anything
+    // here reads or saves them (`went_back`). Not for a list of the displays.
+    if !options.list_displays {
+        for done in went_back::at_start() {
+            applog::event("library", &done);
+        }
     }
     // Songs named by path or title in files from before songs were found by id are named by id,
     // once, in whichever library folder is in use, and a song file copied in the Finder is given
@@ -18348,12 +18605,13 @@ fn main() -> ExitCode {
     // download a quit left part of the way through is deleted.
     // (Not on Windows, where NDI's own installer puts NDI in its own place: nothing of the
     // app's is ever in that folder there, so nothing is looked for in it.)
-    if !ndi_download::way().installer()
-        && let Some(folder) = ndi_download::folder()
-    {
-        ndi_download::settle(&folder);
-        sp_ndi::set_own_folder(folder);
-        // What is in that folder is checked each time before it is used (`trust`).
+    if !ndi_download::way().installer() {
+        if let Some(folder) = ndi_download::folder() {
+            ndi_download::settle(&folder);
+            sp_ndi::set_own_folder(folder);
+        }
+        // What is in that folder is checked each time before it is used, and on a Mac every NDI
+        // runtime, wherever it is, must carry NDI's own signature (`trust`).
         sp_ndi::set_own_check(Box::new(ndi_download::trust::check));
     }
     // Picture objects on slides are read from the app's Images folder.
@@ -18687,6 +18945,7 @@ fn main() -> ExitCode {
         dialogs,
         bible_jobs: Vec::new(),
         update_jobs: Vec::new(),
+        update_outcome: None,
         ffmpeg_fetch: ffmpeg_fetch::Told::default(),
         waiting: Vec::new(),
         held_audio: Vec::new(),
@@ -18753,6 +19012,8 @@ fn main() -> ExitCode {
         web_refused: HashMap::new(),
         web_traced: None,
         ndi: ndi_in::Inputs::default(),
+        ndi_wanted: false,
+        ndi_show_kept: None,
         ndi_network: ndi_network::Check::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),
         ndi_card_pictures: std::collections::HashMap::new(),
@@ -18828,6 +19089,7 @@ fn main() -> ExitCode {
         no_graphics: None,
         opened: false,
         capture_done: false,
+        moved_to: None,
         home_timing: applog::Timing::new("operator window drawings"),
         quitting: None,
         stopping_output: None,
@@ -18861,6 +19123,7 @@ fn main() -> ExitCode {
     // The log says when the window's thread is held up, and with what.
     stall::watch();
     app.wake_for_updates();
+    app.start_updates();
     #[cfg(target_os = "linux")]
     if let Some((own_loop, ..)) = on_planes {
         own_loop.run(&mut app);
@@ -18880,13 +19143,93 @@ fn main() -> ExitCode {
     // Everything is let go, then the log says so last: until the program ends, its hold on the
     // data folder turns another start away ("already running, or still closing").
     let (loop_ended, quit_began) = (Instant::now(), app.quitting);
+    let moved_to = app.moved_to.take();
+    let quiet = app.quiet();
     drop(app);
+    // Moved to an Applications folder: the moved copy starts once this program has ended.
+    if let Some(moved) = &moved_to {
+        move_app::start_moved(moved, quiet);
+    }
     applog::event("quit", &one_copy::ending_words(quit_began.map(|at| at.elapsed()), loop_ended.elapsed()));
     code
 }
 
+/// Whether NDI is wanted here, so that where the app installs it by itself it does: a source
+/// over the network on screen or in the media bin, or NDI sources being `looking` for. A camera
+/// or capture card of this computer needs no NDI: a media strip of those alone fetches nothing.
+fn ndi_wanted_by<'a>(sources: impl IntoIterator<Item = &'a str>, looking: bool) -> bool {
+    looking || sources.into_iter().any(|source| !ndi_in::is_capture(source))
+}
+
+/// Whether a box selected in the editor has an NDI source being chosen or shown: an NDI box
+/// with none chosen yet, or one over the network (not a camera of this computer).
+fn chooses_ndi_source(kind: &sp_model::ObjectKind) -> bool {
+    matches!(kind, sp_model::ObjectKind::Ndi { source, .. } if source.is_empty() || !ndi_in::is_capture(source))
+}
+
+/// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`): another
+/// Show on the Media layer (whatever it shows, or whether it can), or a clear of that layer.
+fn lets_kept_ndi_go(command: &Command) -> bool {
+    matches!(command, Command::ShowMedia(_) | Command::ClearAll | Command::Clear(sp_engine::Layer::Media))
+}
+
+/// Where the item of a Show kept until NDI is ready is in the media bin, if it is still there
+/// as it was asked for (the same NDI source and sound); changed or deleted, it isn't shown.
+fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> Option<usize> {
+    media.iter().position(|item| item.id == *id && item.ndi.as_ref() == Some(kept))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_ndi_over_the_network_or_looking_for_it_has_ndi_fetched() {
+        use super::{chooses_ndi_source, ndi_wanted_by};
+        use sp_model::Object;
+
+        let camera = sp_model::capture_source("usb", "USB Capture HDMI", "0x14100000");
+        let network = "STREAM-PC (Camera 1)";
+        // A media strip holding only a camera of this computer: no NDI wanted, nothing fetched.
+        assert!(!ndi_wanted_by([camera.as_str()], false));
+        assert!(!ndi_wanted_by([], false));
+        // A source over the network, on screen or in the bin, or NDI sources looked for.
+        assert!(ndi_wanted_by([camera.as_str(), network], false));
+        assert!(ndi_wanted_by([camera.as_str()], true));
+        // An NDI box in the editor: choosing its source, or one over the network; not a camera.
+        assert!(chooses_ndi_source(&Object::ndi(String::new()).kind));
+        assert!(chooses_ndi_source(&Object::ndi(network.into()).kind));
+        assert!(!chooses_ndi_source(&Object::ndi(camera.clone()).kind));
+    }
+
+    #[test]
+    fn a_show_kept_until_ndi_is_ready_goes_when_its_item_changes_or_the_media_layer_does() {
+        use super::{Command, kept_ndi_at, lets_kept_ndi_go};
+        use sp_engine::Layer;
+        use sp_model::{MediaItem, NdiMedia, Uuid};
+
+        let lectern = NdiMedia { source: Some("PC (Lectern)".into()), muted: false };
+        let item = MediaItem::ndi(Uuid::new_v4(), "Lectern".into(), lectern.clone());
+        let other = MediaItem::ndi(Uuid::new_v4(), "Camera".into(), NdiMedia::default());
+        let kept = (item.id, lectern.clone());
+        // Found where it is now, as it was.
+        assert_eq!(kept_ndi_at(&[other.clone(), item.clone()], &kept), Some(1));
+        // Deleted, or given another source or its sound turned off: not shown.
+        assert_eq!(kept_ndi_at(std::slice::from_ref(&other), &kept), None);
+        for changed in
+            [NdiMedia { source: Some("PC (Stage)".into()), ..lectern.clone() }, NdiMedia { muted: true, ..lectern }]
+        {
+            let item = MediaItem { ndi: Some(changed), ..item.clone() };
+            assert_eq!(kept_ndi_at(&[item], &kept), None);
+        }
+        // Another Show on the Media layer, or a clear of it, lets it go; the rest don't.
+        for command in [Command::ShowMedia(0), Command::ClearAll, Command::Clear(Layer::Media)] {
+            assert!(lets_kept_ndi_go(&command), "{command:?}");
+        }
+        for command in [Command::Next, Command::Clear(Layer::Slides), Command::Clear(Layer::Audio), Command::HideWords]
+        {
+            assert!(!lets_kept_ndi_go(&command), "{command:?}");
+        }
+    }
+
     #[test]
     fn capture_media_visibility_requires_a_program_preview_or_audience_output() {
         use super::{
@@ -20101,6 +20444,24 @@ mod tests {
         // Forgetting a song's steps leaves the deletes' steps.
         history.forget(0);
         assert!(history.removed_next(false));
+    }
+
+    #[test]
+    fn undo_by_survives_the_page_going_away() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let before = Arc::new(sp_model::parse_song_text("Amazing Grace", "One\n"));
+            let after = Arc::new(sp_model::parse_song_text("Amazing Grace", "Two\n"));
+            let mut history = ShowHistory { by: By::Page("Safari on an iPad".to_owned()), ..ShowHistory::default() };
+            history.remember(0, before);
+            // The device is gone. Another caller takes the original step back, then redoes it.
+            history.by = By::CommandLine;
+            let who = |history: &ShowHistory, redo| history.next(redo).unwrap().1.words();
+            assert_eq!(who(&history, false), "from Safari on an iPad");
+            let (_, restored) = history.step(false, after).unwrap();
+            assert_eq!(who(&history, true), "from Safari on an iPad");
+            assert!(history.step(true, restored).is_some());
+            assert_eq!(who(&history, false), "from Safari on an iPad");
+        });
     }
 
     #[test]

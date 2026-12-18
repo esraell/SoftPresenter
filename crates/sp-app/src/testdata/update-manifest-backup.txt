@@ -1,0 +1,6 @@
+softpresenter-update 1
+version=0.9.1
+file=linux-amd64 softpresenter_0.9.1_amd64.deb 10 c4efcd146ae95c69457f3f5fe93a7fa4215718d2d86ccac5ffff7cf7a9227ca2
+file=mac SoftPresenter-0.9.1-mac.zip 24 ba0c49edcefa75690ff01ca2ad5f45f007f6bd4ea42e247fa8b520566bdaaf15
+file=windows SoftPresenter-0.9.1-windows.zip 28 94c3f213039622b408b2c2c89cb1b3af7195df4d151c49f81cda91ec9a660385
+signature=93aa89bec8fbb7607decb729ef5a75f2ee53f0aa4bd4def8c2c5b83836c75985cfc924c332ab4df6fb3a6e3c3874d75596d487aa2dd163f487b2676d09d0ed08

@@ -236,8 +236,7 @@ pub fn parse_clock(text: &str) -> Option<u32> {
 
 /// The seconds since midnight on the computer's clock.
 pub fn seconds_into_day() -> u32 {
-    use chrono::Timelike;
-    chrono::Local::now().num_seconds_from_midnight()
+    crate::when::seconds_into_day(crate::when::now().time())
 }
 
 fn file() -> Option<std::path::PathBuf> {

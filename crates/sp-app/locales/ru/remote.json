@@ -5,7 +5,7 @@
   "remote.presentation.made_in": "В библиотеке {library} создана презентация {title}.",
   "remote.presentation.already_named": "Презентация с названием {title} уже есть. Укажите её номер (sp presentations), чтобы их различить.",
   "remote.presentation.delete_confirm": "Удаление {title} нельзя отменить (презентация, созданная в SoftPresenter, перемещается в корзину). Для удаления добавьте --yes.",
-  "_note": "Russian; see topbar.json. Settings › Phone remote and what Remote Control says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item); the phone's page has its own tables for its own words. remote.day.format is a chrono date format (%d day, %m month, %Y year), not words. Command words (hello, command, preview, song reload) stay as sp writes them.",
+  "_note": "Russian; see topbar.json. Settings › Phone remote and what Remote Control says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item); the phone's page has its own tables for its own words. remote.day.format is a strftime date format (%d day, %m month, %Y year), not words. Command words (hello, command, preview, song reload) stay as sp writes them.",
   "remote.ago.now": "только что",
   "remote.ago.minutes": "{n} мин назад",
   "remote.ago.hours": "{n} ч назад",
@@ -104,6 +104,10 @@
   "remote.error.unknown": "Неизвестное сообщение: отправьте hello, command или preview.",
   "remote.refused.too_many": "Слишком много команд сразу; помедленнее.",
   "remote.refused.args": "Аргументы команды (args) — это список слов.",
+  "remote.refused.expect": "В expect команды укажите версию и список не более чем из 16 названий частей, до 32 байт каждое.",
+  "remote.refused.buttons_expect": "Устройство, привязанное для ведения служения, не может использовать expect.",
+  "remote.refused.moved": "С тех пор, как страница показала эти данные, они изменились. Посмотрите ещё раз и попробуйте снова.",
+  "remote.refused.unknown_part": "Страница запросила часть, которой нет в SoftPresenter: {part}.",
   "remote.refused.busy": "Удалённое управление занято командами других страниц; попробуйте через минуту.",
   "remote.refused.waiting": "Ещё выполняются предыдущие команды; попробуйте снова.",
   "remote.refused.late": "SoftPresenter не ответил вовремя.",
@@ -160,6 +164,8 @@
   "remote.at_computer.export": "Набор песен экспортируется за компьютером, а не со страницы пульта.",
   "remote.at_computer.media": "Картинки и видео добавляются за компьютером, а не со страницы пульта.",
   "remote.at_computer.samples": "Образцы фонов добавляются за компьютером, а не со страницы пульта.",
+  "remote.at_computer.backdrop": "Менять заставку можно за компьютером, а не с удалённой страницы.",
+  "remote.at_computer.prop_design": "Менять оформление объектов можно за компьютером, а не с удалённой страницы.",
   "remote.at_computer.mirror": "Разрешить телефону, iPad или Mac показывать свой экран можно только за компьютером, а не со страницы пульта.",
   "remote.at_computer.reports": "Анонимные отчёты включаются и выключаются за компьютером, а не со страницы пульта.",
   "remote.at_computer.language": "Язык приложения выбирается за компьютером, а не со страницы пульта.",
@@ -176,5 +182,6 @@
   "remote.device.main": "(главный компьютер)",
   "remote.pair.main": "Он будет управлять экранами этого зала, и больше ничем.",
   "remote.pair.main_open": ["Подключение открыто на {n} минуту: на главном компьютере введите код {code} и проверку ключа {check}.", "Подключение открыто на {n} минуты: на главном компьютере введите код {code} и проверку ключа {check}.", "Подключение открыто на {n} минут: на главном компьютере введите код {code} и проверку ключа {check}."],
-  "remote.refused.main": "Главный компьютер, подключённый к этому залу, управляет его экранами по своему каналу; команд он не отправляет."
+  "remote.refused.main": "Главный компьютер, подключённый к этому залу, управляет его экранами по своему каналу; команд он не отправляет.",
+  "remote.refused.undo_editing": "Песня редактируется за компьютером. Отмените изменение там или после закрытия редактора."
 }

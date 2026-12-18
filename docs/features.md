@@ -8,8 +8,24 @@ line.
 SoftPresenter is young: some of this is rough, and file formats may still change. When a
 feature changes, this page changes in the same commit.
 
-On a Mac it runs on macOS 11 (Big Sur) and later, on Apple silicon and on Intel: one app, built
-for both (`scripts/macos-app.sh --universal`).
+On a Mac it runs on macOS 11 (Big Sur) and later, on Apple silicon and on Intel: one app, built for
+both (`scripts/macos-app.sh --universal`). A build the project shares is signed with its Developer
+ID and notarized by Apple (`scripts/macos-sign-notarize.sh`), so macOS opens a downloaded copy
+without a warning. It comes as a disk image: open it and drag SoftPresenter onto the Applications
+shortcut beside it (the disk image is signed and notarized too). Started from anywhere else (the
+disk image itself, the Downloads folder, a USB drive), SoftPresenter offers, over its window as it
+starts, to move itself into the Applications folder: Move to Applications, Not Now (asked again
+next time) or Don't Ask Again. Move copies it into `/Applications` when the account may add apps
+there, otherwise into the account's own `~/Applications`, so nobody is asked for a password, but
+only a copy whose signature macOS finds whole and SoftPresenter's own (its team's Developer ID,
+notarized), checked before the download's mark comes off it. It replaces a SoftPresenter already
+there (that one goes to the Trash; if it is open, perhaps for another account, it asks for it to be
+quit first and never closes it itself). SoftPresenter then closes and opens again from there,
+ejects the disk image it came from and puts a copy from Downloads in the Trash; the notices say
+what was done. macOS asks once before SoftPresenter uses a camera, controls Keynote or PowerPoint
+for an import, or uses the local network. On a Mac that ran an earlier build, macOS asks for each
+of these once more after the first Developer ID build, and once for each sign-in SoftPresenter kept
+in the Keychain.
 
 One copy runs per library. Starting SoftPresenter again while it runs (a second click on its
 icon, or several while an update installs) opens no second copy: the copy running comes to the
@@ -40,16 +56,20 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   trouble, an amber one for a warning, a blue one for an update, a grey one for information, an
   amber "?" for a question), its whole text, its time and its buttons, questions first, then
   newest first. Closing it (the key, a click elsewhere, or Escape, which then clears nothing and
-  closes nothing else) marks everything seen. A warning today is wrong passwords coming again
-  and again to Remote Control; an update is Check for Updates
-  finding a newer version, or a development build's updater having one ready. A Remote Control
-  page is still sent three kinds: a warning goes to it as trouble and an update as information. Clear All keeps a question that waits for its answer; the list keeps
-  the last 40. Only trouble (a file that couldn't be read or saved, an output or a player that
-  stopped, VoxLive refusing its key or its key kept not read, VoxLive or TimelyChurch out of reach for two minutes,
-  TimelyChurch disconnecting the computer or refusing for now), questions, and what happened out of sight (added to another playlist, a file read,
-  a Bible installed, written files) earn an entry, and every one goes in the log too; what the
-  operator just did and can see is never said. The show keys (← → Space Enter) still run the
-  show while the list is open. `sp notices` lists it, `sp notices answer N ANSWER` answers a
+  closes nothing else) marks everything seen. Repeated wrong passwords for Remote Control raise
+  a warning. An update entry comes from Check for Updates finding a newer version or a development
+  build having one ready. A Remote Control page gets ordinary warnings as trouble and updates as
+  information. Clear All keeps questions that wait for an answer. The list keeps the last 40
+  other entries. Entries go in the log too. On a Mac, saved sign-ins are read silently in the
+  background. If the Keychain needs permission or is locked, one amber notice names the
+  sign-ins that couldn't be read. Try Again lets macOS ask for each in order. Once allowed, the
+  signed app moves an older sign-in to its own Keychain entry when it can, so later starts can
+  read it silently. While a Keychain question is open, other sign-in changes may need to be
+  tried again. If the display with
+  the menu bar is set up as an output and something is on screen, the notice asks you to clear
+  the screens first. When a saved sign-in is read, including
+  through its Settings card, its name leaves the notice. The notice goes when all are read. The show keys (← → Space Enter)
+  still run the show while the list is open. `sp notices` lists it, `sp notices answer N ANSWER` answers a
   question as its button does, and `sp notices seen` and `sp notices clear` do what closing the
   list and Clear All do; a Remote Control page mirrors the button with the same commands.
 - **The system's windows for choosing files** (Add in the media bin and the Audio tab, the
@@ -158,6 +178,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   list of the displays (`--list-displays`), only look at the settings, and leave a damaged file to
   the copy that opens the window. A copy kept aside never stops the library's daily tidy: what it
   names still counts.
+- **Going back a version keeps a copy of the settings** (`went_back.rs`). A development build or
+  a pre-release notes its version in the library (`.last-used-by`). When an older one starts on
+  a library a newer one used last, it first copies the settings files, as they are, into
+  `Settings from SoftPresenter <newer>` in the library (then `… 2` the next time), because it
+  leaves out the settings it doesn't know when it saves, and the notices say so once, as a
+  warning (trouble if they couldn't be copied). Then it opens as usual; nothing is put back by
+  itself. Songs, themes and Remote Control's settings aren't copied. Only versions from this one
+  on do this, and a build from the source, which has no version of its own, never does.
 - **Saved whole, never on the window's thread.** Every song, theme and settings file (and the
   note of the theme in use) is written under another name beside it, flushed to the disk, then renamed into place (on Windows by a rename
   written through to the disk), and its folder flushed after (on a Mac and Linux), so a power
@@ -971,11 +999,21 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   computer). Every video plays through FFmpeg on Linux too, through the LGPL FFmpeg the `.deb`
   package (`scripts/linux-deb.sh`) puts beside the program in `/usr/lib/softpresenter`, used in
   place of any FFmpeg the system has. FFmpeg decodes on the graphics chip where the codec
-  allows: the Mac's video hardware, or Direct3D 11's video decoder on Windows; a video it can't
-  decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the processor,
-  and the log says so; once FFmpeg's own decoder has given its first picture, later videos (and
-  stills) of the same codec and size go to the processor at once while the app runs, and the
-  log says why. With the patched FFmpeg build on Windows, limited-range videos decoded on
+  allows: the Mac's video hardware, or Direct3D 11's video decoder on Windows. On Linux it uses
+  the decoder of the graphics that draw the app (NVIDIA's through CUDA; Intel's and AMD's
+  through VA-API, on that chip's own render node) for videos larger than 1080p, and for AV1,
+  which it can't decode on the processor; 1080p and smaller, and stills, are decoded on the
+  processor, which on the Linux test PC costs less there; software graphics and other makers'
+  chips decode everything on the processor; the log says at start which was chosen. A video
+  it can't decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the
+  processor, and the log says so; once FFmpeg's own decoder has given its first picture, later
+  videos (and stills) of the same codec and size go to the processor at once while the app
+  runs, and the log says why; on Linux, a decoder whose device isn't there (no driver, no
+  render node it may open) isn't asked for again by any video while the app runs, and one whose
+  device couldn't be made this time (NVIDIA's memory full, say) is asked for again by the next
+  video, and given up only after three such failures in a row. Once FFmpeg has said it went on without
+  Linux's chip decoder for a video, that video's later runs are started on the processor, with
+  the processor's decoding threads. With the patched FFmpeg build on Windows, limited-range videos decoded on
   the graphics chip and sent as NV12 planes are also shrunk there when larger than
   1920 × 1080. If the scaler fails at startup, FFmpeg switches back to shrinking that
   file on the processor. A moment after each video's first picture, the log says how FFmpeg decoded it,
@@ -996,14 +1034,31 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its start, so one from part way in (looping turned on while it plays, a seek) plays to its
   end and its next pass is started from the start; so is every pass of a video whose sound
   outlasts its pictures (but is less than twice as long, and the pictures last a second or
-  more), its sound cut at the pictures' end so the two start each pass together. Its time goes
+  more), its sound cut at the pictures' end so the two start each pass together. When FFmpeg
+  takes a looping video round by itself, its sound (between half and twice as long as its
+  pictures, the pictures lasting a second or more) is read pass by pass beside it: each pass
+  decoded from the start, cut at the pictures' length, a shorter sound followed by silence up to
+  it (a pass of up to about 5 s is decoded once and played again for every pass after the first,
+  with no FFmpeg started for each, unless that first decoding came short of the file's sound or
+  its FFmpeg didn't end well), so each pass of the sound starts where its pictures' pass
+  does (FFmpeg taking the sound
+  round by itself, a 29.97 fps clip's sound came 10 ms earlier every pass). When FFmpeg can't be
+  started for a pass, that pass is silent and FFmpeg is tried again (after a quarter of a second,
+  the wait doubling up to 4 s), the log saying so once and again when it starts: the sound comes
+  back at the pass after, still in step. A sound twice as long as the pictures or more, or less
+  than half as long, goes round by itself. Silence played after
+  a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
+  comes after is skipped, so the sound is back in step with the pictures. A sound decoded from
+  its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
+  20 to 23 ms ahead of the pictures, its first packet (timed before 0) dropped. Its time goes
   round where its pictures do. The last picture's stand while such a pass is started counts as
   repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does (the
   stand as a video with a start point goes round to it doesn't yet).
   A video FFmpeg plays behind the words, in a slide box or on the Announcements layer can come
   as planes (brightness, and colour at a quarter of the pixels). When FFmpeg is asked to decode
   on the graphics chip it hands over two planes (NV12). When it runs without the chip's decoder,
-  as on Linux, it keeps the three separate planes of 8-bit video in YUV420P or YUVJ420P.
+  as on Linux up to 1080p, it keeps the three separate planes of 8-bit video in YUV420P or
+  YUVJ420P.
   The GPU turns either layout into
   colours in the standard and range the video names (BT.601 and limited range where it names
   none, as FFmpeg takes it), and about three eighths as many bytes cross from FFmpeg to the app
@@ -2931,6 +2986,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     installer runs and no password is asked for. NDI's package carries no licence text, so the
     Licence step says that installing NDI accepts NDI's licence and has a key that opens
     NDI's own page for it.
+  - **Mac before macOS 13:** NDI 6 doesn't run there, so the download is NDI 5's SDK for Mac
+    (419 MB), the one place NDI still offers NDI 5's runtime package. It must be the exact file
+    NDI published (its size and SHA-256) before anything reads it. The runtime package is taken
+    out of it, the SDK is deleted, and the package goes the Mac's way above (NDI 5.6.1). There
+    NDI also installs by itself: when a screen sent over NDI, an NDI source on screen or in the
+    media bin, or the window choosing a video input wants NDI and none is found, it is fetched
+    and installed in the background, with no window and no Licence step. That happens once a
+    run, and not again in a run where NDI was removed or its install cancelled. NDI screens and
+    sources start as soon as it is in. A Show of an NDI source asked for meanwhile answers
+    "Getting NDI ready…" and is shown once NDI is in, with no second Show; another Show on the
+    Media layer, a clear of it, or the item changed or deleted lets it go. Check for Updates asks
+    nothing there, because no newer NDI 5 will come.
   - **Windows:** NDI's runtime can only be installed by NDI's own installer, as an
     administrator. SoftPresenter downloads it (12 MB), has Windows check that NDI's company
     signed it, and opens it as it is; NDI's installer shows NDI's licence and Windows asks for
@@ -2969,7 +3036,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     or can't be opened, is passed over: the computer's own NDI is used if it has one, else NDI
     "isn't installed"; the log says why, and Install NDI puts a good one in its place. The
     answer is kept only while the file is the very same one, unchanged, as the system tells it
-    (its inode and change time), and is found on a thread of its own, never the window's.
+    (its inode and change time), and is found on a thread of its own, never the window's. On a
+    Mac every NDI runtime is held to NDI's signature, wherever it is: the one NDI's runtime
+    installer puts in `/usr/local/lib`, the one inside NDI Tools' apps, and one in a folder
+    `NDI_RUNTIME_DIR_V6` names. SoftPresenter is signed with library validation off (NDI's
+    runtime is signed by NDI's team, not ours), so a library without NDI's signature, wherever
+    another program put it, is never opened: the next place is tried and the log says why. The
+    app's own NDI is tried first there.
   NDI screens that found no NDI start at once after an install, without a restart.
 - **DeckLink outputs** (SoftPresenter for Blackmagic Design DeckLink). With Blackmagic's driver,
   Desktop Video 16.0 or later, installed, each output the card offers is a choice for any
@@ -3728,10 +3801,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   whether SoftPresenter may have it, or a keyring stayed locked) isn't taken for no key: the
   card says "Key not read", its page says so with Try Again (and Connect, to paste another),
   and the notices say it once. The key is read again only when the operator asks, with Try
-  Again or a click on VoxLive's card in the list, never by itself (each read may have the
-  computer ask again); a key read at last takes the entry back. On Linux, VoxLive stays
-  disconnected without a notice if the session has no keyring service or `secret-tool`
-  is missing.
+  Again or a click on VoxLive's card in the list. Once the saved key is read, its notice goes away.
+  On Linux, VoxLive stays disconnected without a notice if the session has no keyring service
+  or `secret-tool` is missing.
 - **Where keys and sign-ins are kept:** one store for every key and token the app holds
   (VoxLive's key, Canva Sync's secret and sign-in), on every system, never a plain file or the
   log. On a Mac it is the Keychain. On Windows it is the signed-in user's Credential Manager,
@@ -4014,6 +4086,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   itself: those are refused in words, and are done at the computer; a sub-command added later
   stays closed to pages until it is listed. Any path in what a page is sent is cut to its file
   name.
+- **Confirmations and Undo.** A page's confirmation answers the question for the same item
+  and device. When the next Undo or Redo step is for the computer only, a page's command
+  leaves it in place. [Remote Control API](remote-api.md#commands-that-ask-before-making-a-change)
 - **In the window's language.** The page is sent the language the app speaks, with how it writes
   numbers and quotation marks, and is told at once when the operator changes it (Settings ›
   Language, the setup's first step, `sp settings set language=…`), in the same change
@@ -4251,41 +4326,93 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   from Segoe UI Symbol; before, it showed as an empty box. The list of fonts no longer shows a
   Mac's private faces (names beginning with a dot).
 - **Check for Updates.** SoftPresenter › Check for Updates… on a Mac (under About, as other Mac
-  apps have it), and on every system the Updates row of Settings › About, asks once whether there
-  is a newer version: never in the background, only when asked, one check at a time (a second
-  click, or `sp update check`, joins the one running; the menu item says Checking for Updates…
-  and is greyed, and so is the row's key while the row says Checking…). The menu item opens
-  Settings › About, where the Updates row says where things stand: a sentence, a line under it,
-  and one key at the right, the row one height and the key one width whatever it says, so
-  nothing on the page moves. Before any check: "Updates are checked only when you ask." over "Not
-  checked yet", with Check Now; then "SoftPresenter 0.9.0 is the newest." over "Checked at 2:07";
-  a newer version, "SoftPresenter 0.9.1 is out." over "This copy can't update itself yet.", with
-  Open the Download Page, which opens its release page in the browser (only a page of this
-  repository's releases): nothing is downloaded or installed; a check that couldn't be made,
+  apps have it), and on every system the Updates row of Settings › About, asks whether there is
+  a newer version, one check at a time (a second click, or `sp update check`, joins the one
+  running; the menu item says Checking for Updates… and is greyed, and so is the row's key while
+  the row says Checking…). A copy from GitHub's releases also checks by itself once a day: ten
+  minutes after the screens were last cleared (at the start too), then a day after the last
+  check (an hour after one that couldn't be made), never while anything is on the screens (a
+  slide, media, an announcement, a prop, a message, the stage's message, a web page). Settings ›
+  About's "Check once a day" (On by default) turns it off; a test copy, a quiet run and a
+  development build never check by themselves. A check by itself says nothing in the notices
+  but that a newer version is out, once for each version. The menu item opens Settings › About,
+  where the Updates row says where things stand: a sentence, a line under it, and one key at
+  the right, the row one height and the key one width whatever it says, so nothing on the page
+  moves. Before any check: "This is version 0.9.0." over "Not checked yet", with Check Now; then
+  "SoftPresenter 0.9.0 is the newest." over "Checked at 2:07"; a check that couldn't be made,
   "Couldn't check: GitHub took too long to answer." over "Or get it from the download page:
   softpresenter.com.", with Try Again. A network that checks secure connections (a school's, an
   office's or a hotel's filter answering with a certificate of its own, which is never trusted)
   is told apart from no connection: "Couldn't check: this network checks secure connections and
   blocked it." over "Try another network, or get it from the download page: softpresenter.com."
-  The answer goes in the notices too. A build of the public source asks GitHub for this
-  repository's releases, pre-releases included (the app is 0.x), takes the highest version among
-  them (the Bibles' releases, tagged `bibles-N`, are passed over) and compares it with its own,
-  sending only "SoftPresenter/<version>" as who asks; it gives up after 10 seconds. A build whose
-  own updater fetches newer versions (a development build's) shows that in the same row:
-  "Downloading 0.9.1… 42%" over "23 of 54 MB. Nothing changes until it is ready.", with a thin
-  bar along the foot of the row's words and a Cancel key (after which the row and a notice say
-  "The update was cancelled. What was downloaded has been deleted."); then "0.9.1 is ready. It
-  goes in when you quit, or now." with Update and Restart (greyed, with "Something is on screen"
-  under it, while anything is); or why it couldn't ("0.9.1 couldn't be downloaded: there is no
-  internet connection.", the blocked network as above, "0.9.1 was refused: it isn't signed by
-  SoftPresenter." over "Nothing was changed."), with Try Again. The keys that bring a newer
-  version in, Update and Restart and Open the Download Page, are amber, and while the row's key
-  does something else than check (those two, and Cancel) a quiet Check Now sits under it, so
-  checking again is always in reach. An updater that only answers checks and reports nothing
-  is shown as it answered ("Downloading 0.9.1…" with no bar, or ready), with Check Now to ask
-  it again; a build whose updater fetches its own versions is never sent to the public download
-  page. A download goes on with
-  Settings closed, and a notice says "Version 0.9.1 is ready." once; the gear carries no mark.
+  An asked check's answer goes in the notices too. A build of the public source asks GitHub for
+  this repository's releases, pre-releases included (the app is 0.x), takes the highest version
+  among them (the Bibles' releases, tagged `bibles-N`, are passed over) and compares it with its
+  own, sending only "SoftPresenter/<version>" as who asks; it gives up after 10 seconds.
+  - **A copy that updates itself** (a Mac app, or a Windows program, in a folder this user can
+    write to) fetches a newer version from its release: it downloads the release's manifest,
+    checks its signature against the two keys built into the app (the release key, or one a
+    backup key named in its place, and the backup key), checks that its version is
+    the release's and newer than the one running (never the same, never older), downloads this
+    system's file (at most the size the manifest says, and at most 400 MB), checks its SHA-256,
+    and checks the system's own signature on what it unpacks to, and that it is the manifest's
+    version (on a Mac Apple's Developer ID for team Y6KYLALRVK and Apple's notarization, by
+    codesign, and the version its Info.plist says; on Windows every program and library through
+    Windows, with revocation checked: SoftPresenter.exe and any other program SoftPresenter's
+    own signature, pinned to its signing identity, WebView2Loader.dll Microsoft's, FFmpeg's two
+    the app's own FFmpeg or SoftPresenter's signature, nothing else Windows runs, and the version
+    SoftPresenter.exe's version resource says; a certificate whose revocation Windows can't check,
+    because Microsoft's list can't be reached, is refused). From here on the version is the
+    manifest's, never the release's tag. Meanwhile "Downloading 0.9.1… 42%" over "23 of 54 MB.
+    Nothing changes until it is ready.", with a thin bar along the foot of the row's words and a
+    Cancel key. Then "Update ready: SoftPresenter 0.9.1." over "It goes in only when you say
+    so.", with an amber Update When I Quit, and a notice says once "Update ready: SoftPresenter
+    0.9.1. It goes in when you say so, in Settings › About." Once said yes to: "SoftPresenter
+    0.9.1 goes in when you quit." over "Never while anything is on the screens.", with Update and
+    Restart (greyed, with "Something is on screen" under it, while anything is) and a quiet
+    Don't Update under it that takes the yes back. The app's own Quit then puts it in once the app
+    has gone, unless something was on the screens as the quit began (a restart in the middle of a
+    service brings no new version; a log-off or shut-down never does either); Update and Restart puts it in and starts the new
+    version, if the screens are still clear. A helper does it after the app has quit (on a Mac a
+    shell script started with none of the app's environment but a plain PATH; on Windows the
+    program itself, which loads libraries from System32 only and checks and unpacks the download
+    through one opened file nothing else may change): it checks the file's SHA-256, the system's
+    signature and the version on the unpacked copy again, swaps it in (the old
+    one kept aside, and put back if anything fails; on Windows every file of the new version goes
+    in, the package's files it no longer has are taken out, and a copy the installer put in shows
+    the new version in Installed apps), and the next start says "SoftPresenter was
+    updated to 0.9.1." or "The update to 0.9.1 didn't go in. Nothing was changed." Why it
+    couldn't: "0.9.1 couldn't be downloaded: there is no internet connection.", the blocked
+    network as above, "0.9.1 was refused: it isn't signed by SoftPresenter." (or "the download
+    was damaged", or "it isn't newer than the version you have", also said of a signed build
+    that isn't the version its release names) over "Nothing was changed.",
+    with Try Again. Downloads are kept in the user's caches (a test copy's data folder), never in
+    the library's folder, and deleted once put in or replaced.
+  - **A copy that can't** is offered the newer version's page: "SoftPresenter 0.9.1 is out."
+    with Open the Download Page, which opens its release page in the browser (only a page of this
+    repository's releases), over why: "Move SoftPresenter to Applications, and it can update
+    itself." (a Mac copy on its disk image, in Downloads, or run from where it was unzipped), "An
+    administrator must update this copy." (a folder this user can't write to), "This copy is
+    updated through the system's updates." (the Linux package), "This copy can't update itself."
+    (one built from source); and "This version is downloaded from its page." for a release with
+    no manifest (those before this updater).
+  - **The Linux package with its updates turned off**: when SoftPresenter's apt source
+    (`/etc/apt/sources.list.d/softpresenter.sources`, which a package carrying its key,
+    `/usr/share/keyrings/softpresenter.gpg`, writes) is gone, or says
+    "Enabled: no" (as Ubuntu's release upgrade sets on other vendors' sources), the row says,
+    whatever a check found: "SoftPresenter's updates are turned off on this computer. An
+    administrator can turn them back on with: sudo rm -f
+    /etc/apt/sources.list.d/softpresenter.sources && sudo dpkg-reconfigure softpresenter". The
+    file is read when the app starts.
+  - A build whose own updater fetches newer versions (a development build's) shows its own
+    states in the same row: "0.9.1 is ready. It goes in when you quit, or now." with Update and
+    Restart. An updater that only answers checks and reports nothing is shown as it answered
+    ("Downloading 0.9.1…" with no bar, or ready), with Check Now to ask it again; a build whose
+    updater fetches its own versions is never sent to the public download page.
+  - The keys that bring a newer version in (Update When I Quit, Update and Restart and Open the
+    Download Page) are amber, and while the row's key does something else than check a quiet
+    Check Now sits under it (Don't Update once the yes is given), so checking again is in reach.
+    A download goes on with Settings closed; the gear carries no mark.
 - The version a build shows (the Mac's About panel, Settings › About, the log's first line, a new
   issue's text, `sp update`, the MCP server's name) is a development build's full one,
   0.9.0-dev.15, where it has one; a release shows 0.9.0. The Mac bundle keeps the plain 0.9.0 as

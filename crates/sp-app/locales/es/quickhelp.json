@@ -232,5 +232,7 @@
   "quickhelp.backdrop.playlist": "Muestra todas las imágenes, o solo las de esta lista multimedia.",
   "quickhelp.backdrop.find": "Escribe parte del nombre de una imagen para dejar solo esas.",
   "quickhelp.backdrop.cancel": "Cierra esta ventana y deja el telón de fondo como está.",
-  "quickhelp.backdrop.computer": "Elige un archivo de imagen de este ordenador. Pasa a ser el telón de fondo sin entrar en la bandeja multimedia."
+  "quickhelp.backdrop.computer": "Elige un archivo de imagen de este ordenador. Pasa a ser el telón de fondo sin entrar en la bandeja multimedia.",
+  "quickhelp.about.agree": "Instalar la nueva versión cuando SoftPresenter se cierre. Hasta entonces no cambia nada.",
+  "quickhelp.about.disagree": "Quedarte con esta versión: la nueva no se instala al salir."
 }

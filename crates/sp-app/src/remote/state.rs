@@ -30,6 +30,31 @@ pub fn app_part(language: Language) -> Value {
     json!({"language": language.code(), "format": crate::i18n::number_format(language)})
 }
 
+fn undo_part(history: &crate::ShowHistory, pending: &[crate::removed::Removed], editing: bool) -> Value {
+    let next = |redo| {
+        let step = match pending.last() {
+            None => history.next(redo),
+            Some(step) if !redo => Some((step.label(), &history.by)),
+            Some(_) => None,
+        };
+        match step {
+            Some((what, by)) => {
+                let mut entry = json!({"can": true, "what": what, "by": by.words()});
+                if history
+                    .next_removed_with_pending(redo, pending)
+                    .and_then(crate::removed::Removed::at_computer)
+                    .is_some()
+                {
+                    entry["at_computer"] = json!(true);
+                }
+                entry
+            }
+            None => json!({"can": false, "what": null, "by": null}),
+        }
+    };
+    json!({"undo": next(false), "redo": next(true), "editing": editing})
+}
+
 /// A built-in name as pages are sent it, under `keys` (its name, the mark, the label): the name
 /// kept, in English as the files keep it; `true`; and the name as the window shows it now, only
 /// when that differs. The page shows the label, else the name.
@@ -356,6 +381,7 @@ impl crate::App {
             ("macros", self.ctl_macros().data),
             ("screens", self.remote_screens()),
             ("notices", self.remote_notices()),
+            ("undo", undo_part(&self.history, self.pending_removed(), self.song_editing())),
         ];
         if slow {
             parts.extend([
@@ -597,16 +623,14 @@ impl crate::App {
 
     /// Each timer's state, with the app's local clock offset for a running time-of-day countdown.
     fn remote_timers(&self) -> Value {
-        use chrono::Timelike;
-
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return json!([]) };
         let clock = self.remote.clock;
         let now = Instant::now();
-        let local = chrono::Local::now();
-        let day = local.num_seconds_from_midnight();
+        let local = crate::when::now();
+        let day = crate::when::seconds_into_day(local.time());
         // The remote clock is monotonic. Allow for wall-clock adjustments since it was set.
-        let adjustment = (local.timestamp_millis() - clock.ms(now) as i64 + 500).div_euclid(1000);
-        let local_offset = i64::from(local.offset().local_minus_utc()) + adjustment;
+        let adjustment = (local.timestamp().as_millisecond() - clock.ms(now) as i64 + 500).div_euclid(1000);
+        let local_offset = i64::from(local.offset().seconds()) + adjustment;
         let form = state.clock.known();
         let timers: Vec<Value> = state
             .timers
@@ -657,7 +681,7 @@ impl crate::App {
     /// a question's answers (`["notices", "answer", ID, ACTION]` gives one).
     fn remote_notices(&self) -> Value {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return json!([]) };
-        serde_json::to_value(state.notices.to_vec()).unwrap_or_else(|_| json!([]))
+        Value::Array(state.notices.entries().map(crate::notices::Notice::remote_entry).collect())
     }
 
     /// The theme versions, and the one on.
@@ -773,6 +797,53 @@ mod tests {
     use super::*;
     use crate::i18n::with_language;
     use crate::service::Item;
+
+    #[test]
+    fn undo_part_names_whose_change_comes_next() {
+        with_language(Language::English, || {
+            let song = Arc::new(sp_model::parse_song_text("Amazing Grace", "One\n"));
+            let mut history = crate::ShowHistory {
+                by: crate::By::Page("Safari on an iPad".to_owned()),
+                ..crate::ShowHistory::default()
+            };
+            history.remember(0, song);
+            history.by = crate::By::Computer;
+            history.remember_removed(crate::removed::Removed::Timer {
+                at: 0,
+                timer: crate::timers::Timer::new("Countdown".to_owned()),
+            });
+            let deletion = json!({"can": true, "what": "the timer Countdown deleted", "by": "at the computer"});
+            assert_eq!(
+                undo_part(&history, &[], false),
+                json!({"undo": deletion, "redo": {"can": false, "what": null, "by": null}, "editing": false})
+            );
+            assert!(history.step_removed(false).is_some());
+            assert_eq!(
+                undo_part(&history, &[], true),
+                json!({
+                    "undo": {"can": true, "what": "a change to Amazing Grace", "by": "from Safari on an iPad"},
+                    "redo": deletion,
+                    "editing": true
+                })
+            );
+        });
+    }
+
+    #[test]
+    fn prop_design_history_is_computer_only() {
+        let mut history = crate::ShowHistory::default();
+        let design = crate::removed::Removed::PropDesign {
+            prop: Uuid::new_v4(),
+            name: "Logo".to_owned(),
+            was: Box::new(Slide::new(Vec::new())),
+            now: Box::new(Slide::new(Vec::new())),
+        };
+        assert_eq!(undo_part(&history, std::slice::from_ref(&design), false)["undo"]["at_computer"], true);
+        history.remember_removed(design);
+        assert_eq!(undo_part(&history, &[], false)["undo"]["at_computer"], true);
+        assert!(history.step_removed(false).is_some());
+        assert_eq!(undo_part(&history, &[], false)["redo"]["at_computer"], true);
+    }
 
     #[test]
     fn parked_remote_thumbnails_rejoin_the_queue_after_their_last_picture() {

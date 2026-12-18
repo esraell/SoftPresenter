@@ -429,8 +429,7 @@ pub fn drawn(took: Duration) {
     let pending = std::mem::take(&mut book.pending);
     let times = std::mem::take(&mut book.times);
     if took >= SLOW_DRAWING {
-        let began_at = chrono::Local::now() - chrono::Duration::from_std(took).unwrap_or_default();
-        let began_at = began_at.format("%H:%M:%S%.3f").to_string();
+        let began_at = crate::when::time_of_day_ago(took);
         crate::applog::event("repaints", &slow_drawing_words(took, &began_at, &times));
     }
     let minute = &mut book.minute;

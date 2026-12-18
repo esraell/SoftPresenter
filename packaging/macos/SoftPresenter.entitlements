@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    What the hardened runtime must still let SoftPresenter do, when it is signed with a Developer
+    ID (scripts/macos-sign.sh). Each was found by signing without it and seeing what stopped.
+    The helper programs (FFmpeg's two, softpresenter-mirror) need none.
+
+    disable-library-validation: NDI's runtime (libndi.dylib, with its HX plug-ins) and
+        Blackmagic's DeckLinkAPI.framework are signed by their makers, not by us. Without this,
+        macOS 11 and 12 refuse to load them ("mapping process and mapped file (non-platform)
+        have different Team IDs"), and NDI and DeckLink stop working.
+    device.camera: cameras and capture cards as video inputs. Without it macOS refuses them
+        without asking ("requires entitlement com.apple.security.device.camera but it is
+        missing"); with it, macOS asks the person once, with NSCameraUsageDescription.
+    automation.apple-events: importing a presentation as pictures asks Keynote or PowerPoint
+        to export it (through osascript). Without it macOS refuses those Apple events without
+        asking; with it, macOS asks once, with NSAppleEventsUsageDescription.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+</dict>
+</plist>

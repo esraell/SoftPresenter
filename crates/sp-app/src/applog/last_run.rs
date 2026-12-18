@@ -18,7 +18,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
+use jiff::tz::TimeZone;
 
 /// The file's name, in the log's folder.
 const NAME: &str = "running";
@@ -45,7 +46,7 @@ impl Drop for Running {
 pub fn begin() -> Running {
     let Some(folder) = super::folder() else { return Running(()) };
     let looking = std::thread::Builder::new().name("last run".to_owned()).spawn(move || {
-        match begin_in(&folder, crate::updates::VERSION, Local::now()) {
+        match begin_in(&folder, crate::updates::VERSION, ZonedDateTime::now()) {
             Begun::Held(file, said) => {
                 if let Some(said) = said {
                     super::event("start", &said);
@@ -100,7 +101,7 @@ enum Begun {
 
 /// Opens the file in `folder` (made if it isn't there), takes it if no other copy holds it, says
 /// how the run that left it ended, and writes this run's version and time in it.
-fn begin_in(folder: &Path, version: &str, now: DateTime<Local>) -> Begun {
+fn begin_in(folder: &Path, version: &str, now: ZonedDateTime) -> Begun {
     let opened = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.join(NAME));
     let Ok(mut file) = opened else { return Begun::Failed };
     if !take(&file) {
@@ -108,10 +109,10 @@ fn begin_in(folder: &Path, version: &str, now: DateTime<Local>) -> Begun {
     }
     let mut left = Vec::new();
     let _ = (&file).take(4096).read_to_end(&mut left);
-    let said = how_it_ended(&String::from_utf8_lossy(&left), now);
+    let said = how_it_ended(&String::from_utf8_lossy(&left), &now);
     let _ = file.set_len(0);
     let _ = file.seek(SeekFrom::Start(0));
-    let _ = write!(file, "SoftPresenter {version}\nstarted {}\n", now.to_rfc3339());
+    let _ = write!(file, "SoftPresenter {version}\nstarted {}\n", crate::when::rfc3339(&now));
     let _ = file.sync_data();
     Begun::Held(file, said)
 }
@@ -150,7 +151,7 @@ fn end(file: File, path: &Path) {
 
 /// What the log says of a run that left its file behind (what the file holds), or `None` when
 /// it is empty (nothing was left).
-fn how_it_ended(left: &str, now: DateTime<Local>) -> Option<String> {
+fn how_it_ended(left: &str, now: &ZonedDateTime) -> Option<String> {
     if left.trim().is_empty() {
         return None;
     }
@@ -159,14 +160,14 @@ fn how_it_ended(left: &str, now: DateTime<Local>) -> Option<String> {
         if let Some(said) = line.strip_prefix("SoftPresenter ") {
             version = Some(said.trim().chars().take(40).collect::<String>());
         } else if let Some(at) = line.strip_prefix("started ") {
-            started = DateTime::parse_from_rfc3339(at.trim()).ok().map(|at| at.with_timezone(&Local));
+            started = crate::when::read_rfc3339(at.trim()).map(|at| at.with_time_zone(TimeZone::system()));
         } else if line.trim() == "crashed" {
             crashed = true;
         }
     }
     let when = started.map(|at| {
-        let format = if at.date_naive() == now.date_naive() { "%H:%M" } else { "%Y-%m-%d %H:%M" };
-        format!("started {}", at.format(format))
+        let format = if at.date() == now.date() { "%H:%M" } else { "%Y-%m-%d %H:%M" };
+        format!("started {}", crate::when::written(format, &at))
     });
     let about = match (version, when) {
         (Some(version), Some(when)) => format!(" ({version}, {when})"),
@@ -199,8 +200,8 @@ mod tests {
         folder
     }
 
-    fn at(time: &str) -> DateTime<Local> {
-        DateTime::parse_from_rfc3339(time).unwrap().with_timezone(&Local)
+    fn at(time: &str) -> ZonedDateTime {
+        crate::when::read_rfc3339(time).unwrap().with_time_zone(TimeZone::system())
     }
 
     /// The start: the file held, and what the log said of the last run.
@@ -214,7 +215,7 @@ mod tests {
 
     /// What the log says of the run started at that time and left without quitting.
     fn said_of(time: &str, how: &str) -> String {
-        format!("the last run (0.9.0-dev.7, started {}) ended without quitting: {how}", at(time).format("%H:%M"))
+        format!("the last run (0.9.0-dev.7, started {}) ended without quitting: {how}", at(time).strftime("%H:%M"))
     }
 
     const OUTSIDE: &str = if cfg!(windows) {
@@ -247,6 +248,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// A file left by a version that wrote its start with chrono, to a millionth of a second.
+    #[test]
+    fn a_file_left_by_an_older_version_says_when_it_started() {
+        let left = "SoftPresenter 0.9.0-dev.35\nstarted 2026-12-13T16:30:12.345678-06:00\n";
+        let started = at("2026-12-13T16:30:12-06:00");
+        let next_week = started.checked_add(jiff::SignedDuration::from_hours(24 * 7)).unwrap();
+        assert_eq!(
+            how_it_ended(left, &next_week).as_deref(),
+            Some(
+                format!(
+                    "the last run (0.9.0-dev.35, started {}) ended without quitting: {OUTSIDE}",
+                    started.strftime("%Y-%m-%d %H:%M")
+                )
+                .as_str()
+            )
+        );
+    }
+
     #[test]
     fn a_run_that_panicked_crashed_and_one_from_another_day_says_its_date() {
         let folder = folder("crashed");
@@ -257,8 +276,8 @@ mod tests {
         assert_eq!(said.as_deref(), Some(said_of("2026-11-26T10:15:00+01:00", "it crashed").as_str()));
         drop(file);
         let started = at("2026-11-26T10:20:00+01:00");
-        let next_day = started + chrono::Duration::days(1);
-        let said = match begin_in(&folder, "0.9.0-dev.8", next_day) {
+        let next_day = started.checked_add(jiff::SignedDuration::from_hours(24)).unwrap();
+        let said = match begin_in(&folder, "0.9.0-dev.8", next_day.clone()) {
             Begun::Held(_, said) => said.unwrap(),
             _ => panic!("the file was taken"),
         };
@@ -266,15 +285,15 @@ mod tests {
             said,
             format!(
                 "the last run (0.9.0-dev.7, started {}) ended without quitting: {OUTSIDE}",
-                started.format("%Y-%m-%d %H:%M")
+                started.strftime("%Y-%m-%d %H:%M")
             )
         );
         // A file that holds something else still says the run didn't quit; an empty one says nothing.
         assert_eq!(
-            how_it_ended("garbled\n", next_day).as_deref(),
+            how_it_ended("garbled\n", &next_day).as_deref(),
             Some(format!("the last run ended without quitting: {OUTSIDE}").as_str())
         );
-        assert_eq!(how_it_ended("", next_day), None);
+        assert_eq!(how_it_ended("", &next_day), None);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -284,7 +303,10 @@ mod tests {
         let folder = folder("two");
         let other = self::folder("two-other");
         let (first, _) = start(&folder, "2026-11-26T10:15:00+01:00");
-        assert!(matches!(begin_in(&folder, "0.9.0-dev.99", Local::now()), Begun::InUse), "the first copy holds it");
+        assert!(
+            matches!(begin_in(&folder, "0.9.0-dev.99", ZonedDateTime::now()), Begun::InUse),
+            "the first copy holds it"
+        );
         // Another data folder has a file of its own.
         let (elsewhere, said) = start(&other, "2026-11-26T10:16:00+01:00");
         assert_eq!(said, None);

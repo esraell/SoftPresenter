@@ -120,9 +120,9 @@ impl ResolvesServerCert for Certs {
     }
 }
 
-/// A private key as rustls signs with it (ring).
+/// A private key as rustls signs with it (aws-lc-rs).
 fn signing_key(key: PrivateKeyDer<'static>) -> Result<Arc<dyn SigningKey>, String> {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .key_provider
         .load_private_key(key)
         .map_err(|e| format!("The key can't be used: {e}"))
@@ -300,8 +300,10 @@ fn pem(label: &str, der: &[u8]) -> String {
 
 /// A time in seconds since 1970, as `2027-03-14 18:00 UTC`.
 pub fn when(seconds: u64) -> String {
-    chrono::DateTime::from_timestamp(seconds as i64, 0)
-        .map_or_else(|| seconds.to_string(), |at| at.format("%Y-%m-%d %H:%M UTC").to_string())
+    jiff::Timestamp::from_second(seconds as i64).map_or_else(
+        |_| seconds.to_string(),
+        |at| crate::when::written("%Y-%m-%d %H:%M UTC", &at.to_zoned_datetime(jiff::tz::TimeZone::UTC)),
+    )
 }
 
 /// This computer's own lookup of its public name, through the system's resolver, on a thread of
@@ -433,14 +435,13 @@ pub(crate) fn test_chain(
     let ca_cert = ca.self_signed(&ca_key).unwrap();
     let issuer = rcgen::Issuer::new(ca, ca_key);
     let mut params = rcgen::CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>()).unwrap();
-    let today = chrono::Utc::now().date_naive();
-    let day = |date: chrono::NaiveDate| {
-        use chrono::Datelike;
-        rcgen::date_time_ymd(date.year(), date.month() as u8, date.day() as u8)
+    let today = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+    let day = |date: jiff::civil::Date| {
+        rcgen::date_time_ymd(i32::from(date.year()), date.month().unsigned_abs(), date.day().unsigned_abs())
     };
-    let from = today + chrono::Duration::days(days);
+    let from = crate::when::days_after(today, days);
     params.not_before = day(from);
-    params.not_after = day(from + chrono::Duration::days(lasting));
+    params.not_after = day(crate::when::days_after(from, lasting));
     let cert = params.signed_by(key, &issuer).unwrap();
     let pem = format!("{}{}", pem("CERTIFICATE", cert.der()), pem("CERTIFICATE", ca_cert.der()));
     (pem, ca_cert.der().clone())

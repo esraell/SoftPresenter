@@ -4899,8 +4899,7 @@ impl Output {
         }
         self.tell_ndi_hitches(now);
         let Some(took) = self.held.end(now) else { return };
-        let began_at = chrono::Local::now() - chrono::Duration::from_std(took).unwrap_or_default();
-        let began_at = began_at.format("%H:%M:%S%.3f").to_string();
+        let began_at = crate::when::time_of_day_ago(took);
         let mut line = self.held.words(took, &began_at, self.totals(), |what| self.step_for(what));
         for (_, output) in &self.decklink {
             let Some(tried) = output.last_try() else { continue };
@@ -9569,7 +9568,7 @@ mod tests {
     #[test]
     fn clocks_draw_their_format_on_slides_props_announcements_and_themes() {
         use sp_model::{ClockFormat, ClockHours, Object, Role, TextLink};
-        let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
+        let time = jiff::civil::time(15, 4, 5, 0);
         let theme = Theme::builtin();
         for (hours, twelve, minutes, seconds) in [
             (ClockHours::Automatic, true, "3:04", "3:04:05"),

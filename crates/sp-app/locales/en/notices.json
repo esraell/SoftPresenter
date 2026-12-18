@@ -1,0 +1,14 @@
+{
+  "notices.undo.by.computer": "at the computer",
+  "notices.undo.by.command_line": "from the command line",
+  "notices.undo.by.assistant": "from an assistant",
+  "notices.undo.by.page": "from {name}",
+  "notices.undo.song": "a change to {title}",
+  "notices.undo.items": ["{n} item", "{n} items"],
+  "notices.undo.label.items": "{items} taken out of {name}",
+  "notices.undo.label.import": "the import",
+  "notices.undo.label.samples": "the sample backgrounds added",
+  "notices.undo.label.prop_picture": "a picture change to the prop {name}",
+  "notices.undo.label.backdrop": "a change to the backdrop",
+  "notices.undo.label.deleted": "the {kind} {name} deleted"
+}

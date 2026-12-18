@@ -15,6 +15,8 @@
 //! API, and the security model.
 
 pub mod announce;
+#[path = "asks.rs"]
+mod asks;
 pub mod auth;
 pub mod cert;
 pub mod hub;
@@ -42,6 +44,8 @@ pub enum ToApp {
     Command {
         caller: server::Caller,
         args: Vec<String>,
+        expect: Option<hub::Expect>,
+        ask: Option<String>,
         reply: oneshot::Sender<Reply>,
     },
     Thumb {
@@ -83,9 +87,15 @@ impl Bridge {
 }
 
 impl server::Backend for Bridge {
-    fn command(&self, caller: server::Caller, args: Vec<String>) -> oneshot::Receiver<Reply> {
+    fn command(
+        &self,
+        caller: server::Caller,
+        args: Vec<String>,
+        expect: Option<hub::Expect>,
+        ask: Option<String>,
+    ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
-        (self.send)(ToApp::Command { caller, args, reply });
+        (self.send)(ToApp::Command { caller, args, expect, ask, reply });
         answer
     }
 
@@ -230,6 +240,7 @@ pub struct Remote {
     password_said: Arc<Mutex<Option<Result<String, String>>>>,
     hashing: bool,
     /// Slides waiting to be drawn for pages, a few at a time.
+    asks: asks::Pending,
     thumbs_waiting: VecDeque<ThumbRequest>,
     thumbs_reading: Vec<(ThumbRequest, HashSet<String>)>,
     /// When the state was last published, and its seldom-changing parts.
@@ -314,6 +325,7 @@ impl Remote {
             problem: None,
             password_said: Arc::default(),
             hashing: false,
+            asks: asks::Pending::default(),
             thumbs_waiting: VecDeque::new(),
             thumbs_reading: Vec::new(),
             published: None,
@@ -606,6 +618,7 @@ impl Remote {
         self.cert_checked = Some(Instant::now());
         self.running = Some(running);
         self.fingerprint = Some(fingerprint);
+        self.asks = asks::Pending::default();
         self.published = None;
         self.published_slow = None;
         self.stirred = true;
@@ -1271,6 +1284,27 @@ pub fn reply_for_page(mut reply: Reply) -> Reply {
     reply
 }
 
+/// Publish even the parts that are not yet due before checking a page's command.
+fn check_expect_after_publish(publish: impl FnOnce(), check: impl FnOnce() -> hub::Expectation) -> Option<Reply> {
+    publish();
+    match check() {
+        hub::Expectation::Holds => None,
+        hub::Expectation::Moved(parts) => {
+            let mut reply = Reply::failed(t(
+                "remote.refused.moved",
+                "That changed since this page last showed it. Look again, then try.",
+            ));
+            reply.data = serde_json::json!({"moved": parts});
+            Some(reply)
+        }
+        hub::Expectation::UnknownPart(name) => Some(Reply::failed(tf(
+            "remote.refused.unknown_part",
+            "This page asked about a part SoftPresenter doesn't have: {part}.",
+            &[("part", &name)],
+        ))),
+    }
+}
+
 /// How long the GPU may take to hand the live preview back for the phone pages before the read
 /// gives up (it is then tried again, see `server::preview_feed`). The copy waits its turn
 /// behind the drawing already handed to the GPU. A graphics card is through with that in
@@ -1692,8 +1726,7 @@ impl crate::App {
             .iter()
             .map(|page| {
                 let since = page.since.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let at = chrono::DateTime::from_timestamp(since as i64, 0)
-                    .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string());
+                let at = crate::when::local_at(since as i64).map(|at| at.strftime("%H:%M").to_string());
                 let name = if page.name.is_empty() { &page.device } else { &page.name };
                 let mut line = format!("  page {}: {name} ({})", page.id, page.ip);
                 if let Some(at) = at {
@@ -1907,7 +1940,11 @@ impl crate::App {
     /// Something the server asked of the main thread.
     pub(crate) fn remote_event(&mut self, el: &dyn crate::host::Host, asked: ToApp) {
         match asked {
-            ToApp::Command { caller, args, reply } => {
+            ToApp::Command { caller, mut args, expect, ask, reply } => {
+                let now = Instant::now();
+                // Spend the token even if the command is later refused (for example by expect).
+                let confirmation =
+                    if caller.role == Role::Control { self.remote.asks.take(ask.as_deref(), now) } else { None };
                 // The policy was checked by the server; checked again here, where it counts, and
                 // with what is on screen, which only the main thread knows.
                 let ndi_on_screen = self.live_ndi_item().is_some();
@@ -1923,11 +1960,45 @@ impl crate::App {
                         let _ = reply.send(Reply::failed(refused));
                     }
                     None => {
+                        if let Some(expect) = expect {
+                            let Some(shared) = self.remote.shared().cloned() else {
+                                let _ = reply.send(Reply::failed(t(
+                                    "remote.error.signed_out",
+                                    "This device has been signed out.",
+                                )));
+                                return;
+                            };
+                            if let Some(refused) = check_expect_after_publish(
+                                || {
+                                    self.tick_remote_state(true);
+                                },
+                                || shared.check_expect(&expect),
+                            ) {
+                                let _ = reply.send(refused);
+                                return;
+                            }
+                        }
+                        if caller.role == Role::Control
+                            && let Some(ask) = asks::window_asks(self, &args)
+                        {
+                            if let Err(answer) =
+                                self.remote.asks.confirm(&caller.device, &mut args, ask, confirmation, Instant::now())
+                            {
+                                let _ = reply.send(reply_for_page(answer));
+                                return;
+                            }
+                            // A window-only command has had its --yes removed. Check the final
+                            // shape, including the rule that reload must name one song.
+                            if let Some(refused) = policy::refusal(caller.role, &args) {
+                                let _ = reply.send(Reply::failed(refused));
+                                return;
+                            }
+                        }
                         let from = format!("{} ({}, {})", caller.name, caller.device, caller.ip);
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
-                        self.run_control(el, &args, Some(&from), true, move |answer| {
+                        self.run_control(el, &args, Some(&from), crate::By::Page(caller.name), true, move |answer| {
                             let _ = reply.send(reply_for_page(answer));
                         });
                         self.remote_call = false;
@@ -2151,6 +2222,30 @@ pub enum Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_not_yet_sent_to_pages_counts_against_expect() {
+        let mut hub = hub::Hub::new("test".to_owned());
+        hub.publish([("playlist", r#"{"name":"Before"}"#.to_owned())]);
+        let expect = hub::Expect {
+            version: hub.version(),
+            epoch: Some(hub.epoch().to_owned()),
+            parts: vec!["playlist".to_owned()],
+        };
+        let hub = std::cell::RefCell::new(hub);
+        let playlist_now = r#"{"name":"After"}"#;
+        assert_eq!(hub.borrow().check(&expect), hub::Expectation::Holds);
+
+        let refused = check_expect_after_publish(
+            || {
+                hub.borrow_mut().publish([("playlist", playlist_now.to_owned())]);
+            },
+            || hub.borrow().check(&expect),
+        )
+        .expect("the unpublished change counts");
+        assert!(!refused.ok);
+        assert_eq!(refused.data, serde_json::json!({"moved": ["playlist"]}));
+    }
 
     #[test]
     fn paths_are_cut_to_file_names_and_nothing_else_is_touched() {

@@ -885,8 +885,8 @@ mod with_the_demo_church {
 
     /// The dates a check asks for, from today.
     fn dates() -> (String, String) {
-        let today = chrono::Local::now().date_naive();
-        (today.format("%Y-%m-%d").to_string(), (today + chrono::Duration::days(28)).format("%Y-%m-%d").to_string())
+        let today = crate::when::now().date();
+        (today.strftime("%Y-%m-%d").to_string(), crate::when::days_after(today, 28).strftime("%Y-%m-%d").to_string())
     }
 
     /// A folder of this test's own, empty.
@@ -1442,11 +1442,11 @@ mod with_the_demo_church {
         assert_eq!(files.settings().church, "Demo Church");
         let kept = std::fs::read_to_string(root.join("settings.json")).unwrap_or_default();
         assert!(kept.contains("Demo Church") && !kept.contains("tcw_"), "the token is never in a file");
-        let today = chrono::Local::now().date_naive();
+        let today = crate::when::now().date();
         // A check: the list and every song in it, the deleted one noted.
         connection.check_now().expect("asked");
         assert!(connection.check_due());
-        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        connection.start_check(HashSet::new(), today, crate::when::unix_now());
         until(&mut connection, |c| c.waiting.is_some());
         let fetched = connection.waiting.clone().expect("found");
         assert!(fetched.fresh);
@@ -1464,7 +1464,7 @@ mod with_the_demo_church {
         let in_library = seen_as_applied(&mut connection, &fetched);
         let settings_before = std::fs::read_to_string(root.join("settings.json")).unwrap_or_default();
         connection.check_now().expect("asked");
-        connection.start_check(in_library, today, chrono::Utc::now().timestamp());
+        connection.start_check(in_library, today, crate::when::unix_now());
         until(&mut connection, |c| !c.checking());
         assert!(connection.waiting.is_none(), "nothing new: nothing waits to be applied");
         assert_eq!(connection.trouble, None);
@@ -1490,7 +1490,7 @@ mod with_the_demo_church {
         });
         connection.waiting = None;
         connection.check_now().expect("asked");
-        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        connection.start_check(HashSet::new(), today, crate::when::unix_now());
         until(&mut connection, |c| c.status != Status::Connected);
         assert_eq!(connection.status, Status::Disconnected);
         assert!(connection.said.contains(&Said::Disconnected));
@@ -1515,7 +1515,7 @@ mod with_the_demo_church {
     /// list said them, and the services as seen), and saves it: the library keys of the songs.
     fn seen_as_applied(connection: &mut Connection, fetched: &super::super::sync::Fetched) -> HashSet<String> {
         let church = connection.church();
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::when::unix_now();
         let listed = |song: &Id, arrangement: Option<&Id>| fetched.stamp(song, arrangement);
         let mut keys = HashSet::new();
         for ((song, arrangement), _) in &fetched.songs {
@@ -1572,8 +1572,8 @@ mod with_the_demo_church {
     fn check_once(connection: &mut Connection) {
         connection.check_now().expect("asked");
         assert!(connection.check_due());
-        let today = chrono::Local::now().date_naive();
-        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        let today = crate::when::now().date();
+        connection.start_check(HashSet::new(), today, crate::when::unix_now());
         until(connection, |c| !c.checking());
     }
 
@@ -1737,7 +1737,7 @@ mod with_the_demo_church {
             demo.refuse = None;
             demo.requests.len()
         });
-        let today = chrono::Local::now().date_naive();
+        let today = crate::when::now().date();
         let mut timed = None;
         while connection.status == Status::Refused || connection.checking() {
             assert!(refused_at.elapsed() < Duration::from_secs(10), "it never asked again");
@@ -1746,7 +1746,7 @@ mod with_the_demo_church {
                 assert!(timed.is_none(), "one timed check");
                 assert_eq!(church.with(|demo| demo.requests.len()), asked, "nothing asked before the clock");
                 timed = Some(refused_at.elapsed());
-                connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+                connection.start_check(HashSet::new(), today, crate::when::unix_now());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -1783,9 +1783,9 @@ mod with_the_demo_church {
         connection.pair(CODE).expect("started");
         until(&mut connection, |c| c.status != Status::Pairing);
         assert_eq!(connection.status, Status::Connected);
-        let today = chrono::Local::now().date_naive();
+        let today = crate::when::now().date();
         connection.check_now().expect("asked");
-        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        connection.start_check(HashSet::new(), today, crate::when::unix_now());
         until(&mut connection, |c| c.waiting.is_some());
         let fetched = connection.waiting.clone().expect("found");
         connection.applied(&fetched);
@@ -1798,7 +1798,7 @@ mod with_the_demo_church {
             )
         });
         connection.check_now().expect("asked");
-        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        connection.start_check(HashSet::new(), today, crate::when::unix_now());
         until(&mut connection, |c| c.status != Status::Connected);
         assert_eq!(connection.status, Status::Refused);
         let trouble = connection.trouble.clone().expect("said in the card");
@@ -1830,7 +1830,7 @@ mod with_the_demo_church {
         // Try Again, still refused: asked once, and nothing new said.
         connection.check_now().expect("Try Again is taken");
         assert!(connection.check_due());
-        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        connection.start_check(HashSet::new(), today, crate::when::unix_now());
         until(&mut connection, |c| !c.checking());
         assert_eq!(connection.status, Status::Refused);
         assert_eq!(church.with(|demo| demo.requests.len()), asked + 1, "the services, once");
@@ -1852,7 +1852,7 @@ mod with_the_demo_church {
         // Renewed: Try Again brings it back, and the song shown is sent.
         church.with(|demo| demo.refuse = None);
         connection.check_now().expect("asked");
-        connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+        connection.start_check(HashSet::new(), today, crate::when::unix_now());
         until(&mut connection, |c| c.status == Status::Connected && c.uses.queued.is_empty());
         assert_eq!(connection.trouble, None);
         church.with(|demo| assert_eq!(demo.uses.len(), 1));
@@ -1873,7 +1873,7 @@ mod with_the_demo_church {
         let root = folder("revoked");
         let files = Files::at(root.clone());
         let mut connection = Connection::new(church.base.clone(), Some(files.clone()));
-        let today = chrono::Local::now().date_naive();
+        let today = crate::when::now().date();
         for revoke in [
             "revoked",
             r#"{"error": "device_revoked", "message": "Disconnected by an administrator."}"#,
@@ -1894,7 +1894,7 @@ mod with_the_demo_church {
                 body => demo.refuse = Some(body.to_owned()),
             });
             connection.check_now().expect("asked");
-            connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+            connection.start_check(HashSet::new(), today, crate::when::unix_now());
             until(&mut connection, |c| c.status != Status::Connected);
             assert_eq!(connection.status, Status::Disconnected, "{revoke:?}");
             assert_eq!(connection.trouble, Some(super::super::sync::disconnected_words()));
@@ -2169,7 +2169,7 @@ mod with_the_demo_church {
         });
         connection.check_now().expect("asked");
         assert!(connection.check_due());
-        connection.start_check(in_library, chrono::Local::now().date_naive(), chrono::Utc::now().timestamp());
+        connection.start_check(in_library, crate::when::now().date(), crate::when::unix_now());
         until(&mut connection, |c| !c.checking());
         let fetched = connection.waiting.clone().expect("a changed song");
         let songs: Vec<&str> = fetched.songs.iter().map(|((song, _), _)| song.as_str()).collect();
@@ -2226,12 +2226,12 @@ mod with_the_demo_church {
         connection.check_now().expect("taken");
         let due = connection.tick().expect("something is due");
         assert!(due >= told_at + Duration::from_secs(2), "nothing due before the wait is over");
-        let today = chrono::Local::now().date_naive();
+        let today = crate::when::now().date();
         let next_asked = loop {
             assert!(told_at.elapsed() < Duration::from_secs(10), "it never asked again");
             connection.tick();
             if connection.check_due() {
-                connection.start_check(HashSet::new(), today, chrono::Utc::now().timestamp());
+                connection.start_check(HashSet::new(), today, crate::when::unix_now());
             }
             if church.with(|demo| demo.requests.len()) > asked {
                 break told_at.elapsed();
@@ -2469,7 +2469,7 @@ mod with_the_demo_church {
         });
         connection.check_now().expect("asked");
         assert!(connection.check_due(), "a check goes on while what was found waits");
-        connection.start_check(HashSet::new(), chrono::Local::now().date_naive(), chrono::Utc::now().timestamp());
+        connection.start_check(HashSet::new(), crate::when::now().date(), crate::when::unix_now());
         until(&mut connection, |c| !c.checking());
         let waiting = connection.waiting.clone().expect("still waiting, with the newest");
         assert!(waiting.list.services.iter().any(|s| s.id.as_str() == "setlist-502"), "the newest list");
@@ -2506,6 +2506,7 @@ mod with_the_demo_church {
         // told that only the person can have it asked again.
         let unread = again.unread.clone().expect("the card is told");
         assert!(unread.denied && !unread.by_itself, "{unread:?}");
+        assert!(again.keychain.denied);
         assert!(unread.why.starts_with("macOS asked whether SoftPresenter may use"), "{unread:?}");
         let said = again.trouble.clone().unwrap_or_default();
         assert!(said.starts_with(&unread.why) && said.ends_with("Check Now, or at the next start."), "{said}");
@@ -2522,6 +2523,7 @@ mod with_the_demo_church {
         until(&mut again, |c| c.status != Status::Reading);
         assert_eq!(again.status, Status::Connected);
         assert_eq!(store::reads(&church.base), reads + 2);
+        assert!(!again.keychain.denied);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2604,7 +2606,7 @@ mod with_the_demo_church {
         connection.applied(&merged);
         assert_eq!(connection.settings.seen_song(&quiet, None).and_then(|seen| seen.updated_at.clone()), s1);
         church.with(|demo| demo.requests.clear());
-        connection.start_check(in_library, chrono::Local::now().date_naive(), chrono::Utc::now().timestamp());
+        connection.start_check(in_library, crate::when::now().date(), crate::when::unix_now());
         until(&mut connection, |c| !c.checking());
         church.with(|demo| {
             let asked: Vec<&String> = demo.requests.iter().filter(|line| line.contains("/songs/")).collect();

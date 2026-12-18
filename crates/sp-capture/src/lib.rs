@@ -316,6 +316,20 @@ pub fn resolve<'a>(id: &str, name: &str, found: &'a [Device]) -> Option<&'a Devi
 /// How often a device that isn't there, or can't be used, is looked for again.
 const RETRY: Duration = Duration::from_secs(1);
 
+/// Asks the system with what it autoreleases meanwhile let go of at the end. The finder and
+/// each receiver ask on a thread of their own, and macOS empties such a thread's own pool only
+/// when the thread ends: a finder asking once a second kept every list the system made it, a
+/// few kilobytes a look, for as long as sources were looked for.
+#[cfg(target_os = "macos")]
+fn drained<T>(ask: impl FnOnce() -> T) -> T {
+    objc2::rc::autoreleasepool(|_| ask())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn drained<T>(ask: impl FnOnce() -> T) -> T {
+    ask()
+}
+
 struct Shared {
     state: Mutex<State>,
     stop: AtomicBool,
@@ -380,7 +394,7 @@ impl Incoming {
         let (id, name) = (id.to_owned(), name.to_owned());
         let _ = std::thread::Builder::new().name("capture-receive".to_owned()).spawn(move || {
             while !own.stopped() {
-                let found = system.devices();
+                let found = drained(|| system.devices());
                 let Some(device) = resolve(&id, &name, &found) else {
                     own.set(State::NotConnected);
                     own.rest(retry);
@@ -389,7 +403,7 @@ impl Incoming {
                 if own.stopped() {
                     break;
                 }
-                let mut source = match system.open(device) {
+                let mut source = match drained(|| system.open(device)) {
                     Ok(source) => source,
                     Err(problem) => {
                         own.set(State::Failed(problem));
@@ -493,7 +507,7 @@ impl Finder {
         let own = Arc::clone(&shared);
         let _ = std::thread::Builder::new().name("capture-find".to_owned()).spawn(move || {
             while !own.stop.load(Ordering::Relaxed) {
-                let found = system.devices();
+                let found = drained(|| system.devices());
                 *own.found.lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
                 let guard = own.waiting.lock().unwrap_or_else(PoisonError::into_inner);
                 if !own.stop.load(Ordering::Relaxed) {
@@ -587,6 +601,93 @@ mod tests {
         assert_eq!(script.opened(), 0, "the room's camera was never opened");
         assert!(system.open(&device("virtual", "NDI Webcam Video")).is_ok());
         assert_eq!(script.opened(), 1);
+    }
+
+    /// A system that autoreleases an object each time it is asked, as the Mac's capture
+    /// framework does a little of when it lists the devices or opens one. Without `opens` it
+    /// lists none, and each list says whether the list before's object was let go by then;
+    /// with it, it lists one that can't be opened, and each open says the same of the open
+    /// before. `seen` is 1 once an object was let go, 2 once one was still alive.
+    #[cfg(target_os = "macos")]
+    struct Autoreleasing {
+        opens: bool,
+        seen: Arc<std::sync::atomic::AtomicU8>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Autoreleasing {
+        fn autorelease_one(&self) {
+            use objc2::rc::{Retained, Weak};
+            use objc2::runtime::NSObject;
+            thread_local! {
+                static BEFORE: std::cell::RefCell<Option<Weak<NSObject>>> = const { std::cell::RefCell::new(None) };
+            }
+            let made = NSObject::new();
+            let before = BEFORE.with(|before| before.replace(Some(Weak::from_retained(&made))));
+            let _ = Retained::autorelease_ptr(made);
+            if let Some(before) = before {
+                let alive = before.load().is_some();
+                let _ = self.seen.compare_exchange(0, if alive { 2 } else { 1 }, Ordering::Relaxed, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl System for Autoreleasing {
+        fn devices(&self) -> Vec<Device> {
+            if self.opens {
+                return vec![device("usb-1", "Camera")];
+            }
+            self.autorelease_one();
+            Vec::new()
+        }
+
+        fn open(&self, _: &Device) -> Result<Box<dyn Source>, Problem> {
+            self.autorelease_one();
+            Err(Problem::InUse)
+        }
+    }
+
+    /// What the second ask of `look` (a finder's, or a receiver's) found of the first ask's
+    /// object: let go, or still alive.
+    #[cfg(target_os = "macos")]
+    fn second_look<T>(opens: bool, look: impl FnOnce(Arc<dyn System>) -> T) -> (T, u8) {
+        let seen = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let held = look(Arc::new(Autoreleasing { opens, seen: Arc::clone(&seen) }));
+        let start = Instant::now();
+        while seen.load(Ordering::Relaxed) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "no second look");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        (held, seen.load(Ordering::Relaxed))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_the_finder_autoreleases_in_a_look_is_let_go_before_its_next() {
+        // The finder's thread lives as long as it looks (for hours while a source is wanted);
+        // its own autorelease pool empties only when the thread ends.
+        let (finder, seen) = second_look(false, |system| Finder::start_on(system, Duration::from_millis(1)));
+        drop(finder);
+        assert_eq!(seen, 1, "the first look's object was still alive at the second look");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_a_receiver_waiting_for_its_device_autoreleases_is_let_go_before_its_next_look() {
+        let receive = |system| Incoming::start_on(system, "usb-1", "Camera", Duration::from_millis(1), |_| {});
+        let (incoming, seen) = second_look(false, receive);
+        drop(incoming);
+        assert_eq!(seen, 1, "the first look's object was still alive at the second look");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_a_receiver_autoreleases_opening_its_device_is_let_go_before_it_tries_again() {
+        let receive = |system| Incoming::start_on(system, "usb-1", "Camera", Duration::from_millis(1), |_| {});
+        let (incoming, seen) = second_look(true, receive);
+        drop(incoming);
+        assert_eq!(seen, 1, "the first try's object was still alive at the second try");
     }
 
     /// Waits until the receiver says `want`, for at most five seconds.

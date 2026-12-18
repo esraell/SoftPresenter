@@ -36,8 +36,7 @@ egui-winit.workspace = true
 pollster.workspace = true
 png.workspace = true
 image.workspace = true
-chrono.workspace = true
-trash.workspace = true
+jiff.workspace = true
 rfd.workspace = true
 rodio.workspace = true
 zip.workspace = true
@@ -52,17 +51,19 @@ unicode-segmentation = "1.13"
 icu_normalizer.workspace = true
 # Remote Control (src/remote): a small HTTPS and WebSocket server on its own thread, running
 # only while switched on. HTTP/1.1 and WebSocket only, no middleware stacks; TLS through the
-# rustls the app already has (ring, as ureq uses), a certificate made here, and argon2id for
-# the password. docs/licences/remote-control.md lists every crate they bring.
+# rustls the app already has (on aws-lc-rs, as ureq uses), a certificate made here, and argon2id
+# for the password. docs/licences/remote-control.md lists every crate they bring.
 axum = { version = "0.8", default-features = false, features = ["http1", "ws", "tokio"] }
 hyper = { version = "1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tokio = { version = "1.54", default-features = false, features = ["rt", "net", "time", "sync"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
-ring = "0.17"
+# Random bytes, SHA-256 and HMAC (Remote Control's sign-ins, the assistants' tool calls): the
+# crypto library rustls uses.
+aws-lc-rs = "1.20"
 # A public certificate for a Room box's own name (src/remote/name.rs): its dates read with the
 # DER reader rcgen already uses, its name checked with the certificate checker rustls already
 # uses. Both already in Cargo.lock at these versions (the owner's yes, 15 Dec 2026).
@@ -79,19 +80,26 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["h
 # Remote Control announcing itself on the network while it listens there (remote/announce.rs),
 # so a program can list this computer: the same responder, at the same version, that
 # softpresenter-mirror uses, so no crate is new.
-mdns-sd = { version = "=0.22.0", default-features = false }
+mdns-sd = { version = "=0.23.0", default-features = false }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 # Get interface addresses and flags for NDI's network notice, using the nix already in Cargo.lock.
-nix = { version = "0.32", features = ["net"] }
+# And this user's id, for a file system's own Trash on Linux (trash.rs).
+nix = { version = "0.32", features = ["net", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true
 # The Keychain, where keys and sign-ins are kept on a Mac (secrets.rs).
 security-framework = "3"
+# The byte buffer used by its add-only Keychain API. Already linked by security-framework.
+core-foundation = "0.10"
 # Where the pointer is while files are dragged onto the window from the Finder, which the
 # window library doesn't say (file_drop.rs). Already linked, for sp-video.
 objc2-core-graphics = "0.3"
+# Moving a file to the Trash with Foundation's file manager (trash.rs). Already linked, for
+# sp-video.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Files dragged onto the window on a Wayland desktop, which the window library doesn't hand

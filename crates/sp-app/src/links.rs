@@ -84,7 +84,7 @@ pub fn value(link: TextLink, slide: &Slide, values: &Values) -> String {
     let owned = |text: Option<&str>| text.unwrap_or("").to_owned();
     match link {
         TextLink::Clock { format } => values.clock.text(format),
-        TextLink::Date => chrono::Local::now().format("%A, %-d %B %Y").to_string(),
+        TextLink::Date => jiff::ZonedDateTime::now().strftime("%A, %-d %B %Y").to_string(),
         TextLink::Timer { id, format } => timer_value(id, format, values.timers).unwrap_or_default(),
         TextLink::SongTitle => owned(values.title),
         TextLink::Group => owned(values.group),
@@ -263,7 +263,7 @@ mod tests {
         let object: Object = serde_json::from_str(old).unwrap();
         assert_eq!(object.link, Some(TextLink::Clock { format: None }));
         let slide = Slide::new(vec![object]);
-        let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
+        let time = jiff::civil::time(15, 4, 5, 0);
         let values = Values { clock: crate::clock::Reading { time, twelve: false }, ..Default::default() };
         assert_eq!(fill(&slide, &values).objects[0].as_text(), Some("3:04"));
         let read: Slide = serde_json::from_str(&serde_json::to_string(&slide).unwrap()).unwrap();

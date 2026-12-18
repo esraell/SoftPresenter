@@ -593,7 +593,9 @@ fn screens_card(ui: &mut egui::Ui, view: &mut View) {
 fn connection_card(ui: &mut egui::Ui, view: &mut View, status: &Status, hint: &str) {
     let title = t("integrations.connection.title", "Connection");
     parts::card(ui, title, t("integrations.voxlive.connection.about", "The key, kept on this computer"), None, |ui| {
-        if let Status::Refused(why) | Status::Trouble(why) = status {
+        if let Some(problem) = &view.problem {
+            warn(ui, problem);
+        } else if let Status::Refused(why) | Status::Trouble(why) = status {
             warn(ui, why);
         }
         let line = t(
@@ -657,7 +659,9 @@ fn how_to_get_a_key() -> &'static str {
 fn connect_card(ui: &mut egui::Ui, view: &mut View) {
     let about = t("integrations.voxlive.connect.with", "With a key made in VoxLive");
     parts::card(ui, t("integrations.connect.title", "Connect"), about, None, |ui| {
-        if let Some(problem) = &view.problem {
+        if (view.key_hint.is_none() || view.status == Status::Unread)
+            && let Some(problem) = &view.problem
+        {
             warn(ui, problem);
         }
         let how = how_to_get_a_key();
@@ -727,7 +731,16 @@ fn canva_page(ui: &mut egui::Ui, view: &mut crate::canva::View) {
         S::Reading => {
             parts::note(ui, t("integrations.canva.reading", "Reading the sign-in kept on this computer…"));
         }
-        S::NotConnected | S::Refused(_) => canva_connect(ui, view, &mut request),
+        S::NotConnected | S::Refused(_) => {
+            if view.sign_in_denied {
+                let keys = [parts::Key::main(crate::notices::keychain::try_again()).enabled(!view.phase.busy())];
+                let hint = crate::notices::keychain::retry_hint();
+                if parts::keys_line(ui, "canva sign-in unread", hint, &keys).is_some() {
+                    request = Some(R::ReadSignIn);
+                }
+            }
+            canva_connect(ui, view, &mut request);
+        }
         S::Connected | S::Doubtful(_) => {
             if view.settings.old_script_warning {
                 old_script_warning(ui, view, &mut request);
@@ -791,8 +804,8 @@ fn sync_card(ui: &mut egui::Ui, view: &crate::canva::View, request: &mut Option<
             let (label, file) = match (&view.settings.updated_at, &view.settings.updated_file) {
                 (Some(at), Some(file)) => {
                     let format = t("integrations.canva.updated.format", "%A %-d %B, %-I:%M %p");
-                    let when = chrono::DateTime::parse_from_rfc3339(at)
-                        .map(|at| written(at.with_timezone(&chrono::Local).format(format)))
+                    let when = crate::when::read_rfc3339(at)
+                        .map(|at| crate::when::written(format, &at.with_time_zone(jiff::tz::TimeZone::system())))
                         .unwrap_or_default();
                     (tf("integrations.canva.updated.when", "Last updated {when}", &[("when", &when)]), file.as_str())
                 }
@@ -863,21 +876,19 @@ fn timelychurch_state(view: &crate::timelychurch::View) -> (Color32, String) {
 
 /// When TimelyChurch was last checked, as the card says it: the time today, else the day too.
 fn checked_words(at: i64) -> String {
-    let Some(at) = chrono::DateTime::from_timestamp(at, 0).map(|at| at.with_timezone(&chrono::Local)) else {
-        return String::new();
-    };
-    let format = if at.date_naive() == chrono::Local::now().date_naive() {
+    let Some(at) = crate::when::local_at(at) else { return String::new() };
+    let format = if at.date() == crate::when::now().date() {
         t("integrations.timelychurch.checked.today_format", "%-I:%M %p")
     } else {
         t("integrations.timelychurch.checked.day_format", "%-d %b, %-I:%M %p")
     };
-    written(at.format(format))
+    crate::when::written(format, &at)
 }
 
 /// A service's date as the card lists it.
 fn service_date(date: &str) -> String {
-    match chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-        Ok(day) => written(day.format(t("integrations.timelychurch.date_format", "%a %-d %b"))),
+    match jiff::civil::Date::strptime("%Y-%m-%d", date) {
+        Ok(day) => crate::when::written(t("integrations.timelychurch.date_format", "%a %-d %b"), day),
         Err(_) => date.to_owned(),
     }
 }
@@ -1944,15 +1955,6 @@ fn setting_control(
             None
         }
     }
-}
-
-/// A time as a table's format writes it; nothing, rather than a stop, if chrono can't read the
-/// format.
-fn written(time: impl std::fmt::Display) -> String {
-    use std::fmt::Write;
-    let mut out = String::new();
-    let _ = write!(out, "{time}");
-    out
 }
 
 /// A colour from VoxLive's "#RGB" … "#RRGGBBAA".
@@ -3056,6 +3058,8 @@ mod tests {
         warned.canva.status = crate::canva::Status::Doubtful("Canva may have used up the sign-in.".to_owned());
         let mut syncing = canva_connected();
         syncing.canva.phase = crate::canva::Phase::Downloading { done: 64, total: Some(100) };
+        let mut denied = canva_signed_out();
+        denied.canva.sign_in_denied = true;
         let mut signing_in = canva_signed_out();
         signing_in.canva.phase = crate::canva::Phase::SigningIn;
         let mut trouble = timelychurch_connected();
@@ -3120,6 +3124,7 @@ mod tests {
             ("canva warned", warned),
             ("canva syncing", syncing),
             ("canva signed out", canva_signed_out()),
+            ("canva sign-in read turned down", denied),
             ("canva signing in", signing_in),
             ("timelychurch", timelychurch_connected()),
             ("timelychurch trouble", trouble),

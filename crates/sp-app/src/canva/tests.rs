@@ -250,6 +250,20 @@ fn places(dir: &Path, port: u16) -> Places {
     }
 }
 
+pub(crate) fn reading_for_keychain_test(dir: &Path, read: impl Fn() -> bool + Send + Sync + 'static) -> Client {
+    Client::opening(
+        places(dir, 0),
+        None,
+        Arc::new(move |_| {
+            if read() {
+                Err(crate::secrets::Unread::Denied("turned down".to_owned()))
+            } else {
+                Ok(Some(signed_in("REFRESH-SENTINEL")))
+            }
+        }),
+    )
+}
+
 /// A video as Canva sends one: large enough, with an MP4 header.
 fn mp4() -> Vec<u8> {
     let mut video = vec![0, 0, 0, 0x20];
@@ -311,11 +325,11 @@ fn a_designs_link_gives_its_id_and_the_video_a_name_volunteers_read() {
     assert_eq!(design_id(" DAFabc123 ").as_deref(), Some("DAFabc123"));
     assert_eq!(design_id("https://www.canva.com/design/a b/edit"), None);
     assert_eq!(design_id("short"), None);
-    use chrono::TimeZone;
-    let friday = chrono::Local.with_ymd_and_hms(2026, 11, 20, 6, 0, 0).single().unwrap();
-    assert_eq!(video_name(friday), "Friday 6.00 AM - Announcements 11-20-26.mp4");
-    let evening = chrono::Local.with_ymd_and_hms(2026, 11, 22, 18, 5, 0).single().unwrap();
-    assert_eq!(video_name(evening), "Sunday 6.05 PM - Announcements 11-22-26.mp4");
+    let local = |day, hour, minute| {
+        jiff::civil::date(2026, 11, day).at(hour, minute, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap()
+    };
+    assert_eq!(video_name(&local(20, 6, 0)), "Friday 6.00 AM - Announcements 11-20-26.mp4");
+    assert_eq!(video_name(&local(22, 18, 5)), "Sunday 6.05 PM - Announcements 11-22-26.mp4");
 }
 
 #[test]
@@ -675,6 +689,49 @@ fn the_pages_come_with_their_pictures_and_a_design_without_page_ids_is_refused()
 }
 
 #[test]
+fn a_keychain_timeout_uses_the_in_memory_sign_in_or_retries_next_sync() {
+    let timed_out = || Err(crate::secrets::Unread::Failed("the operation timed out".to_owned()));
+    let kept = signed_in("REFRESH-SENTINEL");
+    let mut current = Some(kept.clone());
+    assert_eq!(take_saved_sign_in(&mut current, timed_out(), true), Ok(()));
+    assert_eq!(current, Some(kept.clone()));
+
+    let mut current = None;
+    assert_eq!(
+        take_saved_sign_in(&mut current, timed_out(), true),
+        Err(Failure::Other("the operation timed out".to_owned()))
+    );
+    assert!(current.is_none());
+    assert_eq!(take_saved_sign_in(&mut current, Ok(Some(kept.clone())), true), Ok(()));
+    assert_eq!(current, Some(kept));
+}
+
+#[test]
+fn a_failed_canva_disconnect_keeps_the_sign_in() {
+    let dir = folder("failed-disconnect");
+    let places = places(&dir, 1);
+    let file = dir.join("canva-test-sign-in.json");
+    // A directory at the item's path makes removing it as a file fail.
+    std::fs::create_dir(&file).unwrap();
+    let mut client = Client::opening(places.clone(), None, Arc::new(|_| Ok(None)));
+    let kept = signed_in("REFRESH-SENTINEL");
+    client.secrets = Some(kept.clone());
+    client.status = Status::Connected;
+    let generation = client.read_generation;
+    let problem = places.store.forget().unwrap_err();
+    assert_eq!(client.disconnect(), Err(problem));
+    assert!(file.is_dir());
+    assert_eq!(client.secrets, Some(kept));
+    assert_eq!(client.status, Status::Connected);
+    assert_eq!(client.read_generation, generation);
+    std::fs::remove_dir(&file).unwrap();
+    client.disconnect().unwrap();
+    assert!(client.secrets.is_none());
+    assert_eq!(client.status, Status::NotConnected);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn the_connection_ends_a_sync_it_cant_start_and_wont_forget_a_sign_in_being_kept() {
     let dir = folder("client");
     let canva = fake(Canva { polls_before_done: 10_000, ..usual() });
@@ -837,7 +894,7 @@ fn a_held_sign_in_is_kept_at_quitting_and_a_late_read_never_replaces_a_newer_one
     client.unsaved = true;
     client.status = Status::Connected;
     // An older read of the store coming in late changes nothing.
-    let _ = client.tx.send(Event::SecretsRead(Ok(Some(signed_in("REFRESH-SENTINEL-older")))));
+    let _ = client.tx.send(Event::SecretsRead(client.read_generation, Ok(Some(signed_in("REFRESH-SENTINEL-older")))));
     client.tick();
     assert_eq!(client.secrets.as_ref().map(|s| s.refresh_token.as_str()), Some("REFRESH-SENTINEL-newest"));
     client.shut_down();

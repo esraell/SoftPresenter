@@ -5,6 +5,68 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.9.0-dev.39 — 18 December 2026 (development build)
+
+Opening SoftPresenter on a Mac no longer brings up the Keychain's password window, and on Linux the sound comes back by itself after SoftPresenter is held up.
+
+### Better
+
+- **No Keychain password window when SoftPresenter opens on a Mac.** Sign-ins saved by the unsigned builds before dev.37 trust only those builds, so macOS asked for the Mac's password at every start until someone chose Always Allow. Now SoftPresenter never brings up macOS's question by itself: if macOS won't let it read a sign-in, Notices says so, and the question comes only after you press something, such as Try Again. Once a sign-in can be read, SoftPresenter keeps it in a Keychain item of its own, which later builds read without asking. If you go back to an older build, you may have to pair TimelyChurch again.
+
+### Fixed
+
+- **The first open after an update on macOS 11.** After an update put in at quit, macOS 11 could refuse to open SoftPresenter the first time. The updater now registers the new copy with macOS.
+- **Sound on Linux after a hold-up.** When SoftPresenter was held up for a moment, on a busy computer for example, the sound card could run dry. From then on nothing was heard, and the sound thread took a whole processor core. The sound output is now opened again by itself, and a playing video's sound is back in step with its pictures.
+- **VoxLive's Disconnect on a Mac.** If macOS won't let SoftPresenter remove the key, Disconnect says so and keeps the connection, instead of looking disconnected with the key still saved.
+
+## 0.9.0-dev.38 — 17 December 2026 (development build)
+
+Copies from GitHub's releases can now update themselves, checking every download before it goes in. A Mac copy offers to move itself into Applications, and on a Mac only NDI's own library is ever opened.
+
+### New
+
+- **SoftPresenter updates itself.** A copy from GitHub's releases (a Mac app in Applications, or a Windows program in a folder you can write to) downloads a newer version and puts it in only after you choose Update When I Quit in Settings › About: at the next quit, or at once with Update and Restart. Nothing goes in while anything is on the screens. Development builds keep their own updater.
+- **Each update is checked before it goes in.** A release carries a manifest signed with SoftPresenter's release key. The app checks that signature, the download's size and SHA-256, the system's own signature (on a Mac the Developer ID and Apple's notarization; on Windows every program and library, with revocation checked), and that the build is the version its release names. If a check fails, nothing changes and the app says why.
+- **A check once a day.** A copy from GitHub's releases asks once a day whether a newer version is out, never while anything is on the screens. "Check once a day" in Settings › About turns it off. A check sends only "SoftPresenter/<version>".
+- **Copies that can't update themselves say why.** A Mac copy on its disk image or in Downloads, a copy in a folder you can't write to, the Linux package (updated through the system's updates, or with its updates turned off) and a build from source are offered the release's page, with the reason.
+- **Move to Applications.** Started from a disk image, Downloads or elsewhere, SoftPresenter on a Mac offers to move itself into the Applications folder, replacing an older copy, then ejects the disk image and puts the download in the Trash. Only a copy signed by SoftPresenter and notarized is moved.
+
+### Better
+
+- **Linux web boxes on newer libraries.** Web boxes on Linux use gtk 0.19 and webkit2gtk 3.1, on glib 0.22, with the same system libraries as before. The older glib had an unsound function (RUSTSEC-2024-0429) that nothing in SoftPresenter called.
+
+### Fixed
+
+- **NDI on a Mac.** SoftPresenter opens an NDI runtime only if it carries NDI's own signature, wherever it is, so another program can't put its own library in NDI's place.
+- **Going back a version keeps your settings.** An older version used to leave out of the settings whatever it didn't know when it saved them, so going forward again lost them. From this build on, SoftPresenter notes its version in the library, and a build that opens a library a newer one used last first copies the settings files, as they are, into "Settings from SoftPresenter" and that version's number, in the library. Notices says so once.
+
+## 0.9.0-dev.37 — 16 December 2026 (development build)
+
+SoftPresenter is now signed on the Mac and on Windows, looping videos keep their sound in step on every pass, Linux decodes videos on the graphics chip, and the libraries underneath are brought up to date.
+
+### New
+
+- **Signed and notarized on the Mac.** SoftPresenter is signed with the project's Developer ID and checked by Apple, so macOS opens a downloaded copy without warning that it can't check the developer. Because the signature changes, after this update macOS asks once more before SoftPresenter can read each saved sign-in (choose Always Allow), and may ask again for the camera, Keynote or PowerPoint, and the local network.
+- **Signed on Windows.** SoftPresenter.exe is signed and timestamped, so Windows shows its publisher instead of "Unknown Publisher".
+- **NDI installs by itself on macOS 11 and 12.** NDI 6 needs macOS 13, so on those Macs SoftPresenter fetches NDI 5.6.1 (419 MB, checked against a fixed size and checksum) and keeps only what it runs, with no window or password. The download starts when NDI is needed: for an NDI screen, an NDI source on screen or in the media strip, or the Add Video Input window. A media strip holding only a camera doesn't start it. Show on an NDI source meanwhile says "Getting NDI ready…" and puts it on screen once NDI is in.
+
+### Better
+
+- **Linux decodes videos on the graphics chip.** SoftPresenter's FFmpeg for Linux has the VA-API and NVIDIA decoders. Above 1080p and for AV1, the chip that draws the screens decodes, and when it can't, the processor takes over from the same point. On the test machine, a 4K video took about half the processor time. A chip that fails once, for example when it runs short of memory, is tried again for the next video. Above 1080p, FFmpeg uses fewer threads when playing from the start, which cuts a 4K video's memory by about a third.
+- **One notice for saved sign-ins.** When macOS keeps SoftPresenter from reading its saved sign-ins, Notices shows one amber entry naming them all, with one Try Again key. If the menu-bar display is an audience screen and something is on it, Try Again asks nothing and says to clear the screens first, so macOS's question never shows to the room.
+- **Post-quantum key exchange.** Remote Control's connections use post-quantum key exchange (X25519MLKEM768) with browsers that offer it.
+- **Up to date underneath.** Rust 1.100.1, egui 0.38.1, Vello 0.12.1 and Parley 0.14, and most other libraries at their newest compatible versions. Three are replaced: moving to the Trash uses each system's own call (the trash library was archived on 13 December), dates and times use jiff instead of chrono, and encryption uses aws-lc-rs instead of ring.
+- **Remote Control for programs.** A command can say which state it relied on, and is refused if that changed. A command the window confirms comes back as the window's question, and the answer holds for that item only. Undo and Redo from a page share the computer's history and say whose change they take back ([docs/remote-api.md](docs/remote-api.md)).
+
+### Fixed
+
+- **A looping video's sound stays with its pictures on every pass.** Before, a video played through FFmpeg (on Windows and Linux, and MKV or WebM on the Mac) moved a few milliseconds against its pictures on every pass: 0.6 s after ten minutes of a 10-second loop. MKV and WebM videos also keep their first moment of sound, which had put the sound 20 to 23 ms ahead. On the test iMac, an MKV video's sound stayed within 11 ms of its pictures over 49 loops. If a pass's sound can't start, the video plays silence until it can. A short loop reuses its first pass's sound, which saved about a third of a processor core on the test PC.
+- **The camera search no longer holds on to memory.** On a Mac it looks for cameras once a second while video inputs are looked for, and each look kept 1 to 2 KB: 4 to 7 MB an hour.
+
+## 0.9.0-dev.36 — 15 December 2026 (development build)
+
 Cameras and capture cards come in as video inputs, web boxes come to Windows and Linux, videos take less of the processor, and the Remote Control page takes the new look, with a view of its own on a phone.
 
 ### New
@@ -21,6 +83,7 @@ Cameras and capture cards come in as video inputs, web boxes come to Windows and
 - **Videos on Linux go straight to the graphics chip.** FFmpeg hands each picture over as it decodes it, without the processor rearranging it first.
 - **Web page notices.** When web pages can't be shown, Notices says why once, in the app's language, on Windows and Linux, and a web box's settings say what a page can't do.
 - **Key glow and shadows.** A lit key's glow and a layer key's shadow fade the way the design draws them.
+- **Wrong passwords stay in Notices.** Wrong Remote Control passwords no longer show in red in the main window's top bar; Notices says so, as before.
 - **`sp status` shows the stage message.** While a message is on the stage screen, `status` names it, and `messages --json` says which message is the quick one.
 
 ### Fixed

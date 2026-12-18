@@ -163,6 +163,8 @@ License, version 2.1 or later: unchanged from FFmpeg's source on the Mac and Lin
 patches in `scripts/ffmpeg-patches/windows` on Windows. Its licence and the exact source it was
 built from are in the Mac app's `Contents/Resources/FFmpeg`, the Windows package's `Licences`
 folder and the Linux package's `/usr/share/doc/softpresenter`. No FFmpeg code is in or linked with SoftPresenter itself.
+On a PC, the Linux package's FFmpeg is built with NVIDIA's codec headers (nv-codec-headers, MIT
+licence) for NVIDIA's video decoder; their notices are in `nv-codec-headers.txt` in that folder.
 FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 [`docs/licences/ffmpeg.md`](docs/licences/ffmpeg.md) explains.
 

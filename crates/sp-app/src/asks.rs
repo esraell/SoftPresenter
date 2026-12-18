@@ -1,0 +1,376 @@
+//! Confirmation words for Remote Control commands, using the window's questions and buttons.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use crate::App;
+use crate::control::{Reply, find, find_media};
+use crate::home::cant_undo;
+use crate::i18n::{quoted, t, tf};
+
+pub struct Ask {
+    pub question: String,
+    pub yes: String,
+    target: Option<String>,
+    window_only: bool,
+}
+
+/// Keep a library's name even if it happens to spell the confirmation flag.
+fn strip_page_yes(args: &mut Vec<String>) {
+    let song = args.first().is_some_and(|word| word.eq_ignore_ascii_case("song"));
+    let mut library_value = false;
+    args.retain(|word| {
+        let keep = library_value || word != "--yes";
+        library_value = song && !library_value && word == "--library";
+        keep
+    });
+}
+
+const VALID_FOR: Duration = Duration::from_secs(120);
+const MOST_PER_DEVICE: usize = 64;
+
+pub(super) struct Confirmation {
+    token: String,
+    device: String,
+    args: Vec<String>,
+    target: Option<String>,
+    at: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct Pending(VecDeque<Confirmation>);
+
+impl Pending {
+    pub(super) fn take(&mut self, token: Option<&str>, now: Instant) -> Option<Confirmation> {
+        while self.0.front().is_some_and(|ask| now.duration_since(ask.at) >= VALID_FOR) {
+            self.0.pop_front();
+        }
+        let token = token?;
+        let at = self.0.iter().position(|ask| ask.token == token)?;
+        self.0.remove(at)
+    }
+
+    pub(super) fn confirm(
+        &mut self,
+        device: &str,
+        args: &mut Vec<String>,
+        ask: Ask,
+        given: Option<Confirmation>,
+        now: Instant,
+    ) -> Result<(), Reply> {
+        let mut words = args.clone();
+        strip_page_yes(&mut words);
+        if ask.target.is_some()
+            && given.is_some_and(|given| {
+                given.device == device
+                    && given.args == words
+                    && given.target == ask.target
+                    && now.duration_since(given.at) < VALID_FOR
+            })
+        {
+            if !ask.window_only {
+                words.push("--yes".to_owned());
+            }
+            *args = words;
+            return Ok(());
+        }
+        let token = super::auth::random_word(16).map_err(Reply::failed)?;
+        let mut for_device = self.0.iter().enumerate().filter(|(_, ask)| ask.device == device);
+        if let Some((oldest, _)) = for_device.next()
+            && for_device.count() >= MOST_PER_DEVICE - 1
+        {
+            self.0.remove(oldest);
+        }
+        self.0.push_back(Confirmation {
+            token: token.clone(),
+            device: device.to_owned(),
+            args: words,
+            target: ask.target,
+            at: now,
+        });
+        Err(Reply {
+            ok: false,
+            text: ask.question.clone(),
+            data: serde_json::json!({"ask": {"question": ask.question, "yes": ask.yes, "token": token}}),
+        })
+    }
+}
+
+/// Looks at the app's current names without reloading or changing anything.
+pub fn window_asks(app: &App, args: &[String]) -> Option<Ask> {
+    question(Some(app), args)
+}
+
+fn question(app: Option<&App>, args: &[String]) -> Option<Ask> {
+    let words = super::policy::as_carried_out(args);
+    let [command, action, rest @ ..] = words.as_slice() else { return None };
+    let command = command.to_lowercase();
+    let action = action.to_lowercase();
+    let typed = rest.iter().map(String::as_str).filter(|word| *word != "--yes").collect::<Vec<_>>().join(" ");
+    let state = app.and_then(|app| app.running.as_ref()).map(|running| &running.home_state);
+    let delete = || t("dialogs.delete", "Delete");
+    let remove = || t("screens.remove", "Remove");
+
+    let mut target = None;
+    let mut window_only = false;
+    let (title, note, yes) = match (command.as_str(), action.as_str()) {
+        ("song", "delete") => {
+            let at = app.and_then(|app| app.find_song_as_is(&typed).ok());
+            let song = app.and_then(|app| app.show.presentations().get(at?));
+            target = song.map(|song| song.id.to_string());
+            let title = quoted(song.map_or(typed.as_str(), |song| &song.title));
+            let note = t(
+                "dialogs.delete_song.note",
+                "A presentation made in SoftPresenter goes to the Trash. One opened from elsewhere stays where it is on your Mac.",
+            );
+            let live = app.and_then(|app| app.show.live()).is_some_and(|live| Some(live.presentation) == at);
+            let note = if live {
+                let on_screen = t("dialogs.delete_song.live", "It\u{2019}s on the screens now; it comes off.");
+                format!("{on_screen} {note}")
+            } else {
+                note.to_owned()
+            };
+            (tf("dialogs.delete_song", "Delete {title}?", &[("title", &title)]), cant_undo(&note), delete())
+        }
+        ("media", "delete") => {
+            let item = app.and_then(|app| {
+                let bin = app.show.media();
+                find_media(bin, &typed).ok().map(|at| &bin[at])
+            });
+            target = item.map(|item| item.id.to_string());
+            let name = quoted(item.map_or(typed.as_str(), |item| &item.name));
+            (
+                tf("dialogs.delete_media", "Delete {name} from the media bin?", &[("name", &name)]),
+                cant_undo(t("dialogs.delete_media.note", "The file stays where it is on your Mac.")),
+                delete(),
+            )
+        }
+        ("media-playlist", "delete") => {
+            let lists = state.map_or(&[][..], |state| state.media_playlists.as_slice());
+            let names: Vec<String> = lists.iter().map(|list| list.name.clone()).collect();
+            let at = find("media playlist", &names, &typed).ok();
+            target = at.map(|at| lists[at].id.to_string());
+            let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
+            let note = t("media.delete_playlist.hint", "The media stays in All Media");
+            (
+                tf("dialogs.delete_media_playlist", "Delete the media playlist {name}?", &[("name", &name)]),
+                cant_undo(&format!("{note}.")),
+                t("mediarow.delete", "Delete"),
+            )
+        }
+        ("screen", "delete") => {
+            let screens = state.map_or(&[][..], |state| state.screens.as_slice());
+            let names: Vec<String> = screens.iter().map(|screen| screen.name.clone()).collect();
+            let at = find("screen", &names, &typed).ok();
+            target = at.map(|at| screens[at].id.to_string());
+            let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
+            (
+                tf("screens.remove.question", "Remove the screen {name}?", &[("name", &name)]),
+                cant_undo(t("screens.remove.note", "Nothing more is sent to it, and its settings go.")),
+                remove(),
+            )
+        }
+        ("theme", "delete") => {
+            let themes = app.map_or(&[][..], |app| app.themes.as_slice());
+            let names: Vec<String> = themes.iter().map(|theme| theme.name.clone()).collect();
+            let at = find("theme", &names, &typed).ok();
+            target = at.map(|at| themes[at].id.to_string());
+            let name = at.map_or_else(|| typed.as_str().into(), |at| crate::theme_store::shown_theme_name(&themes[at]));
+            let note = if app.is_some_and(|app| Some(app.songs_theme) == at) {
+                t(
+                    "dialogs.delete_theme.main",
+                    "It is the main theme: presentations and Bible slides will use the built-in theme instead.",
+                )
+            } else {
+                ""
+            };
+            (tf("dialogs.delete_theme", "Delete the theme \"{name}\"?", &[("name", &name)]), cant_undo(note), delete())
+        }
+        ("bible", "remove") => {
+            let bibles = state.map_or(&[][..], |state| state.bible.shelf.bibles.as_slice());
+            let names: Vec<String> = bibles.iter().map(|bible| bible.name.clone()).collect();
+            let at = bibles
+                .iter()
+                .position(|bible| bible.short.eq_ignore_ascii_case(&typed))
+                .or_else(|| find("Bible", &names, &typed).ok());
+            target = at.map(|at| bibles[at].id.clone());
+            let name = quoted(at.map_or(typed.as_str(), |at| &names[at]));
+            (
+                tf("dialogs.remove_bible", "Remove the Bible {name}?", &[("name", &name)]),
+                t("dialogs.remove_bible.note", "Its file goes to the Trash.").to_owned(),
+                t("bibles.window.remove", "Remove"),
+            )
+        }
+        ("catalog", "remove") => {
+            let book = crate::catalog::songbook(&typed);
+            target = book.map(|book| book.code.to_owned());
+            let name = book.map_or(typed.as_str(), |book| book.name());
+            (
+                tf("integrations.songbooks.remove_title", "Remove the {name} songbook?", &[("name", name)]),
+                t(
+                    "integrations.songbooks.remove_note",
+                    "Its songs leave this computer. Songs already in your library stay, and the songbook can be downloaded again.",
+                )
+                .to_owned(),
+                t("integrations.songbooks.remove", "Remove"),
+            )
+        }
+        ("songbook", "remove") => {
+            let book = crate::free_songbooks::find(&typed);
+            target = book.map(|book| book.id.to_owned());
+            let name = book.map_or(typed.as_str(), |book| book.name);
+            (
+                tf("freesongbooks.remove_title", "Remove {name}?", &[("name", name)]),
+                t(
+                    "freesongbooks.remove_note",
+                    "Its songs leave your library and go to the Trash, except songs you have changed and songs a playlist or another library uses, which stay as yours. It can be installed again.",
+                )
+                .to_owned(),
+                t("freesongbooks.remove", "Remove"),
+            )
+        }
+        ("voxlive", "disconnect") => (
+            t("integrations.voxlive.disconnect.question", "Disconnect VoxLive?").to_owned(),
+            cant_undo(t(
+                "integrations.voxlive.disconnect.note",
+                "The key is forgotten on this computer; it stays in VoxLive until you revoke it there.",
+            )),
+            t("integrations.disconnect", "Disconnect"),
+        ),
+        ("canva", "disconnect") => (
+            t("integrations.canva.disconnect.question", "Disconnect Canva Sync?").to_owned(),
+            cant_undo(t(
+                "integrations.canva.disconnect.note",
+                "The sign-in is forgotten on this computer; it stays in Canva until you take it back there.",
+            )),
+            t("integrations.disconnect", "Disconnect"),
+        ),
+        ("timelychurch", "disconnect") => (
+            t("integrations.timelychurch.disconnect.question", "Disconnect TimelyChurch?").to_owned(),
+            cant_undo(t(
+                "integrations.timelychurch.disconnect.note",
+                "This computer stops following TimelyChurch and forgets its connection. The songs and playlists it made stay as they are.",
+            )),
+            t("integrations.disconnect", "Disconnect"),
+        ),
+        ("song", "reload" | "keep") if action == "keep" || rest.iter().any(|word| word == "--now") => {
+            let typed = if action == "reload" {
+                rest.iter()
+                    .map(String::as_str)
+                    .filter(|word| !matches!(*word, "--now" | "--yes"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                typed
+            };
+            window_only = true;
+            let song = app.and_then(|app| app.show.presentations().get(app.find_song_as_is(&typed).ok()?));
+            target = song.map(|song| song.id.to_string());
+            let name = quoted(song.map_or(typed.as_str(), |song| &song.title));
+            let yes = if action == "reload" {
+                t("notices.ask.reload", "Reload")
+            } else {
+                t("notices.ask.keep_mine", "Keep mine")
+            };
+            (
+                tf(
+                    "notices.ask.changed_outside",
+                    "{name} was changed outside SoftPresenter. Read it again from its file, or keep SoftPresenter's version and write it over the file?",
+                    &[("name", &name)],
+                ),
+                String::new(),
+                yes,
+            )
+        }
+        _ => return None,
+    };
+    let question = if note.is_empty() { title } else { format!("{title} {note}") };
+    // A connection has no item to look up. Its command names the service.
+    if action == "disconnect" {
+        target = Some(command);
+    }
+    Some(Ask { question, yes: yes.to_owned(), target, window_only })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kelvin_keep_asks() {
+        let args = ["song", "\u{212a}eep", "Hymn", "--yes"].map(str::to_owned);
+        assert!(super::super::policy::refusal(super::super::Role::Control, &args).is_none());
+        let ask = question(None, &args).expect("keep asks before writing");
+        assert!(ask.window_only);
+    }
+
+    #[test]
+    fn ask_tokens_expire_and_are_single_use() {
+        let mut pending = Pending::default();
+        let start = Instant::now();
+        let args = ["song", "delete", "Hymn"].map(str::to_owned).to_vec();
+        let ask = || Ask { target: Some("hymn-id".to_owned()), ..question(None, &args).expect("delete asks") };
+        let mut retry = args.clone();
+        let issued = pending.confirm("a", &mut retry, ask(), None, start).unwrap_err();
+        let token = issued.data["ask"]["token"].as_str().expect("a token");
+        let just_in_time = start + VALID_FOR - Duration::from_millis(1);
+        let given = pending.take(Some(token), just_in_time);
+        pending.confirm("a", &mut retry, ask(), given, just_in_time).expect("the matching token");
+        assert_eq!(retry.pop().as_deref(), Some("--yes"));
+        let given = pending.take(Some(token), just_in_time);
+        let spent = pending.confirm("a", &mut retry, ask(), given, just_in_time).unwrap_err();
+        let renewed = spent.data["ask"]["token"].as_str().expect("a fresh token");
+        assert_ne!(token, renewed);
+        let expired = just_in_time + VALID_FOR;
+        let given = pending.take(Some(renewed), expired);
+        let refused = pending.confirm("a", &mut retry, ask(), given, expired).unwrap_err();
+        assert!(refused.data["ask"]["token"].is_string());
+        assert_ne!(refused.data["ask"]["token"], renewed);
+    }
+
+    #[test]
+    fn ask_tokens_keep_the_latest_per_device() {
+        let mut pending = Pending::default();
+        let now = Instant::now();
+        let mut words = ["song", "delete", "Hymn"].map(str::to_owned).to_vec();
+        let mut issue = |pending: &mut Pending, device| {
+            let ask = question(None, &words).expect("delete asks");
+            let reply = pending.confirm(device, &mut words, ask, None, now).unwrap_err();
+            reply.data["ask"]["token"].as_str().expect("a token").to_owned()
+        };
+        let oldest = issue(&mut pending, "a");
+        let other = issue(&mut pending, "b");
+        for _ in 0..MOST_PER_DEVICE {
+            issue(&mut pending, "a");
+        }
+        assert_eq!(pending.0.iter().filter(|ask| ask.device == "a").count(), MOST_PER_DEVICE);
+        assert!(pending.take(Some(&oldest), now).is_none());
+        assert!(pending.take(Some(&other), now).is_some());
+    }
+
+    #[test]
+    fn asks_cover_every_command_that_needs_yes() {
+        // The app commands documented with a required --yes in docs/cli.md.
+        const NEEDS_YES: &[&str] = &[
+            "media delete COUNTDOWN",
+            "media-playlist delete LOOP",
+            "bible remove KJV",
+            "song delete AMAZING",
+            "catalog remove en",
+            "songbook remove pv3300",
+            "theme delete EVENING",
+            "screen delete STAGE",
+            "voxlive disconnect",
+            "canva disconnect",
+            "timelychurch disconnect",
+        ];
+        for command in NEEDS_YES {
+            let args = command.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            // The same question builder as window_asks, with the typed names in place of
+            // names resolved from a running app.
+            let ask = question(None, &args).unwrap_or_else(|| panic!("{command} needs a question"));
+            assert!(!ask.question.is_empty() && !ask.yes.is_empty(), "{command}");
+            assert!(!ask.window_only, "{command} needs to keep --yes for sp");
+        }
+    }
+}

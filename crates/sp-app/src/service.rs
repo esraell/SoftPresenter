@@ -1118,6 +1118,9 @@ pub struct Prefs {
     pub start_audience_off: bool,
     /// Next at the end of a song goes on to the next song in the service.
     pub continuous: bool,
+    /// A public copy checks for a newer version by itself once a day (`updates::daily`); on
+    /// unless turned off in Settings › About.
+    pub updates_daily: bool,
     /// The end of a song is marked on the audience screens: a mark (three stars, unless its
     /// theme chose another) under the words of its last slide as sung (`end_mark`).
     pub end_mark: bool,
@@ -1258,6 +1261,7 @@ impl Default for Prefs {
             room_name: String::new(),
             start_audience_off: false,
             continuous: false,
+            updates_daily: true,
             end_mark: false,
             start_with: StartWith::Nothing,
             setup_done: false,

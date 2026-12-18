@@ -27,7 +27,7 @@
 //! 5. No file is served by a path from a request: the pages are compiled into the app, and
 //!    pictures are found by slide id.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -45,7 +45,7 @@ use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::rustls;
 
 use super::auth;
-use super::hub::{self, Hub};
+use super::hub::{self, Expect, Expectation, Hub};
 use super::policy::{self, Role};
 use crate::control::Reply;
 use crate::i18n::{Language, t, tf};
@@ -312,7 +312,13 @@ pub struct Caller {
 /// What the server asks of the app. Each answer comes back on its channel; none blocks.
 pub trait Backend: Send + Sync + 'static {
     /// Carries a command out as `sp`'s are, and replies.
-    fn command(&self, caller: Caller, args: Vec<String>) -> oneshot::Receiver<Reply>;
+    fn command(
+        &self,
+        caller: Caller,
+        args: Vec<String>,
+        expect: Option<Expect>,
+        ask: Option<String>,
+    ) -> oneshot::Receiver<Reply>;
     /// Draws a slide (by id, in a theme version or the usual look) as the window's thumbnails
     /// are drawn, but only when `look` is the look it has now: the app compares first, so an
     /// address with a made-up look draws nothing.
@@ -555,6 +561,14 @@ impl Shared {
             hub.version()
         };
         self.hub_tx.send_replace(version);
+    }
+
+    /// Checks against the state published by the app's main thread.
+    pub fn check_expect(&self, expect: &Expect) -> Expectation {
+        match self.hub.lock() {
+            Ok(hub) => hub.check(expect),
+            Err(_) => Expectation::Moved(expect.parts.clone()),
+        }
     }
 
     /// How many pages are connected now.
@@ -1027,14 +1041,15 @@ pub fn start(config: Config, shared: Arc<Shared>) -> Result<Running, String> {
     Ok(Running { stop: Some(stop_tx), thread: Some(thread), shared, local })
 }
 
-/// TLS 1.2 and 1.3 as rustls has them (ring), HTTP/1.1 only, with the certificate chosen by
+/// TLS 1.2 and 1.3 as rustls has them (aws-lc-rs), HTTP/1.1 only, with the certificate chosen by
 /// the name asked for (`name::Certs`).
 fn tls_config(certs: Arc<super::name::Certs>) -> Result<Arc<rustls::ServerConfig>, String> {
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_no_client_auth()
-        .with_cert_resolver(certs);
+    let mut config =
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_no_client_auth()
+            .with_cert_resolver(certs);
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
@@ -2633,11 +2648,29 @@ async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(Message::Close(Some(frame)))).await;
 }
 
+/// A rolling second of commands requiring a full state publish for one page.
+#[derive(Default)]
+struct ExpectLimit(VecDeque<Instant>);
+
+impl ExpectLimit {
+    fn take(&mut self, now: Instant) -> bool {
+        while self.0.front().is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(1)) {
+            self.0.pop_front();
+        }
+        if self.0.len() >= 10 {
+            return false;
+        }
+        self.0.push_back(now);
+        true
+    }
+}
+
 /// What a page has said it wants, between its messages.
 struct PageState {
     epoch: String,
     version: Option<u64>,
     bucket: Bucket,
+    expects: ExpectLimit,
     waiting: Arc<Semaphore>,
     /// When its device was last noted as seen ([`SEEN_EVERY`]).
     seen: Instant,
@@ -2664,6 +2697,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         epoch: String::new(),
         version: None,
         bucket: Bucket::new(COMMANDS_A_SECOND, COMMANDS_A_SECOND * 2.0),
+        expects: ExpectLimit::default(),
         waiting: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
         // Seen as it connected (the WebSocket's own request).
         seen: Instant::now(),
@@ -2788,6 +2822,21 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
     let _ = started;
 }
 
+fn parse_expect(value: &serde_json::Value) -> Option<Expect> {
+    let object = value.as_object()?;
+    let version = object.get("version")?.as_u64()?;
+    let parts = object.get("parts")?.as_array()?;
+    if parts.len() > 16 {
+        return None;
+    }
+    let parts = parts
+        .iter()
+        .map(|name| name.as_str().filter(|name| name.len() <= 32).map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    let epoch = object.get("epoch").and_then(serde_json::Value::as_str).map(str::to_owned);
+    Some(Expect { version, epoch, parts })
+}
+
 /// Acts on one message from a page; what to send it back at once, if anything.
 async fn take_message(
     shared: &Arc<Shared>,
@@ -2885,6 +2934,31 @@ async fn take_message(
             if let Some(refusal) = shared.said(|| policy::refusal(caller.role, &args)) {
                 return Some(reply_message(&id, &Reply::failed(refusal)));
             }
+            let expect = match message.get("expect") {
+                None => None,
+                Some(_) if caller.role == Role::Buttons => {
+                    return Some(refused(shared.said(|| {
+                        t("remote.refused.buttons_expect", "A device paired to run the show can't use expect.")
+                    })));
+                }
+                Some(value) => {
+                    let Some(expect) = parse_expect(value) else {
+                        return Some(refused(shared.said(|| {
+                            t(
+                                "remote.refused.expect",
+                                "A command's expect needs a version and a list of up to 16 part names, each at most 32 bytes.",
+                            )
+                        })));
+                    };
+                    Some(expect)
+                }
+            };
+            if expect.is_some() && !state.expects.take(Instant::now()) {
+                return Some(refused(
+                    shared.said(|| t("remote.refused.too_many", "Too many commands at once; slow down.")),
+                ));
+            }
+            let ask = message.get("ask").and_then(serde_json::Value::as_str).map(str::to_owned);
             // Every page's commands together are counted too: the app carries each out.
             if !shared.commands.lock().is_ok_and(|mut all| all.take()) {
                 return Some(refused(shared.said(|| {
@@ -2899,7 +2973,7 @@ async fn take_message(
                     shared.said(|| t("remote.refused.waiting", "Still busy with the commands before; try again.")),
                 ));
             };
-            let answer = shared.backend.command(caller.clone(), args);
+            let answer = shared.backend.command(caller.clone(), args, expect, ask);
             let replies = replies.clone();
             let late = shared.said(|| t("remote.refused.late", "SoftPresenter did not answer in time."));
             tokio::spawn(async move {

@@ -82,10 +82,13 @@ under Settings › About › What's new. In short:
   bin, and an announcements layer that loops by itself, passing over the items you turn off and
   showing each picture for its own time. One whose file can't be reached stays in
   the bin, marked Missing, with Locate… to find it. Video the Mac plays goes to the screens
-  without being copied. A web page,
-  an NDI source or an AirPlay screen goes on a slide as a box that fills it, behind the words.
+  without being copied. A web page
+  (on the Mac, on Windows with WebView2 and on Linux with WebKitGTK), an NDI source or an AirPlay
+  screen goes on a slide as a box that fills it, behind the words.
   Add Video Input, at the end of the media bin, shows every NDI source on the network with its
-  live picture; one added goes behind the words like a video, with its sound, and while it is on
+  live picture, and on the Mac and Windows the cameras and capture cards on this computer. One
+  added goes behind the words like a video, an NDI source with its sound (a camera's sound isn't
+  brought in yet), and while it is on
   screen the preview has a sound meter and its stats. Under the preview, a playing video has play/pause, its time left and Sound;
   CONTROLS opens the rest: what happens at its end, jumps, how loud videos play, and where it
   starts and ends.
@@ -96,7 +99,7 @@ under Settings › About › What's new. In short:
   stand where the audience screens would be black, so Clear All comes back to it; keyed and
   stage screens never show it. A DeckLink output that isn't going out says why and what to do,
   and a notice says when NDI goes over Wi-Fi.
-- **Remote Control.** Run the show from a computer or tablet on the church's network: switched
+- **Remote Control.** Run the show from a phone, tablet or computer on the church's network: switched
   on in Settings, the app serves a page over HTTPS behind a password
   ([docs/remote-api.md](docs/remote-api.md)). A program, such as a button panel's, can pair with
   a one-time code from `sp remote pair` and then only runs the show.
@@ -170,7 +173,7 @@ need:
 
 - **The Xcode Command Line Tools:** `xcode-select --install`.
 - **Rust through [rustup](https://rustup.rs).** `rust-toolchain.toml` pins the version
-  (1.100.0), and rustup installs it by itself.
+  (1.100.1), and rustup installs it by itself.
 
 Then:
 
@@ -203,8 +206,8 @@ It leaves `target/windows-package/SoftPresenter-Windows.zip`: `SoftPresenter.exe
 FFmpeg for Windows (`ffmpeg.exe`, `ffprobe.exe`), the sample backgrounds, the licences and a
 READ ME. The FFmpeg is the project's own build, downloaded from its release and checked against
 the SHA-256s the app expects (`SP_FFMPEG_LOCAL=1` builds it from source instead, but the app
-then fetches its own the first time it starts). The program isn't signed yet, so Windows asks the first time ("More info", then "Run
-anyway").
+then fetches its own the first time it starts). A package built this way isn't signed, so Windows asks the first
+time ("More info", then "Run anyway"); `scripts/windows-sign.sh` signs the project's own builds.
 
 **On Windows** (10 or 11, 64-bit), download `SoftPresenter-<version>-windows.zip` from the
 releases page and unzip it. Keep the `SoftPresenter-Windows` folder together, in Documents, say:
@@ -244,8 +247,9 @@ Two things are optional:
   camera in a slide. Without it, NDI screens say NDI isn't installed and everything else
   works. Install NDI, in Settings › Integrations, downloads it from NDI's own server once you
   accept NDI's licence: into SoftPresenter's own folder on a Mac and Linux, with no password;
-  through NDI's own installer on Windows. An NDI already on the computer (NDI Tools) is used
-  as it is.
+  through NDI's own installer on Windows. On macOS 11 and 12, where NDI 6 doesn't run,
+  SoftPresenter fetches NDI 5.6.1 by itself the first time NDI is needed. An NDI already on the
+  computer (NDI Tools) is used as it is; on a Mac, only one that carries NDI's own signature.
 - **Desktop Video** 16.0 or later (free, from Blackmagic Design) to play a screen out of a
   DeckLink card, on a Mac or Linux. The Windows version has no DeckLink outputs yet. Without
   Desktop Video there are no DeckLink outputs to choose.
@@ -371,7 +375,10 @@ The code is a Rust workspace:
     crates/sp-ndi      NDI output and input
     crates/sp-decklink DeckLink output (a small C++ bridge to Blackmagic's driver)
     crates/sp-video    videos (macOS's AVFoundation, then FFmpeg), system picture formats, and
-                       web pages drawn off-screen (macOS's web view)
+                       web pages drawn off-screen (macOS's web view, WebView2 on Windows,
+                       WebKitGTK on Linux)
+    crates/sp-capture  cameras and capture cards (AVFoundation on the Mac, Media Foundation on
+                       Windows)
     crates/sp-wayland  files dragged onto the window on a Linux Wayland desktop
     crates/sp-app      the app and its windows
     crates/sp-mirror   softpresenter-mirror, a separate program that receives an iPhone, iPad or

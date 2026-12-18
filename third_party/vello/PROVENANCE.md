@@ -1,16 +1,18 @@
 # Where this copy of Vello comes from, and what was changed
 
-This folder is the `vello` crate, version 0.12.0, as published on crates.io on 2026-11-11
-(<https://crates.io/crates/vello/0.12.0>), built from commit
-`b7e8f523b45c07a5edb806bb7241ef5afe34a882` of <https://github.com/linebender/vello>, where it
+This folder is the `vello` crate, version 0.12.1, as published on crates.io on 2026-12-07
+(<https://crates.io/crates/vello/0.12.1>, SHA-256 of the published file
+`84afccdc4b167bcaceb71833070c7429d6903773bab2d05735506efdff77152d`), built from commit
+`628e75b681b5b5710432fe6b474c252807ec7c19` of <https://github.com/linebender/vello>, where it
 lives in `research/vello_research`. `.cargo_vcs_info.json` is the record crates.io ships with it.
+The copy was first made from 0.12.0; "Updating", below, says how it was moved.
 
 Vello is copyright the Vello Authors and licensed under Apache-2.0 OR MIT; both licences are
 here as `LICENSE-APACHE` and `LICENSE-MIT`, unchanged. SoftPresenter's changes are offered
 under the same two licences, so the folder stays usable on Vello's own terms.
 
 The workspace's `Cargo.toml` puts this copy in place of the published crate with
-`[patch.crates-io]`. `vello_encoding` and `vello_shaders` are still the published 0.12.0
+`[patch.crates-io]`. `vello_encoding` and `vello_shaders` are still the published 0.12.1
 crates, unchanged; no shader's source is changed. The shaders are compiled differently, though:
 with bounds checks (see below).
 
@@ -30,7 +32,9 @@ needs more lines and segments than the constants allow, so it was not drawn at a
 Upstream has nothing newer to move to: on 2026-11-20, `main` had the same constants and the
 same unfinished check ("TODO: apply logic to determine whether we need to rerun coarse"), and
 Vello's README still lists it among its limitations
-(<https://github.com/linebender/vello/issues/366>).
+(<https://github.com/linebender/vello/issues/366>). 0.12.1 (2026-12-07) has both too:
+`vello_encoding/src/config.rs` and `src/render.rs` are the same files as in 0.12.0, and the
+issue was open on 2026-12-16.
 
 ## What was changed
 
@@ -241,3 +245,20 @@ with one device.
 To move to a newer Vello, check first whether it sizes these buffers itself (then this copy
 can go). If not, copy the new crate here and carry the changes above across; the picture tests
 in `crates/sp-render/tests/golden.rs` say whether heavy slides still draw.
+
+**0.12.0 to 0.12.1 (2026-12-16).** Done as a three-way merge of each file (the published
+0.12.0 as the base, this copy, the published 0.12.1). Upstream's changes to `src/lib.rs`,
+`src/scene.rs` and `src/util.rs` went in beside SoftPresenter's without meeting them. Two
+places in `src/wgpu_engine.rs` met:
+
+- **A download of a buffer:** upstream now copies a buffer that stages on the processor
+  filled straight from memory, and still takes a pooled buffer for one on the GPU. The copy
+  keeps upstream's new case as it is, and for a buffer on the GPU still makes its own buffer
+  marked as not yet written (`unread_download`).
+- **Sending a buffer the processor filled to the GPU:** upstream adds the vertex usage for
+  its debug layers (a feature SoftPresenter doesn't build). The copy has that line, and
+  still sends only what was written.
+
+Everything SoftPresenter changed in 0.12.0 is in 0.12.1 line for line, but for those two
+places: the lines of `diff` between the published crate and this copy are the same set for
+both versions.

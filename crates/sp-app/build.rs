@@ -1,11 +1,13 @@
-//! Puts the app's icon and its manifest into the Windows program. The manifest asks Windows for
+//! Puts the app's icon, its manifest and its version into the Windows program. The manifest asks Windows for
 //! version 6 of its common controls, which the app's questions need: rfd shows them with
 //! TaskDialogIndirect (its `common-controls-v6` feature), so they carry the app's own button
 //! words ("A Folder…", "Files…") rather than Yes, No and Cancel, and that function exists only in
 //! version 6. Without the manifest Windows wouldn't start the program at all, so it is never left
-//! out: with the GNU toolchain both go in through `windres` (the mingw-w64 toolchain's, or a native
-//! GNU one), and the build stops if there is none; with Microsoft's linker the manifest is handed
-//! to it to embed (the icon isn't put in there yet). Does nothing for any other system.
+//! out: with the GNU toolchain all three go in through `windres` (the mingw-w64 toolchain's, or a
+//! native GNU one), and the build stops if there is none; with Microsoft's linker the manifest is
+//! handed to it to embed (the icon and the version aren't put in there yet). The version is the
+//! one the app shows ([`own_version`]); the updater reads it from a new version's program and
+//! refuses one that isn't the version its release names. Does nothing for any other system.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -58,8 +60,42 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>
 "#;
 
+/// The version the program is, as `updates::VERSION` (crates/sp-app/src/updates.rs) chooses it:
+/// a development build's own (`SOFTPRESENTER_DEV_VERSION`), else a pre-release's
+/// (`SOFTPRESENTER_RELEASE_VERSION`), else the package's; an empty one counts as none.
+fn own_version() -> String {
+    let set = |name: &str| std::env::var(name).ok().filter(|version| !version.is_empty());
+    let version = set("SOFTPRESENTER_DEV_VERSION")
+        .or_else(|| set("SOFTPRESENTER_RELEASE_VERSION"))
+        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION"));
+    assert!(
+        !version.is_empty() && version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')),
+        "the version {version:?} has characters a version doesn't"
+    );
+    version
+}
+
+/// The version resource: the version as text (ProductVersion and FileVersion, which the updater
+/// reads), and its three numbers for what shows them as numbers.
+fn version_resource(version: &str) -> String {
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    let mut numbers: Vec<u16> = core.split('.').map(|part| part.parse().unwrap_or(0)).collect();
+    numbers.resize(3, 0);
+    let numbers = format!("{},{},{},0", numbers[0], numbers[1], numbers[2]);
+    format!(
+        "1 VERSIONINFO\nFILEVERSION {numbers}\nPRODUCTVERSION {numbers}\nFILEOS 0x40004\nFILETYPE 0x1\nBEGIN\n  \
+         BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904b0\"\n    BEGIN\n      \
+         VALUE \"CompanyName\", \"SoftPresenter\"\n      VALUE \"FileDescription\", \"SoftPresenter\"\n      \
+         VALUE \"FileVersion\", \"{version}\"\n      VALUE \"OriginalFilename\", \"SoftPresenter.exe\"\n      \
+         VALUE \"ProductName\", \"SoftPresenter\"\n      VALUE \"ProductVersion\", \"{version}\"\n    END\n  END\n  \
+         BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n"
+    )
+}
+
 fn main() {
     list_locales();
+    println!("cargo:rerun-if-env-changed=SOFTPRESENTER_DEV_VERSION");
+    println!("cargo:rerun-if-env-changed=SOFTPRESENTER_RELEASE_VERSION");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../assets/icons/SoftPresenter.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -82,7 +118,8 @@ fn main() {
     }
 }
 
-/// The icon and the manifest, as a resource object made by `windres` and linked into the program.
+/// The icon, the manifest and the version, as a resource object made by `windres` and linked
+/// into the program.
 fn resources_with_windres(out: &std::path::Path, manifest: &std::path::Path) {
     let icon = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .join("../../assets/icons/SoftPresenter.ico");
@@ -92,8 +129,10 @@ fn resources_with_windres(out: &std::path::Path, manifest: &std::path::Path) {
     let icon = icon.to_string_lossy().replace('\\', "/");
     let manifest = manifest.to_string_lossy().replace('\\', "/");
     // 1 ICON: the program's icon. 1 24: its manifest (CREATEPROCESS_MANIFEST_RESOURCE_ID,
-    // RT_MANIFEST), which Windows reads as it starts the program.
-    std::fs::write(&script, format!("1 ICON \"{icon}\"\n1 24 \"{manifest}\"\n")).expect("write the resource script");
+    // RT_MANIFEST), which Windows reads as it starts the program. 1 VERSIONINFO: its version.
+    let version = version_resource(&own_version());
+    std::fs::write(&script, format!("1 ICON \"{icon}\"\n1 24 \"{manifest}\"\n{version}"))
+        .expect("write the resource script");
     let tools = if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
         ["x86_64-w64-mingw32-windres", "windres"]
     } else {

@@ -4,6 +4,96 @@ Traducido de CHANGELOG.md, versión por versión. Aún no lo ha revisado un habl
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Spanish speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Spanish when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.39 — 18 December 2026 (development build)
+
+Al abrir SoftPresenter en un Mac ya no aparece la ventana de contraseña del Llavero, y en Linux el sonido vuelve solo después de que SoftPresenter se detenga un momento.
+
+### Better
+
+- **Sin ventana de contraseña del Llavero al abrir SoftPresenter en un Mac.** Los inicios de sesión guardados por las versiones sin firmar anteriores a dev.37 solo confían en esas versiones, así que macOS pedía la contraseña del Mac en cada arranque hasta que alguien elegía Permitir siempre. Ahora SoftPresenter nunca hace aparecer la pregunta de macOS por su cuenta: si macOS no le deja leer un inicio de sesión, Avisos lo dice, y la pregunta solo llega después de que pulses algo, como Reintentar. En cuanto puede leer un inicio de sesión, SoftPresenter lo guarda en un elemento propio del Llavero, que las versiones posteriores leen sin preguntar. Si vuelves a una versión anterior, puede que tengas que emparejar TimelyChurch de nuevo.
+
+### Fixed
+
+- **La primera apertura después de una actualización en macOS 11.** Tras una actualización instalada al salir, macOS 11 podía negarse a abrir SoftPresenter la primera vez. Ahora el actualizador registra la copia nueva en macOS.
+- **El sonido en Linux después de un parón.** Cuando SoftPresenter se detenía un momento, por ejemplo en un ordenador muy ocupado, la tarjeta de sonido podía quedarse sin datos. Desde entonces no se oía nada y el hilo de sonido ocupaba un núcleo entero del procesador. Ahora la salida de sonido se vuelve a abrir sola, y el sonido de un vídeo en reproducción vuelve a ir a la par con su imagen.
+- **Desconectar de VoxLive en un Mac.** Si macOS no deja que SoftPresenter quite la clave, Desconectar lo dice y mantiene la conexión, en vez de parecer desconectado con la clave todavía guardada.
+
+## 0.9.0-dev.38 — 17 December 2026 (development build)
+
+Las copias de las versiones publicadas en GitHub ya se actualizan solas y comprueban cada descarga antes de instalarla. Una copia en Mac se ofrece a moverse a Aplicaciones, y en Mac solo se abre la biblioteca auténtica de NDI.
+
+### New
+
+- **SoftPresenter se actualiza solo.** Una copia de las versiones publicadas en GitHub (una aplicación de Mac en Aplicaciones, o un programa de Windows en una carpeta en la que puedes escribir) descarga una versión más reciente y solo la instala después de que elijas “Actualizar al salir” en Ajustes › Acerca de: al salir la próxima vez, o en el momento con “Actualizar y reiniciar”. Nada se instala mientras haya algo en las pantallas. Las versiones de desarrollo siguen con su propio actualizador.
+- **Cada actualización se comprueba antes de instalarse.** Cada versión publicada lleva un manifiesto firmado con la clave de publicación de SoftPresenter. La aplicación comprueba esa firma, el tamaño y el SHA-256 de la descarga, la firma propia del sistema (en Mac, el Developer ID y la notarización de Apple; en Windows, cada programa y cada biblioteca, comprobando que su certificado no esté revocado) y que lo descargado sea la versión que nombra su publicación. Si una comprobación falla, nada cambia y la aplicación dice por qué.
+- **Una búsqueda al día.** Una copia de las versiones publicadas en GitHub pregunta una vez al día si ha salido una versión más reciente, nunca mientras haya algo en las pantallas. En Ajustes › Acerca de, “Buscar una vez al día” la desactiva. Una búsqueda solo envía “SoftPresenter/<version>”.
+- **Las copias que no pueden actualizarse solas dicen por qué.** A una copia de Mac en su imagen de disco o en Descargas, a una copia en una carpeta en la que no puedes escribir, al paquete de Linux (que se actualiza con las actualizaciones del sistema, o tiene sus actualizaciones desactivadas) y a una copia compilada desde el código fuente se les ofrece la página de la versión, con el motivo.
+- **Mover a Aplicaciones.** Abierto desde una imagen de disco, desde Descargas o desde otro sitio, SoftPresenter en Mac se ofrece a moverse a la carpeta Aplicaciones, sustituyendo una copia anterior, y luego expulsa la imagen de disco y manda la descarga a la Papelera. Solo se mueve una copia firmada por SoftPresenter y notarizada.
+
+### Better
+
+- **Páginas web en las diapositivas de Linux con bibliotecas más nuevas.** Las páginas web en las diapositivas usan en Linux gtk 0.19 y webkit2gtk 3.1, sobre glib 0.22, con las mismas bibliotecas del sistema que antes. La glib anterior tenía una función no segura (RUSTSEC-2024-0429) a la que nada en SoftPresenter llamaba.
+
+### Fixed
+
+- **NDI en Mac.** SoftPresenter abre un entorno de ejecución de NDI solo si lleva la firma propia de NDI, esté donde esté, para que otro programa no pueda poner su propia biblioteca en lugar de la de NDI.
+- **Volver a una versión anterior conserva tus ajustes.** Antes, una versión más antigua dejaba fuera de los ajustes, al guardarlos, todo lo que no conocía, así que al volver a la versión nueva se perdía. Desde esta versión, SoftPresenter anota su número de versión en la biblioteca, y una versión que abre una biblioteca usada por última vez por otra más reciente copia primero los archivos de ajustes, tal cual, a la carpeta “Settings from SoftPresenter” seguida del número de esa versión, dentro de la biblioteca. Avisos lo dice una vez.
+
+## 0.9.0-dev.37 — 16 December 2026 (development build)
+
+SoftPresenter ya está firmado en Mac y en Windows, los vídeos en bucle mantienen el sonido a la par de la imagen en cada pasada, Linux decodifica los vídeos en el chip gráfico y las bibliotecas internas se han puesto al día.
+
+### New
+
+- **Firmado y notarizado en Mac.** SoftPresenter está firmado con el Developer ID del proyecto y revisado por Apple, así que macOS abre una copia descargada sin avisar de que no puede comprobar al desarrollador. Como la firma cambia, después de esta actualización macOS pregunta una vez más antes de que SoftPresenter lea cada inicio de sesión guardado (elige «Permitir siempre»), y puede volver a preguntar por la cámara, Keynote o PowerPoint y la red local.
+- **Firmado en Windows.** SoftPresenter.exe está firmado y con sello de tiempo, así que Windows muestra su editor en lugar de «Editor desconocido».
+- **NDI se instala solo en macOS 11 y 12.** NDI 6 necesita macOS 13, así que en esos Mac SoftPresenter descarga NDI 5.6.1 (419 MB, comprobado con un tamaño y una suma de control fijos) y guarda solo lo que usa, sin ventanas ni contraseña. La descarga empieza cuando hace falta NDI: para una pantalla NDI, una fuente NDI en pantalla o en la tira multimedia, o la ventana «Añadir entrada». Una tira multimedia que solo tiene una cámara no la empieza. Mientras tanto, Mostrar en una fuente NDI dice «Preparando NDI…» y la pone en pantalla en cuanto NDI está instalado.
+
+### Better
+
+- **Linux decodifica los vídeos en el chip gráfico.** El FFmpeg de SoftPresenter para Linux tiene los decodificadores VA-API y NVIDIA. Por encima de 1080p y para AV1, decodifica el chip que dibuja las pantallas, y si no puede, el procesador sigue desde el mismo punto. En el equipo de pruebas, un vídeo 4K usó más o menos la mitad del tiempo de procesador. Un chip que falla una vez, por ejemplo por quedarse sin memoria, se vuelve a probar con el siguiente vídeo. Por encima de 1080p, FFmpeg usa menos hilos al reproducir desde el principio, y así un vídeo 4K ocupa alrededor de un tercio menos de memoria.
+- **Un solo aviso para los inicios de sesión guardados.** Cuando macOS no deja que SoftPresenter lea sus inicios de sesión guardados, Avisos muestra una sola entrada ámbar que los nombra todos, con un solo botón Reintentar. Si la pantalla con la barra de menús es una pantalla del público y hay algo en ella, Reintentar no pregunta nada y pide limpiar las pantallas primero, para que la pregunta de macOS nunca se vea en la sala.
+- **Intercambio de claves poscuántico.** Las conexiones de Control remoto usan intercambio de claves poscuántico (X25519MLKEM768) con los navegadores que lo ofrecen.
+- **Al día por dentro.** Rust 1.100.1, egui 0.38.1, Vello 0.12.1 y Parley 0.14, y la mayoría de las demás bibliotecas en su versión compatible más reciente. Se sustituyen tres: mover a la Papelera usa la llamada propia de cada sistema (la biblioteca trash se archivó el 13 de diciembre), las fechas y horas usan jiff en lugar de chrono, y el cifrado usa aws-lc-rs en lugar de ring.
+- **Control remoto para programas.** Una orden puede decir en qué estado se basaba, y se rechaza si ese estado cambió. Una orden que la ventana confirma vuelve como la pregunta de la ventana, y la respuesta vale solo para ese elemento. Deshacer y Rehacer desde una página comparten el historial del ordenador y dicen de quién es el cambio que deshacen ([docs/remote-api.md](../../../../docs/remote-api.md)).
+
+### Fixed
+
+- **El sonido de un vídeo en bucle sigue a la par de la imagen en cada pasada.** Antes, en un vídeo reproducido con FFmpeg (en Windows y Linux, y MKV o WebM en Mac), el sonido se movía unos milisegundos respecto a la imagen en cada pasada: 0,6 s tras diez minutos de un bucle de 10 segundos. Los vídeos MKV y WebM además conservan su primer instante de sonido, cuya pérdida adelantaba el sonido de 20 a 23 ms. En el iMac de pruebas, el sonido de un vídeo MKV se mantuvo a menos de 11 ms de la imagen durante 49 bucles. Si el sonido de una pasada no puede empezar, el vídeo reproduce silencio hasta que pueda. Un bucle corto reutiliza el sonido de su primera pasada, lo que ahorró alrededor de un tercio de un núcleo del procesador en el PC de pruebas.
+- **La búsqueda de cámaras ya no retiene memoria.** En Mac busca cámaras una vez por segundo mientras se buscan entradas de vídeo, y cada búsqueda retenía de 1 a 2 KB: de 4 a 7 MB por hora.
+
+## 0.9.0-dev.36 — 15 December 2026 (development build)
+
+Las cámaras y capturadoras llegan como entradas de vídeo, las páginas web en las diapositivas llegan a Windows y Linux, los vídeos usan menos el procesador y la página de Control remoto estrena el nuevo aspecto, con una vista propia en el teléfono.
+
+### New
+
+- **Cámaras y capturadoras como entradas de vídeo.** “Añadir entrada” muestra las cámaras y capturadoras de este ordenador junto a las fuentes NDI, en Mac y en Windows, y la que añadas se reproduce detrás de la letra como un vídeo. Una cámara solo se abre mientras algo la muestra, y Avisos dice claramente cuándo no se puede abrir. Su sonido aún no se recoge.
+- **Páginas web en las diapositivas, en Windows y Linux.** Una página web en una diapositiva ya se muestra en Windows, con WebView2 de Microsoft (incluido en Windows 11), y en Linux, con el WebKitGTK del sistema. Su sonido sale por los altavoces de este ordenador, como en Mac.
+- **Los asistentes de IA configuran las pantallas.** Con tu sí cada vez, un asistente de IA puede renombrar una pantalla, ajustar la frecuencia de imagen y el formato de una salida NDI o DeckLink y apagar una pantalla; también puede leer la frecuencia de imagen, el tamaño, los receptores y las imágenes perdidas de cada salida y fuente NDI.
+- **La nueva página de Control remoto.** La página estrena el aspecto nuevo de la ventana principal, con una tarjeta de Mensajes para las pantallas y el escenario, y los controles del vídeo bajo la vista previa. En el teléfono tiene una vista propia: Control, Culto y Pantalla sobre Ant., Borrar todo y Siguiente. La vista del teléfono es una primera versión.
+
+### Better
+
+- **Los vídeos 4K usan mucho menos el procesador en Windows.** El chip gráfico los reduce al tamaño de la pantalla. En un PC de prueba con gráficos Intel, un vídeo 4K H.264 pasó de cerca de un núcleo y medio del procesador a menos de medio.
+- **Los vídeos en recuadros de diapositiva y en Anuncios usan menos el procesador.** Sus colores se calculan en el chip gráfico, como los del vídeo detrás de la letra. En el mismo PC, un vídeo en un recuadro pasó de cerca de un núcleo a menos de medio.
+- **En Linux los vídeos van directos al chip gráfico.** FFmpeg entrega cada imagen tal como la decodifica, sin que el procesador la reordene antes.
+- **Avisos de las páginas web.** Cuando no se pueden mostrar páginas web, Avisos dice por qué una sola vez, en el idioma de la aplicación, en Windows y Linux, y los ajustes de una página web dicen lo que la página no puede hacer.
+- **Brillo y sombras de las teclas.** El brillo de una tecla encendida y la sombra de una tecla de capa se difuminan como los dibuja el diseño.
+- **Las contraseñas incorrectas quedan en Avisos.** Las contraseñas incorrectas del Control remoto ya no aparecen en rojo en la barra superior de la ventana principal; Avisos lo dice, como antes.
+- **`sp status` muestra el mensaje del escenario.** Mientras hay un mensaje en la pantalla del escenario, `status` lo nombra, y `messages --json` indica cuál es el mensaje rápido.
+
+### Fixed
+
+- **Escape quita la diapositiva en la distribución de teclas “Como SoftProjector”.** Antes solo ocultaba la letra y dejaba la diapositiva. F4 sigue volviéndola a mostrar, y “Ocultar la letra” se puede seguir asignando a cualquier tecla en Ajustes › Teclas.
+- **Las páginas web de fuera, lejos de este ordenador.** Una página de internet en una diapositiva ya no puede enviar peticiones a este ordenador ni a la red local (OBS, Companion o Home Assistant, por ejemplo). Las páginas que la aplicación abre en este ordenador siguen funcionando.
+- **Diapositivas con vídeo en Windows.** Ir a una diapositiva con vídeo ya no detiene la ventana durante cerca de medio segundo.
+- **Salir con gráficos lentos.** En un ordenador sin controlador gráfico, Salir responde enseguida aunque la ventana de una pantalla aún se esté preparando.
+- **Vista previa del teléfono con gráficos lentos.** En un ordenador sin controlador gráfico, la vista previa en directo de las páginas del teléfono ya no se queda en la imagen anterior.
+- **`sp audio play` dice lo que pasó.** Si llega otra pista o Detener mientras una pista aún se está abriendo, la respuesta lo dice en vez de “Playing”.
+- **Presentaciones sin diapositivas.** Una presentación guardada sin diapositivas se abre vacía, en lugar de marcarse como ilegible en cada inicio.
+- **`sp remote` lista las páginas conectadas.** Cada página conectada al Control remoto aparece con el número que pide `sp remote disconnect`.
+
 ## 0.9.0-dev.35 — 13 December 2026 (development build)
 
 La ventana principal estrena aspecto y tipografías propias, el vídeo que está en marcha tiene controles bajo la vista previa y las entradas de vídeo NDI se pueden añadir a la mediateca.

@@ -5,6 +5,7 @@
   "media.add": "Добавить картинки или видео",
   "media.ndi.item": "Источник NDI",
   "media.ndi.not_installed": "NDI не установлен на этом компьютере",
+  "media.ndi.getting_ready": "Подготовка NDI…",
   "media.ndi.unavailable": "На этом компьютере нельзя использовать NDI",
   "media.ndi.missing": "Не найден в сети",
   "media.capture.missing": "Не подключено к этому компьютеру",

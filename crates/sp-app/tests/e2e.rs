@@ -2298,6 +2298,97 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
     copy.quit().assert_clean(&run);
 }
 
+/// A refused `video` command says why in its own answer, and leaves nothing for the next one,
+/// from `sp` and from a remote page: End Here on a video paused at its start point (the phone
+/// page's End here) is refused with its words, and the next answer says nothing of them; so with
+/// a start point past the end. (A phone test saw `sp` print nothing and the words come with the
+/// next answer: that was `sp`'s error stream arriving after its output over ssh. This holds the
+/// app to answering each refusal on its own connection.)
+#[test]
+fn a_refused_video_command_says_why_at_once_and_leaves_nothing_for_the_next() {
+    let name = "a_refused_video_command_says_why_at_once_and_leaves_nothing_for_the_next";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Short.mkv", 4) else { return };
+    const WHY: &str = "The point must be inside the video and leave time between its start and end.";
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    let (page, _buttons, mut editing) = two_programs_paired(&run, &copy);
+    copy.ok(&["media", "show", "Short"]);
+    copy.ok(&["video", "pause"]);
+    let began = Instant::now();
+    while copy.ok(&["video", "status"]).data["ends_at"].as_f64() != Some(4.0) {
+        assert!(began.elapsed() < Duration::from_secs(30), "length never arrived{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The start point goes where the paused video stands, so End Here is at the start point. (A
+    // seek to 0 may stand on the first picture's own time, 0.027 s into this file, not on 0.)
+    let began = Instant::now();
+    let mut last = None;
+    let mut same = 0;
+    loop {
+        let status = copy.ok(&["video", "status"]).data;
+        let position = status["position"].as_f64();
+        same = if status["playing"] == false && position.is_some() && position == last { same + 1 } else { 0 };
+        if same == 4 {
+            break;
+        }
+        last = position;
+        assert!(began.elapsed() < Duration::from_secs(30), "never stood still paused: {status}{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["video", "starts-at", "here"]);
+    let began = Instant::now();
+    loop {
+        let status = copy.ok(&["video", "status"]).data;
+        if status["playing"] == false && status["position"].is_f64() && status["position"] == status["starts_at"] {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "never paused at its start point: {status}{}",
+            run.context()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // From `sp`, with --json as a script reads it.
+    let refused = copy.sp(&["video", "ends-at", "here"]);
+    assert!(!refused.ok, "End Here at the start point was done: {:?}{}", refused.text, run.context());
+    assert_eq!(refused.text, WHY, "End Here's refusal{}", run.context());
+    let status = copy.ok(&["status"]).text;
+    assert!(!status.contains(WHY), "the refusal came again with status: {status:?}{}", run.context());
+    let refused = copy.sp(&["video", "starts-at", "999"]);
+    assert!(!refused.ok, "a start point past the end was done: {:?}{}", refused.text, run.context());
+    assert_eq!(refused.text, WHY, "the start point's refusal{}", run.context());
+    let said = copy.ok(&["video", "end", "stop"]).text;
+    assert_eq!(said, "At the end: stop. The video stays on its last picture.", "{}", run.context());
+
+    // As a person types it, without --json: the refusal on the error stream, at once.
+    let mut command = run.program();
+    command.args(["video", "ends-at", "here"]);
+    let (status, stdout, stderr, _) = run_to_end(command, None, COMMAND_WITHIN);
+    assert_eq!(status.and_then(|status| status.code()), Some(1), "{stdout:?} {stderr:?}{}", run.context());
+    assert_eq!(stderr.trim(), WHY, "what sp printed on its error stream (its output: {stdout:?}){}", run.context());
+    assert_eq!(stdout, "", "sp's output, besides the refusal{}", run.context());
+    let status = copy.ok(&["status"]).text;
+    assert!(!status.contains(WHY), "the refusal came again with status: {status:?}{}", run.context());
+
+    // From a remote page: End here refused in its own reply, and nothing the page is sent up to
+    // its next command's reply says it again.
+    let refused = page.command(&mut editing, 1, &["video", "ends-at", "here"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["text"], WHY, "{refused}");
+    page.send(&mut editing, serde_json::json!({"type": "command", "id": 2, "args": ["video", "end", "stop"]}));
+    let reply = (0..500).find_map(|_| {
+        let message = page.receive(&mut editing).unwrap_or_else(|code| panic!("closed ({code:?}){}", run.context()));
+        assert!(!message.to_string().contains(WHY), "the page was told the refusal again: {message}");
+        (message["type"] == "reply" && message["id"] == 2).then(|| message["reply"].clone())
+    });
+    let reply = reply.unwrap_or_else(|| panic!("no reply to the page's video end stop{}", run.context()));
+    assert_eq!(reply["ok"], true, "{reply}");
+    copy.quit().assert_clean(&run);
+}
+
 /// How long the window's thread was busy, for each `[stall]` line of the log that says it was.
 fn stalls(log: &str) -> Vec<(f64, &str)> {
     log.lines()
@@ -3311,15 +3402,17 @@ fn a_capture_device_shows_is_timed_goes_missing_and_comes_back() {
         copy.ok(&["clear", "media"]);
         std::thread::sleep(Duration::from_millis(200));
     }
-    // Plugged in again: it is found by itself, and shows.
+    // Plugged in again: it is found by itself, and shows. The log is read from the plugging in,
+    // after its "no longer receiving": the last few hundred bytes were too few on a computer that
+    // draws slowly, where a long line of the screens' timing came after "receiving".
+    let plugged = run.log().len();
     std::fs::remove_file(says.join("Pretend Capture.unplugged")).expect("plugged in again");
     let back = Instant::now();
     while !run.sp(&["media", "show", "Pretend Capture"]).ok {
         assert!(back.elapsed() < Duration::from_secs(20), "never back{}", run.context());
         std::thread::sleep(Duration::from_millis(200));
     }
-    let from = run.log().len();
-    wait_for_log(&run, from.saturating_sub(400), "receiving Pretend Capture", Duration::from_secs(15));
+    wait_for_log(&run, plugged, "receiving Pretend Capture", Duration::from_secs(15));
     copy.ok(&["clear", "media"]);
     let in_use = says.join("Pretend Capture.in-use");
     std::fs::write(&in_use, "").expect("another app holds the camera");
@@ -4528,16 +4621,16 @@ fn a_30_fps_video_goes_out_evenly_from_an_ndi_screen_that_sends_59_94_a_second()
 
 fn even_ndi_video_attempt(run: &Run, video: &Path) -> Result<(), Duration> {
     // A stand-in for NDI that somebody is always watching, which says how its pictures went out
-    // every two seconds.
-    let copy = run.start(&[("SOFTPRESENTER_PRETEND_NDI", "2")]);
+    // every two seconds. Measure this output on its own, with no operator preview or audience
+    // window drawing. The test above measures NDI beside an audience window.
+    let copy = run.start(&[("SOFTPRESENTER_PRETEND_NDI", "2"), ("SOFTPRESENTER_STOP_DRAWING_AFTER", "0")]);
     if draws_in_software(&copy) {
         say_skipped(run.name, "this computer draws in software, too slowly to time pictures by");
         copy.quit().assert_clean(run);
         return Ok(());
     }
     copy.ok(&["media", "add", &video.to_string_lossy()]);
-    copy.ok(&["screen", "add", "audience", "Stream", "on", "ndi", "Even video"]);
-    copy.ok(&["screen", "set", "Stream", "rate=59.94"]);
+    copy.ok(&["screen", "set", "Screen 1", "output=ndi:Even video", "rate=59.94"]);
     // How busy this computer is meanwhile: the longest a sleep of 5 ms takes here.
     const PROBE_SLEEP: Duration = Duration::from_millis(5);
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6668,7 +6761,10 @@ fn undo_of_an_all_songs_import_is_refused_while_a_playlist_lists_its_song() {
     copy.ok(&["redo"]);
     copy.refused(&["undo"], "Listed import is in the playlist Sunday now");
     // What came before the import can still be undone.
-    assert!(copy.ok(&["undo"]).text.contains("Earlier"));
+    let undone = copy.ok(&["undo"]);
+    assert!(undone.text.contains("Earlier"));
+    assert_eq!(undone.text, "Put the playlist Earlier back. The original change was made from the command line.");
+    assert_eq!(undone.data["by"], "from the command line");
     assert!(copy.ok(&["playlists"]).text.contains("Earlier"));
     let sunday = || copy.ok(&["playlist", "Sunday"]).data.to_string();
     assert!(copy.ok(&["songs"]).text.contains("Listed import"));
@@ -8104,7 +8200,7 @@ mod remote {
             let mut roots = rustls::RootCertStore::empty();
             roots.add(rustls::pki_types::CertificateDer::from(certificate)).expect("the copy's certificate");
             let mut config =
-                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
                     .with_safe_default_protocol_versions()
                     .expect("TLS versions")
                     .with_root_certificates(roots)
@@ -8227,7 +8323,15 @@ mod remote {
         /// Sends a command with this id and gives its reply (`ok`, `text`, `data`), the beats and
         /// changes that come before it passed over.
         pub fn command(&self, socket: &mut Socket, id: u64, args: &[&str]) -> Value {
-            self.send(socket, serde_json::json!({"type": "command", "id": id, "args": args}));
+            self.command_with_ask(socket, id, args, &Value::Null)
+        }
+
+        pub fn command_with_ask(&self, socket: &mut Socket, id: u64, args: &[&str], ask: &Value) -> Value {
+            let mut message = serde_json::json!({"type": "command", "id": id, "args": args});
+            if !ask.is_null() {
+                message["ask"] = ask.clone();
+            }
+            self.send(socket, message);
             for _ in 0..500 {
                 let message = self.receive(socket).unwrap_or_else(|code| panic!("closed ({code:?}) before {args:?}"));
                 if message["type"] == "reply" && message["id"] == id {
@@ -8247,6 +8351,215 @@ mod remote {
             answer["token"].as_str().expect("a token").to_owned()
         }
     }
+}
+
+fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket, String, String) {
+    const PASSWORD: &str = "a password for this test";
+    let run = copy.run;
+    let password = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
+    assert!(password.ok, "{}", password.text);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[
+            ("Origin", &page.origin()),
+            ("Content-Type", "application/json"),
+            ("User-Agent", "Mozilla/5.0 (iPad) Safari/604.1"),
+        ],
+        &serde_json::json!({"password": PASSWORD}).to_string(),
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let cookie = signed.header("set-cookie").expect("a cookie");
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token");
+    let mut socket = page.socket(token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    let name = snapshot["you"]["device"].as_str().expect("the device's name").to_owned();
+    (page, socket, name, token.to_owned())
+}
+
+#[test]
+fn a_page_is_asked_before_deleting_a_song_and_nothing_changes() {
+    let Some(run) = Run::new("a_page_is_asked_before_deleting_a_song_and_nothing_changes") else { return };
+    let copy = run.start(&[]);
+    let added = copy.ok(&["song", "new", "Old Hymn", "--words", "The old hymn"]);
+    let id = added.data["id"].as_str().expect("the song's id");
+    let file = run.data.join("Songs").join(format!("{id}.sppres"));
+    wait_until(&run, "the song's file", Duration::from_secs(10), || file.is_file());
+    let (page, mut socket, name, _) = page_for_confirmation_test(&copy);
+    let asked = page.command(&mut socket, 1, &["song", "delete", "Old Hymn"]);
+    assert_eq!(asked["ok"], false, "{asked}");
+    assert_eq!(asked["text"], asked["data"]["ask"]["question"], "{asked}");
+    assert_eq!(asked["data"]["ask"]["yes"], "Delete", "{asked}");
+    assert!(
+        asked["text"].as_str().is_some_and(|text| text.starts_with("Delete “Old Hymn”?") && text.contains("Trash")),
+        "{asked}"
+    );
+    assert!(copy.ok(&["songs"]).text.contains("Old Hymn") && file.is_file(), "the song is still in the library");
+    let declined = page.command(&mut socket, 5, &["song", "delete", "Old Hymn", "--yes"]);
+    assert_eq!(declined["ok"], false, "{declined}");
+    assert_ne!(declined["data"]["ask"]["token"], asked["data"]["ask"]["token"]);
+    assert!(copy.ok(&["songs"]).text.contains("Old Hymn") && file.is_file(), "the song is still in the library");
+    let done =
+        page.command_with_ask(&mut socket, 2, &["song", "delete", "Old Hymn", "--yes"], &asked["data"]["ask"]["token"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(!copy.ok(&["songs"]).text.contains("Old Hymn"), "the song left the library");
+
+    let added = copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let id = added.data["id"].as_str().expect("the song's id");
+    let river = run.data.join("Songs").join(format!("{id}.sppres"));
+    wait_until(&run, "the song's file", Duration::from_secs(10), || river.is_file());
+    copy.ok(&["go", "River", "1"]);
+    let original = std::fs::read_to_string(&river).expect("River's file");
+    std::fs::write(&river, original.replace("\"River\"", "\"River from the page\"")).expect("changed outside");
+    let asked = page.command(&mut socket, 3, &["song", "reload", "River", "--now"]);
+    assert_eq!(asked["ok"], false, "{asked}");
+    assert_eq!(asked["text"], asked["data"]["ask"]["question"], "{asked}");
+    assert_eq!(asked["data"]["ask"]["yes"], "Reload", "{asked}");
+    assert!(!copy.ok(&["songs"]).text.contains("River from the page"), "the file has yet to be read");
+    let done = page.command_with_ask(
+        &mut socket,
+        4,
+        &["song", "reload", "River", "--now", "--yes"],
+        &asked["data"]["ask"]["token"],
+    );
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(copy.ok(&["songs"]).text.contains("River from the page"), "the page reloaded the file");
+    std::fs::write(&river, original.replace("\"River\"", "\"River from the CLI\"")).expect("changed outside again");
+    copy.ok(&["song", "reload", "River from the page", "--now"]);
+    assert!(copy.ok(&["songs"]).text.contains("River from the CLI"), "sp reloaded the file");
+
+    let stopped = copy.quit();
+    stopped.assert_clean(&run);
+    assert!(!file.exists(), "the song's file went to the Trash");
+    assert!(!stopped.log.contains("Could not move the presentation to the Trash"), "{}", stopped.log);
+    assert!(
+        stopped.log.lines().any(|line| line.contains(&format!("[remote] {name} ("))
+            && line.contains(r#"["song", "delete", "Old Hymn", "--yes"] -> done"#)),
+        "{}",
+        stopped.log
+    );
+}
+
+#[test]
+fn page_ask_binds_device_and_song() {
+    let Some(run) = Run::new("page_ask_binds_device_and_song") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "First Hymn", "--words", "The first hymn"]);
+    copy.ok(&["song", "new", "Second Hymn", "--words", "The second hymn"]);
+    let (page, mut a, _, _) = page_for_confirmation_test(&copy);
+    let pairing = copy.ok(&["remote", "pair", "--editing"]);
+    let device = page.pair(pairing.data["code"].as_str().expect("pairing code"), "Other device");
+    let mut b = page.socket(&device);
+    page.send(&mut b, serde_json::json!({"type": "hello"}));
+    page.receive_type(&mut b, "snapshot");
+
+    let command = ["song", "delete", "First Hymn", "--yes"];
+    let asked = page.command(&mut a, 1, &command);
+    let token = &asked["data"]["ask"]["token"];
+    let wrong_device = page.command_with_ask(&mut b, 2, &command, token);
+    assert_eq!(wrong_device["ok"], false, "{wrong_device}");
+    assert!(wrong_device["data"]["ask"]["token"].is_string(), "{wrong_device}");
+    let spent = page.command_with_ask(&mut a, 3, &command, token);
+    assert_eq!(spent["ok"], false, "{spent}");
+    let token = &spent["data"]["ask"]["token"];
+    assert!(token.is_string(), "{spent}");
+
+    copy.ok(&["song", "rename", "First Hymn", "to", "Moved Hymn"]);
+    copy.ok(&["song", "rename", "Second Hymn", "to", "First Hymn"]);
+    let replaced = page.command_with_ask(&mut a, 4, &command, token);
+    assert_eq!(replaced["ok"], false, "{replaced}");
+    assert_eq!(replaced["data"]["ask"]["question"], asked["data"]["ask"]["question"]);
+    assert!(replaced["data"]["ask"]["token"].is_string(), "{replaced}");
+    assert_ne!(replaced["data"]["ask"]["token"], *token);
+    let songs = copy.ok(&["songs"]).text;
+    assert!(songs.contains("Moved Hymn") && songs.contains("First Hymn"), "{songs}");
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn page_history_keeps_computer_steps() {
+    let Some(run) = Run::new("page_history_keeps_computer_steps") else { return };
+    let picture = run.file("Backdrop.png");
+    write_png(&picture, [40, 160, 60]);
+    let song = run.file("Imported Hymn.txt");
+    std::fs::write(&song, "[Verse 1]\nThe imported hymn").expect("the song to import");
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", song.to_str().unwrap())]);
+    let (page, mut socket, _, device) = page_for_confirmation_test(&copy);
+
+    let next = |direction: &str| {
+        // A new page's first hello publishes on the app thread before taking its snapshot.
+        let mut snapshot_socket = page.socket(&device);
+        page.send(&mut snapshot_socket, serde_json::json!({"type": "hello"}));
+        let snapshot = page.receive_type(&mut snapshot_socket, "snapshot");
+        let step = snapshot["parts"]["undo"][direction].clone();
+        assert_eq!(step["can"], true, "{step}");
+        assert_eq!(step["at_computer"], true, "{step}");
+        step
+    };
+    let refused = |socket: &mut remote::Socket, id, direction: &str, reason: &str| {
+        let before = next(direction);
+        let reply = page.command(socket, id, &[direction]);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["text"].as_str().is_some_and(|text| text.contains(reason)), "{reply}");
+        assert_eq!(next(direction), before);
+    };
+
+    copy.ok(&["backdrop", "set", picture.to_str().unwrap()]);
+    refused(&mut socket, 1, "undo", "Changing the backdrop is done at the computer");
+    assert!(!copy.status()["backdrop"].is_null());
+    copy.ok(&["undo"]);
+    assert!(copy.status()["backdrop"].is_null());
+
+    let added = copy.ok(&["media", "samples"]).data["added"].clone();
+    let first = added.as_array().unwrap()[0].as_str().unwrap();
+    copy.ok(&["undo"]);
+    refused(&mut socket, 2, "redo", "The sample backgrounds are added at the computer");
+    assert!(!copy.ok(&["media"]).text.contains(first));
+    copy.ok(&["redo"]);
+    assert!(copy.ok(&["media"]).text.contains(first));
+
+    // Undo in All Songs removes the imported copy from disk. Undo in a named
+    // library only removes the song from that library's list.
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the imported hymn", Duration::from_secs(15), |status| status["selected_song"] == "Imported Hymn");
+    let imported = copy.ok(&["song", "info", "Imported Hymn"]);
+    let id = imported.data["id"].as_str().expect("the imported song's id");
+    let saved = run.data.join("Songs").join(format!("{id}.sppres"));
+    wait_until(&run, "the imported song file", Duration::from_secs(10), || saved.is_file());
+    refused(&mut socket, 3, "undo", "Importing songs is done at the computer");
+    assert!(copy.ok(&["songs"]).text.contains("Imported Hymn"));
+    assert!(saved.is_file(), "the refused Undo leaves the imported file in place");
+    copy.ok(&["undo"]);
+    assert!(!copy.ok(&["songs"]).text.contains("Imported Hymn"));
+    wait_until(&run, "the imported song file removed", Duration::from_secs(10), || !saved.exists());
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn the_question_is_in_the_apps_language() {
+    let Some(run) = Run::new("the_question_is_in_the_apps_language") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_LANGUAGE", "ru")]);
+    copy.ok(&["song", "new", "Quiet River", "--words", "The river flows"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let asked = page.command(&mut socket, 1, &["song", "delete", "Quiet River"]);
+    let question = "Удалить «Quiet River»? Презентация, созданная в SoftPresenter, попадёт в Корзину. Презентация, открытая из другого места, останется там, где лежит на вашем Mac. Это нельзя отменить.";
+    let token = &asked["data"]["ask"]["token"];
+    assert!(token.as_str().is_some_and(|token| token.len() >= 22), "{asked}");
+    assert_eq!(
+        asked,
+        serde_json::json!({"ok": false, "text": question, "data": {"ask": {"question": question, "yes": "Удалить", "token": token}}})
+    );
+    copy.quit().assert_clean(&run);
 }
 
 #[test]
@@ -8417,8 +8730,14 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     assert_eq!(names, ["Green.png", "Red.png", "Blue.png"], "{bin_after}");
     assert_eq!(copy.status()["media"], "Green.png", "and what is on screen stayed on screen");
     // Deleting by id takes that picture out, wherever it is.
-    let (deleted, _) = ask(&mut socket, 11, &["media", "delete", &red, "--yes"]);
-    assert_eq!(deleted["reply"]["ok"], true, "{deleted}");
+    let confirmation = page.command(&mut socket, 11, &["media", "delete", &red]);
+    assert_eq!(confirmation["ok"], false, "{confirmation}");
+    assert_eq!(confirmation["data"]["ask"]["yes"], "Delete", "{confirmation}");
+    let ask_token = &confirmation["data"]["ask"]["token"];
+    assert!(ask_token.is_string(), "{confirmation}");
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Green.png", "Red.png", "Blue.png"]));
+    let deleted = page.command_with_ask(&mut socket, 19, &["media", "delete", &red, "--yes"], ask_token);
+    assert_eq!(deleted["ok"], true, "{deleted}");
     assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Green.png", "Blue.png"]));
     // An id of something gone is refused, never taken for a number.
     let (gone, _) = ask(&mut socket, 12, &["media", "show", &red]);
@@ -8510,6 +8829,96 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
         assert!(off.elapsed() < Duration::from_secs(10), "something still listens on {port} after remote off");
         std::thread::sleep(Duration::from_millis(100));
     }
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn a_page_command_expecting_an_old_playlist_is_refused() {
+    use serde_json::json;
+
+    let Some(run) = Run::new("a_page_command_expecting_an_old_playlist_is_refused") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Before"]);
+    copy.ok(&["playlist", "open", "Before"]);
+
+    const PASSWORD: &str = "a password for this test";
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[("Origin", &page.origin()), ("Content-Type", "application/json")],
+        &json!({"password": PASSWORD}).to_string(),
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let token = signed
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token");
+    let mut a = page.socket(token);
+    let mut b = page.socket(token);
+    page.send(&mut a, json!({"type": "hello"}));
+    page.receive_type(&mut a, "snapshot");
+    page.send(&mut b, json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut b, "snapshot");
+    let playlist = &snapshot["parts"]["playlist"];
+    assert_eq!(playlist["name"], "Before");
+    let old = snapshot["version"].as_u64().expect("the old version");
+    let number = playlist["number"].as_u64().expect("the playlist number").to_string();
+
+    let renamed = page.command(&mut a, 1, &["playlist", "rename", "Before", "to", "Page A"]);
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    let rename_on_b = |b: &mut remote::Socket, id, version| {
+        page.send(
+            b,
+            json!({
+                "type": "command", "id": id, "args": ["playlist", "rename", &number, "to", "Page B"],
+                "expect": {"version": version, "epoch": snapshot["epoch"], "parts": ["playlist"]}
+            }),
+        );
+    };
+    rename_on_b(&mut b, 2, old);
+    let (mut refused, mut new) = (None, None);
+    for _ in 0..200 {
+        let message = page.receive(&mut b).expect("page B is connected");
+        if message["type"] == "reply" && message["id"] == 2 {
+            refused = Some(message);
+        } else if message["type"] == "change" && message["parts"]["playlist"]["name"] == "Page A" {
+            new = message["version"].as_u64();
+        }
+        if refused.is_some() && new.is_some() {
+            break;
+        }
+    }
+    let refused = refused.expect("a reply to page B");
+    assert_eq!(refused["reply"]["ok"], false, "{refused}");
+    assert_eq!(refused["reply"]["text"], "That changed since this page last showed it. Look again, then try.");
+    assert_eq!(refused["reply"]["data"]["moved"], json!(["playlist"]));
+    assert_eq!(copy.status()["playlist"]["name"], "Page A");
+
+    let new = new.expect("the version with page A's rename");
+    assert!(new > old);
+    for expect in [
+        json!({"version": new, "parts": ["playlist", "live"]}),
+        json!({"version": new, "parts": ["playlist", "live"], "epoch": "old-start"}),
+    ] {
+        page.send(&mut b, json!({"type": "command", "id": 4, "args": ["playlist", "rename", &number, "to", "Page B"], "expect": expect}));
+        let reply = page.receive_type(&mut b, "reply");
+        assert_eq!(reply["id"], 4);
+        assert_eq!(reply["reply"]["ok"], false, "{reply}");
+        assert_eq!(reply["reply"]["data"]["moved"], json!(["playlist", "live"]));
+    }
+    assert_eq!(copy.status()["playlist"]["name"], "Page A");
+    rename_on_b(&mut b, 3, new);
+    let reply = page.receive_type(&mut b, "reply");
+    assert_eq!(reply["id"], 3);
+    assert_eq!(reply["reply"]["ok"], true, "{reply}");
+    assert_eq!(copy.status()["playlist"]["name"], "Page B");
     copy.quit().assert_clean(&run);
 }
 
@@ -9142,6 +9551,87 @@ fn a_screens_only_copys_live_preview_is_the_audience_windows_picture() {
     let quitted = copy.quit();
     quitted.assert_clean(&run);
     assert!(!quitted.log.contains("[stall]"), "the copy's thread stood still{}", run.context());
+}
+
+#[test]
+fn a_page_cannot_undo_while_a_song_is_edited_at_the_computer() {
+    const PASSWORD: &str = "a password for this test";
+    let Some(run) = Run::new("a_page_cannot_undo_while_a_song_is_edited_at_the_computer") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    assert!(run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let signed = page.http(
+        "POST",
+        "/api/login",
+        &[
+            ("Origin", &page.origin()),
+            ("Content-Type", "application/json"),
+            ("User-Agent", "Mozilla/5.0 (iPad) Safari/604.1"),
+        ],
+        &serde_json::json!({"password": PASSWORD}).to_string(),
+    );
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let token = signed
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token");
+    let mut socket = page.socket(token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut socket, "snapshot");
+    assert_eq!(snapshot["parts"]["undo"]["editing"], false);
+
+    let change = page.command(&mut socket, 1, &["slide", "text", "River", "1", "The river runs on"]);
+    assert_eq!(change["ok"], true, "{change}");
+    for (id, command, verb) in [(2, "undo", "Undid"), (3, "redo", "Redid")] {
+        let reply = page.command(&mut socket, id, &[command]);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["data"]["by"], "from Safari on an iPad");
+        assert_eq!(reply["text"], format!("{verb} a change to River, slide 1, made from Safari on an iPad."));
+    }
+
+    copy.ok(&["timer", "new", "Countdown", "countdown", "5:00"]);
+    copy.ok(&["timer", "delete", "Countdown"]);
+    copy.ok(&["select", "River"]);
+    let wait_for_editing = |socket: &mut remote::Socket, editing: bool| {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let message = page.receive(socket).expect("the page stays connected");
+            let undo = &message["parts"]["undo"];
+            if undo["editing"] == editing {
+                return undo.clone();
+            }
+            assert!(Instant::now() < until, "no undo part with editing={editing}");
+        }
+    };
+    copy.ok(&["menu", "EditView"]);
+    let before = wait_for_editing(&mut socket, true);
+    assert_eq!(before["undo"]["what"], "the timer Countdown deleted");
+    for (id, command) in [(4, "undo"), (5, "redo")] {
+        let reply = page.command(&mut socket, id, &[command]);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(
+            reply["text"],
+            "A song is being edited at the computer; Undo there, or once the Edit view is closed."
+        );
+    }
+    assert!(!copy.ok(&["timers"]).text.contains("Countdown"));
+    assert_eq!(copy.ok(&["undo"]).text, "Took the Edit view's undo step (as Cmd-Z does there).");
+    copy.ok(&["menu", "ShowView"]);
+    let after = wait_for_editing(&mut socket, false);
+    assert_eq!(after["undo"], before["undo"]);
+    assert_eq!(after["redo"], before["redo"]);
+
+    let put_back = page.command(&mut socket, 6, &["undo"]);
+    assert_eq!(put_back["ok"], true, "{put_back}");
+    assert_eq!(put_back["data"]["by"], "from the command line");
+    assert!(copy.ok(&["timers"]).text.contains("Countdown"));
+    copy.quit().assert_clean(&run);
 }
 
 /// The media bin's file, as the copy last wrote it, once it holds what `ready` looks for.
@@ -10736,7 +11226,7 @@ fn song_report_counts_live_playlist_items_and_reprises_only() {
     assert_eq!(uses[0]["playlist"], "Sunday");
     assert_eq!(uses[0]["authors"], "River Writer");
     assert!(uses[0]["copyright"].as_str().unwrap().contains("© 2020 River Press"));
-    assert!(chrono::DateTime::parse_from_rfc3339(uses[0]["shown_at"].as_str().unwrap()).is_ok());
+    assert!(uses[0]["shown_at"].as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
     let mut cli = run.program();
     cli.args(["songs", "report", "--csv"]);
     let (status, stdout, stderr, _) = run_to_end(cli, None, COMMAND_WITHIN);

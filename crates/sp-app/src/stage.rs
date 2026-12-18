@@ -1728,7 +1728,7 @@ Band: clock=TIME/None | timer=Some("TIMER")/None | stage-message=Some("Wrap up")
             "kind":"text","text":""}]}]"#;
         let frame = SlideRect { x: 63.0, y: 71.0, w: 525.0, h: 130.0 };
         let layout = builtin_layouts().remove(0);
-        let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
+        let time = jiff::civil::time(15, 4, 5, 0);
         let check = |layout: &ThemeTemplate, twelve, text, frame| {
             let clock = crate::clock::Reading { time, twelve };
             let picture = slide_at(None, None, &Default::default(), &About::default(), layout, clock);
@@ -2385,7 +2385,7 @@ mod saved_layout_tests {
             ..Default::default()
         };
         let about = About { title: Some("Song".to_owned()), group: Some("Chorus".to_owned()) };
-        let clock = crate::clock::Reading { time: chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap(), twelve: true };
+        let clock = crate::clock::Reading { time: jiff::civil::time(15, 4, 5, 0), twelve: true };
         let (now, next) = if with_slides { (Some(&now), Some(&next)) } else { (None, None) };
         let shown = slide_at(now, next, &overlay, &about, layout, clock);
         let lines: Vec<String> = shown

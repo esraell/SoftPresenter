@@ -231,6 +231,7 @@ pub struct Connection {
     pub trouble: Option<String>,
     /// The kept token couldn't be read, and hasn't been since: why, and what reads it again.
     pub unread: Option<super::view::Unread>,
+    pub(crate) keychain: crate::notices::keychain::ReadDenial,
     /// When the last check failed (it counts while connected with trouble), and what the
     /// notices have said of it (`tell_outage`).
     pub failed_at: Option<Instant>,
@@ -321,6 +322,7 @@ impl Connection {
             status: Status::NotConnected,
             trouble: None,
             unread: None,
+            keychain: Default::default(),
             failed_at: None,
             outage: Outage::asked_every(MOST_BACKOFF),
             next_check: None,
@@ -386,17 +388,16 @@ impl Connection {
             .and_then(|cached| ServicesReply::read(&cached.body))
             .unwrap_or_default();
         if connection.settings.connected {
-            connection.read_token();
+            connection.read_token(crate::secrets::Access::Silent);
         }
         connection
     }
 
-    /// Reads the kept token on a thread of its own: macOS may first ask whether the app may have
-    /// it, and the window must not wait for that answer.
-    fn read_token(&mut self) {
+    /// Reads the token on a worker. A read asked for in the app can bring up the Keychain question.
+    fn read_token(&mut self, access: crate::secrets::Access) {
         let (tx, address, generation) = (self.tx.clone(), self.settings.address.clone(), self.generation);
         let started = std::thread::Builder::new().name("timelychurch token".to_owned()).spawn(move || {
-            let _ = tx.send(Answer::TokenRead(generation, super::token::load(&address)));
+            let _ = tx.send(Answer::TokenRead(generation, super::token::load_with_access(&address, access)));
         });
         if started.is_ok() {
             self.status = Status::Reading;
@@ -428,6 +429,14 @@ impl Connection {
     /// The kept token is being read just now.
     pub fn reading(&self) -> bool {
         self.reading
+    }
+
+    pub(crate) fn retry_denied_token(&mut self) -> bool {
+        if self.keychain.denied && self.status == Status::Reading && !self.reading {
+            self.read_token(crate::secrets::Access::UserRequested);
+            return self.reading;
+        }
+        false
     }
 
     /// What the notices say of checks that can't reach TimelyChurch (`notices::Outage`): once an
@@ -534,6 +543,10 @@ impl Connection {
     /// Asks for the services now (Check Now; Try Again after a refusal). Says why not, in a
     /// sentence, when it can't.
     pub fn check_now(&mut self) -> Result<(), String> {
+        self.check_now_with_access(crate::secrets::Access::Silent)
+    }
+
+    pub(super) fn check_now_with_access(&mut self, access: crate::secrets::Access) -> Result<(), String> {
         match self.status {
             Status::Connected | Status::Refused if self.checking => {
                 self.check_again = true;
@@ -546,7 +559,7 @@ impl Connection {
             // The kept token couldn't be read: read again now.
             Status::Reading => {
                 if !self.reading {
-                    self.read_token();
+                    self.read_token(access);
                 }
                 Ok(())
             }
@@ -578,6 +591,7 @@ impl Connection {
         self.sending = false;
         self.next_check = None;
         self.reading = false;
+        self.keychain.record(false);
         self.read_again = None;
         self.read_failures = 0;
     }
@@ -609,12 +623,12 @@ impl Connection {
 
     /// Starts a check on a thread of its own. `in_library` are the keys of the TimelyChurch
     /// songs in the library now; `today` is the computer's date, `YYYY-MM-DD`.
-    pub fn start_check(&mut self, in_library: HashSet<String>, today: chrono::NaiveDate, now: i64) {
+    pub fn start_check(&mut self, in_library: HashSet<String>, today: jiff::civil::Date, now: i64) {
         let Some(token) = self.token.clone() else { return };
         self.checking = true;
         self.next_check = None;
-        let from = today.format("%Y-%m-%d").to_string();
-        let to = (today + chrono::Duration::days(DAYS_AHEAD)).format("%Y-%m-%d").to_string();
+        let from = today.strftime("%Y-%m-%d").to_string();
+        let to = crate::when::days_after(today, DAYS_AHEAD).strftime("%Y-%m-%d").to_string();
         // The songs already fetched and waiting to be applied, with what the list said of each
         // when they were: not fetched again unless that has moved.
         let held = self
@@ -739,14 +753,13 @@ impl Connection {
                 let _ = tx.send(Answer::Sent(generation, sent, not_found, stopped));
             });
         }
-        // The store for secrets couldn't be read: asked again once its wait is over, and only
-        // while nothing is on screen (the system may ask its question over the window).
+        // Retry after the wait, while nothing is on screen.
         if self.status == Status::Reading
             && !self.reading
             && !self.on_screen
             && self.read_again.is_some_and(|at| at <= Instant::now())
         {
-            self.read_token();
+            self.read_token(crate::secrets::Access::Silent);
         }
         let busy = self.checking || self.sending || self.reading || self.status == Status::Pairing;
         // Refused for now, only a check Try Again asked for is waited for, and nothing is sent.
@@ -778,6 +791,8 @@ impl Connection {
         match answer {
             Answer::TokenRead(_, read) => {
                 self.reading = false;
+                let was_denied = self.keychain.denied;
+                self.keychain.record(read.as_ref().is_err_and(|unread| unread.denied()));
                 match read {
                     Ok(Some(token)) => {
                         self.token = Some(token);
@@ -812,7 +827,7 @@ impl Connection {
                                 "the kept connection couldn't be read"
                             },
                         );
-                        let first = self.read_failures == 0;
+                        let first = self.read_failures == 0 || (was_denied && !denied);
                         self.read_failures = self.read_failures.saturating_add(1);
                         let by_itself = reads_again_by_itself(denied, self.read_failures, ASKS_EACH_TIME);
                         self.read_again = by_itself.then(|| Instant::now() + backoff(self.read_failures));
@@ -893,7 +908,7 @@ impl Connection {
                             self.api_off = None;
                             self.next_send = None;
                         }
-                        self.settings.last_checked = Some(chrono::Utc::now().timestamp());
+                        self.settings.last_checked = Some(crate::when::unix_now());
                         for problem in &fetched.problems {
                             crate::applog::problem("timelychurch", problem);
                         }
@@ -1131,9 +1146,10 @@ pub(super) fn unread_words(why: &str, by_itself: bool) -> String {
 pub(super) fn pair_wait_words(until: Instant) -> String {
     let left = until.saturating_duration_since(Instant::now());
     // Rounded up to the minute shown, so the time said is never before the wait ends.
-    let left = chrono::Duration::from_std(left).unwrap_or_else(|_| chrono::Duration::zero());
-    let at = chrono::Local::now() + left + chrono::Duration::seconds(59);
-    let clock = at.format(crate::i18n::t("integrations.timelychurch.checked.today_format", "%-I:%M %p")).to_string();
+    let now = crate::when::now();
+    let at = now.checked_add(left.saturating_add(std::time::Duration::from_secs(59))).unwrap_or(now);
+    let clock =
+        crate::when::written(crate::i18n::t("integrations.timelychurch.checked.today_format", "%-I:%M %p"), &at);
     crate::i18n::tf(
         "integrations.timelychurch.pair_wait",
         "TimelyChurch asked SoftPresenter to wait before another pairing code is tried. Try again after {time}.",

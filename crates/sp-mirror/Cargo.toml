@@ -19,14 +19,14 @@ path = "src/main.rs"
 # events is behind a feature the crate may change between versions (hence the exact version):
 # a sender's list is read as events first, so that one that unfolds without end is given up
 # (src/plists.rs).
-plist = { version = "=1.10.4", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+plist = { version = "=1.10.5", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 # Being found by phones (DNS-SD over multicast DNS), the same way on a Mac, Windows and Linux.
-mdns-sd = { version = "=0.22.0", default-features = false }
-# The video's cipher (AES-128 in CTR mode); ring has no CTR mode.
+mdns-sd = { version = "=0.23.0", default-features = false }
+# The video's cipher (AES-128 in CTR mode).
 aes = "=0.8.4"
 ctr = "=0.9.2"
-# Ed25519, X25519, SHA-512 and random bytes: the ones SoftPresenter already has.
-ring = "0.17"
+# Ed25519, X25519, SHA-512 and random bytes: from the crypto library the app's TLS uses.
+aws-lc-rs = "1.20"
 sha2.workspace = true
 # The header lines of a request (the request line is read here: it may say RTSP/1.0).
 httparse = "1"

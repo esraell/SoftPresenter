@@ -1,21 +1,26 @@
 //! Check for Updates: the app menu's item on a Mac, the Updates row of Settings › About on every
-//! system, and `sp update check`. A check is made only when someone asks for one, never in the
-//! background, and one at a time: asking again while one runs joins it.
+//! system, and `sp update check`; and the check a public copy makes by itself once a day
+//! ([`daily`], on unless Settings › About turns it off, never while anything is on the screens).
+//! One check at a time: asking again while one runs joins it.
 //!
 //! A build from the public source asks GitHub for this repository's releases (pre-releases
 //! too, as the app is still 0.x), takes the highest version among them (a release whose tag
 //! isn't a version, such as the Bibles' `bibles-4`, is passed over) and compares it with its own.
-//! It downloads and installs nothing: a newer version is offered as its release page, opened in
-//! the browser. Nothing that tells who is asking is sent, only "SoftPresenter/<version>" as the
-//! User-Agent GitHub requires.
+//! Nothing that tells who is asking is sent, only "SoftPresenter/<version>" as the User-Agent
+//! GitHub requires. A copy that can replace itself (a Mac app or a Windows program in a folder it
+//! can write to) fetches a newer version itself, checks it against the release's signed manifest
+//! and the system's own signature, and puts it in only when the operator says so, never while
+//! anything is on the screens ([`fetch`] has the whole chain of checks). Any other copy, or a
+//! release without a manifest, is offered the release's page, with why it can't update itself.
 //!
 //! A development build answers from its own updater instead, through [`set_hook`]: the hook is
 //! one function that blocks until it knows, and returns what it found. An updater that fetches
-//! a newer version itself says how far it is with [`report`] (so much of so much, ready, or why
-//! it failed, as a [`Trouble`], which [`trouble_of`] makes from a network error), from any
-//! thread and at any time, and gives the key that puts a ready version in what it does with
-//! [`set_install`], and stops when the row's Cancel asks ([`cancel_asked`]). The thread, the one-at-a-time rule, the Updates row ([`row`]), what is shown
-//! ([`view`]) and every sentence are this module's: an updater never writes words.
+//! a newer version itself (a development build's, or the public one) says how far it is with
+//! [`report`] (so much of so much, ready, or why it failed, as a [`Trouble`], which [`trouble_of`]
+//! makes from a network error), from any thread and at any time, and gives the key that puts a
+//! ready version in what it does with [`set_install`], and stops when the row's Cancel asks
+//! ([`cancel_asked`]). The thread, the one-at-a-time rule, the Updates row ([`row`]), what is
+//! shown ([`view`]) and every sentence are this module's: an updater never writes words.
 //!
 //! Nothing here is the window's: a check and a download go on with Settings closed, and
 //! [`take_notice`] has what the notices are to say once a version is ready.
@@ -30,6 +35,12 @@ use serde::Deserialize;
 use crate::i18n::{t, tf};
 use crate::quick_help::Hint;
 
+pub mod daily;
+pub mod fetch;
+// The install step every updater shares (a development build's uses it too).
+pub mod install;
+pub mod manifest;
+
 /// A development build's own version ("0.9.0-dev.15"), set when it is built (an empty one counts
 /// as none).
 pub const DEV_VERSION: Option<&str> = match option_env!("SOFTPRESENTER_DEV_VERSION") {
@@ -41,7 +52,7 @@ pub const DEV_VERSION: Option<&str> = match option_env!("SOFTPRESENTER_DEV_VERSI
 /// for GitHub's releases (`SOFTPRESENTER_RELEASE_VERSION`; an empty one counts as none). Unlike a
 /// development build's, it changes nothing but the version: without it a pre-release would call
 /// itself 0.9.0, which comes after every 0.9.0-dev.N, and never be told of a newer one.
-const RELEASE_VERSION: Option<&str> = match option_env!("SOFTPRESENTER_RELEASE_VERSION") {
+pub const RELEASE_VERSION: Option<&str> = match option_env!("SOFTPRESENTER_RELEASE_VERSION") {
     Some(version) if !version.is_empty() => Some(version),
     _ => None,
 };
@@ -181,12 +192,32 @@ struct Release {
     html_url: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
 }
 
-/// The highest version among GitHub's list of releases, as its tag writes it (without the `v`),
-/// and its page: the release's own when it is this repository's, else the page its tag would
-/// have. `None` when no release is a version.
-pub fn newest_release(json: &str) -> Result<Option<(String, String)>, String> {
+/// One of a release's files, as GitHub lists it (nothing in the list is believed for an update
+/// but where to download from: what a file must be, the signed manifest says).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Asset {
+    pub name: String,
+    #[serde(default)]
+    pub browser_download_url: String,
+}
+
+/// The newest release: its version as its tag writes it (without the `v`), its page, and its
+/// files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Newest {
+    pub version: String,
+    pub page: String,
+    pub assets: Vec<Asset>,
+}
+
+/// The highest version among GitHub's list of releases, with its page (the release's own when it
+/// is this repository's, else the page its tag would have) and its files. `None` when no release
+/// is a version.
+pub fn newest(json: &str) -> Result<Option<Newest>, String> {
     let releases: Vec<Release> = serde_json::from_str(json)
         .map_err(|_| t("settings.updates.net.not_releases", "GitHub's answer wasn't a list of releases").to_owned())?;
     let newest = releases
@@ -196,25 +227,41 @@ pub fn newest_release(json: &str) -> Result<Option<(String, String)>, String> {
         .max_by(|a, b| a.0.cmp(&b.0));
     Ok(newest.map(|(_, release)| {
         let tag = release.tag_name.trim();
-        let shown = tag.strip_prefix(['v', 'V']).unwrap_or(tag).to_owned();
+        // The version as the tag says it, without its `v` and without anything after a `+`,
+        // which `Version::parse` passed over unread: what is left, it checked.
+        let version = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
+        let version = version.split_once('+').map_or(version, |(version, _)| version).to_owned();
         let safe = release.html_url.starts_with(PAGES)
             && release.html_url.chars().all(|c| c.is_ascii_graphic())
             && !release.html_url.contains("/../");
         let page = if safe { release.html_url } else { format!("{PAGES}tag/{tag}") };
-        (shown, page)
+        Newest { version, page, assets: release.assets }
     }))
 }
 
+/// [`newest`]'s version and page.
+#[cfg(test)]
+pub fn newest_release(json: &str) -> Result<Option<(String, String)>, String> {
+    Ok(newest(json)?.map(|newest| (newest.version, newest.page)))
+}
+
 /// What GitHub's list of releases says to a build of version `own`.
+#[cfg(test)]
 pub fn verdict(own: &str, json: &str) -> Found {
-    match newest_release(json) {
-        Err(why) => Found::Failed(why),
-        Ok(Some((version, page)))
-            if Version::parse(own).is_some_and(|own| Version::parse(&version).is_some_and(|newest| newest > own)) =>
+    verdict_with(own, json).0
+}
+
+/// The same, with the newer release when there is one (its files, for the public updater).
+fn verdict_with(own: &str, json: &str) -> (Found, Option<Newest>) {
+    match newest(json) {
+        Err(why) => (Found::Failed(why), None),
+        Ok(Some(newest))
+            if Version::parse(own)
+                .is_some_and(|own| Version::parse(&newest.version).is_some_and(|version| version > own)) =>
         {
-            Found::Newer { version, page }
+            (Found::Newer { version: newest.version.clone(), page: newest.page.clone() }, Some(newest))
         }
-        Ok(_) => Found::Newest,
+        Ok(_) => (Found::Newest, None),
     }
 }
 
@@ -225,12 +272,18 @@ fn on_this_computer(address: &str) -> bool {
         .any(|start| address.to_ascii_lowercase().starts_with(start))
 }
 
-/// Asks GitHub, and says what its answer means for this build.
-fn ask_github() -> Found {
-    // Testing aid: SOFTPRESENTER_RELEASES_URL=http://127.0.0.1:<port>/<path> asks a server on this
-    // computer for the list of releases instead of GitHub (any other address is ignored), to see
-    // a newer version offered, or a broken answer, without a release being made.
-    let local = crate::testing_aids::var("SOFTPRESENTER_RELEASES_URL").filter(|address| on_this_computer(address));
+/// Testing aid: SOFTPRESENTER_RELEASES_URL=http://127.0.0.1:<port>/<path> asks a server on this
+/// computer for the list of releases instead of GitHub (any other address is ignored), to see a
+/// newer version offered, or a broken answer, without a release being made. A release listed
+/// there may then be downloaded from that server too, and is checked as one from GitHub is:
+/// against the release key built into the app and the system's signature.
+fn local_releases() -> Option<String> {
+    crate::testing_aids::var("SOFTPRESENTER_RELEASES_URL").filter(|address| on_this_computer(address))
+}
+
+/// Asks GitHub, and says what its answer means for this build, with the newer release.
+fn ask_github() -> (Found, Option<Newest>) {
+    let local = local_releases();
     let address = local.as_deref().unwrap_or(RELEASES);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(WITHIN))
@@ -247,26 +300,33 @@ fn ask_github() -> Found {
         .call()
     {
         Ok(response) => response,
-        Err(error) => return Found::Unreached(trouble_of(&error)),
+        Err(error) => return (Found::Unreached(trouble_of(&error)), None),
     };
     match response.status().as_u16() {
         200 => {}
         403 | 429 => {
-            return Found::Failed(
-                t("settings.updates.net.busy", "GitHub is taking fewer checks just now; try again later").to_owned(),
+            return (
+                Found::Failed(
+                    t("settings.updates.net.busy", "GitHub is taking fewer checks just now; try again later")
+                        .to_owned(),
+                ),
+                None,
             );
         }
         code => {
-            return Found::Failed(tf(
-                "settings.updates.net.answered",
-                "GitHub answered {code}",
-                &[("code", &code.to_string())],
-            ));
+            return (
+                Found::Failed(tf(
+                    "settings.updates.net.answered",
+                    "GitHub answered {code}",
+                    &[("code", &code.to_string())],
+                )),
+                None,
+            );
         }
     }
     match response.body_mut().with_config().limit(MOST_BYTES).read_to_string() {
-        Ok(json) => verdict(VERSION, &json),
-        Err(error) => Found::Unreached(trouble_of(&error)),
+        Ok(json) => verdict_with(VERSION, &json),
+        Err(error) => (Found::Unreached(trouble_of(&error)), None),
     }
 }
 
@@ -290,13 +350,13 @@ pub enum Trouble {
     /// The server couldn't be reached, or the connection broke off.
     Unreached,
     /// What was fetched isn't signed as it must be. Nothing was changed.
-    #[allow(dead_code)] // Found by an updater that fetches (a development build's) only.
     NotSigned,
     /// What was fetched isn't the file it should be. Nothing was changed.
-    #[allow(dead_code)] // Found by an updater that fetches (a development build's) only.
     Damaged,
+    /// What was fetched says it is a version that isn't newer than the one running (or another
+    /// release's). Nothing was changed.
+    NotNewer,
     /// Something else, in a few plain words ("the disk is full").
-    #[allow(dead_code)] // Said by an updater that fetches (a development build's) only.
     Other(String),
 }
 
@@ -317,6 +377,9 @@ impl Trouble {
             (Trouble::Unreached, false) => t("settings.updates.why.unreached", "the server could not be reached"),
             (Trouble::NotSigned, _) => t("settings.updates.why.not_signed", "it isn\u{2019}t signed by SoftPresenter"),
             (Trouble::Damaged, _) => t("settings.updates.why.damaged", "the download was damaged"),
+            (Trouble::NotNewer, _) => {
+                t("settings.updates.why.not_newer", "it isn\u{2019}t newer than the version you have")
+            }
             (Trouble::Other(why), _) => why,
         }
         .to_owned()
@@ -324,7 +387,7 @@ impl Trouble {
 
     /// What was fetched was refused (nothing was changed), rather than not fetched.
     fn refused(&self) -> bool {
-        matches!(self, Trouble::NotSigned | Trouble::Damaged)
+        matches!(self, Trouble::NotSigned | Trouble::Damaged | Trouble::NotNewer)
     }
 }
 
@@ -440,14 +503,18 @@ impl Found {
 // ---------------------------------------------------------------------------------------------
 // A newer version being fetched
 
-/// Where an updater that fetches a newer version itself has got to with it. A build from the
-/// public source never makes one: it only opens the release's page.
+/// Where an updater that fetches a newer version itself has got to with it: a development
+/// build's, or the public one ([`fetch`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fetch {
     /// Coming down: so many bytes of so many (`total` 0 while that isn't known).
     Downloading { version: String, done: u64, total: u64 },
-    /// Fetched and checked: it goes in at quit, or now with the row's key.
+    /// Fetched and checked: it goes in at quit, or now with the row's key (for the public
+    /// updater, only once the operator has said yes: [`Fetch::Agreed`]).
     Ready { version: String },
+    /// Fetched and checked, and the operator has said yes: it goes in at quit (the public
+    /// updater's).
+    Agreed { version: String },
     /// Not fetched, or fetched and refused: why, and whether the updater tries again by itself.
     Failed { version: String, why: Trouble, retries: bool },
     /// The download was cancelled with the row's Cancel ([`cancel_asked`]), and what had come
@@ -500,6 +567,11 @@ pub enum Act {
     Install,
     /// Stop the download and delete what came down: asked of the updater ([`cancel_asked`]).
     Cancel,
+    /// Say yes to the version ready: it goes in at quit (the public updater's Update When I
+    /// Quit).
+    Agree,
+    /// Take that yes back (Don't Update).
+    Disagree,
 }
 
 /// The row's key.
@@ -524,10 +596,11 @@ pub struct View {
     /// The bar's part filled, 0 to 1, while a version comes down.
     pub bar: Option<f32>,
     pub under_key: &'static str,
-    /// The key does something else than check (it opens the download page, cancels, or puts a
-    /// version in), so a quiet Check Now sits in the line under it: checking again is never
-    /// out of reach. Not while that line says why the key is greyed.
-    pub check_under: bool,
+    /// A quiet key in the line under the key, not while that line says why the key is greyed:
+    /// Check Now when the key does something else than check (it opens the download page,
+    /// cancels, or puts a version in), so checking again is never out of reach; or Don't Update
+    /// under Update and Restart once the operator has said yes.
+    pub quiet: Option<Key>,
 }
 
 fn check_key() -> &'static str {
@@ -550,6 +623,19 @@ fn install_key() -> &'static str {
     t("settings.updates.install", "Update and Restart")
 }
 
+fn agree_key() -> &'static str {
+    t("settings.updates.agree", "Update When I Quit")
+}
+
+fn disagree_key() -> &'static str {
+    t("settings.updates.disagree", "Don\u{2019}t Update")
+}
+
+/// The quiet Check Now under a key that does something else.
+fn check_quietly() -> Option<Key> {
+    key(check_key(), Act::Check)
+}
+
 fn key(words: &'static str, act: Act) -> Option<Key> {
     Some(Key { words, act, enabled: true, amber: false })
 }
@@ -564,7 +650,7 @@ fn advice(why: &Trouble, retries: bool, fetches: bool) -> String {
             "Try another network, or get it from the download page: softpresenter.com.",
         )
         .to_owned(),
-        Trouble::NotSigned | Trouble::Damaged => {
+        Trouble::NotSigned | Trouble::Damaged | Trouble::NotNewer => {
             t("settings.updates.advice.refused", "Nothing was changed.").to_owned()
         }
         Trouble::NoNetwork if retries => {
@@ -622,7 +708,7 @@ fn fetch_view(fetch: &Fetch, build: Build) -> View {
                     amber: false,
                 }),
                 bar: Some(fetch.percent().unwrap_or(0) as f32 / 100.0),
-                check_under: build.keys,
+                quiet: if build.keys { check_quietly() } else { None },
                 ..View::default()
             }
         }
@@ -637,6 +723,18 @@ fn fetch_view(fetch: &Fetch, build: Build) -> View {
             key: key(check_key(), Act::Check),
             ..View::default()
         },
+        // The public updater's: it goes in only once the operator says so.
+        Fetch::Ready { version } if build.asks => View {
+            sentence: tf(
+                "settings.updates.ready_ask",
+                "Update ready: SoftPresenter {version}.",
+                &[("version", version)],
+            ),
+            under: t("settings.updates.ready_ask.under", "It goes in only when you say so.").to_owned(),
+            key: Some(Key { words: agree_key(), act: Act::Agree, enabled: true, amber: true }),
+            quiet: check_quietly(),
+            ..View::default()
+        },
         Fetch::Ready { version } => View {
             sentence: tf(
                 "settings.updates.ready",
@@ -645,7 +743,19 @@ fn fetch_view(fetch: &Fetch, build: Build) -> View {
             ),
             key: Some(Key { words: install_key(), act: Act::Install, enabled: !build.waits, amber: true }),
             under_key: if build.waits { t("settings.updates.waits", "Something is on screen") } else { "" },
-            check_under: !build.waits,
+            quiet: if build.waits { None } else { check_quietly() },
+            ..View::default()
+        },
+        Fetch::Agreed { version } => View {
+            sentence: tf(
+                "settings.updates.agreed",
+                "SoftPresenter {version} goes in when you quit.",
+                &[("version", version)],
+            ),
+            under: t("settings.updates.agreed.under", "Never while anything is on the screens.").to_owned(),
+            key: Some(Key { words: install_key(), act: Act::Install, enabled: !build.waits, amber: true }),
+            under_key: if build.waits { t("settings.updates.waits", "Something is on screen") } else { "" },
+            quiet: if build.waits { None } else { key(disagree_key(), Act::Disagree) },
             ..View::default()
         },
         Fetch::Failed { version, why, retries } => View {
@@ -662,7 +772,7 @@ fn fetch_view(fetch: &Fetch, build: Build) -> View {
                     &[("version", version), ("why", &why.why(false))],
                 )
             },
-            under: advice(why, *retries, true),
+            under: advice(why, *retries, build.fetches),
             key: key(again_key(), Act::Check),
             ..View::default()
         },
@@ -681,6 +791,11 @@ pub struct Build {
     /// An updater that fetches versions answers the checks (a development build's), rather
     /// than GitHub's releases.
     pub fetches: bool,
+    /// The public updater fetches newer versions here ([`fetch`]): one that is ready goes in
+    /// only once the operator says yes.
+    pub asks: bool,
+    /// Why this copy can't update itself, when it can't: what a newer version's row says.
+    pub cant: Option<install::Cant>,
     /// Something is on screen, so nothing that restarts SoftPresenter can be pressed.
     pub waits: bool,
     /// The updater answers the row's own keys (Cancel, Update and Restart: [`set_install`]).
@@ -692,10 +807,13 @@ pub struct Build {
 impl Build {
     /// This build, now.
     fn now() -> Build {
+        let staged = staged();
         Build {
             fetches: updater_set(),
+            asks: staged.map_or_else(fetch::on, |staged| staged.asks),
+            cant: staged.map_or_else(|| fetch::itself().err(), |staged| staged.cant),
             waits: waits(),
-            keys: CHECKS.install.get().is_some() || staged().is_some(),
+            keys: CHECKS.install.get().is_some() || staged.is_some(),
             cancelling: cancel_asked(),
         }
     }
@@ -721,31 +839,37 @@ pub fn view(status: &Status, form: &crate::clock::TimeForm, build: Build) -> Vie
         ..View::default()
     };
     match &status.last {
+        // A Linux package whose updates are turned off says so whatever a check found: no newer
+        // version will reach it until they are on again.
         None => View {
-            sentence: if build.fetches {
-                tf("settings.updates.this_is", "This is version {version}.", &[("version", VERSION)])
+            sentence: tf("settings.updates.this_is", "This is version {version}.", &[("version", VERSION)]),
+            under: if build.cant == Some(install::Cant::PackageOff) {
+                cant_words(build.cant)
             } else {
-                t("settings.updates.asked_only", "Updates are checked only when you ask.").to_owned()
+                t("settings.updates.never", "Not checked yet").to_owned()
             },
-            under: t("settings.updates.never", "Not checked yet").to_owned(),
             key: key(check_key(), Act::Check),
             ..View::default()
         },
         Some((Found::Newest, time)) => View {
             sentence: tf("settings.updates.newest", "SoftPresenter {version} is the newest.", &[("version", VERSION)]),
-            under: tf(
-                "settings.updates.checked",
-                "Checked at {time}",
-                &[("time", &crate::notices::time_of_day(*time, form))],
-            ),
+            under: if build.cant == Some(install::Cant::PackageOff) {
+                cant_words(build.cant)
+            } else {
+                tf(
+                    "settings.updates.checked",
+                    "Checked at {time}",
+                    &[("time", &crate::notices::time_of_day(*time, form))],
+                )
+            },
             key: key(check_key(), Act::Check),
             ..View::default()
         },
         Some((Found::Newer { version, page }, _)) => View {
             sentence: tf("settings.updates.out", "SoftPresenter {version} is out.", &[("version", version)]),
-            under: t("settings.updates.cant", "This copy can\u{2019}t update itself yet.").to_owned(),
+            under: cant_words(build.cant),
             key: Some(Key { words: open_key(), act: Act::Open(page.clone()), enabled: true, amber: true }),
-            check_under: true,
+            quiet: check_quietly(),
             ..View::default()
         },
         // An updater that answered a check and has reported nothing since (it may never report):
@@ -760,6 +884,33 @@ pub fn view(status: &Status, form: &crate::clock::TimeForm, build: Build) -> Vie
         Some((Found::DevReady { version }, _)) => fetch_view(&Fetch::Ready { version: version.clone() }, build),
         Some((Found::Failed(why), _)) => failed(why.clone(), String::new()),
         Some((Found::Unreached(why), _)) => failed(why.why(true), advice(why, false, build.fetches)),
+    }
+}
+
+/// Under a newer version offered as its page: why this copy doesn't fetch it itself (`None`: it
+/// could, but the release has nothing it can check, as releases before this updater haven't).
+fn cant_words(cant: Option<install::Cant>) -> String {
+    use install::Cant;
+    match cant {
+        None => t("settings.updates.page_only", "This version is downloaded from its page.").to_owned(),
+        Some(Cant::DiskImage | Cant::Translocated | Cant::Downloads) => {
+            t("settings.updates.cant.move", "Move SoftPresenter to Applications, and it can update itself.").to_owned()
+        }
+        Some(Cant::NotWritable) => {
+            t("settings.updates.cant.admin", "An administrator must update this copy.").to_owned()
+        }
+        Some(Cant::SystemPackage) => {
+            t("settings.updates.cant.package", "This copy is updated through the system\u{2019}s updates.").to_owned()
+        }
+        // The command is the system's own, never translated.
+        Some(Cant::PackageOff) => tf(
+            "settings.updates.cant.package_off",
+            "SoftPresenter\u{2019}s updates are turned off on this computer. An administrator can turn them back on with: {command}",
+            &[("command", install::APT_TURN_ON)],
+        ),
+        Some(Cant::SourceBuild | Cant::NotAnApp) => {
+            t("settings.updates.cant.source", "This copy can\u{2019}t update itself.").to_owned()
+        }
     }
 }
 
@@ -779,6 +930,9 @@ pub struct Status {
     pub last: Option<(Found, i64)>,
     /// Where an updater that fetches a newer version has got to with it ([`report`]).
     pub fetch: Option<Fetch>,
+    /// The check running, or the last one, was made by itself (the daily check), and nobody has
+    /// asked for one since it began: only a newer version is said in the notices.
+    pub auto: bool,
 }
 
 /// What an updater that fetches versions sets for the key that puts a ready one in: what the
@@ -805,7 +959,7 @@ struct Checks {
 impl Checks {
     const fn new() -> Checks {
         Checks {
-            status: Mutex::new(Status { checking: false, last: None, fetch: None }),
+            status: Mutex::new(Status { checking: false, last: None, fetch: None, auto: false }),
             hook: OnceLock::new(),
             install: OnceLock::new(),
             said: Mutex::new(Vec::new()),
@@ -818,13 +972,19 @@ impl Checks {
         self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Marks a check begun, unless one is running: whether this call began it. A failure to
-    /// fetch is let go, since this is Try Again; a download going on, or a version ready, stays.
-    fn begin(&self) -> bool {
+    /// Marks a check begun, unless one is running: whether this call began it (`auto`: by
+    /// itself). A failure to fetch is let go, since this is Try Again; a download going on, or a
+    /// version ready, stays. Asking joins a check running by itself and makes it an asked one.
+    fn begin(&self, auto: bool) -> bool {
         let mut status = self.lock();
         let began = !std::mem::replace(&mut status.checking, true);
-        if began && matches!(status.fetch, Some(Fetch::Failed { .. } | Fetch::Cancelled { .. })) {
-            status.fetch = None;
+        if began {
+            status.auto = auto;
+            if matches!(status.fetch, Some(Fetch::Failed { .. } | Fetch::Cancelled { .. })) {
+                status.fetch = None;
+            }
+        } else if !auto {
+            status.auto = false;
         }
         began
     }
@@ -840,12 +1000,23 @@ impl Checks {
         self.lock().clone()
     }
 
-    /// Makes the check: through the hook when one is set, else by `ask`.
-    fn run(&self, ask: impl FnOnce() -> Found) -> Found {
+    /// Makes the check: through the hook when one is set, else by `ask` (with the newer
+    /// release, for the public updater).
+    fn run(&self, ask: impl FnOnce() -> (Found, Option<Newest>)) -> (Found, Option<Newest>) {
         match self.hook.get() {
-            Some(hook) => hook(),
+            Some(hook) => (hook(), None),
             None => ask(),
         }
+    }
+
+    /// Whether `what` hasn't been said in the notices yet (and now has).
+    fn first_time(&self, what: String) -> bool {
+        let mut said = self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let first = !said.contains(&what);
+        if first {
+            said.push(what);
+        }
+        first
     }
 
     /// Keeps where an updater has got to (`None`: it has nothing in hand any more): whether
@@ -899,7 +1070,19 @@ impl Checks {
         // Only what an updater reported: its bare answer to a check is said as the check's
         // answer, and an updater that reports nothing says its own things itself.
         let fetch = self.lock().fetch.clone()?;
+        let asks = fetch::on() || staged().is_some_and(|staged| staged.asks);
         let (once, notice) = match &fetch {
+            Fetch::Ready { version } if asks => (
+                format!("ready {version}"),
+                (
+                    tf(
+                        "settings.updates.ready_ask_notice",
+                        "Update ready: SoftPresenter {version}. It goes in when you say so, in Settings \u{203a} About.",
+                        &[("version", version)],
+                    ),
+                    false,
+                ),
+            ),
             Fetch::Ready { version } => (
                 format!("ready {version}"),
                 (tf("settings.updates.ready_notice", "Version {version} is ready.", &[("version", version)]), false),
@@ -910,12 +1093,7 @@ impl Checks {
             }
             _ => return None,
         };
-        let mut said = self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if said.contains(&once) {
-            return None;
-        }
-        said.push(once);
-        Some(notice)
+        self.first_time(once).then_some(notice)
     }
 }
 
@@ -936,7 +1114,6 @@ pub fn set_hook(hook: Hook) {
 /// just now (`waits`: something is on screen; the key is then greyed, saying so), and by setting
 /// them promises to look at [`cancel_asked`] between the pieces of a download. Without this the
 /// row shows neither Cancel nor Update and Restart. The first set stay.
-#[allow(dead_code)] // Set by a development build's updater only.
 pub fn set_install(install: fn(), waits: fn() -> bool) {
     let _ = CHECKS.install.set((install, waits));
 }
@@ -945,7 +1122,6 @@ pub fn set_install(install: fn(), waits: fn() -> bool) {
 /// failed and why. From any thread, at any time, as often as it likes: the window is woken only
 /// when what the row shows changes (a whole percent, a whole megabyte, another state), and the
 /// notices say once when a version is ready.
-#[allow(dead_code)] // Called by a development build's updater only.
 pub fn report(fetch: Fetch) {
     if CHECKS.report(Some(fetch))
         && let Some(wake) = WAKER.get()
@@ -975,35 +1151,91 @@ pub fn forget() {
 /// Whether an updater that fetches versions answers the checks here (a development build's),
 /// rather than GitHub's releases: the states the row can reach differ.
 fn updater_set() -> bool {
-    CHECKS.hook.get().is_some() || staged().is_some_and(|(status, _)| status.fetch.is_some())
+    CHECKS.hook.get().is_some() || staged().is_some_and(|staged| staged.status.fetch.is_some() && !staged.asks)
 }
 
 /// Whether Update and Restart must wait just now (something is on screen), as the updater says.
 fn waits() -> bool {
     match staged() {
-        Some((_, waits)) => *waits,
+        Some(staged) => staged.waits,
         None => CHECKS.install.get().is_some_and(|(_, waits)| waits()),
     }
 }
 
+/// Something is on the screens, as the window last looked (for the public updater).
+static ON_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether something is on the screens, as the window last looked.
+fn on_screen() -> bool {
+    ON_SCREEN.load(Relaxed)
+}
+
+/// A state of the row a testing aid shows: where the checks stand, whether something is on
+/// screen, and what kind of build it is shown for.
+struct Staged {
+    status: Status,
+    waits: bool,
+    asks: bool,
+    cant: Option<install::Cant>,
+}
+
 /// Testing aid: SOFTPRESENTER_UPDATES_SHOW=<state> shows the Updates row in that state, in a test
 /// copy (one with `SOFTPRESENTER_DATA`) only, for pictures of states no check on this computer
-/// reaches: `never`, `checking`, `newest`, `found`, `check-failed`, `check-blocked`, and an
-/// updater's `downloading`, `ready`, `ready-live` (something on screen), `failed`, `blocked`,
-/// `refused`, `cancelled`. Nothing is asked of the network for it; Cancel and Update and
-/// Restart do nothing.
-fn staged() -> Option<&'static (Status, bool)> {
-    static STAGED: OnceLock<Option<(Status, bool)>> = OnceLock::new();
+/// reaches: `never`, `checking`, `newest`, `found`, `check-failed`, `check-blocked`; a newer
+/// version offered as its page to a copy that can't update itself: `found-move` (a Mac copy
+/// in Downloads), `found-admin`, `found-package`, `found-package-off` (its updates turned off),
+/// `found-source`; the public updater's
+/// `public-downloading`, `public-ready`, `public-agreed`, `public-agreed-live` (something on
+/// screen), `public-refused`, `public-older`; and a development build's updater's
+/// `downloading`, `ready`, `ready-live`, `failed`, `blocked`, `refused`, `cancelled`. Nothing
+/// is asked of the network for it; Cancel, Update and Restart, Update When I Quit and Don't
+/// Update do nothing.
+fn staged() -> Option<&'static Staged> {
+    static STAGED: OnceLock<Option<Staged>> = OnceLock::new();
     STAGED.get_or_init(|| stage(&crate::testing_aids::var("SOFTPRESENTER_UPDATES_SHOW")?)).as_ref()
 }
 
-/// The row's state a testing aid's word names, and whether something is on screen in it.
-fn stage(word: &str) -> Option<(Status, bool)> {
+/// The row's state a testing aid's word names.
+fn stage(word: &str) -> Option<Staged> {
+    use install::Cant;
+    if let Some(cant) = match word {
+        "found-move" => Some(Cant::Downloads),
+        "found-admin" => Some(Cant::NotWritable),
+        "found-package" => Some(Cant::SystemPackage),
+        "found-package-off" => Some(Cant::PackageOff),
+        "found-source" => Some(Cant::SourceBuild),
+        _ => None,
+    } {
+        let mut staged = stage("found")?;
+        staged.cant = Some(cant);
+        return Some(staged);
+    }
+    if let Some(word) = word.strip_prefix("public-") {
+        let mut staged = stage(match word {
+            "downloading" | "ready" | "refused" | "cancelled" => word,
+            "agreed" | "agreed-live" => "ready",
+            "older" => "refused",
+            _ => return None,
+        })?;
+        match word {
+            "agreed" | "agreed-live" => {
+                staged.status.fetch = Some(Fetch::Agreed { version: "0.9.1".to_owned() });
+                staged.waits = word == "agreed-live";
+            }
+            "older" => {
+                staged.status.fetch =
+                    Some(Fetch::Failed { version: "0.9.1".to_owned(), why: Trouble::NotNewer, retries: false });
+            }
+            _ => {}
+        }
+        staged.asks = true;
+        return Some(staged);
+    }
     // 2:07 in the afternoon of the day this was written, wherever the computer is.
-    let at = {
-        use chrono::TimeZone;
-        chrono::Local.with_ymd_and_hms(2026, 11, 28, 14, 7, 0).single().map_or(0, |time| time.timestamp())
-    };
+    let at = jiff::civil::date(2026, 11, 28)
+        .at(14, 7, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .map_or(0, |time| time.timestamp().as_second());
     let newer = "0.9.1".to_owned();
     let found = |found: Found| Status { last: Some((found, at)), ..Status::default() };
     let fetch = |fetch: Fetch| Status { fetch: Some(fetch), ..Status::default() };
@@ -1023,13 +1255,13 @@ fn stage(word: &str) -> Option<(Status, bool)> {
         "refused" => failed(Trouble::NotSigned),
         _ => return None,
     };
-    Some((status, word == "ready-live"))
+    Some(Staged { status, waits: word == "ready-live", asks: false, cant: None })
 }
 
 /// Where Check for Updates stands now. Never waits on a check.
 pub fn status() -> Status {
     match staged() {
-        Some((status, _)) => status.clone(),
+        Some(staged) => staged.status.clone(),
         None => CHECKS.status(),
     }
 }
@@ -1039,17 +1271,24 @@ pub fn take_notice() -> Option<Notice> {
     CHECKS.take_notice()
 }
 
-/// Starts a check on a thread of its own, unless one is running; `done` is called on that
-/// thread once it has found something ([`status`] then has it). Returns whether this call
-/// started one (false: it joins the one running, whose `done` says when it is over).
-pub fn start(done: impl FnOnce() + Send + 'static) -> bool {
-    if !CHECKS.begin() {
+/// Starts a check on a thread of its own (`auto`: by itself), unless one is running; `done` is
+/// called on that thread once it has found something ([`status`] then has it). The public
+/// updater then fetches a newer version on the same thread ([`fetch`]). Returns whether this
+/// call started one (false: it joins the one running, whose `done` says when it is over).
+pub fn start(auto: bool, done: impl FnOnce() + Send + 'static) -> bool {
+    if !CHECKS.begin(auto) {
         return false;
     }
     let spawned = std::thread::Builder::new().name("check for updates".to_owned()).spawn(move || {
-        let found = CHECKS.run(ask_github);
-        CHECKS.finish(found, chrono::Utc::now().timestamp());
+        let (found, newer) = CHECKS.run(ask_github);
+        // The manifest is fetched and checked before the answer is given, so the notices say
+        // either that a version is coming down or where its page is, not both.
+        let fetching = newer.is_some_and(|newer| fetch::begin(&newer));
+        CHECKS.finish(found, crate::when::unix_now());
         done();
+        if fetching {
+            fetch::run();
+        }
     });
     if let Err(error) = spawned {
         CHECKS.finish(
@@ -1058,7 +1297,7 @@ pub fn start(done: impl FnOnce() + Send + 'static) -> bool {
                 "it could not be started ({error})",
                 &[("error", &error.to_string())],
             )),
-            chrono::Utc::now().timestamp(),
+            crate::when::unix_now(),
         );
     }
     true
@@ -1086,8 +1325,9 @@ const ROOM: f32 = 12.0;
 const LONG_VERSION: &str = "10.10.10-beta.100";
 
 /// Every state the row can be in for this build, to size it by: a build from the public source
-/// checks, finds and fails; one whose updater fetches also downloads, has one ready and fails
-/// to fetch. With the version in hand, this one's and [`LONG_VERSION`] in their sentences.
+/// checks, finds and fails; one whose updater fetches (a development build's, or the public
+/// one) also downloads, has one ready (and agreed to) and fails to fetch. With the version in
+/// hand, this one's and [`LONG_VERSION`] in their sentences.
 fn reachable(now: &Status, build: Build, own: &str) -> Vec<Status> {
     let in_hand = now
         .fetch
@@ -1095,6 +1335,7 @@ fn reachable(now: &Status, build: Build, own: &str) -> Vec<Status> {
         .map(|fetch| match fetch {
             Fetch::Downloading { version, .. }
             | Fetch::Ready { version }
+            | Fetch::Agreed { version }
             | Fetch::Failed { version, .. }
             | Fetch::Cancelled { version } => version.clone(),
         })
@@ -1119,16 +1360,21 @@ fn reachable(now: &Status, build: Build, own: &str) -> Vec<Status> {
         found(Found::Unreached(Trouble::Timeout)),
     ];
     for version in versions {
-        if build.fetches {
-            let fetch = |fetch: Fetch| Status { fetch: Some(fetch), ..Status::default() };
+        let fetch = |fetch: Fetch| Status { fetch: Some(fetch), ..Status::default() };
+        if build.fetches || build.asks {
             all.push(fetch(Fetch::Downloading { version: version.clone(), done: 999_000_000, total: 999_000_000 }));
             all.push(fetch(Fetch::Ready { version: version.clone() }));
             all.push(fetch(Fetch::Cancelled { version: version.clone() }));
-            all.push(found(Found::DevFetching { version: version.clone() }));
-            for why in [Trouble::NoNetwork, Trouble::Blocked, Trouble::NotSigned, Trouble::Timeout] {
+            for why in [Trouble::NoNetwork, Trouble::Blocked, Trouble::NotSigned, Trouble::NotNewer, Trouble::Timeout] {
                 all.push(fetch(Fetch::Failed { version: version.clone(), why, retries: true }));
             }
+        }
+        if build.fetches {
+            all.push(found(Found::DevFetching { version: version.clone() }));
         } else {
+            if build.asks {
+                all.push(fetch(Fetch::Agreed { version: version.clone() }));
+            }
             all.push(found(Found::Newer { version, page: String::new() }));
         }
     }
@@ -1213,36 +1459,37 @@ fn draw_row_of(
     } else {
         state.updates_bar = None;
     }
-    let mut check_again = false;
-    if shown.check_under && shown.under_key.is_empty() {
+    let mut pressed = None;
+    if let Some(quiet) = shown.quiet.as_ref().filter(|_| shown.under_key.is_empty()) {
         let under =
             Rect::from_min_size(pos2(key_place.min.x, key_place.max.y + UNDER_KEY_GAP), vec2(key_wide, UNDER_KEY_LINE));
-        check_again = parts::key(ui, under, ui.scope_id().with("updates check again"), check_key(), true)
-            .hint(t("quickhelp.about.check", "Look for a newer SoftPresenter now."))
-            .clicked();
-    }
-    if check_again {
-        state.menu_asked = Some(crate::menubar::Action::CheckForUpdates);
+        if parts::key(ui, under, ui.scope_id().with("updates quiet key"), quiet.words, quiet.enabled)
+            .hint(hint_of(&quiet.act))
+            .clicked()
+        {
+            pressed = Some(quiet.act.clone());
+        }
     }
     let painter = ui.painter();
     if !shown.under_key.is_empty() {
         let at = pos2(key_place.center().x, key_place.max.y + UNDER_KEY_GAP + UNDER_KEY_LINE / 2.0);
         painter.text(at, Align2::CENTER_CENTER, shown.under_key, FontId::proportional(11.5), TEXT_FAINT);
     }
-    let Some(key) = shown.key else { return place };
-    let look = if key.amber { Flat::Amber } else { Flat::Plain };
-    let id = ui.scope_id().with("updates key");
-    let hint = match &key.act {
-        Act::Check => t("quickhelp.about.check", "Look for a newer SoftPresenter now."),
-        Act::Open(_) => t("quickhelp.about.open", "Open the newer version\u{2019}s page, where it is downloaded from."),
-        Act::Install => t("quickhelp.about.install", "Put the new version in and start SoftPresenter again."),
-        Act::Cancel => t("quickhelp.about.cancel", "Stop the download and delete what came down."),
-    };
-    if !flat_button(ui, key_place, id, key.words, key_font, look, key.enabled).hint(hint).clicked() {
-        return place;
+    if let Some(key) = shown.key {
+        let look = if key.amber { Flat::Amber } else { Flat::Plain };
+        let id = ui.scope_id().with("updates key");
+        if flat_button(ui, key_place, id, key.words, key_font, look, key.enabled).hint(hint_of(&key.act)).clicked() {
+            pressed = Some(key.act);
+        }
     }
-    match key.act {
+    let Some(act) = pressed else { return place };
+    // A state a testing aid shows does nothing.
+    let staged = staged().is_some();
+    match act {
         Act::Check => state.menu_asked = Some(crate::menubar::Action::CheckForUpdates),
+        Act::Agree | Act::Disagree if staged => {}
+        Act::Agree => fetch::agree(true),
+        Act::Disagree => fetch::agree(false),
         Act::Open(page) => {
             if let Err(e) = crate::canva::open_page(&page) {
                 state.notices.trouble(tf(
@@ -1262,6 +1509,20 @@ fn draw_row_of(
     place
 }
 
+/// What a key of the row does, in Quick Help.
+fn hint_of(act: &Act) -> &'static str {
+    match act {
+        Act::Check => t("quickhelp.about.check", "Look for a newer SoftPresenter now."),
+        Act::Open(_) => t("quickhelp.about.open", "Open the newer version\u{2019}s page, where it is downloaded from."),
+        Act::Install => t("quickhelp.about.install", "Put the new version in and start SoftPresenter again."),
+        Act::Cancel => t("quickhelp.about.cancel", "Stop the download and delete what came down."),
+        Act::Agree => {
+            t("quickhelp.about.agree", "Put the new version in when SoftPresenter quits. Nothing changes until then.")
+        }
+        Act::Disagree => t("quickhelp.about.disagree", "Keep this version: the new one doesn\u{2019}t go in at quit."),
+    }
+}
+
 impl crate::App {
     /// Check for Updates, from the menu, Settings › About or `sp update check` (`job`): starts a
     /// check, or joins the one running. Its answer comes as `AppEvent::UpdateChecked`.
@@ -1269,8 +1530,13 @@ impl crate::App {
         if let Some(job) = job {
             self.update_jobs.push(job);
         }
+        self.start_update_check(false);
+    }
+
+    /// Starts a check (`auto`: the daily one, by itself), or joins the one running.
+    fn start_update_check(&mut self, auto: bool) {
         let waker = self.waker.clone();
-        start(move || {
+        start(auto, move || {
             if let Some(waker) = waker {
                 let _ = waker.send_event(crate::AppEvent::UpdateChecked);
             }
@@ -1279,9 +1545,13 @@ impl crate::App {
     }
 
     /// A check has its answer: said in the notices (trouble when it couldn't be made), given to
-    /// the `sp update check`s waiting for it, and shown in Settings › About.
+    /// the `sp update check`s waiting for it, and shown in Settings › About. A check made by
+    /// itself says only that a newer version is out, once for each version, and nothing when
+    /// the public updater fetches it (that it is ready is said then).
     pub(crate) fn finish_update_check(&mut self) {
-        let Some((found, _)) = status().last else { return };
+        let now = status();
+        let Some((found, _)) = now.last else { return };
+        daily::checked(crate::when::unix_now(), !found.trouble());
         let reply = found.reply();
         for job in std::mem::take(&mut self.update_jobs) {
             if let Some((_, kept)) = self.jobs.iter_mut().find(|(have, _)| *have == job) {
@@ -1290,8 +1560,13 @@ impl crate::App {
         }
         // The answer goes in the notices, as every check's does; but not an updater's answer
         // about a version it reports on ([`report`]), which is said once when it is ready.
-        let reported = status().fetch.is_some() && matches!(found, Found::DevFetching { .. } | Found::DevReady { .. });
-        if let Some(running) = self.running.as_mut().filter(|_| !reported) {
+        let reported = now.fetch.is_some() && found.newer().is_some();
+        let quiet = now.auto
+            && match &found {
+                Found::Newer { version, .. } => !CHECKS.first_time(format!("out {version}")),
+                _ => true,
+            };
+        if let Some(running) = self.running.as_mut().filter(|_| !reported && !quiet) {
             if found.trouble() {
                 running.home_state.notices.trouble(found.notice());
             } else if found.page().is_some() {
@@ -1332,6 +1607,127 @@ impl crate::App {
             }
         }
         self.redraw_for_updates();
+    }
+
+    /// At the start: the public updater answers the row's keys, and the notices are to say how
+    /// the last update went (once the window is open: [`App::updates_tick`]).
+    pub(crate) fn start_updates(&mut self) {
+        if !fetch::on() {
+            return;
+        }
+        set_install(fetch::ask_restart, on_screen);
+        if let Some(outcome) = fetch::start_up() {
+            crate::applog::event(
+                "update",
+                &format!(
+                    "the update from {} to {} {}",
+                    outcome.from,
+                    outcome.to,
+                    if outcome.ok { "went in".to_owned() } else { format!("did not go in: {}", outcome.why) }
+                ),
+            );
+            self.update_outcome = Some(outcome);
+        }
+    }
+
+    /// Whether anything is on the screens: what `status` says is shown (a slide, media, an
+    /// announcement, a prop, a message, the stage's message, a web page). Nothing that restarts
+    /// SoftPresenter happens then, and the daily check waits.
+    pub(crate) fn screens_in_use(&self) -> bool {
+        self.show.anything_live()
+            || self.announcing.is_some()
+            || self.web_pages.iter().any(|web| web.live)
+            || self.running.as_ref().is_some_and(|running| {
+                let state = &running.home_state;
+                !state.props_live.is_empty() || state.message_live.is_some() || state.stage_message_live
+            })
+    }
+
+    /// Each time the window's loop comes round: the public updater is told whether anything is
+    /// on the screens, puts a version in when Update and Restart was pressed (if they are
+    /// still clear), and the daily check begins when it is due. The notices say how the last
+    /// update went, once the window is open.
+    /// As the quit begins, before anything is let go: whether something is on the screens then,
+    /// which keeps a newer version from going in at this quit (`install_update_at_quit`).
+    pub(crate) fn updates_at_quit_begin(&self) {
+        ON_SCREEN.store(self.screens_in_use(), Relaxed);
+    }
+
+    pub(crate) fn updates_tick(&mut self, el: &dyn crate::host::Host) {
+        let live = self.screens_in_use();
+        ON_SCREEN.store(live, Relaxed);
+        if self.running.is_some()
+            && let Some(outcome) = self.update_outcome.take()
+            && let Some(running) = self.running.as_mut()
+        {
+            if outcome.ok && outcome.to == VERSION {
+                running.home_state.notices.info(tf(
+                    "settings.updates.went_in",
+                    "SoftPresenter was updated to {version}.",
+                    &[("version", VERSION)],
+                ));
+            } else {
+                running.home_state.notices.trouble(tf(
+                    "settings.updates.not_in",
+                    "The update to {version} didn\u{2019}t go in. Nothing was changed.",
+                    &[("version", &outcome.to)],
+                ));
+            }
+        }
+        if fetch::take_restart() {
+            let started = if live {
+                Err(t("settings.updates.clear_first", "Clear the screens first, then press Update and Restart again.")
+                    .to_owned())
+            } else {
+                fetch::start_install(install::Then::StartAgain).map_err(|why| {
+                    crate::applog::problem("update", &format!("the update could not be started: {why}"));
+                    t("settings.updates.not_started", "The update couldn\u{2019}t be started. Nothing was changed.")
+                        .to_owned()
+                })
+            };
+            match started {
+                Ok(true) => self.quit(el),
+                Ok(false) => {}
+                Err(words) => {
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.trouble(words);
+                    }
+                }
+            }
+        }
+        let daily_on = self.running.as_ref().is_some_and(|running| running.home_state.updates_daily);
+        if daily_on && self.checks_by_itself() && daily::tick(crate::when::unix_now(), live) {
+            crate::applog::event("update", "checking for a newer version by itself (once a day)");
+            self.start_update_check(true);
+        }
+    }
+
+    /// Whether this copy makes the daily check: a build from the public source, not a test,
+    /// quiet or picture-taking copy (unless its list of releases is a server on this computer).
+    fn checks_by_itself(&self) -> bool {
+        DEV_VERSION.is_none()
+            && !updater_set()
+            && staged().is_none()
+            && (local_releases().is_some() || !(crate::testing_aids::test_copy() || self.quiet()))
+    }
+
+    /// The app's own Quit is ending it: a version the operator said yes to is put in once it
+    /// has gone (never when the system ends the app, at a log-off or a shut-down).
+    pub(crate) fn install_update_at_quit(&self) {
+        // Not after a quit made with something on the screens (a restart in the middle of a
+        // service, say): the version waits for a quit with the screens clear.
+        if on_screen() {
+            if let Some(version) = fetch::agreed() {
+                crate::applog::event(
+                    "update",
+                    &format!("{version} didn't go in: something was on the screens as the app quit"),
+                );
+            }
+            return;
+        }
+        if let Err(why) = fetch::start_install(install::Then::Nothing) {
+            crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
+        }
     }
 
     /// The main window and Settings drawn again, for the key and the line that follow a check.
@@ -1473,6 +1869,13 @@ mod tests {
     }
 
     #[test]
+    fn a_tags_text_after_a_plus_is_never_taken_as_its_version() {
+        let json = r#"[{"tag_name": "v0.9.1+<b>x</b>\"", "html_url": "https://github.com/esraell/SoftPresenter/releases/tag/v0.9.1"}]"#;
+        let found = newest(json).unwrap().unwrap();
+        assert_eq!(found.version, "0.9.1");
+    }
+
+    #[test]
     fn a_page_elsewhere_is_never_opened() {
         let json = r#"[{"tag_name": "v0.9.1", "html_url": "https://example.org/SoftPresenter/releases/tag/v0.9.1"},
                       {"tag_name": "v0.9.0", "html_url": "https://github.com/esraell/SoftPresenter/releases/tag/v0.9.0"}]"#;
@@ -1502,28 +1905,62 @@ mod tests {
     #[test]
     fn one_check_at_a_time_and_its_answer_is_kept() {
         let checks = Checks::new();
-        assert!(checks.begin(), "the first begins");
-        assert!(!checks.begin(), "a second joins it");
+        assert!(checks.begin(false), "the first begins");
+        assert!(!checks.begin(false), "a second joins it");
         assert!(checks.status().checking);
         checks.finish(Found::Newest, 1_764_000_000);
         assert_eq!(
             checks.status(),
-            Status { checking: false, last: Some((Found::Newest, 1_764_000_000)), fetch: None }
+            Status { checking: false, last: Some((Found::Newest, 1_764_000_000)), fetch: None, auto: false }
         );
-        assert!(checks.begin(), "once it is over, another can begin");
+        assert!(checks.begin(false), "once it is over, another can begin");
         assert_eq!(checks.status().last, Some((Found::Newest, 1_764_000_000)), "the last answer stays meanwhile");
+    }
+
+    #[test]
+    fn a_check_by_itself_stays_quiet_until_someone_asks() {
+        let checks = Checks::new();
+        assert!(checks.begin(true));
+        assert!(checks.status().auto, "made by itself");
+        assert!(!checks.begin(true));
+        assert!(checks.status().auto, "another by itself joins it, still by itself");
+        assert!(!checks.begin(false));
+        assert!(!checks.status().auto, "someone asked: their answer is said");
+        checks.finish(Found::Newest, 1);
+        assert!(checks.begin(false) && !checks.status().auto);
+        checks.finish(Found::Newest, 2);
+        // Each thing is said once.
+        assert!(checks.first_time("out 0.9.1".to_owned()));
+        assert!(!checks.first_time("out 0.9.1".to_owned()));
+        assert!(checks.first_time("out 0.9.2".to_owned()));
     }
 
     #[test]
     fn github_is_asked_unless_a_hook_is_set() {
         let checks = Checks::new();
-        let asked = || Found::Failed("asked GitHub".to_owned());
-        assert_eq!(checks.run(asked), Found::Failed("asked GitHub".to_owned()), "the default asks GitHub");
+        let asked = || (Found::Failed("asked GitHub".to_owned()), None);
+        assert_eq!(checks.run(asked).0, Found::Failed("asked GitHub".to_owned()), "the default asks GitHub");
         fn hook() -> Found {
             Found::DevReady { version: "0.9.0-dev.15".to_owned() }
         }
         let _ = checks.hook.set(hook);
-        assert_eq!(checks.run(asked), hook(), "a hook answers instead");
+        assert_eq!(checks.run(asked), (hook(), None), "a hook answers instead, and nothing is fetched for it");
+    }
+
+    #[test]
+    fn a_newer_release_comes_with_its_files() {
+        let json = r#"[
+            {"tag_name": "v0.9.2", "html_url": "https://github.com/esraell/SoftPresenter/releases/tag/v0.9.2",
+             "assets": [{"name": "softpresenter-update.txt", "browser_download_url": "https://github.com/esraell/SoftPresenter/releases/download/v0.9.2/softpresenter-update.txt", "size": 400}]},
+            {"tag_name": "v0.9.1", "html_url": "https://github.com/esraell/SoftPresenter/releases/tag/v0.9.1"}
+        ]"#;
+        let (found, newer) = verdict_with("0.9.1", json);
+        assert_eq!(found.newer(), Some("0.9.2"));
+        let newer = newer.expect("the newer release");
+        assert_eq!(newer.assets.len(), 1);
+        assert_eq!(newer.assets[0].name, manifest::NAME);
+        // Nothing newer: no release to fetch from.
+        assert_eq!(verdict_with("0.9.2", json), (Found::Newest, None));
     }
 
     #[test]
@@ -1562,13 +1999,26 @@ mod tests {
 
     /// 2:07 in the afternoon, on this computer.
     fn at_2_07() -> i64 {
-        use chrono::TimeZone;
-        chrono::Local.with_ymd_and_hms(2026, 11, 28, 14, 7, 0).single().expect("a time").timestamp()
+        let local = jiff::civil::date(2026, 11, 28).at(14, 7, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system());
+        local.expect("a time").timestamp().as_second()
     }
 
-    const PUBLIC: Build = Build { fetches: false, waits: false, keys: false, cancelling: false };
-    const FETCHES: Build = Build { fetches: true, waits: false, keys: true, cancelling: false };
+    /// A build from the public source that can't update itself (built from source).
+    const PUBLIC: Build = Build {
+        fetches: false,
+        asks: false,
+        cant: Some(install::Cant::SourceBuild),
+        waits: false,
+        keys: false,
+        cancelling: false,
+    };
+    /// A development build, whose updater fetches its versions.
+    const FETCHES: Build =
+        Build { fetches: true, asks: false, cant: None, waits: false, keys: true, cancelling: false };
     const LIVE: Build = Build { waits: true, ..FETCHES };
+    /// A public copy that updates itself.
+    const ASKS: Build = Build { fetches: false, asks: true, cant: None, waits: false, keys: true, cancelling: false };
+    const ASKS_LIVE: Build = Build { waits: true, ..ASKS };
 
     fn found(found: Found) -> Status {
         Status { last: Some((found, at_2_07())), ..Status::default() }
@@ -1584,6 +2034,26 @@ mod tests {
 
     /// Every state of the row with the build it is reached in: its sentence, the line under
     /// it, its key and the line under the key.
+    /// Whether two builds of the table are one build, something on screen or not (the row is
+    /// sized as if something were, so its height doesn't follow the screens).
+    fn same_build(one: Build, other: Build) -> bool {
+        Build { waits: false, cancelling: false, ..one } == Build { waits: false, cancelling: false, ..other }
+    }
+
+    /// The builds of the table, each once.
+    fn builds() -> Vec<Build> {
+        let mut builds: Vec<Build> = Vec::new();
+        for (_, build, _) in states() {
+            if !builds.iter().any(|have| same_build(*have, build)) {
+                builds.push(build);
+            }
+        }
+        builds
+    }
+
+    const OFF: &str = "SoftPresenter\u{2019}s updates are turned off on this computer. An administrator can turn \
+        them back on with: sudo rm -f /etc/apt/sources.list.d/softpresenter.sources && sudo dpkg-reconfigure softpresenter";
+
     fn states() -> Vec<(Status, Build, [&'static str; 4])> {
         let newest: &'static str = Box::leak(format!("SoftPresenter {VERSION} is the newest.").into_boxed_str());
         let this_is: &'static str = Box::leak(format!("This is version {VERSION}.").into_boxed_str());
@@ -1592,16 +2062,126 @@ mod tests {
         let ready = Fetch::Ready { version: "0.9.1".to_owned() };
         vec![
             // A build from the public source: it checks, finds, and fails to check.
-            (Status::default(), PUBLIC, ["Updates are checked only when you ask.", "Not checked yet", "Check Now", ""]),
+            (Status::default(), PUBLIC, [this_is, "Not checked yet", "Check Now", ""]),
             (Status { checking: true, ..Status::default() }, PUBLIC, ["Checking\u{2026}", "", "Check Now", ""]),
             (found(Found::Newest), PUBLIC, [newest, "Checked at 2:07", "Check Now", ""]),
             (
-                found(Found::Newer { version: "0.9.1".to_owned(), page }),
+                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
                 PUBLIC,
+                ["SoftPresenter 0.9.1 is out.", "This copy can\u{2019}t update itself.", "Open the Download Page", ""],
+            ),
+            // A newer version, to a copy that can't update itself, says why.
+            (
+                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                Build { cant: Some(install::Cant::Downloads), ..PUBLIC },
                 [
                     "SoftPresenter 0.9.1 is out.",
-                    "This copy can\u{2019}t update itself yet.",
+                    "Move SoftPresenter to Applications, and it can update itself.",
                     "Open the Download Page",
+                    "",
+                ],
+            ),
+            (
+                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                Build { cant: Some(install::Cant::NotWritable), ..PUBLIC },
+                [
+                    "SoftPresenter 0.9.1 is out.",
+                    "An administrator must update this copy.",
+                    "Open the Download Page",
+                    "",
+                ],
+            ),
+            (
+                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                Build { cant: Some(install::Cant::SystemPackage), ..PUBLIC },
+                [
+                    "SoftPresenter 0.9.1 is out.",
+                    "This copy is updated through the system\u{2019}s updates.",
+                    "Open the Download Page",
+                    "",
+                ],
+            ),
+            // A Linux package whose updates are turned off says so, and how to turn them on,
+            // whatever a check found.
+            (
+                Status::default(),
+                Build { cant: Some(install::Cant::PackageOff), ..PUBLIC },
+                [this_is, OFF, "Check Now", ""],
+            ),
+            (
+                found(Found::Newest),
+                Build { cant: Some(install::Cant::PackageOff), ..PUBLIC },
+                [newest, OFF, "Check Now", ""],
+            ),
+            (
+                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                Build { cant: Some(install::Cant::PackageOff), ..PUBLIC },
+                ["SoftPresenter 0.9.1 is out.", OFF, "Open the Download Page", ""],
+            ),
+            // One that could, from a release with nothing it can check: its page.
+            (
+                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                ASKS,
+                [
+                    "SoftPresenter 0.9.1 is out.",
+                    "This version is downloaded from its page.",
+                    "Open the Download Page",
+                    "",
+                ],
+            ),
+            // The public updater: it fetches, and a version goes in only on the operator's yes.
+            (
+                fetching(downloading.clone()),
+                ASKS,
+                ["Downloading 0.9.1\u{2026} 42%", "23 of 54 MB. Nothing changes until it is ready.", "Cancel", ""],
+            ),
+            (
+                fetching(ready.clone()),
+                ASKS,
+                ["Update ready: SoftPresenter 0.9.1.", "It goes in only when you say so.", "Update When I Quit", ""],
+            ),
+            (
+                fetching(ready.clone()),
+                ASKS_LIVE,
+                ["Update ready: SoftPresenter 0.9.1.", "It goes in only when you say so.", "Update When I Quit", ""],
+            ),
+            (
+                fetching(Fetch::Agreed { version: "0.9.1".to_owned() }),
+                ASKS,
+                [
+                    "SoftPresenter 0.9.1 goes in when you quit.",
+                    "Never while anything is on the screens.",
+                    "Update and Restart",
+                    "",
+                ],
+            ),
+            (
+                fetching(Fetch::Agreed { version: "0.9.1".to_owned() }),
+                ASKS_LIVE,
+                [
+                    "SoftPresenter 0.9.1 goes in when you quit.",
+                    "Never while anything is on the screens.",
+                    "Update and Restart",
+                    "Something is on screen",
+                ],
+            ),
+            (
+                fetching(Fetch::Failed { version: "0.9.1".to_owned(), why: Trouble::NotNewer, retries: false }),
+                ASKS,
+                [
+                    "0.9.1 was refused: it isn\u{2019}t newer than the version you have.",
+                    "Nothing was changed.",
+                    "Try Again",
+                    "",
+                ],
+            ),
+            (
+                fetching(Fetch::Failed { version: "0.9.1".to_owned(), why: Trouble::Timeout, retries: false }),
+                ASKS,
+                [
+                    "0.9.1 couldn\u{2019}t be downloaded: it took too long.",
+                    "Or get it from the download page: softpresenter.com.",
+                    "Try Again",
                     "",
                 ],
             ),
@@ -1734,7 +2314,17 @@ mod tests {
         // The keys that bring a newer version in are amber, and no other.
         let install = Key { words: "Update and Restart", act: Act::Install, enabled: true, amber: true };
         assert_eq!(key(&ready, FETCHES), install);
-        assert_eq!(key(&ready, LIVE), Key { enabled: false, ..install });
+        assert_eq!(key(&ready, LIVE), Key { enabled: false, ..install.clone() });
+        // The public updater's yes is amber too, and Update and Restart after it.
+        let agree = Key { words: "Update When I Quit", act: Act::Agree, enabled: true, amber: true };
+        assert_eq!(key(&ready, ASKS), agree);
+        assert_eq!(key(&ready, ASKS_LIVE), agree, "a yes for later can be given with something on screen");
+        let agreed = fetching(Fetch::Agreed { version: "0.9.1".to_owned() });
+        assert_eq!(key(&agreed, ASKS), install);
+        assert_eq!(key(&agreed, ASKS_LIVE), Key { enabled: false, ..install });
+        // The yes can be taken back, under the key.
+        let back = view(&agreed, &form, ASKS).quiet.expect("Don't Update");
+        assert_eq!((back.words, back.act), ("Don\u{2019}t Update", Act::Disagree));
         // A newer version's key opens its release page, and nothing else.
         let page = format!("{PAGES}tag/v0.9.1");
         let newer = found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() });
@@ -1763,7 +2353,7 @@ mod tests {
     fn an_updater_that_only_answers_checks_is_shown_as_it_answered_and_can_be_asked_again() {
         let form = crate::clock::TimeForm::default();
         // It sets a hook and nothing else, and never reports: no keys of its own.
-        let hook_only = Build { fetches: true, waits: false, keys: false, cancelling: false };
+        let hook_only = Build { keys: false, ..FETCHES };
         // Before any check the row says something.
         let never = view(&Status::default(), &form, hook_only);
         assert_eq!(never.sentence, format!("This is version {VERSION}."));
@@ -1783,8 +2373,20 @@ mod tests {
         assert_eq!(checks.take_notice(), None);
         // Once it reports, the report is what is said, once.
         checks.report(Some(Fetch::Ready { version: "0.9.1".to_owned() }));
-        assert_eq!(checks.take_notice(), Some(("Version 0.9.1 is ready.".to_owned(), false)));
+        assert_eq!(checks.take_notice(), ready_notice("0.9.1"));
         assert_eq!(checks.take_notice(), None);
+    }
+
+    /// What the notices say of a ready version an updater reported: "Version 0.9.1 is ready.",
+    /// or, where this program's own updater is the public one (a test program that could replace
+    /// itself counts as one: on Windows), that it goes in on the yes.
+    fn ready_notice(version: &str) -> Option<Notice> {
+        let words = if fetch::on() {
+            format!("Update ready: SoftPresenter {version}. It goes in when you say so, in Settings \u{203a} About.")
+        } else {
+            format!("Version {version} is ready.")
+        };
+        Some((words, false))
     }
 
     #[test]
@@ -1796,12 +2398,15 @@ mod tests {
         for (status, build, _) in states() {
             let shown = view(&status, &form, build);
             let checks = shown.key.as_ref().is_some_and(|key| key.act == Act::Check);
-            assert!(checks || shown.check_under || !shown.under_key.is_empty(), "no way to check again: {status:?}");
-            assert!(!(checks && shown.check_under), "two keys that check: {status:?}");
+            let quietly = shown.quiet.as_ref().is_some_and(|key| key.act == Act::Check);
+            // Once a version is agreed to, the quiet key takes the yes back instead.
+            let agreed = matches!(status.fetch, Some(Fetch::Agreed { .. }));
+            assert!(checks || quietly || agreed || !shown.under_key.is_empty(), "no way to check again: {status:?}");
+            assert!(!(checks && quietly), "two keys that check: {status:?}");
         }
         // A newer version found: its key opens the page, and Check Now is under it.
         let newer = found(Found::Newer { version: "0.9.1".to_owned(), page: format!("{PAGES}tag/v0.9.1") });
-        assert!(view(&newer, &form, PUBLIC).check_under);
+        assert_eq!(view(&newer, &form, PUBLIC).quiet.map(|key| key.act), Some(Act::Check));
         // Drawn in the row, and a click on it checks.
         use crate::studio::tests::{drawn, place_of};
         let ctx = crate::studio::tests::styled();
@@ -1847,10 +2452,10 @@ mod tests {
     #[test]
     fn the_row_shows_each_states_words_at_one_height_with_one_key_width() {
         use crate::studio::tests::{drawn, place_of};
-        for build in [PUBLIC, FETCHES] {
+        for build in builds() {
             let mut places = Vec::new();
             for (status, of, [sentence, under, key, under_key]) in states() {
-                if of.fetches != build.fetches {
+                if !same_build(of, build) {
                     continue;
                 }
                 let ctx = crate::studio::tests::styled();
@@ -1898,10 +2503,10 @@ mod tests {
         for language in crate::i18n::Language::ALL {
             crate::i18n::with_language(language, || {
                 for width in [700.0, 440.0] {
-                    for build in [PUBLIC, FETCHES] {
+                    for build in builds() {
                         let rows: Vec<(egui::Rect, egui::Rect, Status)> = states()
                             .into_iter()
-                            .filter(|(_, of, _)| of.fetches == build.fetches)
+                            .filter(|(_, of, _)| same_build(*of, build))
                             .map(|(status, of, _)| {
                                 let ctx = crate::studio::tests::styled();
                                 let mut state = crate::home::HomeState::default();
@@ -1938,10 +2543,10 @@ mod tests {
         // whose name is longer than this build's own: the next test.)
         for own in ["0.9.0-dev.30", "0.9.0-development.300000", "0.9.0"] {
             for width in [700.0, 560.0, 440.0] {
-                for build in [PUBLIC, FETCHES] {
+                for build in builds() {
                     let heights: Vec<(f32, Status)> = states()
                         .into_iter()
-                        .filter(|(_, of, _)| of.fetches == build.fetches)
+                        .filter(|(_, of, _)| same_build(*of, build))
                         .map(|(status, of, _)| {
                             let ctx = crate::studio::tests::styled();
                             let mut state = crate::home::HomeState::default();
@@ -2074,7 +2679,7 @@ mod tests {
         let shown = view(&checks.status(), &crate::clock::TimeForm::default(), FETCHES);
         assert_eq!(format!("{} {}", shown.sentence, shown.under), said);
         // Check Now lets it go; a download cancelled again is said again.
-        assert!(checks.begin());
+        assert!(checks.begin(false));
         assert_eq!(checks.status().fetch, None);
         checks.finish(Found::Newest, 1);
         checks.report(Some(Fetch::Cancelled { version: "0.9.1".to_owned() }));
@@ -2098,23 +2703,26 @@ mod tests {
         assert_eq!(checks.status().fetch, Some(downloading(22_680_000)), "what was reported is what is kept");
         assert_eq!(checks.take_notice(), None, "nothing is said while it comes down");
         // A check meanwhile leaves the download alone.
-        assert!(checks.begin());
+        assert!(checks.begin(false));
         checks.finish(Found::Newest, 1);
         assert_eq!(checks.status().fetch, Some(downloading(22_680_000)));
         let ready = Fetch::Ready { version: "0.9.1".to_owned() };
         assert!(checks.report(Some(ready.clone())));
         assert!(!checks.report(Some(ready.clone())), "said again, nothing changes");
         // Ready: the notices say so once, however often it is asked or reported.
-        assert_eq!(checks.take_notice(), Some(("Version 0.9.1 is ready.".to_owned(), false)));
+        assert_eq!(checks.take_notice(), ready_notice("0.9.1"));
         assert_eq!(checks.take_notice(), None);
         checks.report(Some(ready));
         assert_eq!(checks.take_notice(), None);
         // The next version is said too.
         checks.report(Some(Fetch::Ready { version: "0.9.2".to_owned() }));
-        assert_eq!(checks.take_notice(), Some(("Version 0.9.2 is ready.".to_owned(), false)));
+        assert_eq!(checks.take_notice(), ready_notice("0.9.2"));
         // Nothing in hand any more: back to what the last check found.
         assert!(checks.report(None));
-        assert_eq!(checks.status(), Status { checking: false, last: Some((Found::Newest, 1)), fetch: None });
+        assert_eq!(
+            checks.status(),
+            Status { checking: false, last: Some((Found::Newest, 1)), fetch: None, auto: false }
+        );
     }
 
     #[test]
@@ -2146,7 +2754,7 @@ mod tests {
         // A check meanwhile leaves a cancel that was asked standing: the download is still
         // under way, and still to be stopped.
         checks.ask_cancel();
-        assert!(checks.begin());
+        assert!(checks.begin(false));
         assert!(checks.cancel.load(Relaxed));
     }
 
@@ -2163,7 +2771,7 @@ mod tests {
         assert_eq!(checks.take_notice(), Some((said.to_owned(), true)));
         assert_eq!(checks.take_notice(), None, "once");
         // Try Again lets the failure go, so the row says Checking… and then what comes.
-        assert!(checks.begin());
+        assert!(checks.begin(false));
         assert_eq!(checks.status().fetch, None);
     }
 
@@ -2185,12 +2793,13 @@ mod tests {
         let names = crate::remote::cert::Names { names: vec!["localhost".to_owned()], until: 0 };
         let cert = crate::remote::cert::make(&folder, &names, true).expect("a certificate");
         let _ = std::fs::remove_dir_all(&folder);
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .expect("protocols")
-            .with_no_client_auth()
-            .with_single_cert(cert.chain.clone(), cert.key.clone_key())
-            .expect("the pair");
+        let config =
+            rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("protocols")
+                .with_no_client_auth()
+                .with_single_cert(cert.chain.clone(), cert.key.clone_key())
+                .expect("the pair");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().expect("its address").port();
         let server = std::thread::spawn(move || {
@@ -2246,10 +2855,24 @@ mod tests {
             "blocked",
             "refused",
             "cancelled",
+            "found-move",
+            "found-admin",
+            "found-package",
+            "found-package-off",
+            "found-source",
+            "public-downloading",
+            "public-ready",
+            "public-agreed",
+            "public-agreed-live",
+            "public-refused",
+            "public-older",
         ] {
             assert!(stage(word).is_some(), "{word}");
         }
-        assert_eq!(stage("ready-live").map(|(_, waits)| waits), Some(true));
-        assert_eq!(stage("nonsense"), None);
+        assert!(stage("ready-live").is_some_and(|staged| staged.waits && !staged.asks));
+        assert!(stage("public-agreed-live").is_some_and(|staged| staged.waits && staged.asks));
+        assert_eq!(stage("found-admin").and_then(|staged| staged.cant), Some(install::Cant::NotWritable));
+        assert!(stage("nonsense").is_none());
+        assert!(stage("public-nonsense").is_none());
     }
 }

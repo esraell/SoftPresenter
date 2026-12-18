@@ -625,8 +625,7 @@ fn count(n: u32, one: &str, many: &str) -> String {
 
 /// The time of day an instant was, to the thousandth of a second, as the log writes times.
 pub(super) fn clock(at: Instant) -> String {
-    let ago = Instant::now().saturating_duration_since(at);
-    (chrono::Local::now() - chrono::Duration::from_std(ago).unwrap_or_default()).format("%H:%M:%S%.3f").to_string()
+    crate::when::time_of_day_ago(Instant::now().saturating_duration_since(at))
 }
 
 #[cfg(test)]

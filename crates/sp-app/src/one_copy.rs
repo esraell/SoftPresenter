@@ -200,10 +200,10 @@ fn settle(
 /// says so in this same log, with its own time (`at_start`): it came while this copy was still
 /// starting (before its log opened, or before its window answered), or while one was still
 /// ending ([`ending_words`]).
-pub fn held_words(at: chrono::DateTime<chrono::Local>, before_log: Duration) -> String {
+pub fn held_words(at: &jiff::ZonedDateTime, before_log: Duration) -> String {
     format!(
         "this copy took the hold on its data folder at {}; its log opened {} ms after that",
-        at.format("%H:%M:%S%.3f"),
+        at.strftime("%H:%M:%S%.3f"),
         before_log.as_millis()
     )
 }
@@ -300,12 +300,12 @@ mod tests {
     /// be placed between them.
     #[test]
     fn the_log_says_when_the_hold_was_taken_and_when_the_program_lets_it_go() {
-        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 6)
-            .and_then(|day| day.and_hms_milli_opt(9, 41, 7, 52))
-            .and_then(|time| time.and_local_timezone(chrono::Local).single())
+        let at = jiff::civil::date(2026, 12, 6)
+            .at(9, 41, 7, 52_000_000)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
             .expect("a time of day");
         assert_eq!(
-            held_words(at, Duration::from_millis(4213)),
+            held_words(&at, Duration::from_millis(4213)),
             "this copy took the hold on its data folder at 09:41:07.052; its log opened 4213 ms after that"
         );
         assert_eq!(

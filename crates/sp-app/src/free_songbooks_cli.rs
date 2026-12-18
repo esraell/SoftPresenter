@@ -62,7 +62,7 @@ impl Installs {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    crate::when::unix_now()
 }
 
 /// What `sp` and the window say of a songbook installed already.

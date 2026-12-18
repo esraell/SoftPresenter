@@ -557,7 +557,7 @@ pub fn on_panic(info: &std::panic::PanicHookInfo<'_>) {
         uptime_s: stats::since_start_ms() / 1000,
     };
     let _ = std::fs::create_dir_all(&folder);
-    let name = format!("crash-{}.json", chrono::Utc::now().timestamp_millis());
+    let name = format!("crash-{}.json", jiff::Timestamp::now().as_millisecond());
     let part = folder.join(format!("{name}.part"));
     if write_private(&part, serde_json::to_string(&record).unwrap_or_default().as_bytes()).is_ok() {
         let _ = std::fs::rename(part, folder.join(name));
@@ -777,7 +777,7 @@ impl Reporter {
         if quit || due {
             self.last_report = Some(Instant::now());
             let up = self.began.elapsed().as_secs_f64();
-            self.collector.close_minute(up, chrono::Utc::now().timestamp());
+            self.collector.close_minute(up, crate::when::unix_now());
             let report = self.running_report(&facts, true);
             self.enqueue(report);
         }
@@ -809,7 +809,7 @@ impl Reporter {
             let taken = stats::take();
             let sample = self.sampler.sample();
             let up = self.began.elapsed().as_secs_f64();
-            self.collector.tick(up, chrono::Utc::now().timestamp(), sample, &taken, facts);
+            self.collector.tick(up, crate::when::unix_now(), sample, &taken, facts);
             if self.last_footprint.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
                 self.sampler.ask_footprint();
                 self.last_footprint = Some(Instant::now());
@@ -836,7 +836,7 @@ impl Reporter {
             facts: Some(facts),
             ffmpeg: self.ffmpeg.unwrap_or(false),
             uptime_s: self.began.elapsed().as_secs(),
-            now_unix: chrono::Utc::now().timestamp(),
+            now_unix: crate::when::unix_now(),
         }
     }
 
@@ -878,7 +878,7 @@ impl Reporter {
         if std::fs::create_dir_all(&folder).is_err() {
             return;
         }
-        let name = format!("{:016}-{}.json.gz", chrono::Utc::now().timestamp_micros(), &random_hex()[..6]);
+        let name = format!("{:016}-{}.json.gz", jiff::Timestamp::now().as_microsecond(), &random_hex()[..6]);
         let part = folder.join(format!("{name}.part"));
         if std::fs::write(&part, body).is_ok() {
             let _ = std::fs::rename(part, folder.join(name));

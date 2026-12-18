@@ -3108,7 +3108,7 @@ mod tests {
             .iter()
             .map(|primitive| match &primitive.primitive {
                 egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
-                egui::epaint::Primitive::Callback(_) => 0,
+                egui::epaint::Primitive::Callback(_) | egui::epaint::Primitive::Clear(_) => 0,
             })
             .sum();
         assert_eq!(glow.vertices.len(), 252, "nine rings of 28");
@@ -3437,7 +3437,7 @@ mod tests {
                     .iter()
                     .map(|primitive| match &primitive.primitive {
                         egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
-                        egui::epaint::Primitive::Callback(_) => 0,
+                        egui::epaint::Primitive::Callback(_) | egui::epaint::Primitive::Clear(_) => 0,
                     })
                     .sum::<usize>()
                     / 2000;

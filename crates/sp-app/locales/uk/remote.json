@@ -5,7 +5,7 @@
   "remote.presentation.made_in": "У бібліотеці {library} створено презентацію {title}.",
   "remote.presentation.already_named": "Презентація з назвою {title} уже є. Укажіть її номер (sp presentations), щоб їх розрізнити.",
   "remote.presentation.delete_confirm": "Видалення {title} не можна скасувати (презентація, створена в SoftPresenter, переміщується до кошика). Для видалення додайте --yes.",
-  "_note": "Ukrainian; see topbar.json and docs/translating.md. Settings › Phone remote (Пульт на телефоні) and what Remote Control (Дистанційне керування) says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item), kept short and plain; the phone's page has its own tables for its own words. Protocol words (hello, command, preview, args, JSON) and sp's own commands stay as typed. remote.day.format is a chrono date format, not words: Ukrainian writes 25.11.2026 (%d.%m.%Y). remote.wrong.many is said with one form for any number, so the count stands after a colon.",
+  "_note": "Ukrainian; see topbar.json and docs/translating.md. Settings › Phone remote (Пульт на телефоні) and what Remote Control (Дистанційне керування) says in SoftPresenter's window (the address, password, remembered devices, wrong passwords, certificate notices), and the sentences the app's server says to the phone's page (sign-in answers, a program's pairing answers, refusals, errors, a playlist item's words: remote.signin, remote.pair, remote.refused, remote.at_computer, remote.error, remote.item), kept short and plain; the phone's page has its own tables for its own words. Protocol words (hello, command, preview, args, JSON) and sp's own commands stay as typed. remote.day.format is a strftime date format, not words: Ukrainian writes 25.11.2026 (%d.%m.%Y). remote.wrong.many is said with one form for any number, so the count stands after a colon.",
   "remote.ago.now": "щойно",
   "remote.ago.minutes": "{n} хв тому",
   "remote.ago.hours": "{n} год тому",
@@ -104,6 +104,10 @@
   "remote.error.unknown": "Невідоме повідомлення: надсилайте hello, command або preview.",
   "remote.refused.too_many": "Забагато команд одразу; повільніше.",
   "remote.refused.args": "args команди — це список слів.",
+  "remote.refused.expect": "В expect команди вкажіть версію й список із щонайбільше 16 назв частин, до 32 байтів кожна.",
+  "remote.refused.buttons_expect": "Пристрій, підключений для ведення служіння, не може використовувати expect.",
+  "remote.refused.moved": "Відтоді, як сторінка востаннє це показала, сталися зміни. Подивіться ще раз і спробуйте знову.",
+  "remote.refused.unknown_part": "Сторінка запитала про частину, якої немає в SoftPresenter: {part}.",
   "remote.refused.busy": "Дистанційне керування зайняте командами інших сторінок; спробуйте ще раз за мить.",
   "remote.refused.waiting": "Ще виконуються попередні команди; спробуйте ще раз.",
   "remote.refused.late": "SoftPresenter не відповів вчасно.",
@@ -160,6 +164,8 @@
   "remote.at_computer.export": "Експортувати пакет пісень можна за компʼютером, не зі сторінки пульта.",
   "remote.at_computer.media": "Додавати зображення й відео можна за компʼютером, не зі сторінки пульта.",
   "remote.at_computer.samples": "Зразки фонів додають за компʼютером, не зі сторінки пульта.",
+  "remote.at_computer.backdrop": "Змінювати заставку можна за компʼютером, не зі сторінки пульта.",
+  "remote.at_computer.prop_design": "Змінювати дизайн обʼєктів можна за компʼютером, не зі сторінки пульта.",
   "remote.at_computer.mirror": "Дозволити телефону, iPad чи Mac показувати свій екран можна лише за компʼютером, не зі сторінки пульта.",
   "remote.at_computer.reports": "Анонімні звіти вмикаються й вимикаються за компʼютером, не зі сторінки пульта.",
   "remote.at_computer.language": "Мову програми вибирають за компʼютером, не зі сторінки пульта.",
@@ -176,5 +182,6 @@
   "remote.device.main": "(головний комп’ютер)",
   "remote.pair.main": "Він керуватиме екранами цієї зали, і нічим більше.",
   "remote.pair.main_open": ["Під’єднання відкрито на {n} хвилину: на головному комп’ютері введіть код {code} і перевірку ключа {check}.", "Під’єднання відкрито на {n} хвилини: на головному комп’ютері введіть код {code} і перевірку ключа {check}.", "Під’єднання відкрито на {n} хвилин: на головному комп’ютері введіть код {code} і перевірку ключа {check}."],
-  "remote.refused.main": "Головний комп’ютер, під’єднаний до цієї зали, керує її екранами своїм каналом; команд він не надсилає."
+  "remote.refused.main": "Головний комп’ютер, під’єднаний до цієї зали, керує її екранами своїм каналом; команд він не надсилає.",
+  "remote.refused.undo_editing": "Пісню редагують за компʼютером. Відміни зміну там або після закриття редактора."
 }

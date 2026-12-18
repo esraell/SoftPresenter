@@ -1,0 +1,5 @@
+{
+  "dialogs.delete_media_playlist": "Delete the media playlist {name}?",
+  "dialogs.remove_bible": "Remove the Bible {name}?",
+  "dialogs.remove_bible.note": "Its file goes to the Trash."
+}

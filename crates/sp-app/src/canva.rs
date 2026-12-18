@@ -34,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::{t, tf, tn};
+use crate::secrets::Access;
 
 /// Canva's Connect API, and where its sign-in page is.
 pub const LIVE_API: &str = "https://api.canva.com/rest/v1";
@@ -258,7 +259,18 @@ impl Store {
     /// The sign-in kept, if there is one. The error is a sentence.
     pub fn load(&self) -> Result<Option<Secrets>, String> {
         let Some(kept) = self.0.get(KEPT_SERVICE, KEPT_ACCOUNT)? else { return Ok(None) };
-        serde_json::from_str(&kept).map(Some).map_err(|_| {
+        Self::parse(&kept).map(Some)
+    }
+
+    fn read(&self, access: Access) -> Result<Option<Secrets>, crate::secrets::Unread> {
+        self.0
+            .read_with_access(KEPT_SERVICE, KEPT_ACCOUNT, access)?
+            .map(|kept| Self::parse(&kept).map_err(crate::secrets::Unread::Failed))
+            .transpose()
+    }
+
+    fn parse(kept: &str) -> Result<Secrets, String> {
+        serde_json::from_str(kept).map_err(|_| {
             t("integrations.canva.damaged", "The Canva sign-in kept is damaged; sign in again.").to_owned()
         })
     }
@@ -266,9 +278,11 @@ impl Store {
     /// Keeps the sign-in, as one write, and reads it back to be sure it is there. The error is a
     /// sentence.
     pub fn save(&self, secrets: &Secrets) -> Result<(), String> {
-        let written = serde_json::to_string(secrets)
-            .map_err(|_| t("integrations.canva.not_written", "The Canva sign-in could not be written.").to_owned())?;
-        self.0.set(KEPT_SERVICE, KEPT_ACCOUNT, &written)?;
+        self.save_with_access(secrets, Access::UserRequested)
+    }
+
+    fn save_with_access(&self, secrets: &Secrets, access: Access) -> Result<(), String> {
+        self.write(secrets, access)?;
         match self.load() {
             Ok(Some(kept)) if kept == *secrets => Ok(()),
             _ => Err(t("integrations.canva.not_read_back", "The Canva sign-in was written but couldn't be read back.")
@@ -276,11 +290,19 @@ impl Store {
         }
     }
 
-    /// Forgets the sign-in on this computer. Why it couldn't be goes in the log.
-    pub fn forget(&self) {
-        if let Err(why) = self.0.delete(KEPT_SERVICE, KEPT_ACCOUNT) {
-            crate::applog::event("canva", &format!("the sign-in kept could not be removed: {why}"));
-        }
+    fn write(&self, secrets: &Secrets, access: Access) -> Result<(), String> {
+        let written = serde_json::to_string(secrets)
+            .map_err(|_| t("integrations.canva.not_written", "The Canva sign-in could not be written.").to_owned())?;
+        self.0.set_with_access(KEPT_SERVICE, KEPT_ACCOUNT, &written, access)
+    }
+
+    fn is_keychain(&self) -> bool {
+        cfg!(target_os = "macos") && self.0 == crate::secrets::Store::System
+    }
+
+    /// Forgets the sign-in on this computer. The error is a sentence.
+    pub fn forget(&self) -> Result<(), String> {
+        self.0.delete(KEPT_SERVICE, KEPT_ACCOUNT)
     }
 }
 
@@ -341,6 +363,7 @@ impl Settings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     SignInGone(String),
+    KeychainDenied(String),
     /// Canva answered a refresh but its answer couldn't be read: the sign-in may be used up.
     Doubtful(String),
     Cancelled,
@@ -350,7 +373,9 @@ pub enum Failure {
 impl Failure {
     pub fn words(&self) -> String {
         match self {
-            Failure::SignInGone(why) | Failure::Doubtful(why) | Failure::Other(why) => why.clone(),
+            Failure::SignInGone(why) | Failure::KeychainDenied(why) | Failure::Doubtful(why) | Failure::Other(why) => {
+                why.clone()
+            }
             Failure::Cancelled => t("integrations.canva.stopped", "Stopped.").to_owned(),
         }
     }
@@ -508,7 +533,7 @@ fn access_token(
     let lock = take_lock(&places.lock).map_err(other)?;
     // A sign-in this copy couldn't store before is stored first; otherwise the kept one is newest.
     if *unsaved && let Some(mine) = secrets.as_ref() {
-        places.store.save(mine).map_err(|why| {
+        places.store.save_with_access(mine, Access::Silent).map_err(|why| {
             other(tf(
                 "integrations.canva.held",
                 "{why} The sign-in is held until SoftPresenter quits.",
@@ -516,8 +541,8 @@ fn access_token(
             ))
         })?;
         *unsaved = false;
-    } else if let Ok(Some(kept)) = places.store.load() {
-        *secrets = Some(kept);
+    } else {
+        take_saved_sign_in(secrets, places.store.read(Access::Silent), places.store.is_keychain())?;
     }
     let Some(current) = secrets.as_mut() else {
         return Err(Failure::SignInGone(
@@ -534,7 +559,7 @@ fn access_token(
     let _refreshing = Refreshing::begin(&places.refreshing);
     let reply = token_request(places, current, &[("grant_type", "refresh_token"), ("refresh_token", &refresh)])?;
     take_tokens(current, &reply)?;
-    if let Err(why) = places.store.save(current) {
+    if let Err(why) = places.store.save_with_access(current, Access::Silent) {
         *unsaved = true;
         return Err(other(tf(
             "integrations.canva.unsaved",
@@ -546,6 +571,20 @@ fn access_token(
     let access = current.access_token.clone().unwrap_or_default();
     drop(lock);
     Ok(access)
+}
+
+fn take_saved_sign_in(
+    current: &mut Option<Secrets>,
+    kept: Result<Option<Secrets>, crate::secrets::Unread>,
+    keychain: bool,
+) -> Result<(), Failure> {
+    match kept {
+        Ok(Some(kept)) => *current = Some(kept),
+        Err(why) if why.denied() => return Err(Failure::KeychainDenied(why.words())),
+        Err(why) if keychain && current.is_none() => return Err(other(why.words())),
+        _ => {}
+    }
+    Ok(())
 }
 
 /// How long a token request may take: longer than other calls, since a refresh given up on here
@@ -895,8 +934,8 @@ pub fn looks_like_video(path: &Path) -> Result<u64, String> {
 
 /// The video's name, which volunteers read: the weekday and time first ("Friday 6.00 AM -
 /// Announcements 11-20-26.mp4"; a colon can't be in a Mac file's name).
-pub fn video_name(now: chrono::DateTime<chrono::Local>) -> String {
-    format!("{} - Announcements {}.mp4", now.format("%A %-I.%M %p"), now.format("%m-%d-%y"))
+pub fn video_name(now: &jiff::ZonedDateTime) -> String {
+    format!("{} - Announcements {}.mp4", now.strftime("%A %-I.%M %p"), crate::when::written("%m-%d-%y", now))
 }
 
 /// Puts the checked download in the folder under its name (another name if one is there),
@@ -1093,7 +1132,7 @@ fn sync_steps(job: &mut SyncJob) -> Result<Synced, Failure> {
             return Err(failure);
         }
     };
-    let name = video_name(chrono::Local::now());
+    let name = video_name(&jiff::ZonedDateTime::now());
     let path = put_in_place(&staging, &job.places.folder, &name).map_err(|why| {
         let _ = std::fs::remove_file(&staging);
         other(why)
@@ -1684,7 +1723,7 @@ pub struct PageView {
 
 /// What a thread hands back.
 enum Event {
-    SecretsRead(Result<Option<Secrets>, String>),
+    SecretsRead(u64, Result<Option<Secrets>, crate::secrets::Unread>),
     OldScript(bool, Vec<OldJob>),
     SignedIn(Result<Secrets, String>),
     Imported(Result<Imported, String>),
@@ -1710,6 +1749,8 @@ pub enum Status {
     Refused(String),
 }
 
+type Reader = Arc<dyn Fn(Access) -> Result<Option<Secrets>, crate::secrets::Unread> + Send + Sync>;
+
 /// The connection to Canva, its choices, and the job under way (one at a time).
 pub struct Client {
     pub places: Places,
@@ -1724,9 +1765,12 @@ pub struct Client {
     pub old_here: bool,
     pub old_jobs: Vec<OldJob>,
     /// The last thing that went wrong, or was done, in words, and when.
-    pub said: Option<(String, bool, chrono::DateTime<chrono::Local>)>,
+    pub said: Option<(String, bool, jiff::ZonedDateTime)>,
     /// A sync asked for before the kept sign-in was read: it starts once it has been.
     sync_waiting: bool,
+    read_generation: u64,
+    read: Reader,
+    pub(crate) keychain: crate::notices::keychain::ReadDenial,
     /// A finished sync, for the app to take in (the media bin, the playing video).
     pub finished: Option<Result<Synced, String>>,
     /// The `sp canva sync` job waiting on the sync under way, and old videos to go once nothing
@@ -1743,13 +1787,15 @@ pub struct Client {
 }
 
 impl Client {
-    /// The connection as it was left: the kept sign-in is read on a thread of its own (macOS may
-    /// first ask whether the app may have it), and the old script looked for.
+    /// The kept sign-in is read silently on a thread of its own, and the old script looked for.
     pub fn new(places: Places, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Client {
+        let store = places.store.clone();
+        Self::opening(places, wake, Arc::new(move |access| store.read(access)))
+    }
+
+    fn opening(places: Places, wake: Option<Arc<dyn Fn() + Send + Sync>>, read: Reader) -> Client {
         let (tx, rx) = channel();
         let settings = Settings::load(&places.settings);
-        let (reader, store, look) = (tx.clone(), places.store.clone(), places.clone());
-        let wake_reader = wake.clone();
         // Videos it made that a quit or a crash left behind beside the newest go once nothing
         // uses them (see `remove_replaced_canva_videos`).
         let old_files = settings
@@ -1759,18 +1805,11 @@ impl Client {
             .map(|name| places.folder.join(name))
             .filter(|path| path.is_file())
             .collect();
-        let _ = std::thread::Builder::new().name("canva sign-in".to_owned()).spawn(move || {
-            let _ = reader.send(Event::SecretsRead(store.load()));
-            let _ = reader.send(Event::OldScript(old_script_here(&look), old_jobs(&look)));
-            if let Some(wake) = wake_reader {
-                wake();
-            }
-        });
-        Client {
+        let mut client = Client {
             places,
             secrets: None,
             unsaved: false,
-            status: Status::Reading,
+            status: Status::NotConnected,
             phase: Phase::Idle,
             settings,
             pages: Vec::new(),
@@ -1778,6 +1817,9 @@ impl Client {
             old_jobs: Vec::new(),
             said: None,
             sync_waiting: false,
+            read_generation: 0,
+            read,
+            keychain: Default::default(),
             finished: None,
             job: None,
             old_files,
@@ -1787,7 +1829,44 @@ impl Client {
             tx,
             rx,
             wake,
+        };
+        client.start_reading(Access::Silent, true);
+        client
+    }
+
+    fn start_reading(&mut self, access: Access, look_for_old_script: bool) -> bool {
+        let (tx, read, wake) = (self.tx.clone(), self.read.clone(), self.wake.clone());
+        let look = look_for_old_script.then(|| self.places.clone());
+        let generation = self.read_generation;
+        let started = std::thread::Builder::new().name("canva sign-in".to_owned()).spawn(move || {
+            let _ = tx.send(Event::SecretsRead(generation, read(access)));
+            if let Some(wake) = &wake {
+                wake();
+            }
+            if let Some(look) = look {
+                let _ = tx.send(Event::OldScript(old_script_here(&look), old_jobs(&look)));
+                if let Some(wake) = wake {
+                    wake();
+                }
+            }
+        });
+        if started.is_ok() {
+            self.status = Status::Reading;
+            self.version += 1;
         }
+        started.is_ok()
+    }
+
+    pub(crate) fn reading_sign_in(&self) -> bool {
+        self.status == Status::Reading
+    }
+
+    /// A denied read is tried again only when asked.
+    pub(crate) fn read_sign_in_again(&mut self) -> bool {
+        self.keychain.denied
+            && self.status == Status::NotConnected
+            && !self.phase.busy()
+            && self.start_reading(Access::UserRequested, false)
     }
 
     /// The client ID's first characters, while signed in.
@@ -1802,7 +1881,7 @@ impl Client {
         } else {
             crate::applog::problem("canva", &words);
         }
-        self.said = Some((words, good, chrono::Local::now()));
+        self.said = Some((words, good, jiff::ZonedDateTime::now()));
         self.version += 1;
     }
 
@@ -1900,7 +1979,9 @@ impl Client {
                 &[("doing", &self.phase.words())],
             ));
         }
-        self.places.store.forget();
+        self.places.store.forget()?;
+        self.read_generation += 1;
+        self.keychain.record(false);
         self.secrets = None;
         self.unsaved = false;
         self.status = Status::NotConnected;
@@ -2048,11 +2129,16 @@ impl Client {
         while let Ok(event) = self.rx.try_recv() {
             self.version += 1;
             match event {
-                Event::SecretsRead(read) => {
-                    // Taken only while nothing newer is held: a sign-in made or refreshed meanwhile
-                    // is never replaced by the older one read.
+                Event::SecretsRead(generation, read) => {
+                    // A sign-in made or forgotten meanwhile wins over the one still being read.
+                    if generation != self.read_generation || self.secrets.is_some() {
+                        continue;
+                    }
+                    if self.keychain.denied {
+                        self.said = None;
+                    }
+                    self.keychain.record(read.as_ref().is_err_and(|unread| unread.denied()));
                     match read {
-                        _ if self.secrets.is_some() => {}
                         Ok(Some(secrets)) => {
                             self.secrets = Some(secrets);
                             self.status = Status::Connected;
@@ -2063,12 +2149,21 @@ impl Client {
                         // store can't be read (a Linux computer with no keyring): that goes
                         // in the log, and is said when it tries to connect.
                         Err(why) if self.settings.design.is_some() => {
-                            self.status = Status::NotConnected;
-                            self.say(why, false);
+                            let denied = why.denied();
+                            let words = why.words();
+                            self.status = if self.places.store.is_keychain() && !denied {
+                                Status::Doubtful(words.clone())
+                            } else {
+                                Status::NotConnected
+                            };
+                            self.say(words, false);
                         }
                         Err(why) => {
                             self.status = Status::NotConnected;
-                            crate::applog::event("canva", &format!("the sign-in kept could not be read: {why}"));
+                            crate::applog::event(
+                                "canva",
+                                &format!("the sign-in kept could not be read: {}", why.words()),
+                            );
                         }
                     }
                     if std::mem::take(&mut self.sync_waiting)
@@ -2088,6 +2183,7 @@ impl Client {
                     match result {
                         Ok(secrets) => {
                             self.secrets = Some(secrets);
+                            self.keychain.record(false);
                             self.unsaved = false;
                             self.status = Status::Connected;
                             self.say(t("integrations.canva.signed_in.said", "Signed in to Canva."), true);
@@ -2101,6 +2197,7 @@ impl Client {
                     match result {
                         Ok(imported) => {
                             self.secrets = Some(imported.secrets);
+                            self.keychain.record(false);
                             self.unsaved = false;
                             self.status = Status::Connected;
                             self.old_here = false;
@@ -2154,7 +2251,7 @@ impl Client {
                         Ok(synced) => {
                             self.signed_in_again();
                             let name = crate::file_name(&synced.path);
-                            self.settings.updated_at = Some(chrono::Local::now().to_rfc3339());
+                            self.settings.updated_at = Some(crate::when::rfc3339(&jiff::ZonedDateTime::now()));
                             self.settings.updated_file = Some(name.clone());
                             // Only the videos it made are ever deleted from its folder.
                             let folder = self.places.folder.clone();
@@ -2241,6 +2338,11 @@ impl Client {
     fn failed(&mut self, failure: Failure) {
         match &failure {
             Failure::SignInGone(why) => self.status = Status::Refused(why.clone()),
+            Failure::KeychainDenied(_) => {
+                self.secrets = None;
+                self.status = Status::NotConnected;
+                self.keychain.record(true);
+            }
             Failure::Doubtful(why) => self.status = Status::Doubtful(why.clone()),
             Failure::Cancelled | Failure::Other(_) => {}
         }
@@ -2268,7 +2370,7 @@ impl Client {
 
     /// The last of quitting, once `may_close` says so: takes in what the job left, and keeps a
     /// sign-in held here that couldn't be kept before (only if no other copy of the app holds the
-    /// lock this moment: quitting doesn't wait for it). Never waits.
+    /// lock this moment). A Mac can wait up to one second for its Keychain turn.
     pub fn shut_down(&mut self) {
         self.stop();
         if let Some(thread) = self.thread.take()
@@ -2283,7 +2385,14 @@ impl Client {
         }
         if self.unsaved
             && let Some(secrets) = &self.secrets
-            && lock_now(&self.places.lock).is_some_and(|_lock| self.places.store.save(secrets).is_ok())
+            && lock_now(&self.places.lock).is_some_and(|_lock| {
+                let store = &self.places.store;
+                if store.is_keychain() {
+                    store.write(secrets, Access::Silent).is_ok()
+                } else {
+                    store.save_with_access(secrets, Access::Silent).is_ok()
+                }
+            })
         {
             self.unsaved = false;
         }
@@ -2338,6 +2447,7 @@ fn thumbnail(places: &Places, page: &Page) -> Option<Arc<sp_video::Frame>> {
 pub enum Request {
     /// Sign in in the browser with the integration's client ID and secret.
     SignIn(String, String),
+    ReadSignIn,
     /// Bring in the old sync script's sign-in.
     Import,
     /// Stop the sign-in waiting for the browser, or the sync under way.
@@ -2366,6 +2476,7 @@ pub struct View {
     pub sync_request: bool,
     pub version: u64,
     pub status: Status,
+    pub sign_in_denied: bool,
     pub phase: Phase,
     pub client_hint: Option<String>,
     pub settings: Settings,
@@ -2398,6 +2509,10 @@ impl crate::App {
         if let Some(request) = request {
             let done = match request {
                 Request::SignIn(id, secret) => self.canva.sign_in(&id, &secret),
+                Request::ReadSignIn => {
+                    self.canva.read_sign_in_again();
+                    Ok(())
+                }
                 Request::Import => self.canva.import_old(),
                 Request::Stop => {
                     self.canva.stop();
@@ -2430,6 +2545,7 @@ impl crate::App {
             if view.version != client.version {
                 view.version = client.version;
                 view.status = client.status.clone();
+                view.sign_in_denied = client.keychain.denied;
                 view.client_hint = client.client_hint();
                 view.settings = client.settings.clone();
                 if view.pages != client.pages {
@@ -2616,4 +2732,4 @@ impl crate::App {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

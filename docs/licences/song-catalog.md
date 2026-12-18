@@ -63,4 +63,4 @@ not kept: a window shows the size the source gives for a pack, and its songs onc
 
 No new library. The catalog uses crates SoftPresenter already links: `zip` (see
 [song-packs.md](song-packs.md)), `roxmltree` (reading the songs; documents with a type
-declaration are refused), `ureq` (the request), `sha2`, `serde` and `chrono`.
+declaration are refused), `ureq` (the request), `sha2`, `serde` and `jiff`.

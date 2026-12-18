@@ -153,9 +153,7 @@ pub fn remove() -> Result<Removed, String> {
 /// passing through (see [`installed_place`]), never over an sp that runs another
 /// copy still there (the card offers to point it here), and never again after Remove.
 pub fn at_start(quiet: bool) -> Option<String> {
-    let test_copy = quiet
-        || std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|folder| !folder.is_empty())
-        || std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("SOFTPRESENTER_CAPTURE"));
+    let test_copy = test_copy(quiet);
     let program = this_program()?;
     let home = std::env::var("HOME").unwrap_or_default();
     let temp = resolved(std::env::temp_dir());
@@ -185,6 +183,15 @@ pub fn at_start(quiet: bool) -> Option<String> {
             }
         },
     }
+}
+
+/// Whether this run is a test copy, for what the app does by itself as it starts (the sp command
+/// put in place, the offer to move to Applications): a quiet run, one with its own data folder,
+/// or one that saves a picture.
+pub(crate) fn test_copy(quiet: bool) -> bool {
+    quiet
+        || std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|folder| !folder.is_empty())
+        || std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("SOFTPRESENTER_CAPTURE"))
 }
 
 /// What the start-up install does.
@@ -227,7 +234,7 @@ fn decide(
 /// a build folder; a Mac runs an app it has moved aside from somewhere else, too). Elsewhere:
 /// anywhere but the temporary folder, a mounted disk or image (`/media`, `/run/media`) and a
 /// folder Cargo builds in. Paths as text, so each system's rules can be tried on any.
-fn installed_place(program: &str, home: &str, temp: &str, mac: bool, windows: bool) -> bool {
+pub(crate) fn installed_place(program: &str, home: &str, temp: &str, mac: bool, windows: bool) -> bool {
     let plain = |path: &str| {
         let path = path.replace('\\', "/");
         let path = path.trim_end_matches('/').to_owned();
@@ -242,15 +249,20 @@ fn installed_place(program: &str, home: &str, temp: &str, mac: bool, windows: bo
         return under("/Applications") || (!home.is_empty() && under(&format!("{home}/Applications")));
     }
     let passing = under(temp) || (!windows && ["/tmp", "/var/tmp", "/media", "/run/media"].into_iter().any(under));
-    let parts: Vec<&str> = program.split('/').collect();
-    let built = parts
-        .iter()
-        .position(|part| *part == "target")
-        .is_some_and(|at| parts[at + 1..].iter().any(|part| *part == "debug" || *part == "release"));
-    !passing && !built
+    !passing && !built_by_cargo(&program)
 }
 
-fn this_program() -> Option<PathBuf> {
+/// Whether a program (a path, written with `/`) is in a folder Cargo builds in: a `target`
+/// folder with `debug` or `release` somewhere below it.
+pub(crate) fn built_by_cargo(program: &str) -> bool {
+    let parts: Vec<&str> = program.split('/').collect();
+    parts
+        .iter()
+        .position(|part| *part == "target")
+        .is_some_and(|at| parts[at + 1..].iter().any(|part| *part == "debug" || *part == "release"))
+}
+
+pub(crate) fn this_program() -> Option<PathBuf> {
     std::env::current_exe().ok().map(resolved)
 }
 

@@ -25,6 +25,7 @@ use serde::Deserialize;
 
 use crate::i18n::{t, tf};
 use crate::notices::{Heard, Notices, Outage};
+use crate::secrets::Access;
 
 /// VoxLive's church API.
 pub const LIVE_API: &str = "https://voxlive.app/api/v1";
@@ -440,7 +441,7 @@ const SETTING_ORDER: [&str; 22] = [
 ];
 
 /// Reads the key kept on this computer: `store::load`, or a test's stand-in.
-type Reader = std::sync::Arc<dyn Fn() -> store::Kept + Send + Sync>;
+type Reader = std::sync::Arc<dyn Fn(Access) -> store::Kept + Send + Sync>;
 type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// The connection to VoxLive: the key, the screens last found, and requests under way.
@@ -469,6 +470,12 @@ pub struct Client {
     generation: u64,
     /// The kept key is still being read from the system's store.
     key_reading: bool,
+    #[cfg(target_os = "macos")]
+    key_save: Option<Receiver<Result<String, String>>>,
+    pub(crate) connection_problem: Option<String>,
+    #[cfg(target_os = "macos")]
+    pub(crate) key_save_failed: bool,
+    pub(crate) keychain: crate::notices::keychain::ReadDenial,
     /// What reads it.
     read: Reader,
     wake: Wake,
@@ -494,7 +501,7 @@ impl Client {
     /// The connection as it was left, its key read with `read`.
     fn reading_with(read: Reader, wake: Wake) -> Client {
         let mut client = Client::blank(read, wake);
-        client.start_reading();
+        client.start_reading(Access::Silent);
         client
     }
 
@@ -505,6 +512,12 @@ impl Client {
             key: None,
             status: Status::NoKey,
             key_reading: false,
+            #[cfg(target_os = "macos")]
+            key_save: None,
+            connection_problem: None,
+            #[cfg(target_os = "macos")]
+            key_save_failed: false,
+            keychain: Default::default(),
             read,
             wake,
             unread_told: None,
@@ -537,14 +550,12 @@ impl Client {
         }
     }
 
-    /// Reads the key kept from the system's store, on a thread of its own: macOS may first ask
-    /// the operator whether the app may have it (it asks again for each new build until the
-    /// app is signed) and a keyring on Linux may ask to be unlocked, and the window must not
-    /// wait for that answer. An answer that comes after a key was given or forgotten is let go.
-    fn start_reading(&mut self) {
+    /// Reads the key on a thread of its own. macOS can ask after an operator request;
+    /// on Linux the keyring may ask to be unlocked. An answer that comes after a key was given or forgotten is let go.
+    fn start_reading(&mut self, access: Access) {
         let (reply, read, generation) = (self.reply(), self.read.clone(), self.generation);
         let started = std::thread::Builder::new().name("voxlive key".to_owned()).spawn(move || {
-            reply(Answer::KeyRead(generation, read()));
+            reply(Answer::KeyRead(generation, read(access)));
         });
         if started.is_ok() {
             self.key_reading = true;
@@ -559,7 +570,11 @@ impl Client {
         if self.status != Status::Unread || self.key_reading {
             return false;
         }
-        self.start_reading();
+        self.start_reading(Access::UserRequested);
+        self.key_reading
+    }
+
+    pub(crate) fn reading_key(&self) -> bool {
         self.key_reading
     }
 
@@ -592,6 +607,10 @@ impl Client {
     /// changed.
     fn tell_unread(&mut self, notices: &mut Notices) -> bool {
         match self.status {
+            Status::Unread if self.keychain.denied => self.unread_told.take().is_some_and(|text| {
+                notices.withdraw(&text);
+                true
+            }),
             Status::Unread if self.unread_told.is_none() => {
                 let text = unread_words().to_owned();
                 notices.trouble(text.clone());
@@ -642,25 +661,82 @@ impl Client {
             )
             .to_owned());
         }
+        self.connection_problem = None;
+        #[cfg(target_os = "macos")]
+        if crate::secrets::Store::for_app() == crate::secrets::Store::System {
+            if self.key_save.is_some() {
+                return Err(Status::Checking.words());
+            }
+            let (tx, rx) = channel();
+            let (key, wake) = (key.to_owned(), self.wake.clone());
+            std::thread::Builder::new()
+                .name("voxlive key save".to_owned())
+                .spawn(move || {
+                    let saved = store::save(&key).map(|()| key);
+                    let _ = tx.send(saved);
+                    wake();
+                })
+                .map_err(|error| error.to_string())?;
+            self.key_save = Some(rx);
+            return Ok(());
+        }
         store::save(key)?;
-        self.key = Some(key.to_owned());
+        self.connected_with(key.to_owned());
+        Ok(())
+    }
+
+    fn connected_with(&mut self, key: String) {
+        self.key = Some(key);
         self.status = Status::Checking;
         self.screens.clear();
         self.found_at = None;
         self.next = Some(Instant::now());
         self.new_connection();
-        Ok(())
+        crate::applog::event("voxlive", "a key was given; checking it");
     }
 
     /// Forgets the key (here, not in VoxLive) and the screens.
-    pub fn disconnect(&mut self) {
-        store::forget();
+    pub fn disconnect(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            self.take_key_save();
+            if self.key_save.is_some() {
+                return Err(Status::Checking.words());
+            }
+        }
+        self.disconnect_with(store::forget)
+    }
+
+    fn disconnect_with(&mut self, forget: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        forget()?;
+        self.connection_problem = None;
         self.key = None;
         self.status = Status::NoKey;
         self.screens.clear();
         self.found_at = None;
         self.next = None;
         self.new_connection();
+        crate::applog::event("voxlive", "the key was forgotten on this computer");
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn take_key_save(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(save) = &self.key_save else { return };
+        let saved = match save.try_recv() {
+            Ok(saved) => saved,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(Status::Unread.words()),
+        };
+        self.key_save = None;
+        match saved {
+            Ok(key) => self.connected_with(key),
+            Err(problem) => {
+                self.connection_problem = Some(problem);
+                self.key_save_failed = true;
+            }
+        }
     }
 
     /// Starts afresh: requests still under way for the key before are let go when they answer.
@@ -668,6 +744,7 @@ impl Client {
         self.generation += 1;
         // A key given or forgotten meanwhile wins over the one still being read.
         self.key_reading = false;
+        self.keychain.record(false);
         self.busy = false;
         self.schema_asking = false;
         self.schema_next = self.schema.is_empty().then(Instant::now);
@@ -711,6 +788,8 @@ impl Client {
 
     /// Takes in finished requests and starts those due. Says when to look again.
     pub fn tick(&mut self) -> Option<Instant> {
+        #[cfg(target_os = "macos")]
+        self.take_key_save();
         while let Ok(answer) = self.rx.try_recv() {
             // An answer for a key since replaced or forgotten changes nothing.
             if let Answer::Screens(generation, _) | Answer::Schema(generation, _) | Answer::KeyRead(generation, _) =
@@ -721,6 +800,7 @@ impl Client {
             }
             if let Answer::KeyRead(_, kept) = answer {
                 self.key_reading = false;
+                self.keychain.record(matches!(kept, store::Kept::Denied));
                 match kept {
                     store::Kept::Key(key) => {
                         self.key = Some(key);
@@ -728,7 +808,7 @@ impl Client {
                         self.next = Some(Instant::now());
                     }
                     store::Kept::Nothing => self.status = Status::NoKey,
-                    store::Kept::Unread => self.status = Status::Unread,
+                    store::Kept::Unread | store::Kept::Denied => self.status = Status::Unread,
                 }
                 continue;
             }
@@ -1101,12 +1181,17 @@ mod store {
         Nothing,
         /// One may be kept, but it couldn't be read.
         Unread,
+        Denied,
     }
 
     /// The key kept, if one is and it can be read. Why it couldn't be read goes in the log
     /// (never the key).
-    pub fn load() -> Kept {
-        match secrets::read(SERVICE, ACCOUNT) {
+    pub fn load(access: super::Access) -> Kept {
+        classify(secrets::read(SERVICE, ACCOUNT, access))
+    }
+
+    pub(super) fn classify(read: Result<Option<String>, secrets::Unread>) -> Kept {
+        match read {
             Ok(key) => {
                 key.map(|key| key.trim().to_owned()).filter(|key| !key.is_empty()).map_or(Kept::Nothing, Kept::Key)
             }
@@ -1116,9 +1201,11 @@ mod store {
                 crate::applog::event("voxlive", &format!("no keyring is available: {why}"));
                 Kept::Nothing
             }
-            Err(secrets::Unread::Denied(why) | secrets::Unread::Failed(why)) => {
+            Err(unread) => {
+                let denied = unread.denied();
+                let why = unread.words();
                 crate::applog::event("voxlive", &format!("the key kept could not be read: {why}"));
-                Kept::Unread
+                if denied { Kept::Denied } else { Kept::Unread }
             }
         }
     }
@@ -1127,16 +1214,34 @@ mod store {
         secrets::set(SERVICE, ACCOUNT, key)
     }
 
-    pub fn forget() {
-        if let Err(why) = secrets::delete(SERVICE, ACCOUNT) {
-            crate::applog::event("voxlive", &format!("the key kept could not be removed: {why}"));
-        }
+    pub fn forget() -> Result<(), String> {
+        secrets::delete(SERVICE, ACCOUNT)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_voxlive_disconnect_keeps_the_connection() {
+        let mut client = Client::blank(std::sync::Arc::new(|_| store::Kept::Nothing), std::sync::Arc::new(|| {}));
+        client.key = Some("vxk_test_key".to_owned());
+        client.status = Status::Connected;
+        client.screens.push(Screen::default());
+        let generation = client.generation;
+        let problem = "the operation timed out".to_owned();
+        assert_eq!(client.disconnect_with(|| Err(problem.clone())), Err(problem));
+        assert!(client.has_key());
+        assert_eq!(client.status, Status::Connected);
+        assert_eq!(client.screens.len(), 1);
+        assert_eq!(client.generation, generation);
+
+        client.disconnect_with(|| Ok(())).unwrap();
+        assert!(!client.has_key());
+        assert_eq!(client.status, Status::NoKey);
+        assert!(client.screens.is_empty());
+    }
 
     #[test]
     fn a_keys_hint_is_recognised_without_being_made_again() {
@@ -1242,7 +1347,7 @@ mod tests {
     /// A connection with no key, as if connected (nothing here reads the system's store for
     /// secrets or asks the network), and an empty list of notices.
     fn connected() -> (Client, Notices) {
-        let mut client = Client::blank(std::sync::Arc::new(|| store::Kept::Nothing), std::sync::Arc::new(|| {}));
+        let mut client = Client::blank(std::sync::Arc::new(|_| store::Kept::Nothing), std::sync::Arc::new(|| {}));
         client.status = Status::Connected;
         (client, Notices::default())
     }
@@ -1251,7 +1356,7 @@ mod tests {
     fn workers_wake_the_loop_and_only_due_requests_set_a_deadline() {
         let (waking, woken) = channel();
         let mut client = Client::blank(
-            std::sync::Arc::new(|| store::Kept::Nothing),
+            std::sync::Arc::new(|_| store::Kept::Nothing),
             std::sync::Arc::new(move || waking.send(()).expect("wake the loop")),
         );
         client.key = Some("vxk_test_0123456789abcdef".to_owned());
@@ -1524,13 +1629,26 @@ mod tests {
         let answers = std::sync::Mutex::new(std::collections::VecDeque::from(answers));
         let counted = reads.clone();
         let client = Client::reading_with(
-            std::sync::Arc::new(move || {
+            std::sync::Arc::new(move |_| {
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 answers.lock().unwrap().pop_front().unwrap_or(store::Kept::Nothing)
             }),
             std::sync::Arc::new(|| {}),
         );
         (client, reads)
+    }
+
+    pub(crate) fn reading_for_keychain_test(read: impl Fn() -> bool + Send + Sync + 'static) -> Client {
+        Client::reading_with(
+            std::sync::Arc::new(move |_| {
+                store::classify(if read() {
+                    Err(crate::secrets::Unread::Denied("turned down".to_owned()))
+                } else {
+                    Ok(None)
+                })
+            }),
+            std::sync::Arc::new(|| {}),
+        )
     }
 
     /// Ticks until the read under way (on a thread of its own) has been taken in.
@@ -1543,15 +1661,14 @@ mod tests {
         }
     }
 
-    /// Testers said no when macOS asked whether SoftPresenter may have the key it kept, and
-    /// VoxLive was only "not connected", with nothing said and nothing read again. It is said
-    /// once, apart from no key, and read again only when the operator asks, however long
-    /// something is on screen.
+    /// A failed store read is said once, apart from no key, and read again only when the
+    /// operator asks, however long something is on screen.
     #[test]
     fn a_key_that_couldnt_be_read_is_said_once_and_read_again_only_when_asked() {
         use std::sync::atomic::Ordering::SeqCst;
         let key = "vxk_test_0123456789abcdef".to_owned();
-        let (mut client, reads) = reading(vec![store::Kept::Unread, store::Kept::Unread, store::Kept::Key(key)]);
+        let failed = || store::classify(Err(crate::secrets::Unread::Failed("the store is locked".to_owned())));
+        let (mut client, reads) = reading(vec![failed(), failed(), store::Kept::Key(key)]);
         let mut notices = Notices::default();
         read_in(&mut client);
         assert_eq!(client.status, Status::Unread, "not the same as no key");

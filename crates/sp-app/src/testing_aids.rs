@@ -87,6 +87,7 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_SWEEP",
     "SOFTPRESENTER_WORDS_TYPED",
     "SOFTPRESENTER_ROOM_ATTACH",
+    "SOFTPRESENTER_MOVE_OFFER",
     // Hardware hidden or made up.
     "SOFTPRESENTER_HIDE_NDI",
     "SOFTPRESENTER_PRETEND_NDI",
@@ -108,14 +109,17 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_CANVA_API",
     "SOFTPRESENTER_CANVA_BROWSER",
     "SOFTPRESENTER_FFMPEG_FETCH_URL",
+    "SOFTPRESENTER_APPLICATIONS",
     "SOFTPRESENTER_FFMPEG_FETCH_EXPECT",
     "SOFTPRESENTER_REPORTS_TEST_URL",
     "SOFTPRESENTER_REQUEST_TEST_URL",
     "SOFTPRESENTER_NDI_SDK_URL",
     "SOFTPRESENTER_WEB_TEST_HOSTS",
     "SOFTPRESENTER_WEB_TEST_CERTIFICATE",
+    "SOFTPRESENTER_NDI_FETCH_BY_ITSELF",
     "SOFTPRESENTER_REGION",
     "SOFTPRESENTER_UPDATES_SHOW",
+    "SOFTPRESENTER_UPDATES_AGREE",
     "SOFTPRESENTER_END_LOOK",
     "SOFTPRESENTER_KEYS_F_ROWS",
     // The screen mirroring helper's (taken out of its environment outside a test copy).
@@ -203,6 +207,7 @@ pub const ANY_COPY: &[&str] = &[
     // Read when the program is built, not when it runs.
     "SOFTPRESENTER_DEV_VERSION",
     "SOFTPRESENTER_RELEASE_VERSION",
+    "SOFTPRESENTER_UPDATE_TEST_KEYS",
     "SOFTPRESENTER_GIT_COMMIT",
     // Read only by the tests and the tools, never by the app.
     "SOFTPRESENTER_E2E",
@@ -240,6 +245,8 @@ pub const ANY_COPY: &[&str] = &[
     "SOFTPRESENTER_SLIDE_PAINTER",
     "SOFTPRESENTER_VIDEO_RGBA",
     "SOFTPRESENTER_VIDEO_COPY",
+    // `off` here; a decoder it names (which may be made to fail) only in a test copy, asked by
+    // sp-video's `linux_decoder::switch_of` itself.
     "SOFTPRESENTER_VIDEO_HWACCEL",
     "SOFTPRESENTER_VIDEO_PLANES",
     "SOFTPRESENTER_DIALOG_OWNED",

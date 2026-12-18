@@ -638,6 +638,9 @@ pub struct HomeState {
     pub backdrop_request: Option<crate::backdrop::Request>,
     /// The Choose a Backdrop window, while it is open (`home/backdrop_sheet.rs`).
     pub backdrop_choosing: Option<backdrop_sheet::Choosing>,
+    /// On a Mac, the offer to move the app into the Applications folder, while it waits for an
+    /// answer or the move goes on (`move_app.rs`).
+    pub move_offer: Option<crate::move_app::Offer>,
     /// The backdrop's small picture once it is read (by the backdrop's id), and the picture
     /// the window draws of it on its card in Settings, made when first drawn.
     pub backdrop_small: Option<(sp_model::Uuid, sp_render::Picture)>,
@@ -747,6 +750,8 @@ pub struct HomeState {
     pub renaming_library: Option<(sp_model::Uuid, String)>,
     /// Next at the end of a song goes on to the next song in the service.
     pub continuous: bool,
+    /// The daily check for a newer version is on (Settings › About).
+    pub updates_daily: bool,
     /// The end of a song is marked on the audience screens (`end_mark`).
     pub end_mark: bool,
     /// A test pattern shown on the audience screens in place of everything else.
@@ -2075,12 +2080,12 @@ impl BiblePage {
 
     /// Notes a passage that has just gone on screen, at the top of the history. One already
     /// there moves up; the same passage again (its next verse, say) changes nothing.
-    pub fn note_shown(&mut self, passage: &str, numbering: Option<sp_bible::Numbering>, at: chrono::NaiveDateTime) {
+    pub fn note_shown(&mut self, passage: &str, numbering: Option<sp_bible::Numbering>, at: jiff::civil::DateTime) {
         if passage.is_empty() || self.history.first().is_some_and(|newest| newest.passage == passage) {
             return;
         }
         self.history.retain(|entry| entry.passage != passage);
-        let at = at.format("%Y-%m-%dT%H:%M:%S").to_string();
+        let at = at.strftime("%Y-%m-%dT%H:%M:%S").to_string();
         let numbering = numbering.map(|numbering| numbering.name().to_owned());
         self.history.insert(0, crate::service::HistoryEntry { passage: passage.to_owned(), at, numbering });
         self.history.truncate(HISTORY_LENGTH);
@@ -2454,6 +2459,7 @@ impl Default for HomeState {
             media_unavailable: std::collections::HashMap::new(),
             ndi_media_tiles: Vec::new(),
             choosing_input: None,
+            move_offer: None,
             visible_capture_cards: Vec::new(),
             input_live: None,
             input_stats_open: false,
@@ -2554,6 +2560,7 @@ impl Default for HomeState {
             renaming_library: None,
             renaming_header: None,
             continuous: false,
+            updates_daily: true,
             end_mark: false,
             test_pattern: None,
             props: Vec::new(),
@@ -3255,7 +3262,7 @@ impl HomeState {
         // find box asking for the keyboard there would take it from the window's own fields.
         // Nor under the window that chooses a video input: the box would open behind the dim,
         // unseen, and hold the show's keys once the window closed.
-        if self.new_song_sheet.is_some() || self.choosing_input.is_some() {
+        if self.new_song_sheet.is_some() || self.choosing_input.is_some() || self.move_offer.is_some() {
             return;
         }
         self.close_settings();
@@ -3397,6 +3404,7 @@ impl HomeState {
             || self.alert_open()
             || self.new_song_sheet.is_some()
             || self.choosing_input.is_some()
+            || self.move_offer.is_some()
             || self.setup.is_some()
             || !self.bible.options.details.is_empty()
             || self.free_songbooks.open
@@ -3491,6 +3499,7 @@ impl HomeState {
             .to_owned(),
 
             continuous: self.continuous,
+            updates_daily: self.updates_daily,
             end_mark: self.end_mark,
             copyright_show: self.copyright_show,
             ccli_licence: self.ccli_licence.clone(),
@@ -3559,6 +3568,7 @@ impl HomeState {
         };
 
         self.continuous = prefs.continuous;
+        self.updates_daily = prefs.updates_daily;
         self.end_mark = prefs.end_mark;
         self.copyright_show = prefs.copyright_show;
         self.ccli_licence = prefs.ccli_licence.clone();
@@ -3884,6 +3894,7 @@ fn home_view(
         && !state.alert_open()
         && state.new_song_sheet.is_none()
         && state.choosing_input.is_none()
+        && state.move_offer.is_none()
         && state.setup.is_none()
         && !removing_screen(ui.ctx(), state)
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -3987,6 +3998,8 @@ fn home_view(
     confirm_delete_song(ui, show, state);
     confirm_delete_media(ui, show, state);
     song_report_sheet::show(ui, state);
+    // The offer to move into the Applications folder, over everything else (the setup too).
+    crate::move_app::sheet(ui, &mut state.move_offer);
     if state.preferences_open {
         settings::sidebar(ui, state, show);
         crate::studio::right_column(ui, show, state, preview, &mut commands, |ui, state| {
@@ -11295,11 +11308,10 @@ const HISTORY_LENGTH: usize = 100;
 
 /// When a passage in the history was on screen: the time for today ("10:42 AM"), the day
 /// before that ("Sun 17 Nov").
-pub(crate) fn history_when(at: &str, today: chrono::NaiveDate) -> String {
-    match chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%dT%H:%M:%S") {
-        Ok(at) if at.date() == today => at.format("%-I:%M %p").to_string(),
+pub(crate) fn history_when(at: &str, today: jiff::civil::Date) -> String {
+    match jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", at) {
+        Ok(at) if at.date() == today => at.strftime("%-I:%M %p").to_string(),
         Ok(at) => {
-            use chrono::Datelike;
             let day = at.day().to_string();
             tf(
                 "bible.when.day",
@@ -11312,20 +11324,20 @@ pub(crate) fn history_when(at: &str, today: chrono::NaiveDate) -> String {
 }
 
 /// A day of the week in short, as the history writes it ("Tue").
-fn weekday_short(day: chrono::Weekday) -> &'static str {
+fn weekday_short(day: jiff::civil::Weekday) -> &'static str {
     match day {
-        chrono::Weekday::Mon => t("bible.day.mon", "Mon"),
-        chrono::Weekday::Tue => t("bible.day.tue", "Tue"),
-        chrono::Weekday::Wed => t("bible.day.wed", "Wed"),
-        chrono::Weekday::Thu => t("bible.day.thu", "Thu"),
-        chrono::Weekday::Fri => t("bible.day.fri", "Fri"),
-        chrono::Weekday::Sat => t("bible.day.sat", "Sat"),
-        chrono::Weekday::Sun => t("bible.day.sun", "Sun"),
+        jiff::civil::Weekday::Monday => t("bible.day.mon", "Mon"),
+        jiff::civil::Weekday::Tuesday => t("bible.day.tue", "Tue"),
+        jiff::civil::Weekday::Wednesday => t("bible.day.wed", "Wed"),
+        jiff::civil::Weekday::Thursday => t("bible.day.thu", "Thu"),
+        jiff::civil::Weekday::Friday => t("bible.day.fri", "Fri"),
+        jiff::civil::Weekday::Saturday => t("bible.day.sat", "Sat"),
+        jiff::civil::Weekday::Sunday => t("bible.day.sun", "Sun"),
     }
 }
 
 /// A month in short (1 is January), as the history writes it ("Nov").
-fn month_short(month: u32) -> &'static str {
+fn month_short(month: i8) -> &'static str {
     match month {
         1 => t("bible.month.jan", "Jan"),
         2 => t("bible.month.feb", "Feb"),
@@ -12142,7 +12154,7 @@ mod tests {
 
     #[test]
     fn the_history_keeps_each_passage_once_newest_first() {
-        let at = |h: u32| chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap().and_hms_opt(h, 0, 0).unwrap();
+        let at = |h: i8| jiff::civil::date(2026, 11, 19).at(h, 0, 0, 0);
         let mut page = BiblePage::default();
         page.note_shown("John 3:16", None, at(9));
         page.note_shown("John 3:16", None, at(10));
@@ -12156,7 +12168,7 @@ mod tests {
             page.note_shown(&format!("Psalm {n}"), None, at(13));
         }
         assert_eq!(page.history.len(), HISTORY_LENGTH);
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
+        let today = jiff::civil::date(2026, 11, 19);
         assert_eq!(history_when("2026-11-19T10:42:05", today), "10:42 AM");
         assert_eq!(history_when("2026-11-17T09:30:00", today), "Tue 17 Nov");
     }
@@ -19412,7 +19424,7 @@ mod tests {
         state.bible.slots = Some([2, 3]);
         english_only(&mut state);
         state.bible.side = BibleSide::History;
-        let at = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap().and_hms_opt(9, 0, 0).unwrap();
+        let at = jiff::civil::date(2026, 11, 19).at(9, 0, 0, 0);
         state.bible.note_shown("John 3:16", None, at);
         frame_then_app(&ctx, &mut show, &mut state, vec![], 0.0);
         let commands = click_id(&ctx, &mut show, &mut state, egui::Id::unique(("bible history row", 0usize)), 0.2);

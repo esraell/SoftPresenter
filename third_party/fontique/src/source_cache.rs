@@ -206,7 +206,7 @@ impl Shared {
         }
     }
 
-    pub fn get(
+    fn get(
         &mut self,
         id: SourceId,
         path: &Path,

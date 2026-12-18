@@ -465,7 +465,7 @@ fn buttons_refuses(args: &[String]) -> Option<usize> {
 /// And where it reads them another way: `screen SCREEN voxlive on|off` is carried out as `screen
 /// set SCREEN voxlive=on|off`, through the very function the handler uses
 /// (`screen_cli::short_form`), so it is weighed as that `screen set`.
-fn as_carried_out(args: &[String]) -> Vec<String> {
+pub(super) fn as_carried_out(args: &[String]) -> Vec<String> {
     if let Some(set) = crate::screen_cli::short_form(args) {
         return set;
     }
@@ -500,6 +500,8 @@ pub enum AtComputer {
     ExportPack,
     AddMedia,
     Samples,
+    Backdrop,
+    PropDesign,
     SongWordsFile,
     TidyLibrary,
     FindSongs,
@@ -567,6 +569,14 @@ impl AtComputer {
                 "remote.at_computer.samples",
                 "The sample backgrounds are added at the computer, not from the remote page.",
             ),
+            AtComputer::Backdrop => t(
+                "remote.at_computer.backdrop",
+                "Changing the backdrop is done at the computer, not from the remote page.",
+            ),
+            AtComputer::PropDesign => t(
+                "remote.at_computer.prop_design",
+                "Designing props is done at the computer, not from the remote page.",
+            ),
             AtComputer::SongWordsFile => t(
                 "remote.at_computer.words_file",
                 "Reading a song's words from a file is done at the computer, not from the remote page.",
@@ -590,6 +600,9 @@ fn control_refusal(args: &[String]) -> Option<String> {
     let at_computer = |what: AtComputer| Some(what.words().to_owned());
     if first.is_empty() {
         return Some(t("remote.refused.which", "Which command?").to_owned());
+    }
+    if first == "backdrop" {
+        return at_computer(AtComputer::Backdrop);
     }
     if CLOSED.contains(&first.as_str()) || !OPEN.contains(&first.as_str()) {
         return Some(tf(

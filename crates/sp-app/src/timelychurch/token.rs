@@ -34,8 +34,13 @@ fn keeping() -> std::sync::MutexGuard<'static, ()> {
 /// The token kept for this address, if there is one; `Ok(None)` only when the store answered
 /// that it has none. The error (the store couldn't be read: a locked keyring, the Keychain's
 /// question answered Deny) is never taken for "no token".
+#[cfg(test)]
 pub fn load(address: &str) -> Result<Option<String>, Unread> {
-    let kept = store::read(SERVICE, &account(address)).map_err(|unread| {
+    load_with_access(address, crate::secrets::Access::Silent)
+}
+
+pub fn load_with_access(address: &str, access: crate::secrets::Access) -> Result<Option<String>, Unread> {
+    let kept = store::read(SERVICE, &account(address), access).map_err(|unread| {
         let denied = unread.denied();
         let words = not_read_words(&unread.words());
         if denied { Unread::Denied(words) } else { Unread::Failed(words) }
@@ -93,7 +98,7 @@ pub fn save(address: &str, token: &str) -> Result<(), String> {
 pub fn forget_if(address: &str, wanted: impl Fn() -> bool) {
     let _turn = keeping();
     if wanted() {
-        let _ = store::delete(SERVICE, &account(address));
+        let _ = store::delete_waiting(SERVICE, &account(address));
     }
 }
 
@@ -109,6 +114,8 @@ use crate::secrets as store;
 /// store fail for one address, as a locked keyring does ([`failing`]).
 #[cfg(test)]
 pub(super) mod store {
+    pub use self::delete as delete_waiting;
+
     static KEPT: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
     /// The accounts (addresses) whose reads and writes fail, as a locked store's do, and whether
     /// the person turned the question down; and how many reads each account had.
@@ -149,7 +156,11 @@ pub(super) mod store {
         }
     }
 
-    pub fn read(service: &str, account: &str) -> Result<Option<String>, crate::secrets::Unread> {
+    pub fn read(
+        service: &str,
+        account: &str,
+        _access: crate::secrets::Access,
+    ) -> Result<Option<String>, crate::secrets::Unread> {
         READS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(account.to_owned());
         fails(account)?;
         let kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -6,8 +6,8 @@
 //! and F. Duncanh) and the key steps of `lib/raop_handlers.h`; all LGPL-2.1-or-later.
 
 use aes::cipher::{KeyIvInit, StreamCipher};
-use ring::rand::SecureRandom;
-use ring::signature::KeyPair;
+use aws_lc_rs::rand::SecureRandom;
+use aws_lc_rs::signature::KeyPair;
 use sha2::{Digest, Sha512};
 
 type Aes128Ctr = ctr::Ctr128BE<aes::Aes128>;
@@ -26,18 +26,18 @@ fn sha512_16(parts: &[&[u8]]) -> [u8; 16] {
 /// The receiver's Ed25519 key, made afresh each time the program starts. (Nothing depends on
 /// it lasting until devices are remembered, which needs the on-screen code.)
 pub struct Identity {
-    pair: ring::signature::Ed25519KeyPair,
+    pair: aws_lc_rs::signature::Ed25519KeyPair,
 }
 
 impl Identity {
     pub fn new() -> Option<Identity> {
         let mut seed = [0_u8; 32];
-        ring::rand::SystemRandom::new().fill(&mut seed).ok()?;
+        aws_lc_rs::rand::SystemRandom::new().fill(&mut seed).ok()?;
         Identity::from_seed(&seed)
     }
 
     pub fn from_seed(seed: &[u8; 32]) -> Option<Identity> {
-        Some(Identity { pair: ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).ok()? })
+        Some(Identity { pair: aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(seed).ok()? })
     }
 
     pub fn public(&self) -> [u8; 32] {
@@ -67,15 +67,14 @@ impl Pairing {
     /// answer is our fresh X25519 key and our signature of both keys, encrypted.
     pub fn start(&mut self, identity: &Identity, their_key: &[u8; 32], their_identity: &[u8; 32]) -> Option<[u8; 96]> {
         self.handshake = None;
-        let random = ring::rand::SystemRandom::new();
-        let private = ring::agreement::EphemeralPrivateKey::generate(&ring::agreement::X25519, &random).ok()?;
+        let random = aws_lc_rs::rand::SystemRandom::new();
+        let private =
+            aws_lc_rs::agreement::EphemeralPrivateKey::generate(&aws_lc_rs::agreement::X25519, &random).ok()?;
         let mut ours = [0_u8; 32];
         ours.copy_from_slice(private.compute_public_key().ok()?.as_ref());
-        let peer = ring::agreement::UnparsedPublicKey::new(&ring::agreement::X25519, their_key);
-        let secret = ring::agreement::agree_ephemeral(private, &peer, |secret| {
-            let mut out = [0_u8; 32];
-            out.copy_from_slice(secret);
-            out
+        let peer = aws_lc_rs::agreement::UnparsedPublicKey::new(&aws_lc_rs::agreement::X25519, their_key);
+        let secret = aws_lc_rs::agreement::agree_ephemeral(private, peer, aws_lc_rs::error::Unspecified, |secret| {
+            <[u8; 32]>::try_from(secret).map_err(|_| aws_lc_rs::error::Unspecified)
         })
         .ok()?;
         let mut message = [0_u8; 64];
@@ -103,7 +102,8 @@ impl Pairing {
         let mut message = [0_u8; 64];
         message[..32].copy_from_slice(&handshake.theirs);
         message[32..].copy_from_slice(&handshake.ours);
-        let key = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, handshake.their_identity);
+        let key =
+            aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, handshake.their_identity);
         key.verify(&message, &signature).is_ok()
     }
 
@@ -184,19 +184,21 @@ mod tests {
     #[test]
     fn pair_verify_agrees_with_a_sender_and_refuses_a_wrong_signature() {
         let identity = Identity::from_seed(&[5; 32]).unwrap();
-        let random = ring::rand::SystemRandom::new();
-        let sender_identity = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[6; 32]).unwrap();
+        let random = aws_lc_rs::rand::SystemRandom::new();
+        let sender_identity = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&[6; 32]).unwrap();
         let sender_public: [u8; 32] = sender_identity.public_key().as_ref().try_into().unwrap();
         for honest in [true, false] {
-            let private = ring::agreement::EphemeralPrivateKey::generate(&ring::agreement::X25519, &random).unwrap();
+            let private =
+                aws_lc_rs::agreement::EphemeralPrivateKey::generate(&aws_lc_rs::agreement::X25519, &random).unwrap();
             let sender_key: [u8; 32] = private.compute_public_key().unwrap().as_ref().try_into().unwrap();
             let mut pairing = Pairing::default();
             let answer = pairing.start(&identity, &sender_key, &sender_public).unwrap();
             let receiver_key: [u8; 32] = answer[..32].try_into().unwrap();
-            let secret = ring::agreement::agree_ephemeral(
+            let secret = aws_lc_rs::agreement::agree_ephemeral(
                 private,
-                &ring::agreement::UnparsedPublicKey::new(&ring::agreement::X25519, receiver_key),
-                |secret| <[u8; 32]>::try_from(secret).unwrap(),
+                aws_lc_rs::agreement::UnparsedPublicKey::new(&aws_lc_rs::agreement::X25519, receiver_key),
+                aws_lc_rs::error::Unspecified,
+                |secret| Ok(<[u8; 32]>::try_from(secret).unwrap()),
             )
             .unwrap();
             // The sender's side, written out separately from the receiver's code.
@@ -208,7 +210,7 @@ mod tests {
             let mut theirs: [u8; 64] = answer[32..].try_into().unwrap();
             cipher.apply_keystream(&mut theirs);
             let signed = [receiver_key, sender_key].concat();
-            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, identity.public())
+            aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, identity.public())
                 .verify(&signed, &theirs)
                 .unwrap();
             let mut ours: [u8; 64] =

@@ -189,7 +189,7 @@ impl CatalogSongs {
 /// `Catalog::search`), each made into the app's song.
 fn search(engine: &Catalog, typed: &str, prefer: &[String], skip: &HashSet<String>) -> Vec<Row> {
     let found = engine.search(typed, LISTED, prefer, skip);
-    let now = chrono::Utc::now().timestamp();
+    let now = crate::when::unix_now();
     found
         .hits
         .into_iter()

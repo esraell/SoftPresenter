@@ -1,7 +1,8 @@
 #!/bin/sh
-# Tries the installed Linux package: the files are where the app looks for them, and the app
-# from /usr/bin starts as a quiet test copy, answers sp, says its version, shows a song, plays
-# a video through the package's own FFmpeg, and quits cleanly.
+# Tries the installed Linux package: the files are where the app looks for them, apt has the
+# source for SoftPresenter's repository with its key, and the app from /usr/bin starts as a
+# quiet test copy, answers sp, says its version, shows a song, plays a video through the
+# package's own FFmpeg, and quits cleanly.
 #
 #   sudo apt install ./target/linux-deb/softpresenter_0.9.0~dev.18_amd64.deb
 #   scripts/linux-deb-check.sh 0.9.0-dev.18             # the version the app should say
@@ -18,6 +19,7 @@
 set -eu
 expected=${1:-}
 lib=/usr/lib/softpresenter
+here=$(cd "$(dirname "$0")/.." && pwd)
 
 for name in $(env | sed -n 's/^\(SOFTPRESENTER_[A-Z0-9_]*\)=.*/\1/p'); do
     unset "$name"
@@ -66,6 +68,22 @@ for file in /usr/share/applications/softpresenter.desktop /usr/share/icons/hicol
     [ -f "$file" ] || fail "$file isn't there"
 done
 ok "the package's files are in place"
+
+# apt's source for SoftPresenter's repository, which the package wrote as it installed
+# (scripts/linux-deb-apt.sh): the address set there, this computer's architecture, and the
+# repository's key, which the package carries; apt reads it as one of its sources.
+sources=/etc/apt/sources.list.d/softpresenter.sources
+address=$("$here/scripts/linux-deb-apt.sh" --address)
+[ -f "$sources" ] || fail "$sources isn't there"
+for line in "Types: deb" "URIs: $address" "Suites: stable" "Components: main" \
+    "Architectures: $(dpkg --print-architecture)" "Signed-By: /usr/share/keyrings/softpresenter.gpg"; do
+    grep -qxF "$line" "$sources" || fail "$sources has no line \"$line\""
+done
+if grep -qiE '^Enabled:' "$sources"; then fail "$sources is turned off"; fi
+cmp -s /usr/share/keyrings/softpresenter.gpg "$here/packaging/linux/softpresenter.gpg" ||
+    fail "/usr/share/keyrings/softpresenter.gpg isn't the repository's key (packaging/linux/softpresenter.gpg)"
+state=$("$here/scripts/linux-deb-apt.sh" --state) || fail "apt doesn't read $sources as a source (--state: $state)"
+ok "apt has the repository's source ($address), with its key"
 "$lib/ffmpeg" -hide_banner -version | head -1 | grep -q '^ffmpeg version' || fail "the package's ffmpeg doesn't run here"
 if "$lib/ffmpeg" -hide_banner -buildconf | grep -qE 'enable-(gpl|nonfree)'; then fail "the package's FFmpeg isn't LGPL"; fi
 ok "$("$lib/ffmpeg" -hide_banner -version | head -1 | cut -d' ' -f1-3) runs, LGPL"

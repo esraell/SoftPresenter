@@ -333,7 +333,7 @@ impl std::fmt::Display for Address {
 pub fn fingerprint_of(cert: &CertificateDer<'_>) -> Option<String> {
     let end = webpki::EndEntityCert::try_from(cert).ok()?;
     let spki = end.subject_public_key_info();
-    let digest = ring::digest::digest(&ring::digest::SHA256, spki.as_ref());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, spki.as_ref());
     Some(digest.as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":"))
 }
 
@@ -441,7 +441,7 @@ impl From<String> for Unpinned {
 }
 
 async fn connect_pinned(address: &Address, rule: PinRule) -> Result<TlsStream<TcpStream>, Unpinned> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let pinned = Arc::new(Pinned { rule, provider: provider.clone(), seen: Mutex::new(None) });
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -1197,7 +1197,7 @@ impl Rooms {
     }
 
     fn link(&mut self, room: Room) -> Result<(), String> {
-        let token = crate::secrets::read(SERVICE, &room.box_id.to_string())
+        let token = crate::secrets::read(SERVICE, &room.box_id.to_string(), crate::secrets::Access::Silent)
             .map_err(|e| {
                 crate::i18n::tf(
                     "room.link.token_unread",
@@ -1351,7 +1351,7 @@ mod tests {
     /// Whether `connect_pinned` takes a server that shows `real`'s certificate and signs with
     /// `signs`'s key, pinned to `real`'s fingerprint; and whether the server finished its side.
     fn pinned_against(real: &crate::remote::cert::Cert, signs: &crate::remote::cert::Cert) -> (bool, bool) {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let key = provider.key_provider.load_private_key(signs.key.clone_key()).expect("key");
         let shows = Arc::new(Shows(Arc::new(CertifiedKey::new(real.chain.clone(), key))));
         let config = rustls::ServerConfig::builder_with_provider(provider)

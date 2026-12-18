@@ -142,7 +142,7 @@ fn from_der(cert: Vec<u8>, key: Vec<u8>) -> Option<Cert> {
 
 /// Whether rustls takes the pair: the certificate's key is the key kept.
 fn usable(cert: &Cert) -> bool {
-    rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+    rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .and_then(|config| config.with_no_client_auth().with_single_cert(cert.chain.clone(), cert.key.clone_key()))
         .is_ok()
@@ -172,19 +172,22 @@ pub fn make(folder: &Path, names: &Names, new_key: bool) -> Result<Cert, String>
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
     // From yesterday (a computer whose clock is a little behind still takes it), for 396 days.
-    let today = chrono::Local::now().date_naive();
-    let day = |date: chrono::NaiveDate| {
-        use chrono::Datelike;
-        rcgen::date_time_ymd(date.year(), date.month() as u8, date.day() as u8)
+    let today = crate::when::now().date();
+    let day = |date: jiff::civil::Date| {
+        rcgen::date_time_ymd(i32::from(date.year()), date.month().unsigned_abs(), date.day().unsigned_abs())
     };
-    let until = today + chrono::Days::new(LASTS_DAYS - 1);
-    params.not_before = day(today - chrono::Days::new(1));
+    let days = |n: u64| jiff::Span::new().days(i64::try_from(n).unwrap_or(0));
+    let until = today.checked_add(days(LASTS_DAYS - 1)).unwrap_or(today);
+    params.not_before = day(today.checked_sub(days(1)).unwrap_or(today));
     params.not_after = day(until);
     let cert = params.self_signed(&key).map_err(|e| {
         tf("remote.cert.not_signed", "Could not sign the certificate: {error}", &[("error", &e.to_string())])
     })?;
     let (cert, key) = (cert.der().to_vec(), key.serialize_der());
-    let until_seconds = until.and_hms_opt(0, 0, 0).map_or(0, |at| at.and_utc().timestamp().max(0) as u64);
+    let until_seconds = until
+        .at(0, 0, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .map_or(0, |at| at.timestamp().as_second().max(0) as u64);
     let about = Names { names: names.names.clone(), until: until_seconds };
     let about = serde_json::to_vec_pretty(&about).map_err(|e| e.to_string())?;
     // The note last, so a pair cut short by a crash is never taken for whole (and the pair is
@@ -207,7 +210,7 @@ pub fn kept_fingerprint(folder: &Path) -> Option<String> {
 fn key_fingerprint(key_der: &[u8]) -> Option<String> {
     use rcgen::PublicKeyData;
     let key = rcgen::KeyPair::try_from(key_der).ok()?;
-    let digest = ring::digest::digest(&ring::digest::SHA256, &key.subject_public_key_info());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &key.subject_public_key_info());
     Some(digest.as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":"))
 }
 

@@ -57,8 +57,8 @@ impl Marks {
 
     /// When the download was last changed, if the server said so in the form HTTP uses.
     fn changed(&self) -> Option<SystemTime> {
-        let date = chrono::DateTime::parse_from_rfc2822(self.last_modified.as_deref()?).ok()?;
-        Some(UNIX_EPOCH + Duration::from_secs(u64::try_from(date.timestamp()).ok()?))
+        let date = jiff::fmt::rfc2822::parse(self.last_modified.as_deref()?).ok()?;
+        Some(UNIX_EPOCH + Duration::from_secs(u64::try_from(date.timestamp().as_second()).ok()?))
     }
 }
 
@@ -186,8 +186,7 @@ mod tests {
     #[test]
     fn a_runtime_installed_some_other_way_goes_by_its_files_date() {
         let at = |text: &str| {
-            UNIX_EPOCH
-                + Duration::from_secs(chrono::DateTime::parse_from_rfc3339(text).unwrap().timestamp().unsigned_abs())
+            UNIX_EPOCH + Duration::from_secs(text.parse::<jiff::Timestamp>().unwrap().as_second().unsigned_abs())
         };
         // Installed in October: the download of 18 November is newer.
         assert_eq!(newer_than_file(at("2026-10-01T09:00:00Z"), &ndis()), Some(true));

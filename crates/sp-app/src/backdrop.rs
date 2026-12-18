@@ -325,7 +325,7 @@ pub fn texture(ctx: &egui::Context, state: &mut crate::home::HomeState) -> Optio
         state.backdrop_texture = Some((id, ctx.load_texture("backdrop", image, egui::TextureOptions::LINEAR)));
     }
     let (_, texture) = state.backdrop_texture.as_ref()?;
-    Some((texture.id(), texture.size_vec2()))
+    Some((texture.id(), texture.resolution_vec2()))
 }
 
 /// The part of a picture `size` across that fills a place of `place`'s shape, cut evenly at

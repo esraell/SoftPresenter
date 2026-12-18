@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn the_clock_in_a_message_follows_the_computers_twelve_or_twenty_four_hours() {
-        let time = chrono::NaiveTime::from_hms_opt(15, 4, 5).unwrap();
+        let time = jiff::civil::time(15, 4, 5, 0);
         let said = |twelve| fill_in("It is {Clock}", &[], Instant::now(), 0, crate::clock::Reading { time, twelve });
         assert_eq!(said(false), "It is 15:04", "a computer on a 24-hour clock");
         assert_eq!(said(true), "It is 3:04", "and on a 12-hour one");

@@ -1,9 +1,14 @@
 pub mod credentials;
 pub mod network;
+mod recycle;
 pub mod security;
+
+pub use recycle::to_recycle_bin;
 
 mod stats;
 pub use stats::{process_start, process_stats};
+
+pub mod trust;
 
 use std::ptr::{null, null_mut};
 
@@ -29,8 +34,9 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW, RegOpenKeyExW,
+    RegSetKeyValueW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetCurrentThreadId};
@@ -192,6 +198,37 @@ pub fn user_texts(key: &str, name: &str) -> Vec<String> {
     registry_value(HKEY_CURRENT_USER, key, name, RRF_RT_REG_MULTI_SZ)
         .map(|data| crate::texts_of(&data))
         .unwrap_or_default()
+}
+
+/// Sets a value in a key that is already there under the signed-in user's own part of the
+/// registry; a key that isn't there is not made.
+fn set_user_value(key: &str, name: &str, kind: u32, data: &[u8]) -> Result<(), String> {
+    let (key_name, value_name) = (wide(key), wide(name));
+    let mut opened: HKEY = null_mut();
+    // SAFETY: the key's name is NUL-terminated and lives through the call; `opened` is written by
+    // it, and only on success.
+    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key_name.as_ptr(), 0, KEY_SET_VALUE, &mut opened) };
+    if status != ERROR_SUCCESS {
+        return Err(format!("{key} could not be opened (error {status})"));
+    }
+    // SAFETY: `opened` is the key just opened; the value's name is NUL-terminated; `data` and its
+    // length in bytes are what the call is told.
+    let status = unsafe { RegSetValueExW(opened, value_name.as_ptr(), 0, kind, data.as_ptr(), data.len() as u32) };
+    // SAFETY: the key opened above, closed once.
+    unsafe { RegCloseKey(opened) };
+    if status != ERROR_SUCCESS {
+        return Err(format!("{name} could not be written (error {status})"));
+    }
+    Ok(())
+}
+
+pub fn set_user_text(key: &str, name: &str, value: &str) -> Result<(), String> {
+    let data: Vec<u8> = wide(value).iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    set_user_value(key, name, REG_SZ, &data)
+}
+
+pub fn set_user_number(key: &str, name: &str, value: u32) -> Result<(), String> {
+    set_user_value(key, name, REG_DWORD, &value.to_le_bytes())
 }
 
 pub fn add_to_user_path(folder: &str) -> Result<bool, String> {
@@ -803,6 +840,31 @@ pub fn keep_display_on(reason: &str) -> Result<DisplayKeptOn, String> {
     // SAFETY: as above; a computer kept awake as well is asked for on the same request.
     let system = unsafe { PowerSetRequest(request, PowerRequestSystemRequired) } != 0;
     Ok(DisplayKeptOn { request, system })
+}
+
+/// Waits up to `timeout_ms` for the process with this number to end: true once it has (or if
+/// it is already gone), false if it is still running when the time is up.
+pub fn wait_for_process(pid: u32, timeout_ms: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: OpenProcess takes plain values and answers null when the process is gone or may
+    // not be opened.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return true;
+    }
+    // SAFETY: the handle was just opened and stays valid until it is closed below.
+    let waited = unsafe { WaitForSingleObject(handle, timeout_ms) };
+    // SAFETY: the handle is ours, and closed once.
+    unsafe { CloseHandle(handle) };
+    waited != WAIT_TIMEOUT
+}
+
+/// Libraries loaded by name alone come only from System32 from now on.
+pub fn load_libraries_from_system_only() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+    // SAFETY: a plain flag; it changes only where this process looks for libraries later.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) != 0 }
 }
 
 #[cfg(test)]

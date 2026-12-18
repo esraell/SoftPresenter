@@ -38,22 +38,22 @@ impl Element {
     }
 
     fn from(start: &BytesStart) -> Element {
-        let lower = |bytes: &[u8]| String::from_utf8_lossy(bytes).to_lowercase();
         let attributes = start
             .attributes()
             .with_checks(false)
             .flatten()
             .take(MOST_ATTRIBUTES)
             .map(|attribute| {
+                let name = attribute.key.local_name().into_inner().to_lowercase();
                 let value = attribute
                     .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                     .map(|value| value.into_owned())
                     // A value naming an entity of the file's own is kept as it is, unexpanded.
-                    .unwrap_or_else(|_| String::from_utf8_lossy(&attribute.value).into_owned());
-                (lower(attribute.key.local_name().as_ref()), value)
+                    .unwrap_or_else(|_| attribute.value.into_owned());
+                (name, value)
             })
             .collect();
-        Element { name: lower(start.local_name().as_ref()), attributes }
+        Element { name: start.local_name().into_inner().to_lowercase(), attributes }
     }
 }
 
@@ -85,14 +85,12 @@ fn walk(text: &str, mut each: impl FnMut(Step) -> bool) -> Result<(), String> {
                 depth = depth.saturating_sub(1);
                 each(Step::Close)
             }
-            Event::Text(text) => text.decode().map_or(true, |text| each(Step::Text(&text))),
-            Event::CData(text) => text.decode().map_or(true, |text| each(Step::Text(&text))),
+            Event::Text(text) => each(Step::Text(&text)),
+            Event::CData(text) => each(Step::Text(&text)),
             Event::GeneralRef(reference) => {
                 let resolved = match reference.resolve_char_ref() {
                     Ok(Some(c)) => Some(c.to_string()),
-                    Ok(None) => {
-                        reference.decode().ok().and_then(|name| resolve_predefined_entity(&name)).map(str::to_owned)
-                    }
+                    Ok(None) => resolve_predefined_entity(&reference).map(str::to_owned),
                     Err(_) => None,
                 };
                 resolved.is_none_or(|text| each(Step::Text(&text)))

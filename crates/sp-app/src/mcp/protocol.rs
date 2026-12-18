@@ -137,32 +137,32 @@ enum Asked {
 struct Seal {
     /// `None` when the system gave no random key: then nothing is asked, and so nothing that
     /// needs a yes is done.
-    key: Option<ring::hmac::Key>,
-    random: ring::rand::SystemRandom,
+    key: Option<aws_lc_rs::hmac::Key>,
+    random: aws_lc_rs::rand::SystemRandom,
     /// The states taken, with when each would have run out: kept until then.
     taken: VecDeque<(String, u64)>,
 }
 
 impl Seal {
     fn new() -> Seal {
-        let random = ring::rand::SystemRandom::new();
-        let key = ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &random).ok();
+        let random = aws_lc_rs::rand::SystemRandom::new();
+        let key = aws_lc_rs::hmac::Key::generate(aws_lc_rs::hmac::HMAC_SHA256, &random).ok();
         Seal { key, random, taken: VecDeque::new() }
     }
 
     /// What the seal covers of a plan: the tool and its binding, as a digest.
     fn digest(tool: &str, binding: &str) -> String {
-        hex(ring::digest::digest(&ring::digest::SHA256, format!("{tool}\n{binding}").as_bytes()).as_ref())
+        hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, format!("{tool}\n{binding}").as_bytes()).as_ref())
     }
 
     /// A state for a question; `None` when no key or no random nonce could be had.
     fn make(&self, tool: &str, binding: &str) -> Option<String> {
         let key = self.key.as_ref()?;
         let mut nonce = [0u8; 16];
-        ring::rand::SecureRandom::fill(&self.random, &mut nonce).ok()?;
+        aws_lc_rs::rand::SecureRandom::fill(&self.random, &mut nonce).ok()?;
         let until = seconds() + QUESTION_LASTS.as_secs();
         let body = format!("v1.{until}.{}.{}", hex(&nonce), Seal::digest(tool, binding));
-        let tag = ring::hmac::sign(key, body.as_bytes());
+        let tag = aws_lc_rs::hmac::sign(key, body.as_bytes());
         Some(format!("{body}.{}", hex(tag.as_ref())))
     }
 
@@ -172,7 +172,7 @@ impl Seal {
         let Some((body, tag)) = state.rsplit_once('.') else { return false };
         let Some(tag) = unhex(tag) else { return false };
         let Some(key) = &self.key else { return false };
-        if ring::hmac::verify(key, body.as_bytes(), &tag).is_err() {
+        if aws_lc_rs::hmac::verify(key, body.as_bytes(), &tag).is_err() {
             return false;
         }
         let parts: Vec<&str> = body.split('.').collect();
@@ -209,8 +209,8 @@ fn seconds() -> u64 {
 
 /// A time as ISO 8601, for a task.
 fn iso(seconds: u64) -> String {
-    chrono::DateTime::from_timestamp(seconds as i64, 0)
-        .map(|at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    jiff::Timestamp::from_second(seconds as i64)
+        .map(|at| at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_default()
 }
 

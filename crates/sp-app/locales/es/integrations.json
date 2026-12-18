@@ -1,5 +1,5 @@
 {
-  "_note": "Español de España; see topbar.json. Settings › Integrations and each service's page (VoxLive, Canva Sync): their states, buttons, fields, errors and notices. lang-tables.js rows were used where they exist (Integraciones). Rows ending in .format are chrono time formats (%-d day, %-m month, %Y year, %H:%M time), not words: the app has no month or weekday names in Spanish, so the Spanish dates are written in figures. VoxLive's and Canva's own screens (Settings › API keys, Your integrations, Scopes) are named as those sites show them, in English.",
+  "_note": "Español de España; see topbar.json. Settings › Integrations and each service's page (VoxLive, Canva Sync): their states, buttons, fields, errors and notices. lang-tables.js rows were used where they exist (Integraciones). Rows ending in .format are strftime time formats (%-d day, %-m month, %Y year, %H:%M time), not words: the app has no month or weekday names in Spanish, so the Spanish dates are written in figures. VoxLive's and Canva's own screens (Settings › API keys, Your integrations, Scopes) are named as those sites show them, in English.",
   "integrations.state.connected": "Conectado",
   "integrations.state.connecting": "Conectando…",
   "integrations.state.not_connected": "No conectado",

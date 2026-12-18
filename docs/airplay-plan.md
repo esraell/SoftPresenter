@@ -324,8 +324,8 @@ unofficial and not made or supported by Apple, and no Apple symbol or artwork an
 | Finding (DNS-SD records) | `socket2`, `mio`, `fastrand` | **mdns-sd 0.22.0** | The two records |
 | Control channel | `httparse` 1.10 (headers only) | none | A small request reader |
 | Property lists | none | **plist 1.10.4** | The few lists |
-| Ed25519, X25519, SHA-512, random | `ring` 0.17.14, `sha2` 0.10 | none | none |
-| AES-128-CTR (video, pair-verify) | none (`ring` has no CTR) | **aes 0.8.4, ctr 0.9.2** | none |
+| Ed25519, X25519, SHA-512, random | `aws-lc-rs` 1.20 (`ring` 0.17.14 until 16 Dec 2026), `sha2` 0.10 | none | none |
+| AES-128-CTR (video, pair-verify) | none when chosen (`ring` has no CTR; `aws-lc-rs` has) | **aes 0.8.4, ctr 0.9.2** | none |
 | AES-128-CBC (sound) | none | **cbc 0.1.2** (M2) | none |
 | FairPlay | none | none | The port of playfair |
 | Stream packets, NAL units | none | none | Yes |
@@ -374,9 +374,14 @@ pure Rust). Used through its `Value` type with default features off. Its depende
 
 ### The ciphers
 
-`ring` gives Ed25519 signing and checking, X25519 with a one-use private key (which is exactly
+`ring` gave Ed25519 signing and checking, X25519 with a one-use private key (which is exactly
 what pair-verify does), SHA-512 and random bytes. It does not give AES in CTR or CBC mode, MD5,
 SRP, or AES-GCM with a 16-byte IV (ring fixes the IV at 12 bytes). So:
+
+(Since 16 Dec 2026 the app has `aws-lc-rs` in ring's place, as rustls's provider. It gives the
+same, and AES in CTR and CBC mode too (its `cipher` module), so `aes` and `ctr` below could
+go; MD5, SRP and a 16-byte GCM IV it doesn't give either. The helper still uses `aes` and
+`ctr`.)
 
 - **aes 0.8.4 + ctr 0.9.2** (RustCrypto, MIT or Apache-2.0, pure Rust with the processor's AES
   instructions, 434 and 281 million downloads). They bring `cipher` 0.4.4 and `inout` 0.1.4.
@@ -704,13 +709,14 @@ version's habits, the delay, and sound in step. Each milestone ends with the own
 | spin 0.9.9 | MIT | flume's |
 | if-addrs 0.15.0 | MIT OR BSD-3-Clause | mdns-sd's (the computer's network addresses) |
 | socket-pktinfo 0.4.2 | MIT | mdns-sd's (which network a question came in on) |
-| aes 0.8.4 | MIT OR Apache-2.0 | The video's cipher; ring has no CTR mode |
+| aes 0.8.4 | MIT OR Apache-2.0 | The video's cipher; ring has no CTR mode (aws-lc-rs, in its place since 16 Dec 2026, has) |
 | ctr 0.9.2 | MIT OR Apache-2.0 | CTR mode |
 | cipher 0.4.4 | MIT OR Apache-2.0 | aes's and ctr's |
 | inout 0.1.4 | MIT OR Apache-2.0 | cipher's |
 
 Possibly a second version of `quick-xml` (0.42 beside 0.41), for plist. Already in the app and
-used as they are: ring, sha2, httparse, socket2, mio, fastrand, base64, indexmap, time.
+used as they are: ring (aws-lc-rs since 16 Dec 2026), sha2, httparse, socket2, mio, fastrand,
+base64, indexmap, time.
 
 **New crates for M2**
 

@@ -18,3 +18,4 @@
 *.sps binary
 *.sqlite binary
 *.spbible binary
+packaging/macos/dmg/DS_Store binary

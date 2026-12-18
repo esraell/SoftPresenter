@@ -4,6 +4,96 @@ Aus CHANGELOG.md übersetzt, Version für Version. Noch nicht von einem Muttersp
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native German speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in German when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.39 — 18 December 2026 (development build)
+
+Beim Öffnen von SoftPresenter auf dem Mac erscheint das Passwortfenster des Schlüsselbunds nicht mehr, und unter Linux kommt der Ton von selbst wieder, nachdem SoftPresenter kurz aufgehalten wurde.
+
+### Better
+
+- **Kein Passwortfenster des Schlüsselbunds beim Öffnen auf dem Mac.** Anmeldungen, die die unsignierten Versionen vor dev.37 gespeichert haben, vertrauen nur diesen Versionen. Deshalb fragte macOS bei jedem Start nach dem Passwort des Mac, bis jemand „Immer erlauben“ wählte. Jetzt ruft SoftPresenter die Frage von macOS nie von sich aus auf: Lässt macOS eine Anmeldung nicht lesen, sagt Meldungen das, und die Frage kommt erst, nachdem du etwas drückst, etwa „Erneut versuchen“. Sobald eine Anmeldung lesbar ist, legt SoftPresenter sie in einem eigenen Eintrag im Schlüsselbund ab, den spätere Versionen ohne Nachfrage lesen. Gehst du zu einer älteren Version zurück, musst du TimelyChurch eventuell neu koppeln.
+
+### Fixed
+
+- **Das erste Öffnen nach einem Update unter macOS 11.** Nach einem Update, das beim Beenden installiert wurde, konnte macOS 11 das erste Öffnen von SoftPresenter verweigern. Der Updater meldet die neue Kopie jetzt bei macOS an.
+- **Ton unter Linux nach einem Hänger.** Wurde SoftPresenter kurz aufgehalten, etwa auf einem stark ausgelasteten Computer, konnte die Soundkarte leerlaufen. Danach war nichts mehr zu hören, und der Ton-Thread belegte einen ganzen Prozessorkern. Die Tonausgabe wird jetzt von selbst neu geöffnet, und der Ton eines laufenden Videos ist wieder synchron mit dem Bild.
+- **„Trennen“ bei VoxLive auf dem Mac.** Lässt macOS SoftPresenter den Schlüssel nicht entfernen, sagt „Trennen“ das und behält die Verbindung, statt getrennt auszusehen, während der Schlüssel noch gespeichert ist.
+
+## 0.9.0-dev.38 — 17 December 2026 (development build)
+
+Kopien aus den Veröffentlichungen auf GitHub aktualisieren sich jetzt selbst und prüfen jeden Download, bevor er installiert wird. Eine Kopie auf dem Mac bietet an, sich in den Ordner „Programme“ zu verschieben, und auf dem Mac wird nur noch die echte Bibliothek von NDI geöffnet.
+
+### New
+
+- **SoftPresenter aktualisiert sich selbst.** Eine Kopie aus den Veröffentlichungen auf GitHub (eine Mac-App im Ordner „Programme“ oder ein Windows-Programm in einem Ordner, in den du schreiben kannst) lädt eine neuere Version herunter und installiert sie erst, nachdem du unter Einstellungen › Info „Beim Beenden aktualisieren“ gewählt hast: beim nächsten Beenden oder sofort mit „Aktualisieren und neu starten“. Nichts wird installiert, solange etwas auf den Bildschirmen ist. Entwicklungsversionen behalten ihren eigenen Updater.
+- **Jedes Update wird vor der Installation geprüft.** Eine Veröffentlichung enthält ein Manifest, das mit dem Veröffentlichungsschlüssel von SoftPresenter signiert ist. SoftPresenter prüft diese Signatur, Größe und SHA-256 des Downloads, die eigene Signatur des Systems (auf dem Mac die Developer ID und die Notarisierung durch Apple; unter Windows jedes Programm und jede Bibliothek, mit Prüfung auf Widerruf) und dass der Build genau die Version ist, die seine Veröffentlichung nennt. Schlägt eine Prüfung fehl, ändert sich nichts, und SoftPresenter sagt, warum.
+- **Eine Suche am Tag.** Eine Kopie aus den Veröffentlichungen auf GitHub fragt einmal am Tag, ob eine neuere Version da ist, nie während etwas auf den Bildschirmen ist. „Einmal am Tag suchen“ unter Einstellungen › Info schaltet das aus. Eine Suche sendet nur „SoftPresenter/<version>“.
+- **Kopien, die sich nicht selbst aktualisieren können, sagen, warum.** Eine Mac-Kopie auf ihrem Disk-Image oder in „Downloads“, eine Kopie in einem Ordner, in den du nicht schreiben kannst, das Linux-Paket (über die Updates des Systems aktualisiert oder mit ausgeschalteten Updates) und eine aus dem Quellcode gebaute Kopie bieten die Seite der Veröffentlichung an und nennen den Grund.
+- **In „Programme“ verschieben.** Vom Disk-Image, aus „Downloads“ oder von anderswo gestartet, bietet SoftPresenter auf dem Mac an, sich in den Ordner „Programme“ zu verschieben und eine ältere Kopie zu ersetzen, wirft dann das Disk-Image aus und legt den Download in den Papierkorb. Nur eine von SoftPresenter signierte und notarisierte Kopie wird verschoben.
+
+### Better
+
+- **Webseiten auf Folien unter Linux mit neueren Bibliotheken.** Webseiten auf Folien nutzen unter Linux gtk 0.19 und webkit2gtk 3.1 auf glib 0.22, mit denselben Systembibliotheken wie bisher. Die ältere glib-Version hatte eine unsichere Funktion (RUSTSEC-2024-0429), die nichts in SoftPresenter aufrief.
+
+### Fixed
+
+- **NDI auf dem Mac.** SoftPresenter öffnet eine NDI-Laufzeitbibliothek nur, wenn sie die eigene Signatur von NDI trägt, egal wo sie liegt, sodass kein anderes Programm seine eigene Bibliothek an die Stelle der von NDI setzen kann.
+- **Einstellungen bleiben beim Wechsel zu einer älteren Version erhalten.** Bisher ließ eine ältere Version beim Speichern der Einstellungen alles weg, was sie nicht kannte, sodass es beim erneuten Wechsel zur neueren Version verloren war. Ab diesem Build vermerkt SoftPresenter seine Version in der Bibliothek, und ein Build, der eine Bibliothek öffnet, die zuletzt ein neuerer benutzt hat, kopiert zuerst die Einstellungsdateien unverändert in der Bibliothek in einen Ordner namens „Settings from SoftPresenter“ mit der Nummer jener Version. Meldungen sagt das einmal.
+
+## 0.9.0-dev.37 — 16 December 2026 (development build)
+
+SoftPresenter ist jetzt auf dem Mac und unter Windows signiert, Videos in Schleife behalten ihren Ton bei jedem Durchlauf im Takt mit dem Bild, Linux dekodiert Videos auf dem Grafikchip, und die Bibliotheken darunter sind auf dem neuesten Stand.
+
+### New
+
+- **Signiert und notarisiert auf dem Mac.** SoftPresenter ist mit der Developer ID des Projekts signiert und von Apple geprüft, sodass macOS eine heruntergeladene Kopie ohne die Warnung öffnet, der Entwickler könne nicht überprüft werden. Weil sich die Signatur ändert, fragt macOS nach diesem Update noch einmal, bevor SoftPresenter jede gespeicherte Anmeldung lesen darf („Immer erlauben“ wählen), und fragt vielleicht erneut nach der Kamera, Keynote oder PowerPoint und dem lokalen Netzwerk.
+- **Signiert unter Windows.** SoftPresenter.exe ist signiert und mit Zeitstempel versehen, sodass Windows den Herausgeber zeigt statt „Unbekannter Herausgeber“.
+- **NDI installiert sich unter macOS 11 und 12 von selbst.** NDI 6 braucht macOS 13, deshalb lädt SoftPresenter auf diesen Macs NDI 5.6.1 (419 MB, geprüft gegen eine feste Größe und Prüfsumme) und behält nur, was es zum Laufen braucht, ohne Fenster und Passwort. Der Download beginnt, wenn NDI gebraucht wird: für einen NDI-Bildschirm, eine NDI-Quelle auf dem Bildschirm oder in der Medienleiste oder das Fenster „+ Videoeingang“. Eine Medienleiste, die nur eine Kamera enthält, startet ihn nicht. Zeigen auf einer NDI-Quelle sagt in der Zwischenzeit „NDI wird vorbereitet…“ und bringt sie auf den Bildschirm, sobald NDI installiert ist.
+
+### Better
+
+- **Linux dekodiert Videos auf dem Grafikchip.** Das FFmpeg von SoftPresenter für Linux hat die Decoder für VA-API und NVIDIA. Über 1080p und für AV1 dekodiert der Chip, der die Bildschirme zeichnet, und wenn er es nicht kann, macht der Prozessor an derselben Stelle weiter. Auf dem Testrechner brauchte ein 4K-Video etwa die Hälfte der Prozessorzeit. Ein Chip, der einmal versagt, etwa weil ihm der Speicher ausgeht, wird beim nächsten Video wieder versucht. Über 1080p nimmt FFmpeg beim Abspielen von Anfang an weniger Threads, wodurch ein 4K-Video etwa ein Drittel weniger Speicher braucht.
+- **Eine Meldung für gespeicherte Anmeldungen.** Wenn macOS SoftPresenter seine gespeicherten Anmeldungen nicht lesen lässt, zeigt Meldungen einen einzigen gelben Eintrag, der alle nennt, mit einer einzigen Taste „Erneut versuchen“. Ist der Bildschirm mit der Menüleiste ein Bildschirm für das Publikum und ist etwas darauf zu sehen, fragt „Erneut versuchen“ nichts und bittet, zuerst die Bildschirme zu leeren, damit die Frage von macOS nie vor der Gemeinde erscheint.
+- **Post-Quanten-Schlüsselaustausch.** Verbindungen zur Fernsteuerung nutzen einen Post-Quanten-Schlüsselaustausch (X25519MLKEM768) mit Browsern, die ihn anbieten.
+- **Darunter auf dem neuesten Stand.** Rust 1.100.1, egui 0.38.1, Vello 0.12.1 und Parley 0.14, und die meisten anderen Bibliotheken in ihrer neuesten passenden Version. Drei sind ersetzt: Das Verschieben in den Papierkorb nutzt den eigenen Aufruf jedes Systems (die Bibliothek trash wurde am 13. Dezember archiviert), Datum und Uhrzeit nutzen jiff statt chrono, und die Verschlüsselung nutzt aws-lc-rs statt ring.
+- **Fernsteuerung für Programme.** Ein Befehl kann sagen, auf welchen Zustand er sich stützte, und wird abgelehnt, wenn sich dieser geändert hat. Ein Befehl, den das Fenster bestätigen lässt, kommt als die Frage des Fensters zurück, und die Antwort gilt nur für dieses Element. Rückgängig und Wiederholen von einer Seite teilen den Verlauf des Computers und sagen, wessen Änderung sie zurücknehmen ([docs/remote-api.md](../../../../docs/remote-api.md)).
+
+### Fixed
+
+- **Der Ton eines Videos in Schleife bleibt bei jedem Durchlauf beim Bild.** Bisher verschob sich bei einem Video, das über FFmpeg läuft (unter Windows und Linux, und MKV oder WebM auf dem Mac), der Ton bei jedem Durchlauf um einige Millisekunden gegen das Bild: um 0,6 s nach zehn Minuten einer 10-Sekunden-Schleife. MKV- und WebM-Videos behalten außerdem ihren ersten Moment Ton, dessen Fehlen den Ton 20 bis 23 ms vorauslaufen ließ. Auf dem Test-iMac blieb der Ton eines MKV-Videos über 49 Schleifen innerhalb von 11 ms am Bild. Kann der Ton eines Durchlaufs nicht starten, spielt das Video Stille, bis er es kann. Eine kurze Schleife nutzt den Ton ihres ersten Durchlaufs wieder, was auf dem Test-PC etwa ein Drittel eines Prozessorkerns sparte.
+- **Die Kamerasuche hält keinen Speicher mehr fest.** Auf dem Mac sucht sie einmal pro Sekunde nach Kameras, solange nach Videoeingängen gesucht wird, und jede Suche behielt 1 bis 2 KB: 4 bis 7 MB pro Stunde.
+
+## 0.9.0-dev.36 — 15 December 2026 (development build)
+
+Kameras und Capture-Karten kommen als Videoeingänge dazu, Webseiten auf Folien gibt es jetzt auch unter Windows und Linux, Videos brauchen weniger Prozessor, und die Fernsteuerungsseite hat das neue Aussehen, mit einer eigenen Ansicht auf dem Handy.
+
+### New
+
+- **Kameras und Capture-Karten als Videoeingänge.** „+ Videoeingang“ zeigt die Kameras und Capture-Karten dieses Computers neben den NDI-Quellen, auf dem Mac und unter Windows, und eine hinzugefügte läuft wie ein Video hinter dem Text. Eine Kamera wird nur geöffnet, solange etwas sie zeigt, und die Meldungen sagen klar, wenn sie sich nicht öffnen lässt. Ihr Ton wird noch nicht übernommen.
+- **Webseiten auf Folien unter Windows und Linux.** Eine Webseite auf einer Folie wird jetzt auch unter Windows gezeigt, mit Microsofts WebView2 (Teil von Windows 11), und unter Linux, mit dem WebKitGTK des Systems. Ihr Ton kommt aus den Lautsprechern dieses Computers, wie auf dem Mac.
+- **KI-Assistenten richten Bildschirme ein.** Mit deinem Ja bei jedem Schritt kann ein KI-Assistent einen Bildschirm umbenennen, Bildrate und Format eines NDI- oder DeckLink-Ausgangs einstellen und einen Bildschirm ausschalten; er kann außerdem Bildrate, Größe, Empfänger und verlorene Bilder jedes NDI-Ausgangs und jeder NDI-Quelle lesen.
+- **Die neue Fernsteuerungsseite.** Die Seite hat das neue Aussehen des Hauptfensters, mit einer Nachrichten-Karte für die Bildschirme und die Bühne und den Videosteuerungen unter der Vorschau. Auf dem Handy hat sie eine eigene Ansicht: Fernbedienung, Ablauf und Bildschirm über Zurück, Alles ausblenden und Weiter. Die Handy-Ansicht ist eine erste Version.
+
+### Better
+
+- **4K-Videos brauchen unter Windows viel weniger Prozessor.** Der Grafikchip verkleinert sie auf die Größe des Bildschirms. Auf einem Test-PC mit Intel-Grafik brauchte ein H.264-Video in 4K vorher etwa anderthalb Prozessorkerne, jetzt weniger als einen halben.
+- **Videos in Folienfeldern und bei den Ankündigungen brauchen weniger Prozessor.** Ihre Farben berechnet der Grafikchip, wie beim Video hinter dem Text. Auf demselben PC brauchte ein Video in einem Feld vorher etwa einen Kern, jetzt weniger als einen halben.
+- **Unter Linux gehen Videos direkt zum Grafikchip.** FFmpeg gibt jedes Bild so weiter, wie es dekodiert wird, ohne dass der Prozessor es vorher umordnet.
+- **Meldungen zu Webseiten.** Wenn Webseiten nicht gezeigt werden können, sagen die Meldungen einmal, warum, in der Sprache der App, unter Windows und Linux, und die Einstellungen einer Webseite auf einer Folie sagen, was die Seite nicht kann.
+- **Leuchten und Schatten der Tasten.** Das Leuchten einer aktiven Taste und der Schatten einer Ebenentaste laufen so weich aus, wie das Design sie zeichnet.
+- **Falsche Passwörter bleiben in den Hinweisen.** Falsche Passwörter für die Fernsteuerung erscheinen nicht mehr rot in der oberen Leiste des Hauptfensters; die Hinweise sagen es wie bisher.
+- **`sp status` zeigt die Bühnennachricht.** Solange eine Nachricht auf dem Bühnenbildschirm steht, nennt `status` sie, und `messages --json` sagt, welche Nachricht die schnelle ist.
+
+### Fixed
+
+- **Escape nimmt im Tastenlayout „Wie SoftProjector“ die Folie weg.** Bisher hat es nur den Text ausgeblendet und die Folie stehen lassen. F4 bringt sie weiterhin zurück, und „Text verbergen“ lässt sich weiterhin in Einstellungen › Tasten auf jede Taste legen.
+- **Webseiten von außen bleiben von diesem Computer fern.** Eine Seite aus dem Internet auf einer Folie kann keine Anfragen mehr an diesen Computer oder das lokale Netzwerk schicken (etwa an OBS, Companion oder Home Assistant). Seiten, die die App auf diesem Computer öffnet, funktionieren weiter.
+- **Folien mit Video unter Windows.** Der Wechsel zu einer Folie mit Video hält das Fenster nicht mehr etwa eine halbe Sekunde an.
+- **Beenden bei langsamer Grafik.** Auf einem Computer ohne Grafiktreiber antwortet Beenden sofort, auch wenn das Fenster eines Bildschirms noch eingerichtet wird.
+- **Handy-Vorschau bei langsamer Grafik.** Auf einem Computer ohne Grafiktreiber bleibt die Live-Vorschau auf den Handy-Seiten nicht mehr beim vorigen Bild stehen.
+- **`sp audio play` sagt, was passiert ist.** Kommt ein anderer Titel oder Stopp, während ein Titel noch geöffnet wird, sagt die Antwort das statt „Playing“.
+- **Präsentationen ohne Folien.** Eine ohne Folien gespeicherte Präsentation öffnet sich leer, statt bei jedem Start als nicht lesbar markiert zu werden.
+- **`sp remote` listet die verbundenen Seiten.** Jede mit der Fernsteuerung verbundene Seite steht mit der Nummer da, die `sp remote disconnect` braucht.
+
 ## 0.9.0-dev.35 — 13 December 2026 (development build)
 
 Das Hauptfenster hat ein neues Aussehen und eigene Schriften, unter der Vorschau gibt es Tasten für das laufende Video und NDI-Videoeingänge lassen sich in die Mediathek aufnehmen.

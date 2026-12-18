@@ -1,5 +1,5 @@
-use chrono::{Datelike, Local, Months, NaiveDate};
 use egui::{Align, Align2, Color32, Frame, Id, Key, Layout, Sense, Stroke, Ui, vec2};
+use jiff::civil::Date;
 
 use super::HomeState;
 use crate::{
@@ -19,8 +19,8 @@ enum Preset {
 }
 
 pub struct SongReportSheet {
-    today: NaiveDate,
-    first: NaiveDate,
+    today: Date,
+    first: Date,
     preset: Preset,
     from: String,
     to: String,
@@ -28,8 +28,8 @@ pub struct SongReportSheet {
 
 impl Default for SongReportSheet {
     fn default() -> Self {
-        let today = Local::now().date_naive();
-        let first = today.with_day(1).unwrap_or(today);
+        let today = crate::when::now().date();
+        let first = today.first_of_month();
         Self { today, first, preset: Preset::ThisMonth, from: first.to_string(), to: today.to_string() }
     }
 }
@@ -44,8 +44,8 @@ impl SongReportSheet {
     fn range(&self) -> Option<Range> {
         let (from, to) = match self.preset {
             Preset::ThisMonth => (self.first, self.today),
-            Preset::LastMonth => (self.first.checked_sub_months(Months::new(1))?, self.first.pred_opt()?),
-            Preset::ThreeMonths => (self.today.checked_sub_months(Months::new(3))?, self.today),
+            Preset::LastMonth => (crate::when::months_before(self.first, 1)?, self.first.yesterday().ok()?),
+            Preset::ThreeMonths => (crate::when::months_before(self.today, 3)?, self.today),
             Preset::Custom => (date(self.from.trim())?, date(self.to.trim())?),
         };
         Range::new(Some(from), Some(to))

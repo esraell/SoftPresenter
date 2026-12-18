@@ -72,6 +72,7 @@ those it left alone (`[testing]`).
 
 | Switch | What it does |
 |---|---|
+| `SOFTPRESENTER_UPDATE_TEST_KEYS="<release hex> <backup hex>"` (when building) | A test build trusts these two keys instead of the built-in ones, so the public updater can be tried end to end with throwaway keys (`scripts/release-manifest.sh` with a throwaway keychain and `--any-key`). Only a build whose `SOFTPRESENTER_RELEASE_VERSION` has `-updatetest.` in it may have them: any other doesn't build. Never for a release |
 | `SOFTPRESENTER_RELEASE_VERSION=<version>` (when building) | A pre-release made from the public source for GitHub's releases calls itself this (`0.9.0-dev.16`) in About, the log and Check for Updates, so it is told of newer pre-releases; nothing else changes (unlike a development build, it offers no song catalog) |
 | `SOFTPRESENTER_QUIET=1` | Windows open behind everything, no full screen, no NDI, no DeckLink card, and no camera or capture card of this computer is listed or opened (`SOFTPRESENTER_CAPTURE_ALLOW`); no anonymous reports are sent, and the one-time notice about them is not shown (the same in any copy with `SOFTPRESENTER_DATA`, or one that only saves a picture); Remote Control, if switched on, listens on 127.0.0.1 only and announces nothing; so does AirPlay, which then announces nothing; sound plays, timed and mixed as usual (NDI included), but the speakers get silence |
 | `SOFTPRESENTER_DATA=<folder>` | Keep the library, Bibles, settings and log in that folder instead of the owner's |
@@ -145,24 +146,28 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_LANGUAGE=<es\|ru\|uk\|de\|en>` | Stands in for the computer's language, so a test copy starts in that language (the app's own words, and the Bible view's reading language), unless the Language setting chose one; for captures and tests. Several separated by commas (`ru,uk,en`) stand in for the computer's preferred languages, its own first (the Bibles window lists Bibles in them first) |
 | `SOFTPRESENTER_REPORTS_TEST_URL=http://127.0.0.1:<port>` | A test copy sends its anonymous reports to a server on this computer (the reports Worker run locally), as a person's own copy sends them to the project's: the one-time notice is shown, the first report goes a minute later, then one every fifteen minutes and one at quit. Honoured only together with `SOFTPRESENTER_DATA`, and only for `http://127.0.0.1` or `http://localhost`; with any other address the copy sends nowhere. `sp reports`, `reports show`, `reports on|off` drive it without a pointer; `SOFTPRESENTER_SETUP=ready` opens the setup at its Ready step, where the Reports line is (`ready-reports` with What the reports send opened) and `SOFTPRESENTER_CAPTURE_PREFERENCES=reports-sent` Settings › About with it opened |
 | `SOFTPRESENTER_REQUEST_TEST_URL=http://127.0.0.1:<port>` | A test copy's Report a Problem or Ask for Something window (Settings' Report or Request…, About's row, Integrations' last card) sends to a server on this computer (the reports Worker run locally, `POST /v1/request`) instead of saying that a test copy sends nothing. Honoured only together with `SOFTPRESENTER_DATA`, and only for `http://127.0.0.1` or `http://localhost`; with any other address the copy sends nowhere |
-| `SOFTPRESENTER_UPDATES_SHOW=<state>` | In a test copy (with `SOFTPRESENTER_DATA`), Settings › About's Updates row is shown in that state, for pictures of states no check on this computer reaches: `never`, `checking`, `newest`, `found`, `check-failed`, `check-blocked`, and those of a build whose updater fetches versions: `downloading`, `ready`, `ready-live` (something on screen), `failed`, `blocked`, `refused`, `cancelled`. Nothing is asked of the network, and Cancel and Update and Restart do nothing |
+| `SOFTPRESENTER_UPDATES_SHOW=<state>` | In a test copy (with `SOFTPRESENTER_DATA`), Settings › About's Updates row is shown in that state, for pictures of states no check on this computer reaches: `never`, `checking`, `newest`, `found`, `check-failed`, `check-blocked`; a newer version offered as its page to a copy that can't update itself: `found-move` (a Mac copy in Downloads), `found-admin`, `found-package`, `found-package-off` (the Linux package with its updates turned off), `found-source`; the public updater's `public-downloading`, `public-ready`, `public-agreed`, `public-agreed-live` (something on screen), `public-refused`, `public-older`; and those of a development build's updater: `downloading`, `ready`, `ready-live` (something on screen), `failed`, `blocked`, `refused`, `cancelled`. Nothing is asked of the network, and Cancel, Update and Restart, Update When I Quit and Don't Update do nothing |
+| `SOFTPRESENTER_UPDATES_AGREE=1` | In a test copy, the public updater gives the yes Update When I Quit gives as soon as a version is downloaded and checked, so a test on a machine nobody sits at sees it go in at quit (with `SOFTPRESENTER_RELEASES_URL`, then `softpresenter ctl update check` and `softpresenter ctl menu Quit`). `=restart` presses Update and Restart instead: the copy quits by itself once the screens are clear, and the new version starts again with the same settings. `=restart-open` does the same, but on a Mac the new version is opened as a Mac app is (`open`, with the copy's settings passed along), the ending every other copy gets. Every check before it and at quit is the same: the keys built into the app, the size, the SHA-256 and the system's signature |
 | `SOFTPRESENTER_WEB_TEST_HOSTS=<name>=<address>[!],…` | In a test copy on Windows or Linux, the web boxes' proxy takes these names as standing for these addresses instead of asking the network (`outside.test=127.0.0.1!,rebind.test=127.0.0.1`), for the block's probe (`examples/web_probe.rs`): a name ending in `!` stands for a site on the internet although its address is on this computer; one without is a public-looking name for a local address, refused as any other. On Linux the probe's certificate is trusted for these names only. Names that are addresses or local names (`localhost`, `.local`) are left out |
 | `SOFTPRESENTER_WEB_TEST_CERTIFICATE=<file.pem>` | In a test copy on Linux, the web boxes trust this certificate for the names in `SOFTPRESENTER_WEB_TEST_HOSTS` only (the probe writes it into its data folder as `web-test-certificate.pem`) |
 | `SOFTPRESENTER_REGION=<DE>` | Stands in for the computer's region (a country's two-letter code), which decides whether anonymous reports start on or off (off in the EU, the EEA and the UK): a test copy then starts as a computer there does |
+| `SOFTPRESENTER_MOVE_OFFER=ask` (or `move`, `later`, `never`) | On a Mac, a test copy offers to move itself into the Applications folder as a person's copy does when it runs from anywhere else (`move_app.rs`); with `move`, `later` or `never` the offer is answered so (Move to Applications, Not Now, Don't Ask Again) a second after it first shows, for a test without a pointer. The log says each step (`[applications]`). Without it a test copy never offers |
+| `SOFTPRESENTER_APPLICATIONS=<folder>[\|<folder>]` | In a test copy, the first folder stands in for the Mac's Applications folder and the second (else `~/Applications`) for the account's own: where the offer moves the app to, and where a copy counts as installed. So a test never writes in `/Applications`, where the owner's own copy may be |
 | `SOFTPRESENTER_HIDE_NDI=1` | Behave as on a computer without NDI installed |
 | `SOFTPRESENTER_NDI_FOUND=<name>\|<name>…` | In a test copy, the NDI sources found on the network are these names, separated by `\|`, without looking for sources or opening receivers, so the choosers of a source offer them (set and empty: none are found) |
 | `SOFTPRESENTER_NDI_SDK_URL=http://127.0.0.1:<port>/<file>` | A test copy's Install NDI downloads a made-up NDI SDK for Linux from a server on this computer instead of NDI's, and installs the Linux way on any system, so the whole flow (download, licence, install, Check for Updates, Install Update, Remove) can be tried without NDI's server. Honoured only together with `SOFTPRESENTER_DATA`, and only for `http://127.0.0.1` or `http://localhost`; with any other address the switch is ignored |
+| `SOFTPRESENTER_NDI_FETCH_BY_ITSELF=1` | A test copy fetches and installs NDI by itself where a person's copy does (`ndi_download.rs`): on a Mac before macOS 13, from NDI's own server, as soon as an NDI screen or an NDI source on screen wants NDI and none is found. Without it a test copy never does. Honoured only together with `SOFTPRESENTER_DATA` |
 | `SOFTPRESENTER_NDI_DEMO=<state>` | Shows the Install NDI window over the home window in a made-up state, for a picture: `install`, `downloading`, `licence`, `licencelink` (the Mac's step), `installing`, `done`, `update-done`, `fail-network`, `fail-blocked`, `fail-disk`, `fail-file`, `fail-closed`. `SOFTPRESENTER_CAPTURE_PREFERENCES=ndi` opens NDI's page in Settings, and `ndi-<state>` that page in a state (those, and `none`, `installed`, `newer`, `updating`, `updatefail`, `updated`; and Windows with something on screen: `held`, `heldnewer`, `heldwindow`, `helddownloaded`). Nothing is downloaded or installed. Only with `SOFTPRESENTER_DATA` |
 | `SOFTPRESENTER_SLOW_PAGES=<ms>` | Each page of a PDF being made into slides takes that many milliseconds longer, to try a quit part way through (the pictures are drawn at the next start) or to see "Page N…" |
 | `SOFTPRESENTER_SLOW_WRITES=<ms>` | Each file the library's writer writes (a song, the playlists, the libraries, the media bin) takes that many milliseconds longer, as on a computer whose disk or virus scanner is slow (Windows Defender looks at every new file): to see that a big import never holds up the window or `sp`, and that quitting waits until every file is written. Only with `SOFTPRESENTER_DATA` set |
 | `SOFTPRESENTER_HIDE_PICTURE_APPS=1` | Behave as on a Mac where no app can open a presentation to draw it: a presentation to come in as pictures (any but a `.pptx`, or a `.pptx` chosen as pictures) is refused, and the notices say why |
 | `SOFTPRESENTER_VIDEO_COPY=1` | Videos the system plays reach the GPU as copies of their pixels, as on a computer where they can't go as the decoder's own memory (to compare the two ways) |
 | `SOFTPRESENTER_HELD_MS=30` | The log writes every pass of the screens' thread held that many milliseconds or more, with where its time went, in place of those held 100 ms or more (and the minute's line counts them). To find what holds a picture up for less: a 30 fps video loses one at 33 ms. Works in any copy |
-| `SOFTPRESENTER_VIDEO_HWACCEL=off` | On Linux, play HEVC videos with FFmpeg's software decoder even when DRM hardware decoding is available, and H.264 videos on a Room box's planes with it rather than the Raspberry Pi 4's own decoder. Works in any copy |
 | `SOFTPRESENTER_VIDEO_PLANES=nv12` | On a Room box whose display shows pictures in three planes (a Raspberry Pi 5), the videos FFmpeg decodes on the processor are read into the display's memory in two planes (NV12), converted and copied by FFmpeg, as before, instead of in the three planes they are decoded in (to compare the two ways, or go back with no new build). Works in any copy |
 | `SOFTPRESENTER_VIDEO_OPEN_SLOW=<ms>` | Every video FFmpeg plays takes that many milliseconds longer to open, before FFmpeg is asked what the video is, as on a computer where starting FFmpeg's programs is slow (a virus scanner reading them, a processor kept busy); on a Mac, so does reading the file of every video the system's player opens (an MP4 or MOV), as when macOS keeps it waiting on a question about the Documents folder nobody has answered: to see that the window, `sp` and the screens never wait for a video to open. `<ms>@<words>` holds back only a file whose name holds the words (a followed folder's new file that never starts, while the video before it plays). The log's `[video] opened …` line says how long was held back |
 | `SOFTPRESENTER_AUDIO_OPEN_SLOW=<ms>` | Every audio track takes that many milliseconds longer to open, on its own thread, as on a computer whose disk or virus scanner is slow: to see that the window and other commands go on while `audio play` (or `audio next`, `audio previous`) waits, as it always has, up to five seconds to say whether the track plays |
 | `SOFTPRESENTER_VIDEO_WAIT=<ms>` | The screens keep what they showed for at most that many milliseconds while a new video's first picture is still to come, instead of 10 seconds (`video_wait.rs`). The Mac's player and Linux DRM decoding get the same time before playback tries another decoder. At the limit the screens go on, the operator is told once, and a picture that comes later still goes on screen and takes the notice back |
+| `SOFTPRESENTER_VIDEO_HWACCEL=off` (or, in a test copy, `cuda`, `vaapi`, with a device after a colon: `cuda:0`, `vaapi:/dev/dri/renderD128`) | On Linux: `off`, in any copy, has FFmpeg decode every video on the processor, instead of with the computer's own decoder (DRM for HEVC where the kernel has one, as on a Raspberry Pi 5; on a Room box's planes, a Raspberry Pi 4's own H.264 decoder) or the decoder of the graphics that draw for the videos it pays for (NVIDIA's through CUDA, Intel's and AMD's through VA-API on their own render node; larger than 1080p, and AV1). In a test copy, a decoder named is asked for every video and still, whatever draws, on that device: to measure it against the processor, or, with a device that isn't there, to see a decoder that can't be set up fall back (the video plays on the processor, and later videos aren't asked for it again). The log's `[video]` line at start says what was chosen |
 | `SOFTPRESENTER_VIDEO_RGBA=1` | The video FFmpeg plays behind the words comes as RGBA pixels FFmpeg converts on the processor, as before, instead of as planes the GPU turns into colours (to compare the two ways, or go back with no new build) |
 | `SOFTPRESENTER_NDI_LOSE=<n>` or `<n>@<place>` | The next n NDI pictures somebody is watching for count as lost on their way back from the GPU (with a place, only that picture of each drawing: 1 is the first) |
 | `SOFTPRESENTER_NDI_NEVER_BACK=<n>` or `<n>:held` | Nothing is ever said of the next n NDI pictures copied back from the GPU for a source somebody is watching, though the copies are made: the answer is taken and dropped, as the graphics library does when a window's surface is set up while another thread hands the GPU work (with `:held`, kept for good and never given, to see the two-second limit). The pictures must still go out, and the ones after them; the log says each (`[output] Testing aid:`), and what became of it |
@@ -269,7 +274,17 @@ process, and nextest gives each test a process of its own). One test alone:
   `Win32_Networking_WinSock`) for the NDI network notice,
   reading the timer's resolution for the log (`NtQueryTimerResolution`), holding the timer finer and letting it go again (`timeBeginPeriod` and `timeEndPeriod`), in its `security` part, reading and setting who owns and may open the
   control socket's folder and finding the user the app runs as, and, in its `credentials` part,
-  reading, writing and removing the user's entries in Credential Manager, where keys are kept),
+  reading, writing and removing the user's entries in Credential Manager, where keys are kept,
+  and, for the updater, waiting for a process to end (`OpenProcess` and `WaitForSingleObject`),
+  setting the version and size the installer's entry in Installed apps shows (`RegOpenKeyExW`,
+  `RegSetValueExW` and `RegCloseKey`, in a key the installer made under the user's own part of
+  the registry), in its `trust` part checking a program's Authenticode signature with revocation
+  and reading its signer's name, key usages and chain (`WinVerifyTrust`,
+  `WTHelperProvDataFromStateData`, `WTHelperGetProvSignerFromChain`,
+  `WTHelperGetProvCertFromChain`, `CertGetNameStringW` and `CertGetEnhancedKeyUsage`) and a
+  program's version resource (`GetFileVersionInfoSizeW`, `GetFileVersionInfoW` and
+  `VerQueryValueW`), and making the updater load libraries from System32 only
+  (`SetDefaultDllDirectories`)),
   `sp-kms`'s `v4l2` module (a Raspberry Pi 4's own H.264 decoder, through V4L2: its ioctls, and
   mapping its buffers into the app; the owner agreed to that on 2026-12-16) and
   `sp-decklink`'s `ffi`
@@ -429,8 +444,137 @@ matter most:
   checks (up to 90 minutes), and stops if one is red. It then builds the Mac zip (universal,
   signed ad hoc), the Windows zip and the Linux .deb on GitHub's machines, and makes a draft
   pre-release for the tag with the three files and that CHANGELOG section as its notes.
+- **The Mac zip is signed with the Developer ID afterwards.** GitHub's build is signed ad hoc,
+  as no key is kept there. Before publishing, the maintainer runs
+  `scripts/macos-sign-notarize.sh` on the draft's Mac zip, on the Mac that holds the Developer
+  ID: it signs the app again from the inside out (hardened runtime, secure timestamp,
+  `packaging/macos/SoftPresenter.entitlements`), has Apple notarize it, staples the ticket,
+  zips it in the same layout and checks it as macOS checks a download; that zip replaces the
+  draft's. A new entitlement is added only when something stops working without it, with the
+  reason beside it in that file.
+- **Then it goes in a disk image.** `scripts/macos-dmg.sh` on that notarized zip, on the same
+  Mac, makes the `.dmg` people download: the app as it is (never signed again, and refused unless
+  `codesign -R` finds it signed by the team Y6KYLALRVK and notarized) and a shortcut
+  to the Applications folder, in a compressed HFS+ image macOS 11 opens, made with macOS's own
+  `hdiutil`. Its window's picture and layout are committed files (`packaging/macos/dmg`); when a
+  number moves, `make-ds-store.py` there writes the layout (`DS_Store`) again, and its first lines
+  say how. Making an image never scripts the Finder. The image is signed with the Developer ID, notarized and stapled, then checked as a
+  download is: marked as from the internet, `spctl -a -t open --context
+  context:primary-signature` on the image, and, opened, `spctl -a -t exec` on the app inside.
+  The zip stays beside it: the updater installs the zip. Both scripts read the identity and the
+  notary key through `scripts/macos-developer-id.sh`, call the system's tools by full path, and
+  refuse to run under `sh -x`, which would print the notary key's settings.
+- **Signed, then the manifest.** Before it is published, the draft's Mac zip is replaced by one
+  signed with the Developer ID and notarized, its ticket stapled (`scripts/macos-sign-notarize.sh`),
+  and its Windows zip by one whose programs are Authenticode-signed (`scripts/windows-sign.sh`;
+  FFmpeg's two programs stay unsigned, since the app pins their SHA-256s, unless they are a new
+  FFmpeg, signed with `--include-pinned`). The updater checks every program and library in the
+  Windows zip before it goes in: SoftPresenter.exe and any other program or library must carry
+  SoftPresenter's own signature (pinned to the Artifact Signing identity's own key usage and
+  Microsoft's ID Verified root, `OURS` in `crates/sp-app/src/updates/install.rs`),
+  WebView2Loader.dll Microsoft's, ffmpeg.exe and ffprobe.exe the running app's FFmpeg SHA-256s or
+  SoftPresenter's signature, and any other kind of file Windows runs is refused. Both systems'
+  new copies must say the release's version (Info.plist's CFBundleShortVersionString, which
+  `scripts/macos-app.sh` writes; the Windows program's version resource, which
+  `crates/sp-app/build.rs` writes), so build them with `SOFTPRESENTER_RELEASE_VERSION` set to
+  the tag's version. Then `scripts/release-manifest.sh v0.9.1 --files DIR` is run on the owner's
+  Mac, DIR holding the release's files as signed there. It writes each one's name, size and
+  SHA-256 from DIR (never from what GitHub serves) with the version, downloads the draft's files
+  and stops unless they are DIR's byte for byte (none more, none fewer), and only then reads the
+  release key, signs (Ed25519), checks the signature, and attaches the manifest to the draft as
+  `softpresenter-update.txt` (it refuses to replace one already there without `--replace`).
+  The release key is in the owner's login Keychain and nowhere else (a generic password, service
+  `softpresenter-release-signing`, account `release`, holding the key's PEM in base64): the
+  script reads it once with `security find-generic-password`, so macOS asks the owner each run
+  (answer Allow, not Always Allow), and decodes it into a pipe to OpenSSL, never onto the disk.
+  `--keygen` makes a release key straight into the Keychain, and `--to-keychain FILE` puts a key
+  file there (delete the file once a signing run has worked); both hand the secret to `security`
+  on its standard input, never on a command line. Copies of the app fetch a newer version
+  themselves only from a release with this file, signed by a key built into the app (the release
+  key, `RELEASE_KEY` in `crates/sp-app/src/updates/manifest.rs`, which the script insists on,
+  or the backup key, `BACKUP_KEY`), and only files whose SHA-256 it lists, so a file changed
+  after the manifest (signed again, say) is refused: make the manifest last. A release without
+  one is offered as its download page, as before.
+- **The backup key** (`~/.config/softpresenter/release-signing-backup/`, kept offline once
+  copied there) signs no release routinely. If the release key is lost or stolen: take it out of
+  the Keychain, `--keygen` a new one, then `--new-release-key N` (N one more than
+  `RELEASE_KEY_NUMBER`): the backup key signs a record naming the new key, written to
+  `packaging/release-key-record.txt`. Commit that, put the new key and N in `RELEASE_KEY` and
+  `RELEASE_KEY_NUMBER`, and release as usual: every manifest from then on carries the record,
+  and a copy that meets it (even one that missed releases) checks it against the backup key,
+  keeps it in its data folder (`release-key.txt`) and trusts the new key from then on, never the
+  old one; a record with a lower number, or not signed by the backup key, refuses the manifest.
+  `--with-backup` signs a manifest with the backup key instead, should the release key be out of
+  reach. To try any of it: `--files DIR --no-upload --out FILE` makes a manifest from a local
+  copy without asking GitHub, `SOFTPRESENTER_RELEASE_KEYCHAIN` names a throwaway keychain file (made with `security
+  create-keychain` and a known password, deleted after; the script's items there let `security`
+  read them without asking, so the owner sees no prompt), `SOFTPRESENTER_RELEASE_SIGNING_BACKUP_DIR`
+  a throwaway backup key, `SOFTPRESENTER_RELEASE_KEY_RECORD` another record, and `--any-key`
+  takes keys that aren't the app's. Never try it with the real keys.
 - **A person publishes it,** by hand on the Releases page, after reading and editing the notes
   and trying the downloads. The workflow never publishes, and leaves alone a release already
   made for the tag.
 - **Past red checks** only by running the workflow by hand (Actions › Release › Run workflow)
   with a written reason, which goes into the draft's notes.
+- **The Windows zip is signed before it is published.** GitHub's build is unsigned, as no key
+  is kept there. On a computer that holds the Artifact Signing account's sign-in
+  (`~/.config/softpresenter/windows-signing/azure.env`, never in the repository), the
+  maintainer runs `scripts/windows-sign.sh` on the draft's Windows zip. It signs and timestamps
+  every program and library in the zip that has no signature yet, through Microsoft Artifact
+  Signing, zips it again in the same layout, reads each signature back, and leaves
+  `SoftPresenter-<version>-windows-signed.zip` beside it. Copy that to the original file name in
+  another folder, then `gh release upload v<version> <that folder>/SoftPresenter-<version>-windows.zip --clobber`.
+  `ffmpeg.exe` and `ffprobe.exe` stay unsigned, because the app checks their SHA-256s
+  (`crates/sp-app/src/ffmpeg_fetch.rs`) and a signature would change them. Signed copies need
+  a new FFmpeg release, signed with `--include-pinned`, and its new SHA-256s in the code.
+- **The Windows installer is built from the signed zip.** `scripts/windows-installer.sh` (NSIS 3.08
+  or newer, `brew install makensis`) turns the zip into `NAME-setup.exe`, from
+  `packaging/windows/SoftPresenter.nsi`. It installs for one user, with no administrator, in
+  `%LOCALAPPDATA%\Programs\SoftPresenter`, a folder the app's updater can write to. Songs and
+  settings stay in `%APPDATA%\SoftPresenter`, which the uninstaller deletes only when its box is
+  ticked. To sign the uninstaller too, build it first with `--uninstaller-only`, sign it with
+  `scripts/windows-sign.sh`, and pass the signed copy with `--uninstaller`; then sign the setup
+  program the same way. The four steps are at the top of the script. The installer carries
+  Microsoft's WebView2 bootstrapper, pinned by size and SHA-256 in the script, and runs it only
+  where the WebView2 runtime is missing. Folders are deleted with the script's `RemoveTree`, never
+  NSIS's `RMDir /r`, which goes through a junction and deletes what it points at.
+- **Linux updates come through SoftPresenter's apt repository.** It is the R2 bucket
+  `softpresenter-apt`, served at the address in `scripts/linux-deb-apt.sh` (`apt.softpresenter.com`,
+  the bucket's custom domain). A cache rule on that hostname caches each file for as long as its
+  Cache-Control says and never caches a 404; `upload` sets each file's headers. The package adds
+  the repository's source as it installs, so a computer that installed one .deb gets every later
+  version with the system's own updates. The repository is signed on the Mac that holds the key
+  (the secret half of `packaging/linux/softpresenter.gpg`), never on GitHub's machines. The key
+  has a passphrase, kept in the login keychain as the password of the item with service
+  `softpresenter-apt-signing` and account `apt`. The item trusts no program, so each signing asks
+  the key's owner to let `security` read it, and `apt-repo.sh` passes it to gpg through a pipe.
+  To add it: `security add-generic-password -s softpresenter-apt-signing -a apt -T "" -w`
+  (with `-w` last, `security` asks for the passphrase). A fork or test names its own key
+  folder with `SOFTPRESENTER_APT_GNUPGHOME`, and its own item with
+  `SOFTPRESENTER_APT_KEYCHAIN_SERVICE` (empty for a key with no passphrase) and
+  `SOFTPRESENTER_APT_KEYCHAIN` (a keychain file). It takes
+  only .debs downloaded from the published release, so the key signs what GitHub built from the
+  tag. For each release, with a folder `REPO` kept from one release to the next:
+
+  ```sh
+  gh release download v0.9.0-dev.38 -R esraell/SoftPresenter -p '*.deb'
+  scripts/apt-repo.sh build REPO softpresenter_0.9.0.dev.38_amd64.deb   # adds, indexes, signs, checks
+  CLOUDFLARE_ACCOUNT_ID=<the account with softpresenter.com> scripts/apt-repo.sh upload REPO
+  ```
+
+  `build` takes only `softpresenter_<version>_<amd64|arm64>.deb` whose package says the same
+  name, version and architecture (GitHub's `.` for the version's `~` is taken), checks every .deb
+  before adding any, and won't replace a version already in the repository. `upload` sends the
+  packages and the indexes by their hashes first; before anything changes in place it asks the
+  address for every file the new `InRelease` names and stops if one isn't there at its size (run
+  `upload` again: it sends those again). `InRelease` goes last, then it checks the live repository
+  against `REPO`, every package by its SHA-256; `scripts/apt-repo.sh live REPO` checks it again
+  later. Never run `apt-repo.sh` with shell tracing (`sh -x`): it refuses, as tracing would print
+  the passphrase. Building the .deb doesn't need the
+  repository; publishing a release does. Before the first release whose .deb adds the source,
+  the repository must be live, even with no packages yet (`build REPO` with no .debs, then
+  `upload`), and `scripts/apt-repo.sh live REPO` must pass: a source that leads nowhere makes
+  every apt update fail on the computers that installed the .deb. `Release` has no `Valid-Until`.
+  apt 2.6, 3.0 and 3.2 quietly keep the newer state they have when served an older signed one.
+  But a computer with no lists yet takes any signed state, however old, and one that is served
+  the same state forever is never told it is stale.

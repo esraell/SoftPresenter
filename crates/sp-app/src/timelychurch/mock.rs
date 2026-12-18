@@ -69,7 +69,7 @@ pub struct Demo {
     /// Every request refused for now (403) with this body, the token still taken.
     pub refuse: Option<String>,
     /// The day the services are dated from.
-    pub today: chrono::NaiveDate,
+    pub today: jiff::civil::Date,
     /// The Worship API switched off for the church: every request under it is a 404.
     pub off: bool,
     /// The list's `max-age`, when a test sets it; else as TimelyChurch's (30 s or 300 s).
@@ -120,7 +120,7 @@ impl MockChurch {
             wait_secs: 1,
             wait_in_body_only: false,
             refuse: None,
-            today: chrono::Local::now().date_naive(),
+            today: crate::when::now().date(),
             off: false,
             max_age: None,
             slow_ms: 0,
@@ -440,7 +440,7 @@ fn a_song_use(used: &serde_json::Value) -> Result<(), &'static str> {
     if !used["arrangement_id"].is_null() && !id(&used["arrangement_id"]) {
         return Err("arrangement_id is a whole number, or null.");
     }
-    if used["used_at"].as_str().is_none_or(|at| chrono::DateTime::parse_from_rfc3339(at).is_err()) {
+    if used["used_at"].as_str().is_none_or(|at| crate::when::read_rfc3339(at).is_none()) {
         return Err("used_at is a date and time.");
     }
     let service = used["service_id"].as_str();
@@ -461,8 +461,8 @@ fn a_song_use(used: &serde_json::Value) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn day(today: chrono::NaiveDate, after: i64) -> String {
-    (today + chrono::Duration::days(after)).format("%Y-%m-%d").to_string()
+fn day(today: jiff::civil::Date, after: i64) -> String {
+    crate::when::days_after(today, after).strftime("%Y-%m-%d").to_string()
 }
 
 /// An item as TimelyChurch sends it: every field, `null` where it has none.
@@ -485,7 +485,7 @@ fn song_item(order: u32, id: u64, title: &str, key: &str, spot: &str, version: u
 }
 
 /// The demo church's services, in the version it is at.
-fn services(version: u32, today: chrono::NaiveDate) -> serde_json::Value {
+fn services(version: u32, today: jiff::civil::Date) -> serde_json::Value {
     let changed = version >= 1;
     let mut list = vec![serde_json::json!({
         "id": "setlist-501", "type": "setlist", "name": "Sunday Morning (Demo)", "date": day(today, 0),

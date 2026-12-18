@@ -4,7 +4,9 @@
 //! once. The pictures are paced here, by a clock that the sound starts, so they keep in step;
 //! pausing simply stops reading, and FFmpeg waits on its full pipe. Only a seek starts FFmpeg
 //! again. Where the codec allows, FFmpeg decodes on the graphics chip: the Mac's video hardware,
-//! Direct3D 11's video decoder on Windows, or DRM for HEVC on supported Linux systems.
+//! Direct3D 11's video decoder on Windows (see [`HARDWARE`]); on Linux, DRM for HEVC on supported
+//! systems (a Raspberry Pi 5), or else the decoder of the graphics that draw, for the videos it
+//! pays for (see [`linux_decoder`]).
 //!
 //! Videos lent to the GPU come as 4:2:0 planes where the video allows (see [`colours_of`]).
 //! The GPU turns them into colours. FFmpeg gives NV12 when asked to decode on the graphics
@@ -25,6 +27,9 @@ use crate::behind::{Behind, Light, Verdict};
 use crate::room::Room;
 use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 
+mod linux_decoder;
+pub use linux_decoder::{DrawingGpu, set_drawing_gpu};
+
 /// The largest picture asked of FFmpeg: the screens are 1080p.
 pub(crate) const MAX_W: u32 = 1920;
 pub(crate) const MAX_H: u32 = 1080;
@@ -40,11 +45,15 @@ const SOUND_AHEAD: Duration = Duration::from_millis(500);
 /// outside the desktop session, as for a program started by a service). FFmpeg decodes with
 /// its own decoder where the chip has none for the codec, but stops if the decoder can't be set
 /// up at all (no graphics driver, say): a still that gets nothing that way, or a run that stops
-/// with an error before its first picture, is asked for again without it.
+/// with an error before its first picture, is asked for again without it. On Linux, the
+/// decoder of the graphics that draw ([`MACHINE`]), chosen once FFmpeg has said what the video
+/// is.
 const HARDWARE: Option<&str> = if cfg!(target_os = "macos") {
     Some("videotoolbox")
 } else if cfg!(windows) {
     Some("d3d11va")
+} else if cfg!(target_os = "linux") {
+    Some(MACHINE)
 } else {
     None
 };
@@ -134,6 +143,11 @@ fn chip_decoder(
 fn drm_retry_needed(first: &OnceLock<bool>, exited: bool, waited: Duration, limit: Duration) -> bool {
     first.get().is_none() && (exited || waited >= limit) && first.set(false).is_ok()
 }
+
+/// Asked for in place of a decoder's name: the decoder of the graphics that draw, for a video of
+/// a kind it pays to decode there (see [`linux_decoder::for_video`]), or none. Never handed to
+/// FFmpeg: [`decoder_for`] makes it a decoder's name or nothing.
+const MACHINE: &str = "the drawing graphics' own";
 
 /// Where an FFmpeg program is: in the app, then where Homebrew and others put it. An app opened
 /// from the Finder isn't given the shell's search path, so the places are named in full.
@@ -276,10 +290,12 @@ impl Info {
     /// coder's padding ([`SOUND_PADDING`]). FFmpeg's own looping (`-stream_loop`) then takes
     /// the sound round later than the pictures, a little later every time round (its two
     /// programs each go round at their own stream's end), so a looping video starts each pass
-    /// again instead, its sound cut to its pictures' length. Sound shorter than the pictures
-    /// is common, and stays as it was; so does sound twice as long as the pictures or more
-    /// (pictures that go round under a song, which cutting would never let be heard whole),
-    /// and pictures shorter than [`SHORTEST_PASS`].
+    /// again instead, its sound cut to its pictures' length. Sound shorter than the pictures,
+    /// or longer by less than that, goes round in step with them pass by pass while FFmpeg
+    /// takes the pictures round (see [`Info::sound_goes_round_with_pictures`]); sound twice as
+    /// long as the pictures or more (pictures that go round under a song, which cutting would
+    /// never let be heard whole) goes round by itself, and pictures shorter than
+    /// [`SHORTEST_PASS`] are never started afresh for each pass.
     fn sound_outlasts_pictures(&self) -> bool {
         match (self.sound_length, self.pictures) {
             (Some(sound), Some(pictures)) if self.sound => {
@@ -312,6 +328,24 @@ impl Info {
     /// the start.
     fn loops_itself_from(&self, from: f64) -> bool {
         from <= 0.0 && !self.sound_outlasts_pictures()
+    }
+
+    /// Whether a looping video that FFmpeg takes round by itself has its sound taken round
+    /// with its pictures, pass by pass (see [`Sound::read_passes`]): its sound within twice and
+    /// half its pictures' length (longer, it is a song under pictures that go round, and goes
+    /// round by itself as before; shorter, a sound under them), and passes no shorter than
+    /// [`SHORTEST_PASS`]. FFmpeg's own looping takes the sound round at the sound's own end, and
+    /// a sound pass and a picture pass are rarely the same length: at 29.97 pictures a second a
+    /// 10 s video's pictures last 10.01 s, and its sound 10.00 s, so the sound came 10 ms earlier
+    /// against its pictures every time round (FFmpeg 9.0.2; 6 s in 10 minutes of a 10 s loop
+    /// is 0.6 s).
+    fn sound_goes_round_with_pictures(&self) -> bool {
+        match (self.sound_length, self.pictures) {
+            (Some(sound), Some(pictures)) if self.sound => {
+                pictures >= SHORTEST_PASS && sound < 2.0 * pictures && 2.0 * sound > pictures
+            }
+            _ => false,
+        }
     }
 
     /// How much of its sound a run from `from` seconds decodes at most, `limit` being what its
@@ -379,7 +413,8 @@ impl Codec {
     }
 
     /// Whether FFmpeg 9.0.2 can decode it on the graphics chip through `decoder` (its
-    /// `libavcodec/hwaccels.h`); `None` for a decoder not named there.
+    /// `libavcodec/hwaccels.h`, as `scripts/build-ffmpeg.sh` builds it for each system); `None`
+    /// for a decoder not named there.
     fn on_chip(self, decoder: &str) -> Option<bool> {
         match decoder {
             "d3d11va" => Some(matches!(
@@ -398,6 +433,32 @@ impl Codec {
                     | Codec::H263
                     | Codec::ProRes
                     | Codec::ProResRaw
+            )),
+            // NVIDIA's decoder (NVDEC) and VA-API, as our Linux build has them (VP8, MJPEG and
+            // VVC, which they also take, are among the rest here).
+            "cuda" => Some(matches!(
+                self,
+                Codec::H264
+                    | Codec::Hevc
+                    | Codec::Vp9
+                    | Codec::Av1
+                    | Codec::Mpeg1
+                    | Codec::Mpeg2
+                    | Codec::Mpeg4
+                    | Codec::Vc1
+                    | Codec::Wmv3
+            )),
+            "vaapi" => Some(matches!(
+                self,
+                Codec::H264
+                    | Codec::Hevc
+                    | Codec::Vp9
+                    | Codec::Av1
+                    | Codec::Mpeg2
+                    | Codec::Mpeg4
+                    | Codec::H263
+                    | Codec::Vc1
+                    | Codec::Wmv3
             )),
             _ => None,
         }
@@ -435,15 +496,19 @@ struct DecoderKind {
 
 impl DecoderKind {
     fn of(decoder: &'static str, info: &Info) -> DecoderKind {
+        DecoderKind { decoder, codec: info.codec, size: DecoderKind::size_of(info) }
+    }
+
+    /// A video's size, as chips' decoders differ on it: 0 up to 1080p, 1 up to 4K, 2 larger.
+    fn size_of(info: &Info) -> u8 {
         let pixels = u64::from(info.width) * u64::from(info.height);
-        let size = if pixels <= 1920 * 1088 {
+        if pixels <= 1920 * 1088 {
             0
         } else if pixels <= 4096 * 2304 {
             1
         } else {
             2
-        };
-        DecoderKind { decoder, codec: info.codec, size }
+        }
     }
 
     /// Its size, for the log.
@@ -609,13 +674,208 @@ fn remember_light(memory: &Mutex<Learned>, kind: LightKind, light: Light) {
     }
 }
 
-/// The graphics chip's decoder to ask FFmpeg for a video of this kind: `hardware`, unless it
-/// repeatedly failed on playback of the same kind before; then `None`, with the kind.
-fn decoder_for(hardware: Option<&'static str>, info: &Info) -> (Option<&'static str>, Option<DecoderKind>) {
-    match hardware.map(|decoder| DecoderKind::of(decoder, info)) {
-        Some(kind) if decoder_failed_before(&DECODER_FAILED, kind) => (None, Some(kind)),
-        _ => (hardware, None),
+/// What is remembered of Linux's chip decoders that FFmpeg could make no device for (see
+/// [`DEVICE_FAILED`]).
+struct DeviceFailures {
+    /// Decoders whose device isn't there: not asked for again while the app runs.
+    missing: Vec<&'static str>,
+    /// Decoders whose device couldn't be made for a reason that can pass, with how many times in
+    /// a row (a video that got its device since starts the count again).
+    in_a_row: Vec<(&'static str, u32)>,
+}
+
+impl DeviceFailures {
+    const fn new() -> Self {
+        Self { missing: Vec::new(), in_a_row: Vec::new() }
     }
+}
+
+/// Linux's chip decoders FFmpeg could make no device for (it said so, and stopped before any
+/// picture). One whose device isn't there (no driver, no render node, no right to open one; see
+/// [`NoDevice::Missing`]) isn't asked for again while the app runs: later videos, of any kind,
+/// are decoded on the processor at once, as no later video changes that. One whose device
+/// couldn't be made this time ([`NoDevice::ForNow`]: NVIDIA's memory taken by other videos or
+/// programs, or a reason not known) is asked for again by the next video, and is given up only
+/// after [`DEVICE_TRIES`] such failures in a row. Other systems' decoders are remembered by kind
+/// only, after two failures ([`DECODER_FAILED`]).
+static DEVICE_FAILED: Mutex<DeviceFailures> = Mutex::new(DeviceFailures::new());
+
+/// How many failures in a row to make a device for a reason that can pass give a decoder up for
+/// the rest of the run (see [`DEVICE_FAILED`]): a reason read wrongly then costs three videos a
+/// restart each, not every video.
+const DEVICE_TRIES: u32 = 3;
+
+/// Whether `decoder`'s device was given up on this computer (see [`DEVICE_FAILED`]).
+fn device_failed_before(memory: &Mutex<DeviceFailures>, decoder: &str) -> bool {
+    memory.lock().unwrap_or_else(PoisonError::into_inner).missing.contains(&decoder)
+}
+
+/// Remembers that FFmpeg could make no device for `decoder`, if it is one of Linux's, and why.
+/// Says whether the decoder is now given up for the rest of the run.
+fn remember_device_failed(memory: &Mutex<DeviceFailures>, decoder: &'static str, why: NoDevice) -> bool {
+    let mut failed = memory.lock().unwrap_or_else(PoisonError::into_inner);
+    if !linux_decoder::DECODERS.contains(&decoder) {
+        return false;
+    }
+    let given_up = match why {
+        NoDevice::Missing => true,
+        NoDevice::ForNow => {
+            let tries = match failed.in_a_row.iter_mut().find(|(failed, _)| *failed == decoder) {
+                Some((_, tries)) => {
+                    *tries += 1;
+                    *tries
+                }
+                None => {
+                    failed.in_a_row.push((decoder, 1));
+                    1
+                }
+            };
+            tries >= DEVICE_TRIES
+        }
+    };
+    if given_up && !failed.missing.contains(&decoder) {
+        failed.missing.push(decoder);
+    }
+    given_up
+}
+
+/// Remembers that a video got `decoder`'s device: failures that can pass count from none again.
+fn remember_device_worked(memory: &Mutex<DeviceFailures>, decoder: &str) {
+    memory.lock().unwrap_or_else(PoisonError::into_inner).in_a_row.retain(|(failed, _)| *failed != decoder);
+}
+
+/// Why FFmpeg could make no device for the chip's decoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoDevice {
+    /// The device isn't there: no driver, no render node, no right to open it.
+    Missing,
+    /// It couldn't be made this time, for a reason that can pass (NVIDIA's memory full, as when
+    /// another 4K video or another program holds it) or one not known.
+    ForNow,
+}
+
+/// What FFmpeg says (at `-loglevel error`, the line before "Device creation failed") when a
+/// chip's device isn't there: VA-API's render node missing or not to be opened, or no driver for
+/// it; NVIDIA's driver library missing; CUDA's errors for no device, a driver that doesn't
+/// match, or a chip it can't use. The `CUDA_ERROR_` names are followed by a colon in FFmpeg's
+/// line ("… failed -> CUDA_ERROR_INVALID_DEVICE: invalid device ordinal"). Out of memory
+/// (`CUDA_ERROR_OUT_OF_MEMORY`) isn't here: it passes once the memory is given back.
+const MISSING_WORDS: [&str; 11] = [
+    "No VA display found",
+    "Failed to initialise VAAPI connection",
+    "Cannot load libcuda",
+    "Could not dynamically load CUDA",
+    "CUDA_ERROR_NO_DEVICE:",
+    "CUDA_ERROR_INVALID_DEVICE:",
+    "CUDA_ERROR_INSUFFICIENT_DRIVER:",
+    "CUDA_ERROR_SYSTEM_DRIVER_MISMATCH:",
+    "CUDA_ERROR_COMPAT_NOT_SUPPORTED_ON_DEVICE:",
+    "CUDA_ERROR_NOT_SUPPORTED:",
+    "CUDA_ERROR_DEVICE_NOT_LICENSED:",
+];
+
+/// The codes "Device creation failed: N." gives (FFmpeg's `AVERROR` of Linux's error numbers)
+/// that say the device isn't there: EPERM (NVIDIA's driver library couldn't be loaded), ENOENT,
+/// EIO (VA-API's driver couldn't start), ENXIO, EACCES, ENODEV, EINVAL (no VA-API display for
+/// the render node asked), ENOSYS. FFmpeg's "external library" error (-542398533) is CUDA's for
+/// any failure, out of memory too, so it says nothing by itself.
+const MISSING_CODES: [i64; 8] = [-1, -2, -5, -6, -13, -19, -22, -38];
+
+/// FFmpeg's code for running out of memory (`AVERROR(ENOMEM)` on Linux).
+const OUT_OF_MEMORY: i64 = -12;
+
+/// What FFmpeg's pictures program said of the chip's device, line by line (see
+/// [`DeviceWords::read`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DeviceWords {
+    /// It could make no device for the chip's decoder (fftools' `hw_device_init_from_string`
+    /// and `hw_device_setup_for_decode`): "Device creation failed: -22.", "No device available
+    /// for decoder: device type vaapi needed for codec h264."
+    failed: bool,
+    /// The code "Device creation failed" gave.
+    code: Option<i64>,
+    /// A line said the device isn't there ([`MISSING_WORDS`]).
+    missing: bool,
+}
+
+impl DeviceWords {
+    /// Takes in one line FFmpeg wrote.
+    fn read(&mut self, line: &str) {
+        if let Some((_, code)) = line.split_once("Device creation failed:") {
+            self.failed = true;
+            self.code = self.code.or_else(|| code.trim().trim_end_matches('.').parse().ok());
+        }
+        if line.contains("No device available for decoder") {
+            self.failed = true;
+        }
+        if MISSING_WORDS.iter().any(|words| line.contains(words)) {
+            self.missing = true;
+        }
+    }
+
+    /// Why `decoder` got no device, from what was said; `None` if FFmpeg didn't say it got none.
+    /// VA-API's device is made from its render node alone, so only running out of memory passes
+    /// there; CUDA's, only what says the device isn't there is taken as missing.
+    fn no_device(self, decoder: &str) -> Option<NoDevice> {
+        let missing = self.missing
+            || self.code.is_some_and(|code| MISSING_CODES.contains(&code))
+            || (decoder == "vaapi" && self.code != Some(OUT_OF_MEMORY));
+        self.failed.then_some(if missing { NoDevice::Missing } else { NoDevice::ForNow })
+    }
+}
+
+/// Why the chip's decoder isn't asked for a video it otherwise would be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    /// It failed on videos of this kind before ([`DECODER_FAILED`]).
+    Kind(DecoderKind),
+    /// It couldn't be set up on this computer ([`DEVICE_FAILED`]).
+    Device(&'static str),
+}
+
+/// The graphics chip's decoder to ask FFmpeg for a video of this kind (for a still, or for
+/// playing): `hardware` ([`MACHINE`] made the drawing graphics' own, where it pays), unless it
+/// couldn't be set up on this computer before, or repeatedly failed on playback of the same kind
+/// before; then `None`, with why.
+fn decoder_for(hardware: Option<&'static str>, info: &Info, still: bool) -> (Option<&'static str>, Option<Refused>) {
+    decoder_for_in(hardware, info, still, (&DEVICE_FAILED, &DECODER_FAILED))
+}
+
+/// [`decoder_for`], with what is remembered of decoders' failures given (the app's own, or a
+/// test's).
+fn decoder_for_in(
+    hardware: Option<&'static str>,
+    info: &Info,
+    still: bool,
+    (devices, kinds): (&Mutex<DeviceFailures>, &DecoderFailures),
+) -> (Option<&'static str>, Option<Refused>) {
+    let hardware = match hardware {
+        Some(MACHINE) => linux_decoder::for_video(info.codec, DecoderKind::size_of(info), still),
+        other => other,
+    };
+    let Some(decoder) = hardware else { return (None, None) };
+    if device_failed_before(devices, decoder) {
+        return (None, Some(Refused::Device(decoder)));
+    }
+    let kind = DecoderKind::of(decoder, info);
+    if decoder_failed_before(kinds, kind) {
+        return (None, Some(Refused::Kind(kind)));
+    }
+    (Some(decoder), None)
+}
+
+/// FFmpeg's arguments for decoding with `decoder` on the graphics chip: `-hwaccel`, and the
+/// device to open it on where one was chosen (VA-API's render node, on Linux).
+fn hwaccel_args(decoder: &str) -> Vec<String> {
+    hwaccel_args_on(decoder, linux_decoder::device_for(decoder))
+}
+
+fn hwaccel_args_on(decoder: &str, device: Option<&str>) -> Vec<String> {
+    let mut args = vec!["-hwaccel".to_owned(), decoder.to_owned()];
+    if let Some(device) = device {
+        args.extend(["-hwaccel_device".to_owned(), device.to_owned()]);
+    }
+    args
 }
 
 /// How a video's pictures stand for colours, when they can go to the GPU as their own planes:
@@ -771,6 +1031,14 @@ fn fell_back_to_processor(previous: &str, line: &str) -> Option<String> {
         (Some(before), why) if Some(before) == who && !why.is_empty() => Some(format!("{}; {}", cut(why), cut(said))),
         _ => Some(cut(said)),
     }
+}
+
+/// Linux's chip decoder a run asked for (`hardware`) that FFmpeg went on without, and why
+/// (`fallback`, see [`fell_back_to_processor`]): the runs after ask for none (see
+/// `Direct::leave_declined_chip`). Other systems' decoders are kept.
+fn declined_chip(hardware: Option<&'static str>, fallback: Option<String>) -> Option<(&'static str, String)> {
+    let decoder = hardware.filter(|decoder| linux_decoder::DECODERS.contains(decoder))?;
+    fallback.map(|why| (decoder, why))
 }
 
 /// What the log says of how a video was decoded, a moment after its first picture came with the
@@ -1059,15 +1327,19 @@ fn answer_words(how: Answer) -> &'static str {
     }
 }
 
-/// The arguments every FFmpeg program for a file starts with: errors only, where to start,
-/// whether FFmpeg goes round and round by itself (`goes_round`; a video's run does only from
-/// its very start, see [`Info::loops_itself_from`]), and the file.
-fn input(command: &mut Command, path: &Path, from: f64, goes_round: bool) {
+/// The arguments every FFmpeg program for a file starts with: errors only, where to start
+/// (`None`: no `-ss` at all, from the file's very start), whether FFmpeg goes round and round
+/// by itself (`goes_round`; a video's run does only from its very start, see
+/// [`Info::loops_itself_from`]), and the file.
+fn input(command: &mut Command, path: &Path, from: Option<f64>, goes_round: bool) {
     command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
     if goes_round {
         command.args(["-stream_loop", "-1"]);
     }
-    command.args(["-ss", &format!("{from:.3}"), "-i"]).arg(path).stdin(Stdio::null());
+    if let Some(from) = from {
+        command.args(["-ss", &format!("{from:.3}")]);
+    }
+    command.arg("-i").arg(path).stdin(Stdio::null());
 }
 
 fn picture_input(
@@ -1080,16 +1352,18 @@ fn picture_input(
 ) -> Command {
     let mut pictures = quiet(ffmpeg);
     if let Some(decoder) = hardware {
-        pictures.args(["-hwaccel", decoder]);
+        pictures.args(hwaccel_args(decoder));
     }
     pictures.args(light.arguments());
     // Up to 1080p, two decoding threads keep up and hold far less memory than FFmpeg's own
-    // choice (a 1080p VP9 video: about 190 MB, against about 270 MB). Larger videos need
-    // FFmpeg's choice to keep up.
-    if height <= 1080 {
-        pictures.args(["-threads", "2"]);
+    // choice (a 1080p VP9 video: about 190 MB, against about 270 MB). Larger, on Linux, a few,
+    // more for a run that jumps in part way (see [`threads_above_1080`]); elsewhere FFmpeg's
+    // choice, which larger videos need to keep up.
+    let threads = if height <= MAX_H { Some(2) } else { threads_above_1080(hardware, from > 0.0) };
+    if let Some(threads) = threads {
+        pictures.args(["-threads", &threads.to_string()]);
     }
-    input(&mut pictures, path, from, goes_round);
+    input(&mut pictures, path, Some(from), goes_round);
     pictures
 }
 
@@ -1097,9 +1371,13 @@ fn picture_input(
 /// with `goes_round`), for `limit` seconds at most: stereo 32-bit floats at `rate` samples a
 /// second, to its output. The video player's sound and the audio player's tracks are both
 /// decoded this way.
+///
+/// From the file's very start it is asked with no `-ss`. In Matroska and WebM the first packet
+/// of AAC or Opus sound has a time before 0 (the encoder's priming, which the decoder skips),
+/// and `-ss 0` drops that whole packet, so the sound came 20 to 23 ms ahead of its pictures.
 fn sound_command(ffmpeg: &Path, path: &Path, from: f64, goes_round: bool, rate: u32, limit: Option<f64>) -> Command {
     let mut command = quiet(ffmpeg);
-    input(&mut command, path, from, goes_round);
+    input(&mut command, path, (from > 0.0).then_some(from), goes_round);
     if let Some(limit) = limit {
         command.args(["-t", &format!("{limit:.6}")]);
     }
@@ -1259,12 +1537,12 @@ fn still_with(path: &Path, max_side: u32, at: f64, hardware: Option<&'static str
     // decoder where it doesn't). AV1, which FFmpeg alone decodes only through the hardware,
     // needs it. One that can't be set up gets nothing, and this picture is asked for again
     // without it.
-    let (hardware, _) = decoder_for(hardware, &info);
+    let (hardware, _) = decoder_for(hardware, &info, true);
     let read = |hardware: Option<&str>| {
         let mut command = quiet(&ffmpeg);
         command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
         if let Some(decoder) = hardware {
-            command.args(["-hwaccel", decoder]);
+            command.args(hwaccel_args(decoder));
         }
         command
             .args(["-ss", &format!("{at:.3}"), "-i"])
@@ -1376,6 +1654,53 @@ struct Sound {
     drm_attempt: bool,
     /// When the run was started, for how long its sound has waited for that picture.
     began: Instant,
+    /// The FFmpeg programs decoding a looping video's sound pass by pass (see
+    /// [`Sound::read_passes`]): ended with the run.
+    passes: Mutex<Vec<Child>>,
+    /// Lines for the log from the thread reading the sound, taken by the player's thread.
+    said: Mutex<Vec<String>>,
+}
+
+/// How long before a pass of a looping video's sound is all read FFmpeg is started for the next
+/// (see [`Sound::read_passes`]), so that even where starting a program takes a moment, the
+/// next pass is there in time.
+const PASS_LEAD: Duration = Duration::from_secs(2);
+
+/// The most samples of a looping video's sound pass kept from its first pass to be played again
+/// for every pass after it (see [`Sound::read_passes`]), in place of an FFmpeg started for each
+/// pass: 2 MiB, a pass of up to 5.4 s at 48,000 frames a second in stereo. Each pass's FFmpeg
+/// decodes the same sound (the same command each time), so playing the first again is exact.
+const REPLAYED_PASS_MOST: usize = 1 << 19;
+
+/// How long the FFmpeg of a looping video's first sound pass is waited for to end once its
+/// sound has run out before the pass's end, to see whether it ended well (see
+/// [`Sound::ended_whole`]).
+const PASS_END_WAIT: Duration = Duration::from_millis(300);
+
+/// How much shorter than the file's sound a first pass that ran out early may be and still be
+/// played again (see [`Sound::ended_whole`]): room for the length a file gives its sound and
+/// the frames FFmpeg decodes from it not quite agreeing.
+const PASS_SHORT_BY: Duration = Duration::from_millis(100);
+
+/// How long after FFmpeg couldn't be started for a looping video's next sound pass it is tried
+/// again (see [`Sound::start_next`]), the wait doubling at each failure up to
+/// [`PASS_RETRY_MOST`].
+const PASS_RETRY_FIRST: Duration = Duration::from_millis(250);
+const PASS_RETRY_MOST: Duration = Duration::from_secs(4);
+
+/// Tries at starting FFmpeg for a looping video's next sound pass that failed in a row, and when
+/// to try again (see [`Sound::start_next`]).
+#[derive(Default)]
+struct PassStarts {
+    failed: u32,
+    again_at: Option<Instant>,
+}
+
+/// The frame of a looping video's sound at which pass `pass` begins (from 0), its passes each
+/// `length` seconds at `rate` frames a second: counted from the first pass, so that rounding a
+/// pass to whole frames never adds up.
+fn pass_begins(pass: u64, length: f64, rate: u32) -> u64 {
+    (pass as f64 * length * f64::from(rate)).round() as u64
 }
 
 impl Sound {
@@ -1401,6 +1726,8 @@ impl Sound {
             #[cfg(target_os = "linux")]
             drm_attempt: false,
             began,
+            passes: Mutex::new(Vec::new()),
+            said: Mutex::new(Vec::new()),
         }
     }
 
@@ -1423,9 +1750,35 @@ impl Sound {
         Ok((child, SoundReader::new(out)))
     }
 
+    /// Puts samples where the sound output takes them, holding them back while half a second is
+    /// already waiting. False once the run is stopped.
+    fn push(&self, samples: &[f32]) -> bool {
+        let ahead = Self::ahead(self.rate);
+        let Ok(mut waiting) = self.waiting.lock() else { return false };
+        while waiting.len() >= ahead && !self.stop.load(Ordering::Relaxed) {
+            match self.room.wait_timeout(waiting, Duration::from_millis(50)) {
+                Ok((still_waiting, _)) => waiting = still_waiting,
+                Err(_) => return false,
+            }
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        waiting.extend(samples.iter().copied());
+        true
+    }
+
+    /// Says the sound has all been read. With none read at all (this range can lie beyond the
+    /// audio track), the clock starts now.
+    fn read_out(&self, had_sound: bool) {
+        if !had_sound {
+            self.clock.start();
+        }
+        self.done.store(true, Ordering::Release);
+    }
+
     /// Reads what FFmpeg decoded, holding it back while half a second is already waiting.
     fn read(&self, mut out: SoundReader) {
-        let ahead = Self::ahead(self.rate);
         let mut samples = Vec::new();
         let mut had_sound = false;
         loop {
@@ -1434,24 +1787,224 @@ impl Sound {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            let Ok(mut waiting) = self.waiting.lock() else { break };
-            while waiting.len() >= ahead && !self.stop.load(Ordering::Relaxed) {
-                match self.room.wait_timeout(waiting, Duration::from_millis(50)) {
-                    Ok((still_waiting, _)) => waiting = still_waiting,
-                    Err(_) => return,
-                }
-            }
-            if self.stop.load(Ordering::Relaxed) {
+            if !self.push(&samples) {
                 return;
             }
             had_sound = true;
-            waiting.extend(samples.iter().copied());
         }
-        if !had_sound {
-            // This range can lie beyond the audio track.
-            self.clock.start();
+        self.read_out(had_sound);
+    }
+
+    /// Reads a looping video's sound pass by pass, each pass exactly as long as a pass of its
+    /// pictures (`length` seconds, which FFmpeg takes round by itself): FFmpeg decodes each pass
+    /// from the start, cut at that length (`first` is the first pass's), and a sound shorter
+    /// than that is followed by silence up to it. A short pass's sound (see
+    /// [`REPLAYED_PASS_MOST`]) is kept from the first pass and played again for each pass after
+    /// it, with no FFmpeg started for them, unless that first pass came short of the file's
+    /// sound (`sound_length` seconds; see [`Sound::ended_whole`]). For a longer one, the next
+    /// pass's FFmpeg is started [`PASS_LEAD`] before this one's sound is all read. One that
+    /// can't be started (no file handles left, a virus scanner holding FFmpeg's program) is
+    /// tried again while the pass plays on, and its pass is silent: the loop's sound comes back
+    /// at the pass after the one it is started in, each pass still beginning where its
+    /// pictures' pass does, and the log says so.
+    fn read_passes(&self, ffmpeg: &Path, path: &Path, length: f64, sound_length: Option<f64>, first: SoundReader) {
+        let channels = usize::from(CHANNELS);
+        let mut samples = Vec::new();
+        let (mut out, mut next) = (Some(first), None);
+        let (mut pass, mut pushed) = (0u64, 0u64);
+        let mut starts = PassStarts::default();
+        let lead = (PASS_LEAD.as_secs_f64() * f64::from(self.rate)) as u64;
+        // The first pass's sound, while it is kept to be played again; and whether it is.
+        let longest = pass_begins(1, length, self.rate) + 1;
+        let most = usize::try_from(longest).map_or(usize::MAX, |frames| frames.saturating_mul(channels));
+        let mut kept = (most <= REPLAYED_PASS_MOST).then(Vec::new);
+        let mut replaying = false;
+        loop {
+            let ends = pass_begins(pass + 1, length, self.rate);
+            let mut decoded = 0u64;
+            if let Some(sound) = kept.as_ref().filter(|_| replaying) {
+                let frames = ((sound.len() / channels) as u64).min(ends - pushed);
+                for chunk in sound[..frames as usize * channels].chunks(4096 * channels) {
+                    if !self.push(chunk) {
+                        return;
+                    }
+                }
+                (pushed, decoded) = (pushed + frames, frames);
+            } else if let Some(mut reading) = out.take() {
+                let (mut broke, mut ran_out) = (false, false);
+                while pushed < ends {
+                    if kept.is_none() && ends - pushed <= lead {
+                        self.start_next(&mut next, &mut starts, (ffmpeg, path, length));
+                    }
+                    samples.clear();
+                    match reading.read(&mut samples) {
+                        Ok(0) => {
+                            ran_out = true;
+                            break;
+                        }
+                        Err(_) => {
+                            broke = true;
+                            break;
+                        }
+                        Ok(_) => {}
+                    }
+                    if let Some(sound) = kept.as_mut() {
+                        let room = most.saturating_sub(sound.len());
+                        sound.extend_from_slice(&samples[..samples.len().min(room)]);
+                    }
+                    let frames = (samples.len() / channels) as u64;
+                    decoded += frames;
+                    let kept = frames.min(ends - pushed);
+                    if !self.push(&samples[..kept as usize * channels]) {
+                        return;
+                    }
+                    pushed += kept;
+                }
+                // The rest of a sound longer than its pictures is cut: the pass's FFmpeg is ended.
+                drop(reading);
+                // A first pass that ran out before the pass's end, FFmpeg dying part way or not
+                // ending well, isn't played again; nor is one FFmpeg gave no sound for, or whose
+                // reading failed: each pass after it gets its own FFmpeg.
+                if kept.is_some() && ran_out && !self.ended_whole(decoded, length, sound_length) {
+                    kept = None;
+                }
+                self.end_pass();
+                if broke || decoded == 0 {
+                    kept = None;
+                }
+                replaying = kept.is_some();
+            }
+            let silent = ends - pushed;
+            let silence = vec![0.0f32; 4096 * channels];
+            while pushed < ends {
+                if !replaying {
+                    self.start_next(&mut next, &mut starts, (ffmpeg, path, length));
+                }
+                let frames = (ends - pushed).min(4096);
+                if !self.push(&silence[..frames as usize * channels]) {
+                    return;
+                }
+                pushed += frames;
+            }
+            if tracing() {
+                let seconds = |frames: u64| frames as f64 / f64::from(self.rate);
+                trace(format!(
+                    "sync sound pass {pass}: FFmpeg gave {:.4}s of its {:.4}s ({:.4}s of silence after it){}",
+                    seconds(decoded),
+                    seconds(ends - pass_begins(pass, length, self.rate)),
+                    seconds(silent),
+                    if replaying && pass > 0 { ", the first pass's kept sound played again" } else { "" }
+                ));
+            }
+            pass += 1;
+            out = next.take();
         }
-        self.done.store(true, Ordering::Release);
+    }
+
+    /// Whether the first pass of a looping video's sound, which ran out before the pass's end,
+    /// came whole: it gave the file's sound to within [`PASS_SHORT_BY`] (`decoded` frames of a
+    /// sound `sound_length` seconds long, under pictures `length` seconds long), and its FFmpeg
+    /// (the first of those running) ended by itself, well, within [`PASS_END_WAIT`]. An FFmpeg that died part
+    /// way (killed, crashed) closes its output as one whose sound is short does: played again,
+    /// that pass would cut every pass short.
+    fn ended_whole(&self, decoded: u64, length: f64, sound_length: Option<f64>) -> bool {
+        let wanted = sound_length.map_or(length, |sound| sound.min(length)) - PASS_SHORT_BY.as_secs_f64();
+        if (decoded as f64) < wanted * f64::from(self.rate) {
+            return false;
+        }
+        let waited = Instant::now();
+        loop {
+            let ended = self.passes.lock().unwrap_or_else(PoisonError::into_inner).first_mut().map(Child::try_wait);
+            match ended {
+                Some(Ok(Some(status))) => return status.success(),
+                Some(Ok(None)) if waited.elapsed() < PASS_END_WAIT => std::thread::sleep(Duration::from_millis(5)),
+                _ => return false,
+            }
+        }
+    }
+
+    /// Starts FFmpeg for a looping video's next sound pass (`ffmpeg`, the video at `path`, a pass
+    /// `length` seconds long; see [`Sound::read_passes`]), unless it is started already or it
+    /// failed a moment ago: it is tried again [`PASS_RETRY_FIRST`] after a failure, the wait
+    /// doubling up to [`PASS_RETRY_MOST`]. The log is told once when it can't be started, and
+    /// once when it can again.
+    fn start_next(
+        &self,
+        next: &mut Option<SoundReader>,
+        starts: &mut PassStarts,
+        (ffmpeg, path, length): (&Path, &Path, f64),
+    ) {
+        if next.is_some() || starts.again_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        match self.start_pass(ffmpeg, path, length) {
+            Ok(reader) => {
+                if starts.failed > 0 {
+                    self.say(format!(
+                        "FFmpeg started again for the sound of {}'s next pass after {} failed tries: its sound comes back \
+                         from that pass",
+                        shown_name(path),
+                        starts.failed
+                    ));
+                }
+                *starts = PassStarts::default();
+                *next = Some(reader);
+            }
+            // The run is ending.
+            Err(None) => {}
+            Err(Some(why)) => {
+                if starts.failed == 0 {
+                    self.say(format!(
+                        "FFmpeg couldn't be started for the sound of {}'s next pass ({why}): that pass is silent while it \
+                         is tried again",
+                        shown_name(path)
+                    ));
+                }
+                starts.failed += 1;
+                let wait = PASS_RETRY_FIRST.saturating_mul(1 << (starts.failed - 1).min(8)).min(PASS_RETRY_MOST);
+                starts.again_at = Some(Instant::now() + wait);
+            }
+        }
+    }
+
+    /// Starts FFmpeg decoding the next pass of a looping video's sound (see
+    /// [`Sound::read_passes`]): `Err(Some(why))` if it couldn't be started, `Err(None)` if the run
+    /// is stopped.
+    fn start_pass(&self, ffmpeg: &Path, path: &Path, length: f64) -> Result<SoundReader, Option<String>> {
+        let mut passes = self.passes.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(None);
+        }
+        let mut child = sound_command(ffmpeg, path, 0.0, false, self.rate, Some(length))
+            .spawn()
+            .map_err(|e| Some(e.to_string()))?;
+        let out = child.stdout.take().ok_or_else(|| Some("it gave no output to read".to_owned()))?;
+        passes.push(child);
+        Ok(SoundReader::new(out))
+    }
+
+    /// Keeps a line for the log (see [`Sound::said`]).
+    fn say(&self, line: String) {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner).push(line);
+    }
+
+    /// Ends the FFmpeg of the pass that has just been read (the first of those running).
+    fn end_pass(&self) {
+        let child = self.passes.lock().ok().filter(|passes| !passes.is_empty()).map(|mut passes| passes.remove(0));
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Ends every FFmpeg decoding a looping video's sound pass by pass, which ends the reads
+    /// waiting on them.
+    fn end_passes(&self) {
+        let children = self.passes.lock().map(|mut passes| std::mem::take(&mut *passes)).unwrap_or_default();
+        for mut child in children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     /// Whether the run's sound may start now (see [`sound_may_start`]).
@@ -1525,15 +2078,22 @@ fn sound_may_start(picture_out: bool, waited: Duration) -> bool {
 /// What the sound output plays: the decoded sound, as it comes. It plays silence and takes
 /// nothing until the run's first picture is out (see [`sound_may_start`]), nor while a broken
 /// output's gap is let go (see [`crate::sound::catching_up`]), then starts the clock
-/// with its first sample, and plays silence for a moment if FFmpeg falls behind.
+/// with its first sample, and plays silence for a moment if FFmpeg falls behind. That silence
+/// is made up for: as much of the sound that comes after it is skipped, so the sound is where
+/// the clock is again, with the pictures (before, it stayed behind them by that much until
+/// FFmpeg was next started).
 struct SoundSource {
     sound: Arc<Sound>,
     taken: VecDeque<f32>,
     started: bool,
     /// The second sample of the stereo frame, with the same silence or gain as the first.
     right: Option<f32>,
-    /// Decoded frames played, for the sync trace.
+    /// Decoded frames played.
     frames_played: u64,
+    /// Frames of silence played since the start because FFmpeg's sound hadn't come, and not yet
+    /// made up for, and those made up for (skipped).
+    owed: u64,
+    skipped: u64,
     /// For the sync trace: when a sample was last asked for, and the last whole second of
     /// sound it has said a line for.
     traced: (Option<Instant>, u64),
@@ -1551,6 +2111,8 @@ impl SoundSource {
             started: false,
             right: None,
             frames_played: 0,
+            owed: 0,
+            skipped: 0,
             traced: (None, 0),
             times_blocks: false,
             asked: None,
@@ -1581,11 +2143,31 @@ impl SoundSource {
         clock.handed_known.store(true, Ordering::Relaxed);
     }
 
+    /// How far into the run's sound it is: played, and skipped to make up for silence.
     fn played_seconds(&self) -> f64 {
-        self.frames_played as f64 / f64::from(self.sound.rate)
+        (self.frames_played + self.skipped) as f64 / f64::from(self.sound.rate)
     }
 
-    /// The sync trace's line for the sound, once a second: how much sound has been played and
+    /// Skips as much of what waits as the silence played for want of it (see [`SoundSource`]).
+    fn make_up(&mut self, waiting: &mut VecDeque<f32>) {
+        let channels = usize::from(CHANNELS);
+        let skip = (waiting.len() / channels).min(usize::try_from(self.owed).unwrap_or(usize::MAX));
+        if skip == 0 {
+            return;
+        }
+        waiting.drain(..skip * channels);
+        self.owed -= skip as u64;
+        self.skipped += skip as u64;
+        if tracing() {
+            let clock = self.sound.clock.elapsed().unwrap_or(0.0);
+            let ms = skip as f64 * 1000.0 / f64::from(self.sound.rate);
+            trace(format!(
+                "sync sound skipped {ms:.1} ms at clock {clock:.3}s, for the silence played while it hadn't come"
+            ));
+        }
+    }
+
+    /// The sync trace's line for the sound, once a second: how far into the sound it is and
     /// what the clock says, both as the output starts taking a block of samples (a sample asked
     /// for after a pause). The output takes its samples a block at a time, tens of
     /// milliseconds of them at once, so a line said part way through a block compared the
@@ -1595,7 +2177,7 @@ impl SoundSource {
     fn trace_block_start(&mut self) {
         let now = Instant::now();
         let starts = self.traced.0.replace(now).is_none_or(|last| now.duration_since(last) > BLOCK_PAUSE);
-        let second = self.frames_played / u64::from(self.sound.rate.max(1));
+        let second = (self.frames_played + self.skipped) / u64::from(self.sound.rate.max(1));
         if starts && second > self.traced.1 {
             self.traced.1 = second;
             let clock = self.sound.clock.elapsed().unwrap_or(0.0);
@@ -1662,15 +2244,20 @@ impl Iterator for SoundSource {
             self.right = Some(0.0);
             return Some(0.0);
         }
-        if self.taken.is_empty()
-            && let Ok(mut waiting) = self.sound.waiting.lock()
-        {
-            let take = waiting.len().min(4096);
-            if take == 0 && self.sound.done.load(Ordering::Acquire) {
-                return None;
+        if self.taken.is_empty() {
+            // Its own handle, so that what waits can be held while what was owed is skipped.
+            let sound = Arc::clone(&self.sound);
+            if let Ok(mut waiting) = sound.waiting.lock() {
+                if self.owed > 0 {
+                    self.make_up(&mut waiting);
+                }
+                let take = waiting.len().min(4096);
+                if take == 0 && sound.done.load(Ordering::Acquire) {
+                    return None;
+                }
+                self.taken.extend(waiting.drain(..take));
+                sound.room.notify_one();
             }
-            self.taken.extend(waiting.drain(..take));
-            self.sound.room.notify_one();
         }
         match self.taken.pop_front() {
             Some(sample) => {
@@ -1690,6 +2277,9 @@ impl Iterator for SoundSource {
                 Some(sample * volume)
             }
             None => {
+                if self.started {
+                    self.owed += 1;
+                }
                 self.right = Some(0.0);
                 Some(0.0)
             }
@@ -1966,11 +2556,11 @@ impl Pictures {
         let mut command = if self.on_chip {
             let mut command = quiet(ffmpeg);
             if let Some(decoder) = hardware {
-                command.args(["-hwaccel", decoder]);
+                command.args(hwaccel_args(decoder));
             }
             command.args(["-hwaccel_output_format", "d3d11"]);
             command.args(self.light.arguments());
-            input(&mut command, path, from, goes_round);
+            input(&mut command, path, Some(from), goes_round);
             command
         } else {
             picture_input(ffmpeg, path, (from, goes_round), info.height, hardware, self.light)
@@ -1989,6 +2579,42 @@ impl Pictures {
             .stderr(Stdio::piped());
         command
     }
+}
+
+/// FFmpeg's decoding threads for a video taller than 1080 rows, on Linux: its own choice (one
+/// more than the processor's threads, at most 16), but at most four with a chip's decoder, and
+/// on the processor six for a run from the start and twelve for a run that jumps in part way
+/// (`jumping`: a seek, a start point, a run started again where it was), whose first picture
+/// waits while FFmpeg decodes from the keyframe before it ([`fewer_threads`]). A run keeps its
+/// threads until it ends, so one that jumped holds the memory of twelve until the video ends or
+/// its loop goes round. `None` on the Mac and Windows, which keep FFmpeg's own choice there: not
+/// measured.
+///
+/// On r1 (a 16-core Ryzen, so FFmpeg's own 16; step1.2.md and the 16 Dec review fixes have the
+/// measurements, at 4K on the processor):
+/// - NVIDIA's decoder decodes 4K as fast with four as with FFmpeg's own number, holds 600 MB
+///   against 740-850, and gives its first picture after a seek far sooner (601 ms against 1454
+///   for a 4K HEVC video whose keyframe is 5 s back).
+/// - The processor, after a seek to 5 s in a 4K30 HEVC video whose keyframe is at 0, gives its
+///   first picture in 893 ms with six threads, 791 with eight, 740 with ten, 688 with twelve
+///   and 672 with FFmpeg's own; playing, it holds 373, 411, 462, 530 and 624 MB. Videos whose
+///   keyframes are closer (4K60 HEVC and H.264, 4K VP9) jump as fast with six as with more.
+/// - Six decode 4K60 HEVC 3.4 times as fast as it plays (4.4 with FFmpeg's own), twelve 4.3.
+fn threads_above_1080(hardware: Option<&str>, jumping: bool) -> Option<usize> {
+    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+    cfg!(target_os = "linux").then(|| fewer_threads(processors, hardware.is_some(), jumping))
+}
+
+/// FFmpeg's own number of decoding threads for this many processor threads, but at most four
+/// with a chip's decoder (`on_chip`), and without, six for a run from the start and twelve for
+/// one that jumps in part way (`jumping`).
+fn fewer_threads(processors: usize, on_chip: bool, jumping: bool) -> usize {
+    let most = match (on_chip, jumping) {
+        (true, _) => 4,
+        (false, false) => 6,
+        (false, true) => 12,
+    };
+    (processors + 1).min(most)
 }
 
 /// The first picture and the filter's startup errors arrive on different pipes.
@@ -2341,6 +2967,8 @@ struct Run {
     chip_refused: Arc<AtomicBool>,
     /// The run's pictures come from the computer's own H.264 decoder.
     on_own_decoder: bool,
+    /// What FFmpeg said of the chip decoder's device (see [`DeviceWords`]).
+    device: Arc<Mutex<DeviceWords>>,
     /// Present on runs that use the Direct3D 11 scaler.
     scale_start: Option<Arc<Mutex<ScaleStart>>>,
     #[cfg(target_os = "linux")]
@@ -2375,6 +3003,9 @@ impl Drop for Run {
         for child in &mut self.children {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        if let Some(sound) = &self.sound {
+            sound.end_passes();
         }
         // With the lock held: the pictures' thread starts no other after this (it looks at
         // `stop` with the lock held too).
@@ -2505,6 +3136,7 @@ impl Direct {
         if let Some(run) = &self.run {
             self.light = run.light();
         }
+        self.leave_declined_chip();
         self.run = None;
         // (A decoder of the computer's own left by the run before is for a run on it only.)
         if self.hardware != Some(CHIP)
@@ -2561,6 +3193,7 @@ impl Direct {
         let ran_out = Arc::new(AtomicBool::new(false));
         let hardware_failed = Arc::new(AtomicBool::new(false));
         let chip_refused = Arc::new(AtomicBool::new(false));
+        let device_words: Arc<Mutex<DeviceWords>> = Arc::default();
         let planes = self.planes.map(|colours| (PlaneLayout::for_run(&self.info, self.hardware), colours));
         let on_chip = scale_on_chip(cfg!(windows), &self.info, self.hardware, planes, || {
             if self.scale_on_chip == Some(false) || !patched_ffmpeg(&ffmpeg) {
@@ -2587,6 +3220,7 @@ impl Direct {
             hardware_failed: hardware_failed.clone(),
             chip_refused: chip_refused.clone(),
             on_own_decoder: self.hardware == Some(CHIP),
+            device: device_words.clone(),
             scale_start: scale_start.clone(),
             #[cfg(target_os = "linux")]
             drm_start: drm_first.as_ref().map(|first| (Instant::now(), Arc::clone(first))),
@@ -2657,6 +3291,7 @@ impl Direct {
         // errors would fill the pipe and stop FFmpeg, and the video.
         let kept_error = first_error.clone();
         let (scale_errors, stop_errors) = (scale_start.clone(), stop.clone());
+        let device_said = device_words;
         let drained = std::thread::spawn(move || {
             let mut errors = std::io::BufReader::new(errors);
             let (mut line, mut previous) = (Vec::new(), String::new());
@@ -2680,6 +3315,7 @@ impl Direct {
                     {
                         kept.get_or_insert(why);
                     }
+                    device_said.lock().unwrap_or_else(PoisonError::into_inner).read(&said);
                     previous.clear();
                     previous.push_str(said.trim());
                 }
@@ -3223,16 +3859,32 @@ impl Direct {
                 sound.drm_attempt = self.hardware == Some(DRM);
             }
             let sound = Arc::new(sound);
-            let (child, mut out) = sound.decode(&ffmpeg, &self.path, from, goes_round, sound_limit)?;
-            run.children.push(child);
-            if joined {
-                // Its sound from the start follows this run's, as its pictures do.
-                let (child, round) = sound.decode(&ffmpeg, &self.path, start_point, true, None)?;
-                run.children.push(child);
-                out = SoundReader::new(out.out.chain(round.out));
-            }
+            // (A run joined by a second from the start is not FFmpeg's own going round: its
+            // sound follows as its pictures do, below.)
+            let pass_length = self
+                .info
+                .pictures
+                .filter(|_| goes_round && !joined && limit.is_none() && self.info.sound_goes_round_with_pictures());
             let reader = sound.clone();
-            run.threads.push(std::thread::spawn(move || reader.read(out)));
+            if let Some(length) = pass_length {
+                let (child, out) = sound.decode(&ffmpeg, &self.path, from, false, Some(length))?;
+                if let Ok(mut passes) = sound.passes.lock() {
+                    passes.push(child);
+                }
+                let (path, sound_length) = (self.path.clone(), self.info.sound_length);
+                run.threads
+                    .push(std::thread::spawn(move || reader.read_passes(&ffmpeg, &path, length, sound_length, out)));
+            } else {
+                let (child, mut out) = sound.decode(&ffmpeg, &self.path, from, goes_round, sound_limit)?;
+                run.children.push(child);
+                if joined {
+                    // Its sound from the start follows this run's, as its pictures do.
+                    let (child, round) = sound.decode(&ffmpeg, &self.path, start_point, true, None)?;
+                    run.children.push(child);
+                    out = SoundReader::new(out.out.chain(round.out));
+                }
+                run.threads.push(std::thread::spawn(move || reader.read(out)));
+            }
             let mut source = SoundSource::new(sound.clone());
             source.times_blocks = stream.heard_after().is_some();
             stream.mixer().add(source);
@@ -3459,12 +4111,26 @@ impl Direct {
             let from = if run.clock.elapsed().is_some() { self.position() } else { run.from };
             let refused = run.chip_refused.load(Ordering::Relaxed);
             let decoder = self.hardware.take().unwrap_or_default();
+            // A decoder of Linux's that FFmpeg could make no device for: why (see
+            // `DEVICE_FAILED`). That says nothing of videos of this kind.
+            let no_device = linux_decoder::DECODERS
+                .contains(&decoder)
+                .then(|| run.device.lock().unwrap_or_else(PoisonError::into_inner).no_device(decoder))
+                .flatten();
             // Only a video that has given no picture with the chip's decoder: one that has (a
             // seek since) shows the decoder works for its kind. Nor one the decoder had no
             // place for, or left when it stopped answering: that says nothing of its kind.
-            if self.first.get().is_none() && !refused && stopped.is_none() {
+            if self.first.get().is_none() && !refused && stopped.is_none() && no_device.is_none() {
                 self.fell_back = Some(DecoderKind::of(decoder, &self.info));
             }
+            let later = match no_device.map(|why| (why, remember_device_failed(&DEVICE_FAILED, decoder, why))) {
+                Some((_, true)) => ", and so do later videos while the app runs",
+                Some((NoDevice::ForNow, false)) => {
+                    " (its device couldn't be made this time, as when the chip's memory is full: the next video asks \
+                     for it again)"
+                }
+                _ => "",
+            };
             self.note = Some(if let Some(why) = &stopped {
                 format!(
                     "The computer's own H.264 decoder ({decoder}) stopped answering ({why}); FFmpeg decodes {} on \
@@ -3485,7 +4151,8 @@ impl Direct {
                 )
             } else {
                 format!(
-                    "FFmpeg couldn't decode {} on the graphics chip ({decoder}); it decodes on the processor instead",
+                    "FFmpeg couldn't decode {} on the graphics chip ({decoder}); it decodes on the processor \
+                     instead{later}",
                     shown_name(&self.path)
                 )
             });
@@ -3506,6 +4173,24 @@ impl Direct {
         });
         self.going_round = true;
         Some(0.0)
+    }
+
+    /// Once FFmpeg has said it went on without Linux's chip decoder for this video (see
+    /// [`fell_back_to_processor`]: a chip that can't decode its codec, profile or colours), the
+    /// runs after ask for none. They decode on the processor as that run did, but with the
+    /// processor's threads ([`threads_above_1080`]), not the chip's fewer, which held a 4K video
+    /// to 2.2 times as fast as it plays and its first picture after a seek to 1.2 s on r1. Other
+    /// systems ask for their chip's decoder as before (their scaling on the chip goes with it).
+    fn leave_declined_chip(&mut self) {
+        let fallback = self.run.as_ref().and_then(|run| run.fallback.lock().ok().and_then(|said| said.clone()));
+        if let Some((decoder, why)) = declined_chip(self.hardware, fallback) {
+            self.hardware = None;
+            self.note = Some(format!(
+                "{} is started on the processor from now on, with the processor's threads: FFmpeg went on without \
+                 the graphics chip ({decoder}) and said: {why}",
+                shown_name(&self.path)
+            ));
+        }
     }
 
     fn remember_scale_failure(&mut self, why: &str) {
@@ -3672,30 +4357,46 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
             return;
         }
     };
+    // On Linux, a decoder the computer has of its own comes first (DRM for HEVC, a Raspberry Pi
+    // 4's H.264 decoder onto a Room box's planes); else the drawing graphics' own ([`MACHINE`],
+    // which `decoder_for` makes a decoder's name or nothing). A decoder the testing switch
+    // names is left to `linux_decoder`.
     #[cfg(target_os = "linux")]
-    let hardware = hardware.or_else(|| {
-        let override_value = std::env::var("SOFTPRESENTER_VIDEO_HWACCEL").ok();
-        let override_value = override_value.as_deref();
-        let lent = planes && crate::room::planes_lent() && !rgba_forced();
-        drm_decoder(info.codec, override_value, drm_available).or_else(|| {
-            chip_decoder(&info, lent, override_value, || {
-                crate::chip::decoders().is_some() && crate::chip::stopped().is_none()
-            })
-        })
-    });
+    let hardware = match hardware {
+        None | Some(MACHINE) => {
+            let override_value = std::env::var("SOFTPRESENTER_VIDEO_HWACCEL").ok();
+            let override_value = override_value.as_deref().map(str::trim).filter(|value| !value.is_empty());
+            let lent = planes && crate::room::planes_lent() && !rgba_forced();
+            let own = || {
+                drm_decoder(info.codec, override_value, drm_available).or_else(|| {
+                    chip_decoder(&info, lent, override_value, || {
+                        crate::chip::decoders().is_some() && crate::chip::stopped().is_none()
+                    })
+                })
+            };
+            let named = override_value.is_some_and(|value| !value.eq_ignore_ascii_case("off"));
+            if named { hardware } else { own().or(hardware) }
+        }
+        named => named,
+    };
     let probed = asked_at.elapsed();
-    let (hardware, failed_before) = decoder_for(hardware, &info);
+    let (hardware, refused) = decoder_for(hardware, &info, false);
     let mut direct = Direct::new(&path, info, planes, hardware, begin, (slot, first, pace));
-    if let Some(kind) = failed_before {
-        direct.note = Some(format!(
+    direct.note = refused.map(|refused| match refused {
+        Refused::Kind(kind) => format!(
             "{} is decoded on the processor: the graphics chip ({}) couldn't decode an earlier video of its kind \
              ({}, {}) since the app started",
             shown_name(&path),
             kind.decoder,
             kind.codec.name(),
             kind.size_words()
-        ));
-    }
+        ),
+        Refused::Device(decoder) => format!(
+            "{} is decoded on the processor: FFmpeg couldn't set up the graphics chip's decoder ({decoder}) on this \
+             computer since the app started",
+            shown_name(&path)
+        ),
+    });
     let sound_opened = asked_at.elapsed();
     tell(told, |told| {
         told.info = Some(info);
@@ -3769,6 +4470,13 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
         if let Some(note) = direct.decoded_lighter() {
             tell(told, |told| told.notes.push_back(note));
         }
+        // What the thread reading a looping video's sound pass by pass had to say.
+        if let Some(sound) = direct.run.as_ref().and_then(|run| run.sound.as_ref()) {
+            let said = std::mem::take(&mut *sound.said.lock().unwrap_or_else(PoisonError::into_inner));
+            if !said.is_empty() {
+                tell(told, |told| told.notes.extend(said));
+            }
+        }
         // The chip's decoder failed, and FFmpeg's own has given the video's first picture: it was
         // the decoder, not the file.
         if let Some(kind) = direct.fell_back.filter(|_| direct.first.get().is_some()) {
@@ -3777,6 +4485,11 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
         }
         if !said_first && let Some(came) = direct.first.get() {
             said_first = true;
+            // The chip's decoder had its device: failures to make one that can pass count from
+            // none again (see `DEVICE_FAILED`).
+            if let Some(decoder) = direct.hardware {
+                remember_device_worked(&DEVICE_FAILED, decoder);
+            }
             let note = format!(
                 "the first picture of {} came {:.0} ms after the video was asked for",
                 shown_name(&path),
@@ -4162,6 +4875,22 @@ mod tests {
             ),
             ("unpatched executable", true, large, d3d, nv12, false, true, d3d_args, cpu, "nv12"),
             ("fallback", true, large, direct.hardware, nv12, true, scaler_available, d3d_args, cpu, "nv12"),
+            // Linux's decoders: NVDEC's and VA-API's pictures come down as NV12, and are asked
+            // for so (`PlaneLayout::for_run`); the processor's shrink, as for the Mac.
+            ("NVIDIA's decoder", false, large, Some("cuda"), nv12, true, true, &["-hwaccel", "cuda"], cpu, "nv12"),
+            ("VA-API", false, large, Some("vaapi"), nv12, true, true, &["-hwaccel", "vaapi"], cpu, "nv12"),
+            (
+                "NVIDIA's at 1080p",
+                false,
+                hd,
+                Some("cuda"),
+                nv12,
+                true,
+                true,
+                &["-hwaccel", "cuda", "-threads", "2"],
+                cpu,
+                "nv12",
+            ),
         ] {
             let on_chip = scale_on_chip(windows, &info, hardware, planes, || patched && available);
             let command = Pictures { size: fitted(&info, MAX_W, MAX_H), planes, on_chip, light: Light::Whole }.command(
@@ -4172,6 +4901,10 @@ mod tests {
                 (0.0, true, None),
             );
             let mut expected = prefix.to_vec();
+            let threads = threads_above_1080(hardware, false).map(|threads| threads.to_string());
+            if let Some(threads) = threads.as_deref().filter(|_| !on_chip && info.height > MAX_H) {
+                expected.extend(["-threads", threads]);
+            }
             expected.extend([
                 "-nostdin",
                 "-hide_banner",
@@ -4471,19 +5204,56 @@ mod tests {
         let args =
             |command: &Command| command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let mut pictures = Command::new("ffmpeg");
-        input(&mut pictures, Path::new("clip.mkv"), 0.0, true);
+        input(&mut pictures, Path::new("clip.mkv"), Some(0.0), true);
         assert_eq!(
             args(&pictures),
             ["-nostdin", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1", "-ss", "0.000", "-i", "clip.mkv"]
         );
         let mut later = Command::new("ffmpeg");
-        input(&mut later, Path::new("clip.mkv"), 2.5, false);
+        input(&mut later, Path::new("clip.mkv"), Some(2.5), false);
         assert_eq!(args(&later), ["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", "2.500", "-i", "clip.mkv"]);
         let sound = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 0.0, false, 48_000, Some(3.0)));
         assert!(!sound.iter().any(|arg| arg == "-stream_loop"), "{sound:?}");
         assert!(sound.windows(2).any(|two| two == ["-t", "3.000000"]), "{sound:?}");
         let round = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 0.0, true, 48_000, None));
         assert!(round.windows(2).any(|two| two == ["-stream_loop", "-1"]) && !round.contains(&"-t".to_owned()));
+        assert!(!sound.contains(&"-ss".to_owned()) && !round.contains(&"-ss".to_owned()), "{sound:?} {round:?}");
+        let seek = args(&sound_command(Path::new("ffmpeg"), Path::new("clip.mkv"), 2.5, false, 48_000, None));
+        assert!(seek.windows(2).any(|two| two == ["-ss", "2.500"]), "{seek:?}");
+    }
+
+    /// A Matroska file's AAC sound, decoded from its start as a video's sound is, keeps its first
+    /// packet (whose time is before 0): its click doesn't come 21 ms early. Only "not early" is
+    /// asked, as an FFmpeg that doesn't skip the encoder's priming would put it later.
+    #[test]
+    fn a_videos_sound_from_its_start_keeps_its_first_packet() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: the sound's first packet wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-sound-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("start.mkv");
+        let made = quiet(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("aevalsrc=if(between(t\\,0.5\\,0.502)\\,0.9\\,0):s=48000:d=1")
+            .args(["-c:a", "aac", "-b:a", "128k"])
+            .arg(&path)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_dir_all(&dir);
+            crate::skipped("This FFmpeg can't make the test file: the sound's first packet wasn't checked");
+            return;
+        }
+        let decoded = sound_command(&ffmpeg, &path, 0.0, false, 48_000, None).output().expect("FFmpeg runs");
+        let _ = std::fs::remove_dir_all(&dir);
+        let samples: Vec<f32> =
+            decoded.stdout.as_chunks::<4>().0.iter().map(|four| f32::from_le_bytes(*four)).collect();
+        let click = samples.iter().step_by(2).position(|sample| sample.abs() > 0.5).expect("the click is heard");
+        assert!(
+            click + 48 >= 24_000,
+            "the click at frame {click}, ahead of 24000 (0.5 s): the first packet was dropped"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -4923,10 +5693,193 @@ mod tests {
         );
         // ProRes is on a Mac's chip; a decoder FFmpeg's list doesn't name isn't judged.
         assert_eq!(Codec::ProRes.on_chip("videotoolbox"), Some(true));
+        assert_eq!(Codec::Hevc.on_chip("cuda"), Some(true));
+        assert_eq!(Codec::H263.on_chip("cuda"), Some(false));
+        assert_eq!(Codec::H263.on_chip("vaapi"), Some(true));
+        assert_eq!(Codec::ProRes.on_chip("vaapi"), Some(false));
         assert_eq!(Codec::Vc1.on_chip("videotoolbox"), Some(false));
         assert_eq!(Codec::Av1.on_chip("d3d11va"), Some(true));
         assert_eq!(Codec::Other.on_chip("no-such-decoder"), None);
         assert!(decoding_words("A.mkv", "no-such-decoder", Codec::Other, None).contains("reported no fallback"));
+    }
+
+    /// Above 1080 rows, Linux asks FFmpeg for its own number of decoding threads, but at most
+    /// four with a chip's decoder, and on the processor six for a run from the start and twelve
+    /// for a run that jumps in part way (the Pi 5's four cores keep their four or five, a
+    /// two-thread computer its three); the Mac and Windows leave it to FFmpeg.
+    #[test]
+    fn large_videos_get_fewer_decoding_threads_on_linux() {
+        let cores = [1, 2, 3, 4, 5, 8, 12, 16, 32];
+        for jumping in [false, true] {
+            assert_eq!(cores.map(|cores| fewer_threads(cores, true, jumping)), [2, 3, 4, 4, 4, 4, 4, 4, 4]);
+        }
+        assert_eq!(cores.map(|cores| fewer_threads(cores, false, false)), [2, 3, 4, 5, 6, 6, 6, 6, 6]);
+        assert_eq!(cores.map(|cores| fewer_threads(cores, false, true)), [2, 3, 4, 5, 6, 9, 12, 12, 12]);
+        for hardware in [Some("cuda"), None] {
+            for from in [0.0, 2.5] {
+                let jumping = from > 0.0;
+                assert_eq!(threads_above_1080(hardware, jumping).is_some(), cfg!(target_os = "linux"));
+                let command = Pictures { size: (1920, 1080), planes: None, on_chip: false, light: Light::Whole }
+                    .command(Path::new("ffmpeg"), Path::new("movie.mp4"), &large_h264(), hardware, (from, false, None));
+                let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+                let threads = args.iter().position(|arg| arg == "-threads").map(|at| args[at + 1].clone());
+                let wanted = threads_above_1080(hardware, jumping).map(|threads| threads.to_string());
+                assert_eq!(threads, wanted, "{hardware:?} from {from}");
+            }
+        }
+    }
+
+    /// Once FFmpeg has gone on without Linux's chip decoder for a video, the runs after ask for
+    /// none, and so get the processor's threads above 1080 rows, not the chip's fewer; other
+    /// systems keep asking for theirs (their scaling on the chip goes with it), and a run FFmpeg
+    /// said nothing of keeps its decoder.
+    #[test]
+    fn a_video_the_chip_declined_gets_the_processors_threads_from_its_next_run() {
+        let said = || Some("Failed setup for format cuda: hwaccel initialisation returned error.".to_owned());
+        for decoder in ["cuda", "vaapi"] {
+            let (left, why) = declined_chip(Some(decoder), said()).expect("declined");
+            assert_eq!((left, why.as_str()), (decoder, said().unwrap().as_str()));
+            assert_eq!(declined_chip(Some(decoder), None), None, "nothing said");
+        }
+        for decoder in [Some("d3d11va"), Some("videotoolbox"), None] {
+            assert_eq!(declined_chip(decoder, said()), None, "{decoder:?}");
+        }
+        // The next run asks for no decoder, and is given the processor's threads.
+        if cfg!(target_os = "linux") {
+            let processors = std::thread::available_parallelism().map_or(1, usize::from);
+            assert_eq!(threads_above_1080(None, true), Some(fewer_threads(processors, false, true)));
+            assert_eq!(threads_above_1080(Some("cuda"), true), Some(fewer_threads(processors, true, true)));
+        }
+    }
+
+    /// A video decoded on the chip comes as NV12 planes, two of them, whatever decoder; on the
+    /// processor, 8-bit 4:2:0 keeps its three. The device a decoder is opened on goes after it.
+    #[test]
+    fn a_video_decoded_on_the_chip_is_read_as_nv12_with_its_device() {
+        let info = large_h264();
+        for decoder in ["cuda", "vaapi", "videotoolbox", "d3d11va"] {
+            assert_eq!(PlaneLayout::for_run(&info, Some(decoder)), PlaneLayout::Nv12, "{decoder}");
+        }
+        assert_eq!(PlaneLayout::for_run(&info, None), PlaneLayout::Yuv420p);
+        let colours = info.colours.unwrap();
+        let bytes = vec![7u8; Planes::bytes(4, 2)];
+        let planes = PlaneLayout::Nv12.read(4, 2, &bytes, colours).expect("NV12 of 4 x 2");
+        assert!(matches!(planes.chroma, Chroma::Interleaved(colour) if colour.len() == 4));
+        assert_eq!(hwaccel_args_on("cuda", None), ["-hwaccel", "cuda"]);
+        assert_eq!(
+            hwaccel_args_on("vaapi", Some("/dev/dri/renderD128")),
+            ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128"]
+        );
+        // Nothing in the tests says which graphics draw, so a Linux machine's own decoder is
+        // never asked for (only a test copy's switch could force one).
+        if std::env::var_os("SOFTPRESENTER_VIDEO_HWACCEL").is_none() {
+            assert_eq!(decoder_for(Some(MACHINE), &info, false), (None, None));
+        }
+    }
+
+    /// What FFmpeg says when it can make no device for the chip's decoder, as 9.0.2 wrote it on r1
+    /// (a CUDA device that isn't there, a VA-API render node that isn't, one it may not open, and
+    /// plain VA-API with no render node it may open), is read as a device that isn't there. CUDA
+    /// out of memory (the line as FFmpeg's `cuda_check.h` and `hwcontext_cuda.c` write it, not
+    /// provoked: r1's card also draws its desktop), and CUDA's failures FFmpeg says no more of,
+    /// are read as passing.
+    #[test]
+    fn what_ffmpeg_says_of_a_missing_device_is_told_from_one_that_can_pass() {
+        let read = |lines: &[&str]| {
+            let mut words = DeviceWords::default();
+            for line in lines {
+                words.read(line);
+            }
+            words
+        };
+        let after = "[vist#0:0/hevc @ 0x5d80424c6b80] [dec:hevc @ 0x5d804246cb80] No device available for decoder: \
+                     device type cuda needed for codec hevc.";
+        let missing: [(&str, &[&str]); 5] = [
+            (
+                "cuda",
+                &[
+                    "[CUDA @ 0x5d804246bb40] cu->cuDeviceGet(&hwctx->internal->cuda_device, device_idx) failed -> \
+                 CUDA_ERROR_INVALID_DEVICE: invalid device ordinal",
+                    "Device creation failed: -542398533.",
+                    after,
+                ],
+            ),
+            (
+                "vaapi",
+                &[
+                    "[VAAPI @ 0x614c72541b40] No VA display found for device /dev/dri/renderD999.",
+                    "Device creation failed: -22.",
+                ],
+            ),
+            ("vaapi", &["Device creation failed: -542398533.", after]),
+            ("cuda", &["[AVHWDeviceContext @ 0x1] Cannot load libcuda.so.1", "Device creation failed: -1."]),
+            ("cuda", &["Device creation failed: -22."]),
+        ];
+        for (decoder, lines) in missing {
+            assert_eq!(read(lines).no_device(decoder), Some(NoDevice::Missing), "{decoder}: {lines:?}");
+        }
+        let for_now: [(&str, &[&str]); 4] = [
+            (
+                "cuda",
+                &[
+                    "[CUDA @ 0x5c39096f0b40] cu->cuCtxCreate(&hwctx->cuda_ctx, desired_flags, \
+                 hwctx->internal->cuda_device) failed -> CUDA_ERROR_OUT_OF_MEMORY: out of memory",
+                    "Device creation failed: -542398533.",
+                    after,
+                ],
+            ),
+            ("cuda", &["Device creation failed: -542398533.", after]),
+            ("cuda", &[after]),
+            ("vaapi", &["Device creation failed: -12."]),
+        ];
+        for (decoder, lines) in for_now {
+            assert_eq!(read(lines).no_device(decoder), Some(NoDevice::ForNow), "{decoder}: {lines:?}");
+        }
+        for lines in [
+            &["[h264 @ 1] Failed setup for format cuda: hwaccel initialisation returned error."][..],
+            &["[h264 @ 1] Invalid NAL unit size."],
+            &[""],
+        ] {
+            assert_eq!(read(lines).no_device("cuda"), None, "{lines:?}");
+        }
+    }
+
+    /// A decoder of Linux's whose device isn't there is given up at once, for every kind of video;
+    /// one whose device couldn't be made this time is asked for again by the next video, and given
+    /// up only after [`DEVICE_TRIES`] such failures in a row: a video that got the device starts
+    /// the count again. Other systems' decoders are left to the memory by kind. The test keeps its
+    /// own memory, so later tests of the chip's decoder (`SOFTPRESENTER_VIDEO_HWACCEL=cuda` on
+    /// r1) still ask for it.
+    #[test]
+    fn a_linux_decoder_whose_device_is_missing_is_not_asked_for_again_but_one_that_can_pass_is() {
+        let (devices, kinds) = (Mutex::new(DeviceFailures::new()), Mutex::new(Vec::new()));
+        let memory = (&devices, &kinds);
+        assert!(!remember_device_failed(&devices, "d3d11va", NoDevice::Missing));
+        assert!(!remember_device_failed(&devices, "no-such-decoder", NoDevice::Missing));
+        assert!(!device_failed_before(&devices, "d3d11va"), "other systems' decoders by kind only");
+        assert!(remember_device_failed(&devices, "vaapi", NoDevice::Missing));
+        assert!(remember_device_failed(&devices, "vaapi", NoDevice::Missing));
+        assert!(device_failed_before(&devices, "vaapi") && !device_failed_before(&devices, "cuda"));
+        assert_eq!(devices.lock().unwrap().missing.len(), 1, "once");
+        let other = Info { width: 1280, height: 720, codec: Codec::Hevc, ..large_h264() };
+        for info in [large_h264(), other] {
+            assert_eq!(decoder_for_in(Some("vaapi"), &info, false, memory), (None, Some(Refused::Device("vaapi"))));
+            assert_eq!(decoder_for_in(Some("vaapi"), &info, true, memory), (None, Some(Refused::Device("vaapi"))));
+        }
+        // CUDA out of memory, twice: the next video asks for the chip again each time.
+        for _ in 1..DEVICE_TRIES {
+            assert!(!remember_device_failed(&devices, "cuda", NoDevice::ForNow));
+            assert_eq!(decoder_for_in(Some("cuda"), &large_h264(), false, memory), (Some("cuda"), None));
+        }
+        // A video got the device: the count starts again.
+        remember_device_worked(&devices, "cuda");
+        for _ in 1..DEVICE_TRIES {
+            assert!(!remember_device_failed(&devices, "cuda", NoDevice::ForNow));
+        }
+        assert_eq!(decoder_for_in(Some("cuda"), &large_h264(), false, memory), (Some("cuda"), None));
+        // The third in a row gives it up.
+        assert!(remember_device_failed(&devices, "cuda", NoDevice::ForNow));
+        assert_eq!(decoder_for_in(Some("cuda"), &large_h264(), false, memory), (None, Some(Refused::Device("cuda"))));
     }
 
     /// The log says how a video FFmpeg plays was decoded, once, with the chip's decoder asked
@@ -6034,6 +6987,326 @@ mod tests {
         assert_eq!(player.problem(), None);
     }
 
+    /// Which looping videos have their sound taken round pass by pass with their pictures:
+    /// sound within half and twice the pictures' length, passes of a second or more.
+    #[test]
+    fn a_looping_videos_sound_goes_round_with_its_pictures_unless_it_is_a_song_under_them() {
+        let mp4 = info_from(&serde_json::json!({"streams": [
+            {"codec_type": "video", "width": 1920, "height": 1080, "avg_frame_rate": "30000/1001", "duration": "10.010000"},
+            {"codec_type": "audio", "duration": "10.000000"},
+        ], "format": {"duration": "10.010000"}}))
+        .unwrap();
+        assert!(mp4.sound_goes_round_with_pictures() && mp4.loops_itself_from(0.0), "a 29.97 fps clip: {mp4:?}");
+        for (pictures, sound, goes) in [
+            (12.0, 12.0, true),
+            (12.0, 12.03, true),
+            (20.0, 12.0, true),
+            (12.0, 20.0, true),
+            (12.0, 24.0, false),
+            (12.0, 30.0, false),
+            (20.0, 10.0, false),
+            (20.0, 4.0, false),
+            (0.5, 0.5, false),
+        ] {
+            let info = Info { pictures: Some(pictures), sound_length: Some(sound), ..mp4 };
+            assert_eq!(info.sound_goes_round_with_pictures(), goes, "{pictures} s of pictures, {sound} s of sound");
+        }
+        assert!(!Info { sound: false, ..mp4 }.sound_goes_round_with_pictures(), "no sound");
+        assert!(!Info { sound_length: None, ..mp4 }.sound_goes_round_with_pictures(), "a sound of no known length");
+        assert!(!Info { pictures: None, ..mp4 }.sound_goes_round_with_pictures(), "pictures of no known length");
+    }
+
+    /// Each pass of a looping video's sound begins at the frame its pictures' pass does, counted
+    /// from the first pass, so rounding to whole frames never adds up.
+    #[test]
+    fn a_looping_videos_sound_passes_begin_where_its_pictures_passes_do() {
+        assert_eq!(pass_begins(0, 10.01, 48_000), 0);
+        assert_eq!(pass_begins(1, 10.01, 48_000), 480_480);
+        assert_eq!(pass_begins(3, 10.01, 48_000), 1_441_440);
+        assert_eq!(pass_begins(1000, 10.01, 44_100), 441_441_000);
+        assert_eq!(pass_begins(7, 1.0 / 3.0, 44_100), 102_900);
+        let length = 9.009;
+        let total: u64 =
+            (0..600).map(|pass| pass_begins(pass + 1, length, 44_100) - pass_begins(pass, length, 44_100)).sum();
+        assert_eq!(total, pass_begins(600, length, 44_100), "the passes add up to where the 600th ends");
+    }
+
+    /// A looping video's sound read pass by pass, as FFmpeg decodes it: a click at the start of
+    /// each pass of the sound is at the start of each pass of the pictures, with the sound
+    /// shorter than the pictures (followed by silence) and longer (cut). 30 pictures at 29.97 a
+    /// second last 1.001 s; FFmpeg taking the sound round by itself put the clicks 1.000 s and
+    /// 1.030 s apart. A pass this short is played again from the first pass's sound, with no
+    /// FFmpeg started for the passes after it.
+    #[test]
+    fn a_looping_videos_sound_read_pass_by_pass_keeps_to_its_pictures_passes() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: a looping video's sound passes weren't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-sound-passes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rate = 48_000u32;
+        for sound_seconds in ["1.0", "1.03"] {
+            let path = dir.join(format!("passes-{sound_seconds}.mkv"));
+            let made = quiet(&ffmpeg)
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30000/1001:d=1.001"])
+                .args(["-f", "lavfi", "-i"])
+                .arg(format!("aevalsrc=if(lt(t\\,0.002)\\,0.9\\,0):s=48000:d={sound_seconds}"))
+                .args(["-c:v", "ffv1", "-c:a", "flac"])
+                .arg(&path)
+                .status();
+            if !made.is_ok_and(|status| status.success()) {
+                let _ = std::fs::remove_dir_all(&dir);
+                crate::skipped("This FFmpeg can't make the test video: a looping video's sound passes weren't checked");
+                return;
+            }
+            let info = probe(&path).expect("ffprobe reads it");
+            assert!(info.sound_goes_round_with_pictures() && info.loops_itself_from(0.0), "{info:?}");
+            let length = info.pictures.expect("its pictures' length");
+            assert!((length - 1.001).abs() < 0.0005, "{length} s of pictures");
+            let stop = Arc::new(AtomicBool::new(false));
+            let sound =
+                Arc::new(Sound::new(rate, Arc::default(), Arc::default(), Instant::now(), stop.clone(), false, 1.0));
+            let (child, first) = sound.decode(&ffmpeg, &path, 0.0, false, Some(length)).expect("FFmpeg starts");
+            sound.passes.lock().unwrap().push(child);
+            let reader = sound.clone();
+            let (tool_path, file) = (ffmpeg.clone(), path.clone());
+            let sound_length = info.sound_length;
+            let reading =
+                std::thread::spawn(move || reader.read_passes(&tool_path, &file, length, sound_length, first));
+            let passes = 4u64;
+            let wanted = usize::try_from(pass_begins(passes, length, rate)).unwrap() * 2;
+            let mut heard = Vec::with_capacity(wanted);
+            let asked = Instant::now();
+            while heard.len() < wanted && asked.elapsed() < Duration::from_secs(30) {
+                let mut waiting = sound.waiting.lock().unwrap();
+                heard.extend(waiting.drain(..));
+                sound.room.notify_one();
+                drop(waiting);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let running = sound.passes.lock().unwrap().len();
+            stop.store(true, Ordering::Relaxed);
+            sound.end_passes();
+            reading.join().unwrap();
+            assert!(heard.len() >= wanted, "{sound_seconds} s of sound: {} of {wanted} samples came", heard.len());
+            assert_eq!(running, 0, "{sound_seconds} s of sound: no FFmpeg for the passes after the first");
+            let clicks: Vec<u64> = (0..wanted / 2)
+                .filter(|&frame| heard[frame * 2] > 0.5 && (frame == 0 || heard[frame * 2 - 2] <= 0.5))
+                .map(|frame| frame as u64)
+                .collect();
+            let begins: Vec<u64> = (0..passes).map(|pass| pass_begins(pass, length, rate)).collect();
+            assert_eq!(clicks, begins, "{sound_seconds} s of sound: each pass's click where its pictures' pass begins");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A looping video's next sound pass whose FFmpeg can't be started (here its program isn't
+    /// there yet) is silent, not the end of the loop's sound: the passes go on, the log is told
+    /// once, FFmpeg is tried again, and once it starts (the program put in place) the sound comes
+    /// back with each click still where its pictures' pass begins, and the log is told that too.
+    /// Its passes are 6 s, too long to be played again from the first (see
+    /// [`REPLAYED_PASS_MOST`]).
+    #[test]
+    fn a_looping_videos_sound_comes_back_when_ffmpeg_cant_be_started_for_a_pass() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: a sound pass FFmpeg couldn't start for wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-sound-pass-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("passes.mkv");
+        let made = quiet(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30000/1001:d=6.006"])
+            .args(["-f", "lavfi", "-i", "aevalsrc=if(lt(t\\,0.002)\\,0.9\\,0):s=48000:d=6.0"])
+            .args(["-c:v", "ffv1", "-c:a", "flac"])
+            .arg(&path)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_dir_all(&dir);
+            crate::skipped(
+                "This FFmpeg can't make the test video: a sound pass FFmpeg couldn't start for wasn't checked",
+            );
+            return;
+        }
+        let info = probe(&path).expect("ffprobe reads it");
+        let (length, sound_length) = (info.pictures.expect("its pictures' length"), info.sound_length);
+        let rate = 48_000u32;
+        assert!(
+            pass_begins(1, length, rate) as usize * 2 > REPLAYED_PASS_MOST,
+            "{length} s passes aren't played again"
+        );
+        let later = dir.join(if cfg!(windows) { "later.exe" } else { "later" });
+        let stop = Arc::new(AtomicBool::new(false));
+        let sound =
+            Arc::new(Sound::new(rate, Arc::default(), Arc::default(), Instant::now(), stop.clone(), false, 1.0));
+        let (child, first) = sound.decode(&ffmpeg, &path, 0.0, false, Some(length)).expect("FFmpeg starts");
+        sound.passes.lock().unwrap().push(child);
+        let reader = sound.clone();
+        let (tool_path, file) = (later.clone(), path.clone());
+        let reading = std::thread::spawn(move || reader.read_passes(&tool_path, &file, length, sound_length, first));
+        // The frames heard, the clicks among them (the frames they start at), and the lines for
+        // the log, as they come.
+        #[derive(Default)]
+        struct Heard {
+            frames: u64,
+            before: f32,
+            clicks: Vec<u64>,
+            said: Vec<String>,
+        }
+        fn listen(sound: &Sound, heard: &mut Heard) {
+            let mut waiting = sound.waiting.lock().unwrap();
+            for left in waiting.drain(..).step_by(2) {
+                if left > 0.5 && heard.before <= 0.5 {
+                    heard.clicks.push(heard.frames);
+                }
+                (heard.before, heard.frames) = (left, heard.frames + 1);
+            }
+            sound.room.notify_one();
+            drop(waiting);
+            heard.said.append(&mut sound.said.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut heard = Heard::default();
+        let asked = Instant::now();
+        while heard.said.is_empty() && asked.elapsed() < Duration::from_secs(30) {
+            listen(&sound, &mut heard);
+        }
+        let said = &heard.said;
+        assert_eq!(said.len(), 1, "told once that FFmpeg couldn't be started: {said:?}");
+        assert!(said[0].contains("couldn't be started for the sound of passes.mkv's next pass"), "{said:?}");
+        // The passes go on in silence while it can't be started.
+        let silent_from = heard.frames;
+        while heard.frames < silent_from + pass_begins(3, length, rate) && asked.elapsed() < Duration::from_secs(30) {
+            listen(&sound, &mut heard);
+        }
+        assert_eq!(heard.said.len(), 1, "told only once while it can't be started: {:?}", heard.said);
+        let back = {
+            #[cfg(unix)]
+            let put = std::os::unix::fs::symlink(&ffmpeg, &later);
+            #[cfg(not(unix))]
+            let put = std::fs::copy(&ffmpeg, &later).map(|_| ());
+            put.is_ok()
+                && quiet(&later).arg("-version").stdout(Stdio::null()).status().is_ok_and(|status| status.success())
+        };
+        if back {
+            while heard.said.len() < 2 && asked.elapsed() < Duration::from_secs(30) {
+                listen(&sound, &mut heard);
+            }
+            let came_back = heard.frames;
+            while heard.frames < came_back + pass_begins(4, length, rate) && asked.elapsed() < Duration::from_secs(30) {
+                listen(&sound, &mut heard);
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        sound.end_passes();
+        reading.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        // Each click where a pass of the pictures begins: the first pass's, then none while
+        // FFmpeg couldn't be started, then every pass's again.
+        let (clicks, said) = (&heard.clicks, &heard.said);
+        let passes: Vec<u64> =
+            clicks.iter().map(|&at| (0..).find(|&pass| pass_begins(pass, length, rate) >= at).unwrap()).collect();
+        for (&at, &pass) in clicks.iter().zip(&passes) {
+            assert_eq!(at, pass_begins(pass, length, rate), "a click at frame {at}, not where a pass begins");
+        }
+        assert_eq!(passes.first(), Some(&0), "the first pass's sound: {passes:?}");
+        if !back {
+            assert_eq!(passes, [0], "silence after the first pass while FFmpeg can't be started");
+            crate::skipped("FFmpeg couldn't be put in place here: the sound coming back wasn't checked");
+            return;
+        }
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[1].contains("FFmpeg started again for the sound of passes.mkv's next pass"), "{said:?}");
+        let again = passes[1];
+        assert!(again >= 4, "silent passes while FFmpeg couldn't be started: {passes:?}");
+        assert_eq!(
+            passes[1..],
+            (again..again + passes.len() as u64 - 1).collect::<Vec<_>>(),
+            "every pass's click once back"
+        );
+        assert!(passes.len() >= 4, "the sound came back for a few passes: {passes:?}");
+    }
+
+    /// A looping video's first sound pass whose FFmpeg dies part way (here it is killed while
+    /// the pass is still being read) isn't played again cut short: the passes after it each get
+    /// an FFmpeg of their own, and their sound goes on to the pass's end. Its passes are 5 s,
+    /// short enough to be played again had the first come whole (see [`REPLAYED_PASS_MOST`]).
+    #[test]
+    fn a_looping_videos_first_sound_pass_cut_short_is_not_played_again() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: a first sound pass cut short wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-sound-pass-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("passes.mkv");
+        let made = quiet(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30000/1001:d=5.005"])
+            .args(["-f", "lavfi", "-i", "aevalsrc=if(lt(t\\,0.002)\\,0.9\\,0.1*sin(2*PI*440*t)):s=48000:d=5.0"])
+            .args(["-c:v", "ffv1", "-c:a", "flac"])
+            .arg(&path)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_dir_all(&dir);
+            crate::skipped("This FFmpeg can't make the test video: a first sound pass cut short wasn't checked");
+            return;
+        }
+        let info = probe(&path).expect("ffprobe reads it");
+        let (length, sound_length) = (info.pictures.expect("its pictures' length"), info.sound_length);
+        let rate = 48_000u32;
+        assert!(
+            (pass_begins(1, length, rate) as usize + 1) * 2 <= REPLAYED_PASS_MOST,
+            "{length} s passes are played again"
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let sound =
+            Arc::new(Sound::new(rate, Arc::default(), Arc::default(), Instant::now(), stop.clone(), false, 1.0));
+        let (child, first) = sound.decode(&ffmpeg, &path, 0.0, false, Some(length)).expect("FFmpeg starts");
+        sound.passes.lock().unwrap().push(child);
+        let reader = sound.clone();
+        let (tool_path, file) = (ffmpeg.clone(), path.clone());
+        let reading = std::thread::spawn(move || reader.read_passes(&tool_path, &file, length, sound_length, first));
+        // Nothing is taken yet: the reader holds half a second and FFmpeg waits on a full pipe,
+        // well short of the first pass's end, when it is killed.
+        std::thread::sleep(Duration::from_millis(500));
+        let killed = sound.passes.lock().unwrap().first_mut().map(|child| child.kill().is_ok());
+        assert_eq!(killed, Some(true), "the first pass's FFmpeg was there to kill");
+        // Three passes heard: the left side of each frame.
+        let passes = 3u64;
+        let wanted = usize::try_from(pass_begins(passes, length, rate)).unwrap();
+        let mut left = Vec::with_capacity(wanted);
+        let asked = Instant::now();
+        while left.len() < wanted && asked.elapsed() < Duration::from_secs(30) {
+            let mut waiting = sound.waiting.lock().unwrap();
+            left.extend(waiting.drain(..).step_by(2));
+            sound.room.notify_one();
+            drop(waiting);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        stop.store(true, Ordering::Relaxed);
+        sound.end_passes();
+        reading.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(left.len() >= wanted, "{} of {wanted} frames came", left.len());
+        // Each pass's sound from 4 s to 4.5 s in: none in the first, cut short when its FFmpeg
+        // was killed; the tone in each pass after it, from an FFmpeg of its own.
+        let loudest = |pass: u64| {
+            let from = usize::try_from(pass_begins(pass, length, rate)).unwrap() + 4 * rate as usize;
+            left[from..from + rate as usize / 2].iter().fold(0.0f32, |most, sample| most.max(sample.abs()))
+        };
+        assert!(loudest(0) < 0.01, "the first pass was cut short: {}", loudest(0));
+        for pass in 1..passes {
+            assert!(
+                loudest(pass) > 0.05,
+                "pass {pass} has its whole sound, not the first's cut short: {}",
+                loudest(pass)
+            );
+        }
+    }
+
     #[test]
     fn a_runs_sound_waits_for_its_first_picture_but_not_for_ever() {
         assert!(!sound_may_start(false, Duration::ZERO));
@@ -6109,6 +7382,45 @@ mod tests {
         assert!(sound.clock.elapsed().is_some());
         let taken = crate::sound::while_catching_up(|| [source.next(), source.next(), source.next()]);
         assert_eq!(taken, [Some(-0.25), Some(0.5), Some(-0.5)], "begun, it is taken on");
+    }
+
+    /// Silence played after the start because FFmpeg's sound hadn't come is made up for: as
+    /// much of the sound that comes after it is skipped, so it is where the clock is again.
+    #[test]
+    fn silence_played_while_a_videos_sound_had_not_come_is_made_up_for() {
+        let sound = Arc::new(Sound::new(
+            48_000,
+            Arc::default(),
+            Arc::new(AtomicBool::new(true)),
+            Instant::now(),
+            Arc::default(),
+            false,
+            1.0,
+        ));
+        sound.waiting.lock().unwrap().extend([0.1, -0.1, 0.2, -0.2]);
+        let mut source = SoundSource::new(sound.clone());
+        let mut frame = || (source.next(), source.next());
+        assert_eq!(frame(), (Some(0.1), Some(-0.1)));
+        assert_eq!(frame(), (Some(0.2), Some(-0.2)));
+        // FFmpeg falls behind for three frames: silence.
+        for _ in 0..3 {
+            assert_eq!(frame(), (Some(0.0), Some(0.0)));
+        }
+        // What comes: three frames are skipped, the fourth is the next played.
+        sound.waiting.lock().unwrap().extend([0.3, -0.3, 0.4, -0.4, 0.5, -0.5, 0.6, -0.6, 0.7, -0.7]);
+        assert_eq!(frame(), (Some(0.6), Some(-0.6)));
+        assert_eq!(frame(), (Some(0.7), Some(-0.7)));
+        assert!((source.played_seconds() - 7.0 / 48_000.0).abs() < 1e-12, "{}", source.played_seconds());
+        // Less comes than is owed: all of it is skipped, and the rest of what's owed after.
+        for _ in 0..4 {
+            source.next();
+            source.next();
+        }
+        sound.waiting.lock().unwrap().extend([0.8, -0.8, 0.9, -0.9]);
+        let mut frame = || (source.next(), source.next());
+        assert_eq!(frame(), (Some(0.0), Some(0.0)), "two skipped, two still owed, and one more played");
+        sound.waiting.lock().unwrap().extend([1.0, -1.0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75]);
+        assert_eq!(frame(), (Some(0.75), Some(-0.75)));
     }
 
     #[test]

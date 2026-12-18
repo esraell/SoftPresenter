@@ -49,8 +49,22 @@ give your Mac a code-signing identity of its own, once; the script uses one name
     rm key.pem cert.pem local.p12
 
 It signs only what you build on that Mac; it isn't trusted anywhere else and needs no Apple
-account. Never commit a key or certificate: `.gitignore` refuses the usual file types. Builds
-for others will be signed with a proper Developer ID when there are any.
+account. Never commit a key or certificate: `.gitignore` refuses the usual file types. The
+builds the project shares are signed with its Developer ID and notarized afterwards, on the
+maintainer's Mac (`scripts/macos-sign-notarize.sh`), then put in the disk image people download
+(`scripts/macos-dmg.sh`); you don't need one.
+
+### Windows builds
+
+`scripts/windows-package.sh` makes an unsigned zip, which is all you need to try a change on
+Windows. The Windows builds the project shares are signed afterwards on the maintainer's
+computer, with `scripts/windows-sign.sh` and the project's Microsoft Artifact Signing account;
+you don't need a certificate.
+
+`scripts/windows-installer.sh` builds the Windows installer from a zip, with NSIS
+(`brew install makensis` on a Mac, or the `nsis` package on Linux). The installer is for one
+user and needs no administrator; see the top of `packaging/windows/SoftPresenter.nsi` for what
+it does.
 
 ## Sending a change
 

@@ -190,7 +190,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// A date as year-month-day, from seconds since 1970.
 pub fn date_of(seconds: i64) -> String {
-    chrono::DateTime::from_timestamp(seconds, 0).map_or_else(String::new, |time| time.format("%Y-%m-%d").to_string())
+    jiff::Timestamp::from_second(seconds).map_or_else(|_| String::new(), |time| time.strftime("%Y-%m-%d").to_string())
 }
 
 /// What installing a pack did.

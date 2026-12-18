@@ -152,7 +152,7 @@ fn language_shown(code: &str) -> String {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    crate::when::unix_now()
 }
 
 fn number(n: usize) -> String {

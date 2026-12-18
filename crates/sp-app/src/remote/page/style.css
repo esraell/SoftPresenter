@@ -4128,3 +4128,11 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
 .room-key, body.dash .room-key { display: none; }      /* at a phone's width the room row on Screen is the way in (body.dash .nkey would show it) */
 @media (min-width: 721px) { body.role-room .room-key { display: inline-flex; align-items: center; gap: 8px; max-width: 260px; } .room-key .rm-content { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: none; letter-spacing: 0; font: 650 13px/1 var(--font); } .room-key b { color: var(--dim) !important; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
   #sheet .ph-room-cards { display: grid; gap: 8px; } #sheet .ph-room-cards .ui-card { text-align: left; padding: 14px 16px; display: grid; gap: 4px; text-decoration: none; color: inherit; } }
+
+/* The app session's fourth pass on a real app (15 December): the empty line runs across the page, not one tile wide; and Media's
+   chooser key reads like Service's. */
+@media (max-width: 720px) {
+  body.ph2[data-ph="media"] .bin.rows > .ph-empty { grid-column: 1 / -1; }
+  body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { font: 650 19px/1.2 var(--font); letter-spacing: -.02em; }
+  body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

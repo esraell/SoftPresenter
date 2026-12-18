@@ -23,9 +23,16 @@ license.workspace = true
 # while the screens are on (a power request), asking Windows never to slow the program down or
 # coarsen its timers while another program is in front, reading how fine Windows' timer is,
 # making it fine while the screens' thread waits a few milliseconds at a time, and reading when
-# this program began and the processor time it has used (for the command line's timing line).
-# windows-sys is already in the build (winit and others use it); this adds no crate.
+# this program began and the processor time it has used (for the command line's timing line),
+# and moving a file to the Recycle Bin through the Shell, which only the windows crate's COM
+# interfaces reach; and, for the app's updater, waiting for the app's process to end, asking
+# Windows whether a program of a new version carries an Authenticode signature it trusts, with
+# revocation checked, and whose (WinVerifyTrust, and the signer's certificates, names and key
+# usages from the state it checked), reading a program's version resource, and loading libraries
+# from System32 only. windows-sys is already in the build (winit and others use it), and so is windows (sp-video and sp-capture);
+# this adds no crate.
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_Display",
     "Wdk_System_SystemInformation",
@@ -39,6 +46,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",

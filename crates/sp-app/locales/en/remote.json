@@ -1,0 +1,5 @@
+{
+  "remote.at_computer.backdrop": "Changing the backdrop is done at the computer, not from the remote page.",
+  "remote.at_computer.prop_design": "Designing props is done at the computer, not from the remote page.",
+  "remote.refused.undo_editing": "A song is being edited at the computer; Undo there, or once the Edit view is closed."
+}
