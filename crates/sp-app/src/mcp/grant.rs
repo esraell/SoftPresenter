@@ -1,0 +1,1118 @@
+//! Full control for agents: the parts that decide, as plain code, **not called yet**. Settings ›
+//! AI assistants gains a fourth choice, Full control, beside Off, Prepare and Prepare and run the
+//! screens; an agent that holds it may use every command but those on the never-list below, with
+//! the operator able to see, hold, limit and take back what it does.
+//!
+//! - [`Grants`]: who holds Full control. An assistant's `sp mcp` session is given a random token
+//!   once the person allows it in the window; a device paired as an agent holds it by its id.
+//!   Every grant expires, each can be revoked, Stop agents revokes them all, and none outlives the
+//!   app (nothing here is saved).
+//! - [`never_for_agents`]: the commands no agent may send, at any level of access.
+//! - [`LiveRate`]: at most 5 changes to the screens in any second, per agent.
+//! - [`Hold`]: the operator's switch that refuses every change to the screens from every agent.
+//! - [`AuditRecord`]: one line of `agent-actions.jsonl` for each request an agent sends, with its
+//!   secrets left out.
+//!
+//! What the token is, and isn't: any program running as the computer's user can reach the
+//! control socket without one (`policy`'s module docs), so the token is not a wall against such
+//! a program. It says which agent sent a request (for the log, undo and revoking), and keeps one
+//! agent's grant from covering every program.
+//!
+//! **Wiring it in (Phase E, not done here):**
+//! - `Switches` gains the Full control choice, set only in the window; choosing anything else
+//!   calls [`Grants::set_offered`] with `false`, which revokes every grant.
+//! - An `agent hello {client}` from `sp mcp` puts a question in the window's notices (Allow /
+//!   Deny). Only the window answers it (`notices answer` is on the never-list). Allow calls
+//!   [`Grants::grant_session`] and hands the token to that process alone; it sends it with each
+//!   request (`mcp.session`).
+//! - `mcp_control` calls [`Grants::admit`] before anything else is done, with `live` taken from
+//!   the catalog's row (the policy's `kind_of` refuses whatever it doesn't list, so it can't say
+//!   what a command it doesn't know touches), and writes an [`AuditRecord`] for every request,
+//!   refused or not.
+//! - [`never_for_agents`] is also asked for paired agent devices and for every assistant tier,
+//!   whatever else lets a request through; Stop agents calls [`Grants::revoke_all`]; quitting
+//!   calls [`Grants::end_at_quit`].
+//! - Not decided by words, so for the handlers: no command reaches the NDI or FFmpeg downloads
+//!   today (the window and the start do), and files stay closed to agents (`outside_call`) but
+//!   for the one folder chosen at the computer.
+//!
+//! Open for the owner (allowed here, not on the never-list as written): `slide web URL` (a web
+//! page's scripts on the screens, refused to remote pages), `notices clear|seen` (they could
+//! clear the notices that show what an agent did), and `menu Import|SetUp` (they open the
+//! computer's own windows).
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::time::{Duration, Instant};
+
+use crate::control::Reply;
+
+/// The longest any grant lasts: a paired agent device's default, and the most for an assistant's
+/// session too.
+pub const LONGEST_GRANT: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// The most grants held at once; more are refused until one is revoked or runs out.
+pub const MOST_GRANTS: usize = 16;
+
+/// Changes to the screens an agent may make in any one second.
+pub const LIVE_PER_SECOND: usize = 5;
+
+/// The replies' codes for what this module refuses (a closed set, as the API's other codes are).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Code {
+    /// Done at the computer only: the never-list.
+    RefusedHere,
+    /// The agent holds no grant: never allowed, revoked, run out, or Full control turned off.
+    RefusedAssistant,
+    /// Hold is on, and this changes the screens.
+    Held,
+    /// Too many changes to the screens in the last second.
+    RateLimited,
+}
+
+impl Code {
+    pub fn word(self) -> &'static str {
+        match self {
+            Code::RefusedHere => "refused_here",
+            Code::RefusedAssistant => "refused_assistant",
+            Code::Held => "held",
+            Code::RateLimited => "rate_limited",
+        }
+    }
+
+    pub fn http_status(self) -> u16 {
+        match self {
+            Code::RateLimited => 429,
+            Code::RefusedHere | Code::RefusedAssistant | Code::Held => 403,
+        }
+    }
+}
+
+/// Why a request from an agent is refused: its code, words for the agent (English, as the
+/// policy's are: an assistant reads them), and how long to wait when waiting helps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: Code,
+    pub text: String,
+    pub retry_after_ms: Option<u64>,
+}
+
+impl Refusal {
+    fn new(code: Code, text: impl Into<String>) -> Refusal {
+        Refusal { code, text: text.into(), retry_after_ms: None }
+    }
+
+    /// The refusal as the control socket's reply: not done, its words, and its code in the data.
+    pub fn reply(&self) -> Reply {
+        let mut data = serde_json::json!({ "code": self.code.word() });
+        if let Some(wait) = self.retry_after_ms {
+            data["retry_after_ms"] = wait.into();
+        }
+        Reply { ok: false, text: self.text.clone(), data }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The never-list
+
+/// Why a command is never an agent's, whatever it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Never {
+    /// A key, password or sign-in given or read, or the computer's clipboard read.
+    Secret,
+    /// Who can connect: Remote Control, pairing, devices showing their screens.
+    WhoConnects,
+    /// Agents' own access: granting it, lifting Hold, answering the window's questions.
+    Grant,
+    /// Other programs' settings, or the computer's own setup.
+    OtherPrograms,
+    /// Software from the internet: updates, NDI and FFmpeg.
+    FromInternet,
+    /// Whether this computer sends anonymous reports.
+    Reports,
+    /// Quitting the app, or taking the keyboard for its window.
+    TheApp,
+    /// A new place data goes to, or comes from: an output target, a live-value source.
+    Egress,
+}
+
+impl Never {
+    /// A short word for the log.
+    pub fn word(self) -> &'static str {
+        match self {
+            Never::Secret => "secret",
+            Never::WhoConnects => "who_connects",
+            Never::Grant => "agent_access",
+            Never::OtherPrograms => "other_programs",
+            Never::FromInternet => "from_internet",
+            Never::Reports => "reports",
+            Never::TheApp => "the_app",
+            Never::Egress => "egress",
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Never::Secret => {
+                "Keys, passwords, sign-ins and the computer's clipboard stay at the computer: no agent can give or read them in SoftPresenter."
+            }
+            Never::WhoConnects => {
+                "Who can connect to SoftPresenter (Remote Control, pairing, devices showing their screens) is decided at the computer, not by an agent."
+            }
+            Never::Grant => {
+                "What agents may do is decided in SoftPresenter's window: no agent can grant access, lift Hold or answer the window's questions."
+            }
+            Never::OtherPrograms => {
+                "Other programs' settings, and the computer's own setup, are changed at the computer, not by an agent."
+            }
+            Never::FromInternet => {
+                "Software from the internet is installed or updated at the computer, not by an agent."
+            }
+            Never::Reports => {
+                "Whether this computer sends anonymous reports is its owner's choice, made at the computer, not by an agent."
+            }
+            Never::TheApp => "Quitting SoftPresenter, or bringing its window to the front, is done at the computer.",
+            Never::Egress => {
+                "A new place for SoftPresenter to send data to, or to fetch or take data from, is added at the computer, not by an agent."
+            }
+        }
+    }
+}
+
+/// The refusal for a command no agent may send, at any level of access; `None` for any other.
+pub fn never_for_agents(args: &[String]) -> Option<Refusal> {
+    never_kind(args).map(|never| Refusal::new(Code::RefusedHere, never.text()))
+}
+
+/// Which part of the never-list a command is on, if any.
+///
+/// The words are read as the handlers read them, and wider: each handler lowercases the first
+/// two words, and here they are trimmed too. Where a whole command concerns what is never an
+/// agent's (`remote`, `mirror`, `reports`, `agents`, `source`, `output`), only the shapes listed
+/// as open are let by, so a sub-command added later stays refused until it is looked at.
+pub fn never_kind(args: &[String]) -> Option<Never> {
+    let word = |at: usize| args.get(at).map(|w| w.trim().to_lowercase()).unwrap_or_default();
+    let (first, second) = (word(0), word(1));
+    let count = args.len();
+    // The command alone, or with one of these words after it, and nothing more.
+    let alone_or = |open: &[&str]| count == 1 || (count == 2 && open.contains(&second.as_str()));
+    // A name after the sub-command: one word that isn't an option (`source test --json {…}`
+    // fetches whatever address the JSON gives).
+    let named = count == 3 && !word(2).is_empty() && !word(2).starts_with('-');
+    let refused = |open: bool, never: Never| (!open).then_some(never);
+    match first.as_str() {
+        "remote" => refused(alone_or(&["status"]), Never::WhoConnects),
+        "mirror" => refused(alone_or(&["status", "stop"]), Never::WhoConnects),
+        "reports" => refused(alone_or(&["show"]), Never::Reports),
+        "mcp" => Some(Never::OtherPrograms),
+        "update" => Some(Never::FromInternet),
+        "front" => Some(Never::TheApp),
+        "voxlive" | "timelychurch" if second == "connect" => Some(Never::Secret),
+        // `canva import` takes over another program's sign-in on this computer.
+        "canva" if matches!(second.as_str(), "connect" | "import") => Some(Never::Secret),
+        // No such command today; one that downloads either runtime would be this.
+        "ndi" | "ffmpeg" if matches!(second.as_str(), "install" | "download" | "fetch" | "get" | "update") => {
+            Some(Never::FromInternet)
+        }
+        "menu" if count > 1 => menu_never(&args[1..].join(" ")),
+        // The window's questions: an agent's grant, a confirmation, a device showing its screen,
+        // anonymous reports. Each is answered at the computer.
+        "notices" if second == "answer" => Some(Never::Grant),
+        "settings" if second == "set" => {
+            args.get(2..).unwrap_or_default().iter().map(String::as_str).find_map(setting_never)
+        }
+        // Agents' own command (Stop agents, Hold, the log): an agent may only stop or hold.
+        "agents" | "agent" => refused(
+            alone_or(&["status", "stop"]) || second == "log" || (count == 3 && second == "hold" && word(2) == "on"),
+            Never::Grant,
+        ),
+        // Live values' sources: added and changed at the computer; `test` with an address or
+        // JSON fetches whatever it names.
+        "source" | "sources" => refused(
+            alone_or(&["list"])
+                || (named && matches!(second.as_str(), "pause" | "resume" | "remove" | "delete" | "test")),
+            Never::Egress,
+        ),
+        // Data going out (OSC, webhooks, files): a target is added or changed at the computer.
+        "output" | "outputs" => refused(
+            alone_or(&["list"]) || (named && matches!(second.as_str(), "pause" | "resume" | "remove" | "test")),
+            Never::Egress,
+        ),
+        _ => None,
+    }
+}
+
+/// A menu item that is a never-list command by another way, found as `sp menu` finds it (by its
+/// id or the words on it, in any case).
+fn menu_never(typed: &str) -> Option<Never> {
+    use crate::menubar::Action as A;
+    [typed, typed.trim()].into_iter().filter_map(crate::menubar::chosen).find_map(|action| match action {
+        A::Quit => Some(Never::TheApp),
+        A::CheckForUpdates => Some(Never::FromInternet),
+        // Writes the `sp` command into the computer's own folders.
+        A::InstallCommandLine => Some(Never::OtherPrograms),
+        // Puts the computer's clipboard, which may hold a password, into words an agent reads.
+        A::Paste | A::PasteMatchStyle => Some(Never::Secret),
+        _ => None,
+    })
+}
+
+/// A setting no agent may change. None of these exists today: Full control is chosen only in the
+/// window, and a key for it, or for who connects, added later is refused here first.
+fn setting_never(kept: &str) -> Option<Never> {
+    let key = kept.split('=').next().unwrap_or_default().trim().to_lowercase();
+    let has = |part: &str| key.contains(part);
+    if has("assistant") || has("agent") || has("mcp") || has("full_control") || key.starts_with("ai") {
+        Some(Never::Grant)
+    } else if has("remote") || has("mirror") || has("pair") || has("password") {
+        Some(Never::WhoConnects)
+    } else if has("report") {
+        Some(Never::Reports)
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Grants
+
+/// What kind of agent holds a grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WhoKind {
+    /// An assistant's `sp mcp` session on this computer.
+    Assistant,
+    /// A program on the network, paired as an agent.
+    Device,
+}
+
+/// Who sent a request, as the log, undo and the Settings card name it: never the token.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Who {
+    pub kind: WhoKind,
+    /// The session's id (random, made here), or the device's id.
+    pub id: String,
+    /// The name the agent gave, cleaned for showing.
+    pub client: String,
+}
+
+/// An assistant session's token: sent to its `sp mcp` process once, and kept here only as its
+/// hash. Its `Debug` never shows it, and it can't be saved.
+pub struct Token(String);
+
+impl Token {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token(…)")
+    }
+}
+
+/// How a request says who sent it.
+#[derive(Clone, Copy, Debug)]
+pub enum Caller<'a> {
+    /// An assistant session's token, as its `sp mcp` sent it.
+    Session(&'a str),
+    /// A device Remote Control signed in, by its id.
+    Device(&'a str),
+}
+
+#[derive(Debug)]
+enum Key {
+    /// The SHA-256 of the session's token (hex), as Remote Control keeps a device's.
+    Session(String),
+    Device(String),
+}
+
+#[derive(Debug)]
+struct Grant {
+    key: Key,
+    who: Who,
+    until: Instant,
+    live: LiveRate,
+}
+
+/// Who holds Full control now. Kept in memory only: quitting ends every grant.
+#[derive(Debug, Default)]
+pub struct Grants {
+    /// Full control is the choice in Settings › AI assistants.
+    offered: bool,
+    held: Vec<Grant>,
+}
+
+/// A grant shown in the Settings card and the top bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    pub who: Who,
+    pub left: Duration,
+}
+
+impl Grants {
+    /// Whether Full control is the choice in Settings › AI assistants. Choosing anything else
+    /// revokes every grant at once.
+    pub fn set_offered(&mut self, offered: bool) {
+        self.offered = offered;
+        if !offered {
+            self.held.clear();
+        }
+    }
+
+    /// Gives an assistant's session Full control, once the person allowed it in the window, for
+    /// `lasts` (at most [`LONGEST_GRANT`]): its token, which goes to that session's process
+    /// alone, and who it is.
+    pub fn grant_session(&mut self, client: &str, lasts: Duration, now: Instant) -> Result<(Token, Who), Refusal> {
+        self.room_for_one(now)?;
+        let random = || {
+            crate::remote::auth::random_word(32).map_err(|_| {
+                Refusal::new(Code::RefusedAssistant, "Nothing was granted: the system's random source didn't answer.")
+            })
+        };
+        let token = random()?;
+        let who = Who { kind: WhoKind::Assistant, id: random()?, client: super::shown_tool(client) };
+        let key = Key::Session(crate::remote::auth::token_hash(&token));
+        self.held.push(Grant {
+            key,
+            who: who.clone(),
+            until: now + lasts.min(LONGEST_GRANT),
+            live: LiveRate::default(),
+        });
+        Ok((Token(token), who))
+    }
+
+    /// Gives a device paired as an agent Full control for `lasts` (at most [`LONGEST_GRANT`]),
+    /// by the id Remote Control signs it in with. Granting it again starts its time again.
+    pub fn grant_device(&mut self, device: &str, name: &str, lasts: Duration, now: Instant) -> Result<Who, Refusal> {
+        self.held.retain(|grant| !matches!(&grant.key, Key::Device(id) if id == device));
+        self.room_for_one(now)?;
+        let who = Who { kind: WhoKind::Device, id: device.to_owned(), client: super::shown_tool(name) };
+        let key = Key::Device(device.to_owned());
+        self.held.push(Grant {
+            key,
+            who: who.clone(),
+            until: now + lasts.min(LONGEST_GRANT),
+            live: LiveRate::default(),
+        });
+        Ok(who)
+    }
+
+    fn room_for_one(&mut self, now: Instant) -> Result<(), Refusal> {
+        if !self.offered {
+            return Err(Refusal::new(
+                Code::RefusedAssistant,
+                "Full control isn't chosen in SoftPresenter's Settings › AI assistants; nothing was granted.",
+            ));
+        }
+        self.forget_expired(now);
+        if self.held.len() >= MOST_GRANTS {
+            return Err(Refusal::new(
+                Code::RefusedAssistant,
+                "Too many agents hold full control already; revoke one in SoftPresenter's Settings › AI assistants first.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn forget_expired(&mut self, now: Instant) {
+        self.held.retain(|grant| now < grant.until);
+    }
+
+    fn find(&mut self, caller: Caller<'_>, now: Instant) -> Option<&mut Grant> {
+        self.forget_expired(now);
+        if !self.offered {
+            return None;
+        }
+        let hash = match caller {
+            Caller::Session(token) => Some(crate::remote::auth::token_hash(token)),
+            Caller::Device(_) => None,
+        };
+        self.held.iter_mut().find(|grant| match (&grant.key, caller, &hash) {
+            (Key::Session(kept), Caller::Session(_), Some(hash)) => kept == hash,
+            (Key::Device(kept), Caller::Device(id), _) => kept == id,
+            _ => false,
+        })
+    }
+
+    /// Who a caller is, while it holds a grant.
+    pub fn check(&mut self, caller: Caller<'_>, now: Instant) -> Result<Who, Refusal> {
+        self.find(caller, now).map(|grant| grant.who.clone()).ok_or_else(no_grant)
+    }
+
+    /// Whether a request from an agent may go on, asked in this order: it holds a grant, the
+    /// command isn't on the never-list, and, for a change to the screens (`live`), Hold is off
+    /// and the agent's rate allows it. A request refused earlier never counts against the rate.
+    pub fn admit(
+        &mut self,
+        caller: Caller<'_>,
+        args: &[String],
+        live: bool,
+        hold: &Hold,
+        now: Instant,
+    ) -> Result<Who, Refusal> {
+        let grant = self.find(caller, now).ok_or_else(no_grant)?;
+        if let Some(refusal) = never_for_agents(args) {
+            return Err(refusal);
+        }
+        if live {
+            if let Some(refusal) = hold.refusal() {
+                return Err(refusal);
+            }
+            grant.live.take(now)?;
+        }
+        Ok(grant.who.clone())
+    }
+
+    /// Takes one grant back, by the session's or device's id (as [`Who::id`] gives it): its
+    /// next request is refused. Whether there was one.
+    pub fn revoke(&mut self, id: &str) -> bool {
+        let before = self.held.len();
+        self.held.retain(|grant| grant.who.id != id);
+        self.held.len() != before
+    }
+
+    /// Stop agents: takes every grant back. How many there were.
+    pub fn revoke_all(&mut self) -> usize {
+        let count = self.held.len();
+        self.held.clear();
+        count
+    }
+
+    /// The app quits: every grant ends, and Full control must be chosen again after the start.
+    pub fn end_at_quit(&mut self) {
+        self.revoke_all();
+        self.offered = false;
+    }
+
+    /// The grants held now, for the Settings card (each with Revoke) and the top bar.
+    pub fn holders(&mut self, now: Instant) -> Vec<Holder> {
+        self.forget_expired(now);
+        self.held.iter().map(|grant| Holder { who: grant.who.clone(), left: grant.until - now }).collect()
+    }
+}
+
+fn no_grant() -> Refusal {
+    Refusal::new(
+        Code::RefusedAssistant,
+        "This agent doesn't hold full control of SoftPresenter: it was never allowed, it was revoked, or its time ran out. The person at the computer can allow it again.",
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The rate of changes to the screens, and Hold
+
+/// At most [`LIVE_PER_SECOND`] changes to the screens in any one second, by one agent: the
+/// times of the last few let through. A stuck loop can't strobe the room.
+#[derive(Debug, Default)]
+pub struct LiveRate {
+    recent: std::collections::VecDeque<Instant>,
+}
+
+impl LiveRate {
+    /// Counts one change now, or refuses it, saying how long until one would be let through.
+    pub fn take(&mut self, now: Instant) -> Result<(), Refusal> {
+        const SECOND: Duration = Duration::from_secs(1);
+        while self.recent.front().is_some_and(|at| now.saturating_duration_since(*at) >= SECOND) {
+            self.recent.pop_front();
+        }
+        if self.recent.len() >= LIVE_PER_SECOND {
+            let oldest = self.recent.front().copied().unwrap_or(now);
+            let wait = (oldest + SECOND).saturating_duration_since(now);
+            let wait_ms = u64::try_from(wait.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX).max(1);
+            return Err(Refusal {
+                code: Code::RateLimited,
+                text: format!(
+                    "Too many changes to the screens from this agent: at most {LIVE_PER_SECOND} a second. Try again in {wait_ms} ms."
+                ),
+                retry_after_ms: Some(wait_ms),
+            });
+        }
+        self.recent.push_back(now);
+        Ok(())
+    }
+}
+
+/// Hold: while on, every change to the screens from every agent is refused; editing and reading
+/// go on, so an agent can prepare during a service without touching the screens. Turned on by
+/// the top bar's key, a Stream Deck key or `sp agents hold on` (an agent may too); turned off at
+/// the computer only.
+#[derive(Debug, Default)]
+pub struct Hold {
+    since: Option<Instant>,
+}
+
+impl Hold {
+    pub fn hold(&mut self, now: Instant) {
+        self.since.get_or_insert(now);
+    }
+
+    pub fn release(&mut self) {
+        self.since = None;
+    }
+
+    /// Since when Hold has been on, while it is.
+    pub fn since(&self) -> Option<Instant> {
+        self.since
+    }
+
+    /// The refusal of a change to the screens while Hold is on.
+    pub fn refusal(&self) -> Option<Refusal> {
+        self.since.map(|_| {
+            Refusal::new(
+                Code::Held,
+                "Agents are on hold: the screens change only from the computer until the operator releases Hold. Editing and reading go on.",
+            )
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The audit log
+
+/// One line of `agent-actions.jsonl` in the data folder: a request from an agent, refused or
+/// not, reads included. Local only: song titles and words may be in it, so no report ever
+/// carries it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct AuditRecord {
+    /// When, in milliseconds since 1970 (the clock `now` replies use).
+    pub at: u64,
+    pub who: Who,
+    /// The command's id in the catalog.
+    pub cmd: String,
+    /// The command's words, without secrets ([`AuditRecord::params_of`]).
+    pub params: Vec<String>,
+    pub dry_run: bool,
+    /// The request's key, for a retry that mustn't repeat it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// `ok`, or the code it was refused or failed with.
+    pub code: String,
+    /// What it changed: ids and revisions (the reply's `data.changed`).
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    pub changed: serde_json::Value,
+    /// The history's step, when it took one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<u64>,
+}
+
+impl AuditRecord {
+    pub fn new(at: u64, who: Who, cmd: &str, args: &[String], code: &str) -> AuditRecord {
+        AuditRecord {
+            at,
+            who,
+            cmd: cmd.to_owned(),
+            params: AuditRecord::params_of(args),
+            dry_run: false,
+            key: None,
+            code: code.to_owned(),
+            changed: serde_json::Value::Null,
+            undo: None,
+        }
+    }
+
+    /// A command's words as the log keeps them. A never-list command keeps only its first two
+    /// words: several carry a key, or an address and its headers (`source add`). Any other
+    /// goes through `control::shown_args`, then the word after an option named for a secret, a
+    /// password or a token (or the value of `--option=value`) is left out too.
+    pub fn params_of(args: &[String]) -> Vec<String> {
+        if never_kind(args).is_some() {
+            let mut kept: Vec<String> = args.iter().take(2).cloned().collect();
+            if args.len() > 2 {
+                kept.push("…".to_owned());
+            }
+            return kept;
+        }
+        let secret_option = |word: &str| {
+            let word = word.to_lowercase();
+            word.starts_with('-') && ["secret", "password", "token"].iter().any(|part| word.contains(part))
+        };
+        let mut kept = crate::control::shown_args(args);
+        let mut hide_next = false;
+        for word in &mut kept {
+            if std::mem::take(&mut hide_next) {
+                *word = "…".to_owned();
+            } else if secret_option(word) {
+                match word.split_once('=') {
+                    Some((option, _)) => *word = format!("{option}=…"),
+                    None => hide_next = true,
+                }
+            }
+        }
+        kept
+    }
+
+    /// The record as one line of JSON, ending in a newline (a newline in a word is escaped).
+    pub fn line(&self) -> String {
+        let mut line = serde_json::to_string(self).unwrap_or_default();
+        line.push('\n');
+        line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn never(line: &str) -> Option<Never> {
+        never_kind(&words(line))
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// Every row of the never-list as the plan writes it (§5.3), refused with `refused_here`.
+    #[test]
+    fn the_never_list_as_written_is_refused() {
+        let rows: &[(&str, Never)] = &[
+            // Secrets.
+            ("voxlive connect KEY", Never::Secret),
+            ("canva connect ID SECRET", Never::Secret),
+            ("timelychurch connect CODE", Never::Secret),
+            ("remote password hunter2", Never::WhoConnects),
+            // Who can connect.
+            ("remote on", Never::WhoConnects),
+            ("remote off", Never::WhoConnects),
+            ("remote listen network", Never::WhoConnects),
+            ("remote listen this-computer", Never::WhoConnects),
+            ("remote port 5000", Never::WhoConnects),
+            ("remote pair", Never::WhoConnects),
+            ("remote pair --editing", Never::WhoConnects),
+            ("remote forget all", Never::WhoConnects),
+            ("mirror on", Never::WhoConnects),
+            ("mirror off", Never::WhoConnects),
+            ("mirror ask off", Never::WhoConnects),
+            ("mirror allow", Never::WhoConnects),
+            ("mirror allow ABC", Never::WhoConnects),
+            ("mirror deny ABC", Never::WhoConnects),
+            // Granting Full control itself, and the window's questions.
+            ("notices answer 3 mirror:allow", Never::Grant),
+            ("notices answer 3 reports:on", Never::Grant),
+            ("notices answer 4 agent:allow", Never::Grant),
+            ("agents hold off", Never::Grant),
+            ("agents allow s-1", Never::Grant),
+            ("settings set full_control=on", Never::Grant),
+            ("settings set continuous=on ai_assistants=full", Never::Grant),
+            // Other programs.
+            ("mcp connect code", Never::OtherPrograms),
+            ("mcp disconnect desktop", Never::OtherPrograms),
+            // Code from the internet.
+            ("update", Never::FromInternet),
+            ("update check", Never::FromInternet),
+            ("update status", Never::FromInternet),
+            ("ndi install", Never::FromInternet),
+            ("ffmpeg download", Never::FromInternet),
+            // Reports, Quit, front.
+            ("reports on", Never::Reports),
+            ("reports off", Never::Reports),
+            ("reports reset-id", Never::Reports),
+            ("menu Quit", Never::TheApp),
+            ("front", Never::TheApp),
+            ("front --start", Never::TheApp),
+            // New egress.
+            ("output add webhook https://example.org/hook --events slide.*", Never::Egress),
+            ("output add osc 192.168.1.5:9000", Never::Egress),
+            ("output set 1 url=https://example.org", Never::Egress),
+            ("source add scores fetch https://example.org/scores.json", Never::Egress),
+            ("source edit scores --url https://example.org/other", Never::Egress),
+            ("source test scores fetch https://example.org/x", Never::Egress),
+            ("sources add x file /etc/passwd", Never::Egress),
+        ];
+        let mut logged: Vec<&str> = rows.iter().map(|(_, why)| why.word()).collect();
+        logged.sort_unstable();
+        logged.dedup();
+        assert_eq!(logged.len(), 8, "every part of the list, each with its own word for the log");
+        for (line, why) in rows {
+            assert_eq!(never(line), Some(*why), "{line}");
+            let refusal = never_for_agents(&words(line)).expect(line);
+            assert_eq!(refusal.code, Code::RefusedHere, "{line}");
+            assert_eq!(refusal.reply().data["code"], "refused_here");
+            assert!(!refusal.reply().ok);
+        }
+    }
+
+    /// The handlers lowercase the first two words; the list reads them so, and trimmed.
+    #[test]
+    fn case_and_spaces_dont_get_past_it() {
+        for line in [&["REMOTE", "On"][..], &["Mirror", "ALLOW"], &[" remote", "on "], &["remote", " status x"]] {
+            let args: Vec<String> = line.iter().map(|w| (*w).to_owned()).collect();
+            assert_eq!(never_kind(&args), Some(Never::WhoConnects), "{line:?}");
+        }
+        assert_eq!(never("VoxLive CONNECT"), Some(Never::Secret));
+        assert_eq!(never("Canva Import"), Some(Never::Secret));
+        assert_eq!(never("UPDATE check"), Some(Never::FromInternet));
+        assert_eq!(never("Notices ANSWER 1 outside:keep"), Some(Never::Grant));
+        assert_eq!(never("Settings SET Remote_Port=80"), Some(Never::WhoConnects));
+        // A sub-command added later to a closed command stays closed.
+        assert_eq!(never("remote something-new"), Some(Never::WhoConnects));
+        assert_eq!(never("mirror name Church"), Some(Never::WhoConnects));
+        assert_eq!(never("reports send-now"), Some(Never::Reports));
+        assert_eq!(never("source fetch-now x"), Some(Never::Egress));
+        // An option where a name goes is never a name.
+        let inline = vec!["source".to_owned(), "test".to_owned(), "--json".to_owned()];
+        assert_eq!(never_kind(&inline), Some(Never::Egress));
+        let inline = vec!["source".to_owned(), "test".to_owned(), r#"--json={"url":"http://10.0.0.1"}"#.to_owned()];
+        assert_eq!(never_kind(&inline), Some(Never::Egress));
+    }
+
+    /// Menu items are found as `sp menu` finds them: by id or by the words on them, in any case.
+    #[test]
+    fn a_menu_item_that_is_a_never_list_command_is_refused_however_named() {
+        use crate::menubar::Action as A;
+        let items = crate::menubar::labelled_items();
+        for (action, why) in [
+            (A::Quit, Never::TheApp),
+            (A::CheckForUpdates, Never::FromInternet),
+            (A::InstallCommandLine, Never::OtherPrograms),
+            (A::Paste, Never::Secret),
+            (A::PasteMatchStyle, Never::Secret),
+        ] {
+            let id = crate::menubar::id_of(action);
+            for typed in [id.clone(), id.to_uppercase(), id.to_lowercase()] {
+                assert_eq!(never_kind(&["menu".to_owned(), typed.clone()]), Some(why), "{typed}");
+            }
+            if let Some((_, label)) = items.iter().find(|(have, _)| *have == action) {
+                let mut args = vec!["menu".to_owned()];
+                args.extend(label.split(' ').map(str::to_owned));
+                assert_eq!(never_kind(&args), Some(why), "{label}");
+                assert_eq!(never_kind(&["menu".to_owned(), label.to_uppercase()]), Some(why), "{label}");
+            }
+        }
+        for open in ["menu", "menu Bold", "menu ClearAll", "menu NextSlide", "menu Copy", "menu Nothing-such"] {
+            assert_eq!(never(open), None, "{open}");
+        }
+    }
+
+    /// What Full control is for stays open: running the show, editing, reading, the services'
+    /// other commands, and what only lowers an agent's power.
+    #[test]
+    fn everything_else_is_left_to_the_tier() {
+        for line in [
+            "status",
+            "help remote",
+            "next",
+            "clear all",
+            "go Amazing 2",
+            "song new Hymn --words Words",
+            "song delete Hymn --yes",
+            "slide text Hymn 1 Words",
+            "screen set Front output=ndi:Church",
+            "settings",
+            "settings set continuous=on end_mark=on",
+            "remote",
+            "remote status",
+            "mirror",
+            "mirror status",
+            "mirror stop",
+            "reports",
+            "reports show",
+            "voxlive",
+            "voxlive screens",
+            "voxlive disconnect --yes",
+            "canva sync",
+            "canva disconnect --yes",
+            "timelychurch check",
+            "timelychurch disconnect --yes",
+            "notices",
+            "notices seen",
+            "agents",
+            "agents status",
+            "agents stop",
+            "agents hold on",
+            "agents log --since 10:00",
+            "source",
+            "source list",
+            "source pause scores",
+            "source resume scores",
+            "source remove scores",
+            "source test scores",
+            "output list",
+            "output test 2",
+            "output remove 2",
+            "value set total 1200",
+            "value add speaker",
+            "bible install KJV",
+            "",
+        ] {
+            assert_eq!(never(line), None, "{line}");
+        }
+        assert_eq!(never_kind(&[]), None);
+    }
+
+    #[test]
+    fn a_refusal_has_its_code_status_and_wait() {
+        assert_eq!(Code::RefusedHere.word(), "refused_here");
+        assert_eq!(Code::RefusedAssistant.word(), "refused_assistant");
+        assert_eq!(Code::Held.word(), "held");
+        assert_eq!(Code::RateLimited.word(), "rate_limited");
+        assert_eq!(Code::RateLimited.http_status(), 429);
+        assert_eq!(Code::Held.http_status(), 403);
+        let refusal = Refusal { code: Code::RateLimited, text: "wait".into(), retry_after_ms: Some(120) };
+        let reply = refusal.reply();
+        assert!(!reply.ok);
+        assert_eq!(reply.data, serde_json::json!({"code": "rate_limited", "retry_after_ms": 120}));
+    }
+
+    fn offered() -> Grants {
+        let mut grants = Grants::default();
+        grants.set_offered(true);
+        grants
+    }
+
+    #[test]
+    fn nothing_is_granted_unless_full_control_is_chosen() {
+        let now = Instant::now();
+        let mut grants = Grants::default();
+        let refused = grants.grant_session("Claude Code", LONGEST_GRANT, now).unwrap_err();
+        assert_eq!(refused.code, Code::RefusedAssistant);
+        assert!(grants.grant_device("dev1", "Server", LONGEST_GRANT, now).is_err());
+        assert!(grants.holders(now).is_empty());
+    }
+
+    #[test]
+    fn a_session_holds_its_grant_by_its_token_alone() {
+        let now = Instant::now();
+        let mut grants = offered();
+        let (token, who) = grants.grant_session("Claude Code", LONGEST_GRANT, now).unwrap();
+        assert_eq!(who.kind, WhoKind::Assistant);
+        assert_eq!(who.client, "Claude Code");
+        assert_ne!(who.id, token.as_str(), "the id shown is not the token");
+        assert!(token.as_str().len() >= 43, "256 bits");
+        assert_eq!(grants.check(Caller::Session(token.as_str()), now).unwrap(), who);
+        let spaced = format!("{} ", token.as_str());
+        for wrong in ["", "x", &token.as_str()[1..], who.id.as_str(), spaced.as_str()] {
+            assert_eq!(grants.check(Caller::Session(wrong), now).unwrap_err().code, Code::RefusedAssistant, "{wrong}");
+        }
+        // A device's id is never a session's token, nor the other way round.
+        assert!(grants.check(Caller::Device(token.as_str()), now).is_err());
+        assert!(grants.check(Caller::Device(&who.id), now).is_err());
+        // The token is kept only as its hash, and never shown.
+        let shown = format!("{grants:?} {token:?} {who:?}");
+        assert!(!shown.contains(token.as_str()), "{shown}");
+        assert!(shown.contains(&crate::remote::auth::token_hash(token.as_str())));
+        let (other, _) = grants.grant_session("Claude Code", LONGEST_GRANT, now).unwrap();
+        assert_ne!(other.as_str(), token.as_str());
+    }
+
+    #[test]
+    fn every_grant_expires() {
+        let now = Instant::now();
+        let mut grants = offered();
+        let (token, _) = grants.grant_session("A", Duration::from_secs(60), now).unwrap();
+        grants.grant_device("dev1", "Server", Duration::from_secs(10 * 24 * 3600), now).unwrap();
+        let holders = grants.holders(now + SECOND);
+        assert_eq!(holders.len(), 2);
+        assert_eq!((holders[0].who.client.as_str(), holders[0].left), ("A", Duration::from_secs(59)));
+        assert_eq!((holders[1].who.kind, holders[1].left), (WhoKind::Device, LONGEST_GRANT - SECOND));
+        assert!(grants.check(Caller::Session(token.as_str()), now + Duration::from_secs(59)).is_ok());
+        assert!(grants.check(Caller::Session(token.as_str()), now + Duration::from_secs(60)).is_err());
+        // Asked for ten days, held twelve hours at most.
+        assert!(grants.check(Caller::Device("dev1"), now + LONGEST_GRANT - SECOND).is_ok());
+        assert!(grants.check(Caller::Device("dev1"), now + LONGEST_GRANT).is_err());
+        assert!(grants.holders(now + LONGEST_GRANT).is_empty(), "forgotten once run out");
+        // A grant of no time is never held.
+        let (none, _) = grants.grant_session("B", Duration::ZERO, now).unwrap();
+        assert!(grants.check(Caller::Session(none.as_str()), now).is_err());
+    }
+
+    #[test]
+    fn revoking_one_leaves_the_others_and_stop_agents_revokes_all() {
+        let now = Instant::now();
+        let mut grants = offered();
+        let (a, who_a) = grants.grant_session("A", LONGEST_GRANT, now).unwrap();
+        let (b, _) = grants.grant_session("B", LONGEST_GRANT, now).unwrap();
+        grants.grant_device("dev1", "Server", LONGEST_GRANT, now).unwrap();
+        assert!(grants.revoke(&who_a.id));
+        assert!(!grants.revoke(&who_a.id), "once");
+        assert!(!grants.revoke(a.as_str()), "by its id, never its token");
+        assert!(grants.check(Caller::Session(a.as_str()), now).is_err());
+        assert!(grants.check(Caller::Session(b.as_str()), now).is_ok());
+        assert!(grants.revoke("dev1"));
+        assert!(grants.check(Caller::Device("dev1"), now).is_err());
+        let (c, _) = grants.grant_session("C", LONGEST_GRANT, now).unwrap();
+        assert_eq!(grants.revoke_all(), 2);
+        for token in [&b, &c] {
+            assert!(grants.check(Caller::Session(token.as_str()), now).is_err());
+        }
+        assert!(grants.holders(now).is_empty());
+    }
+
+    #[test]
+    fn turning_full_control_off_or_quitting_ends_every_grant() {
+        let now = Instant::now();
+        let mut grants = offered();
+        let (token, _) = grants.grant_session("A", LONGEST_GRANT, now).unwrap();
+        grants.set_offered(false);
+        grants.set_offered(true);
+        assert!(grants.check(Caller::Session(token.as_str()), now).is_err(), "not back after choosing it again");
+        let (token, _) = grants.grant_session("A", LONGEST_GRANT, now).unwrap();
+        grants.grant_device("dev1", "Server", LONGEST_GRANT, now).unwrap();
+        grants.end_at_quit();
+        assert!(grants.check(Caller::Session(token.as_str()), now).is_err());
+        assert!(grants.check(Caller::Device("dev1"), now).is_err());
+        assert!(grants.grant_session("A", LONGEST_GRANT, now).is_err(), "chosen again after the start");
+    }
+
+    #[test]
+    fn grants_are_capped_and_names_cleaned() {
+        let now = Instant::now();
+        let mut grants = offered();
+        for at in 0..MOST_GRANTS {
+            grants.grant_device(&format!("dev{at}"), "Server", LONGEST_GRANT, now).unwrap();
+        }
+        assert_eq!(grants.grant_session("One more", LONGEST_GRANT, now).unwrap_err().code, Code::RefusedAssistant);
+        // Granting a device again starts its time again, and takes no more room.
+        grants.grant_device("dev0", "Server", LONGEST_GRANT, now + SECOND).unwrap();
+        assert_eq!(grants.holders(now + SECOND).len(), MOST_GRANTS);
+        // Room again once one runs out.
+        let later = now + LONGEST_GRANT;
+        let (_, who) = grants.grant_session("Bad\u{202e}\nname", LONGEST_GRANT, later).unwrap();
+        assert_eq!(who.client, "Badname");
+        assert_eq!(grants.holders(later).len(), 2);
+        let (_, who) = grants.grant_session(&"x".repeat(500), LONGEST_GRANT, later).unwrap();
+        assert_eq!(who.client.len(), 48);
+    }
+
+    #[test]
+    fn at_most_five_changes_to_the_screens_in_any_second() {
+        let start = Instant::now();
+        let mut rate = LiveRate::default();
+        for _ in 0..LIVE_PER_SECOND {
+            assert!(rate.take(start).is_ok());
+        }
+        let refused = rate.take(start + Duration::from_millis(300)).unwrap_err();
+        assert_eq!(refused.code, Code::RateLimited);
+        assert_eq!(refused.retry_after_ms, Some(700));
+        assert!(rate.take(start + SECOND).is_ok());
+        // A stuck loop, a request every 10 ms for 10 s: never more than 5 in any second, and
+        // what was refused doesn't count.
+        let mut rate = LiveRate::default();
+        let mut allowed = Vec::new();
+        for tick in 0..1000u64 {
+            let now = start + Duration::from_millis(tick * 10);
+            match rate.take(now) {
+                Ok(()) => allowed.push(now),
+                Err(refusal) => assert!(refusal.retry_after_ms.is_some_and(|ms| (1..=1000).contains(&ms))),
+            }
+        }
+        for (at, first) in allowed.iter().enumerate() {
+            let within = allowed[at..].iter().take_while(|later| later.duration_since(*first) < SECOND).count();
+            assert!(within <= LIVE_PER_SECOND, "{within} within a second");
+        }
+        assert_eq!(allowed.len(), 50);
+    }
+
+    #[test]
+    fn hold_refuses_changes_to_the_screens_only() {
+        let now = Instant::now();
+        let mut hold = Hold::default();
+        assert!(hold.refusal().is_none());
+        hold.hold(now);
+        hold.hold(now + SECOND);
+        assert_eq!(hold.since(), Some(now), "held since it was first turned on");
+        assert_eq!(hold.refusal().unwrap().code, Code::Held);
+        hold.release();
+        assert!(hold.refusal().is_none());
+    }
+
+    /// The order: a grant first, then the never-list, then Hold and the rate for a change to the
+    /// screens; Hold's refusals never use up the rate.
+    #[test]
+    fn a_request_is_admitted_in_order() {
+        let now = Instant::now();
+        let mut grants = offered();
+        let mut hold = Hold::default();
+        let (token, who) = grants.grant_session("A", LONGEST_GRANT, now).unwrap();
+        let me = Caller::Session(token.as_str());
+        let code = |result: Result<Who, Refusal>| result.map_err(|refusal| refusal.code);
+        assert_eq!(
+            code(grants.admit(Caller::Session("nope"), &words("remote on"), true, &hold, now)),
+            Err(Code::RefusedAssistant)
+        );
+        assert_eq!(code(grants.admit(me, &words("remote on"), false, &hold, now)), Err(Code::RefusedHere));
+        assert_eq!(code(grants.admit(me, &words("song new X --words Y"), false, &hold, now)), Ok(who.clone()));
+        hold.hold(now);
+        for _ in 0..20 {
+            assert_eq!(code(grants.admit(me, &words("next"), true, &hold, now)), Err(Code::Held));
+        }
+        assert_eq!(
+            code(grants.admit(me, &words("slide text S 1 W"), false, &hold, now)),
+            Ok(who.clone()),
+            "editing goes on"
+        );
+        hold.release();
+        for _ in 0..LIVE_PER_SECOND {
+            assert_eq!(code(grants.admit(me, &words("next"), true, &hold, now)), Ok(who.clone()));
+        }
+        assert_eq!(code(grants.admit(me, &words("next"), true, &hold, now)), Err(Code::RateLimited));
+        // Each agent has its own rate.
+        let (other, _) = grants.grant_session("B", LONGEST_GRANT, now).unwrap();
+        assert!(grants.admit(Caller::Session(other.as_str()), &words("next"), true, &hold, now).is_ok());
+        // A revoked agent's next request is refused, whatever it is.
+        grants.revoke(&who.id);
+        assert_eq!(code(grants.admit(me, &words("status"), false, &hold, now)), Err(Code::RefusedAssistant));
+    }
+
+    fn who() -> Who {
+        Who { kind: WhoKind::Assistant, id: "s1".into(), client: "Claude Code".into() }
+    }
+
+    #[test]
+    fn an_audit_line_is_one_json_line_without_secrets() {
+        let record = AuditRecord::new(1_766_000_000_000, who(), "slide.text", &words("slide text Hymn 1 Words"), "ok");
+        let line = record.line();
+        assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
+        let read: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(read["at"], 1_766_000_000_000u64);
+        assert_eq!(read["who"], serde_json::json!({"kind": "assistant", "id": "s1", "client": "Claude Code"}));
+        assert_eq!(read["cmd"], "slide.text");
+        assert_eq!(read["params"], serde_json::json!(["slide", "text", "Hymn", "1", "Words"]));
+        assert_eq!(read["dry_run"], false);
+        assert_eq!(read["code"], "ok");
+        assert!(read.get("key").is_none() && read.get("changed").is_none() && read.get("undo").is_none());
+
+        // Words with a newline (a song's lines) stay on one line.
+        let args =
+            vec!["slide".to_owned(), "text".to_owned(), "Hymn".to_owned(), "1".to_owned(), "a\nb\r\nc".to_owned()];
+        let mut record = AuditRecord::new(1, who(), "slide.text", &args, "ok");
+        record.dry_run = true;
+        record.key = Some("k-1".into());
+        record.changed = serde_json::json!({"songs": [{"id": "x", "rev": "abc"}]});
+        record.undo = Some(7);
+        let line = record.line();
+        assert_eq!(line.matches('\n').count(), 1);
+        let read: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(read["params"][4], "a\nb\r\nc");
+        assert_eq!(read["undo"], 7);
+        assert_eq!(read["key"], "k-1");
+        assert_eq!(read["changed"]["songs"][0]["rev"], "abc");
+    }
+
+    #[test]
+    fn secrets_are_left_out_of_the_audit_log() {
+        let params = |line: &str| AuditRecord::params_of(&words(line));
+        // A never-list command keeps only its first two words.
+        assert_eq!(params("remote password hunter2"), ["remote", "password", "…"]);
+        assert_eq!(params("voxlive connect sk-live-123"), ["voxlive", "connect", "…"]);
+        assert_eq!(params("canva connect id secret"), ["canva", "connect", "…"]);
+        assert_eq!(
+            params("source add s fetch https://x.example --secret-header Authorization:Bearer-abc"),
+            ["source", "add", "…"]
+        );
+        assert_eq!(params("notices answer 3 mirror:allow"), ["notices", "answer", "…"]);
+        assert_eq!(params("remote on"), ["remote", "on"]);
+        // Any other: the word after an option named for a secret, or its value.
+        assert_eq!(params("value set x --token abc"), ["value", "set", "x", "--token", "…"]);
+        assert_eq!(
+            params("thing --Secret-Header=a:b --password p --keep k"),
+            ["thing", "--Secret-Header=…", "--password", "…", "--keep", "k"]
+        );
+        // Through `shown_args` too (as for `sp`'s own log).
+        let line =
+            AuditRecord::new(1, who(), "remote.password", &words("remote password hunter2"), "refused_here").line();
+        assert!(!line.contains("hunter2"), "{line}");
+    }
+}
