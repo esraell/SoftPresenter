@@ -1,0 +1,501 @@
+//! The sources against servers on 127.0.0.1 made here (no internet): fetch with ETag, redirects,
+//! sizes, backoff on a clock that never sleeps, SSE opened again with `Last-Event-ID`, a
+//! WebSocket opened again and subscribed, `wss` refusing a certificate nobody vouches for, files,
+//! and the engine and its commands.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::{Value, json};
+
+use super::config::{Header, Kind, Rule, SourceConfig};
+use super::run::{Clock, Ctx, Gate, Limits};
+use super::{Phase, SourceState, Trouble, ValueSink};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+#[derive(Debug)]
+enum Seen {
+    Values(String, Vec<(String, Value)>),
+    State(String, SourceState),
+}
+
+/// A sink that hands on everything it is given.
+struct Recorder {
+    to: Mutex<Sender<Seen>>,
+}
+
+impl ValueSink for Recorder {
+    fn set_many(&self, source: &str, batch: Vec<(String, Value)>) {
+        let _ = self.to.lock().expect("the recorder").send(Seen::Values(source.to_owned(), batch));
+    }
+    fn source_state(&self, source: &str, state: SourceState) {
+        let _ = self.to.lock().expect("the recorder").send(Seen::State(source.to_owned(), state));
+    }
+}
+
+fn recorder() -> (Arc<Recorder>, Receiver<Seen>) {
+    let (to, from) = mpsc::channel();
+    (Arc::new(Recorder { to: Mutex::new(to) }), from)
+}
+
+/// Everything seen so far (for a source run on the test's own thread, once it has returned).
+fn all(seen: &Receiver<Seen>) -> (Vec<Vec<(String, Value)>>, Vec<SourceState>) {
+    let (mut values, mut states) = (Vec::new(), Vec::new());
+    for seen in seen.try_iter() {
+        match seen {
+            Seen::Values(_, batch) => values.push(batch),
+            Seen::State(_, state) => states.push(state),
+        }
+    }
+    (values, states)
+}
+
+/// The next values, waiting for them.
+fn next_values(seen: &Receiver<Seen>) -> Vec<(String, Value)> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match seen.recv_timeout(left).expect("values in time") {
+            Seen::Values(_, batch) => return batch,
+            Seen::State(..) => {}
+        }
+    }
+}
+
+/// The next state of `source` that `wanted` says yes to, waiting for it.
+fn next_state(seen: &Receiver<Seen>, source: &str, wanted: impl Fn(&SourceState) -> bool) -> SourceState {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if let Seen::State(name, state) = seen.recv_timeout(left).expect("a state in time")
+            && name == source
+            && wanted(&state)
+        {
+            return state;
+        }
+    }
+}
+
+/// A clock that never sleeps: it notes each wait, and stops the source at the `stop_after`th.
+struct TestClock {
+    waits: Mutex<Vec<Duration>>,
+    stop_after: usize,
+}
+
+impl TestClock {
+    fn stopping_after(stop_after: usize) -> Arc<TestClock> {
+        Arc::new(TestClock { waits: Mutex::new(Vec::new()), stop_after })
+    }
+
+    fn waits(&self) -> Vec<Duration> {
+        self.waits.lock().expect("the waits").clone()
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wall(&self) -> SystemTime {
+        SystemTime::now()
+    }
+    fn wait(&self, time: Duration, gate: &Gate) -> bool {
+        let mut waits = self.waits.lock().expect("the waits");
+        waits.push(time);
+        if waits.len() >= self.stop_after {
+            gate.stop();
+        }
+        gate.running()
+    }
+}
+
+/// Runs `config` on this thread until `clock` stops it.
+fn run_here(config: SourceConfig, clock: Arc<TestClock>, limits: Limits) -> Receiver<Seen> {
+    let (sink, seen) = recorder();
+    let ctx = Ctx::new(config, sink, Arc::new(Gate::default()), clock, limits);
+    match ctx.config.kind {
+        Kind::Fetch => super::fetch::run(ctx),
+        Kind::Sse => super::sse::run(ctx),
+        Kind::Websocket => super::ws::run(ctx),
+        Kind::File => super::file::run(ctx),
+    }
+    seen
+}
+
+/// An HTTP server on 127.0.0.1 that answers each connection in turn with the next of
+/// `answers`, then closes it; each request's head comes out of the receiver, lower case.
+fn serve(answers: Vec<Vec<u8>>) -> (u16, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("its address").port();
+    let (heads, from) = mpsc::channel();
+    std::thread::spawn(move || {
+        for answer in answers {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let _ = stream.set_read_timeout(Some(PATIENCE));
+            let mut head = Vec::new();
+            let mut byte = [0_u8];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|read| read == 1) {
+                head.push(byte[0]);
+            }
+            let _ = heads.send(String::from_utf8_lossy(&head).to_lowercase());
+            let _ = stream.write_all(&answer);
+            let _ = stream.flush();
+        }
+    });
+    (port, from)
+}
+
+fn http(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    let mut answer = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+    for (name, value) in headers {
+        answer.push_str(&format!("{name}: {value}\r\n"));
+    }
+    answer.push_str("\r\n");
+    let mut answer = answer.into_bytes();
+    answer.extend_from_slice(body);
+    answer
+}
+
+/// An answer whose body runs until the connection closes.
+fn until_closed(head: &str, body: &[u8]) -> Vec<u8> {
+    let mut answer = format!("HTTP/1.1 200 OK\r\n{head}Connection: close\r\n\r\n").into_bytes();
+    answer.extend_from_slice(body);
+    answer
+}
+
+fn rule(from: &str, to: &str) -> Rule {
+    Rule { from: from.to_owned(), to: to.to_owned(), event: None }
+}
+
+fn temp_folder(name: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("sp-sources-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a folder");
+    folder
+}
+
+#[test]
+fn a_fetch_sends_back_its_etag_and_an_unchanged_document_sets_nothing() {
+    let (port, heads) = serve(vec![
+        http(
+            "200 OK",
+            &[("ETag", "\"v1\""), ("Content-Type", "application/json")],
+            br#"{"data":{"total":1520,"goal":5000}}"#,
+        ),
+        http("304 Not Modified", &[("ETag", "\"v1\"")], b""),
+    ]);
+    let mut config = SourceConfig::new("fund", Kind::Fetch, &format!("http://127.0.0.1:{port}/total"));
+    config.headers.push(Header::parse("Authorization: Bearer test-token", false).expect("a header"));
+    config.map = vec![rule("data.total", "fundraiser.raised"), rule("/data/goal", "fundraiser.goal")];
+    let clock = TestClock::stopping_after(2);
+    let seen = run_here(config, clock.clone(), Limits::USUAL);
+    let first = heads.recv_timeout(PATIENCE).expect("a first request");
+    let second = heads.recv_timeout(PATIENCE).expect("a second request");
+    assert!(first.contains("authorization: bearer test-token") && !first.contains("if-none-match"), "{first}");
+    assert!(second.contains("if-none-match: \"v1\""), "{second}");
+    let (values, states) = all(&seen);
+    assert_eq!(
+        values,
+        [vec![("fundraiser.raised".to_owned(), json!(1520)), ("fundraiser.goal".to_owned(), json!(5000))]]
+    );
+    assert_eq!(states.last().map(|state| state.phase), Some(Phase::Live));
+    assert_eq!(clock.waits(), [Duration::from_secs(5); 2], "the interval between fetches");
+}
+
+#[test]
+fn a_source_that_cant_be_reached_backs_off_from_one_second_to_a_minute() {
+    let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr()).expect("a port").port();
+    let config = SourceConfig::new("gone", Kind::Fetch, &format!("http://127.0.0.1:{port}/"));
+    let clock = TestClock::stopping_after(8);
+    let seen = run_here(config, clock.clone(), Limits::USUAL);
+    let seconds: Vec<u64> = clock.waits().iter().map(Duration::as_secs).collect();
+    assert_eq!(seconds, [1, 2, 4, 8, 16, 32, 60, 60]);
+    let (values, states) = all(&seen);
+    assert!(values.is_empty());
+    let last = states.last().expect("a state");
+    assert_eq!(
+        (last.phase, last.error),
+        (Phase::Backoff { retry_in: Duration::from_secs(60) }, Some(Trouble::Unreached))
+    );
+    assert!(last.failures >= 1);
+}
+
+#[test]
+fn a_source_that_fails_keeps_its_last_good_values_and_says_why() {
+    let (port, _heads) = serve(vec![http("200 OK", &[], b"1520"), http("500 Internal Server Error", &[], b"oops")]);
+    let mut config = SourceConfig::new("total", Kind::Fetch, &format!("http://127.0.0.1:{port}/"));
+    config.format = super::Format::Text;
+    let clock = TestClock::stopping_after(2);
+    let seen = run_here(config, clock.clone(), Limits::USUAL);
+    let (values, states) = all(&seen);
+    assert_eq!(values, [vec![("total".to_owned(), json!(1520))]], "set once, and never taken away");
+    let last = states.last().expect("a state");
+    assert_eq!(last.error, Some(Trouble::Status(500)));
+    assert_eq!(clock.waits(), [Duration::from_secs(5), Duration::from_secs(1)]);
+}
+
+#[test]
+fn a_document_over_one_megabyte_is_refused_with_or_without_its_length() {
+    let most = Limits::USUAL.document;
+    let exact = vec![b'a'; most];
+    let over = vec![b'a'; most + 1];
+    let (port, _heads) = serve(vec![http("200 OK", &[], &exact), http("200 OK", &[], &over), until_closed("", &over)]);
+    let mut config = SourceConfig::new("big", Kind::Fetch, &format!("http://127.0.0.1:{port}/"));
+    config.format = super::Format::Text;
+    let tried = super::fetch::once(&config, Limits::USUAL).expect("exactly the limit is read");
+    assert_eq!(tried.batch[0].1.as_str().map(str::len), Some(most));
+    assert_eq!(super::fetch::once(&config, Limits::USUAL).err(), Some(Trouble::TooLarge), "by its length");
+    assert_eq!(super::fetch::once(&config, Limits::USUAL).err(), Some(Trouble::TooLarge), "as it is read");
+}
+
+#[test]
+fn a_redirect_elsewhere_never_carries_the_sources_own_headers() {
+    let (other, other_heads) = serve(vec![http("200 OK", &[], br#"{"total": 7}"#)]);
+    let location = format!("http://127.0.0.1:{other}/moved");
+    let (port, heads) = serve(vec![http("302 Found", &[("Location", &location)], b"")]);
+    let mut config = SourceConfig::new("sheet", Kind::Fetch, &format!("http://127.0.0.1:{port}/start"));
+    config.headers.push(Header::parse("X-Room-Key: room-SECRET", false).expect("a header"));
+    let tried = super::fetch::once(&config, Limits::USUAL).expect("followed");
+    assert_eq!(tried.batch, [("sheet".to_owned(), json!({"total": 7}))]);
+    assert!(heads.recv_timeout(PATIENCE).expect("the first").contains("room-secret"));
+    let moved = other_heads.recv_timeout(PATIENCE).expect("the second");
+    assert!(moved.starts_with("get /moved") && !moved.contains("room-secret"), "{moved}");
+}
+
+#[test]
+fn an_sse_stream_is_opened_again_with_the_last_event_id() {
+    let head = "Content-Type: text/event-stream\r\n";
+    let (port, heads) = serve(vec![
+        until_closed(head, b": hello\n\nid: 7\ndata: {\"raised\": 5}\n\n"),
+        until_closed(head, b"id: 8\nevent: total\ndata: {\"raised\": 6}\n\n"),
+    ]);
+    let config = SourceConfig::new("fund", Kind::Sse, &format!("http://127.0.0.1:{port}/stream"));
+    let clock = TestClock::stopping_after(2);
+    let seen = run_here(config, clock.clone(), Limits::USUAL);
+    let first = heads.recv_timeout(PATIENCE).expect("a first connection");
+    let second = heads.recv_timeout(PATIENCE).expect("a second connection");
+    assert!(first.contains("accept: text/event-stream") && !first.contains("last-event-id"), "{first}");
+    assert!(second.contains("last-event-id: 7"), "{second}");
+    let (values, states) = all(&seen);
+    assert_eq!(
+        values,
+        [vec![("fund".to_owned(), json!({"raised": 5}))], vec![("fund.total".to_owned(), json!({"raised": 6}))]],
+        "the event's name places a whole document"
+    );
+    assert!(states.iter().any(|state| state.error == Some(Trouble::Closed)));
+    assert_eq!(clock.waits(), [Duration::from_secs(1); 2], "a stream that brought events starts its backoff afresh");
+}
+
+#[test]
+fn an_sse_event_over_256_kilobytes_is_refused() {
+    let mut body = b"data: ".to_vec();
+    body.extend(std::iter::repeat_n(b'x', Limits::USUAL.message + 10));
+    body.extend_from_slice(b"\n\n");
+    let (port, _heads) = serve(vec![until_closed("Content-Type: text/event-stream\r\n", &body)]);
+    let config = SourceConfig::new("big", Kind::Sse, &format!("http://127.0.0.1:{port}/"));
+    assert_eq!(super::sse::once(&config, Limits::USUAL).err(), Some(Trouble::TooLarge));
+}
+
+/// A WebSocket server on 127.0.0.1 taking one connection for each of `messages`: it hands on
+/// the first message it is sent (the subscription), sends its message, and closes.
+fn ws_serve(messages: Vec<String>) -> (u16, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("its address").port();
+    let (subscribed, from) = mpsc::channel();
+    std::thread::spawn(move || {
+        for message in messages {
+            let Ok((stream, _)) = listener.accept() else { return };
+            let _ = stream.set_read_timeout(Some(PATIENCE));
+            let Ok(mut socket) = tungstenite::accept(stream) else { return };
+            if let Ok(tungstenite::Message::Text(text)) = socket.read() {
+                let _ = subscribed.send(text.as_str().to_owned());
+            }
+            let _ = socket.send(tungstenite::Message::text(message));
+            let _ = socket.close(None);
+            while socket.read().is_ok() {}
+        }
+    });
+    (port, from)
+}
+
+#[test]
+fn a_websocket_is_opened_again_and_subscribes_each_time() {
+    let (port, subscribed) = ws_serve(vec![r#"{"need": "Healing"}"#.to_owned(), r#"{"need": "Rest"}"#.to_owned()]);
+    let mut config = SourceConfig::new("prayer", Kind::Websocket, &format!("ws://127.0.0.1:{port}/live"));
+    config.subscribe = Some(r#"{"subscribe": "needs"}"#.to_owned());
+    config.map = vec![rule("need", "prayer.current")];
+    let clock = TestClock::stopping_after(2);
+    let seen = run_here(config, clock.clone(), Limits::USUAL);
+    for _ in 0..2 {
+        assert_eq!(subscribed.recv_timeout(PATIENCE).expect("subscribed"), r#"{"subscribe": "needs"}"#);
+    }
+    let (values, _) = all(&seen);
+    assert_eq!(
+        values,
+        [vec![("prayer.current".to_owned(), json!("Healing"))], vec![("prayer.current".to_owned(), json!("Rest"))]]
+    );
+    assert_eq!(clock.waits(), [Duration::from_secs(1); 2]);
+}
+
+#[test]
+fn a_websocket_message_over_256_kilobytes_is_refused() {
+    let (port, _subscribed) = ws_serve(vec!["x".repeat(Limits::USUAL.message + 1)]);
+    let mut config = SourceConfig::new("big", Kind::Websocket, &format!("ws://127.0.0.1:{port}/"));
+    config.format = super::Format::Text;
+    config.subscribe = Some("hi".to_owned());
+    assert_eq!(super::ws::once(&config, Limits::USUAL).err(), Some(Trouble::TooLarge));
+}
+
+#[test]
+fn wss_refuses_a_certificate_nobody_vouches_for() {
+    use tokio_rustls::rustls;
+    let folder = temp_folder("wss");
+    let names = crate::remote::cert::Names { names: vec!["localhost".to_owned()], until: 0 };
+    let cert = crate::remote::cert::make(&folder, &names, true).expect("a certificate");
+    let _ = std::fs::remove_dir_all(&folder);
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("protocols")
+        .with_no_client_auth()
+        .with_single_cert(cert.chain.clone(), cert.key.clone_key())
+        .expect("the pair");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("its address").port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a caller");
+        let _ = stream.set_read_timeout(Some(PATIENCE));
+        let mut connection = rustls::ServerConnection::new(Arc::new(config)).expect("a connection");
+        while connection.is_handshaking() {
+            if connection.complete_io(&mut stream).is_err() {
+                break;
+            }
+        }
+    });
+    let source = SourceConfig::new("secure", Kind::Websocket, &format!("wss://localhost:{port}/"));
+    assert_eq!(super::ws::once(&source, Limits::USUAL).err(), Some(Trouble::Tls));
+    let _ = server.join();
+}
+
+#[test]
+fn a_file_is_read_again_when_it_changes() {
+    let folder = temp_folder("file");
+    let path = folder.join("score.json");
+    std::fs::write(&path, br#"{"home": 1}"#).expect("written");
+    let mut config = SourceConfig::new("score", Kind::File, path.to_str().expect("a path"));
+    config.map = vec![rule("home", "score.home")];
+    let (sink, seen) = recorder();
+    let limits = Limits { poll: Duration::from_millis(20), ..Limits::USUAL };
+    let gate = super::run::spawn(config, sink, Arc::new(super::run::RealClock), limits).expect("started");
+    assert_eq!(next_values(&seen), [("score.home".to_owned(), json!(1))]);
+    std::fs::write(&path, br#"{"home": 12}"#).expect("written again");
+    assert_eq!(next_values(&seen), [("score.home".to_owned(), json!(12))]);
+    std::fs::remove_file(&path).expect("removed");
+    let state = next_state(&seen, "score", |state| state.error.is_some());
+    assert_eq!(state.error, Some(Trouble::NoFile));
+    gate.stop();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_engine_adds_pauses_lists_and_removes_sources_and_keeps_them() {
+    let folder = temp_folder("engine");
+    let data = folder.join("live.json");
+    std::fs::write(&data, br#"{"raised": 5}"#).expect("written");
+    let (sink, seen) = recorder();
+    let words = |text: &[&str]| text.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+    {
+        let sources = super::Sources::start(folder.clone(), sink.clone());
+        let reply = super::command(
+            &sources,
+            &words(&["add", "fund", "file", data.to_str().expect("a path"), "--into", "fundraiser"]),
+        );
+        assert!(reply.ok, "{}", reply.text);
+        assert_eq!(next_values(&seen), [("fundraiser".to_owned(), json!({"raised": 5}))]);
+        let reply = super::command(
+            &sources,
+            &words(&[
+                "add",
+                "remote",
+                "fetch",
+                "https://example.org/x?token=tok-SECRET",
+                "--secret-header",
+                "X-Thing: hdr-SECRET",
+                "--paused",
+            ]),
+        );
+        assert!(reply.ok, "{}", reply.text);
+        assert!(!super::command(&sources, &words(&["add", "FUND", "file", "/x"])).ok, "names are one of a kind");
+        let listed = super::command(&sources, &words(&["list"]));
+        let shown = format!("{} {}", listed.text, listed.data);
+        assert!(listed.ok && shown.contains("fund") && shown.contains("remote"), "{shown}");
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert_eq!(listed.data["sources"][1]["state"]["phase"], "paused");
+        // `test` says what a source gives and changes nothing.
+        let tested = super::command(&sources, &words(&["test", "fund"]));
+        assert!(tested.ok && tested.text.contains("fundraiser = {\"raised\":5}"), "{}", tested.text);
+        let reply = super::command(&sources, &words(&["pause", "fund"]));
+        assert!(reply.ok, "{}", reply.text);
+        next_state(&seen, "fund", |state| state.phase == Phase::Paused);
+        let reply = super::command(&sources, &words(&["edit", "fund", "--into", "fund2"]));
+        assert!(reply.ok, "{}", reply.text);
+        assert_eq!(sources.config("fund").and_then(|config| config.into).as_deref(), Some("fund2"));
+        assert!(!super::command(&sources, &words(&["edit", "fund", "--every", "0"])).ok);
+        assert!(super::command(&sources, &words(&["remove", "remote"])).ok);
+        assert!(!super::command(&sources, &words(&["remove", "remote"])).ok);
+        sources.wait_saved();
+    }
+    // Started again from what was saved: one source, paused, with its change.
+    let sources = super::Sources::start(folder.clone(), sink);
+    let kept = sources.list();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].0["name"].as_str(), kept[0].0["into"].as_str(), kept[0].1.phase),
+        (Some("fund"), Some("fund2"), Phase::Paused)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(super::config::path_in(&folder)).expect("saved").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    drop(sources);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn there_are_at_most_32_sources() {
+    let folder = temp_folder("most");
+    let (sink, _seen) = recorder();
+    let sources = super::Sources::start(folder.clone(), sink);
+    for n in 0..super::config::MOST_SOURCES {
+        let mut config = SourceConfig::new(&format!("s{n}"), Kind::Fetch, "https://example.org/");
+        config.paused = true;
+        sources.add(config).expect("room for it");
+    }
+    let mut one_more = SourceConfig::new("s99", Kind::Fetch, "https://example.org/");
+    one_more.paused = true;
+    assert!(sources.add(one_more).is_err());
+    sources.wait_saved();
+    drop(sources);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_test_in_the_background_answers_on_its_own_thread() {
+    let folder = temp_folder("background");
+    let (sink, _seen) = recorder();
+    let sources = super::Sources::start(folder.clone(), sink);
+    let (to, from) = mpsc::channel();
+    let port = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr()).expect("a port").port();
+    let address = format!("http://127.0.0.1:{port}/");
+    super::test_in_background(&sources, &["x".to_owned(), "fetch".to_owned(), address], move |reply| {
+        let _ = to.send(reply);
+    });
+    let reply = from.recv_timeout(PATIENCE).expect("an answer");
+    assert!(!reply.ok && reply.data["error"] == "unreached", "{reply:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}

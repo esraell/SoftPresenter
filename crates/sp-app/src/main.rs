@@ -108,6 +108,11 @@ mod slide_cli;
 mod song_ids;
 mod song_report;
 mod songbooks;
+// Live values' sources (fetch, SSE, WebSocket, files): built ahead of their wiring into the
+// values store and the commands, which other branches are changing today, so nothing calls them
+// yet (sources/commands.rs says what wiring needs).
+#[allow(dead_code)]
+mod sources;
 mod stage;
 mod stage_editor;
 mod stall;

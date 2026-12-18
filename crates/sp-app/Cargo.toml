@@ -60,6 +60,11 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc", "pass
 # Random bytes, SHA-256 and HMAC (Remote Control's sign-ins, the assistants' tool calls): the
 # crypto library rustls uses.
 aws-lc-rs = "1.20"
+# Live values' sources (src/sources): a WebSocket client on a thread of its own, with the
+# tungstenite axum already brings (only its handshake), over the app's rustls, checked against
+# the same roots ureq uses (webpki-roots). Both were already in Cargo.lock; no crate is new.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+webpki-roots = "1"
 # Remote Control announcing itself on the network while it listens there (remote/announce.rs),
 # so a program can list this computer: the same responder, at the same version, that
 # softpresenter-mirror uses, so no crate is new.

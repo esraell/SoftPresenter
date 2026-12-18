@@ -4333,9 +4333,11 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tower",
+ "tungstenite",
  "uds_windows",
  "unicode-segmentation",
  "ureq",
+ "webpki-roots",
  "winit",
  "zip",
 ]
