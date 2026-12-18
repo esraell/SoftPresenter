@@ -15,12 +15,21 @@ const USAGE: &str = "mixer [status] | mixer connect [ADDRESS[:PORT]] | mixer dis
 
 const FOLLOW_USAGE: &str = "mixer follow | mixer follow INPUT unmute CHANNEL… [mute CHANNEL…] | mixer follow INPUT mute CHANNEL… | mixer follow INPUT off | mixer follow clear   (INPUT is the switcher's number for a camera; a CHANNEL is 1–16 or ch1, st1, usb, bt, fx1)";
 
-/// Runs `sp mixer …`; `args` are the words after `sp` (`["mixer", "mute", "ch1"]`).
+/// Runs `sp mixer …` typed at the computer; `args` are the words after `sp`
+/// (`["mixer", "mute", "ch1"]`).
 pub fn command(mixer: &mut Connection, args: &[String]) -> Result<Reply, String> {
+    command_from(mixer, args, false)
+}
+
+/// Runs `mixer …`. `outside`: it came from a page, a paired device or an assistant, which mute
+/// and unmute channels only (never Main LR, an output, a mute group or a DCA, whatever name it
+/// was given), and aren't told the desk's address. Which of the other commands they may send at
+/// all is the policies' to say.
+pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> Result<Reply, String> {
     let word = args.get(1).map(|word| word.to_lowercase());
     let rest = &args[args.len().min(2)..];
     match word.as_deref() {
-        None | Some("status") => Ok(status(mixer)),
+        None | Some("status") => Ok(status(mixer, outside)),
         Some("connect") => {
             let typed = match rest {
                 [] if mixer.settings.address.is_empty() => {
@@ -56,6 +65,12 @@ pub fn command(mixer: &mut Connection, args: &[String]) -> Result<Reply, String>
             let mut strips: Vec<Strip> = Vec::new();
             for typed in rest {
                 let strip = strip_of(mixer, typed)?;
+                if outside && !strip.is_channel() {
+                    return Err(format!(
+                        "Only a channel is muted or unmuted from a page or a paired device, not {}: that is done at the computer.",
+                        strip.key()
+                    ));
+                }
                 if !strips.contains(&strip) {
                     strips.push(strip);
                 }
@@ -338,14 +353,14 @@ fn shown(mixer: &Connection, strip: Strip) -> String {
 /// strip's mute and level as last read. Its data is the `mixer` part pages and paired devices
 /// are sent ([`Connection::part`]), and beside it every strip read (`strips`, each level with the
 /// desk's own 14 bits for it), what is allowed, and the follow rule. Never the desk's address.
-fn status(mixer: &Connection) -> Reply {
+fn status(mixer: &Connection, outside: bool) -> Reply {
     if mixer.settings.address.is_empty() {
         let mut data = mixer.part();
         data["said"] = serde_json::json!("No mixer is set up.");
         return Reply::with("No mixer is set up. sp mixer connect ADDRESS (its IP address on this network)", data);
     }
     let mut text = format!("Mixer: {}", mixer.status.english());
-    if mixer.status != super::Status::Off {
+    if mixer.status != super::Status::Off && !outside {
         text.push_str(&format!(" ({})", mixer.where_to()));
     }
     let mut strips = Vec::new();

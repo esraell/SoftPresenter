@@ -512,7 +512,7 @@ mod tests {
             &["atem"],
             &["atem", "status"],
             &["atem", "cut"],
-            &["atem", "connect", "192.168.9.254"],
+            &["atem", "connect", "192.168.10.240"],
             &["atem", "allow", "all"],
         ] {
             let refused = kind_of(&words(shape)).expect_err("refused");

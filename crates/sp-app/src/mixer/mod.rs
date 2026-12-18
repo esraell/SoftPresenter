@@ -43,7 +43,7 @@ mod worker;
 // The module's surface for the command handler, the window and the triggers table, which don't
 // call it yet.
 #[allow(unused_imports)]
-pub use cli::command;
+pub use cli::{command, command_from};
 #[allow(unused_imports)]
 pub use connection::{Connection, Said};
 #[allow(unused_imports)]

@@ -339,7 +339,8 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 - **The sound desk's mutes:** `mixer mute N…`, `mixer unmute N…` and `mixer status`
   ([the `mixer` part](#the-state-part-by-part) says how they stand). A channel is its number on
   the desk (`1`), and one command takes several: `["mixer", "mute", "1", "2", "3"]` is sent to
-  the desk together or not at all. Send several channels in one command, not one command each:
+  the desk together or not at all. Only channels (inputs, the stereo, USB and Bluetooth returns,
+  FX returns): Main LR, an output, a mute group or a DCA is refused. Send several channels in one command, not one command each:
   a socket holds only a few commands waiting. Everything else of `mixer` (connecting, what may
   be sent, the follow rule, levels, scenes, soft keys, `toggle`) and all of `atem` are done at
   the computer, for every role.

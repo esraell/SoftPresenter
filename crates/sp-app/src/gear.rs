@@ -17,9 +17,10 @@
 //!   scene.
 //!   - It acts on a **change** of camera. Turning it on, or the app starting, sends nothing: the
 //!     mics stay as the engineer left them until the next cut.
-//!   - A cut made while the desk couldn't be sent anything (not connected, or still being read)
-//!     is made up for once it can: the rule's result for the camera on program **then**, never
-//!     the cuts in between.
+//!   - A cut made while the desk's connection was being made, read or found again is made up
+//!     for once it can be sent: the rule's result for the camera on program **then**, never the
+//!     cuts in between. A cut made while no connection to the desk was wanted (never connected,
+//!     or let go) is not: connecting sends nothing until the next cut.
 //!   - While automations are off the cuts are only watched, and none is made up for later.
 //! - **One built-in rule, kept apart.** There is no general triggers table yet; when there is,
 //!   [`Gear::follow_program`] is what moves into it.
@@ -135,6 +136,12 @@ impl Gear {
             self.followed = Some(program);
             return;
         }
+        // No desk connection wanted (never connected, or let go): the camera is only noted, so
+        // that connecting later opens no mic by itself.
+        if !self.mixer.open_or_trying() {
+            self.followed = Some(program);
+            return;
+        }
         if was == program || !self.mixer.holds() {
             return;
         }
@@ -231,9 +238,15 @@ impl Gear {
         })
     }
 
-    /// `sp mixer …`.
-    pub fn mixer_command(&mut self, args: &[String]) -> Result<Reply, String> {
-        mixer::command(&mut self.mixer, args)
+    /// `sp mixer …`. `outside`: from a page, a paired device or an assistant, not typed at the
+    /// computer.
+    pub fn mixer_command(&mut self, args: &[String], outside: bool) -> Result<Reply, String> {
+        mixer::command_from(&mut self.mixer, args, outside)
+    }
+
+    #[cfg(test)]
+    fn mixer_command_here(&mut self, args: &[String]) -> Result<Reply, String> {
+        self.mixer_command(args, false)
     }
 
     /// `sp atem …`.
@@ -305,7 +318,7 @@ mod tests {
     /// The studio's rule: each camera opens its own mic and closes the other two.
     fn three_cameras(gear: &mut Gear) {
         for row in ["1 unmute 1 mute 2 3", "2 unmute 2 mute 1 3", "3 unmute 3 mute 1 2"] {
-            gear.mixer_command(&words(&format!("mixer follow {row}"))).expect("a row");
+            gear.mixer_command_here(&words(&format!("mixer follow {row}"))).expect("a row");
         }
     }
 
@@ -334,9 +347,9 @@ mod tests {
         let atem = switcher::Fake::start(switcher::studio(1));
         let mut gear = gear(Duration::from_millis(300));
         three_cameras(&mut gear);
-        gear.mixer_command(&words("mixer allow mutes on")).expect("allow");
-        gear.mixer_command(&words("mixer automation on")).expect("on");
-        gear.mixer_command(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
         gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
         assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
         let tick = gear.tick();
@@ -402,8 +415,8 @@ mod tests {
         let atem = switcher::Fake::start(switcher::studio(1));
         let mut gear = gear(Duration::from_millis(300));
         three_cameras(&mut gear);
-        gear.mixer_command(&words("mixer allow mutes on")).expect("allow");
-        gear.mixer_command(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
         gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
         assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
         // Automations off: a cut is watched, and nothing is sent.
@@ -412,22 +425,22 @@ mod tests {
         a_while(&mut gear);
         assert_eq!(desk.changes(), vec![]);
         // Turned on: still nothing, though camera 2 is up and mic 2 is muted. The next cut acts.
-        gear.mixer_command(&words("mixer automation on")).expect("on");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
         a_while(&mut gear);
         assert_eq!(desk.changes(), vec![], "turning the rule on sends nothing by itself");
         atem.push(&[switcher::program(0, 1)]);
         assert!(until(&mut gear, |_| desk.changes().len() == 3), "{:?}", desk.changes());
         assert_eq!(desk.changes(), vec![mute(1, false), mute(2, true), mute(3, true)]);
         // Off again: the next cut sends nothing, and isn't made up for when it comes back on.
-        gear.mixer_command(&words("mixer automation off")).expect("off");
+        gear.mixer_command_here(&words("mixer automation off")).expect("off");
         atem.push(&[switcher::program(0, 2)]);
         assert!(until(&mut gear, |gear| gear.program() == Some(2)));
         a_while(&mut gear);
-        gear.mixer_command(&words("mixer automation on")).expect("on");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
         a_while(&mut gear);
         assert_eq!(desk.changes().len(), 3, "{:?}", desk.changes());
         // With mutes not allowed the rule's steps are refused, not sent.
-        gear.mixer_command(&words("mixer allow mutes off")).expect("forbid");
+        gear.mixer_command_here(&words("mixer allow mutes off")).expect("forbid");
         atem.push(&[switcher::program(0, 3)]);
         assert!(until(&mut gear, |gear| gear.program() == Some(3)));
         a_while(&mut gear);
@@ -445,11 +458,11 @@ mod tests {
         let atem = switcher::Fake::start(switcher::studio(1));
         let mut gear = gear(Duration::from_secs(1));
         three_cameras(&mut gear);
-        gear.mixer_command(&words("mixer allow mutes on")).expect("allow");
-        gear.mixer_command(&words("mixer automation on")).expect("on");
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
         gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
         assert!(until(&mut gear, |gear| gear.program() == Some(1)));
-        gear.mixer_command(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
         assert!(until(&mut gear, |gear| gear.mixer.status == Status::Reading));
         // Two cuts while it is read: to camera 2, then to camera 3.
         atem.push(&[switcher::program(0, 2)]);
@@ -475,6 +488,63 @@ mod tests {
         assert_eq!(desk.changes().len(), 3, "made up for once");
     }
 
+    /// Taking the desk over on the day: automations on, the switcher connected, and cuts made
+    /// before the desk's connection is asked for. Connecting opens no mic; the next cut does.
+    #[test]
+    fn connecting_to_the_desk_sends_nothing_until_the_next_cut() {
+        let desk = idle_desk();
+        let atem = switcher::Fake::start(switcher::studio(1));
+        let mut gear = gear(Duration::from_millis(300));
+        three_cameras(&mut gear);
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.program() == Some(1)));
+        atem.push(&[switcher::program(0, 2)]);
+        assert!(until(&mut gear, |gear| gear.program() == Some(2)));
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        assert!(until(&mut gear, |gear| gear.mixer.holds()));
+        a_while(&mut gear);
+        assert_eq!(desk.changes(), vec![], "camera 2 was up before the desk was asked for: mic 2 stays muted");
+        atem.push(&[switcher::program(0, 1)]);
+        assert!(until(&mut gear, |_| desk.changes().len() == 3), "{:?}", desk.changes());
+    }
+
+    /// From a page or a paired device only channels are muted, and the desk's address isn't told.
+    #[test]
+    fn from_outside_only_channels_are_muted_and_no_address_is_told() {
+        let desk = idle_desk();
+        let mut gear = gear(Duration::from_millis(300));
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer allow masters on")).expect("allow");
+        gear.mixer_command_here(&words("mixer name main House")).expect("name");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        assert!(until(&mut gear, |gear| gear.mixer.holds()));
+        for line in [
+            "mixer mute main",
+            "mixer mute 1 lr",
+            "mixer unmute out1",
+            "mixer mute mg1",
+            "mixer mute dca1",
+            "mixer mute House",
+        ] {
+            let refused = gear.mixer_command(&words(line), true).expect_err(line);
+            assert!(refused.contains("Only a channel"), "{line}: {refused}");
+        }
+        a_while(&mut gear);
+        assert_eq!(desk.changes(), vec![], "nothing of them reached the desk");
+        gear.mixer_command(&words("mixer unmute 1 st1 usb"), true).expect("channels");
+        let status = gear.mixer_command(&words("mixer status"), true).expect("status");
+        assert!(
+            !status.text.contains("127.0.0.1") && !status.data.to_string().contains("127.0.0.1"),
+            "{}",
+            status.text
+        );
+        assert!(gear.mixer_command_here(&words("mixer status")).expect("status").text.contains("127.0.0.1"));
+        // At the computer the masters are the operator's.
+        gear.mixer_command_here(&words("mixer mute out1")).expect("at the computer");
+    }
+
     #[test]
     fn each_has_its_off_switch_and_comes_back_with_the_app() {
         let dir = std::env::temp_dir().join(format!("sp-gear-{}", std::process::id()));
@@ -494,9 +564,9 @@ mod tests {
             gear.start();
             assert_eq!(gear.tick().again, None, "a new data folder connects to nothing");
             three_cameras(&mut gear);
-            gear.mixer_command(&words("mixer allow mutes on")).expect("allow");
-            gear.mixer_command(&words("mixer automation on")).expect("on");
-            gear.mixer_command(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+            gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+            gear.mixer_command_here(&words("mixer automation on")).expect("on");
+            gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
             gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
             assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
         }
@@ -512,7 +582,7 @@ mod tests {
             assert!(until(&mut gear, |_| desk.changes().len() == 3), "{:?}", desk.changes());
             // Each off switch: the connection is let go, and the address kept.
             gear.atem_command(&words("atem off")).expect("off");
-            gear.mixer_command(&words("mixer disconnect --yes")).expect("off");
+            gear.mixer_command_here(&words("mixer disconnect --yes")).expect("off");
             assert_eq!(gear.tick().again, None, "both off: nothing runs");
             assert_eq!(gear.atem_part(), json!({ "connected": false, "status": "off" }));
             assert!(!gear.atem.config().address.is_empty() && !gear.mixer.settings.address.is_empty());
@@ -523,7 +593,7 @@ mod tests {
             gear.start();
             assert_eq!(gear.tick().again, None, "left off, so off");
             gear.atem_command(&words("atem on")).expect("on");
-            gear.mixer_command(&words("mixer connect")).expect("the address kept");
+            gear.mixer_command_here(&words("mixer connect")).expect("the address kept");
             assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program().is_some()));
         }
         let _ = std::fs::remove_dir_all(&dir);

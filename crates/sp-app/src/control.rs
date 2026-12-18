@@ -2239,7 +2239,10 @@ impl crate::App {
             "voxlive" => self.ctl_voxlive(args),
             "canva" => self.ctl_canva(args),
             "timelychurch" => self.ctl_timelychurch(args),
-            "mixer" => self.gear.mixer_command(args),
+            "mixer" => {
+                let outside = self.outside_call();
+                self.gear.mixer_command(args, outside)
+            }
             "atem" => self.gear.atem_command(args),
             "catalog" => self.ctl_catalog(args),
             "songbooks" => self.ctl_songbooks(),

@@ -1198,7 +1198,7 @@ mod tests {
             "mixer anything",
             "atem",
             "atem status",
-            "atem connect 192.168.9.254",
+            "atem connect 192.168.10.240",
             "atem on",
             "atem off",
             "atem disconnect",
