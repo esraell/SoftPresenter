@@ -32,14 +32,21 @@
 //! - [`never_for_agents`] is also asked for paired agent devices and for every assistant tier,
 //!   whatever else lets a request through; Stop agents calls [`Grants::revoke_all`]; quitting
 //!   calls [`Grants::end_at_quit`].
-//! - Not decided by words, so for the handlers: no command reaches the NDI or FFmpeg downloads
-//!   today (the window and the start do), and files stay closed to agents (`outside_call`) but
-//!   for the one folder chosen at the computer.
+//! - Not decided by words, so for the handlers: no `ctl_*` handler calls the NDI or FFmpeg
+//!   download code (`ndi_download`, `ffmpeg_fetch`) today, by a search of the calls, not traced
+//!   further; and files stay closed to agents (`outside_call`) but for the one folder chosen at
+//!   the computer.
+//! - A macro's steps are a fixed set today, none of them on the list; once a step can carry a
+//!   command or reach outside (automation's triggers and steps), the list is asked for each step
+//!   an agent saves, and `macro run` and a startup macro count as changes to the screens.
+//! - `Caller::Device` is made only from a device Remote Control signed in, never from words in a
+//!   request; until `Reply` gains its `code`, [`Refusal::reply`] puts it in `data.code`.
 //!
 //! Open for the owner (allowed here, not on the never-list as written): `slide web URL` (a web
-//! page's scripts on the screens, refused to remote pages), `notices clear|seen` (they could
-//! clear the notices that show what an agent did), and `menu Import|SetUp` (they open the
-//! computer's own windows).
+//! page's scripts on the screens, refused to remote pages), `screen set … output=ndi:NAME` (a
+//! screen sent to anyone on the network; turned on at the computer for remote pages, open to
+//! Prepare and run the screens today), `notices clear|seen` (they could clear the notices that
+//! show what an agent did), and `menu Import|SetUp` (they open the computer's own windows).
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::time::{Duration, Instant};
@@ -220,9 +227,12 @@ pub fn never_kind(args: &[String]) -> Option<Never> {
         "settings" if second == "set" => {
             args.get(2..).unwrap_or_default().iter().map(String::as_str).find_map(setting_never)
         }
-        // Agents' own command (Stop agents, Hold, the log): an agent may only stop or hold.
+        // Agents' own command (Stop agents, Hold, the log, read at the computer): an agent may
+        // only stop or hold, and ask once for a grant (`agent hello`, which the window answers).
         "agents" | "agent" => refused(
-            alone_or(&["status", "stop"]) || second == "log" || (count == 3 && second == "hold" && word(2) == "on"),
+            alone_or(&["status", "stop"])
+                || (count == 3 && second == "hold" && word(2) == "on")
+                || (first == "agent" && second == "hello"),
             Never::Grant,
         ),
         // Live values' sources: added and changed at the computer; `test` with an address or
@@ -694,6 +704,8 @@ mod tests {
             ("notices answer 4 agent:allow", Never::Grant),
             ("agents hold off", Never::Grant),
             ("agents allow s-1", Never::Grant),
+            ("agents log --since 10:00", Never::Grant),
+            ("agents hello Claude", Never::Grant),
             ("settings set full_control=on", Never::Grant),
             ("settings set continuous=on ai_assistants=full", Never::Grant),
             // Other programs.
@@ -822,7 +834,7 @@ mod tests {
             "agents status",
             "agents stop",
             "agents hold on",
-            "agents log --since 10:00",
+            "agent hello Claude Code",
             "source",
             "source list",
             "source pause scores",
