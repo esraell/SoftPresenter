@@ -1,0 +1,9 @@
+{
+  "_note": "Ukrainian; see topbar.json and docs/translating.md. The words on the keys of a Stream Deck plugged into the computer (src/streamdeck): they are drawn on small keys, so they stay short.",
+  "streamdeck.key.previous": "Назад",
+  "streamdeck.key.next": "Далі",
+  "streamdeck.key.clear": "Очистити",
+  "streamdeck.key.page_back": "‹ Стор. {page}",
+  "streamdeck.key.page_on": "Стор. {page} ›",
+  "streamdeck.not_saved": "Не вдалося зберегти клавіші Stream Deck: {error}"
+}

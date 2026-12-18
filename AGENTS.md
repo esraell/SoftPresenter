@@ -177,6 +177,8 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_HIDE_DECKLINK=1` | Behave as on a computer without Desktop Video (the DeckLink driver) |
 | `SOFTPRESENTER_PRETEND_CAPTURE=<name>\|<name>` | List made-up cameras and capture cards by name as video inputs; each sends a moving pattern, 1280 × 720 at 30 a second. While a file `<name>.unplugged`, `<name>.in-use`, `<name>.refused` or `<name>.no-signal` is in the data folder's `pretend-capture/`, that device is taken out, held by another program, not allowed, or open with nothing coming |
 | `SOFTPRESENTER_CAPTURE_ALLOW=<name>\|<name>` | The cameras and capture cards of this computer a test copy may list and open, by their exact names. Without it a test copy, and any quiet run, lists and opens none: a camera can see a room |
+| `SOFTPRESENTER_PRETEND_STREAMDECK=<folder>` | Give a test copy a made-up Stream Deck XL: each key's picture is written into the folder as the deck would be sent it (`key-00.jpg` to `key-31.jpg`, turned half round as an XL wants them), its brightness as the file `brightness`, and a file `press` put there holding a key's number (from 1) presses that key. No real deck is looked for |
+| `SOFTPRESENTER_STREAMDECK_ALLOW=1` | A test copy may open the Stream Decks plugged into this computer (Linux). Without it a test copy, and any quiet run, opens none: the keys of a deck in use would change under someone's fingers |
 | `SOFTPRESENTER_PRETEND_DECKLINK=1` | List made-up DeckLink devices ("Pretend DeckLink (1)"…) in place of real ones; what they are sent goes nowhere |
 | `SOFTPRESENTER_PRETEND_DECKLINK_STALL=<s>` | Each pretend DeckLink card stops taking frames that many seconds after it starts, as a card taken away does |
 
