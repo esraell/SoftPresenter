@@ -44,7 +44,7 @@ pub struct Resume {
 
 /// One connection, until it ends: why, and whether any event came.
 fn session(agent: &ureq::Agent, ctx: &mut Ctx, resume: &mut Resume) -> (Trouble, bool) {
-    let mut reader = match open(agent, &ctx.config, resume) {
+    let mut reader = match open(agent, &ctx.config, resume, None) {
         Ok(reader) => reader,
         Err(trouble) => return (trouble, false),
     };
@@ -88,6 +88,7 @@ fn open(
     agent: &ureq::Agent,
     config: &SourceConfig,
     resume: &Resume,
+    deadline: Option<std::time::Instant>,
 ) -> Result<BufReader<ureq::BodyReader<'static>>, Trouble> {
     let url = config.address().map_err(|_| Trouble::Network)?;
     let mut extra = vec![("Accept", "text/event-stream".to_owned()), ("Cache-Control", "no-cache".to_owned())];
@@ -97,7 +98,7 @@ fn open(
     {
         extra.push(("Last-Event-ID", id.clone()));
     }
-    let response = net::get(agent, &url, &config.headers, &extra)?;
+    let response = net::get(agent, &url, &config.headers, &extra, deadline)?;
     let status = response.status().as_u16();
     if status != 200 {
         return Err(Trouble::Status(status));
@@ -210,7 +211,7 @@ impl Parser {
 /// Waits for the first event, for `source test`: all within [`Limits::timeout`].
 pub fn once(config: &SourceConfig, limits: Limits) -> Result<Tried, Trouble> {
     let agent = net::fetch_agent(limits.timeout);
-    let mut reader = open(&agent, config, &Resume::default())?;
+    let mut reader = open(&agent, config, &Resume::default(), Some(std::time::Instant::now() + limits.timeout))?;
     let mut parser = Parser::new(limits.message, None);
     let mut line = Vec::new();
     loop {

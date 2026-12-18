@@ -226,8 +226,9 @@ fn local_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// The client for a fetch: every step of one request within `timeout`, no redirects of its
-/// own (they are followed here), statuses handed back rather than made errors, no cookies.
+/// The client for a fetch: each request within `timeout` (and the whole of one, redirects
+/// included, within the deadline [`get`] is given), no redirects of its own (they are followed
+/// there), statuses handed back rather than made errors, no cookies.
 pub fn fetch_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -261,16 +262,25 @@ pub fn stream_agent(timeout: Duration, idle: Duration) -> ureq::Agent {
 /// A GET of `start`, following at most [`MOST_HOPS`] redirects: only to http or https, never
 /// from https to http, never from somewhere else to this computer's own network, and with the
 /// source's own `headers` sent only to the address's own origin. `extra` headers (the caching
-/// and stream headers SoftPresenter sets, which hold nothing secret) go to every step.
+/// and stream headers SoftPresenter sets, which hold nothing secret) go to every step. With a
+/// `deadline`, every step, and the reading of the last answer's body, ends by then.
 pub fn get(
     agent: &ureq::Agent,
     start: &Url,
     headers: &[Header],
     extra: &[(&str, String)],
+    deadline: Option<std::time::Instant>,
 ) -> Result<ureq::http::Response<ureq::Body>, Trouble> {
     let mut url = start.clone();
     for _ in 0..=MOST_HOPS {
         let mut request = agent.get(url.text());
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(Trouble::TimedOut);
+            }
+            request = request.config().timeout_global(Some(left)).build();
+        }
         if url.same_origin(start) {
             for header in headers {
                 request = request.header(header.name.as_str(), header.value.as_str());

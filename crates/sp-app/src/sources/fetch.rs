@@ -78,7 +78,8 @@ pub fn get(
     if let Some(modified) = &validators.modified {
         extra.push(("If-Modified-Since", modified.clone()));
     }
-    let mut response = net::get(agent, &url, &config.headers, &extra)?;
+    let deadline = std::time::Instant::now() + limits.timeout;
+    let mut response = net::get(agent, &url, &config.headers, &extra, Some(deadline))?;
     let status = response.status().as_u16();
     if status == 304 {
         return Ok(Got::NotModified);
