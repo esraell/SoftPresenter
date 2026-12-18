@@ -1913,7 +1913,11 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                 let message = match message {
                     Some(Ok(message)) => message,
                     Some(Err(error)) => {
-                        // Axum wraps tungstenite's receive error without exposing its variants.
+                        // A message past `max_message_size`/`max_frame_size` is tungstenite's
+                        // `Error::Capacity`. Axum gives the error only boxed (`axum::Error`), and
+                        // telling the variant by its type would take tungstenite as a dependency
+                        // of its own, so it is told by its words ("Space limit exceeded: Message
+                        // too long: …"). `audit_a5_…` fails if a new tungstenite changes them.
                         if error.to_string().starts_with("Space limit exceeded:") {
                             close_with(&mut socket, 1009, "Too long.").await;
                         }

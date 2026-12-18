@@ -1684,7 +1684,9 @@ fn a_role_asked_for_in_the_body_is_not_taken() {
     assert_eq!(test.paired().iter().map(|d| d.role).collect::<Vec<_>>(), [Role::Buttons]);
 }
 
-// API audit, 18 Dec 2026 (softpresenter-dev/docs/2026-12-18-api-audit.md).
+// API audit, 18 Dec 2026 (softpresenter-dev/docs/2026-12-18-api-audit.md). The finding's number
+// is in each test's name. One still ignored is the contract its fix should meet: run it with
+// `--ignored` to see the finding, and un-ignore it with its fix.
 
 /// A page or program that must wait is told for how long (`Retry-After`), as a sign-in that must
 /// wait is: a program can't count down from words.

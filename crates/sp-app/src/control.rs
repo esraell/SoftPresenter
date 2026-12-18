@@ -59,7 +59,14 @@ pub(crate) fn on_screen_line(live_words: String, words_hidden: bool) -> String {
 
 /// The most a request may be; a longer one is refused.
 const MAX_REQUEST: u64 = 64 * 1024;
+
+/// The most connections read and answered at once, each on a thread of its own; one more is
+/// refused at once with [`NO_ANSWER`], as a busy app's reply is. (A wait for a change, a track
+/// or a camera moves to a thread of its own and stops counting here: those have their own
+/// limits.)
 const MOST_CONNECTIONS: usize = 16;
+
+/// The reply when the app doesn't answer in time, or too many connections are open at once.
 const NO_ANSWER: &str = "SoftPresenter did not answer in time.";
 
 /// One request: the words typed after `ctl`.
@@ -259,8 +266,10 @@ impl Drop for Listening {
     }
 }
 
-/// Starts listening, on a thread of its own. Each request is handed to `deliver`, which wakes
-/// the app's main thread with it; the reply is written back when the main thread sends it.
+/// Starts listening, on a thread of its own. Each connection is read on a thread of its own (at
+/// most [`MOST_CONNECTIONS`] at once), so one that says nothing holds up no other; its request
+/// is handed to `deliver`, which wakes the app's main thread with it, and the reply is written
+/// back when the main thread sends it. The main thread takes requests up one at a time.
 pub fn listen(deliver: impl Fn(Incoming) + Send + Sync + 'static) -> Result<Listening, String> {
     let path = socket_path().ok_or("Could not find where to keep the control socket.")?;
     listen_at(path, deliver)
