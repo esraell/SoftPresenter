@@ -574,7 +574,7 @@ still has that many items.
   default.
 
 **Fields.** A field in a box's words is `{PATH}` or `{PATH:FORMATS}`, and the box is linked to
-Live values. The formats, apart by commas:
+Live values (the editors don't offer that link yet). The formats, apart by commas:
 
 | Format | Shows |
 |---|---|

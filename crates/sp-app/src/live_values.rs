@@ -386,7 +386,14 @@ impl LiveValues {
             let kept = &mut stored.reading;
             if entry.reading.data != kept.data {
                 kept.set_at = entry.reading.data.as_ref().map(|_| now);
-                if matches!(entry.reading.data, Some(Datum::List(_))) {
+                // A list's timer starts again when its current item moves, not when its items
+                // change: a source updating the list often doesn't stop it moving on.
+                let current = |data: &Option<Datum>| match data {
+                    Some(Datum::List(list)) => Some(list.current),
+                    _ => None,
+                };
+                let (before, after) = (current(&kept.data), current(&entry.reading.data));
+                if after.is_some() && before != after {
                     kept.moved_at = Some(now);
                 }
                 kept.data = entry.reading.data;
@@ -1176,6 +1183,9 @@ pub mod tests {
         assert_eq!(store.position("needs"), Some((3, 3)));
         assert!(refresh.shown.is_some(), "the move reaches the screens");
         assert_eq!(shown(&store, "{needs.current.text}"), "three");
+        // A source changing the items often doesn't hold the timer back.
+        store.set_many(&batch(&[("needs.1.text", json!("ONE"))]), 26_000).unwrap();
+        assert_eq!(store.next_move(), Some(27_000), "8 s from the last move, not from the change");
         // A new list keeps the current item while it has one.
         let four = json!([{"text": "a"}, {"text": "b"}, {"text": "c"}, {"text": "d"}]);
         store.set_many(&batch(&[("needs", four)]), 20_000).unwrap();

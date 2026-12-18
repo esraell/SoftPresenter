@@ -469,7 +469,7 @@ pub const TOOLS: &[Tool] = &[
             object(
                 json!({
                     "name": {"type": "string", "description": "The value's name, or a path to a part of it: a field's name, an item's number from 1, or current, after dots."},
-                    "value": {"type": "string", "description": "Text, a number such as 1520 or -3.5, or a picture's web address. A whole record or list as JSON."}
+                    "value": {"type": "string", "description": "Text, a number such as 1520 or -3.5, or a picture's web address: at most 500 characters and 10 lines."}
                 }),
                 &["name", "value"],
             )
@@ -1499,8 +1499,9 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
                 let value = args.get("value").and_then(Value::as_str).ok_or_else(|| {
                     t("live_values.give_value", "Give what the live value is set to as text.").to_owned()
                 })?;
-                if value.len() > sp_model::values::MOST_DOCUMENT_BYTES {
-                    return Err(t("live_values.too_big", "A live value may hold at most 256 KB.").to_owned());
+                // All of it is in the question, so the person sees what they say yes to.
+                if !crate::live_values::valid_text(value) {
+                    return Err(crate::live_values::bad_text().to_owned());
                 }
                 command.push(value.to_owned());
                 tf(
@@ -1734,6 +1735,33 @@ mod tests {
             json!([{"name": "Verse 1", "slides": [{"lines": [""]}]}]),
         ] {
             assert!(song_text(&bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The assistant sets a live value only with all of it in the question it asks.
+    #[test]
+    fn a_live_value_is_set_only_with_all_of_it_in_the_question() {
+        struct Unreached;
+        impl App for Unreached {
+            fn send(&self, _: &[String], _: &McpCall) -> Result<Reply, String> {
+                panic!("planning asks the app nothing")
+            }
+        }
+        let tool = find("set_live_value").unwrap();
+        let args = |name: &str, value: &str| {
+            let mut map = Map::new();
+            map.insert("name".to_owned(), json!(name));
+            map.insert("value".to_owned(), json!(value));
+            map
+        };
+        let longest = "a".repeat(500);
+        let planned = plan(tool, &args("needs.current.text", &longest), &Unreached).unwrap();
+        assert!(planned.question.contains(&longest) && !planned.question.contains('\u{2026}'), "{}", planned.question);
+        assert_eq!(planned.commands, vec![words(&["value", "set", "needs.current.text", &longest])]);
+        let lines = "line\n".repeat(9) + "line";
+        assert!(plan(tool, &args("speaker", &lines), &Unreached).unwrap().question.contains("line / line"));
+        for (name, value) in [("speaker", "a".repeat(501)), ("speaker", "x\n".repeat(11)), ("a.b.c.d.e", "1".into())] {
+            assert!(plan(tool, &args(name, &value), &Unreached).is_err(), "{name}");
         }
     }
 

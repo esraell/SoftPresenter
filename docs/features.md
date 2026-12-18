@@ -4102,13 +4102,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 
 ## Live values
 
-- Text boxes on slides, props, themes and stage layouts can show live data through fields in
-  their words, such as `Raised {fundraiser.raised:money} of {fundraiser.goal:money}`: a
-  fundraiser's total, a testimonial, the list of prayer needs one at a time.
-  Scripts, remote pages (Control and Buttons) and permitted assistants set them; one JSON
-  document sets many at once, all or none. A list moves by button or on a timer. A value can
-  show something else, or nothing, when it gets old. Values are set up from the command line and
-  kept between services. See [Live values in the command line guide](cli.md#live-values).
+- Live data for the screens: a fundraiser's total, a testimonial, the list of prayer needs one at
+  a time. Values are set up from the command line and kept between services. Scripts, remote
+  pages (Control and Buttons) and permitted assistants set them; one JSON document sets many at
+  once, all or none. A list moves by button or on a timer, and a value can show something else,
+  or nothing, when it gets old. A text box linked to Live values shows them through fields in its
+  words, such as `Raised {fundraiser.raised:money} of {fundraiser.goal:money}`; the editors
+  don't offer that link yet. See [Live values in the command line guide](cli.md#live-values).
 
 ## From the command line
 - Preparing a service from the command line, as the window does it: `playlist new|rename|delete|
