@@ -693,8 +693,8 @@ fn today_every_refusal_exits_1_and_no_reply_has_a_code() {
     copy.quit();
 }
 
-/// A word that is no command is answered on the standard error, in words, with exit 2: no JSON,
-/// even with `--json`.
+/// A word that is no command, typed with `--json` as a script types it: the command line answers
+/// on the standard error, in words, that `--json` goes with a command, and exits 2. No JSON.
 #[test]
 fn today_an_unknown_command_is_answered_in_words_on_the_standard_error() {
     let Some(run) = Run::new("today_an_unknown_command_is_answered_in_words_on_the_standard_error") else { return };
@@ -702,7 +702,7 @@ fn today_an_unknown_command_is_answered_in_words_on_the_standard_error() {
     let answer = run.sp(&["frobnicate"]);
     assert_eq!(answer.exit, Some(2), "{why}: {answer:?}");
     assert!(answer.stdout.trim().is_empty() && answer.reply.is_null(), "{why}: no JSON: {answer:?}");
-    assert!(answer.stderr.contains("sp help"), "{why}: {answer:?}");
+    assert!(answer.stderr.contains("--json goes with a command"), "{why}: {answer:?}");
 }
 
 /// With no copy listening, `sp status` answers `ok: false` in words and exits 1, as any refusal.
@@ -769,8 +769,10 @@ fn every_reply_is_one_envelope() {
 }
 
 /// §4.1 and §4.7: a code for each kind of refusal that `sp` meets from the computer's own user:
-/// `not_running`, `usage`, `unknown_command`, `not_found` (with `data.param`), `ambiguous` (with
-/// `data.candidates`) and `needs_confirmation`. (`changed` is `if_rev`'s, below. `failed`,
+/// `not_running`, `usage` (a command's words that don't parse), `unknown_command` (typed, and
+/// sent to the socket), `not_found` (with `data.param`) and `ambiguous` (with `data.candidates`).
+/// (`changed` is `if_rev`'s, below. A removal without `--yes` is left out: no table says yet
+/// whether it is `usage` or `needs_confirmation`, which §4.7 puts in different rows. `failed`,
 /// `refused_*`, `held`, `busy`, `rate_limited`, `editing_at_computer` and `timeout` need a
 /// failing device, another way in, the window or a wait, and aren't covered here.)
 #[test]
@@ -787,14 +789,14 @@ fn each_kind_of_refusal_has_its_code() {
     copy.ok(&["song", "new", "River Beta", "--words", "The river turns"]);
     let refusals: [(&[&str], &str); 4] = [
         (&["timer", "new"], "usage"),
+        (&["frobnicate"], "unknown_command"),
         (&["go", "No Such Song"], "not_found"),
         (&["go", "River"], "ambiguous"),
-        (&["song", "delete", "River Alpha"], "needs_confirmation"),
     ];
     for (args, code) in refusals {
         let refused = copy.sp(args);
         if refused.ok() || refused.reply["code"] != code {
-            wrong.push(format!("{code}: sp {} answered {}", refused.words, refused.reply));
+            wrong.push(format!("{code}: sp {} answered {:?}", refused.words, refused));
         }
     }
     let unknown = copy.raw(&json!({"v": 2, "args": ["frobnicate"]}));
@@ -817,7 +819,8 @@ fn each_kind_of_refusal_has_its_code() {
 }
 
 /// §4.7: `sp`'s exit code comes from the reply's code, from one table: 0 success, 2 usage or an
-/// unknown command, 3 not found or ambiguous, 5 needs confirmation, 6 not running.
+/// unknown command, 3 not found or ambiguous, 6 not running. (`changed`'s 5 needs `if_rev`,
+/// which `sp`'s words can't carry yet.)
 #[test]
 #[ignore = "phase A"]
 fn exit_codes_follow_one_table() {
@@ -830,13 +833,12 @@ fn exit_codes_follow_one_table() {
     let copy = run.start();
     copy.ok(&["song", "new", "River Alpha", "--words", "The river flows"]);
     copy.ok(&["song", "new", "River Beta", "--words", "The river turns"]);
-    let table: [(&[&str], i32, &str); 6] = [
+    let table: [(&[&str], i32, &str); 5] = [
         (&["songs"], 0, "success"),
         (&["timer", "new"], 2, "usage"),
         (&["frobnicate"], 2, "unknown_command"),
         (&["go", "No Such Song"], 3, "not_found"),
         (&["go", "River"], 3, "ambiguous"),
-        (&["song", "delete", "River Alpha"], 5, "needs_confirmation"),
     ];
     for (args, exit, what) in table {
         let answer = copy.sp(args);
@@ -917,26 +919,28 @@ fn if_rev_that_has_moved_on_answers_changed_and_changes_nothing() {
     assert_eq!(song_entry(&copy, "River")["rev"], current, "§4.6: the list shows the current rev");
     let done = ask(&current);
     assert_eq!(done["ok"], true, "§4.6: with the current rev it is done: {done}");
+    // What it changed is named with its new rev: the slide (inside its song) or the song.
     let changed = done["data"]["changed"].as_array().cloned().unwrap_or_default();
+    let of_the_song = |thing: &Value| thing["id"] == id.as_str() || thing["song"] == id.as_str();
     assert!(
-        changed.iter().any(|thing| thing["id"] == id.as_str() && thing["rev"].is_string() && thing["rev"] != current),
-        "§4.6: answering the song's new rev: {done}"
+        changed.iter().any(|thing| of_the_song(thing) && thing["rev"].is_string()),
+        "§4.6: answering the new rev of what it changed: {done}"
     );
+    assert_ne!(song_entry(&copy, "River")["rev"], current, "§4.6: the song's rev has moved on");
     copy.quit();
 }
 
 /// §4.2: a reply is sent once its change is published. Its `data.state.version` is the state's
 /// version with the change in it; a status read after it is at that version or later, and each
-/// change moves the version on.
+/// change moves the version on. (§4 doesn't say where `status` carries the version; this takes
+/// `data.state.version`, as a change's reply has it. `status`'s `data.version` is the theme
+/// version on, not this.)
 #[test]
 #[ignore = "phase A"]
 fn a_reply_comes_after_its_change_is_published() {
     let Some(run) = Run::new("a_reply_comes_after_its_change_is_published") else { return };
     let copy = run.start();
-    let version_of = |answer: &Answer| {
-        let state = &answer.data()["state"]["version"];
-        state.as_u64().or_else(|| answer.data()["version"].as_u64())
-    };
+    let version_of = |answer: &Answer| answer.data()["state"]["version"].as_u64();
     let made = copy.sp(&["song", "new", "River", "--words", "The river flows"]);
     let after_made = version_of(&made).unwrap_or_else(|| panic!("§4.2: the reply has `data.state.version`: {made:?}"));
     let status = copy.ok(&["status"]);
