@@ -84,6 +84,9 @@ mod one_copy;
 mod output;
 mod outside;
 mod pack;
+// Pictures that live values name: used by their bindings once those land (live graphics, §12).
+#[allow(dead_code)]
+mod pictures;
 mod pptx;
 mod private_folder;
 mod pro_media;
@@ -14943,7 +14946,7 @@ impl App {
                     let mut object = sp_model::Object::shape(sp_model::Shape::Rectangle);
                     object.name = "Video".to_owned();
                     let file_name = images::source_file_name(std::path::Path::new(&file));
-                    object.kind = sp_model::ObjectKind::Image { file, file_name, fit: sp_model::ImageFit::Fit };
+                    object.kind = sp_model::ObjectKind::image(file, file_name, sp_model::ImageFit::Fit);
                     let id = object.id;
                     draft.add(object);
                     draft.select_only(Some(id));

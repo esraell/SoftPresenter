@@ -10,6 +10,7 @@ mod html_references;
 mod import;
 mod link;
 mod names;
+mod picture_ref;
 mod pro_file;
 mod reason;
 mod rtf;
@@ -35,6 +36,7 @@ pub use import::{
 };
 pub use link::{ClockFormat, ClockHours, TextLink, TimerFormat};
 pub use names::{repair_garbled, zip_entry_name};
+pub use picture_ref::PictureRef;
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use pro_file::example as pro_example;
@@ -78,9 +80,9 @@ pub use tidy::{
 };
 pub use transition::{Direction, Transition, TransitionKind};
 pub use types::{
-    Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, MOST_TIMES, MediaItem, NdiMedia, NdiQuality,
-    Object, ObjectKind, Pass, Presentation, Rgba, Role, Run, Shape, Slide, StageShows, StageWords, StrokeLook, Sung,
-    VideoEnd, VideoSettings, capture_input, capture_source, ndi_computer, ndi_short_name,
+    Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, ImageMask, MOST_TIMES, MediaItem, NdiMedia,
+    NdiQuality, Object, ObjectKind, Pass, Presentation, Rgba, Role, Run, Shape, Slide, StageShows, StageWords,
+    StrokeLook, Sung, VideoEnd, VideoSettings, capture_input, capture_source, ndi_computer, ndi_short_name,
 };
 pub use uuid::Uuid;
 

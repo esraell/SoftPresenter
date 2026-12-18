@@ -2402,7 +2402,7 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
     let column = match &mut object.kind {
         ObjectKind::Text { .. } | ObjectKind::Shape { .. } | ObjectKind::Screen { .. } => return,
         // A picture: how it sits in its place.
-        ObjectKind::Image { file, file_name, fit } => {
+        ObjectKind::Image { file, file_name, fit, .. } => {
             let captions =
                 [&[t("inspector.row.file", "File"), t("inspector.row.fits", "Fits")][..], &also[..]].concat();
             let column = caption_column(ui, &captions);
@@ -5761,11 +5761,11 @@ mod tests {
         let mut state = editing_text(InspectorTab::Own, false, false);
         if let Some(draft) = state.editing.as_mut() {
             let mut object = sp_model::Object::shape(sp_model::Shape::Rectangle);
-            object.kind = ObjectKind::Image {
-                file: file.to_owned(),
-                file_name: crate::images::source_file_name(std::path::Path::new(file)),
-                fit: sp_model::ImageFit::Fit,
-            };
+            object.kind = ObjectKind::image(
+                file.to_owned(),
+                crate::images::source_file_name(std::path::Path::new(file)),
+                sp_model::ImageFit::Fit,
+            );
             object.gradient = gradient.flatten();
             let id = object.id;
             draft.add(object);
@@ -5806,7 +5806,7 @@ mod tests {
                     "id": sp_model::Uuid::nil(), "name": "Renamed object", "kind": "image", "file": file
                 }))
                 .unwrap();
-                let ObjectKind::Image { file, file_name, fit } = object.kind else { panic!("a picture or video") };
+                let ObjectKind::Image { file, file_name, fit, .. } = object.kind else { panic!("a picture or video") };
                 assert!(file_name.is_none());
                 assert_eq!(fit, sp_model::ImageFit::Fit);
                 assert_eq!(shown_file_name(&file, file_name.as_deref(), &[]), fallback);

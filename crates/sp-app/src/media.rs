@@ -960,7 +960,7 @@ fn decode_here(path: &Path, max_side: u32) -> Result<Picture, String> {
 /// A picture scaled to no more than `max_side` on its longer side; one that is not larger is
 /// handed back as it is. Takes the picture, so the original is dropped as soon as the copy is
 /// made.
-fn shrink(picture: image::DynamicImage, max_side: u32) -> image::DynamicImage {
+pub(crate) fn shrink(picture: image::DynamicImage, max_side: u32) -> image::DynamicImage {
     if max_side > 0 && picture.width().max(picture.height()) > max_side {
         picture.resize(max_side, max_side, image::imageops::FilterType::Triangle)
     } else {
