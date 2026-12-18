@@ -6458,4 +6458,27 @@ mod tests {
         icacls(&path, &["/remove:d", &format!("*{user}"), "/L"]);
         let _ = std::fs::remove_dir_all(&folder);
     }
+
+    // API audit, 18 Dec 2026 (softpresenter-dev/docs/2026-12-18-api-audit.md): the contract the fix
+    // should meet, ignored until it lands.
+
+    /// A connection that opens the socket and says nothing (a plugin that hung, a script stopped
+    /// in a debugger) doesn't hold up everyone else's commands: each connection is read on its own.
+    #[test]
+    #[ignore = "API audit A6: one silent connection holds the sp socket for 5 s"]
+    fn audit_a6_a_silent_connection_holds_up_no_other_command() {
+        let folder = socket_folder("audit-a6");
+        let path = folder.join("c.sock");
+        let listening = echo_at(&path).expect("listening");
+        let silent = UnixStream::connect(&path).expect("connected");
+        std::thread::sleep(Duration::from_millis(100));
+        let began = Instant::now();
+        let reply = say_to(&path, &["status"]).expect("answered");
+        let took = began.elapsed();
+        assert!(reply.ok);
+        assert!(took < Duration::from_secs(1), "waited {took:?} behind a connection that said nothing");
+        drop(silent);
+        drop(listening);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }
