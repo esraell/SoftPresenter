@@ -26,6 +26,8 @@ pub(crate) mod layout;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -132,13 +134,16 @@ pub(crate) struct StreamDecks {
     /// Device files that couldn't be opened, said once each.
     refused: Vec<PathBuf>,
     next_id: u32,
+    /// Set to have the thread that looks for decks say what it finds at its next look, changed
+    /// or not: a deck that stopped answering may be there still, or again.
+    look_again: Arc<AtomicBool>,
     brought_up_to_date: Option<Instant>,
     /// The faces whose picture's file wasn't read yet when they were to be drawn, and how many
     /// times that has been so.
     waiting: HashMap<u64, u32>,
-    /// The last key pressed (from 1), and how long after its report was read its commands had
-    /// been carried out.
-    last_press: Option<(usize, Duration)>,
+    /// The last key pressed (from 1), how long after its report was read the main thread took it
+    /// up, and how long its commands then took.
+    last_press: Option<(usize, Duration, Duration)>,
 }
 
 fn layout_file() -> Option<PathBuf> {
@@ -163,12 +168,21 @@ fn load(path: &Path) -> Layout {
     }
 }
 
-/// Looks for decks until the app ends, telling the main thread when those plugged in change.
-fn watch(proxy: EventLoopProxy<AppEvent>) {
+/// Whether the main thread is told what was found: when the decks plugged in changed, or when it
+/// asked (`again`: a deck it held stopped answering). A deck pulled out and put back between two
+/// looks is found the same as before, at the same device file, and only the asking has it opened
+/// again.
+fn tells(before: &[sp_streamdeck::Found], found: &[sp_streamdeck::Found], again: bool) -> bool {
+    again || before != found
+}
+
+/// Looks for decks until the app ends, telling the main thread when those plugged in change, or
+/// when it asked to be told again.
+fn watch(proxy: EventLoopProxy<AppEvent>, again: Arc<AtomicBool>) {
     let mut before = Vec::new();
     loop {
         let found = sp_streamdeck::find();
-        if found != before {
+        if tells(&before, &found, again.swap(false, Ordering::AcqRel)) {
             if proxy.send_event(AppEvent::StreamDeck(Event::Plugged(found.clone()))).is_err() {
                 return;
             }
@@ -366,8 +380,12 @@ impl StreamDecks {
                 lines.push(line);
             }
         }
-        if let Some((key, took)) = self.last_press {
-            lines.push(format!("Last press: key {key}, carried out {} µs after it was read.", took.as_micros()));
+        if let Some((key, waited, took)) = self.last_press {
+            lines.push(format!(
+                "Last press: key {key}, taken up {} µs after it was read; its commands took {} µs.",
+                waited.as_micros(),
+                took.as_micros()
+            ));
         }
         let decks: Vec<serde_json::Value> = self
             .decks
@@ -386,7 +404,9 @@ impl StreamDecks {
             "brightness": self.layout.brightness,
             "role": self.layout.role.word(),
             "pages": &*pages,
-            "last_press": self.last_press.map(|(key, took)| serde_json::json!({"key": key, "microseconds": took.as_micros() as u64})),
+            "last_press": self.last_press.map(|(key, waited, took)| serde_json::json!({
+                "key": key, "taken_up_microseconds": waited.as_micros() as u64, "commands_microseconds": took.as_micros() as u64,
+            })),
         });
         Reply::with(lines.join("\n"), data)
     }
@@ -574,8 +594,10 @@ impl App {
         if !cfg!(target_os = "linux") || (test && !testing_aids::set("SOFTPRESENTER_STREAMDECK_ALLOW")) {
             return;
         }
-        if let Err(error) = std::thread::Builder::new().name("streamdeck-watch".to_owned()).spawn(move || watch(proxy))
-        {
+        let again = Arc::clone(&self.streamdeck.look_again);
+        let started =
+            std::thread::Builder::new().name("streamdeck-watch".to_owned()).spawn(move || watch(proxy, again));
+        if let Err(error) = started {
             applog::problem("streamdeck", &format!("Could not start looking for Stream Decks: {error}"));
         }
     }
@@ -619,6 +641,9 @@ impl App {
                 self.streamdeck.decks.retain(|plugged| plugged.id != deck);
                 if self.streamdeck.decks.len() != before {
                     applog::event("streamdeck", "a deck stopped answering: let go");
+                    // If it is there still, or again (pulled out and put straight back), the
+                    // next look opens it anew.
+                    self.streamdeck.look_again.store(true, Ordering::Release);
                 }
             }
             Event::Key { deck, key, down: true, read } => self.streamdeck_press(el, deck, key, read),
@@ -687,6 +712,8 @@ impl App {
     /// A key went down: its commands are carried out now, in order, through the handler `sp`
     /// uses, with the deck's role deciding what is refused.
     fn streamdeck_press(&mut self, el: &ActiveEventLoop, deck: u32, key: usize, read: Instant) {
+        let waited = read.elapsed();
+        let began = Instant::now();
         let facts = self.streamdeck_facts();
         let Some(commands) = self.streamdeck.pressed(deck, key, &facts) else { return };
         let role = self.streamdeck.layout.role;
@@ -712,9 +739,17 @@ impl App {
             });
             self.remote_call = false;
         }
-        let took = read.elapsed();
-        self.streamdeck.last_press = Some((key + 1, took));
-        applog::event("streamdeck", &format!("key {}: carried out {} µs after it was read", key + 1, took.as_micros()));
+        let took = began.elapsed();
+        self.streamdeck.last_press = Some((key + 1, waited, took));
+        applog::event(
+            "streamdeck",
+            &format!(
+                "key {}: taken up {} µs after it was read; its commands took {} µs",
+                key + 1,
+                waited.as_micros(),
+                took.as_micros()
+            ),
+        );
         self.streamdeck.brought_up_to_date = None;
     }
 
@@ -994,6 +1029,27 @@ mod tests {
             // With no deck there is no page to turn.
             assert!(StreamDecks::default().command(None, &words("deck page next"), &facts).is_err());
         });
+    }
+
+    #[test]
+    fn a_deck_that_stopped_answering_is_looked_for_again() {
+        let xl = sp_streamdeck::Found {
+            path: PathBuf::from("/dev/hidraw0"),
+            product: 0x008f,
+            name: "Elgato Stream Deck XL".to_owned(),
+            serial: "A1".to_owned(),
+        };
+        let one = std::slice::from_ref(&xl);
+        assert!(tells(&[], one, false), "plugged in");
+        assert!(tells(one, &[], false), "taken away");
+        assert!(!tells(one, one, false), "nothing changed: the main thread is left alone");
+        assert!(!tells(&[], &[], false));
+        // Pulled out and put back between two looks: found as before, and told because it was asked.
+        assert!(tells(one, one, true));
+        // The asking is one look's: the flag is taken as it is read.
+        let again = AtomicBool::new(true);
+        assert!(tells(one, one, again.swap(false, Ordering::AcqRel)));
+        assert!(!tells(one, one, again.swap(false, Ordering::AcqRel)));
     }
 
     #[test]

@@ -4054,10 +4054,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   close their pages at once, and a device not seen for 180 days is forgotten. A web page on a
   slide can never go on to plain http on this computer (only a test's stand-in opened there
   can). `sp remote` does the same from the command line.
-- **A Stream Deck plugged into the computer (Linux).** A second-generation Stream Deck (the XL,
-  the second Stream Deck, the MK.2, the Neo, and the keys of a Stream Deck +) plugged into the
+- **A Stream Deck plugged into the computer (Linux).** A Stream Deck XL plugged into the
   computer's USB is found within two seconds and shows SoftPresenter's own keys, with no other
-  program and no network between; taken away and plugged in again, it comes back by itself. The
+  program and no network between; one taken away is let go, and looked for again. (The second
+  Stream Deck, the MK.2, the Neo and the keys of a Stream Deck + are in the table of models
+  from their published numbers; only an XL has been tried.) The
   keys are built from the show: Previous, Next and Clear first on every page, then a key for
   each prop, which puts it on, takes it off, and is lit (brighter, with a white bar) while the
   prop is on the screens, then a key for each macro in the macro's colour; when they don't fit,
