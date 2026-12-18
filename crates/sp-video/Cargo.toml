@@ -14,6 +14,10 @@ serde_json.workspace = true
 # Gives the sound card's thread its turn ahead of the painting (`sound::ahead_of_the_rest`):
 # rustix is in Cargo.lock already (no new crate), and its call is a safe one.
 rustix = { version = "1", features = ["process", "thread"] }
+# A Room box's sound card opened by its ALSA name (`sound/card.rs`: a Raspberry Pi's HDMI takes
+# only what ALSA's settings for the card make, which cpal can't open by name): the alsa crate
+# cpal itself plays through, in Cargo.lock already (no new crate), used through its safe calls.
+alsa = "0.9"
 gtk = "0.18"
 webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
 url = "2"

@@ -28,7 +28,11 @@
 //! real break (a pause, a seek, sound that stopped and started, an input that ran out) lays
 //! an input's samples down afresh at the time they say.
 
+mod card;
 mod ring;
+
+#[cfg(target_os = "linux")]
+pub use card::{SoundWay, follow_display, sound_way};
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -628,9 +632,16 @@ impl Heard {
     /// so the first sample of a block waits three quarters of the buffer, and the samples of a
     /// block half a quarter more on average.
     pub fn of_buffer(buffer: u32, rate: u32) -> Heard {
-        let seconds = |frames: f64| Duration::from_secs_f64(frames / f64::from(rate.max(1)));
-        let quarter = f64::from(buffer / 4);
-        Heard { mean: seconds(f64::from(buffer) - quarter / 2.0), block: seconds(f64::from(buffer) - quarter) }
+        Heard::of(buffer, buffer / 4, rate)
+    }
+
+    /// For a card opened with a buffer of `buffer` frames at `rate`, taken `period` frames at a
+    /// time, its thread woken when that much has room: the first sample of a block waits the
+    /// rest of the buffer, and the samples of a block half a block more on average.
+    pub fn of(buffer: u32, period: u32, rate: u32) -> Heard {
+        let seconds = |frames: f64| Duration::from_secs_f64(frames.max(0.0) / f64::from(rate.max(1)));
+        let (buffer, period) = (f64::from(buffer), f64::from(period));
+        Heard { mean: seconds(buffer - period / 2.0), block: seconds(buffer - period) }
     }
 }
 
@@ -689,11 +700,11 @@ impl Drop for Output {
     }
 }
 
-/// The sound card's buffer on a display's planes (a Room box), in frames: 2048, 46 ms at
-/// 44.1 kHz, taken a quarter at a time. ALSA's usual for the app (cpal's) is 100 ms taken
+/// The sound card's buffer on a display's planes (a Room box), in frames: 2048, 43 ms at
+/// 48 kHz, taken a quarter at a time. ALSA's usual for the app (cpal's) is 100 ms taken
 /// 25 ms at a time, which a Raspberry Pi's HDMI played 69 to 99 ms after the app handed it
 /// over: a video's sound came that much after its pictures, and a live source's after its own.
-/// A quarter (11.6 ms) is still three quarters of the buffer, 35 ms, ahead of the card when the
+/// A quarter (10.7 ms) is still three quarters of the buffer, 32 ms, ahead of the card when the
 /// thread that fills it is woken.
 pub const ROOM_BUFFER: u32 = 2048;
 
@@ -723,59 +734,21 @@ impl Opened {
         Ok(opened)
     }
 
-    /// Opens the card on a thread that holds it until the opening is let go.
+    /// Opens the card on a thread that holds it until the opening is let go: on a box with no
+    /// window system (a Room box), by its ALSA name, the card of the display the sound follows
+    /// ([`card`]); anywhere else ALSA's default, through cpal.
     fn open() -> Result<Opened, String> {
         let (tell, answer) = std::sync::mpsc::sync_channel(1);
         let (hold, held) = std::sync::mpsc::sync_channel::<()>(0);
-        let room = crate::room::planes_lent();
+        let room = crate::room::planes_lent() || card::told();
         std::thread::Builder::new()
             .name("sound-output".to_owned())
             .spawn(move || {
                 let broken = Broken::default();
-                let open = || {
-                    if room {
-                        Self::stream(Some(ROOM_BUFFER), &broken).or_else(|_| Self::stream(None, &broken))
-                    } else {
-                        Self::stream(None, &broken)
-                    }
-                };
-                let stream = match open() {
-                    Ok(stream) => stream,
-                    Err(problem) => {
-                        let _ = tell.send(Err(problem));
-                        return;
-                    }
-                };
-                let config = stream.config();
-                let (channels, rate) = (config.channel_count(), config.sample_rate());
-                let heard_after = match config.buffer_size() {
-                    rodio::cpal::BufferSize::Fixed(frames) => Some(Heard::of_buffer(*frames, rate)),
-                    rodio::cpal::BufferSize::Default => None,
-                };
-                let (mixer, mixed) = rodio::mixer::mixer(channels, rate);
-                let speakers_silent = std::env::var_os("SOFTPRESENTER_QUIET").is_some();
-                let tap = Kept::new(Tap::new(mixed, channels, rate, speakers_silent), channels, rate);
-                stream.mixer().add(tap.clone());
-                if tell.send(Ok((mixer, channels, rate, heard_after))).is_ok() {
-                    // Nothing is ever sent: this keeps it until the opening is let go, and
-                    // opens it again when the sound library's thread tells of an error (the
-                    // card ran dry while that thread waited: it would tell of it without end,
-                    // taking a whole processor, and nothing would be heard).
-                    keep(stream, &held, &broken, || {
-                        let stream = open()?;
-                        let opened = (stream.config().channel_count(), stream.config().sample_rate());
-                        if opened != (channels, rate) {
-                            let (now_channels, now_rate) = opened;
-                            eprintln!(
-                                "The sound output was opened again at {now_rate} Hz with {now_channels} channels, \
-                                 not {rate} Hz with {channels}: what plays is converted"
-                            );
-                        }
-                        // What the room missed meanwhile is let go first (see `Kept::catch_up`).
-                        let missed = tap.catch_up();
-                        stream.mixer().add(tap.clone());
-                        Ok((stream, missed))
-                    });
+                if room {
+                    Self::hold_by_name(&tell, &held, &broken);
+                } else {
+                    Self::hold_default(&tell, &held, &broken);
                 }
             })
             .map_err(|problem| format!("could not start the sound output's thread: {problem}"))?;
@@ -784,10 +757,123 @@ impl Opened {
         Ok(Opened { mixer, channels, rate, heard_after, _hold: hold })
     }
 
-    /// The default output, with a buffer of `frames` (or the system's usual).
+    /// ALSA's default through cpal, kept until the opening is let go (`held`).
+    fn hold_default(tell: &std::sync::mpsc::SyncSender<Answer>, held: &Receiver<()>, broken: &Broken) {
+        let stream = match Self::stream(broken) {
+            Ok(stream) => stream,
+            Err(problem) => {
+                let _ = tell.send(Err(problem));
+                return;
+            }
+        };
+        let config = stream.config();
+        let (channels, rate) = (config.channel_count(), config.sample_rate());
+        let (mixer, mixed) = rodio::mixer::mixer(channels, rate);
+        let tap = Kept::new(Tap::new(mixed, channels, rate, speakers_silent()), channels, rate);
+        stream.mixer().add(tap.clone());
+        if tell.send(Ok((mixer, channels, rate, None))).is_ok() {
+            // Nothing is ever sent: this keeps it until the opening is let go, and opens it
+            // again when the sound library's thread tells of an error (the card ran dry while
+            // that thread waited: it would tell of it without end, taking a whole processor, and
+            // nothing would be heard).
+            keep(
+                stream,
+                held,
+                broken,
+                || None,
+                || {
+                    let stream = Self::stream(broken)?;
+                    let opened = (stream.config().channel_count(), stream.config().sample_rate());
+                    if opened != (channels, rate) {
+                        let (now_channels, now_rate) = opened;
+                        eprintln!(
+                            "The sound output was opened again at {now_rate} Hz with {now_channels} channels, \
+                             not {rate} Hz with {channels}: what plays is converted"
+                        );
+                    }
+                    // What the room missed meanwhile is let go first (see `Kept::catch_up`).
+                    let missed = tap.catch_up();
+                    stream.mixer().add(tap.clone());
+                    Ok((stream, missed))
+                },
+            );
+        }
+    }
+
+    /// The card of the display the sound follows, or ALSA's default, opened by its name at the
+    /// mix's rate with a buffer of [`ROOM_BUFFER`] ([`card::Card`]), and kept until the opening
+    /// is let go (`held`): opened again when it breaks, and moved to another card when the
+    /// display it follows changes (see [`keep`]). What plays goes on from where it would have
+    /// been either way (`Kept::catch_up`).
+    fn hold_by_name(tell: &std::sync::mpsc::SyncSender<Answer>, held: &Receiver<()>, broken: &Broken) {
+        let (route, moved) = card::route();
+        let moved = std::cell::Cell::new(moved);
+        let card = match Self::card_of(&route, RATE) {
+            Ok(card) => card,
+            Err(problem) => {
+                let _ = tell.send(Err(problem));
+                return;
+            }
+        };
+        let device = card.device.clone();
+        let (channels, rate, buffer, period) = (card.channels, card.rate, card.buffer, card.period);
+        let (mixer, mixed) = rodio::mixer::mixer(channels, rate);
+        let tap = Kept::new(Tap::new(mixed, channels, rate, speakers_silent()), channels, rate);
+        let playing = match card.play(tap.clone(), broken.clone()) {
+            Ok(playing) => playing,
+            Err(problem) => {
+                let _ = tell.send(Err(problem));
+                return;
+            }
+        };
+        card::note_open(Some((device.clone(), rate, channels)));
+        say_opened(&format!("{device}, {rate} Hz, {channels} channels, {buffer} frames taken {period} at a time"));
+        let heard_after = Some(Heard::of(buffer, period, rate));
+        if tell.send(Ok((mixer, channels, rate, heard_after))).is_ok() {
+            keep(
+                playing,
+                held,
+                broken,
+                || {
+                    let (route, now) = card::route();
+                    (now != moved.get()).then(|| format!("to {}", route.device_words()))
+                },
+                || {
+                    card::note_open(None);
+                    let (route, now) = card::route();
+                    moved.set(now);
+                    let card = Self::card_of(&route, rate)?;
+                    let device = card.device.clone();
+                    if (card.channels, card.rate) != (channels, rate) {
+                        return Err(format!(
+                            "{device} would play at {} Hz with {} channels, not {rate} Hz with {channels}",
+                            card.rate, card.channels
+                        ));
+                    }
+                    // What the room missed meanwhile is let go first (see `Kept::catch_up`).
+                    let missed = tap.catch_up();
+                    let playing = card.play(tap.clone(), broken.clone())?;
+                    card::note_open(Some((device, rate, channels)));
+                    Ok((playing, missed))
+                },
+            );
+        }
+        card::note_open(None);
+    }
+
+    /// The card the sound goes to now (`route`), opened at `rate` with a buffer of
+    /// [`ROOM_BUFFER`]; none while only keys are on displays.
+    fn card_of(route: &card::Route, rate: u32) -> Result<card::Card, String> {
+        match route.device() {
+            Some(device) => card::Card::open(&device, rate, ROOM_BUFFER),
+            None => Err("only keys are on displays, and a key's display never carries the sound".to_owned()),
+        }
+    }
+
+    /// The default output, with the system's usual buffer.
     /// An error the stream's thread tells of is kept in `broken` for [`keep`], and not
     /// written out once for every time it is told.
-    fn stream(frames: Option<u32>, broken: &Broken) -> Result<rodio::OutputStream, String> {
+    fn stream(broken: &Broken) -> Result<rodio::OutputStream, String> {
         let told = broken.clone();
         let builder = rodio::OutputStreamBuilder::from_default_device()
             .map_err(|problem| problem.to_string())?
@@ -798,13 +884,33 @@ impl Opened {
                 }
                 std::thread::sleep(BROKEN_RESTS);
             });
-        let mut stream = match frames {
-            Some(frames) => builder.with_buffer_size(rodio::cpal::BufferSize::Fixed(frames)).open_stream(),
-            None => builder.open_stream_or_fallback(),
-        }
-        .map_err(|problem| problem.to_string())?;
+        let mut stream = builder.open_stream_or_fallback().map_err(|problem| problem.to_string())?;
         stream.log_on_drop(false);
         Ok(stream)
+    }
+}
+
+/// What the sound output's thread tells the opening: the mixer to play into, its channels and
+/// rate, and how long after the card takes sound it is heard where that is known; or why the
+/// card could not be opened.
+#[cfg(target_os = "linux")]
+type Answer = Result<(rodio::mixer::Mixer, u16, u32, Option<Heard>), String>;
+
+/// A test copy (`SOFTPRESENTER_QUIET`) is never heard in the room.
+#[cfg(target_os = "linux")]
+fn speakers_silent() -> bool {
+    std::env::var_os("SOFTPRESENTER_QUIET").is_some()
+}
+
+/// Says how a card opened by name was opened, once for each way it is (a video that starts
+/// opens it again when nothing else held it).
+#[cfg(target_os = "linux")]
+fn say_opened(how: &str) {
+    static SAID: Mutex<String> = Mutex::new(String::new());
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *said != how {
+        how.clone_into(&mut said);
+        eprintln!("The sound output was opened: {how}");
     }
 }
 
@@ -894,15 +1000,17 @@ const CATCH_UP_MOST: Duration = Duration::from_secs(60);
 const BROKEN_RESTS: Duration = Duration::from_millis(20);
 
 /// Keeps an output's stream open until the output is let go (`held` loses its other end),
-/// and opens it again when its thread told of an error: the stream it has is closed first,
-/// a sound card being open to one at a time, and what played goes on through the new one
-/// (`open` gives it, and how long the sound had stopped). One that cannot be opened is tried
-/// again less and less often ([`wait_after`]). Gives how many times it opened one.
+/// and opens it again when its thread told of an error, or at once when `moved` says why it
+/// is to play somewhere else now (the display the sound follows changed): the stream it has is
+/// closed first, a sound card being open to one at a time, and what played goes on through the
+/// new one (`open` gives it, and how long the sound had stopped). One that cannot be opened is
+/// tried again less and less often ([`wait_after`]). Gives how many times it opened one.
 #[cfg(any(target_os = "linux", test))]
 fn keep<S>(
     stream: S,
     held: &Receiver<()>,
     broken: &Broken,
+    mut moved: impl FnMut() -> Option<String>,
     mut open: impl FnMut() -> Result<(S, Duration), String>,
 ) -> u32 {
     let (mut stream, mut opened, mut said) = (Some(stream), 0, false);
@@ -919,7 +1027,8 @@ fn keep<S>(
         }
         let told = || broken.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let times = told().times;
-        if stream.is_some() && times < BROKEN_TOLD {
+        let moving = moved();
+        if moving.is_none() && stream.is_some() && times < BROKEN_TOLD {
             // Still coming, they are counted on: a thread telling of the same one without end,
             // held up itself, may tell of fewer than that in one look.
             if times > seen {
@@ -936,7 +1045,7 @@ fn keep<S>(
             }
             continue;
         }
-        if Instant::now() < next {
+        if moving.is_none() && Instant::now() < next {
             continue;
         }
         // Closed first, which ends its thread: nothing more is told of it after this.
@@ -948,7 +1057,9 @@ fn keep<S>(
                 stream = Some(new);
                 opened += 1;
                 said = false;
-                if opened_said.is_none_or(|at| at.elapsed() >= SAID_APART) {
+                if let Some(moving) = &moving {
+                    eprintln!("The sound output was moved {moving}, {} ms without sound", missed.as_millis());
+                } else if opened_said.is_none_or(|at| at.elapsed() >= SAID_APART) {
                     let why = why.unwrap_or_else(|| "it could not be opened before".to_owned());
                     let missed = missed.as_millis();
                     let more = match unsaid {
@@ -968,8 +1079,15 @@ fn keep<S>(
             Err(problem) => {
                 if !said {
                     said = true;
-                    let why = why.unwrap_or_default();
-                    eprintln!("The sound output stopped working ({why}) and could not be opened again yet: {problem}");
+                    match &moving {
+                        Some(moving) => eprintln!("The sound output could not be moved {moving} yet: {problem}"),
+                        None => {
+                            let why = why.unwrap_or_default();
+                            eprintln!(
+                                "The sound output stopped working ({why}) and could not be opened again yet: {problem}"
+                            );
+                        }
+                    }
                 }
                 false
             }
@@ -1233,11 +1351,17 @@ mod tests {
         let keeper = std::thread::spawn({
             let (seen, openings, broken) = (seen.clone(), openings.clone(), broken.clone());
             move || {
-                keep(Stream(seen.clone()), &held, &broken, || {
-                    seen.lock().unwrap().push("opened");
-                    openings.lock().unwrap().push(Instant::now());
-                    Ok((Stream(seen.clone()), Duration::ZERO))
-                })
+                keep(
+                    Stream(seen.clone()),
+                    &held,
+                    &broken,
+                    || None,
+                    || {
+                        seen.lock().unwrap().push("opened");
+                        openings.lock().unwrap().push(Instant::now());
+                        Ok((Stream(seen.clone()), Duration::ZERO))
+                    },
+                )
             }
         });
         // Nothing told: nothing is opened.
@@ -1272,11 +1396,81 @@ mod tests {
         assert_eq!(seen.lock().unwrap().last(), Some(&"closed"), "let go, the stream is closed");
     }
 
+    /// The display the sound follows changed: the output is closed and opened again on the
+    /// new card at once, within a second of the last opening too, and once for each change.
+    #[test]
+    fn a_sound_output_moves_at_once_when_the_display_it_follows_changes() {
+        struct Stream(&'static str, Arc<Mutex<Vec<String>>>);
+        impl Drop for Stream {
+            fn drop(&mut self) {
+                self.1.lock().unwrap().push(format!("closed {}", self.0));
+            }
+        }
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let way = Arc::new(Mutex::new((0u64, "vc4hdmi0")));
+        let broken = Broken::default();
+        let (hold, held) = std::sync::mpsc::sync_channel::<()>(0);
+        let keeper = std::thread::spawn({
+            let (seen, way, broken) = (seen.clone(), way.clone(), broken.clone());
+            move || {
+                let mut known = 0;
+                let asked = way.clone();
+                keep(
+                    Stream("vc4hdmi0", seen.clone()),
+                    &held,
+                    &broken,
+                    move || {
+                        let (now, card) = *asked.lock().unwrap();
+                        (now != known).then(|| {
+                            known = now;
+                            format!("to {card}")
+                        })
+                    },
+                    || {
+                        let card = way.lock().unwrap().1;
+                        seen.lock().unwrap().push(format!("opened {card}"));
+                        Ok((Stream(card, seen.clone()), Duration::ZERO))
+                    },
+                )
+            }
+        });
+        let wait_for = |count: usize| {
+            let asked = Instant::now();
+            while seen.lock().unwrap().len() < count && asked.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        std::thread::sleep(KEEPER_LOOKS * 3);
+        assert!(seen.lock().unwrap().is_empty(), "nothing moved, nothing opened");
+        *way.lock().unwrap() = (1, "vc4hdmi1");
+        wait_for(2);
+        assert_eq!(*seen.lock().unwrap(), ["closed vc4hdmi0", "opened vc4hdmi1"], "the old one closed first");
+        // Moved straight back: at once, though it is less than a second since the last opening.
+        let asked = Instant::now();
+        *way.lock().unwrap() = (2, "vc4hdmi0");
+        wait_for(4);
+        assert!(asked.elapsed() < OPENED_AGAIN_APART, "moved after {:?}", asked.elapsed());
+        assert_eq!(seen.lock().unwrap()[2..], ["closed vc4hdmi1", "opened vc4hdmi0"]);
+        std::thread::sleep(KEEPER_LOOKS * 3);
+        assert_eq!(seen.lock().unwrap().len(), 4, "once for each change");
+        drop(hold);
+        assert_eq!(keeper.join().unwrap(), 2);
+        assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some("closed vc4hdmi0"));
+    }
+
     #[test]
     fn a_room_cards_delay_is_three_quarters_of_its_buffer_for_a_block_and_more_for_a_sample() {
         let heard = super::Heard::of_buffer(ROOM_BUFFER, 44_100);
         assert_eq!(heard.block.as_micros(), 34_829, "1536 frames");
         assert_eq!(heard.mean.as_micros(), 40_634, "1792 frames");
+        // At 48 kHz, as a Room box's card is opened by name, and as `of` says for a quarter.
+        let heard = super::Heard::of(ROOM_BUFFER, ROOM_BUFFER / 4, 48_000);
+        assert_eq!(heard, super::Heard::of_buffer(ROOM_BUFFER, 48_000));
+        assert_eq!(heard.block.as_micros(), 32_000, "1536 frames");
+        assert_eq!(heard.mean.as_micros(), 37_333, "1792 frames");
+        // A card that gave another block: the rest of its buffer for a block's first sample.
+        let heard = super::Heard::of(2048, 1024, 48_000);
+        assert_eq!((heard.block.as_micros(), heard.mean.as_micros()), (21_333, 32_000));
     }
 
     /// An output that can't be opened again is tried less and less often, up to half a minute

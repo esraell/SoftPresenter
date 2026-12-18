@@ -3414,6 +3414,21 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   74.176 MHz, 24 is 74.25); `mode=auto` takes the mode the device asks for, and with none
   chosen it is 1080p60 where offered, as before. A format the display does not offer is said
   in the log and in `sp screens`, and the usual one is used.
+- **The sound goes out with the fill.** On such a box a video's sound and the audio's go out of
+  the HDMI output of the screen that carries the picture: the first audience screen on a
+  display that is not a key (or a stage screen when there is no audience screen), so with a
+  fill and its key on the two outputs the fill's cable carries the sound and the key's never
+  does. A Raspberry Pi's HDMI-A-1 has the sound card `vc4hdmi0` and HDMI-A-2 `vc4hdmi1`, where
+  ALSA's default is the first card (a Pi 4's headphone socket). The card is opened by its ALSA
+  name (`sysdefault:CARD=vc4hdmi0`) at 48 kHz, the rate every HDMI sink with sound takes, with
+  a buffer of 2048 frames taken 512 at a time, and the sound moves at once when the screen
+  moves to the other output. With only keys on displays nothing is played; with no screen on a
+  display it is ALSA's default. What the box's own sound settings name always wins
+  (`ALSA_CARD`, `ALSA_PCM_CARD`, `/etc/asound.conf`, `~/.asoundrc`). `sp screens` and
+  `sp status` say where the sound goes. Measured on a Raspberry Pi 5 (fill and key at
+  1080p23.976) and a Pi 4: over two and a half minutes the card's count of samples stayed
+  within 6 ms of the computer's clock (4 to 19 parts per million apart), and moving the sound
+  to the other output and back left it unplayed for 11 and 13 ms.
 - **Screens on the display's own planes, on a Linux box with no desktop.** Started from the
   console or as a service, with no Wayland or X11 desktop running, a screens-only copy shows its
   screens through the display hardware itself (the kernel's mode setting), so the box needs no
