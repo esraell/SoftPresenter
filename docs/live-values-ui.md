@@ -1,33 +1,47 @@
-# Live values in the editors, Settings and the phone remote
+# Live values: what the window and the phone page need
 
-## Choosing a value for a box
+This is for whoever draws the live values in the operator's window and on the phone page. The
+app side is done: the values, setting them, lists, fields in a box's words, saving, and the
+commands (`sp value …`, [the command line guide](cli.md#live-values)). There is no window for
+any of it yet.
 
-The Linked Text menus in the slide, prop, theme and stage layout editors can offer the
-definitions in `HomeState::live_values.entries` by name. Store the choice as
-`TextLink::Value { id }` using the definition's UUID. `links::placeholder` uses that UUID to
-show the current name in brackets. Reuse the same choice when changing the link on an existing
-box. A rename keeps the link. Removing a live value leaves the link in place, with empty text on
-the screens. Undo restores the UUID and makes those boxes work again.
+## A box that shows live values
 
-The usual text styles and box placement apply. The text on the screens comes from the reading
-and the definition each time it changes. On a stage layout, use an ordinary linked text box for a
-live value. The words now and next can also include live values from their slides.
+A text box shows live values when it is linked to **Live values** (`TextLink::Fields`) and its
+words have fields in braces: `Raised {fundraiser.raised:money} of {fundraiser.goal:money}`. The
+box's own words are the template. Its styled runs (bold, colour, size) are kept around each
+field, so one part can be bold and the number beside it plain.
 
-## Keeping the list
+- In the slide, prop, theme and stage editors, the Linked Text menu needs a **Live values**
+  entry. Choosing it keeps the box's words as they are; it doesn't replace them with a stand-in.
+- While editing, the box shows its words with the braces, so the fields can be typed and
+  changed. A way to put a field in without typing it would help: a list of the values and their
+  parts (`fundraiser` › `raised`), and the formats (`money`, `thousands`, `decimals=N`,
+  `prefix=`, `suffix=`).
+- On the screens and in the previews, each field shows what its value holds now.
+- A field names its value by name. Renaming a value doesn't change the fields; the window could
+  offer to change them in every box when a value is renamed.
 
-The computer can show the name, kind, last reading, set time and stale state from the entries.
-The definition holds the decimal places, grouping, prefix and suffix, the age in seconds at
-which the reading becomes stale, and whether to keep it, hide it or show other text. The
-reading holds the text as entered and its set time. Use the raw reading in the typing field
-and the formatted reading for display. The same operations are available as `sp value add`,
-`edit`, `set`, `clear` and `remove`, with their validation and saving. See
-[the command line guide](cli.md#live-values).
+## The list of values
 
-## Typing from a phone
+One row for each value, as `sp values --json` gives it: the name, the kind (text, number,
+picture, record, list), what it shows now (a list: "item 2 of 5"), when it was set, and whether
+it is stale. From there:
 
-Use the snapshot and updates to the `values` part. Each row supplies `name`, `kind`, `shown`
-and `stale`. Use `shown` as display text. Give numbers a typing field that accepts a decimal
-point and text a field that allows line breaks. Send the entered string in
-`["value","set",NAME,VALUE]`, or send `["value","clear",NAME]` to empty it. Follow later
-`values` changes for the displayed result. The Control and Buttons roles both have these
-commands. The protocol and its pacing are in the [Remote Control API](remote-api.md#the-state-part-by-part).
+- **Add** and **edit**: the name and kind, and for numbers the decimals, grouping, prefix and
+  suffix; how long it stays fresh and what it shows when it isn't (keep it, show nothing, or
+  words of your own); for records and lists, which fields hold pictures; for lists, how often it
+  moves on by itself.
+- **Set by hand**: a field for a text or a number. A record or a list is set from outside as
+  JSON; a small table of its fields or items would let the operator fix one by hand
+  (`value set needs.2.text …`).
+- **A list's buttons**: Previous, Next, and the item number, as the phone page has them.
+- **Remove**, which Undo puts back.
+
+## On the phone page
+
+The page has the `values` part (see [the Remote Control API](remote-api.md)). Control and
+Buttons pages may set values and move lists, but not add, edit or remove them. For a list: its
+current item, "item 2 of 5", and Previous and Next. For a text or number: a field to type in and
+Set. Pictures aren't fetched yet (branch `graphics/pictures`), so a picture field shows its web
+address or file name for now.

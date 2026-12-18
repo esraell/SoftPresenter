@@ -331,9 +331,10 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
   change no content, and the same key flips them back.
-- **Live values:** `values` and `value list` read them. `value set` and `value clear` change
-  the reading of a value the operator has set up. Defining, editing and removing live values
-  are done at the computer.
+- **Live values:** `values` and `value list` read them. `value set`, `value set-many` and
+  `value clear` change what a value the operator has set up holds; `value next`, `value prev`
+  and `value current` choose a list's item. Making, changing and removing live values is done
+  at the computer.
 - **Refused**, with "A device paired to run the show can't use “WORDS”; pair it again with
   editing allowed." (in the app's language): everything else, such as `screen …`, `undo`,
   `redo`, making, renaming or deleting songs, playlists, themes and their versions, `settings
@@ -810,25 +811,29 @@ the page like the rest of `audio`.
 A countdown to a time of day also has a localised `description` with the target in the
 computer's 12- or 24-hour format.
 
-**`values`** — the live values set up on the computer, with their readings as displayed.
+**`values`**: the live values set up on the computer, as `sp status --json` gives them.
 
-    {"values": [{"name": "Giving total", "kind": "number", "shown": "£1,520.50", "stale": false},
-                {"name": "Speaker", "kind": "text", "shown": null, "stale": false}]}
+    {"values": [{"name": "fundraiser", "kind": "record", "shown": null, "stale": false,
+                 "set_at": 1766059200000, "value": {"goal": 50000.0, "raised": 15200.0}},
+                {"name": "needs", "kind": "list", "shown": null, "stale": false, "set_at": 1766059200000,
+                 "count": 2, "current": 1, "value": {"text": "Healing for Sam"}}]}
 
-`kind` is `text` or `number`. `shown` is a string in the app's number format, including any
-prefix and suffix, or `null` when the box has no reading to show. A stale value may still show
-its last reading or a set text. This part comes with the snapshot and changes in the same way
-as the other parts, including when a reading becomes stale. Treat an absent part on an older
-server as an empty list.
+`kind` is `text`, `number`, `picture`, `record` or `list`. `shown` is what a field naming only
+the value shows, in the app's number format, or `null`. `value` is what it holds as JSON; for a
+list, only its current item, with `count` and `current` (from 1) beside it. A stale value may
+still show its last data or a text of the operator's. This part changes as the others do,
+including when a value goes stale or a list moves on its timer. Treat an absent part on an
+older server as an empty list.
 
-Both roles can send `["value","set","Giving total","1520.5"]`,
-`["value","clear","Giving total"]`, `["value","list"]` or `["values"]`. Send the name as one
-argument and the reading as one argument to keep its spaces and line breaks. Use a decimal
-point when entering a number. Display `shown` as text and take the reading from the typing
-field. Follow the next `values` change for what is on the screens. An accepted update can be
-waiting for its turn or superseded by a later reading. Two rapid readings can therefore give
-two successful replies and one change. The computer sets up values with `sp value add`,
-`sp value edit` and `sp value remove`.
+Both roles can send `["value","set","fundraiser.raised","15200"]`,
+`["value","set-many","{\"fundraiser.raised\":15200,\"needs.current\":2}"]`,
+`["value","clear","needs.2"]`, `["value","next","needs"]`, `["value","prev","needs"]`,
+`["value","current","needs","2"]`, `["value","list"]` or `["values"]`. Send a path as one
+argument and the words as one argument to keep their spaces and line breaks. `set-many` sets
+all of its paths or none, and its reply's `data.changed` lists the paths that changed. The
+screens show changes at most 30 times a second, the latest each time. The usual command limits
+apply: a page sending more than 20 messages a second has the rest refused. A message is at most
+64 KB. Paths, kinds and limits are in [the command line guide](cli.md#live-values).
 
 **`messages`**, **`props`**, **`macros`** — as `sp messages|props|macros --json` give them
 (which is on screen included). Each message has a Boolean `quick` field. It is `true` for the
@@ -1024,9 +1029,8 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Sign-in and pairing body | 4 KB |
 | Pages (WebSockets) | 16 at once; 4 from one device |
 | A message from a page | 64 KB (more closes the socket) |
-| Other messages from a page | 20 a second, 40 in a burst; past that a command is refused with its id, and every other message is left unanswered |
-| Other commands | 4 waiting per page; 40 a second (80 in a burst) from all pages together; 15 s for an answer |
-| Live value updates | 30 sets a second per value across all pages. The newest waiting reading replaces the previous one without an error. An unguarded `value set` uses this limit. A command with `expect` or `ask` also uses the usual command limits |
+| Messages from a page (any kind) | 20 a second, 40 in a burst; past that a command is refused with its id, and every other message is left unanswered |
+| Commands | 4 waiting per page; 40 a second (80 in a burst) from all pages together; 15 s for an answer |
 | Connecting | 12 pages a minute per device (10 at once) |
 | Hello | within 10 s |
 | Silence | 45 s, then closed |

@@ -4102,11 +4102,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 
 ## Live values
 
-- Scripts, the phone remote and permitted assistants can update named text or numbers in
-  linked text boxes on slides, props, themes and stage layouts. Numbers follow the app's
-  language. A value can keep its last reading, empty the box or show a message when the
-  reading gets old. Values are set up from the command line and kept between services.
-  See [Live values in the command line guide](cli.md#live-values).
+- Text boxes on slides, props, themes and stage layouts can show live data through fields in
+  their words, such as `Raised {fundraiser.raised:money} of {fundraiser.goal:money}`: a
+  fundraiser's total, a testimonial, the list of prayer needs one at a time.
+  Scripts, remote pages (Control and Buttons) and permitted assistants set them; one JSON
+  document sets many at once, all or none. A list moves by button or on a timer. A value can
+  show something else, or nothing, when it gets old. Values are set up from the command line and
+  kept between services. See [Live values in the command line guide](cli.md#live-values).
 
 ## From the command line
 - Preparing a service from the command line, as the window does it: `playlist new|rename|delete|

@@ -184,7 +184,7 @@ screens now?") and goes ahead only on Yes.
 | `read_playlist` | A playlist's items in order (each with its kind, title and id), the one in front if none is named | the first switch |
 | `list_media` | The pictures and videos in the media bin | the first switch |
 | `list_messages` | The messages kept for showing over the slides | the first switch |
-| `list_live_values` | The live values, their displayed readings, when they were set and whether they are stale | the first switch |
+| `list_live_values` | The live values: what each shows and holds, when it was set and whether it is stale | the first switch |
 | `create_song` | A new song from lyrics: its groups (Verse 1, Chorus…), slides, and a translation under each slide's lines (at most four lines a slide in each language, each at most 100 characters, so a whole slide always fits in a question) | the first switch |
 | `create_playlist` | A new, empty playlist | the first switch |
 | `add_to_playlist` | Songs, Bible passages, pictures or videos, headers and placeholders, in order, at the end of a playlist | the first switch |
@@ -196,7 +196,7 @@ screens now?") and goes ahead only on Yes.
 | `next_slide`, `previous_slide` | The next or previous slide on the screens, as the arrow keys do | both switches; asks |
 | `clear_screens` | Clears the slide, media, props, messages, audio, the announcements, or all of them | both switches; asks |
 | `show_message` | A message kept in SoftPresenter, or a few words given, over the slides (words given are kept as SoftPresenter's quick message, in place of the words it had, as the words typed at the top of the Messages tab are) | both switches; asks |
-| `set_live_value`, `clear_live_value` | Sets the reading of an existing live value, or empties it, by `name`. Give the reading as `value` text | both switches, asks |
+| `set_live_value`, `clear_live_value` | Sets an existing live value, or a part of it such as `fundraiser.raised`, to `value`; or empties it | both switches; asks |
 
 Each tool answers in words and, where it has them, with the same facts as JSON
 (`structuredContent`), which some assistants are shown in place of the words. The facts say what
