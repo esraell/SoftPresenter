@@ -83,6 +83,9 @@ mod one_copy;
 mod output;
 mod outside;
 mod pack;
+// Pictures that live values name: used by their bindings once those land (live graphics, §12).
+#[allow(dead_code)]
+mod pictures;
 mod pptx;
 mod private_folder;
 mod pro_media;

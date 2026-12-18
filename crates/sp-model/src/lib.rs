@@ -10,6 +10,7 @@ mod html_references;
 mod import;
 mod link;
 mod names;
+mod picture_ref;
 mod pro_file;
 mod reason;
 mod rtf;
@@ -34,6 +35,7 @@ pub use import::{
 };
 pub use link::{ClockFormat, ClockHours, TextLink, TimerFormat};
 pub use names::{repair_garbled, zip_entry_name};
+pub use picture_ref::PictureRef;
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use pro_file::example as pro_example;

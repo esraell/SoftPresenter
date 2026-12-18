@@ -148,6 +148,14 @@ fn route_source(peer: IpAddr) -> Option<IpAddr> {
     Some(socket.local_addr().ok()?.ip())
 }
 
+/// Whether an address a name resolved to is this computer or its local network, as a web page
+/// box that may only go outside judges it: a loopback, private, link-local or shared address
+/// ([`is_local_host`]), this computer's own address, or one on its IPv6 /64 network. For
+/// anything else that fetches an address an outsider chose (a picture a value names).
+pub fn is_local_address(ip: IpAddr) -> bool {
+    is_local_host(&ip.to_string()) || route_source(ip).is_some_and(|source| own_network(source, ip))
+}
+
 /// Whether `peer` is this computer's own address (the one it sends from to reach it), or an
 /// IPv6 address on the same /64 network as that one.
 fn own_network(source: IpAddr, peer: IpAddr) -> bool {
@@ -961,6 +969,18 @@ mod tests {
         .unwrap();
         // Refused before any connection is tried (that would answer 502).
         refused(connect(&proxy, "printer.example", &listener()), "403");
+    }
+
+    #[test]
+    fn a_local_address_is_this_computer_or_a_local_network_and_nothing_outside() {
+        let local = ["127.0.0.1", "10.1.2.3", "172.20.0.5", "192.168.1.20", "169.254.1.1", "100.64.0.9", "0.0.0.0"];
+        let local_v6 = ["::1", "::", "fe80::1", "fd12:3456::1", "::ffff:192.168.0.1", "64:ff9b::a00:1"];
+        for address in local.iter().chain(&local_v6) {
+            assert!(is_local_address(address.parse().unwrap()), "{address}");
+        }
+        for address in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(!is_local_address(address.parse().unwrap()), "{address}");
+        }
     }
 
     #[test]
