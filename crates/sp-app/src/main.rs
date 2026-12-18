@@ -17790,18 +17790,21 @@ fn app_window(attrs: winit::window::WindowAttributes) -> winit::window::WindowAt
 /// carry it.
 #[cfg(windows)]
 fn long_context_wait(waited: Duration, thread: Option<&str>, asked_at: &'static std::panic::Location<'static>) {
-    let file = asked_at.file().rsplit(['/', '\\']).next().unwrap_or_default();
+    applog::problem("gpu", &long_context_wait_words(waited, thread, asked_at.file(), asked_at.line()));
+}
+
+/// The words for [`long_context_wait`]: the file the context was asked for in is named without
+/// its folders or its ending.
+#[cfg(any(windows, test))]
+fn long_context_wait_words(waited: Duration, thread: Option<&str>, file: &str, line: u32) -> String {
+    let file = file.rsplit(['/', '\\']).next().unwrap_or_default();
     let file = file.strip_suffix(".rs").unwrap_or(file);
-    applog::problem(
-        "gpu",
-        &format!(
-            "The thread {} waited {:.1} s for the OpenGL context (asked for in {file} at line {}); \
-             the graphics library gives up at 6 s",
-            thread.unwrap_or("without a name"),
-            waited.as_secs_f64(),
-            asked_at.line()
-        ),
-    );
+    format!(
+        "The thread {} waited {:.1} s for the OpenGL context (asked for in {file} at line {line}); the graphics \
+         library gives up at 6 s",
+        thread.unwrap_or("without a name"),
+        waited.as_secs_f64(),
+    )
 }
 
 /// A graphics error nobody asked to catch, written in the log (a window program on Windows has no
@@ -18685,6 +18688,35 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 
 #[cfg(test)]
 mod tests {
+    /// A wait for the OpenGL context over a second is a `[gpu]` problem a report keeps as it is
+    /// (`reports::scrub::problem_line`), for the threads that draw and wherever the graphics
+    /// library was built.
+    #[test]
+    fn a_long_wait_for_the_opengl_context_is_said_in_words_a_report_keeps() {
+        use super::long_context_wait_words;
+        use std::time::Duration;
+
+        let scrubber = crate::log_scrub::Scrubber::new(Some(r"C:\Users\Ana"), Some("Ana"));
+        let asked = [
+            (Some("main"), r"third_party\wgpu-hal\src\gles\device.rs", "device"),
+            (Some("output"), "third_party/wgpu-hal/src/gles/queue.rs", "queue"),
+            (None, "wgl.rs", "wgl"),
+        ];
+        for (thread, file, named) in asked {
+            let words = long_context_wait_words(Duration::from_millis(1534), thread, file, 698);
+            let who = thread.unwrap_or("without a name");
+            assert_eq!(
+                words,
+                format!(
+                    "The thread {who} waited 1.5 s for the OpenGL context (asked for in {named} at line 698); the \
+                     graphics library gives up at 6 s"
+                )
+            );
+            let line = format!("[gpu] {words}");
+            assert_eq!(crate::reports::scrub::problem_line(&line, &scrubber), Some(line.clone()), "kept: {line}");
+        }
+    }
+
     #[test]
     fn only_ndi_over_the_network_or_looking_for_it_has_ndi_fetched() {
         use super::{chooses_ndi_source, ndi_wanted_by};
