@@ -1226,13 +1226,11 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
 /// anywhere in the words (it can start paid captions) is only its host.
 pub fn shown_args(args: &[String]) -> Vec<String> {
     // A source's address, headers, subscription and JSON can hold a token: only its name is
-    // logged.
-    if args.len() > 2
-        && args[0].eq_ignore_ascii_case("source")
-        && ["add", "edit", "test"].iter().any(|verb| args[1].eq_ignore_ascii_case(verb))
-    {
-        let named = !args[2].starts_with("--");
-        return args.iter().take(if named { 3 } else { 2 }).cloned().chain(["…".to_owned()]).collect();
+    // logged, whatever the verb (`sources add …`, mistyped, too).
+    if args.len() > 2 && (args[0].eq_ignore_ascii_case("source") || args[0].eq_ignore_ascii_case("sources")) {
+        let kept = if args[2].starts_with("--") { 2 } else { 3 };
+        let dropped = args.len() > kept;
+        return args.iter().take(kept).cloned().chain(dropped.then(|| "…".to_owned())).collect();
     }
     // What a value is set to (names, needs, totals) stays out of the log; `set-many` has no path.
     if crate::live_values::is_set(args) {
@@ -2335,7 +2333,18 @@ impl crate::App {
             "message" => self.ctl_message(args),
             "prop" => self.ctl_prop(args),
             "timer" => self.ctl_timer(args),
-            "value" => self.ctl_value(args),
+            "value" => {
+                let reply = self.ctl_value(args);
+                // A source's values that named a value not made yet are set once it is.
+                if reply.is_ok()
+                    && args
+                        .get(1)
+                        .is_some_and(|verb| ["add", "edit"].iter().any(|word| verb.eq_ignore_ascii_case(word)))
+                {
+                    self.take_live_data();
+                }
+                reply
+            }
             "source" | "sources" => self.ctl_source(args),
             "macro" => self.ctl_macro(args),
             "announce" => self.ctl_announce(args),
@@ -2818,6 +2827,9 @@ impl crate::App {
                     // As the screens show them, when it follows live values.
                     "shown_words": state.zip(self.show.live_slide()).and_then(|(state, (_, slide))| {
                         crate::links::shown_words(slide, &state.live_values.shared())
+                    }),
+                    "shown_pictures": state.zip(self.show.live_slide()).and_then(|(state, (_, slide))| {
+                        crate::links::shown_pictures(slide, &state.live_values.shared())
                     }),
                     "kind": self.kind_of(at.presentation),
                     "id": song.filter(|_| !self.app_made(at.presentation)).map(|s| s.id),
@@ -4433,6 +4445,10 @@ impl crate::App {
             self.only_at_the_computer(crate::remote::policy::AtComputer::Sources)?;
         }
         let feed = self.live_feed.as_ref().ok_or("The app isn't ready.")?;
+        // A page or an assistant sees how each is doing, never where it reads from.
+        if self.remote_call || self.mcp_call {
+            return Ok(feed.list_without_addresses());
+        }
         if verb == "test" {
             self.source_test_due = Some(words[1..].to_vec());
             return Ok(Reply::done(String::new()));
@@ -5628,6 +5644,23 @@ mod tests {
             ["slide", "web", "River Song", "1", "https://example.com/listen/clock"]
         );
         assert_eq!(shown(&["song", "new", "Listen (live)"]), ["song", "new", "Listen (live)"]);
+    }
+
+    /// A source's address, headers and JSON can hold a token: the log has its name only,
+    /// whatever the verb, mistyped or not.
+    #[test]
+    fn the_log_never_holds_what_a_source_command_says_after_its_name() {
+        let shown = |words: &[&str]| super::shown_args(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>());
+        let secret = "https://feed.example/give?key=s3cret";
+        assert_eq!(shown(&["source", "add", "feed", "web", secret]), ["source", "add", "feed", "…"]);
+        assert_eq!(shown(&["sources", "add", "feed", "web", secret]), ["sources", "add", "feed", "…"]);
+        assert_eq!(shown(&["source", "test", "--json", secret]), ["source", "test", "…"]);
+        assert_eq!(
+            shown(&["source", "edit", "feed", "--header", "Authorization: Bearer s3cret"]),
+            ["source", "edit", "feed", "…"]
+        );
+        assert_eq!(shown(&["source", "remove", "feed"]), ["source", "remove", "feed"]);
+        assert_eq!(shown(&["sources"]), ["sources"]);
     }
 
     #[test]

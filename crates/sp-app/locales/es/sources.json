@@ -6,6 +6,7 @@
   "sources.resumed": "La fuente {name} vuelve a funcionar.",
   "sources.none": "No hay fuentes.",
   "sources.list.line": "{name}: {kind} desde {where}, {state}",
+  "sources.list.line_short": "{name}: {kind}, {state}",
   "sources.tested": "Lo que da {name} ahora (no se cambió nada):",
   "sources.tested_nothing": "{name} respondió, pero su asignación no encontró nada.",
   "sources.not_found": "no encontrado: {field}",

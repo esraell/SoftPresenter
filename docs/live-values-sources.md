@@ -104,11 +104,13 @@ on a thread of its own; the window and the screens go on meanwhile.
 
 Everything but `source list` (and `sources`) is done at the computer only: a remote page, a
 Stream Deck and an AI assistant can see how the sources are doing, never add, change, pause or
-test one. `status --json` has `sources`, with each one's state and no address or file.
+test one, and their list has each source's name, kind and state, never its address or file.
+`status --json` has `sources`, with each one's state and no address or file.
 
 What a source sends is set all at once, or not at all: a part that names a value not made with
 `value add`, or a part of the wrong kind, changes nothing, and the source's `set_error` in
-`status` says why. [`docs/examples/fundraiser`](examples/fundraiser) is a whole example, fed by
+`status` says why. Those values are tried again each time a value is made or changed, so a
+source added before its values starts showing once they are made. [`docs/examples/fundraiser`](examples/fundraiser) is a whole example, fed by
 a file.
 
 A paused source keeps its values and fetches nothing until resumed.

@@ -6,6 +6,7 @@
   "sources.resumed": "Джерело {name} знову працює.",
   "sources.none": "Джерел немає.",
   "sources.list.line": "{name}: {kind} з {where}, {state}",
+  "sources.list.line_short": "{name}: {kind}, {state}",
   "sources.tested": "Що {name} дає зараз (нічого не змінено):",
   "sources.tested_nothing": "{name} відповіло, але його зіставлення нічого не знайшло.",
   "sources.not_found": "не знайдено: {field}",

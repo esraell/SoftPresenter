@@ -6,6 +6,7 @@
   "sources.resumed": "Die Quelle {name} läuft wieder.",
   "sources.none": "Es gibt keine Quellen.",
   "sources.list.line": "{name}: {kind} von {where}, {state}",
+  "sources.list.line_short": "{name}: {kind}, {state}",
   "sources.tested": "Was {name} jetzt liefert (nichts wurde geändert):",
   "sources.tested_nothing": "{name} hat geantwortet, aber die Zuordnung hat nichts gefunden.",
   "sources.not_found": "nicht gefunden: {field}",

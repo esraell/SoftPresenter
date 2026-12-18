@@ -609,7 +609,8 @@ whole: while its new picture is coming, the screens keep what they showed of it,
 picture, so a testimonial never shows a new name with the last person's face. Pictures from a
 web address are fetched off the screens' thread, and never from this computer or its own
 network. `status --json` gives the words of the slide on screen as the screens show them, as
-`live.shown_words`, when it follows values. [`docs/examples/fundraiser`](examples/fundraiser)
+`live.shown_words`, and the pictures values put on it, by what each value names, as
+`live.shown_pictures`, when it follows values. [`docs/examples/fundraiser`](examples/fundraiser)
 is a fundraiser and a prayer needs lower third, fed by a file, ready to run.
 
 ### Sources
@@ -627,8 +628,9 @@ is the whole guide.
 | `source test NAME`, `source test NAME KIND ADDRESS [options]` | Tries once and says what each rule would set, changing nothing. Its reply waits up to 10 s; the window goes on meanwhile |
 
 Everything but the list is done at the computer only: never from a remote page, a Stream Deck
-or an AI assistant, as a source reads any address or file it is given. A source's address,
-headers and subscription are left out of the log, and its file or address out of `status`.
+or an AI assistant, as a source reads any address or file it is given; their list has each
+source's name, kind and state only. A source's address, headers and subscription are left out
+of the log, and its file or address out of `status`.
 `status --json` has `sources`: each one's `name`, `kind`, `paused`, `phase` (`connecting`,
 `live`, `backoff`, `paused`), `last_update_ms` and `last_contact_ms` (milliseconds since 1970),
 `retry_in_ms`, `error` (a code) and `error_text`, `failures`, and `set_error` when what it sent

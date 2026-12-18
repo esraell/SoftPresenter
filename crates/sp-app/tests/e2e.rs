@@ -10603,9 +10603,10 @@ fn live_values_set_many_at_once_show_in_status_and_are_kept() {
 
 /// Live values from a source: the fundraiser example's `file` source (docs/examples/fundraiser)
 /// sets the values from its feed, `status --json` shows them, the source's state (with no path
-/// in it) and the lower third's words as the screens show them; a change to the file follows,
-/// a testimonial shows once its photo is there or can't be had, and the source's file is never
-/// logged.
+/// in it) and the lower third's words and photo as the screens show them. Added before the
+/// values it sets, its values wait, and are set once the values are made. A change to the file
+/// follows; a testimonial shows once its photo is there or can't be had (then without one); and
+/// the source's file is never logged.
 #[test]
 fn a_file_source_feeds_live_values_and_the_lower_third_shows_them() {
     let Some(run) = Run::new("a_file_source_feeds_live_values_and_the_lower_third_shows_them") else { return };
@@ -10614,24 +10615,32 @@ fn a_file_source_feeds_live_values_and_the_lower_third_shows_them() {
     std::fs::copy(example.join("feed.json"), &feed).expect("the feed");
     let copy = run.start(&[]);
     std::fs::create_dir_all(run.data.join("Images")).expect("the Images folder");
-    write_png(&run.data.join("Images").join("ann.png"), [200, 120, 60]);
-    copy.ok(&["value", "add", "fundraiser", "kind=record", "prefix=$"]);
-    copy.ok(&["value", "add", "testimonial", "kind=record", "pictures=photo"]);
-    copy.ok(&["value", "add", "needs", "kind=list", "every=8"]);
+    std::fs::copy(example.join("photos").join("ann.png"), run.data.join("Images").join("ann.png"))
+        .expect("Ann's photo");
     let feed_path = feed.to_string_lossy().into_owned();
     let maps = ["--map", "fundraiser=fundraiser", "--map", "testimonial=testimonial", "--map", "needs=needs"];
     let mut add = vec!["source", "add", "feed", "file", feed_path.as_str()];
     add.extend(maps);
     copy.ok(&add);
+    let within = Duration::from_secs(20);
+    copy.wait_for("the source's values to wait for their values", within, |status| {
+        status["sources"][0]["set_error"].is_string()
+    });
+    // The file doesn't change: only the values being made sets what the source read.
+    copy.ok(&["value", "add", "fundraiser", "kind=record", "prefix=$"]);
+    copy.ok(&["value", "add", "testimonial", "kind=record", "pictures=photo"]);
+    copy.ok(&["value", "add", "needs", "kind=list", "every=8"]);
     copy.ok(&["song", "import", &example.join("Fundraiser.sppres").to_string_lossy()]);
     copy.ok(&["go", "Fundraiser", "1"]);
     let shows = |status: &Value, words: &str| {
         status["live"]["shown_words"].as_array().is_some_and(|shown| shown.iter().any(|said| said == words))
     };
-    let within = Duration::from_secs(20);
+    let pictures = |status: &Value| status["live"]["shown_pictures"].clone();
     let status = copy.wait_for("the feed's values on the lower third", within, |status| {
         shows(status, "$15,200 raised of $50,000") && shows(status, "Ann")
     });
+    assert_eq!(pictures(&status), serde_json::json!(["ann.png"]), "Ann's photo with her words: {status}");
+    assert_eq!(status["sources"][0]["set_error"], Value::Null, "{status}");
     assert!(shows(&status, "30% of the way there"), "{status}");
     assert!(shows(&status, "The food bank kept my family going this winter."), "{status}");
     let value = |status: &Value, name: &str| {
@@ -10648,9 +10657,10 @@ fn a_file_source_feeds_live_values_and_the_lower_third_shows_them() {
         "needs": [{"text": "A new job for Lee"}]}"#;
     std::fs::write(run.file("feed.tmp"), changed).expect("the changed feed");
     std::fs::rename(run.file("feed.tmp"), &feed).expect("the changed feed in place");
-    copy.wait_for("the changed feed on the lower third", within, |status| {
+    let status = copy.wait_for("the changed feed on the lower third", within, |status| {
         shows(status, "$20,000 raised of $50,000") && shows(status, "Ben")
     });
+    assert_eq!(pictures(&status), serde_json::json!([]), "Ben's photo isn't there: no photo, not Ann's: {status}");
     copy.ok(&["go", "Fundraiser", "2"]);
     copy.wait_for("the prayer need", within, |status| shows(status, "A new job for Lee"));
     // A document that can't be read keeps the values, and the source says why.

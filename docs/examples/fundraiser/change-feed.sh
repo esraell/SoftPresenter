@@ -1,7 +1,8 @@
 #!/bin/sh
-# Changes feed.json every few seconds, as a fundraiser's server would: the total goes up, and
-# the testimonial and the prayer needs change. SoftPresenter's `file` source reads it again
-# each time. Stop it with Ctrl-C.
+# Changes feed.json every few seconds, as a fundraiser's server would: the total goes up and
+# the testimonial changes. The prayer needs stay as they are, so the list's own turn (every 8
+# seconds) is what shows. SoftPresenter's `file` source reads the file again each time. Stop it
+# with Ctrl-C.
 #
 #   ./change-feed.sh [FEED]      (FEED: feed.json beside this script if not given)
 #   EVERY=2 ./change-feed.sh     (seconds between changes; 4 if not given)
@@ -21,16 +22,16 @@ while :; do
     1) name="Ben"; photo="ben.png"; body="I found friends here the week we moved to town." ;;
     *) name="Cara"; photo="cara.png"; body="The youth camp changed how I see my future." ;;
   esac
-  case $((step % 2)) in
-    0) needs='{ "text": "Healing for Sam after his operation" }, { "text": "A new job for Lee" }' ;;
-    *) needs='{ "text": "Safe travel for the youth team" }, { "text": "Comfort for the Okafor family" }' ;;
-  esac
   # Written beside it and moved into place, so the source never reads half a file.
   cat > "$feed.tmp" <<JSON
 {
   "fundraiser": { "raised": $raised, "goal": $goal, "percent": $percent },
   "testimonial": { "name": "$name", "photo": "$photo", "body": "$body" },
-  "needs": [ $needs ]
+  "needs": [
+    { "text": "Healing for Sam after his operation" },
+    { "text": "A new job for Lee" },
+    { "text": "Safe travel for the youth team" }
+  ]
 }
 JSON
   mv "$feed.tmp" "$feed"

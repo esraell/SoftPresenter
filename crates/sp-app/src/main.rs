@@ -16096,7 +16096,8 @@ impl App {
         }
         let now = live_values::now_ms();
         for (source, batch) in taken.batches {
-            feed.set_result(&source, values.set_many(&batch, now).map(drop));
+            let result = values.set_many(&batch, now).map(drop);
+            feed.set_result(source, batch, result);
         }
         self.tick_live_values(Instant::now());
     }

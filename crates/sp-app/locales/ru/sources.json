@@ -6,6 +6,7 @@
   "sources.resumed": "Источник {name} снова работает.",
   "sources.none": "Источников нет.",
   "sources.list.line": "{name}: {kind} из {where}, {state}",
+  "sources.list.line_short": "{name}: {kind}, {state}",
   "sources.tested": "Что {name} даёт сейчас (ничего не изменено):",
   "sources.tested_nothing": "{name} ответил, но его сопоставление ничего не нашло.",
   "sources.not_found": "не найдено: {field}",

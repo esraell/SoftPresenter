@@ -156,18 +156,10 @@ pub fn shown_words(slide: &Slide, live: &crate::live_values::Snapshot) -> Option
     if !slide.objects.iter().any(follows) {
         return None;
     }
-    let shows = |object: &&sp_model::Object| {
-        !object.hidden
-            && object
-                .value_links
-                .as_ref()
-                .and_then(|links| links.show_when.as_deref())
-                .is_none_or(|path| live.holds(path))
-    };
     let words = slide
         .objects
         .iter()
-        .filter(shows)
+        .filter(|object| shows(object, live))
         .filter_map(|object| {
             let text = object.as_text()?;
             Some(match object.link {
@@ -177,6 +169,29 @@ pub fn shown_words(slide: &Slide, live: &crate::live_values::Snapshot) -> Option
         })
         .collect();
     Some(words)
+}
+
+/// The pictures live values put on a slide, by what each value names (a name in Images or an
+/// address), as the screens show them: `None` for a slide with no picture that follows one.
+pub fn shown_pictures(slide: &Slide, live: &crate::live_values::Snapshot) -> Option<Vec<String>> {
+    let path = |object: &sp_model::Object| object.value_links.as_ref().and_then(|links| links.picture.clone());
+    if !slide.objects.iter().any(|object| path(object).is_some()) {
+        return None;
+    }
+    let shown = slide
+        .objects
+        .iter()
+        .filter(|object| shows(object, live))
+        .filter_map(|object| live.picture(&path(object)?).map(|(key, _)| key))
+        .filter_map(|key| key.strip_prefix("live-value:").map(str::to_owned))
+        .collect();
+    Some(shown)
+}
+
+/// Whether an object is shown: not hidden, and what its "show when" names holds something.
+fn shows(object: &sp_model::Object, live: &crate::live_values::Snapshot) -> bool {
+    !object.hidden
+        && object.value_links.as_ref().and_then(|links| links.show_when.as_deref()).is_none_or(|path| live.holds(path))
 }
 
 /// Puts on an object what its live value links say, for one drawing:
