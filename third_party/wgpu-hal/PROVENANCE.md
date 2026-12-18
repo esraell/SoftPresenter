@@ -72,7 +72,10 @@ the changes add none.
   pipelines already made, let go, wait for the context too) and the program aborted. A longer
   wait still ends in a panic if the context is never let go: a deadlock is still reported,
   only later. wgpu's issue 5299 is the same panic; wgpu's trunk still waited 1 second here on
-  18 December 2026.
+  18 December 2026. The 6 s are a margin, not a bound (a compile, or a drawing handed in, holds
+  the context as long as the driver takes), so SoftPresenter also makes its painters one after
+  the other where it draws through OpenGL (`one_painter_at_a_time` in
+  `crates/sp-app/src/output.rs`).
 - **`src/gles/wgl.rs` and `src/gles/mod.rs`, long waits told:** the lock both
   `AdapterContext::lock` and `lock_with_dc` take is one function (`locked`), which first only
   tries the lock and reads the clock only when another thread holds the context. A wait longer

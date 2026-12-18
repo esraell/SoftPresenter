@@ -1678,35 +1678,23 @@ fn a_gpu_that_refuses_a_shader_ends_the_start_at_once_saying_which() {
     assert!(!log.contains("panicked"), "nothing panicked{}", run.context());
 }
 
-/// A PC whose graphics draw through OpenGL, with a driver slow to compile a shader (an Intel HD
-/// Graphics 5500 on Windows 10, 18 December 2026): the screens' painter and the window's are
-/// made at the same moment, on two threads, through the one OpenGL context the graphics library
-/// shares between them, and while one compiled a shader the other waited more than a second for
-/// the context, was told that meant a deadlock, and the start crashed. Here the first four
-/// compute pipelines made take 1.5 s each, the context held (testing aid:
-/// SOFTPRESENTER_SLOW_GL_PIPELINES): the graphics library's own two as the device is made, then
-/// the first two of the painters', one of them the screens' while the window's thread goes on
-/// starting. The start must only take longer. Skipped, and said, on a PC with no OpenGL driver to
-/// draw with (GitHub's runners).
+/// A copy started through OpenGL (`WGPU_BACKEND=gl`) with these switches, once it answers and
+/// its log says it draws through OpenGL. `None`, said, on a PC where no graphics device could be
+/// made (GitHub's runners have no OpenGL driver): only the start's own words for that
+/// (`App::start`) skip; a copy that ends before it answers for any other reason fails.
 #[cfg(windows)]
-#[test]
-fn a_slow_opengl_driver_holds_up_the_start_without_ending_it() {
-    let name = "a_slow_opengl_driver_holds_up_the_start_without_ending_it";
-    let Some(run) = Run::new(name) else { return };
+fn copy_through_opengl<'a>(run: &'a Run, name: &str, switches: &[(&str, &str)]) -> Option<Copy<'a>> {
     let began = Instant::now();
-    let (child, err) = run.spawn(&[("WGPU_BACKEND", "gl"), ("SOFTPRESENTER_SLOW_GL_PIPELINES", "1500:4")]);
-    let mut copy = Copy { run: &run, child, exit: None, err };
+    let env: Vec<(&str, &str)> = [("WGPU_BACKEND", "gl")].into_iter().chain(switches.iter().copied()).collect();
+    let (child, err) = run.spawn(&env);
+    let mut copy = Copy { run, child, exit: None, err };
     loop {
         if let Ok(Some(status)) = copy.child.try_wait() {
             copy.exit = Some(status);
             let log = run.log();
-            let crashed = ["[crash]", "panicked"].iter().any(|bad| log.contains(bad));
-            let made = log.lines().any(|line| line.contains("[gpu] ") && line.contains("(Gl, "));
-            if !crashed && !made {
-                // The start's own words for why, last in its log.
-                let why = log.lines().rev().find(|line| line.contains("[start] ")).unwrap_or_default();
+            if let Some(why) = log.lines().find(|line| line.contains("No graphics device could be used")) {
                 say_skipped(name, &format!("no OpenGL device could be made on this PC: {}", why.trim()));
-                return;
+                return None;
             }
             panic!("the copy stopped before it answered ({status}){}", run.context());
         }
@@ -1723,12 +1711,80 @@ fn a_slow_opengl_driver_holds_up_the_start_without_ending_it() {
     let log = run.log();
     let graphics = log.lines().find(|line| line.contains("[gpu] ")).unwrap_or_default();
     assert!(graphics.contains("(Gl, "), "the copy drew through OpenGL: {graphics:?}{}", run.context());
+    Some(copy)
+}
+
+/// The testing aid's holds of the OpenGL context, as the copy's standard error says them.
+#[cfg(windows)]
+fn context_holds<'a>(stderr: &'a str, ms: &str) -> Vec<&'a str> {
+    let held = format!("the OpenGL context was held {ms} ms longer");
+    stderr.lines().filter(|line| line.contains(&held)).collect()
+}
+
+/// The log's lines for a wait of more than a second for the OpenGL context (`long_context_wait`).
+#[cfg(windows)]
+fn long_context_waits(log: &str) -> Vec<&str> {
+    log.lines().filter(|line| line.contains("for the OpenGL context (asked for in")).collect()
+}
+
+/// A PC whose graphics draw through OpenGL, with a driver slow to compile a shader (an Intel HD
+/// Graphics 5500 on Windows 10, 18 December 2026): the screens' painter and the window's were
+/// made at the same moment, on two threads, through the one OpenGL context the graphics library
+/// shares between them, and while one compiled a shader the other waited more than a second for
+/// the context, was told that meant a deadlock, and the start crashed. Now on OpenGL the
+/// screens' painter is made first, alone, and the window's thread waits for it. Here the first
+/// three compute pipelines take 7 s each, the context held (testing aid:
+/// SOFTPRESENTER_SLOW_GL_PIPELINES): the graphics library's own two as the device is made, then
+/// the screens' painter's first, longer than the 6 s a thread waits for the context before it is
+/// taken for a deadlock. The start must only take longer, with no thread kept waiting.
+#[cfg(windows)]
+#[test]
+fn a_slow_opengl_driver_holds_up_the_start_without_ending_it() {
+    let name = "a_slow_opengl_driver_holds_up_the_start_without_ending_it";
+    let Some(run) = Run::new(name) else { return };
+    let Some(copy) = copy_through_opengl(&run, name, &[("SOFTPRESENTER_SLOW_GL_PIPELINES", "7000:3")]) else {
+        return;
+    };
     let quitted = copy.quit();
-    let held: Vec<&str> =
-        quitted.stderr.lines().filter(|line| line.contains("the OpenGL context was held 1500 ms longer")).collect();
-    assert_eq!(held.len(), 4, "the context was held four times{}", run.context());
-    // The screens' painter was being made while the window's thread wanted the context.
-    assert!(held.iter().any(|line| line.contains("thread \"output\"")), "a hold was the screens': {held:#?}");
+    let held = context_holds(&quitted.stderr, "7000");
+    assert_eq!(held.len(), 3, "the context was held three times: {held:#?}{}", run.context());
+    let screens = held.iter().filter(|line| line.contains("thread \"output\"")).count();
+    assert_eq!(screens, 1, "one hold was the screens' painter's: {held:#?}");
+    // The window's thread waited for the screens' painter, not for the context.
+    let handed = quitted.log.lines().find(|line| line.contains("the screens' painter was made first, alone"));
+    let waited: f64 = handed
+        .and_then(|line| line.rsplit("waited ").next())
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or_else(|| panic!("the log says the window's thread waited for the screens' painter{}", run.context()));
+    assert!(waited >= 7.0, "the window's thread waited out the screens' painter's 7 s hold: {handed:?}");
+    let waits = long_context_waits(&quitted.log);
+    assert!(waits.is_empty(), "no thread waited more than a second for the context: {waits:#?}");
+    quitted.assert_clean(&run);
+}
+
+/// The same driver with the two painters made at the same moment, as before (testing aid:
+/// SOFTPRESENTER_PAINTERS_TOGETHER), the first six compute pipelines 1.5 s each (the graphics
+/// library's own two, then four of the painters', on both threads): each thread waits for the
+/// other's holds, longer than a second but under the 6 s a thread waits before it is taken for
+/// a deadlock, and each wait over a second is in the log with the thread's name.
+#[cfg(windows)]
+#[test]
+fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() {
+    let name = "opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long";
+    let Some(run) = Run::new(name) else { return };
+    let switches = [("SOFTPRESENTER_PAINTERS_TOGETHER", "1"), ("SOFTPRESENTER_SLOW_GL_PIPELINES", "1500:6")];
+    let Some(copy) = copy_through_opengl(&run, name, &switches) else { return };
+    let quitted = copy.quit();
+    let held = context_holds(&quitted.stderr, "1500");
+    assert_eq!(held.len(), 6, "the context was held six times{}", run.context());
+    assert!(!quitted.log.contains("the screens' painter was made first"), "the painters were made at once");
+    let waits = long_context_waits(&quitted.log);
+    assert!(!waits.is_empty(), "a wait of more than a second is in the log{}", run.context());
+    for wait in &waits {
+        assert!(wait.contains("[gpu] The thread ") && wait.contains(" s for the OpenGL context"), "{wait}");
+    }
+    say(&format!("{name}: {}", waits.join(" | ")));
     quitted.assert_clean(&run);
 }
 

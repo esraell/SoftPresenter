@@ -1751,7 +1751,8 @@ pub struct OutputHandle {
 }
 
 impl OutputHandle {
-    /// Starts the thread. It shows nothing until it is given a window or an NDI name.
+    /// Starts the thread. It shows nothing until it is given a window or an NDI name. On OpenGL
+    /// this waits until the thread has made its painter (see `one_painter_at_a_time`).
     pub fn spawn(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -1789,6 +1790,8 @@ impl OutputHandle {
                 }
             });
         }
+        let (painter_made, made) = std::sync::mpsc::channel::<()>();
+        let one_at_a_time = one_painter_at_a_time(&device);
         let thread = std::thread::Builder::new()
             .name("output".to_owned())
             .spawn(move || {
@@ -1807,9 +1810,21 @@ impl OutputHandle {
                         let _ = came.send(OutputMsg::InputPicture);
                     }
                 });
-                run(device, queue, theme, (from_ndi, rx), status, shared, waker)
+                run(device, queue, theme, (from_ndi, rx), status, shared, waker, painter_made)
             })
             .map_err(|e| format!("could not start the output thread: {e}"))?;
+        if one_at_a_time {
+            let waiting = Instant::now();
+            // Let go by the thread once its painter is made, or can't be, or the thread ended.
+            let _ = made.recv();
+            crate::applog::event(
+                "gpu",
+                &format!(
+                    "OpenGL: the screens' painter was made first, alone; the window's waited {:.1} s for it",
+                    waiting.elapsed().as_secs_f64()
+                ),
+            );
+        }
         Ok(OutputHandle {
             tx,
             sent: Default::default(),
@@ -2990,6 +3005,7 @@ fn screen_look(looks: &[(Uuid, crate::screens::Look)], id: Uuid) -> crate::scree
     looks.iter().find(|(have, _)| *have == id).map_or_else(crate::screens::Look::default, |(_, look)| *look)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -2998,11 +3014,15 @@ fn run(
     statuses: (NdiStatuses, decklink::Statuses),
     live_preview: Arc<LivePreview>,
     waker: Option<Waker>,
+    painter_made: Sender<()>,
 ) {
     // The operator's window makes a painter of its own as the app starts, which fails the same
     // way and ends the start with a message; here the log has been told.
     let Some(painter) = screens_painter(&device, &queue) else { return };
     let mut output = Output::new(device, queue, painter, theme, from_ndi, statuses, live_preview, waker);
+    // On OpenGL the window's thread waits for this before it draws (`one_painter_at_a_time`). A
+    // painter that couldn't be made, or a panic, lets go of it too, as the thread ends.
+    drop(painter_made);
     // The thread's work is done in `serve`, which comes back when the app closes. A panic in it
     // (a fault in the drawing, in the graphics library, in anything it calls) used to end the
     // thread, and with it every screen, NDI source and DeckLink output until the app was
@@ -3220,6 +3240,21 @@ fn minimised_words(name: &str, (w, h): (u32, u32)) -> String {
 
 /// The screens' painter, readied for video: made as the thread starts, and again each time it
 /// starts over (see `Output::start_again`). `None`, with the log told, where it can't be made.
+/// Whether the window's thread waits, as the app starts, for the screens' painter to be made
+/// and readied for video before it sets its own window up and makes its painters
+/// (`OutputHandle::spawn`): only where the graphics draw through OpenGL. There every thread
+/// that draws shares the one context the graphics library keeps, held for the whole of each
+/// pipeline's compile and link and of each drawing handed in, however long the driver takes,
+/// and a thread that waits longer than 6 s for it is taken to be in a deadlock: the program
+/// ends. Painters made at the same moment had one thread wait for the other's compiles (an
+/// Intel HD Graphics 5500 on Windows 10 crashed so, when the limit was 1 s), so on OpenGL they
+/// are made one after the other. Metal, DirectX 12 and Vulkan let each thread go on by itself:
+/// there both are made at once, as before.
+/// Testing aid: SOFTPRESENTER_PAINTERS_TOGETHER makes them at once on OpenGL too.
+fn one_painter_at_a_time(device: &wgpu::Device) -> bool {
+    device.adapter_info().backend == wgpu::Backend::Gl && !crate::testing_aids::set("SOFTPRESENTER_PAINTERS_TOGETHER")
+}
+
 fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter> {
     // How long the painter's shaders took to build, on this thread, beside the window's own
     // start (the log's "steps after the window" line): said each time the painter is made.
