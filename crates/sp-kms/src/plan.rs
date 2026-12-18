@@ -34,6 +34,16 @@ impl ModeFacts {
         ((u64::from(self.clock) * 1_000_000 + pixels / 2) / pixels) as u32
     }
 
+    /// How long the blanking between two pictures lasts, in microseconds: 667 at 1080p60, 1668
+    /// at 1080p23.976.
+    pub fn blank_us(&self) -> i64 {
+        let lines = i64::from(self.vtotal.saturating_sub(self.h));
+        match self.clock {
+            0 => 0,
+            clock => lines * i64::from(self.htotal) * 1000 / i64::from(clock),
+        }
+    }
+
     /// How long one refresh lasts, in microseconds.
     pub fn period_us(&self) -> i64 {
         match self.millihertz() {
@@ -209,11 +219,11 @@ pub fn frames_apart(fill_us: i64, key_us: i64, period_us: i64) -> i64 {
 }
 
 /// The key's refreshes count as in step with the fill's within this many microseconds. A
-/// Raspberry Pi 5 lands within about 100 of where it is aimed, a Raspberry Pi 4 within 500.
-pub const PHASE_NEAR_US: i64 = 150;
+/// Raspberry Pi 5 that starts on time lands within about 170 of where it is aimed.
+pub const PHASE_NEAR_US: i64 = 200;
 
 /// How many times the key's output is lit again to bring its refreshes into step.
-pub const PHASE_TRIES: usize = 5;
+pub const PHASE_TRIES: usize = 10;
 
 /// How long after one of the fill's refreshes the key's output is lit next, when lighting it
 /// `delay_us` after one left its refreshes `phase_us` after the fill's: the phase follows the
@@ -222,46 +232,67 @@ pub fn steer_delay_us(delay_us: i64, phase_us: i64, period_us: i64) -> i64 {
     (delay_us - phase_us).rem_euclid(period_us.max(1))
 }
 
+/// How long after one of the fill's refreshes the key's output is lit next, from the tries so
+/// far (each: the delay it was lit after, and the phase that left); the first is lit at once.
+///
+/// An output starts a set time after it is lit, or later: measured on a Raspberry Pi 5, at
+/// 1080p60 every try starts within 0.2 ms of the others, and at 1080p23.976 about half do and
+/// the rest one to four milliseconds late (its clock takes longer to settle, some times). So
+/// each try says where a delay of nothing would have landed, the earliest of those is where
+/// the output starts when nothing holds it up, and the next try is aimed by that one: it
+/// lands in step unless it is held up, and is then tried again.
+pub fn steer_next_us(tries: &[(i64, i64)], period_us: i64) -> i64 {
+    let period = period_us.max(1);
+    let Some(&(first_delay, first_phase)) = tries.first() else { return 0 };
+    let first = first_phase - first_delay;
+    // Each try's landing with no delay, as far after the first one's (within half a refresh).
+    let earliest = tries
+        .iter()
+        .map(|&(delay, phase)| (phase - delay - first + period / 2).rem_euclid(period) - period / 2)
+        .min()
+        .unwrap_or(0);
+    (-(first + earliest)).rem_euclid(period)
+}
+
 /// How near one of the fill's or the key's refreshes a commit for both is not made, in
 /// microseconds before it: the kernel hands each output its part one after the other, and a
 /// refresh of one that falls between the two would show the fill and the key a picture apart.
 pub const PAIR_GUARD_US: i64 = 1500;
 
 /// How long a commit for a fill and its key waits, in microseconds, so that both outputs take
-/// it at the same refresh: nothing when the next refresh of either is more than
-/// [`PAIR_GUARD_US`] away; else until just after the later of the two. `since_fill_us` is how
-/// long ago the fill's last refresh was, and `phase_us` the key's refreshes after the fill's.
-pub fn pair_wait_us(since_fill_us: i64, phase_us: i64, period_us: i64) -> i64 {
+/// it at the same refresh: nothing when it is clear of both outputs' refreshes, else until it
+/// is. `since_fill_us` is how long ago the kernel says the fill's last refresh was, and
+/// `phase_us` the key's refreshes after the fill's.
+///
+/// Clear of a refresh is more than [`PAIR_GUARD_US`] and one blanking (`blank_us`) before it,
+/// and more than one blanking after: the kernel's time for a refresh is at times that of the
+/// blanking's other end (measured on a Raspberry Pi 5 at 1080p23.976: 1668 µs off, and one
+/// commit in 1809 went out a refresh apart with a guard that trusted it).
+pub fn pair_wait_us(since_fill_us: i64, phase_us: i64, period_us: i64, blank_us: i64) -> i64 {
     let period = period_us.max(1);
-    // The next refresh of each, from now.
-    let fill = period - since_fill_us.rem_euclid(period);
-    let key = (fill + phase_us).rem_euclid(period);
-    let key = if key == 0 { period } else { key };
-    let after = 200;
-    // One of them is near: wait until it is past, and the other too if it follows closely.
-    let near = |next: i64| next <= PAIR_GUARD_US;
-    match (near(fill), near(key)) {
-        (false, false) => {
-            // (Both far, unless the two are so far apart that one has just been and the other
-            // comes within the guard: then they are not in step at all, and no wait helps.)
+    let (before, after) = (PAIR_GUARD_US + blank_us, blank_us + 200);
+    // How long until an output whose last refresh was `since` ago is clear of its refreshes.
+    let until_clear = |since: i64| {
+        let since = since.rem_euclid(period);
+        let next = period - since;
+        if next <= before {
+            next + after
+        } else if since < after {
+            after - since
+        } else {
             0
         }
-        (true, true) => fill.max(key) + after,
-        (true, false) => {
-            if key - fill <= PAIR_GUARD_US {
-                key + after
-            } else {
-                fill + after
-            }
+    };
+    // (Outputs not in step at all may never both be clear: then the wait is one refresh.)
+    let mut wait = 0;
+    for _ in 0..4 {
+        let more = until_clear(since_fill_us + wait).max(until_clear(since_fill_us - phase_us + wait));
+        if more == 0 {
+            break;
         }
-        (false, true) => {
-            if fill - key <= PAIR_GUARD_US {
-                fill + after
-            } else {
-                key + after
-            }
-        }
+        wait += more;
     }
+    wait.min(period)
 }
 
 /// How long a commit is waited for to reach the display before it is given up, for a display
@@ -1459,24 +1490,42 @@ mod tests {
         let film = ModeFacts { clock: 74_176, htotal: 2750, vtotal: 1125, ..ModeFacts::default() }.period_us();
         assert_eq!(film, 41_708);
         assert_eq!(steer_delay_us(0, 4041, film), 37_667);
+        // The tries, as measured on a Raspberry Pi 5 at 23.976: the first at once, then aimed
+        // by where a delay of nothing lands. A try held up (4156 where 0 was aimed at) changes
+        // nothing; one that came sooner than any before it is the new aim.
+        assert_eq!(steer_next_us(&[], film), 0);
+        assert_eq!(steer_next_us(&[(0, 2961)], film), 38_747);
+        assert_eq!(steer_next_us(&[(0, 2961), (38_747, 4156)], film), 38_747);
+        assert_eq!(steer_next_us(&[(0, 4235), (37_473, -1102)], film), 38_575);
+        assert_eq!(steer_next_us(&[(0, 4235), (37_473, -1102), (38_575, 2000)], film), 38_575);
+        // At 60 every try lands alike, and what is left is taken off.
+        assert_eq!(steer_next_us(&[(0, 4116), (12_551, 151)], period), 12_551);
+        assert_eq!(steer_next_us(&[(0, 4116), (12_551, -150)], period), 12_701);
     }
 
     #[test]
     fn a_commit_for_both_is_not_made_just_before_a_refresh_of_either() {
-        let period = 16_667;
-        // In step: far from the next refresh nothing waits; within the guard, until past it.
-        assert_eq!(pair_wait_us(5000, 0, period), 0);
-        assert_eq!(pair_wait_us(period - 1000, 0, period), 1200);
-        assert_eq!(pair_wait_us(period - 1000, 50, period), 1250);
-        assert_eq!(pair_wait_us(period - 1000, -50, period), 1200);
-        // Just after both: nothing.
-        assert_eq!(pair_wait_us(300, 50, period), 0);
-        // The fill's has just been and the key's follows 100 after: until past the key's.
-        assert_eq!(pair_wait_us(40, 100, period), 260);
-        // Not in step (4.4 ms apart): each refresh is waited past by itself.
-        assert_eq!(pair_wait_us(period - 1000, 4400, period), 1200);
-        assert_eq!(pair_wait_us(3400, 4400, period), 1200);
-        assert_eq!(pair_wait_us(8000, 4400, period), 0);
+        let (period, blank) = (16_667, 667);
+        // In step: far from the next refresh nothing waits.
+        assert_eq!(pair_wait_us(5000, 0, period, blank), 0);
+        // Within the guard and one blanking before it: until one blanking and a little past it.
+        assert_eq!(pair_wait_us(period - 1000, 0, period, blank), 1000 + 867);
+        assert_eq!(pair_wait_us(period - 2100, 0, period, blank), 2100 + 867);
+        assert_eq!(pair_wait_us(period - 2200, 0, period, blank), 0);
+        // The key's a little after the fill's, or before: until past the later one's.
+        assert_eq!(pair_wait_us(period - 1000, 50, period, blank), 1000 + 50 + 867);
+        assert_eq!(pair_wait_us(period - 1000, -50, period, blank), 1000 + 867);
+        // Just after both, within a blanking (the time said may be its other end): until past.
+        assert_eq!(pair_wait_us(300, 50, period, blank), 617);
+        assert_eq!(pair_wait_us(1000, 50, period, blank), 0);
+        // At 23.976 the blanking is 1668 µs: 3.2 ms before a refresh to 1.9 ms after it.
+        let film = ModeFacts { h: 1080, clock: 74_176, htotal: 2750, vtotal: 1125, ..ModeFacts::default() };
+        assert_eq!((film.period_us(), film.blank_us()), (41_708, 1668));
+        assert_eq!(pair_wait_us(41_708 - 3000, -170, 41_708, 1668), 3000 + 1868);
+        assert_eq!(pair_wait_us(20_000, -170, 41_708, 1668), 0);
+        // Not in step (4.4 ms apart): each refresh is waited past, and never beyond a refresh.
+        assert_eq!(pair_wait_us(8000, 4400, period, blank), 0);
+        assert!(pair_wait_us(period - 1000, 4400, period, blank) <= period);
     }
 
     #[test]

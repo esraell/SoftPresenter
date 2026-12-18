@@ -384,6 +384,7 @@ impl Output {
             if matches!(shown, Ok(Ok(()))) || planes.pair_said.is_some() {
                 let facts = planes.screen.pair();
                 if let Some(facts) = facts.filter(|facts| planes.pair_said.as_ref() != Some(facts)) {
+                    crate::planes::note_pair(id, facts.clone());
                     let before = planes.pair_said.replace(facts.clone());
                     if let Some(words) = pair_words(before.as_ref(), &facts) {
                         crate::applog::event("output", &format!("\"{}\": {words}", target.name));

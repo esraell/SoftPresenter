@@ -834,6 +834,8 @@ struct KeySide {
     /// The fill's and the key's pipelines by their places in the card's list, as the kernel
     /// is asked when their last refresh was.
     pipes: (u32, u32),
+    /// How long the mode's blanking lasts, in microseconds (`plan::pair_wait_us`).
+    blank: i64,
     /// The flips the commit in flight is still owed, the fill's and the key's; the card's
     /// stamps of those heard; and when the fill's was, on this program's clock.
     owed: [bool; 2],
@@ -1216,7 +1218,7 @@ impl Flips {
             // Not made just before a refresh of either output: both take it at the same one.
             if !first && let Some(phase) = key.facts.phase_us {
                 let since = vblank_us(&card.0.node, key.pipes.0).map(|fill| now_us() - fill);
-                let wait = since.map_or(0, |since| plan::pair_wait_us(since, phase, period));
+                let wait = since.map_or(0, |since| plan::pair_wait_us(since, phase, period, key.blank));
                 if wait > 0 {
                     key.facts.waited += 1;
                     std::thread::sleep(Duration::from_micros(wait.unsigned_abs()));
@@ -1321,11 +1323,18 @@ fn vblank_us(node: &Node, pipe: u32) -> io::Result<i64> {
 fn phase_now(node: &Node, pipes: (u32, u32), period: i64) -> io::Result<i64> {
     let mut found = [0; 3];
     for phase in &mut found {
-        std::thread::sleep(Duration::from_micros(period.unsigned_abs()));
-        *phase = plan::phase_us(vblank_us(node, pipes.0)?, vblank_us(node, pipes.1)?, period);
+        *phase = plan::phase_us(next_vblank_us(node, pipes.0)?, next_vblank_us(node, pipes.1)?, period);
     }
     found.sort_unstable();
     Ok(found[1])
+}
+
+/// When an output's next refresh comes, waited for: the time the kernel stamped it with as it
+/// came.
+fn next_vblank_us(node: &Node, pipe: u32) -> io::Result<i64> {
+    let reply = node.wait_vblank(drm::VblankWaitTarget::Relative(1), drm::VblankWaitFlags::empty(), pipe, 0)?;
+    let at = reply.time().ok_or_else(|| other("the display's refresh has no time".to_owned()))?;
+    Ok(at.as_micros() as i64)
 }
 
 /// Brings the key's refreshes into step with the fill's, once both outputs are lit.
@@ -1337,10 +1346,12 @@ fn phase_now(node: &Node, pipes: (u32, u32), period: i64) -> io::Result<i64> {
 /// fill's refresh and the key's, it shows the key a picture behind the fill. So the phase is
 /// measured, and while it is more than `plan::PHASE_NEAR_US` the key's output is turned off
 /// and lit again a set time after one of the fill's refreshes: the phase follows that time one
-/// for one, so the second try lands on the fill's refresh (`plan::steer_delay_us`). The fill's
+/// for one, so the second try lands on the fill's refresh, but for a stray one, which is tried
+/// again (`plan::steer_next_us`). The fill's
 /// output is never touched. What was reached is kept for [`Screen::pair`].
 fn steer(node: &Node, key: &mut KeySide, period: i64) {
     let mut request = Request::default();
+    let mut tries: Vec<(i64, i64)> = Vec::new();
     let mut delay: Option<i64> = None;
     for again in 0..=plan::PHASE_TRIES {
         let phase = match phase_now(node, key.pipes, period) {
@@ -1354,7 +1365,8 @@ fn steer(node: &Node, key: &mut KeySide, period: i64) {
         if phase.abs() <= plan::PHASE_NEAR_US || again == plan::PHASE_TRIES {
             return;
         }
-        let next = delay.map_or(0, |delay| plan::steer_delay_us(delay, phase, period));
+        tries.extend(delay.map(|delay| (delay, phase)));
+        let next = plan::steer_next_us(&tries, period);
         // Off: the connector's pipeline, its mode, and every plane on it.
         request.clear();
         for &(object, property, _) in &key.setup[..3] {
@@ -1486,7 +1498,10 @@ fn pick_side(
     let crtc = crtcs
         .into_iter()
         .find(|&crtc| !taken.contains(&crtc.into()))
-        .ok_or_else(|| other(format!("no free display pipeline for {}", display.name)))?;
+        // (Busy: one a screen let go a moment ago is free once that screen has gone.)
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::ResourceBusy, format!("no free display pipeline for {}", display.name))
+        })?;
 
     // The planes this CRTC can show: its primary one for the lower picture, and the first
     // overlay that takes the same pixels and has an alpha, for the upper.
@@ -1824,6 +1839,7 @@ impl Screen {
             KeySide {
                 crtc: side.crtc.into(),
                 pipes: (pipe(fill.crtc), pipe(side.crtc)),
+                blank: facts_of(&display.mode).blank_us(),
                 bottom: side.bottom,
                 middle: side.middle,
                 top: side.top,

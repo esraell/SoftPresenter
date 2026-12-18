@@ -10,6 +10,10 @@ name = "softpresenter"
 path = "src/main.rs"
 
 [dependencies]
+# A box with no window system shows its screens through the display's own planes
+# (output/planes.rs, planes.rs), on Linux; a display's format (`sp_kms::plan::Format`) is read
+# and named in a screen's settings on every system.
+sp-kms.workspace = true
 sp-ndi.workspace = true
 sp-capture.workspace = true
 sp-decklink.workspace = true
@@ -93,9 +97,6 @@ objc2-core-graphics = "0.3"
 # Files dragged onto the window on a Wayland desktop, which the window library doesn't hand
 # over there (file_drop.rs).
 sp-wayland.workspace = true
-# A box with no window system shows its screens through the display's own planes
-# (output/planes.rs, planes.rs).
-sp-kms.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The socket `sp` reaches the app through: the kind Unix has, which the standard library

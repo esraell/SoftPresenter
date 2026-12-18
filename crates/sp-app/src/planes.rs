@@ -302,6 +302,29 @@ impl sp_video::Lender for &'static VideoRooms {
     }
 }
 
+/// What the screens' thread last found of each fill whose key leaves beside it (how far the
+/// key's refreshes are from the fill's, and the commits the two took apart), for `sp screens`.
+static PAIRS: Mutex<Vec<(Uuid, sp_kms::PairFacts)>> = Mutex::new(Vec::new());
+
+/// Keeps what the screens' thread found of a fill and its key, for [`Planes::road`].
+pub(crate) fn note_pair(fill: Uuid, facts: sp_kms::PairFacts) {
+    let mut pairs = PAIRS.lock().unwrap_or_else(PoisonError::into_inner);
+    pairs.retain(|(id, _)| *id != fill);
+    pairs.push((fill, facts));
+}
+
+/// How a fill's and its key's outputs stand to each other, in words for `sp screens`.
+fn pair_standing(fill: Uuid) -> String {
+    let pairs = PAIRS.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some((_, facts)) = pairs.iter().find(|(id, _)| *id == fill) else { return String::new() };
+    let phase = match facts.phase_us {
+        Some(phase) => format!("the key's refreshes are {phase} µs after the fill's"),
+        None => "how far the key's refreshes are from the fill's is not known".to_owned(),
+    };
+    let trouble = facts.trouble.as_ref().map(|trouble| format!("; {trouble}")).unwrap_or_default();
+    format!("; {phase}; {} of {} commits were taken a refresh apart{trouble}", facts.apart, facts.commits)
+}
+
 /// A screen that fills a display: its place in the list of displays, the format its settings
 /// choose for it, whose key it shows (an audience screen's `Look::key_of`), and whether its
 /// see-through pictures' colours are sent straight.
@@ -526,10 +549,11 @@ impl Planes {
                 return Some(match (&on.key, unpaired) {
                     (Some((_, key)), _) => {
                         format!(
-                            "{}; its key leaves beside it on {}, {}",
+                            "{}; its key leaves beside it on {}, {}{}",
                             mode(&on.display),
                             key.name,
-                            together(on.planes)
+                            together(on.planes),
+                            pair_standing(on.id)
                         )
                     }
                     (None, Some(pair)) => format!("{}; {}", mode(&on.display), apart(&pair.why)),
@@ -537,7 +561,12 @@ impl Planes {
                 });
             }
             if let Some((_, key)) = on.key.as_ref().filter(|(key, _)| *key == id) {
-                return Some(format!("{}; beside its fill, {}", mode(key), together(on.planes)));
+                return Some(format!(
+                    "{}; beside its fill, {}{}",
+                    mode(key),
+                    together(on.planes),
+                    pair_standing(on.id)
+                ));
             }
         }
         None
@@ -626,7 +655,16 @@ impl Planes {
                          premultiplied only (alpha=premultiplied)"
                         .to_owned())
                 } else {
-                    sp_kms::Screen::open_pair(&self.card, display, key_display).map_err(|e| e.to_string())
+                    match sp_kms::Screen::open_pair(&self.card, display, key_display) {
+                        Ok(pair) => Ok(pair),
+                        // A display a screen was let go from a moment ago is free once the
+                        // screens' thread has let it go: the two are tried again then.
+                        Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => {
+                            again = true;
+                            continue;
+                        }
+                        Err(e) => Err(e.to_string()),
+                    }
                 };
                 match together {
                     Ok(pair) => {

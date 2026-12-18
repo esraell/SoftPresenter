@@ -595,6 +595,7 @@ impl Screen {
     }
 
     /// The format its display is driven at on a box with no window system (see `format`).
+    #[cfg(target_os = "linux")]
     pub fn display_format(&self) -> sp_kms::plan::Format {
         self.format.as_deref().and_then(sp_kms::plan::Format::parse).unwrap_or_default()
     }

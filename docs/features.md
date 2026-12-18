@@ -3404,8 +3404,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (its key all white) or a see-through one sent premultiplied; one sent straight, or two
   displays whose modes differ, are shown each by itself as before, and `sp screens` says why.
   The two outputs do not start in step by themselves, so the key's is lit a measured moment
-  after one of the fill's refreshes until the two are within 150 µs, and no commit is made in
-  the last 1.5 ms before a refresh, so both take it at the same one. A Raspberry Pi 4 misses
+  after one of the fill's refreshes until the two are within 200 µs (tried again while its start is held up, ten times at most), and no commit is made from
+  1.5 ms and one blanking before a refresh until one blanking after it (2.8 ms in all at
+  1080p60, 5 ms at 1080p23.976), so both take it at the same one. A Raspberry Pi 4 misses
   refreshes with three planes on each of two outputs above 1080p30, and is given one each
   there (a fade is then painted); a Pi 5 keeps three each.
 - **A format for each display.** `sp screen set NAME mode=1080p23.98` drives that screen's

@@ -194,10 +194,10 @@ mod linux {
         times.sort_unstable();
         if let (Some(least), Some(most)) = (times.first(), times.last()) {
             let ms = |took: &Duration| took.as_secs_f64() * 1000.0;
-            let within = times.iter().filter(|took| **took <= period + Duration::from_micros(2000)).count();
+            let within = times.iter().filter(|took| **took <= period + Duration::from_micros(5000)).count();
             println!(
                 "a picture asked for reached the outputs {:.1} to {:.1} ms later (middle {:.1}); one refresh is {:.1} \
-                 ms; {within} of {} within one refresh and the 2 ms a commit may wait",
+                 ms; {within} of {} within one refresh and the 5 ms a commit may wait",
                 ms(least),
                 ms(most),
                 ms(&times[times.len() / 2]),
