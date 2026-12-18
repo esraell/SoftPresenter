@@ -1620,3 +1620,102 @@ fn a_role_asked_for_in_the_body_is_not_taken() {
     assert_eq!(said(&answer)["device"]["role"], "buttons");
     assert_eq!(test.paired().iter().map(|d| d.role).collect::<Vec<_>>(), [Role::Buttons]);
 }
+
+// API audit, 18 Dec 2026 (softpresenter-dev/docs/2026-12-18-api-audit.md). Each test below is the
+// contract the fix should meet, ignored until the fix lands: run them with `--ignored` to see
+// the finding, and un-ignore each with its fix. The finding's number is in the test's name.
+
+/// A page or program that must wait is told for how long (`Retry-After`), as a sign-in that must
+/// wait is: a program can't count down from words.
+#[test]
+#[ignore = "API audit A3: 429 on the WebSocket upgrade has no Retry-After"]
+fn audit_a3_a_device_that_connected_too_often_is_told_when_to_try_again() {
+    let test = start_test("audit-a3");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let origin = test.origin();
+        for _ in 0..20 {
+            match test.socket(&token, Some(&origin)).await {
+                Ok(mut page) => {
+                    let _ = page.close(None).await;
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                Err(tungstenite::Error::Http(answer)) => {
+                    assert_eq!(answer.status().as_u16(), 429);
+                    assert!(
+                        answer.headers().get("retry-after").is_some(),
+                        "a 429 without Retry-After: {:?}",
+                        answer.headers()
+                    );
+                    return;
+                }
+                Err(other) => panic!("{other}"),
+            }
+        }
+        panic!("never refused");
+    });
+}
+
+/// A 405 names the methods the address takes (RFC 9110 §15.5.6: the server MUST send `Allow`).
+#[test]
+#[ignore = "API audit A4: 405 answers carry no Allow header"]
+fn audit_a4_a_wrong_method_is_told_which_one_is_right() {
+    let test = start_test("audit-a4");
+    let login = test.get("/api/login", None);
+    assert_eq!(login.status, 405);
+    assert_eq!(login.header("allow"), Some("POST"), "{:?}", login.headers);
+    let token = test.token();
+    let page = test.runtime.block_on(test.http("DELETE", "/", &[("Cookie", &format!("{COOKIE}={token}"))], b""));
+    assert_eq!(page.status, 405);
+    assert!(page.header("allow").is_some_and(|allow| allow.contains("GET")), "{:?}", page.headers);
+}
+
+/// Every refusal says what kind of refusal it is in a word a program can match, whatever language
+/// the app speaks: `code` beside the words. Today a program can tell two 401s, three 503s or a
+/// policy refusal from a usage line only by the words, which follow the app's language.
+#[test]
+#[ignore = "API audit A1: refusals carry no machine-readable code"]
+fn audit_a1_every_refusal_carries_a_code_beside_its_words() {
+    let test = start_test("audit-a1");
+    // HTTP: no pairing open.
+    let answer = test.pair("123456", "Companion");
+    assert_eq!(answer.status, 409, "{}", answer.text());
+    assert!(said(&answer)["code"].is_string(), "no code: {}", answer.text());
+    // HTTP: a body that isn't the right shape is plain English text, not JSON at all.
+    let wrong = test.runtime.block_on(test.http(
+        "POST",
+        "/api/pair",
+        &[("Content-Type", "application/json")],
+        br#"{"nope": 1}"#,
+    ));
+    assert_eq!(wrong.status, 400);
+    let body: serde_json::Value = serde_json::from_slice(&wrong.body).unwrap_or_default();
+    assert!(body["code"].is_string(), "not JSON with a code: {}", wrong.text());
+    // WebSocket: a command closed to pages.
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        next_json(&mut page).await;
+        let command = serde_json::json!({"type": "command", "id": 1, "args": ["remote", "off"]});
+        page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+        let reply = next_json(&mut page).await;
+        assert_eq!(reply["reply"]["ok"], false, "{reply}");
+        assert!(reply["reply"]["data"]["code"].is_string(), "no code: {reply}");
+    });
+}
+
+/// A message past the limit closes the page with 1009 (message too big), so a program knows why
+/// and doesn't reconnect and send it again.
+#[test]
+#[ignore = "API audit A5: a message past the limit drops the connection without a close code"]
+fn audit_a5_a_message_past_the_limit_is_closed_as_too_big() {
+    let test = start_test("audit-a5");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let big = format!(r#"{{"type":"command","id":1,"args":["{}"]}}"#, "x".repeat(MOST_MESSAGE_BYTES + 10));
+        let _ = page.send(tungstenite::Message::text(big)).await;
+        assert_eq!(closed_with(&mut page).await, Some(1009), "0 means no close frame at all");
+    });
+}

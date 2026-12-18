@@ -2557,4 +2557,17 @@ mod tests {
         assert!(trial.remote.announcer.is_none());
         drop(held);
     }
+
+    // API audit, 18 Dec 2026 (softpresenter-dev/docs/2026-12-18-api-audit.md): the contract the fix
+    // should meet, ignored until it lands.
+
+    /// A Windows path written with forward slashes (as an imported song file or a typed path may
+    /// give it) is cut to its file name too: the user's name in it stays on the computer.
+    #[test]
+    #[ignore = "API audit H3: forward-slash drive paths and some Unix roots are not cut"]
+    fn audit_h3_every_absolute_path_is_cut_whatever_its_slashes_or_root() {
+        assert_eq!(without_paths("Can't open C:/Users/Pat/Videos/a.mp4"), "Can't open a.mp4");
+        assert_eq!(without_paths("Can't open /srv/church/Videos/a.mp4"), "Can't open a.mp4");
+        assert_eq!(without_paths("Can't open /data/sp/a.mp4"), "Can't open a.mp4");
+    }
 }
