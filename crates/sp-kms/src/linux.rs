@@ -1362,7 +1362,14 @@ fn steer(node: &Node, key: &mut KeySide, period: i64) {
             }
         };
         (key.facts.phase_us, key.facts.lit_again) = (Some(phase), again);
-        if phase.abs() <= plan::PHASE_NEAR_US || again == plan::PHASE_TRIES {
+        if phase.abs() <= plan::PHASE_NEAR_US {
+            return;
+        }
+        if again == plan::PHASE_TRIES {
+            key.facts.trouble = Some(format!(
+                "the key's output was lit again {again} times and its refreshes are still not within {} µs of the fill's",
+                plan::PHASE_NEAR_US
+            ));
             return;
         }
         tries.extend(delay.map(|delay| (delay, phase)));
