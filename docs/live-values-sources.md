@@ -1,9 +1,5 @@
 # Live values: sources
 
-> **Not reachable yet.** The source engine is built and tested (`crates/sp-app/src/sources`),
-> but the app doesn't start it and `sp` has no `source` command yet. This page describes how it
-> works once it is wired in to the live values and the commands.
-
 A **source** is somewhere live values come from: a fundraiser's total, the testimonial on
 screen, the prayer need being prayed for, a score. Studios and churches run SoftPresenter on a
 computer or a Raspberry Pi behind a router, where a server on the internet can't reach it. So
@@ -103,7 +99,17 @@ it), `--into PATH`, `--subscribe TEXT`, `--paused`. `edit` also takes `--url`, `
 replaces the old list.
 
 **`source test`** fetches once, or waits up to 10 s for the first event or message, and says
-what each rule would set, changing nothing. Use it while setting a source up.
+what each rule would set, changing nothing. Use it while setting a source up. Its reply waits
+on a thread of its own; the window and the screens go on meanwhile.
+
+Everything but `source list` (and `sources`) is done at the computer only: a remote page, a
+Stream Deck and an AI assistant can see how the sources are doing, never add, change, pause or
+test one. `status --json` has `sources`, with each one's state and no address or file.
+
+What a source sends is set all at once, or not at all: a part that names a value not made with
+`value add`, or a part of the wrong kind, changes nothing, and the source's `set_error` in
+`status` says why. [`docs/examples/fundraiser`](examples/fundraiser) is a whole example, fed by
+a file.
 
 A paused source keeps its values and fetches nothing until resumed.
 

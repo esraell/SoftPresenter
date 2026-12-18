@@ -235,7 +235,7 @@ fn a_picture_is_fetched_off_the_asking_thread_and_is_then_ready() {
     });
     let wakes = Arc::new(AtomicUsize::new(0));
     let pictures = pictures(quick(), None, &wakes);
-    let face = PictureRef::Url(server.url("/face.png"));
+    let face = PictureRef::Web(server.url("/face.png"));
     let asked = Instant::now();
     assert!(matches!(pictures.request(&face, true), PictureState::Loading));
     assert!(asked.elapsed() < Duration::from_millis(100), "asking waited {:?}", asked.elapsed());
@@ -245,7 +245,7 @@ fn a_picture_is_fetched_off_the_asking_thread_and_is_then_ready() {
     // Asked again: the same picture, not fetched again (it is fresh).
     assert!(ready(pictures.request(&face, true)).same_as(&picture));
     assert_eq!(server.seen().len(), 1);
-    let large = ready(settled(&pictures, &PictureRef::Url(server.url("/large.png")), true));
+    let large = ready(settled(&pictures, &PictureRef::Web(server.url("/large.png")), true));
     assert_eq!((large.width(), large.height()), (1920, 960));
 }
 
@@ -267,7 +267,7 @@ fn a_picture_too_big_is_refused() {
     for (path, why) in
         [("/said.png", Failure::TooBig), ("/unsaid.png", Failure::TooBig), ("/wide.png", Failure::TooManyPixels)]
     {
-        let asked = PictureRef::Url(server.url(path));
+        let asked = PictureRef::Web(server.url(path));
         assert_eq!(failed(settled(&pictures, &asked, true)), why, "{path}");
     }
 }
@@ -290,12 +290,12 @@ fn what_isnt_a_picture_or_a_web_address_is_refused() {
     });
     let wakes = Arc::new(AtomicUsize::new(0));
     let pictures = pictures(quick(), None, &wakes);
-    let ask = |path: &str| failed(settled(&pictures, &PictureRef::Url(server.url(path)), true));
+    let ask = |path: &str| failed(settled(&pictures, &PictureRef::Web(server.url(path)), true));
     assert_eq!(ask("/page.png"), Failure::NotAPicture);
     assert_eq!(ask("/broken.png"), Failure::Damaged);
     assert_eq!(ask("/gone.png"), Failure::Server(404));
     for address in ["ftp://example.org/a.png", "https://name:secret@example.org/a.png", "https://", "a.png"] {
-        let asked = PictureRef::Url(address.to_owned());
+        let asked = PictureRef::Web(address.to_owned());
         assert_eq!(failed(settled(&pictures, &asked, true)), Failure::BadAddress, "{address}");
     }
     assert_eq!(server.connections.load(Ordering::SeqCst), 3, "only the three web addresses were asked");
@@ -308,7 +308,7 @@ fn a_server_that_says_nothing_times_out() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let pictures = pictures(Limits { timeout: Duration::from_millis(400), ..quick() }, None, &wakes);
     let asked = Instant::now();
-    assert_eq!(failed(settled(&pictures, &PictureRef::Url(server.url("/slow.png")), true)), Failure::TimedOut);
+    assert_eq!(failed(settled(&pictures, &PictureRef::Web(server.url("/slow.png")), true)), Failure::TimedOut);
     assert!(asked.elapsed() < Duration::from_secs(3), "took {:?}", asked.elapsed());
 }
 
@@ -325,7 +325,7 @@ fn a_kept_picture_is_checked_again_with_its_server() {
     const WHEN: &str = "Wed, 16 Dec 2026 10:00:00 GMT";
     let wakes = Arc::new(AtomicUsize::new(0));
     let pictures = pictures(Limits { fresh_for: Duration::ZERO, ..quick() }, None, &wakes);
-    let face = PictureRef::Url(server.url("/face.png"));
+    let face = PictureRef::Web(server.url("/face.png"));
     let first = ready(settled(&pictures, &face, true));
     // No longer fresh: asked for, it is the kept picture at once, checked meanwhile.
     assert!(ready(pictures.request(&face, true)).same_as(&first));
@@ -355,13 +355,13 @@ fn a_failed_fetch_keeps_the_last_good_picture_and_is_tried_again() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let limits = Limits { fresh_for: Duration::ZERO, first_wait: Duration::from_millis(50), ..quick() };
     let pictures = pictures(limits, None, &wakes);
-    let face = PictureRef::Url(server.url("/face.png"));
+    let face = PictureRef::Web(server.url("/face.png"));
     let good = ready(settled(&pictures, &face, true));
     assert!(ready(pictures.request(&face, true)).same_as(&good));
     wait_for(&pictures, &face, true, |entry| !entry.busy && entry.failures == 1);
     assert!(ready(pictures.request(&face, true)).same_as(&good), "the last good picture stays");
 
-    let later = PictureRef::Url(server.url("/later.png"));
+    let later = PictureRef::Web(server.url("/later.png"));
     assert_eq!(failed(settled(&pictures, &later, true)), Failure::Server(500));
     let woken = wakes.load(Ordering::SeqCst);
     // Nobody asks: the worker tries again after its wait, twice as long the second time.
@@ -385,7 +385,7 @@ fn a_picture_kept_on_disk_shows_after_a_restart_with_its_server_down() {
     });
     let kept = folder("disk");
     let wakes = Arc::new(AtomicUsize::new(0));
-    let face = PictureRef::Url(server.url("/face.png"));
+    let face = PictureRef::Web(server.url("/face.png"));
     {
         let first = pictures(quick(), Some(kept.clone()), &wakes);
         ready(settled(&first, &face, true));
@@ -427,14 +427,14 @@ fn local_addresses_are_refused_by_default() {
         "http://printer.local/face.png".to_owned(),
     ] {
         assert_eq!(
-            failed(settled(&pictures, &PictureRef::Url(address.clone()), false)),
+            failed(settled(&pictures, &PictureRef::Web(address.clone()), false)),
             Failure::LocalAddress,
             "{address}"
         );
     }
     assert_eq!(server.connections.load(Ordering::SeqCst), 0, "nothing reached the server");
     // The same address, allowed: fetched.
-    ready(settled(&pictures, &PictureRef::Url(server.url("/face.png")), true));
+    ready(settled(&pictures, &PictureRef::Web(server.url("/face.png")), true));
     assert_eq!(server.connections.load(Ordering::SeqCst), 1);
 }
 
@@ -452,8 +452,8 @@ fn a_redirect_to_a_local_address_is_refused() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let pictures = pictures_checking(quick(), None, local, &wakes);
     // A redirect within the outside is followed.
-    ready(settled(&pictures, &PictureRef::Url(server.url("/moved.png")), false));
-    let away = PictureRef::Url(server.url("/away.png"));
+    ready(settled(&pictures, &PictureRef::Web(server.url("/moved.png")), false));
+    let away = PictureRef::Web(server.url("/away.png"));
     assert_eq!(failed(settled(&pictures, &away, false)), Failure::LocalAddress);
     let paths: Vec<String> = server.seen().into_iter().map(|seen| seen.path).collect();
     assert_eq!(paths, ["/moved.png", "/face.png", "/away.png"]);
@@ -465,10 +465,10 @@ fn a_redirect_to_a_local_address_is_refused() {
 fn a_library_picture_is_read_by_its_plain_name_only() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let pictures = pictures(quick(), None, &wakes);
-    let face = ready(settled(&pictures, &PictureRef::Library("face.png".to_owned()), false));
+    let face = ready(settled(&pictures, &PictureRef::Image("face.png".to_owned()), false));
     assert_eq!(face.width(), 2);
     for name in ["missing.png", "/etc/hosts", "../Songs/a.png", "Images/../../x.png", ""] {
-        let asked = PictureRef::Library(name.to_owned());
+        let asked = PictureRef::Image(name.to_owned());
         assert_eq!(failed(settled(&pictures, &asked, false)), Failure::NotInLibrary, "{name:?}");
     }
 }
@@ -481,7 +481,7 @@ fn memory_lets_the_pictures_asked_for_longest_ago_go() {
     let wakes = Arc::new(AtomicUsize::new(0));
     // Room for two pictures of 100 × 100.
     let pictures = pictures(Limits { memory: 2 * 100 * 100 * 4, ..quick() }, None, &wakes);
-    let ask = |n: usize| PictureRef::Url(server.url(&format!("/{n}.png")));
+    let ask = |n: usize| PictureRef::Web(server.url(&format!("/{n}.png")));
     for n in 0..3 {
         ready(settled(&pictures, &ask(n), true));
     }
@@ -503,12 +503,12 @@ fn the_line_of_work_is_held_to_the_pictures_remembered() {
         let mut state = pictures.shared.lock();
         state.workers = WORKERS;
         for n in 0..MOST_ENTRIES {
-            let key = Key { picture: PictureRef::Library(format!("{n}.png")), allow_local: false };
+            let key = Key { picture: PictureRef::Image(format!("{n}.png")), allow_local: false };
             state.entries.insert(key.clone(), Entry { busy: true, ..Entry::default() });
             state.queue.push_back(key);
         }
     }
-    let more = PictureRef::Library("face.png".to_owned());
+    let more = PictureRef::Image("face.png".to_owned());
     assert!(matches!(pictures.request(&more, false), PictureState::Loading));
     let state = pictures.shared.lock();
     assert_eq!(state.queue.len(), MOST_ENTRIES);

@@ -10,7 +10,6 @@ mod html_references;
 mod import;
 mod link;
 mod names;
-mod picture_ref;
 mod pro_file;
 mod reason;
 mod rtf;
@@ -34,9 +33,8 @@ pub use import::{
     MOST_LINES, SongTextMode, decode_text, import_song_text, section_name, share_out, without_chords,
     year_and_publisher,
 };
-pub use link::{ClockFormat, ClockHours, TextLink, TimerFormat};
+pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
 pub use names::{repair_garbled, zip_entry_name};
-pub use picture_ref::PictureRef;
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use pro_file::example as pro_example;

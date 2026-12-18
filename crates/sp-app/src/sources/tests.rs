@@ -19,7 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 
 #[derive(Debug)]
 enum Seen {
-    Values(String, Vec<(String, Value)>),
+    Values(Vec<(String, Value)>),
     State(String, SourceState),
 }
 
@@ -29,8 +29,8 @@ struct Recorder {
 }
 
 impl ValueSink for Recorder {
-    fn set_many(&self, source: &str, batch: Vec<(String, Value)>) {
-        let _ = self.to.lock().expect("the recorder").send(Seen::Values(source.to_owned(), batch));
+    fn set_many(&self, _source: &str, batch: Vec<(String, Value)>) {
+        let _ = self.to.lock().expect("the recorder").send(Seen::Values(batch));
     }
     fn source_state(&self, source: &str, state: SourceState) {
         let _ = self.to.lock().expect("the recorder").send(Seen::State(source.to_owned(), state));
@@ -47,7 +47,7 @@ fn all(seen: &Receiver<Seen>) -> (Vec<Vec<(String, Value)>>, Vec<SourceState>) {
     let (mut values, mut states) = (Vec::new(), Vec::new());
     for seen in seen.try_iter() {
         match seen {
-            Seen::Values(_, batch) => values.push(batch),
+            Seen::Values(batch) => values.push(batch),
             Seen::State(_, state) => states.push(state),
         }
     }
@@ -60,7 +60,7 @@ fn next_values(seen: &Receiver<Seen>) -> Vec<(String, Value)> {
     loop {
         let left = until.saturating_duration_since(Instant::now());
         match seen.recv_timeout(left).expect("values in time") {
-            Seen::Values(_, batch) => return batch,
+            Seen::Values(batch) => return batch,
             Seen::State(..) => {}
         }
     }

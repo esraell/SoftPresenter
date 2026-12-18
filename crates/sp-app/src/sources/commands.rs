@@ -16,16 +16,12 @@
 //! `--paused`; for `edit` also `--url`, `--kind`, `--no-headers`, `--no-map` and
 //! `--no-subscribe`. A list of headers or mappings given to `edit` replaces the old list.
 //!
-//! **Wiring them in (not done here: `control.rs` is being changed by other branches today):**
-//! - `control.rs` matches `"source" | "sources"` and calls [`run`] with the words after it;
-//!   for `test`, which waits up to 10 s for the network, it calls [`test_in_background`]
-//!   instead and holds the reply, as it holds a track's.
-//! - `add`, `edit`, `remove`, `pause`, `resume` and `test` are for the computer and admins only:
-//!   `test` hands back what a source sends, and a source reads any address its admin gives,
-//!   this computer's own network included. `list` shows no secret and can go wider.
-//! - The app makes one [`Sources`] at the start (`Sources::start(data folder, sink)`, with a
-//!   sink that sets values in the store), keeps it with the running app, and calls
-//!   [`Sources::stop`] when it quits.
+//! `control.rs` (`ctl_source`) calls [`run`] with the words after `source`; for `test`, which
+//! waits up to 10 s for the network, `live_feed` calls [`test_in_background`] and the reply is
+//! held, as a track's is. `add`, `edit`, `remove`, `pause`, `resume` and `test` are for the
+//! computer only (`remote::policy`, `mcp::policy`): `test` hands back what a source sends, and
+//! a source reads any address or file its admin gives, this computer's own network included.
+//! `list` shows no secret and is open to pages and assistants.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

@@ -821,6 +821,7 @@ impl EditDraft {
             build_in: None,
             build_out: None,
             link: None,
+            value_links: None,
             shows: sp_model::StageShows::default(),
             gradient: None,
             shown_paragraphs: None,

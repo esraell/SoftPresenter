@@ -777,6 +777,14 @@ fn without_clocks(status: &serde_json::Value) -> serde_json::Value {
             value.remove("set_at");
         }
     }
+    // A source heard from again, or waiting a little less to try again, is no change.
+    if let Some(sources) = said.get_mut("sources").and_then(serde_json::Value::as_array_mut) {
+        for source in sources.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            for clock in ["last_update_ms", "last_contact_ms", "retry_in_ms"] {
+                source.remove(clock);
+            }
+        }
+    }
     if let Some(said) = said.as_object_mut() {
         said.remove("token");
         said.remove("media_seconds_left");
@@ -1158,6 +1166,8 @@ pub fn only_reads(args: &[String]) -> bool {
         | "songbooks" => true,
         "values" => true,
         "value" => args.len() == 2 && word(1) == "list",
+        "sources" => alone,
+        "source" => alone || (args.len() == 2 && word(1) == "list"),
         "media" | "settings" | "menu" | "backdrop" => alone,
         "media-playlist" => alone || word(1) == "items",
         "version" => alone || (args.len() == 2 && word(1) == "list"),
@@ -1200,8 +1210,9 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
     match word(0).as_str() {
         "" | "help" | "status" | "job" | "playlists" | "libraries" | "songbooks" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" => false,
-        // Live value changes reach the linked boxes through the event loop's live value tick.
-        "value" | "values" => false,
+        // Live value changes reach the linked boxes through the event loop's live value tick,
+        // and so do the values sources set.
+        "value" | "values" | "source" | "sources" => false,
         // `songs` lists (`ctl_songs`); `songs find` looks for songs (a job the window shows), and
         // `songs report` saves one.
         "songs" => matches!(word(1).as_str(), "find" | "report"),
@@ -1214,6 +1225,15 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
 /// password given to `remote password` are left out, and a VoxLive live display's address
 /// anywhere in the words (it can start paid captions) is only its host.
 pub fn shown_args(args: &[String]) -> Vec<String> {
+    // A source's address, headers, subscription and JSON can hold a token: only its name is
+    // logged.
+    if args.len() > 2
+        && args[0].eq_ignore_ascii_case("source")
+        && ["add", "edit", "test"].iter().any(|verb| args[1].eq_ignore_ascii_case(verb))
+    {
+        let named = !args[2].starts_with("--");
+        return args.iter().take(if named { 3 } else { 2 }).cloned().chain(["…".to_owned()]).collect();
+    }
     // What a value is set to (names, needs, totals) stays out of the log; `set-many` has no path.
     if crate::live_values::is_set(args) {
         let set_many = args[1].eq_ignore_ascii_case("set-many");
@@ -1316,6 +1336,18 @@ fn with_full_paths(args: Vec<String>) -> Vec<String> {
             && let Ok(full) = Path::new(word).canonicalize()
         {
             args[2] = full.to_string_lossy().into_owned();
+        }
+        return args;
+    }
+    // `source add|test NAME file FILE …`: the file made whole (it may not be there yet).
+    if first("source") && second(&["add", "test"]) && args.get(3).is_some_and(|kind| kind.eq_ignore_ascii_case("file"))
+    {
+        let mut args = args;
+        if let Some(word) = args.get(4)
+            && Path::new(word).is_relative()
+            && let Ok(here) = std::env::current_dir()
+        {
+            args[4] = here.join(word).to_string_lossy().into_owned();
         }
         return args;
     }
@@ -1446,6 +1478,7 @@ const COMMANDS: &[&str] = &[
     "screens",
     "timers",
     "values",
+    "sources",
     "messages",
     "props",
     "macros",
@@ -1467,6 +1500,7 @@ const COMMANDS: &[&str] = &[
     "prop",
     "timer",
     "value",
+    "source",
     "macro",
     "announce",
     "bible",
@@ -1611,6 +1645,12 @@ Layers and controls
   value clear PATH
   value next|prev NAME | value current NAME N
   value remove NAME
+  sources | source list
+  source add NAME fetch|sse|websocket|file ADDRESS [--format json|csv|xml|rss|text] [--every SECONDS]
+                               [--header 'Name: value'] [--secret-header 'Name: value'] [--map FROM=TO]
+                               [--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}'
+  source edit NAME [options] | source remove NAME | source pause|resume NAME
+  source test NAME | source test NAME KIND ADDRESS [options]   (what it gives now; nothing changes)
   message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
@@ -1816,6 +1856,10 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
                                screen (MACRO off, TIMER off: only that one is taken off)
   slide web SONG N URL|off     a live web page on the slide (a box filling it, behind the
                                words, if it has none)
+  slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [WHAT]
+                               what live values change on an object: a text box's {value.part}
+                               fields, a picture's picture, how much of a shape is drawn (a
+                               progress bar: raised / goal), whether it shows at all
 
   Put a song name with spaces in quotes: slide style \"Blessed Assurance\" all size=90
 
@@ -2174,6 +2218,7 @@ impl crate::App {
         self.last_job = None;
         self.audio_reply_due = None;
         self.capture_reply_due = None;
+        self.source_test_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let (args, order_rev) = playlist_order_words(args);
         if let Some(rev) = order_rev {
@@ -2291,6 +2336,7 @@ impl crate::App {
             "prop" => self.ctl_prop(args),
             "timer" => self.ctl_timer(args),
             "value" => self.ctl_value(args),
+            "source" | "sources" => self.ctl_source(args),
             "macro" => self.ctl_macro(args),
             "announce" => self.ctl_announce(args),
             "bible" => self.ctl_bible(args),
@@ -2769,6 +2815,10 @@ impl crate::App {
                     "slide": at.slide + 1,
                     "slides": song.map(|s| s.slide_count()),
                     "words": words,
+                    // As the screens show them, when it follows live values.
+                    "shown_words": state.zip(self.show.live_slide()).and_then(|(state, (_, slide))| {
+                        crate::links::shown_words(slide, &state.live_values.shared())
+                    }),
                     "kind": self.kind_of(at.presentation),
                     "id": song.filter(|_| !self.app_made(at.presentation)).map(|s| s.id),
                     "number": number,
@@ -2791,6 +2841,7 @@ impl crate::App {
                 let (now, language) = (crate::live_values::now_ms(), crate::i18n::current());
                 s.live_values.entries.iter().map(|entry| entry.status(now, language, false)).collect()
             }),
+            "sources": self.live_feed.as_ref().map_or_else(Vec::new, crate::live_feed::LiveFeed::status),
         });
         let mut data = data;
         if let Some(seconds) = media_seconds_left {
@@ -4364,6 +4415,31 @@ impl crate::App {
         Ok(Reply::done(answer))
     }
 
+    /// `sources`, `source list|add|edit|remove|pause|resume|test …` (`sources::command`): all but
+    /// the list at the computer only, as a source reads any address or file its admin gives.
+    /// `test` waits for the network on a thread of its own, its reply held (`run_control`).
+    fn ctl_source(&mut self, args: &[String]) -> Result<Reply, String> {
+        use crate::i18n::t;
+        let words = args.get(1..).unwrap_or_default();
+        let verb = words.first().map(|word| word.to_ascii_lowercase()).unwrap_or_default();
+        if args[0].eq_ignore_ascii_case("sources") && !words.is_empty() {
+            return Err(t(
+                "sources.list_usage",
+                "sources lists the sources; source add, edit and the rest change them.",
+            )
+            .to_owned());
+        }
+        if !matches!(verb.as_str(), "" | "list") {
+            self.only_at_the_computer(crate::remote::policy::AtComputer::Sources)?;
+        }
+        let feed = self.live_feed.as_ref().ok_or("The app isn't ready.")?;
+        if verb == "test" {
+            self.source_test_due = Some(words[1..].to_vec());
+            return Ok(Reply::done(String::new()));
+        }
+        Ok(crate::sources::command(&feed.sources, words))
+    }
+
     fn ctl_timer(&mut self, args: &[String]) -> Result<Reply, String> {
         if let Some(result) = self.ctl_timer_make(args) {
             return result;
@@ -5633,6 +5709,7 @@ mod tests {
             ("screens", false),
             ("timers", false),
             ("values", false),
+            ("sources", false),
             ("messages", false),
             ("props", false),
             ("macros", false),
@@ -5654,6 +5731,7 @@ mod tests {
             ("prop", true),
             ("timer", true),
             ("value", false),
+            ("source", false),
             ("macro", true),
             ("announce", true),
             ("bible", true),

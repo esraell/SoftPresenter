@@ -50,5 +50,8 @@
   "sources.trouble.closed": "Sie hat die Verbindung geschlossen.",
   "sources.trouble.idle": "Zu lange kam nichts von ihr.",
   "sources.trouble.no_file": "Die Datei konnte nicht gelesen werden.",
-  "sources.trouble.network": "Die Verbindung ist fehlgeschlagen."
+  "sources.trouble.network": "Die Verbindung ist fehlgeschlagen.",
+  "sources.list_usage": "sources zeigt die Quellen; source add, edit und die anderen ändern sie.",
+  "sources.test_quit": "Der Test wurde beendet: SoftPresenter wird geschlossen.",
+  "sources.at_computer": "Quellen für Live-Werte werden am Computer eingerichtet."
 }

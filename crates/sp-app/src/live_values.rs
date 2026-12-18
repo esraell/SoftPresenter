@@ -5,6 +5,12 @@
 //! once after a quiet moment, and at most 30 times a second while changes keep coming (the latest
 //! each time, never an error). The output thread fills each box's fields from the snapshot, and
 //! draws again only the screens with a box showing a value that changed.
+//!
+//! **A value switches as a whole.** The snapshot carries the pictures a value shows, decoded. A
+//! value whose new picture is still coming keeps what the screens showed of it, its words too,
+//! until the picture is there (or can't be had): a testimonial never shows a new name with the
+//! last person's face. The pictures come from [`Pictures`] (the app's are fetched off the screens'
+//! thread, `pictures::remote`), which wakes the app when one comes.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -14,7 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sp_model::values::{self, Part, PathError, name_key, same_name};
-use sp_model::{DataList, Datum, LiveValue, NumberFormat, PictureRef, ValueKind, ValueReading, WhenStale};
+use sp_model::{DataList, Datum, FillLink, LiveValue, NumberFormat, PictureRef, ValueKind, ValueReading, WhenStale};
+use sp_render::Picture;
 
 use crate::i18n::{Language, t, tf};
 
@@ -55,7 +62,12 @@ impl Entry {
     /// What a field naming only the value shows (`{offering}`): a text, a number in its format,
     /// a list's current item; nothing for a record or a picture.
     pub fn shown(&self, now: u64, language: Language) -> Option<String> {
-        let showing = Showing { key: String::new(), format: self.definition.format.clone(), now: self.now(now) };
+        let showing = Showing {
+            key: String::new(),
+            format: self.definition.format.clone(),
+            now: self.now(now),
+            pictures: Vec::new(),
+        };
         Some(showing.text(&[], &Formats::default(), language)).filter(|text| !text.is_empty())
     }
 
@@ -101,6 +113,101 @@ struct Showing {
     key: String,
     format: NumberFormat,
     now: Option<Now>,
+    /// The pictures it shows now that have come, decoded. One that couldn't be had isn't here.
+    pictures: Vec<ShownPicture>,
+}
+
+/// A picture a value shows, decoded.
+#[derive(Clone)]
+struct ShownPicture {
+    picture: PictureRef,
+    drawn: Picture,
+}
+
+impl PartialEq for ShownPicture {
+    /// The same picture by where it comes from: a picture that changes at the same address
+    /// shows when the value next changes.
+    fn eq(&self, other: &Self) -> bool {
+        self.picture == other.picture
+    }
+}
+
+impl std::fmt::Debug for ShownPicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ShownPicture({:?})", self.picture)
+    }
+}
+
+/// How a picture a value names is coming along.
+pub enum PictureNow {
+    /// Being fetched or read: the value keeps what it showed meanwhile.
+    Loading,
+    Ready(Picture),
+    /// It can't be had: the value shows without it.
+    Failed,
+}
+
+/// Where the pictures values name come from. Asked on the app's thread, so it must never wait.
+pub trait Pictures: Send + Sync {
+    fn picture(&self, picture: &PictureRef) -> PictureNow;
+}
+
+impl Pictures for crate::pictures::remote::RemotePictures {
+    /// A web address that came in data never reaches this computer or its network.
+    fn picture(&self, picture: &PictureRef) -> PictureNow {
+        match self.request(picture, false) {
+            crate::pictures::remote::PictureState::Loading => PictureNow::Loading,
+            crate::pictures::remote::PictureState::Ready(drawn) => PictureNow::Ready(drawn),
+            crate::pictures::remote::PictureState::Failed(_) => PictureNow::Failed,
+        }
+    }
+}
+
+/// The name a value's picture is shown under to the screens' drawing, in place of a picture
+/// object's file. Nothing on disk has it: a picture object takes it only while the picture is
+/// in the snapshot ([`Snapshot::picture`]).
+pub fn picture_key(picture: &PictureRef) -> String {
+    format!("live-value:{}", picture.as_str())
+}
+
+/// What a path leads to in a snapshot: data, or the words a stale value shows instead.
+enum Got<'a> {
+    Data(&'a Datum),
+    Said(&'a String),
+}
+
+/// A list stands for its current item.
+fn current_of(datum: &Datum) -> Option<&Datum> {
+    match datum {
+        Datum::List(list) => list.items.get(list.current).and_then(current_of),
+        other => Some(other),
+    }
+}
+
+/// Whether words count as holding something for "show when": not empty, and not `false`, `0`,
+/// `no` or `off`.
+fn words_hold(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && !["false", "0", "no", "off"].iter().any(|word| text.eq_ignore_ascii_case(word))
+}
+
+/// The pictures a value's data shows now: its own, its record's (at any depth), a list's current
+/// item's.
+fn shown_pictures<'a>(datum: &'a Datum, found: &mut Vec<&'a PictureRef>) {
+    match datum {
+        Datum::Picture(picture) => {
+            if !found.contains(&picture) {
+                found.push(picture);
+            }
+        }
+        Datum::Record(fields) => fields.values().for_each(|inner| shown_pictures(inner, found)),
+        Datum::List(list) => {
+            if let Some(item) = list.items.get(list.current) {
+                shown_pictures(item, found);
+            }
+        }
+        Datum::Text(_) | Datum::Number(_) => {}
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,16 +218,112 @@ enum Now {
 }
 
 impl Snapshot {
-    fn of(entries: &[Entry], now: u64, language: Language) -> Snapshot {
+    /// What the screens show of the values now. A value whose pictures are still coming keeps
+    /// what it showed in `before` (nothing, if it showed nothing), and the next item of a list
+    /// is asked for ahead, so it is there when the list moves on. Also says whether any value
+    /// shows a picture, so one coming in is looked at.
+    fn of(
+        entries: &[Entry],
+        now: u64,
+        language: Language,
+        before: &Snapshot,
+        pictures: Option<&dyn Pictures>,
+    ) -> (Snapshot, bool) {
+        let mut wants_pictures = false;
+        let ask = |picture: &PictureRef| pictures.map_or(PictureNow::Failed, |pictures| pictures.picture(picture));
         let values = entries
             .iter()
-            .map(|entry| Showing {
-                key: name_key(&entry.definition.name),
-                format: entry.definition.format.clone(),
-                now: entry.now(now),
+            .map(|entry| {
+                let key = name_key(&entry.definition.name);
+                let now = entry.now(now);
+                let mut wanted = Vec::new();
+                if let Some(Now::Data(data)) = &now {
+                    shown_pictures(data, &mut wanted);
+                    if let Datum::List(list) = data
+                        && list.items.len() > 1
+                    {
+                        let mut ahead = Vec::new();
+                        shown_pictures(&list.items[(list.current + 1) % list.items.len()], &mut ahead);
+                        ahead.into_iter().for_each(|picture| drop(ask(picture)));
+                    }
+                }
+                wants_pictures |= !wanted.is_empty();
+                let mut shown = Vec::new();
+                let mut coming = false;
+                for picture in wanted {
+                    match ask(picture) {
+                        PictureNow::Ready(drawn) => shown.push(ShownPicture { picture: picture.clone(), drawn }),
+                        PictureNow::Loading => coming = true,
+                        PictureNow::Failed => {}
+                    }
+                }
+                let showing = Showing { key, format: entry.definition.format.clone(), now, pictures: shown };
+                if coming {
+                    return before.find(&showing.key).cloned().unwrap_or(Showing {
+                        now: None,
+                        pictures: Vec::new(),
+                        ..showing
+                    });
+                }
+                showing
             })
             .collect();
-        Snapshot { language: Some(language), values }
+        (Snapshot { language: Some(language), values }, wants_pictures)
+    }
+
+    /// What a path leads to now (a list standing for its current item).
+    fn got(&self, path: &str) -> Option<(&Showing, Got<'_>)> {
+        let path = values::parse_path(path).ok()?;
+        let showing = self.find(&name_key(path.name))?;
+        let got = match showing.now.as_ref()? {
+            Now::Said(text) => Got::Said(text),
+            Now::Data(data) => Got::Data(current_of(data.get(&path.parts)?)?),
+        };
+        Some((showing, got))
+    }
+
+    /// The picture a path names, decoded, with the name it is shown under ([`picture_key`]):
+    /// `None` while there is none, it is still coming, or it can't be had.
+    pub fn picture(&self, path: &str) -> Option<(String, &Picture)> {
+        let (showing, Got::Data(Datum::Picture(picture))) = self.got(path)? else { return None };
+        let shown = showing.pictures.iter().find(|shown| shown.picture == *picture)?;
+        Some((picture_key(picture), &shown.drawn))
+    }
+
+    /// The number a path names (a number, or words that are one).
+    pub fn number(&self, path: &str) -> Option<f64> {
+        match self.got(path)?.1 {
+            Got::Data(Datum::Number(number)) => Some(*number),
+            Got::Data(Datum::Text(text)) | Got::Said(text) => finite_number(text),
+            Got::Data(_) => None,
+        }
+    }
+
+    /// Whether a path holds something, for "show when": words that aren't empty, `false`, `0`,
+    /// `no` or `off`; a number other than 0; a picture; a record with fields; a list's current
+    /// item that holds something. Nothing set, and a stale value hidden, hold nothing.
+    pub fn holds(&self, path: &str) -> bool {
+        match self.got(path).map(|(_, got)| got) {
+            Some(Got::Said(text) | Got::Data(Datum::Text(text))) => words_hold(text),
+            Some(Got::Data(Datum::Number(number))) => *number != 0.0,
+            Some(Got::Data(Datum::Picture(_))) => true,
+            Some(Got::Data(Datum::Record(fields))) => !fields.is_empty(),
+            Some(Got::Data(Datum::List(_))) | None => false,
+        }
+    }
+
+    /// How full a shape is, from 0 to 1: the first number out of the second, or the first alone.
+    /// A number missing, or a second that is 0, is 0.
+    pub fn fraction(&self, link: &FillLink) -> f32 {
+        let Some(value) = self.number(&link.value) else { return 0.0 };
+        let share = match &link.out_of {
+            Some(out_of) => match self.number(out_of) {
+                Some(whole) if whole != 0.0 => value / whole,
+                _ => return 0.0,
+            },
+            None => value,
+        };
+        if share.is_finite() { share.clamp(0.0, 1.0) as f32 } else { 0.0 }
     }
 
     fn find(&self, key: &str) -> Option<&Showing> {
@@ -327,9 +530,27 @@ pub struct LiveValues {
     stale_at: Option<u64>,
     save_pending: bool,
     last_save: Option<Instant>,
+    /// Where the pictures values name come from; with none, no picture shows.
+    pictures: Option<Arc<dyn Pictures>>,
+    /// The last snapshot shows a picture (or waits for one): one coming in is looked at.
+    wants_pictures: bool,
 }
 
 impl LiveValues {
+    /// Where the pictures values name come from, from now on.
+    pub fn set_pictures(&mut self, pictures: Arc<dyn Pictures>) {
+        self.pictures = Some(pictures);
+        self.dirty = true;
+    }
+
+    /// A picture came, or failed (said by the pictures' waker): the screens are given it, and
+    /// a value waiting for it switches now.
+    pub fn pictures_came(&mut self) {
+        if self.wants_pictures {
+            self.dirty = true;
+        }
+    }
+
     pub fn find(&self, name: &str) -> Option<usize> {
         self.entries.iter().position(|entry| same_name(&entry.definition.name, name))
     }
@@ -536,7 +757,9 @@ impl LiveValues {
                         .filter_map(|entry| entry.reading.stale_at(&entry.definition))
                         .filter(|at| *at > now_ms)
                         .min();
-                    let snapshot = Snapshot::of(&self.entries, now_ms, language);
+                    let (snapshot, wants_pictures) =
+                        Snapshot::of(&self.entries, now_ms, language, &self.shown, self.pictures.as_deref());
+                    self.wants_pictures = wants_pictures;
                     refresh.status = true;
                     if *self.shown != snapshot {
                         self.shown = Arc::new(snapshot);
@@ -1059,6 +1282,123 @@ pub mod tests {
         items.iter().map(|(path, json)| ((*path).to_owned(), json.clone())).collect()
     }
 
+    /// Pictures that come when a test says: each address Loading until it is made Ready or
+    /// Failed.
+    #[derive(Default)]
+    struct Coming(std::sync::Mutex<std::collections::HashMap<String, bool>>);
+
+    impl Coming {
+        fn came(&self, address: &str, ready: bool) {
+            self.0.lock().unwrap().insert(address.to_owned(), ready);
+        }
+    }
+
+    impl Pictures for Coming {
+        fn picture(&self, picture: &PictureRef) -> PictureNow {
+            match self.0.lock().unwrap().get(picture.as_str()) {
+                Some(true) => PictureNow::Ready(Picture::from_rgba(1, 1, vec![255; 4]).unwrap()),
+                Some(false) => PictureNow::Failed,
+                None => PictureNow::Loading,
+            }
+        }
+    }
+
+    /// A testimonial never shows a new name with the last person's face: while the new photo is
+    /// coming, the screens keep the whole of the last one, words and picture; once it is there
+    /// (or can't be had) the whole new one shows.
+    #[test]
+    fn a_record_switches_as_a_whole_once_its_picture_is_there() {
+        let pictures = Arc::new(Coming::default());
+        let mut store = scenes();
+        store.set_pictures(pictures.clone());
+        let start = Instant::now();
+        let mut step = 0;
+        // What the screens have after a refresh (a snapshot the same as the last isn't sent).
+        let mut show = |store: &mut LiveValues| {
+            step += 1;
+            store.refresh(start + PUBLISH_EVERY * (step * 2), 1000, Language::English);
+            store.shared()
+        };
+        let person = |name: &str, photo: &str| {
+            format!(
+                r#"{{"testimonial": {{"name": "{name}", "photo": "https://example.org/{photo}", "body": "Thanks"}}}}"#
+            )
+        };
+        let face = |shown: &Snapshot| shown.picture("testimonial.photo").map(|(key, _)| key);
+        let name = |shown: &Snapshot| fill_words("{testimonial.name}", Some(shown));
+
+        // The first person, photo still coming: nothing of them shows yet.
+        store.set_document(&person("Ann", "ann.jpg"), 1000).unwrap();
+        let shown = show(&mut store);
+        assert_eq!((name(&shown), face(&shown)), (String::new(), None));
+        pictures.came("https://example.org/ann.jpg", true);
+        store.pictures_came();
+        let shown = show(&mut store);
+        assert_eq!(name(&shown), "Ann");
+        assert_eq!(face(&shown).as_deref(), Some("live-value:https://example.org/ann.jpg"));
+
+        // The next person: Ann stays, name and face, until Bob's photo is there.
+        store.set_document(&person("Bob", "bob.jpg"), 1000).unwrap();
+        let shown = show(&mut store);
+        assert_eq!(name(&shown), "Ann");
+        assert_eq!(face(&shown).as_deref(), Some("live-value:https://example.org/ann.jpg"));
+        pictures.came("https://example.org/bob.jpg", true);
+        store.pictures_came();
+        let shown = show(&mut store);
+        assert_eq!(name(&shown), "Bob");
+        assert_eq!(face(&shown).as_deref(), Some("live-value:https://example.org/bob.jpg"));
+
+        // A photo that can't be had: the new person shows without one, never with Bob's.
+        pictures.came("https://example.org/cy.jpg", false);
+        store.set_document(&person("Cy", "cy.jpg"), 1000).unwrap();
+        let shown = show(&mut store);
+        assert_eq!((name(&shown), face(&shown)), ("Cy".to_owned(), None));
+        // Other values never wait for a picture.
+        store.set_document(r#"{"speaker": "Pastor Mark"}"#, 1000).unwrap();
+        pictures.0.lock().unwrap().clear();
+        store.set_document(&person("Di", "di.jpg"), 1000).unwrap();
+        let shown = show(&mut store);
+        assert_eq!(fill_words("{speaker}", Some(&shown)), "Pastor Mark");
+        assert_eq!(name(&shown), "Cy");
+    }
+
+    /// A progress bar's share, and "show when", from what values hold.
+    #[test]
+    fn shares_and_show_when_read_the_values() {
+        let mut store = scenes();
+        store
+            .set_document(
+                r#"{"fundraiser": {"raised": 15200, "goal": 50000, "none": 0, "note": "", "flag": "no", "words": "20000"},
+                    "speaker": "Pastor Mark", "needs": [{"text": "Healing for Sam"}, {"text": ""}]}"#,
+                1000,
+            )
+            .unwrap();
+        let shown = snapshot(&store.entries, 1000, Language::English);
+        let share = |link: &str| shown.fraction(&FillLink::parse(link).unwrap());
+        assert!((share("fundraiser.raised / fundraiser.goal") - 0.304).abs() < 1e-6);
+        assert!((share("fundraiser.raised/fundraiser.words") - 0.76).abs() < 1e-6, "words that are a number");
+        assert_eq!(share("fundraiser.goal / fundraiser.raised"), 1.0, "never more than full");
+        assert_eq!(share("fundraiser.raised / fundraiser.none"), 0.0, "out of nothing");
+        assert_eq!(share("fundraiser.missing / fundraiser.goal"), 0.0);
+        assert_eq!(share("fundraiser.raised"), 1.0);
+        assert_eq!(share("nobody"), 0.0);
+        assert!(FillLink::parse("a / b / c").is_none() && FillLink::parse("a / ").is_none());
+        for (path, holds) in [
+            ("speaker", true),
+            ("fundraiser.raised", true),
+            ("fundraiser.none", false),
+            ("fundraiser.note", false),
+            ("fundraiser.flag", false),
+            ("fundraiser", true),
+            ("needs.current.text", true),
+            ("needs.2.text", false),
+            ("testimonial", false),
+            ("nobody", false),
+        ] {
+            assert_eq!(shown.holds(path), holds, "{path}");
+        }
+    }
+
     /// The two scenes the owner named: a fundraiser (totals and a testimonial with a photo) and
     /// a prayer stream (the needs, one at a time).
     fn scenes() -> LiveValues {
@@ -1070,8 +1410,13 @@ pub mod tests {
         ])
     }
 
+    /// What the screens would show of these values, with no pictures.
+    fn snapshot(entries: &[Entry], now: u64, language: Language) -> Snapshot {
+        Snapshot::of(entries, now, language, &Snapshot::default(), None).0
+    }
+
     fn shown(store: &LiveValues, words: &str) -> String {
-        fill_words(words, Some(&Snapshot::of(&store.entries, 0, Language::English)))
+        fill_words(words, Some(&snapshot(&store.entries, 0, Language::English)))
     }
 
     #[test]
@@ -1211,7 +1556,7 @@ pub mod tests {
         let words = "Total: {total:decimals=0}";
         let found = fields(words);
         assert_eq!((found[0].start, found[0].end), (7, words.chars().count()));
-        let spanish = Snapshot::of(&store.entries, 1, Language::Spanish);
+        let spanish = snapshot(&store.entries, 1, Language::Spanish);
         assert_eq!(fill_words("{total:thousands}", Some(&spanish)), "1.234.567,9 raised");
         assert_eq!(fill_words("{total}", None), "");
         assert!(reads_any("x {TOTAL:money}", &HashSet::from([name_key("total")])));
@@ -1278,7 +1623,7 @@ pub mod tests {
         store.save_due(start + SAVE_EVERY + Duration::from_millis(1), true, |entries| written.push(entries.to_vec()));
         let saved: Vec<String> = written
             .iter()
-            .map(|entries| fill_words("{score}", Some(&Snapshot::of(entries, 1, Language::English))))
+            .map(|entries| fill_words("{score}", Some(&snapshot(entries, 1, Language::English))))
             .collect();
         assert_eq!(saved, ["1", "3", "4"], "one at quit");
     }

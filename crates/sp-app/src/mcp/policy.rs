@@ -103,10 +103,12 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
     let count = args.len();
     let shape = match (word(0), count) {
         // Reading.
-        ("status" | "screens" | "songs" | "playlists" | "media" | "messages" | "bibles" | "values", 1) => {
+        ("status" | "screens" | "songs" | "playlists" | "media" | "messages" | "bibles" | "values" | "sources", 1) => {
             Some(Kind::Reads)
         }
         ("value", 2) if word(1) == "list" => Some(Kind::Reads),
+        // How the sources are doing; setting one up is the computer's alone.
+        ("source", 2) if word(1) == "list" => Some(Kind::Reads),
         ("playlists", 2) if word(1) == "--rev" => Some(Kind::Reads),
         ("songs", _) if word(1) == "report" && crate::song_report::valid_options(&args[2..]) => Some(Kind::Reads),
         ("job", 2) if number(1) => Some(Kind::Reads),
@@ -348,6 +350,28 @@ mod tests {
         }
         // Only the commands its tools send: not a bad path, nor many at once.
         for args in [&["value", "set", "a.b.c.d.e", "1"][..], &["value", "set-many", "{}"], &["value", "next", "x"]] {
+            assert!(decide(on(), &words(args), &yes()).is_err(), "{args:?}");
+        }
+    }
+
+    /// An assistant reads how the sources are doing, and never sets one up or tries one: a
+    /// source reads any address or file it is given.
+    #[test]
+    fn assistant_reads_sources_and_never_sets_one_up() {
+        let reading = Switches { allowed: true, screens: false };
+        for args in [&["sources"][..], &["source", "list"]] {
+            assert_eq!(decide(reading, &words(args), &not_asked()), Ok(Kind::Reads));
+        }
+        for args in [
+            &["source", "add", "feed", "file", "/etc/passwd"][..],
+            &["source", "edit", "feed", "--every", "1"],
+            &["source", "remove", "feed"],
+            &["source", "pause", "feed"],
+            &["source", "resume", "feed"],
+            &["source", "test", "feed"],
+            &["source"],
+            &["sources", "list"],
+        ] {
             assert!(decide(on(), &words(args), &yes()).is_err(), "{args:?}");
         }
     }
@@ -663,6 +687,8 @@ mod tests {
             "messages",
             "value",
             "values",
+            "source",
+            "sources",
             "bibles",
             "job",
             "search",

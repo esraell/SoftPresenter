@@ -73,6 +73,7 @@ impl crate::App {
             Some("text") => self.ctl_slide_text(args.get(2..).unwrap_or_default()),
             Some("style") => self.ctl_slide_style(args.get(2..).unwrap_or_default()),
             Some("frame") => self.ctl_slide_frame(args.get(2..).unwrap_or_default()),
+            Some("link") => self.ctl_slide_link(args.get(2..).unwrap_or_default()),
             Some(_) => self.ctl_slide_show(args.get(1..).unwrap_or_default()),
             None => Err(SLIDE_USAGE.to_owned()),
         }
@@ -483,6 +484,73 @@ impl crate::App {
         )))
     }
 
+    /// `slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH |
+    /// off [fields|picture|fill|show-when]`: what live values change on an object. `fields`: a
+    /// text box's `{value.part}` fields show the values; `picture`: a picture shows a picture
+    /// value; `fill`: a shape is drawn to a share of its width (a progress bar); `show-when`:
+    /// the object shows only while a value holds something. `off` takes one off, or all.
+    fn ctl_slide_link(&mut self, args: &[String]) -> Result<Reply, String> {
+        let usage = "slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]";
+        let [song, number, object, what, rest @ ..] = args else { return Err(usage.to_owned()) };
+        let what = what.to_ascii_lowercase();
+        let path = rest.join(" ");
+        let link = match what.as_str() {
+            "fields" | "words" if rest.is_empty() => Link::Fields,
+            "picture" | "show-when" => {
+                sp_model::values::parse_path(&path)
+                    .map_err(|_| format!("{path:?} isn't a value's name or part (fundraiser.raised)."))?;
+                if what == "picture" { Link::Picture(path) } else { Link::ShowWhen(path) }
+            }
+            "fill" => Link::Fill(sp_model::FillLink::parse(&path).ok_or_else(|| {
+                format!("{path:?} isn't a value's part, or one out of another (fundraiser.raised / fundraiser.goal).")
+            })?),
+            "off" => match rest {
+                [] => Link::Off(None),
+                [one]
+                    if ["fields", "words", "picture", "fill", "show-when"]
+                        .contains(&one.to_ascii_lowercase().as_str()) =>
+                {
+                    Link::Off(Some(one.to_ascii_lowercase()))
+                }
+                _ => return Err(usage.to_owned()),
+            },
+            _ => return Err(usage.to_owned()),
+        };
+        let at = self.find_song(song)?;
+        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
+        let every = number.eq_ignore_ascii_case("all");
+        let slides: Vec<usize> = if every {
+            (0..presentation.slide_count()).collect()
+        } else {
+            vec![slide_number(number, presentation.slide_count())?]
+        };
+        let mut changed_song = presentation.as_ref().clone();
+        let mut last = None;
+        for index in slides {
+            let (_, slide) = changed_song.slide(index).ok_or("No such slide.")?;
+            let which = match find_object(slide, Some(object)) {
+                Ok(which) => which,
+                // With all the slides, one without that object is passed over.
+                Err(_) if every => continue,
+                Err(problem) => return Err(problem),
+            };
+            let mut changed = slide.clone();
+            let target = &mut changed.objects[which];
+            match link.put_on(target) {
+                Ok(()) => {}
+                Err(_) if every => continue,
+                Err(problem) => return Err(problem),
+            }
+            last = Some((object_name(target), link_words(target), index));
+            changed_song = changed_song.with_slide(index, changed).ok_or("No such slide.")?;
+        }
+        let Some((name, words, index)) = last else { return Err("No slide has that object.".to_owned()) };
+        self.change_song(at, changed_song);
+        let place = if every { "every slide".to_owned() } else { format!("slide {}", index + 1) };
+        let links = if words.is_empty() { "no live values".to_owned() } else { words.join(", ") };
+        Ok(Reply::done(format!("{}, {place}: {name} follows {links}.", presentation.title)))
+    }
+
     /// `song text SONG [FILE]`: the song as song text, or its words replaced from a file. Its
     /// slides keep their looks, labels and notes where they still match, as Reflow keeps them.
     pub(crate) fn ctl_song_text(&mut self, args: &[String]) -> Result<Reply, String> {
@@ -541,7 +609,7 @@ impl crate::App {
     }
 }
 
-const SLIDE_USAGE: &str = "slide SONG N [--json], slide text SONG N [OBJECT] WORDS, slide style SONG N|all [OBJECT] key=value…, slide frame SONG N OBJECT x= y= w= h=";
+const SLIDE_USAGE: &str = "slide SONG N [--json], slide text SONG N [OBJECT] WORDS, slide style SONG N|all [OBJECT] key=value…, slide frame SONG N OBJECT x= y= w= h=, slide link SONG N|all OBJECT fields|picture|fill|show-when|off …";
 
 /// The settings `slide style` takes.
 pub const STYLE_KEYS: &str = "\
@@ -580,6 +648,83 @@ fn object_name(object: &Object) -> String {
         (None, ObjectKind::Mirror { .. }) => "AirPlay".to_owned(),
         (None, _) => "Object".to_owned(),
     }
+}
+
+/// A live value link `slide link` puts on an object, or takes off.
+enum Link {
+    Fields,
+    Picture(String),
+    Fill(sp_model::FillLink),
+    ShowWhen(String),
+    /// One kind (by its word), or all.
+    Off(Option<String>),
+}
+
+impl Link {
+    /// Puts it on the object; an object of the wrong kind says so.
+    fn put_on(&self, object: &mut Object) -> Result<(), String> {
+        let mut links = object.value_links.take().map(|links| *links).unwrap_or_default();
+        let result = match self {
+            Link::Fields if matches!(object.kind, ObjectKind::Text { .. }) => {
+                object.link = Some(sp_model::TextLink::Fields);
+                Ok(())
+            }
+            Link::Fields => Err("Only a text box has fields.".to_owned()),
+            Link::Picture(path) if matches!(object.kind, ObjectKind::Image { .. }) => {
+                links.picture = Some(path.clone());
+                Ok(())
+            }
+            Link::Picture(_) => Err("Only a picture shows a picture value.".to_owned()),
+            Link::Fill(fill) if matches!(object.kind, ObjectKind::Shape { .. }) => {
+                links.fill = Some(fill.clone());
+                Ok(())
+            }
+            Link::Fill(_) => Err("Only a shape fills with a value.".to_owned()),
+            Link::ShowWhen(path) => {
+                links.show_when = Some(path.clone());
+                Ok(())
+            }
+            Link::Off(which) => {
+                let all = which.is_none();
+                let off = |word: &str| all || which.as_deref() == Some(word);
+                if (off("fields") || off("words")) && object.link == Some(sp_model::TextLink::Fields) {
+                    object.link = None;
+                }
+                if off("picture") {
+                    links.picture = None;
+                }
+                if off("fill") {
+                    links.fill = None;
+                }
+                if off("show-when") {
+                    links.show_when = None;
+                }
+                Ok(())
+            }
+        };
+        object.value_links = (!links.is_empty()).then(|| Box::new(links));
+        result
+    }
+}
+
+/// What live values an object follows, in words (`fields`, `picture testimonial.photo`…).
+fn link_words(object: &Object) -> Vec<String> {
+    let mut words = Vec::new();
+    if object.link == Some(sp_model::TextLink::Fields) {
+        words.push("fields".to_owned());
+    }
+    if let Some(links) = &object.value_links {
+        if let Some(path) = &links.picture {
+            words.push(format!("picture {path}"));
+        }
+        if let Some(fill) = &links.fill {
+            words.push(format!("fill {}", fill.words()));
+        }
+        if let Some(path) = &links.show_when {
+            words.push(format!("show-when {path}"));
+        }
+    }
+    words
 }
 
 /// An object of a slide by its number (from 1), its name or its role; with none named, the
@@ -997,6 +1142,11 @@ fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (St
             ));
             data["kind"] = serde_json::json!("other");
         }
+    }
+    let links = link_words(object);
+    if !links.is_empty() {
+        text.push_str(&format!("\n    live values: {}", links.join(", ")));
+        data["live_values"] = serde_json::json!(links);
     }
     (text, data)
 }

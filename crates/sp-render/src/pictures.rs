@@ -420,6 +420,21 @@ pub fn show_picture(file: &str, picture: Picture) {
     }
 }
 
+/// Puts a picture in place of a name as [`show_picture`] does, unless that name has a picture
+/// in place already: for a picture a live value names, handed over with each drawing that shows
+/// it, so the cache letting it go never leaves the name to be read as a file.
+pub fn show_picture_if_gone(name: &str, picture: &Picture) {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    if let Ok(mut kept) = timed_lock(kept) {
+        if kept.live.contains(name) && kept.pictures.get(name).is_some_and(|(kept, _)| kept.is_some()) {
+            return;
+        }
+        kept.insert(name, Some(picture.clone()));
+        kept.live.insert(name.to_owned());
+        kept.remove(&small_name(name));
+    }
+}
+
 /// Forgets a file's picture. A still already requested by the screens can finish reading.
 pub fn forget_picture(file: &str) {
     if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {

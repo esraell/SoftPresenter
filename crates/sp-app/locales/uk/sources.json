@@ -50,5 +50,8 @@
   "sources.trouble.closed": "Воно закрило з’єднання.",
   "sources.trouble.idle": "Від нього надто довго нічого не надходило.",
   "sources.trouble.no_file": "Не вдалося прочитати файл.",
-  "sources.trouble.network": "З’єднання не вдалося."
+  "sources.trouble.network": "З’єднання не вдалося.",
+  "sources.list_usage": "sources показує джерела; source add, edit та інші їх змінюють.",
+  "sources.test_quit": "Перевірку зупинено: SoftPresenter закривається.",
+  "sources.at_computer": "Джерела значень для ефіру налаштовуються на комп’ютері."
 }

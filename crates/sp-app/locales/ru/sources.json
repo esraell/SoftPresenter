@@ -50,5 +50,8 @@
   "sources.trouble.closed": "Он закрыл соединение.",
   "sources.trouble.idle": "От него слишком долго ничего не приходило.",
   "sources.trouble.no_file": "Не удалось прочитать файл.",
-  "sources.trouble.network": "Соединение не удалось."
+  "sources.trouble.network": "Соединение не удалось.",
+  "sources.list_usage": "sources показывает источники; source add, edit и другие их меняют.",
+  "sources.test_quit": "Проверка остановлена: SoftPresenter закрывается.",
+  "sources.at_computer": "Источники значений для эфира настраиваются на компьютере."
 }

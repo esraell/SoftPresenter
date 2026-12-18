@@ -708,6 +708,10 @@ pub struct Object {
     /// For a text object: what it shows instead of its words, if it is linked to something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::TextLink>,
+    /// What live values change on it besides a text box's words: its picture, how much of a
+    /// shape is drawn, whether it shows. Boxed, as few objects have any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_links: Option<Box<crate::ValueLinks>>,
     /// On a stage layout, for an item such as the clock or a timer: how it shows what it shows.
     #[serde(default, skip_serializing_if = "StageShows::is_default")]
     pub shows: StageShows,
@@ -751,6 +755,7 @@ impl Object {
             build_in: None,
             build_out: None,
             link: None,
+            value_links: None,
             shows: StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
@@ -777,6 +782,7 @@ impl Object {
             build_in: None,
             build_out: None,
             link: None,
+            value_links: None,
             shows: StageShows::default(),
             gradient: None,
             shown_paragraphs: None,

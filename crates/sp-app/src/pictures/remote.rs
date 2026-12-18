@@ -48,7 +48,9 @@ pub enum PictureState {
     Loading,
     /// The picture, decoded, no larger than a screen needs. Cheap to clone.
     Ready(Picture),
-    /// Why there is none. It is tried again later on its own.
+    /// Why there is none. It is tried again later on its own. The screens need only that there
+    /// is none (the reason is logged once, `settle`); the tests read why.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the tests; logged where it is found"))]
     Failed(Failure),
 }
 
@@ -78,6 +80,24 @@ pub enum Failure {
     Damaged,
     /// No picture of that name in the library, or a name that can't be one there.
     NotInLibrary,
+}
+
+impl Failure {
+    /// The reason as a word, for the log: nothing of the address.
+    pub fn code(self) -> String {
+        match self {
+            Failure::BadAddress => "bad_address".to_owned(),
+            Failure::LocalAddress => "local_address".to_owned(),
+            Failure::Unreachable => "unreachable".to_owned(),
+            Failure::TimedOut => "timed_out".to_owned(),
+            Failure::Server(status) => format!("status_{status}"),
+            Failure::TooBig => "too_big".to_owned(),
+            Failure::NotAPicture => "not_a_picture".to_owned(),
+            Failure::TooManyPixels => "too_many_pixels".to_owned(),
+            Failure::Damaged => "damaged".to_owned(),
+            Failure::NotInLibrary => "not_in_library".to_owned(),
+        }
+    }
 }
 
 /// The limits a fetch keeps to, and how long a kept picture is trusted.
@@ -318,7 +338,7 @@ impl RemotePictures {
         let answer = match (&entry.picture, entry.failure) {
             (Some(picture), _) => {
                 let stale = entry.checked.is_none_or(|at| now.duration_since(at) >= self.shared.limits.fresh_for);
-                if stale && due && !entry.busy && matches!(key.picture, PictureRef::Url(_)) {
+                if stale && due && !entry.busy && matches!(key.picture, PictureRef::Web(_)) {
                     queue = true;
                 }
                 PictureState::Ready(picture.clone())
@@ -433,11 +453,11 @@ impl Shared {
             return false;
         };
         match &key.picture {
-            PictureRef::Library(name) => {
+            PictureRef::Image(name) => {
                 let read = self.library_picture(name).map(|picture| Got::Picture(picture, Validators::default()));
                 self.settle(key, read, true)
             }
-            PictureRef::Url(url) => {
+            PictureRef::Web(url) => {
                 let mut validators = if had { validators } else { Validators::default() };
                 // Nothing in memory: the copy on disk shows at once, and is checked with the
                 // server after.
@@ -484,6 +504,13 @@ impl Shared {
             }
             Err(failure) => {
                 entry.failures = entry.failures.saturating_add(1);
+                // Said once for a picture that was there or never failed, not at each try after.
+                if entry.failures == 1 {
+                    crate::applog::event(
+                        "pictures",
+                        &format!("a picture a value names couldn't be had: {}", failure.code()),
+                    );
+                }
                 let wait = self.limits.first_wait.saturating_mul(1 << (entry.failures - 1).min(16));
                 entry.retry_at = Some(now + wait.min(self.limits.longest_wait));
                 // The last good picture stays (asking still gives it); with none, asking gives

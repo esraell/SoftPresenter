@@ -60,6 +60,7 @@ mod left_out;
 mod libraries;
 mod library_folder;
 mod links;
+mod live_feed;
 mod live_tabs;
 mod live_values;
 mod load;
@@ -84,8 +85,6 @@ mod one_copy;
 mod output;
 mod outside;
 mod pack;
-// Pictures that live values name: used by their bindings once those land (live graphics, §12).
-#[allow(dead_code)]
 mod pictures;
 mod pptx;
 mod private_folder;
@@ -112,10 +111,6 @@ mod slide_cli;
 mod song_ids;
 mod song_report;
 mod songbooks;
-// Live values' sources (fetch, SSE, WebSocket, files): built ahead of their wiring into the
-// values store and the commands, which other branches are changing today, so nothing calls them
-// yet (sources/commands.rs says what wiring needs).
-#[allow(dead_code)]
 mod sources;
 mod stage;
 mod stage_editor;
@@ -1016,6 +1011,9 @@ enum AppEvent {
     /// changed, a size or the arrangement changed). Only macOS sends it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     DisplaysChanged,
+    /// A live value source sent values, a picture a value names came, or a `source test`
+    /// finished (see `live_feed`).
+    LiveData,
     /// A file window or question the app showed was answered (see `dialogs`).
     Dialog(dialogs::Answered),
     /// Files were dropped on the window: sent with the first, so it comes once the system has
@@ -1058,6 +1056,7 @@ impl AppEvent {
             AppEvent::FfmpegFetch => "FfmpegFetch",
             AppEvent::NdiFetch => "NdiFetch",
             AppEvent::DisplaysChanged => "DisplaysChanged",
+            AppEvent::LiveData => "LiveData",
             AppEvent::Dialog(_) => "Dialog",
             AppEvent::FilesDropped => "FilesDropped",
             #[cfg(target_os = "linux")]
@@ -3699,6 +3698,12 @@ struct App {
     audio_reply_due: Option<Uuid>,
     held_capture: Vec<control::CaptureReply>,
     capture_reply_due: Option<(Uuid, String)>,
+    /// Live values' sources and the pictures values name, once the app is running (see
+    /// `live_feed`).
+    live_feed: Option<live_feed::LiveFeed>,
+    /// Set while `source test` runs, with the words after `test`, for `run_control` to hold its
+    /// reply until the test's thread is done.
+    source_test_due: Option<Vec<String>>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -7494,7 +7499,8 @@ impl App {
         let changed = reply.ok && !control::only_reads(args);
         let audio = self.audio_reply_due.take();
         let capture = self.capture_reply_due.take();
-        if audio.is_some() || capture.is_some() {
+        let test = self.source_test_due.take();
+        if audio.is_some() || capture.is_some() || test.is_some() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             let send = move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
@@ -7504,6 +7510,11 @@ impl App {
                 self.send_audio_reply(track, reply, wait_for_audio, send);
             } else if let Some(capture) = capture {
                 self.hold_capture_reply(capture, reply, send);
+            } else if let (Some(words), Some(feed)) = (test, self.live_feed.as_mut()) {
+                // Its reply waits for the network while the window goes on.
+                feed.hold_test(&words, send);
+            } else {
+                send(control::Reply::failed("The app isn't ready."));
             }
         } else {
             log_command(args, from, reply.ok);
@@ -16073,6 +16084,23 @@ impl App {
         })
     }
 
+    /// Takes in what the live values' sources sent, setting each batch all or none, and the
+    /// pictures that came; a `source test` that finished has its reply sent.
+    fn take_live_data(&mut self) {
+        let Some(feed) = self.live_feed.as_mut() else { return };
+        let taken = feed.take();
+        let Some(running) = self.running.as_mut() else { return };
+        let values = &mut running.home_state.live_values;
+        if taken.pictures {
+            values.pictures_came();
+        }
+        let now = live_values::now_ms();
+        for (source, batch) in taken.batches {
+            feed.set_result(&source, values.set_many(&batch, now).map(drop));
+        }
+        self.tick_live_values(Instant::now());
+    }
+
     /// Sends the screens what the live values hold when it changed (at most 30 times a second),
     /// moves lists whose time has come and notices a value going stale. This clock belongs to the
     /// event loop, so it runs even with the window hidden.
@@ -16229,6 +16257,10 @@ impl App {
     /// the screens close (their NDI sources stopped, see `NdiOutput::stop`).
     fn begin_quit(&mut self) {
         applog::event("quit", "quitting: saving, then letting go of everything");
+        // No more values come in, and a `source test` still running is answered.
+        if let Some(feed) = self.live_feed.as_mut() {
+            feed.stop();
+        }
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
         self.updates_at_quit_begin();
@@ -16571,6 +16603,21 @@ impl ApplicationHandler<AppEvent> for App {
                 let (values, unread) = live_values::load();
                 self.unread.extend(unread);
                 running.home_state.live_values.entries = values;
+                // The sources start once the values they set are there; the pictures values
+                // name are fetched from then on.
+                if let (Some(folder), Some(waker)) = (bible_store::data_dir(), self.waker.clone()) {
+                    let waker = std::sync::Mutex::new(waker);
+                    let feed = live_feed::LiveFeed::start(
+                        folder,
+                        live_feed::Wake::new(move || {
+                            if let Ok(waker) = waker.lock() {
+                                let _ = waker.send_event(AppEvent::LiveData);
+                            }
+                        }),
+                    );
+                    running.home_state.live_values.set_pictures(feed.pictures.clone());
+                    self.live_feed = Some(feed);
+                }
                 let (messages, unread) = messages::load();
                 self.unread.extend(unread);
                 running.home_state.messages = messages;
@@ -16921,6 +16968,10 @@ impl ApplicationHandler<AppEvent> for App {
                     applog::event("drop", &said);
                 }
                 file_drop::Told::by_wayland(told).into_iter().for_each(|told| self.file_drag_told(told));
+                return;
+            }
+            AppEvent::LiveData => {
+                self.take_live_data();
                 return;
             }
             // Taken in when the loop next waits (`tick_canva`).
@@ -18515,6 +18566,8 @@ fn main() -> ExitCode {
         audio_reply_due: None,
         held_capture: Vec::new(),
         capture_reply_due: None,
+        live_feed: None,
+        source_test_due: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,

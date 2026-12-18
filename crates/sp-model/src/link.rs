@@ -140,6 +140,75 @@ fn is_zero(lines: &u8) -> bool {
     *lines == 0
 }
 
+/// What live values change on an object besides a text box's words (which its fields give,
+/// [`TextLink::Fields`]): the picture a picture shows, how much of a shape is drawn, and whether
+/// the object shows at all. Each is a value's path (`testimonial.photo`). The object keeps its
+/// place, look and builds from the editor; only these come from the data.
+///
+/// Written only when set, as `value_links`, which a build from before it leaves unread: there
+/// the object shows as the editor made it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ValueLinks {
+    /// For a picture: the picture value it shows in place of its own file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// For a shape: how much of its width is drawn, from its left (its right when flipped), as
+    /// a share from 0 to 1. A progress bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<FillLink>,
+    /// For any object: it shows only while this part of a value holds something (not empty, and
+    /// not `false`, `0`, `no` or `off`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_when: Option<String>,
+}
+
+impl ValueLinks {
+    /// True when it links nothing.
+    pub fn is_empty(&self) -> bool {
+        self.picture.is_none() && self.fill.is_none() && self.show_when.is_none()
+    }
+
+    /// Every path it names.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        let fill = self.fill.iter().flat_map(|fill| std::iter::once(fill.value.as_str()).chain(fill.out_of.as_deref()));
+        self.picture.as_deref().into_iter().chain(fill).chain(self.show_when.as_deref())
+    }
+}
+
+/// How full a shape is: one value's number as the share itself (0 to 1), or that number out of
+/// another's (`fundraiser.raised` out of `fundraiser.goal`). Written `A` or `A / B`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FillLink {
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of: Option<String>,
+}
+
+impl FillLink {
+    /// `A` or `A / B` (spaces around the slash or not), each a path. `None` for anything else.
+    pub fn parse(text: &str) -> Option<FillLink> {
+        let mut parts = text.split('/').map(str::trim);
+        let value = parts.next().filter(|part| crate::values::parse_path(part).is_ok())?;
+        let out_of = match parts.next() {
+            None => None,
+            Some(part) => Some(part).filter(|part| crate::values::parse_path(part).is_ok())?.into(),
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(FillLink { value: value.to_owned(), out_of: out_of.map(str::to_owned) })
+    }
+
+    /// As it is typed: `A` or `A / B`.
+    pub fn words(&self) -> String {
+        match &self.out_of {
+            Some(out_of) => format!("{} / {out_of}", self.value),
+            None => self.value.clone(),
+        }
+    }
+}
+
 impl TextLink {
     pub const CLOCK: Self = Self::Clock { format: Some(ClockFormat::AUTOMATIC) };
     /// The next slide's words, every language of them.

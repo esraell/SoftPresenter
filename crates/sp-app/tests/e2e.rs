@@ -10601,6 +10601,71 @@ fn live_values_set_many_at_once_show_in_status_and_are_kept() {
     copy.quit().assert_clean(&run);
 }
 
+/// Live values from a source: the fundraiser example's `file` source (docs/examples/fundraiser)
+/// sets the values from its feed, `status --json` shows them, the source's state (with no path
+/// in it) and the lower third's words as the screens show them; a change to the file follows,
+/// a testimonial shows once its photo is there or can't be had, and the source's file is never
+/// logged.
+#[test]
+fn a_file_source_feeds_live_values_and_the_lower_third_shows_them() {
+    let Some(run) = Run::new("a_file_source_feeds_live_values_and_the_lower_third_shows_them") else { return };
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/fundraiser");
+    let feed = run.file("feed.json");
+    std::fs::copy(example.join("feed.json"), &feed).expect("the feed");
+    let copy = run.start(&[]);
+    std::fs::create_dir_all(run.data.join("Images")).expect("the Images folder");
+    write_png(&run.data.join("Images").join("ann.png"), [200, 120, 60]);
+    copy.ok(&["value", "add", "fundraiser", "kind=record", "prefix=$"]);
+    copy.ok(&["value", "add", "testimonial", "kind=record", "pictures=photo"]);
+    copy.ok(&["value", "add", "needs", "kind=list", "every=8"]);
+    let feed_path = feed.to_string_lossy().into_owned();
+    let maps = ["--map", "fundraiser=fundraiser", "--map", "testimonial=testimonial", "--map", "needs=needs"];
+    let mut add = vec!["source", "add", "feed", "file", feed_path.as_str()];
+    add.extend(maps);
+    copy.ok(&add);
+    copy.ok(&["song", "import", &example.join("Fundraiser.sppres").to_string_lossy()]);
+    copy.ok(&["go", "Fundraiser", "1"]);
+    let shows = |status: &Value, words: &str| {
+        status["live"]["shown_words"].as_array().is_some_and(|shown| shown.iter().any(|said| said == words))
+    };
+    let within = Duration::from_secs(20);
+    let status = copy.wait_for("the feed's values on the lower third", within, |status| {
+        shows(status, "$15,200 raised of $50,000") && shows(status, "Ann")
+    });
+    assert!(shows(&status, "30% of the way there"), "{status}");
+    assert!(shows(&status, "The food bank kept my family going this winter."), "{status}");
+    let value = |status: &Value, name: &str| {
+        status["values"].as_array().and_then(|values| values.iter().find(|v| v["name"] == name).cloned())
+    };
+    assert_eq!(value(&status, "fundraiser").expect("fundraiser")["value"]["raised"], 15200.0, "{status}");
+    let source = &status["sources"][0];
+    assert_eq!((source["name"].as_str(), source["kind"].as_str()), (Some("feed"), Some("file")), "{status}");
+    assert_eq!(source["phase"], "live", "{status}");
+    assert!(!status["sources"].to_string().contains("feed.json"), "no path in the source's state: {status}");
+    // The file changes: the screens follow. A testimonial whose photo isn't there shows without it.
+    let changed = r#"{"fundraiser": {"raised": 20000, "goal": 50000, "percent": 40},
+        "testimonial": {"name": "Ben", "photo": "ben.png", "body": "I found friends here."},
+        "needs": [{"text": "A new job for Lee"}]}"#;
+    std::fs::write(run.file("feed.tmp"), changed).expect("the changed feed");
+    std::fs::rename(run.file("feed.tmp"), &feed).expect("the changed feed in place");
+    copy.wait_for("the changed feed on the lower third", within, |status| {
+        shows(status, "$20,000 raised of $50,000") && shows(status, "Ben")
+    });
+    copy.ok(&["go", "Fundraiser", "2"]);
+    copy.wait_for("the prayer need", within, |status| shows(status, "A new job for Lee"));
+    // A document that can't be read keeps the values, and the source says why.
+    std::fs::write(&feed, "{ not json").expect("a broken feed");
+    let status =
+        copy.wait_for("the source's trouble", within, |status| status["sources"][0]["error"] == "unreadable_json");
+    assert!(shows(&status, "A new job for Lee"), "kept: {status}");
+    let listed = copy.ok(&["sources"]);
+    assert!(listed.text.contains("feed"), "{}", listed.text);
+    copy.ok(&["source", "remove", "feed"]);
+    assert!(copy.status()["sources"].as_array().is_some_and(Vec::is_empty));
+    assert!(!run.log().contains(&feed_path), "the source's file stays out of the log");
+    copy.quit().assert_clean(&run);
+}
+
 /// A slide's own Start starts its timer when the slide goes on screen as the timer's Start does,
 /// except that one that has finished begins again from the top: a countdown that has reached
 /// zero begins again; a timer stopped by hand goes on from where it stopped (as a song's Start

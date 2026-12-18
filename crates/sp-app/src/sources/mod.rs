@@ -16,8 +16,8 @@
 //! up to 60 s between tries, and its [`SourceState`] says why.
 //!
 //! `config` is what is saved (`sources.json`, mode 600); `engine` runs the sources and is what
-//! the commands (`commands`) drive. **Not wired in yet:** nothing creates a [`Sources`] and no
-//! command reaches `commands::run`; see the module docs of `commands` for what wiring needs.
+//! the commands (`commands`) drive. The app starts them with the values (`live_feed`), whose
+//! sink sets each batch in the values store on the app's thread.
 
 mod commands;
 mod config;
@@ -35,17 +35,13 @@ mod tests;
 
 use std::time::{Duration, SystemTime};
 
-// What the wiring will use; until then only the tests do.
-#[cfg_attr(not(test), allow(unused_imports))]
 pub use commands::{run as command, test_in_background};
-#[allow(unused_imports)]
-pub use config::{Format, Header, Kind, Rule, SourceConfig};
-#[cfg_attr(not(test), allow(unused_imports))]
+use config::{Format, SourceConfig};
 pub use engine::Sources;
 
 use crate::i18n::{t, tf};
 
-/// Where a source's values and state go: the values store, once wired. Called on the source's
+/// Where a source's values and state go: the values store (`live_feed`). Called on the source's
 /// own thread; it must not wait long, and must never call back into [`Sources`].
 pub trait ValueSink: Send + Sync {
     /// Values the source's mapping picked, set together.

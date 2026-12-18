@@ -47,15 +47,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn word(self) -> &'static str {
-        match self {
-            Kind::Fetch => "fetch",
-            Kind::Sse => "sse",
-            Kind::Websocket => "websocket",
-            Kind::File => "file",
-        }
-    }
-
     pub fn from_word(word: &str) -> Option<Kind> {
         match word.to_ascii_lowercase().as_str() {
             "fetch" | "http" => Some(Kind::Fetch),

@@ -602,6 +602,39 @@ What a value is set to is left out of SoftPresenter's log.
 whole list. `value set-many` answers with the paths that changed, and `value next`, `prev` and
 `current` with the item now current and how many there are.
 
+**Objects that follow values.** Besides a box's fields, a picture can show a picture value, a
+shape can be drawn to a share of its width (a progress bar), and any object can show only while
+a value holds something: `slide link` below sets each. A value with a picture changes as a
+whole: while its new picture is coming, the screens keep what they showed of it, words and
+picture, so a testimonial never shows a new name with the last person's face. Pictures from a
+web address are fetched off the screens' thread, and never from this computer or its own
+network. `status --json` gives the words of the slide on screen as the screens show them, as
+`live.shown_words`, when it follows values. [`docs/examples/fundraiser`](examples/fundraiser)
+is a fundraiser and a prayer needs lower third, fed by a file, ready to run.
+
+### Sources
+
+A source is where values come from by themselves: a document fetched every few seconds, a
+stream held open, or a file another program writes. [Live values: sources](live-values-sources.md)
+is the whole guide.
+
+| Command | Does |
+|---|---|
+| `sources`, `source list` | Each source: its name, kind, address (secrets hidden), and how it is doing (`live`, or why not) |
+| `source add NAME fetch\|sse\|websocket\|file ADDRESS [options]` | Adds a source and starts it. `--map FROM=TO` sets the value `TO` from the part `FROM` of what it sends |
+| `source edit NAME [options]`, `source remove NAME` | Changes or removes one |
+| `source pause NAME`, `source resume NAME` | A paused source keeps its values and fetches nothing |
+| `source test NAME`, `source test NAME KIND ADDRESS [options]` | Tries once and says what each rule would set, changing nothing. Its reply waits up to 10 s; the window goes on meanwhile |
+
+Everything but the list is done at the computer only: never from a remote page, a Stream Deck
+or an AI assistant, as a source reads any address or file it is given. A source's address,
+headers and subscription are left out of the log, and its file or address out of `status`.
+`status --json` has `sources`: each one's `name`, `kind`, `paused`, `phase` (`connecting`,
+`live`, `backoff`, `paused`), `last_update_ms` and `last_contact_ms` (milliseconds since 1970),
+`retry_in_ms`, `error` (a code) and `error_text`, `failures`, and `set_error` when what it sent
+couldn't be set (a value not made with `value add`, say). A file named by its path alone is
+found from the terminal's folder.
+
 ## Audio
 
 | Command | Does |
@@ -924,6 +957,7 @@ new songbook's library too, and Remove leaves it while another library uses it.
 | `slide go-next SONG N SECONDS\|none` | The slide goes on to the next by itself after that long (the menu's Go to Next); on the Announcements layer, how long the slide is shown (8 seconds with `none`) |
 | `slide transition SONG N KIND [SECONDS]\|none`, `slide template SONG N TEMPLATE\|auto`, `slide media SONG N ITEM\|none` | A slide's own transition, template, and the media it puts behind the words |
 | `slide macro SONG N MACRO\|none`, `slide timer SONG N TIMER\|none` | A macro the slide runs, or a timer it starts, when it goes on screen (what dropping the macro's or the timer's card on the slide does); one it has already stays as it is. `none` takes them all off, `MACRO off` or `TIMER off` only that one. `slide SONG N` lists them with its actions ("Run Macro: NAME", "Start Timer: NAME") |
+| `slide link SONG N\|all OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values an object follows. `fields`: a text box's `{PATH}` fields show the values. `picture PATH`: a picture shows that picture value, cut to its mask, and nothing while there is none. `fill PATH` or `fill PATH / PATH`: a shape is drawn to that share of its width (0 to 1, from its left, or its right when flipped), for a progress bar such as `fundraiser.raised / fundraiser.goal`. `show-when PATH`: the object shows only while that part of a value holds something (not empty, `false`, `0`, `no` or `off`). `off` takes them all off, or `off fill` one. `slide SONG N` lists them (`live values: …`; JSON `live_values`). Not for a theme's layout boxes or props yet |
 | `slide web SONG N URL\|off` | A live web page on the slide: the address of its web page box, or a new box filling the slide, behind the words, if it has none (`off` takes it away). Only `https://` addresses (a bare name gets `https://` in front); `sp slide SONG N` lists the box as `Web page: URL`, and its JSON has `"kind": "web"` and `"url"`. Replies label VoxLive live displays and omit their addresses. In the object description's JSON, the label goes in `"page"` |
 | (an NDI source box) | `sp slide SONG N` lists an NDI source box as `NDI source: COMPUTER (Source)` (or `no source chosen`), and its JSON has `"kind": "ndi"`, `"source"`, `"scaling"` (`fit`, `fill`, `stretch`), `"quality"` (`full`, `light`) and `"sound"`. There is no command to add one: it is added in the editor (NDI Source), so it is also not available from the remote page |
 
