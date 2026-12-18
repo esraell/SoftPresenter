@@ -7,6 +7,10 @@
 mod add_bar;
 mod announcements;
 mod applog;
+// The switcher's connection, checks, actions and triggers: built and tested, but not yet joined
+// to the command handler, the macros or Settings, so nothing in the app calls it until then.
+#[allow(dead_code)]
+mod atem;
 mod audio;
 mod backdrop;
 mod backgrounds;
