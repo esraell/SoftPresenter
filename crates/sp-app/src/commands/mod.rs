@@ -12,3 +12,5 @@
 #![allow(dead_code)]
 
 pub mod catalog;
+#[cfg(test)]
+mod window_map;
