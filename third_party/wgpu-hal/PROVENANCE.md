@@ -73,6 +73,15 @@ the changes add none.
   wait still ends in a panic if the context is never let go: a deadlock is still reported,
   only later. wgpu's issue 5299 is the same panic; wgpu's trunk still waited 1 second here on
   18 December 2026.
+- **`src/gles/wgl.rs` and `src/gles/mod.rs`, long waits told:** the lock both
+  `AdapterContext::lock` and `lock_with_dc` take is one function (`locked`), which first only
+  tries the lock and reads the clock only when another thread holds the context. A wait longer
+  than a second is told to the function SoftPresenter hands `tell_long_context_waits` (exported
+  from `gles` on Windows), with its length, the waiting thread's name and where the context was
+  asked for (`#[track_caller]`, as the panic's place is), so a computer's log shows how near it
+  came to the 6 s. SoftPresenter writes it as a problem (`long_context_wait` in
+  `crates/sp-app/src/main.rs`). Nothing is told before it is asked, and a wait of a second or
+  less costs nothing more than the published crate's.
 - **`src/gles/device.rs`, a testing aid:** `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or
   `<ms>:<times>`) has every compute pipeline made through OpenGL (or only the first that many)
   take that many milliseconds longer, the adapter's one context held all the while, as a driver
@@ -91,6 +100,7 @@ the commit say what was drawn with them.
 ## Updating
 
 As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies, but only
-once the wgpu taken waits at least as long for the OpenGL context on Windows (`wgl.rs`), or
-with this change carried over to it. The testing aid goes with the copy, and with it the
-end-to-end test that uses it.
+once the wgpu taken waits at least as long for the OpenGL context on Windows (`wgl.rs`) and
+can tell of a long wait; or with these changes carried over to it. The testing aid goes with
+the copy, and with it the end-to-end tests that use it; the app's call to
+`tell_long_context_waits` goes too, or is moved to what wgpu gives instead.

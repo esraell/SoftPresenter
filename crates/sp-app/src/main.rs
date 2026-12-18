@@ -4155,6 +4155,9 @@ impl App {
         let mut clock = clock::SystemClock::default();
         clock.form(false);
         start_steps::mark("window placed");
+        // Windows' OpenGL: a wait for its one context longer than a second goes in the log.
+        #[cfg(windows)]
+        wgpu::hal::gles::tell_long_context_waits(long_context_wait);
         let mut context = RenderContext::new();
         start_steps::mark("graphics instance made");
         context.memory_hints_for = Some(Box::new(gpu_memory_hints()));
@@ -17778,6 +17781,27 @@ fn app_window(attrs: winit::window::WindowAttributes) -> winit::window::WindowAt
         WindowAttributesExtWayland::with_name(attrs, "softpresenter", "softpresenter")
     };
     attrs
+}
+
+/// A wait for the one OpenGL context the threads that draw share on Windows, longer than a
+/// second (told by the graphics library's OpenGL layer, `third_party/wgpu-hal`, after it): the
+/// layer gives up after 6 s and ends the program, so the log, and a report, show how near this
+/// computer came. Said as a problem, without quotation marks or a file's name, for a report to
+/// carry it.
+#[cfg(windows)]
+fn long_context_wait(waited: Duration, thread: Option<&str>, asked_at: &'static std::panic::Location<'static>) {
+    let file = asked_at.file().rsplit(['/', '\\']).next().unwrap_or_default();
+    let file = file.strip_suffix(".rs").unwrap_or(file);
+    applog::problem(
+        "gpu",
+        &format!(
+            "The thread {} waited {:.1} s for the OpenGL context (asked for in {file} at line {}); \
+             the graphics library gives up at 6 s",
+            thread.unwrap_or("without a name"),
+            waited.as_secs_f64(),
+            asked_at.line()
+        ),
+    );
 }
 
 /// A graphics error nobody asked to catch, written in the log (a window program on Windows has no
