@@ -10,6 +10,10 @@
 //! (play a media playlist, or stop it), so one variant can have two arms; one arm never covers
 //! two variants (the tests check it), so the counts are of actions.
 //!
+//! The guard reaches the variants of the enums mapped here, and no further: a control that changes
+//! the window's state directly (the Screens window's fields, the inspector's rows) has no variant
+//! to map, and is counted only in §1.
+//!
 //! How an arm is routed:
 //! - `Command`: once the window goes through the commands (§3.3), the action would call this row.
 //!   A `part:` comment says what the window does that the command doesn't yet (one at a time, no
@@ -31,7 +35,8 @@
 //! - not reachable without changing their visibility, which this step doesn't: `live_tabs`'
 //!   `TimerAsk`, `MessageAsk`, `MacroAsk`, `TrackAsk` and `AudioPlaylistAsk`; `mcp::pane::Click`;
 //!   `ndi_download::window::Asked`; `report_request::Asked`; `studio::RowVideo` (the
-//!   Announcements layer's video keys); `home::new_sheet`'s `NewStart` and `SlidesChoice`;
+//!   Announcements layer's video keys). So no arm here is in the Timers, Messages or Macros
+//!   areas, and the audio playlists' and tracks' own controls aren't mapped;
 //! - not actions a person asks for: `running::Do` (the show's own steps), `dialogs::Answer` (what a
 //!   file window answered), `video_wait::Change`, `catalog_songs::Then`, and `move_app::Answer`
 //!   (the offer to move the app, once, at its first start);
@@ -53,8 +58,8 @@ use crate::find_songs::Ask as FindAsk;
 use crate::free_songbooks::Ask as SongbookAsk;
 use crate::home::settings::Pane;
 use crate::home::{
-    AudioRequest, EditKind, EditRequest, ExportRequest, MediaRequest, SlideRequest, SongRequest, ThemeRequest,
-    VideoRequest,
+    AudioRequest, EditKind, EditRequest, ExportRequest, MediaRequest, NewStart, SlideRequest, SlidesChoice,
+    SongRequest, ThemeRequest, VideoRequest,
 };
 use crate::integrations::Request as VoxLiveRequest;
 use crate::key_table::KeyAction;
@@ -391,8 +396,8 @@ routes! {
         MediaRequest::AddInput(_) => Screens,
             Missing("`media input add SOURCE`, and a list of the sources to add (O29)");
         MediaRequest::NdiSource(..) => Screens, Missing("`media input ITEM source=SOURCE` (O30)");
-        // part: only the input on screen (`show_cli.rs:ctl_video`); the window mutes any tile (O32).
-        MediaRequest::NdiMute(..) => Screens, Command("video.mute");
+        MediaRequest::NdiMute(..) => Screens,
+            Missing("`media input ITEM mute on|off`: `video mute` mutes only the input on screen (O32)");
         MediaRequest::Rename(..) => Screens, Missing("`media rename ITEM NAME` (O31)");
         MediaRequest::Locate(_) => Media, Missing("`media locate ITEM FILE`, at the computer (M6)");
         MediaRequest::AddSamples => Media, Command("media.samples");
@@ -418,6 +423,28 @@ routes! {
         // part: from a playlist, the copy never joins it (L11).
         SongRequest::Duplicate { .. } => Songs, Command("song.duplicate");
         SongRequest::Delete => Songs, Command("song.delete");
+    }
+}
+
+routes! {
+    /// How New Presentation starts.
+    of_new_start, new_start_arm, NEW_START_ARMS: NewStart {
+        // part: the sheet's theme, author, CCLI number and playlist take more commands (L1).
+        NewStart::Words => Songs, Command("song.new-words");
+        // part: the theme and template take `song theme` and `slide template` (L2).
+        NewStart::Blank => Songs, Command("song.new-blank");
+        // part: no name, theme or playlist (I7, I8).
+        NewStart::Files => Import, Command("song.import");
+    }
+}
+
+routes! {
+    /// New Presentation's files: pictures, or a presentation file or a PDF.
+    of_slides_choice, slides_choice_arm, SLIDES_CHOICE_ARMS: SlidesChoice {
+        // part: loose pictures only as a folder (I7).
+        SlidesChoice::Pictures => Import, Command("song.import");
+        // part: no name, theme or playlist (I8).
+        SlidesChoice::Presentation => Import, Command("song.import");
     }
 }
 
@@ -736,6 +763,9 @@ mod tests {
         assert!(untaken.is_empty(), "{from}: no example takes {untaken:?}; add one to the tests");
         let shared: Vec<_> = arms.iter().filter(|words| words.contains('|')).collect();
         assert!(shared.is_empty(), "{from}: one arm for each variant, so the counts are of actions: {shared:?}");
+        // A wildcard or a bare binding would take any variant to come, unmapped.
+        let wild: Vec<_> = arms.iter().filter(|words| !words.contains("::")).collect();
+        assert!(wild.is_empty(), "{from}: every arm names its variant, no wildcard: {wild:?}");
         let rows = arms
             .iter()
             .map(|words| {
@@ -771,6 +801,20 @@ mod tests {
                 of_song,
                 song_arm,
                 SONG_ARMS,
+            ),
+            mapped(
+                "NewStart",
+                [NewStart::Words, NewStart::Blank, NewStart::Files],
+                of_new_start,
+                new_start_arm,
+                NEW_START_ARMS,
+            ),
+            mapped(
+                "SlidesChoice",
+                [SlidesChoice::Pictures, SlidesChoice::Presentation],
+                of_slides_choice,
+                slides_choice_arm,
+                SLIDES_CHOICE_ARMS,
             ),
             mapped("ThemeRequest", theme_requests(), of_theme, theme_arm, THEME_ARMS),
             mapped(
@@ -1132,7 +1176,9 @@ mod tests {
         let every = every();
         let mut out = String::from("\nPer enum (variants, arms)\n\n| Enum | Command | Missing | WindowOnly | Arms |\n");
         out.push_str("|---|---|---|---|---|\n");
-        let mut areas: BTreeMap<(u32, u32), (Area, Count)> = BTreeMap::new();
+        // Every area the catalog has, so that one no arm is in shows as none.
+        let mut areas: BTreeMap<(u32, u32), (Area, Count)> =
+            CATALOG.iter().map(|spec| (order(spec.area), (spec.area, Count::default()))).collect();
         let mut total = Count::default();
         for (rows, variants) in &every {
             let mut count = Count::default();
