@@ -38,7 +38,17 @@ use windows::{
 };
 
 /// The amount of time to wait while trying to obtain a lock to the adapter context
-const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 1;
+///
+/// SoftPresenter: 6 seconds, as the EGL layer waits (`egl.rs`, raised from 1 in wgpu's pull
+/// request 8692), where the published crate waits 1 here. Every thread that draws shares this
+/// one context, and a thread may hold it for over a second with nothing wrong: while the
+/// driver compiles and links a shader (`Device::create_compute_pipeline` holds it throughout),
+/// or while `Device::wait` waits for the GPU (`client_wait_sync`, up to `i32::MAX`
+/// nanoseconds, about 2.1 s), as wgpu-core has it do before each set-up of a window's surface.
+/// On an Intel HD Graphics 5500 with Windows 10 one thread's compile kept another waiting
+/// over a second, which was taken for a deadlock: a panic, then another while unwinding (the
+/// pipelines let go wait for the context too), and the program aborted. wgpu's issue 5299.
+const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 6;
 
 /// A wrapper around a `[`glow::Context`]` and the required WGL context that uses locking to
 /// guarantee exclusive access when shared with multiple threads.
@@ -67,8 +77,9 @@ impl AdapterContext {
     pub fn lock(&self) -> AdapterContextLock<'_> {
         let inner = self
             .inner
-            // Don't lock forever. If it takes longer than 1 second to get the lock we've got a
-            // deadlock and should panic to show where we got stuck
+            // Don't lock forever. If it takes longer than `CONTEXT_LOCK_TIMEOUT_SECS` to get the
+            // lock we've got a deadlock and should panic to show where we got stuck
+            // (SoftPresenter: was "1 second", see the constant)
             .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
             .expect("Could not lock adapter context. This is most-likely a deadlock.");
 

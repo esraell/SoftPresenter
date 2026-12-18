@@ -57,6 +57,22 @@ the changes add none.
 
 ## The OpenGL layer
 
+- **`src/gles/wgl.rs`, Windows' OpenGL:** a thread waits up to 6 seconds for the adapter's one
+  context (`CONTEXT_LOCK_TIMEOUT_SECS`), as the EGL layer of the same crate waits (`egl.rs`,
+  raised from 1 to 6 in wgpu's pull request 8692 for slow Android devices), where the
+  published crate waits 1 second here and then panics, taking the wait for a deadlock. Every
+  thread that draws shares the context, and holding it longer is ordinary work: a pipeline's
+  shader translated, compiled and linked (`Device::create_compute_pipeline` holds it
+  throughout), or `Device::wait` waiting for the GPU in `client_wait_sync` for up to
+  `i32::MAX` nanoseconds (about 2.1 s), which wgpu-core does before each set-up of a
+  window's surface. On 18 December 2026 a PC with an Intel HD Graphics 5500 (driver
+  20.19.15.5063) on Windows 10, which draws only through OpenGL, crashed as it started: the
+  screens' thread and the window's each make a painter then, and one waited over a second
+  while the other's shader compiled. It panicked, panicked again while unwinding (the
+  pipelines already made, let go, wait for the context too) and the program aborted. A longer
+  wait still ends in a panic if the context is never let go: a deadlock is still reported,
+  only later. wgpu's issue 5299 is the same panic; wgpu's trunk still waited 1 second here on
+  18 December 2026.
 - **`src/gles/device.rs`, a testing aid:** `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or
   `<ms>:<times>`) has every compute pipeline made through OpenGL (or only the first that many)
   take that many milliseconds longer, the adapter's one context held all the while, as a driver
@@ -74,4 +90,7 @@ the commit say what was drawn with them.
 
 ## Updating
 
-As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies.
+As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies, but only
+once the wgpu taken waits at least as long for the OpenGL context on Windows (`wgl.rs`), or
+with this change carried over to it. The testing aid goes with the copy, and with it the
+end-to-end test that uses it.
