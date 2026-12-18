@@ -1678,6 +1678,60 @@ fn a_gpu_that_refuses_a_shader_ends_the_start_at_once_saying_which() {
     assert!(!log.contains("panicked"), "nothing panicked{}", run.context());
 }
 
+/// A PC whose graphics draw through OpenGL, with a driver slow to compile a shader (an Intel HD
+/// Graphics 5500 on Windows 10, 18 December 2026): the screens' painter and the window's are
+/// made at the same moment, on two threads, through the one OpenGL context the graphics library
+/// shares between them, and while one compiled a shader the other waited more than a second for
+/// the context, was told that meant a deadlock, and the start crashed. Here the first four
+/// compute pipelines made take 1.5 s each, the context held (testing aid:
+/// SOFTPRESENTER_SLOW_GL_PIPELINES): the graphics library's own two as the device is made, then
+/// the first two of the painters', one of them the screens' while the window's thread goes on
+/// starting. The start must only take longer. Skipped, and said, on a PC with no OpenGL driver to
+/// draw with (GitHub's runners).
+#[cfg(windows)]
+#[test]
+fn a_slow_opengl_driver_holds_up_the_start_without_ending_it() {
+    let name = "a_slow_opengl_driver_holds_up_the_start_without_ending_it";
+    let Some(run) = Run::new(name) else { return };
+    let began = Instant::now();
+    let (child, err) = run.spawn(&[("WGPU_BACKEND", "gl"), ("SOFTPRESENTER_SLOW_GL_PIPELINES", "1500:4")]);
+    let mut copy = Copy { run: &run, child, exit: None, err };
+    loop {
+        if let Ok(Some(status)) = copy.child.try_wait() {
+            copy.exit = Some(status);
+            let log = run.log();
+            let crashed = ["[crash]", "panicked"].iter().any(|bad| log.contains(bad));
+            let made = log.lines().any(|line| line.contains("[gpu] ") && line.contains("(Gl, "));
+            if !crashed && !made {
+                // The start's own words for why, last in its log.
+                let why = log.lines().rev().find(|line| line.contains("[start] ")).unwrap_or_default();
+                say_skipped(name, &format!("no OpenGL device could be made on this PC: {}", why.trim()));
+                return;
+            }
+            panic!("the copy stopped before it answered ({status}){}", run.context());
+        }
+        let mut command = run.program();
+        command.args(["status", "--json"]);
+        let (status, stdout, _, _) = run_to_end(command, None, COMMAND_WITHIN);
+        if status.is_some_and(|status| status.success()) && stdout.contains("\"ok\": true") {
+            break;
+        }
+        assert!(began.elapsed() < START_WITHIN, "the copy didn't answer within {START_WITHIN:?}{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    say(&format!("{name}: copy answered after {:.1} s", began.elapsed().as_secs_f64()));
+    let log = run.log();
+    let graphics = log.lines().find(|line| line.contains("[gpu] ")).unwrap_or_default();
+    assert!(graphics.contains("(Gl, "), "the copy drew through OpenGL: {graphics:?}{}", run.context());
+    let quitted = copy.quit();
+    let held: Vec<&str> =
+        quitted.stderr.lines().filter(|line| line.contains("the OpenGL context was held 1500 ms longer")).collect();
+    assert_eq!(held.len(), 4, "the context was held four times{}", run.context());
+    // The screens' painter was being made while the window's thread wanted the context.
+    assert!(held.iter().any(|line| line.contains("thread \"output\"")), "a hold was the screens': {held:#?}");
+    quitted.assert_clean(&run);
+}
+
 /// A stand-in for the reports server on this computer: answers every report with 204 and keeps
 /// what each said, unpacked. (Only the failed-start test, not run on Windows yet, uses it.)
 #[cfg(not(windows))]

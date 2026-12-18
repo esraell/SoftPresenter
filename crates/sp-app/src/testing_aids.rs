@@ -39,6 +39,8 @@ pub const TEST_COPY_ONLY: &[&str] = &[
     "SOFTPRESENTER_OUTPUT_PANIC",
     "SOFTPRESENTER_SURFACE_RACE",
     "SOFTPRESENTER_SHADER_FAILS",
+    // Read by the copy of the graphics library's OpenGL layer (`third_party/wgpu-hal`).
+    "SOFTPRESENTER_SLOW_GL_PIPELINES",
     "SOFTPRESENTER_UNCOVER_EVERY",
     // Made slow, or made to go wrong.
     "SOFTPRESENTER_SLOW_PAGES",

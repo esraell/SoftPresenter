@@ -609,6 +609,55 @@ impl super::Device {
     }
 }
 
+/// SoftPresenter: Testing aid: `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or `<ms>:<times>`), in a
+/// test copy of SoftPresenter (one whose `SOFTPRESENTER_DATA` is set), has every compute
+/// pipeline made through OpenGL (or only the first that many, whichever thread makes them) take
+/// that many milliseconds longer, the adapter's one context held all the while, as on a
+/// computer whose driver is slow to compile a shader (an Intel HD Graphics 5500 on Windows 10
+/// was): every other thread that wants the context waits meanwhile. Each hold is said on the
+/// standard error once it is over, with the thread and the pipeline's label. Read once.
+#[cfg(native)]
+fn slow_pipeline_aid(label: Option<&str>) {
+    use core::sync::atomic::AtomicUsize;
+    use std::io::Write as _;
+    use std::sync::OnceLock;
+
+    static ASKED: OnceLock<Option<(u64, usize)>> = OnceLock::new();
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    let asked = ASKED.get_or_init(|| {
+        let test_copy = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
+        if !test_copy {
+            return None;
+        }
+        let value = std::env::var("SOFTPRESENTER_SLOW_GL_PIPELINES").ok()?;
+        let (ms, times) = value.trim().split_once(':').unwrap_or((value.trim(), ""));
+        let times = if times.trim().is_empty() {
+            usize::MAX
+        } else {
+            times.trim().parse().ok()?
+        };
+        Some((ms.trim().parse().ok()?, times))
+    });
+    let Some((ms, times)) = *asked else {
+        return;
+    };
+    let number = HELD.fetch_add(1, Ordering::Relaxed);
+    if number >= times {
+        return;
+    }
+    std::thread::sleep(core::time::Duration::from_millis(ms));
+    let thread = std::thread::current();
+    let _ = writeln!(
+        std::io::stderr(),
+        "SoftPresenter testing aid: the OpenGL context was held {ms} ms longer on the thread {:?} for the \
+         compute pipeline {:?} ({} of {})",
+        thread.name().unwrap_or("unnamed"),
+        label.unwrap_or("unnamed"),
+        number + 1,
+        if times == usize::MAX { "all".to_owned() } else { times.to_string() },
+    );
+}
+
 impl crate::Device for super::Device {
     type A = super::Api;
 
@@ -1620,6 +1669,9 @@ impl crate::Device for super::Device {
         >,
     ) -> Result<super::ComputePipeline, crate::PipelineError> {
         let gl = &self.shared.context.lock();
+        // SoftPresenter: Testing aid: a slow driver (see `slow_pipeline_aid`).
+        #[cfg(native)]
+        slow_pipeline_aid(desc.label);
         let mut shaders = ArrayVec::new();
         shaders.push((naga::ShaderStage::Compute, &desc.stage));
         let inner = unsafe { self.create_pipeline(gl, shaders, desc.layout, desc.label, None) }?;

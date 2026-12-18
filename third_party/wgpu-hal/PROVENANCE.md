@@ -25,8 +25,9 @@ here.
 
 ## What was changed
 
-Marked `SoftPresenter:` in the source, all of it in the Metal layer (`src/metal`). Removed from
-the published crate: `Cargo.lock`, `Cargo.toml.orig` and `.cargo-ok`. One file of the published
+Marked `SoftPresenter:` in the source: in the Metal layer (`src/metal`), for the reason above,
+and in the OpenGL layer (`src/gles`), under its own heading below. Removed from the published
+crate: `Cargo.lock`, `Cargo.toml.orig` and `.cargo-ok`. One file of the published
 crate has Windows line endings (`src/vulkan/descriptor.rs`); git keeps it with Unix ones, as the
 repository's settings say, and it is otherwise unchanged.
 
@@ -53,6 +54,16 @@ Shaders handed over as Metal text or a Metal library (wgpu's "passthrough") are 
 are. Every other device, Apple's GPUs and AMD's included, is sent what the published crate
 sends. The crate has `unsafe` code of its own throughout (calls into the systems' graphics);
 the changes add none.
+
+## The OpenGL layer
+
+- **`src/gles/device.rs`, a testing aid:** `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or
+  `<ms>:<times>`) has every compute pipeline made through OpenGL (or only the first that many)
+  take that many milliseconds longer, the adapter's one context held all the while, as a driver
+  slow to compile a shader does, and says each hold on the standard error. It is honoured only
+  in a test copy of SoftPresenter (one with `SOFTPRESENTER_DATA` set), read once, and does
+  nothing otherwise. SoftPresenter's end-to-end test
+  `a_slow_opengl_driver_holds_up_the_start_without_ending_it` uses it. It goes with this copy.
 
 ## Checked
 
