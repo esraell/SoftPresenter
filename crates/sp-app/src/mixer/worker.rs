@@ -147,8 +147,10 @@ pub enum Heard {
     },
     /// Every mute and level read, as a connection opens: the whole state.
     Snapshot(State),
+    /// A value the desk said: `raw` is its 14 bits as sent, `value` what they mean.
     Value {
         param: Param,
+        raw: u16,
         value: Value,
         by: By,
     },
@@ -444,7 +446,7 @@ impl Session<'_> {
                                 } else {
                                     By::Desk
                                 };
-                                let _ = self.heard.send(Heard::Value { param, value, by });
+                                let _ = self.heard.send(Heard::Value { param, raw, value, by });
                             }
                             Reading::Scene(number) => {
                                 let _ = self.heard.send(Heard::Scene(number));

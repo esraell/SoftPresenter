@@ -114,6 +114,9 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         ("slides", 2) if name(1) && !word(1).trim().eq_ignore_ascii_case("item") => Some(Kind::Reads),
         ("slides", 5) if word(1) == "item" && number(2) && word(3) == "in" && name(4) => Some(Kind::Reads),
         ("playlist", 1) => Some(Kind::Reads),
+        // The sound desk as it stands.
+        ("mixer", 1) => Some(Kind::Reads),
+        ("mixer", 2) if word(1) == "status" => Some(Kind::Reads),
         // `playlist NAME`, read only when the name isn't one of the words that change one.
         ("playlist", 2) if name(1) && !changes_a_playlist(word(1)) => Some(Kind::Reads),
         // Making songs and playlists.
@@ -138,6 +141,9 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
             Some(Kind::SetsUp)
         }
         ("next" | "previous", 1) => Some(Kind::Live),
+        // A channel's mute, on or off: what the room and the stream hear, so it is asked first
+        // as the screens are. Nothing else of the desk is an assistant's.
+        ("mixer", 3..) if matches!(word(1), "mute" | "unmute") && (2..count).all(name) => Some(Kind::Live),
         ("clear", 2) if LAYERS.contains(&word(1)) => Some(Kind::Live),
         ("go", 2) if name(1) => Some(Kind::Live),
         ("go", 3) if name(1) && number(2) => Some(Kind::Live),
@@ -249,6 +255,9 @@ fn refusal(args: &[String]) -> String {
         ("voxlive" | "canva" | "timelychurch" | "catalog", _) => {
             at_computer("Connections to other services, and their keys and sign-ins, are made")
         }
+        ("mixer" | "atem", _) => at_computer(
+            "The sound desk and the video switcher are connected, set up, and sent anything but a channel's mute",
+        ),
         ("songbooks" | "songbook", _) => at_computer("Free songbooks are looked at, installed and removed"),
         ("song" | "library" | "playlist" | "bible" | "media" | "media-playlist", "delete" | "remove")
             if !(first == "playlist" && second == "remove") =>
@@ -472,10 +481,47 @@ mod tests {
             (&["bible", "John 3:16", "--show"], Kind::Live),
             (&["message", "show", "Parking"], Kind::Live),
             (&["message", "show", "--text", "Welcome, everyone"], Kind::Live),
+            (&["mixer"], Kind::Reads),
+            (&["mixer", "status"], Kind::Reads),
+            (&["mixer", "mute", "1"], Kind::Live),
+            (&["mixer", "unmute", "1", "2", "ch3"], Kind::Live),
         ];
         for (shape, kind) in cases {
             assert_eq!(kind_of(&words(shape)), Ok(*kind), "{shape:?}");
         }
+    }
+
+    /// Of the sound desk and the video switcher an assistant reads the desk and mutes or unmutes
+    /// channels, asked first; never anything else of either.
+    #[test]
+    fn the_desk_is_read_and_muted_and_nothing_else() {
+        for shape in [
+            &["mixer", "mute"][..],
+            &["mixer", "mute", "--yes"],
+            &["mixer", "mute", "1", ""],
+            &["mixer", "toggle", "1"],
+            &["mixer", "connect", "192.168.1.20"],
+            &["mixer", "disconnect", "--yes"],
+            &["mixer", "allow", "scenes", "on"],
+            &["mixer", "automation", "on"],
+            &["mixer", "follow"],
+            &["mixer", "follow", "1", "unmute", "1"],
+            &["mixer", "scene", "3", "--yes"],
+            &["mixer", "level", "1", "0"],
+            &["mixer", "status", "extra"],
+            &["atem"],
+            &["atem", "status"],
+            &["atem", "cut"],
+            &["atem", "connect", "192.168.9.254"],
+            &["atem", "allow", "all"],
+        ] {
+            let refused = kind_of(&words(shape)).expect_err("refused");
+            assert!(refused.contains("at the computer"), "{shape:?}: {refused}");
+        }
+        // A mute waits for the person's yes and the screens' switch, as a slide does.
+        let mute = words(&["mixer", "mute", "1"]);
+        assert_eq!(decide(on(), &mute, &yes()), Ok(Kind::Live));
+        assert!(decide(on(), &mute, &not_asked()).is_err(), "no yes, no mute");
     }
 
     /// A name, title or reference is one word in its place; whatever it holds, it is never read
@@ -642,6 +688,7 @@ mod tests {
             "go",
             "message",
             "slides",
+            "mixer",
         ];
         for word in known {
             if listed.contains(&word.as_str()) {

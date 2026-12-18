@@ -5,8 +5,9 @@
 //! - A row says what sets it off ([`When`]) and which channels it unmutes and mutes. Only
 //!   channels can be named ([`Channel`]): a row can't be written to touch Main LR, an output, a
 //!   mute group or a DCA, and it only ever sends an explicit mute on or off.
-//! - **An input put on program** (the switcher's tally; the ATEM's integration says which) runs
-//!   the rows for that input. An input no row names changes nothing: the mics stay as they are
+//! - **An input put on program** (the mix effect's program source, never the switcher's tally,
+//!   which also counts a keyer's fill and key while the keyer is on air) runs the rows for that
+//!   input. An input no row names changes nothing: the mics stay as they are
 //!   (for a wide shot or full-screen graphics, say).
 //! - **A mute changed on the desk** can set off a row too; such a row never changes the channel
 //!   that set it off, so it can't undo the change that set it off, or set itself going again.
@@ -77,7 +78,7 @@ pub fn on_program(input: u16, rows: &[Row]) -> Vec<Action> {
 /// What the rows ask for when the desk says something: a mute changed on the desk itself sets
 /// off the rows for it, which never change that channel back.
 pub fn on_heard(heard: &Heard, rows: &[Row]) -> Vec<Action> {
-    let Heard::Value { param: Param::Mute(strip), value: Value::Mute(muted), by: super::By::Desk } = *heard else {
+    let Heard::Value { param: Param::Mute(strip), value: Value::Mute(muted), by: super::By::Desk, .. } = *heard else {
         return Vec::new();
     };
     let Some(channel) = Channel::new(strip) else { return Vec::new() };
@@ -158,12 +159,14 @@ mod tests {
             unmute: vec![mic(1)],
             mute: vec![mic(1), mic(2)],
         }];
-        let heard = Heard::Value { param: Param::Mute(Strip::Input(1)), value: Value::Mute(false), by: By::Desk };
+        let heard =
+            Heard::Value { param: Param::Mute(Strip::Input(1)), raw: 0, value: Value::Mute(false), by: By::Desk };
         assert_eq!(on_heard(&heard, &rows), vec![mute(2)]);
         // Our own step said back, or an answer, sets nothing off.
-        let ours = Heard::Value { param: Param::Mute(Strip::Input(1)), value: Value::Mute(false), by: By::Us };
+        let ours = Heard::Value { param: Param::Mute(Strip::Input(1)), raw: 0, value: Value::Mute(false), by: By::Us };
         assert!(on_heard(&ours, &rows).is_empty());
-        let muted = Heard::Value { param: Param::Mute(Strip::Input(1)), value: Value::Mute(true), by: By::Desk };
+        let muted =
+            Heard::Value { param: Param::Mute(Strip::Input(1)), raw: 0, value: Value::Mute(true), by: By::Desk };
         assert!(on_heard(&muted, &rows).is_empty());
     }
 

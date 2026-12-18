@@ -9209,6 +9209,193 @@ fn two_programs_paired(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Soc
     (page, buttons, editing)
 }
 
+/// A pretend sound desk on this computer, speaking the little of an Allen & Heath CQ's MIDI the
+/// app uses: a value asked for is answered, a value sent is kept. One connection at a time, as
+/// the desk has. Never a real desk.
+struct PretendDesk {
+    port: u16,
+    /// The mutes it was sent: the channel (from 1) and muted or not, in the order they came.
+    sent: std::sync::Arc<Mutex<Vec<(u8, bool)>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PretendDesk {
+    fn serve() -> PretendDesk {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("address").port();
+        let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (sent_by, stopped) = (sent.clone(), stop.clone());
+        std::thread::spawn(move || {
+            // Each value by its number's two bytes: coarse and fine. Channels 1 to 3 start muted.
+            let mut values: std::collections::HashMap<(u8, u8), (u8, u8)> =
+                (0..3).map(|lsb| ((0, lsb), (0, 1))).collect();
+            while !stopped.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(5)));
+                let (mut pending, mut buffer) = (Vec::new(), [0u8; 1024]);
+                while !stopped.load(Ordering::SeqCst) {
+                    match stream.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(n) => pending.extend_from_slice(&buffer[..n]),
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(_) => break,
+                    }
+                    // `B0 63 msb B0 62 lsb`, then `B0 60 7F` (a get) or `B0 06 coarse B0 26 fine`.
+                    while pending.len() >= 9 {
+                        if pending[0] != 0xB0 || pending[1] != 0x63 {
+                            pending.remove(0);
+                            continue;
+                        }
+                        let number = (pending[2], pending[5]);
+                        let said = |(coarse, fine): (u8, u8)| {
+                            [0xB0, 0x63, number.0, 0xB0, 0x62, number.1, 0xB0, 0x06, coarse, 0xB0, 0x26, fine]
+                        };
+                        if pending[7] == 0x60 {
+                            let _ = stream.write_all(&said(values.get(&number).copied().unwrap_or((0, 0))));
+                            pending.drain(..9);
+                        } else if pending.len() >= 12 {
+                            values.insert(number, (pending[8], pending[11]));
+                            if number.0 == 0 {
+                                let mut sent = sent_by.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                                sent.push((number.1 + 1, pending[11] != 0));
+                            }
+                            pending.drain(..12);
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        PretendDesk { port, sent, stop }
+    }
+
+    fn sent(&self) -> Vec<(u8, bool)> {
+        self.sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+}
+
+impl Drop for PretendDesk {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The studio's sound desk through the app, as a Companion module paired to run the show uses
+/// it: nothing set up says so; once the app holds the desk's connection and has read it, the
+/// snapshot's `mixer` part lists the channels; one command mutes five channels together; the
+/// change comes to the device as the desk answers; and the rest of `mixer`, and `atem`, is
+/// refused to it. The connection comes back when the app starts again.
+#[test]
+fn a_paired_device_mutes_the_sound_desk_through_the_app() {
+    let Some(run) = Run::new("a_paired_device_mutes_the_sound_desk_through_the_app") else { return };
+    let desk = PretendDesk::serve();
+    let copy = run.start(&[]);
+    let none = copy.ok(&["mixer"]);
+    assert!(none.text.starts_with("No mixer is set up."), "{}", none.text);
+    assert_eq!(none.data["connected"], false, "{:?}", none.data);
+    assert!(copy.ok(&["atem"]).text.starts_with("No ATEM is set up."));
+    let (page, mut buttons, _editing) = two_programs_paired(&run, &copy);
+    page.send(&mut buttons, serde_json::json!({"type": "hello"}));
+    let snapshot = page.receive_type(&mut buttons, "snapshot");
+    assert_eq!(snapshot["you"]["role"], "buttons", "{snapshot}");
+    assert_eq!(snapshot["parts"]["mixer"]["connected"], false, "{snapshot}");
+    assert_eq!(snapshot["parts"]["mixer"]["channels"], serde_json::json!([]));
+    assert_eq!(snapshot["parts"]["atem"], serde_json::json!({"connected": false, "status": "off"}));
+    let refused = page.command(&mut buttons, 1, &["mixer", "mute", "1"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+
+    // At the computer: mutes allowed, and the desk's connection held.
+    copy.ok(&["mixer", "allow", "mutes", "on"]);
+    copy.ok(&["mixer", "connect", &format!("127.0.0.1:{}", desk.port)]);
+    // The device is told once the desk has been read, without asking.
+    let mut part = Value::Null;
+    for _ in 0..400 {
+        let message = page.receive(&mut buttons).expect("the socket stays open");
+        if message["type"] == "change" && message["parts"]["mixer"]["connected"] == true {
+            part = message["parts"]["mixer"].clone();
+            break;
+        }
+    }
+    assert_eq!(part["holder"], "SoftPresenter", "the change with the desk connected: {part}");
+    let channels = part["channels"].as_array().expect("channels");
+    assert_eq!(channels.len(), 16, "{part}");
+    let muted = |part: &Value| -> Vec<bool> {
+        part["channels"]
+            .as_array()
+            .map(|all| all.iter().take(6).map(|c| c["muted"] == true).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(muted(&part), [true, true, true, false, false, false]);
+    assert_eq!(channels[0]["n"], 1);
+    let status = page.command(&mut buttons, 2, &["mixer", "status"]);
+    assert_eq!(status["data"]["channels"], part["channels"], "mixer status is the part: {status}");
+
+    // Five channels in one command, by their numbers, and the change that follows.
+    let reply = page.command(&mut buttons, 3, &["mixer", "mute", "2", "3", "4", "5", "6"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let mut after = Value::Null;
+    for _ in 0..400 {
+        let message = page.receive(&mut buttons).expect("the socket stays open");
+        if message["type"] == "change" && muted(&message["parts"]["mixer"]) == [true; 6] {
+            after = message["parts"]["mixer"].clone();
+            break;
+        }
+    }
+    assert_eq!(muted(&after), [true; 6], "the device is told as the desk answers");
+    let reply = page.command(&mut buttons, 4, &["mixer", "unmute", "1"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    wait_until(&run, "the desk is sent the mutes", Duration::from_secs(5), || desk.sent().len() == 6);
+    assert_eq!(desk.sent(), [(2, true), (3, true), (4, true), (5, true), (6, true), (1, false)]);
+
+    // The rest is the computer's.
+    for (id, words) in [
+        &["mixer", "disconnect", "--yes"][..],
+        &["mixer", "allow", "scenes", "on"],
+        &["mixer", "automation", "on"],
+        &["mixer", "follow", "1", "unmute", "1"],
+        &["mixer", "scene", "1", "--yes"],
+        &["mixer", "toggle", "1"],
+        &["atem"],
+        &["atem", "connect", "127.0.0.1"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let refused = page.command(&mut buttons, 10 + id as u64, words);
+        assert_eq!(refused["ok"], false, "{words:?}: {refused}");
+    }
+    assert_eq!(desk.sent().len(), 6);
+    drop(buttons);
+    copy.quit().assert_clean(&run);
+
+    // Started again: the connection is back by itself, with what the desk has now.
+    let copy = run.start(&[]);
+    wait_until(&run, "the desk is held again", Duration::from_secs(15), || {
+        copy.ok(&["mixer"]).data["connected"] == true
+    });
+    let again = copy.ok(&["mixer"]);
+    let muted: Vec<bool> =
+        again.data["channels"].as_array().expect("channels").iter().take(6).map(|c| c["muted"] == true).collect();
+    assert_eq!(muted, [false, true, true, true, true, true], "{:?}", again.data);
+    copy.ok(&["mixer", "disconnect", "--yes"]);
+    assert_eq!(copy.ok(&["mixer"]).data["connected"], false);
+    copy.quit().assert_clean(&run);
+}
+
 /// A phone joins the room only while nothing is on the copy's audience screens, as the copy
 /// itself has them (its layer keys): with a song on screen it is told the screens are in use, and
 /// the code still works; with the slide taken off it is let in as the room phone, which shows a

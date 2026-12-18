@@ -10,7 +10,7 @@ use super::state::{AtemState, RecordState, StreamState};
 use super::{Atem, FormatMatch, KeyerWanted, Status, Switch};
 use crate::control::Reply;
 
-const USAGE: &str = "atem | atem connect ADDRESS | atem disconnect | atem check | atem allow SWITCH…|all | atem forbid SWITCH…|all | atem keyer [N] fill INPUT key INPUT [straight] | atem cut | atem auto | atem program INPUT | atem preview INPUT | atem dsk [N] on|off|auto | atem dsk [N] tie on|off | atem dsk [N] fill|key INPUT | atem dsk [N] premultiplied on|off | atem usk [N] on|off | atem macro run NAME|NUMBER | atem macro stop | atem label INPUT NAME [short ABCD] | atem stream start|stop | atem record start|stop";
+const USAGE: &str = "atem | atem connect ADDRESS | atem disconnect | atem on|off | atem check | atem allow SWITCH…|all | atem forbid SWITCH…|all | atem keyer [N] fill INPUT key INPUT [straight] | atem cut | atem auto | atem program INPUT | atem preview INPUT | atem dsk [N] on|off|auto | atem dsk [N] tie on|off | atem dsk [N] fill|key INPUT | atem dsk [N] premultiplied on|off | atem usk [N] on|off | atem macro run NAME|NUMBER | atem macro stop | atem label INPUT NAME [short ABCD] | atem stream start|stop | atem record start|stop";
 
 fn status_words(status: Status) -> &'static str {
     match status {
@@ -134,7 +134,11 @@ fn status(atem: &Atem) -> Reply {
         format!("Allowed to do: {}.", allowed.join(", "))
     };
     let Some(known) = atem.known() else {
-        let text = if config.address.is_empty() { "No ATEM is set up." } else { "The ATEM isn't connected." };
+        let text = match (config.address.is_empty(), config.connect) {
+            (true, _) => "No ATEM is set up.",
+            (false, false) => "The ATEM is off (sp atem on connects to it).",
+            (false, true) => "The ATEM isn't connected.",
+        };
         return Reply::with(
             format!("{text}\n{allowed_line}"),
             serde_json::json!({ "status": "off", "address": config.address, "allowed": allowed }),
@@ -228,6 +232,17 @@ pub fn command(atem: &mut Atem, args: &[String]) -> Result<Reply, String> {
         Some("disconnect") => {
             atem.disconnect()?;
             Ok(Reply::done("Disconnected from the ATEM."))
+        }
+        Some(word @ ("on" | "off")) if rest.is_empty() => {
+            let on = word == "on";
+            if on && atem.config().address.is_empty() {
+                return Err("No ATEM is set up: sp atem connect ADDRESS".to_owned());
+            }
+            atem.switch(on)?;
+            Ok(Reply::done(match on {
+                true => "Connecting to the ATEM; sp atem says how it went.",
+                false => "The ATEM is off: SoftPresenter connects to nothing until sp atem on. Its address is kept.",
+            }))
         }
         Some("check") => check(atem),
         Some("allow") => switches(atem, rest, true),

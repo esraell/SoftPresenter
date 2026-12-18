@@ -1158,6 +1158,9 @@ pub fn only_reads(args: &[String]) -> bool {
         "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
         "canva" => alone || (args.len() == 2 && word(1) == "status"),
         "timelychurch" => alone || (args.len() == 2 && matches!(word(1).as_str(), "services" | "newer")),
+        // The desk and the switcher as they stand; `mixer follow` alone lists the rule's rows.
+        "mixer" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "follow")),
+        "atem" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "check")),
         "catalog" => {
             alone || matches!(word(1).as_str(), "status" | "languages" | "search" | "list" | "newer" | "sizes")
         }
@@ -1193,6 +1196,9 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
     match word(0).as_str() {
         "" | "help" | "status" | "job" | "playlists" | "libraries" | "songbooks" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" => false,
+        // The sound desk and the video switcher aren't in the window: a key on a Stream Deck
+        // muting a mic costs it no drawing.
+        "mixer" | "atem" => false,
         // `songs` lists (`ctl_songs`); `songs find` looks for songs (a job the window shows), and
         // `songs report` saves one.
         "songs" => matches!(word(1).as_str(), "find" | "report"),
@@ -1432,6 +1438,8 @@ const COMMANDS: &[&str] = &[
     "voxlive",
     "canva",
     "timelychurch",
+    "mixer",
+    "atem",
     "themes",
     "screens",
     "timers",
@@ -1641,6 +1649,36 @@ Layers and controls
   timelychurch use-newer SONG|PLAYLIST | timelychurch keep-mine SONG   take TimelyChurch's newer
                                version | keep yours
   timelychurch disconnect --yes    forget the connection on this computer
+  mixer | mixer status         the sound desk (an Allen & Heath CQ): who holds its one control
+                               connection, and each channel's mute and level as last read
+  mixer connect [ADDRESS[:PORT]]   hold the desk's control connection, now and at each start (no
+                               other program can hold it meanwhile); every mute and level is read
+                               before anything is sent
+  mixer disconnect --yes       let the desk's connection go, and stay off (its address is kept)
+  mixer mute STRIP… | mixer unmute STRIP…    one channel or several, sent together or not at
+                               all (a STRIP: 1–16 or ch1, st1, usb, bt, fx1, main, out1, mg1,
+                               dca1, or a name given with mixer name)
+  mixer toggle STRIP           the other way round, for a mute that has been read
+  mixer level STRIP [main|outN|fxN] DB|up|down|off      a level, never above the ceiling
+  mixer pan STRIP main|outN left|right|centre|-100..100
+  mixer softkey N [tap|press|release] | mixer scene N --yes
+  mixer allow mutes|levels|pan|softkeys|scenes|masters on|off   what may be sent to the desk
+                               at all (each is off until turned on)
+  mixer automation on|off      whether rules may mute and unmute by themselves (kept)
+  mixer follow                 the follow rule: which camera opens which mics
+  mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]    when the switcher's INPUT goes on
+                               program, unmute these channels and mute those
+  mixer follow INPUT off | mixer follow clear    take a camera's row away | all of them
+  mixer name STRIP [NAME]      a strip's name, as buttons and pages show it
+  atem | atem status           the video switcher (a Blackmagic ATEM): what is on program and
+                               preview, its keyers, and whether it streams and records
+  atem connect ADDRESS         connect to it, now and at each start; it is only read unless a
+                               kind of action is allowed
+  atem off | atem on           connect to nothing (its address is kept) | connect again
+  atem disconnect              disconnect and forget its address
+  atem check                   whether its video standard and keyer suit our fill and key
+  atem allow SWITCH…|all | atem forbid SWITCH…|all     which kinds of action may be sent
+  atem keyer [N] fill INPUT key INPUT [straight]        where our fill and key go
   bible REFERENCE [--show]     look a passage up (and put its first verse on screen)
   bible REFERENCE --add [to PLAYLIST]
                                look it up and put it in a playlist, with the page's rows
@@ -2201,6 +2239,8 @@ impl crate::App {
             "voxlive" => self.ctl_voxlive(args),
             "canva" => self.ctl_canva(args),
             "timelychurch" => self.ctl_timelychurch(args),
+            "mixer" => self.gear.mixer_command(args),
+            "atem" => self.gear.atem_command(args),
             "catalog" => self.ctl_catalog(args),
             "songbooks" => self.ctl_songbooks(),
             "songbook" => self.ctl_songbook(args),
@@ -5545,6 +5585,8 @@ mod tests {
             ("songbooks", false),
             ("songbook", true),
             ("update", true),
+            ("mixer", false),
+            ("atem", false),
         ];
         for word in super::COMMANDS {
             assert!(each.iter().any(|(listed, _)| listed == word), "\"{word}\" isn't decided here");

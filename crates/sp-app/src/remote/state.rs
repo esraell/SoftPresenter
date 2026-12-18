@@ -382,6 +382,9 @@ impl crate::App {
             ("screens", self.remote_screens()),
             ("notices", self.remote_notices()),
             ("undo", undo_part(&self.history, self.pending_removed(), self.song_editing())),
+            // The sound desk and the video switcher (`gear`): small, and whole each time.
+            ("mixer", self.gear.mixer_part()),
+            ("atem", self.gear.atem_part()),
         ];
         if slow {
             parts.extend([

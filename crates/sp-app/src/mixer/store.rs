@@ -79,6 +79,9 @@ pub struct Settings {
     pub names: BTreeMap<Strip, String>,
     /// The follow rule's rows.
     pub follow: Vec<Row>,
+    /// Mixer automations (the follow rule, and steps of macros and slides) were left on: they are
+    /// on again as the app starts. Off until someone turns them on.
+    pub automations: bool,
 }
 
 impl Default for Settings {
@@ -93,6 +96,7 @@ impl Default for Settings {
             desk_wins_seconds: 10,
             names: BTreeMap::new(),
             follow: Vec::new(),
+            automations: false,
         }
     }
 }
@@ -205,6 +209,7 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.allow, Allow::default());
         assert!(!settings.connect);
+        assert!(!settings.automations && settings.follow.is_empty());
         assert_eq!(settings.port, 51325);
         let half: Settings =
             serde_json::from_str(r#"{"address": "192.168.1.20", "allow": {"mutes": true}}"#).expect("read");

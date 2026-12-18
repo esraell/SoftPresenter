@@ -64,6 +64,7 @@ impl Role {
 /// The first words of the commands open to Control. Every command `control.rs` knows is either
 /// here or in [`CLOSED`].
 pub const OPEN: &[&str] = &[
+    "mixer",
     "help",
     "status",
     "songs",
@@ -136,16 +137,21 @@ pub const OPEN: &[&str] = &[
 /// the computer, and is the operator's to ask for), `reports` (whether this computer sends
 /// anonymous reports is its owner's choice, made at the computer), `front` (bringing the
 /// operator's window to the front would take the keyboard from whatever the operator is doing),
-/// and `backdrop` (what the screens show where they would be black is set at the computer, and
-/// can name a file on it).
+/// `backdrop` (what the screens show where they would be black is set at the computer, and
+/// can name a file on it), and `atem` (the video switcher is connected, and told what it may be
+/// sent, at the computer; pages are sent what it is doing in the `atem` part).
 pub const CLOSED: &[&str] =
-    &["remote", "room", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop"];
+    &["remote", "room", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop", "atem"];
 
 /// For the open commands made of sub-commands, the sub-commands open to Control (`""` for the
 /// command alone); any other is closed, so a sub-command added later, or one taking a key, a
 /// link or a file, stays closed until it is looked at and listed. (`bible` is not here: a word
 /// after it that isn't one of its sub-commands is a reference to look up.)
 pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
+    // The sound desk: how it stands, and a channel's mute on or off. Connecting to it, what may
+    // be sent to it, its rules, levels, scenes and soft keys are set at the computer; a toggle
+    // is too, since a page can't know the mute it would turn round.
+    ("mixer", &["", "status", "mute", "unmute"]),
     ("voxlive", &["", "screens", "show", "look", "refresh"]),
     ("canva", &["", "status", "sync", "pages", "divider"]),
     ("catalog", &["", "status", "languages", "search", "list", "add", "newer", "use-newer", "keep-mine"]),
@@ -184,6 +190,22 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
 /// every sub-command `sp help` shows is one or the other).
 #[cfg(test)]
 pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
+    (
+        "mixer",
+        &[
+            "connect",
+            "disconnect",
+            "toggle",
+            "level",
+            "pan",
+            "softkey",
+            "scene",
+            "allow",
+            "automation",
+            "follow",
+            "name",
+        ],
+    ),
     ("voxlive", &["connect", "disconnect"]),
     ("canva", &["connect", "import", "disconnect", "presentation"]),
     ("catalog", &["download", "check", "remove", "sizes"]),
@@ -208,6 +230,8 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
 /// something, and are refused by their words in `buttons_refusal`. Every word in [`OPEN`] is
 /// here or in [`BUTTONS_CLOSED`].
 pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
+    // The sound desk's mutes, on or off (a Stream Deck's or Companion's keys): nothing is kept.
+    ("mixer", &["mute", "unmute", "status"]),
     // What is going on.
     ("help", &["*"]),
     ("status", &["*"]),
@@ -1139,6 +1163,60 @@ mod tests {
         refusal(Role::Buttons, &words(line))
     }
 
+    /// The sound desk and the video switcher: a paired device (a Stream Deck or Companion, in
+    /// the Buttons role) mutes and unmutes channels and reads how the desk stands, and so does a
+    /// page; connecting to either, what may be sent, the rules, levels, scenes and soft keys
+    /// are at the computer for every role.
+    #[test]
+    fn a_paired_device_mutes_and_unmutes_and_nothing_else_of_the_desk() {
+        let open = ["mixer status", "mixer mute 1", "mixer unmute 1", "mixer mute 1 2 3 4 5 6", "mixer UNMUTE ch1 st1"];
+        for line in open {
+            for role in [Role::Buttons, Role::Control, Role::Room] {
+                assert_eq!(refusal(role, &words(line)), None, "{line} for {role:?}");
+            }
+        }
+        assert_eq!(refusal(Role::Control, &words("mixer")), None);
+        let closed = [
+            "mixer connect 192.168.1.20",
+            "mixer connect",
+            "mixer disconnect --yes",
+            "mixer toggle 1",
+            "mixer level 1 0",
+            "mixer level main up",
+            "mixer pan 1 main left",
+            "mixer softkey 1",
+            "mixer scene 3 --yes",
+            "mixer allow mutes on",
+            "mixer allow scenes on",
+            "mixer automation on",
+            "mixer automations off",
+            "mixer follow",
+            "mixer follow 1 unmute 1 mute 2 3",
+            "mixer follow clear",
+            "mixer name 1 Pastor",
+            "mixer help",
+            "mixer anything",
+            "atem",
+            "atem status",
+            "atem connect 192.168.9.254",
+            "atem on",
+            "atem off",
+            "atem disconnect",
+            "atem check",
+            "atem allow all",
+            "atem cut",
+            "atem stream start",
+            "atem keyer fill 7 key 8",
+        ];
+        for line in closed {
+            for role in [Role::Buttons, Role::Control, Role::Room, Role::Main] {
+                assert!(refusal(role, &words(line)).is_some(), "{line} for {role:?}");
+            }
+        }
+        // The attached main desk drives the screens and nothing else.
+        assert!(refusal(Role::Main, &words("mixer mute 1")).is_some());
+    }
+
     /// What a device paired to run the show sends to run it, and to see what is going on.
     const BUTTONS_RUN: &[&str] = &[
         "next",
@@ -1837,6 +1915,8 @@ mod tests {
         ("media-playlist", &[]),
         ("voxlive", &["look"]),
         ("canva", &["divider"]),
+        // A room phone runs the room, its mics too: the mutes Control may send, and no more.
+        ("mixer", &[]),
         ("themes", &[]),
         ("screens", &[]),
         ("timers", &[]),

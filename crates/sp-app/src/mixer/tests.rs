@@ -169,7 +169,7 @@ fn the_desks_own_changes_are_known_and_never_written_back() {
     mixer.settings.names.insert(ch(5), "Pastor".to_owned());
     fake.change(0x00, 0x04, 0x00, 0x01); // ch5 muted on the desk
     assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.muted(ch(5)) == Some(true)));
-    assert!(seen.contains(&Heard::Value { param: Param::Mute(ch(5)), value: Value::Mute(true), by: By::Desk }));
+    assert!(seen.contains(&Heard::Value { param: Param::Mute(ch(5)), raw: 1, value: Value::Mute(true), by: By::Desk }));
     let values = mixer.values();
     assert_eq!(values["mixer"]["ch5"]["muted"], serde_json::json!(true));
     assert_eq!(values["mixer"]["ch5"]["name"], serde_json::json!("Pastor"));
@@ -364,23 +364,19 @@ fn the_rate_limit_refuses_a_flood() {
     let fake = Fake::start(Mode::Answer);
     let (mut mixer, _) = connected(&fake);
     let now = Instant::now();
-    for n in 1..=10 {
+    for n in 1..=16 {
         assert!(mixer.act_at(Action::Mute { strip: ch(n), on: true }, Origin::Person, now).is_ok(), "{n}");
     }
-    assert_eq!(mixer.act_at(Action::Mute { strip: ch(11), on: true }, Origin::Person, now), Err(Refused::TooMany));
-    assert!(
-        mixer
-            .act_at(Action::Mute { strip: ch(11), on: true }, Origin::Person, now + Duration::from_millis(200))
-            .is_ok()
-    );
-    assert!(soon(|| fake.changes().len() == 11));
+    let one_more = Action::Mute { strip: Strip::Usb, on: true };
+    assert_eq!(mixer.act_at(one_more, Origin::Person, now), Err(Refused::TooMany));
+    assert!(mixer.act_at(one_more, Origin::Person, now + Duration::from_millis(200)).is_ok());
+    assert!(soon(|| fake.changes().len() == 17));
 }
 
 #[test]
 fn the_commands() {
     let fake = Fake::start(Mode::Answer);
     let mut mixer = mixer();
-    let words = |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_owned).collect() };
     assert!(command(&mut mixer, &words("mixer connect")).is_err(), "which mixer?");
     assert!(command(&mut mixer, &words("mixer connect 8.8.8.8")).is_err(), "only the studio's network");
     command(&mut mixer, &words(&format!("mixer connect {}", fake.typed()))).expect("connect");
@@ -391,7 +387,7 @@ fn the_commands() {
     command(&mut mixer, &words("mixer allow mutes on")).expect("allow");
     command(&mut mixer, &words("mixer name ch1 Pastor Mic")).expect("name");
     let reply = command(&mut mixer, &words("mixer mute pastor mic")).expect_err("a name with a space is one word only");
-    assert!(reply.contains("mixer"));
+    assert!(reply.contains("No such channel: pastor"), "{reply}");
     let reply = command(&mut mixer, &words("mixer mute ch1")).expect("mute");
     assert_eq!(reply.text, "Muted ch1 (Pastor Mic).");
     command(&mut mixer, &words("mixer unmute ch2")).expect("unmute");
@@ -403,10 +399,184 @@ fn the_commands() {
     assert_eq!(fake.changes(), vec![set(0x00, 0x00, true), set(0x00, 0x01, false)]);
     let status = command(&mut mixer, &words("mixer status")).expect("status");
     assert!(status.text.starts_with("Mixer: Connected: SoftPresenter holds"), "{}", status.text);
-    assert_eq!(status.data["mixer"]["ch1"]["name"], serde_json::json!("Pastor Mic"));
+    assert_eq!(status.data["channels"][0]["name"], serde_json::json!("Pastor Mic"));
     command(&mut mixer, &words("mixer disconnect --yes")).expect("disconnect");
     assert_eq!(mixer.status, Status::Off);
     assert!(!mixer.holds());
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// What a paired device is promised (the Companion module's contract): a channel by its number
+/// alone, several channels in one command, and `mixer status` in the shape of the `mixer` part.
+#[test]
+fn a_paired_devices_commands_and_the_part_it_is_sent() {
+    let fake = Fake::start(Mode::Answer);
+    fake.set(0x00, 0x00, 0x00, 0x01); // ch1 muted
+    fake.set(0x00, 0x01, 0x00, 0x01); // ch2 muted
+    fake.set(0x40, 0x00, 0x62, 0x00); // ch1 to main at 0 dB
+    let mut mixer = mixer();
+    // Before any desk is set up.
+    let none = command(&mut mixer, &words("mixer status")).expect("status");
+    assert!(none.text.starts_with("No mixer is set up."), "{}", none.text);
+    assert_eq!(none.data["connected"], serde_json::json!(false));
+    assert_eq!(none.data["holder"], serde_json::Value::Null);
+    assert_eq!(none.data["channels"], serde_json::json!([]));
+    command(&mut mixer, &words("mixer allow mutes on")).expect("allow");
+    let refused = command(&mut mixer, &words("mixer mute 1")).expect_err("no desk");
+    assert!(refused.contains("isn't connected"), "{refused}");
+
+    command(&mut mixer, &words(&format!("mixer connect {}", fake.typed()))).expect("connect");
+    command(&mut mixer, &words("mixer name 2 Guest")).expect("name");
+    let mut seen = Vec::new();
+    assert!(until(&mut mixer, &mut seen, Connection::holds));
+
+    let status = command(&mut mixer, &words("mixer status")).expect("status");
+    let part = mixer.part();
+    for key in ["connected", "holder", "status", "automations", "channels"] {
+        assert_eq!(status.data[key], part[key], "{key}: sp mixer's data is the part");
+    }
+    assert_eq!(part["connected"], serde_json::json!(true));
+    assert_eq!(part["holder"], serde_json::json!("SoftPresenter"));
+    let channels = part["channels"].as_array().expect("channels");
+    assert_eq!(channels.len(), 16, "the desk's sixteen inputs: {channels:?}");
+    assert_eq!(channels[0], serde_json::json!({"n": 1, "name": null, "muted": true, "level_db": 0.0}));
+    assert_eq!(channels[1], serde_json::json!({"n": 2, "name": "Guest", "muted": true, "level_db": null}));
+    assert_eq!(channels[2]["muted"], serde_json::json!(false));
+    assert_eq!(
+        status.data["strips"][0]["level_raw"],
+        serde_json::json!(0x62 << 7),
+        "the desk's own bits beside the dB"
+    );
+    assert!(!part.to_string().contains("127.0.0.1"), "never the desk's address: {part}");
+
+    // A number alone is the input; several go in one command, each once.
+    let reply = command(&mut mixer, &words("mixer unmute 1 2 ch2")).expect("unmute");
+    assert_eq!(reply.text, "Unmuted ch1, ch2 (Guest).");
+    assert_eq!(reply.data["strips"], serde_json::json!(["ch1", "ch2"]));
+    let reply = command(&mut mixer, &words("mixer mute 3 4 5 6 7 Guest")).expect("six in one command");
+    assert_eq!(reply.text, "Muted ch3, ch4, ch5, ch6, ch7, ch2 (Guest).");
+    assert!(soon(|| fake.changes().len() == 8));
+    let mut expected = vec![set(0x00, 0x00, false), set(0x00, 0x01, false)];
+    expected.extend([2, 3, 4, 5, 6, 1].map(|lsb| set(0x00, lsb, true)));
+    assert_eq!(fake.changes(), expected);
+    // Read back together: the part says what the desk has, once it has answered.
+    let muted = |mixer: &Connection| -> Vec<bool> {
+        mixer.part()["channels"].as_array().expect("channels").iter().take(7).map(|c| c["muted"] == true).collect()
+    };
+    assert!(
+        until(&mut mixer, &mut seen, |mixer| muted(mixer) == [false, true, true, true, true, true, true]),
+        "{:?}",
+        muted(&mixer)
+    );
+
+    // All or none: one word that names nothing, or one strip the desk hasn't, and nothing is sent.
+    assert!(command(&mut mixer, &words("mixer unmute 1 2 nobody")).is_err());
+    assert!(command(&mut mixer, &words("mixer unmute 1 2 ch40")).is_err());
+    assert!(command(&mut mixer, &words("mixer mute")).is_err());
+    assert!(command(&mut mixer, &words("mixer mute 0")).is_err());
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(fake.changes().len(), 8, "nothing of a refused command reached the desk");
+
+    // Let go: nothing is shown as a mute any more.
+    command(&mut mixer, &words("mixer disconnect --yes")).expect("disconnect");
+    let part = mixer.part();
+    assert_eq!(
+        (part["connected"].clone(), part["channels"].clone()),
+        (serde_json::json!(false), serde_json::json!([]))
+    );
+}
+
+#[test]
+fn several_steps_go_together_or_not_at_all() {
+    let fake = Fake::start(Mode::Answer);
+    let (mut mixer, _) = connected(&fake);
+    let now = Instant::now();
+    let all: Vec<Action> = (1..=16).map(|n| Action::Mute { strip: ch(n), on: true }).collect();
+    assert_eq!(mixer.act_all_at(&all, Origin::Person, now).map(|sent| sent.len()), Ok(16), "every input in one press");
+    // The rate limit has no room for sixteen more at once: none of them is sent.
+    assert_eq!(mixer.act_all_at(&all, Origin::Person, now), Err(Refused::TooMany));
+    // One step the guards refuse stops them all.
+    let mixed = [Action::Mute { strip: ch(1), on: false }, Action::Scene(2)];
+    let later = now + Duration::from_secs(5);
+    assert!(matches!(mixer.act_all_at(&mixed, Origin::Person, later), Err(Refused::SwitchedOff(_))));
+    assert!(soon(|| fake.changes().len() == 16));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(fake.changes().len(), 16, "{:?}", fake.changes());
+}
+
+/// The studio's desk never answered for ch8, ch10 and out2 (18 Dec): reading still ends, the
+/// connection is held, and those channels are left out, never shown with a mute nobody read.
+#[test]
+fn a_channel_that_never_answers_is_left_out_and_holds_nothing_up() {
+    let fake = Fake::start(Mode::Answer);
+    fake.desk().never_answers = vec![(0x00, 0x07), (0x00, 0x09)]; // ch8 and ch10's mutes
+    let mut mixer = Connection::with(None, Timing { answer: Duration::from_millis(40), ..quick() });
+    mixer.settings.allow.mutes = true;
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    let mut seen = Vec::new();
+    assert!(until(&mut mixer, &mut seen, Connection::holds), "connected all the same: {:?}", mixer.status);
+    let part = mixer.part();
+    let numbers: Vec<u64> =
+        part["channels"].as_array().expect("channels").iter().filter_map(|c| c["n"].as_u64()).collect();
+    assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 13, 14, 15, 16]);
+    assert!(part["channels"].as_array().expect("channels").iter().all(|c| c["muted"].is_boolean()));
+    // It can still be sent a mute, and the others go with it.
+    command(&mut mixer, &words("mixer mute 7 8")).expect("mute");
+    assert!(soon(|| fake.changes().len() == 2));
+}
+
+#[test]
+fn the_follow_rule_is_set_by_commands_and_kept() {
+    let dir = std::env::temp_dir().join(format!("sp-mixer-follow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join(super::store::FILE);
+    let mut mixer = Connection::with(Some(file.clone()), quick());
+    assert!(!mixer.armed && mixer.settings.follow.is_empty(), "off until set");
+    let none = command(&mut mixer, &words("mixer follow")).expect("follow");
+    assert!(none.text.contains("no cameras") && none.text.contains("automations are off"), "{}", none.text);
+    command(&mut mixer, &words("mixer follow 1 unmute 1 mute 2 3")).expect("camera 1");
+    command(&mut mixer, &words("mixer follow 2 unmute ch2 mute 1 3")).expect("camera 2");
+    command(&mut mixer, &words("mixer follow 3 mute 1")).expect("camera 3");
+    command(&mut mixer, &words("mixer follow 3 unmute 3 mute 1 2")).expect("camera 3 again replaces its row");
+    let mic = |n: u8| Channel::new(ch(n)).expect("a channel");
+    assert_eq!(
+        mixer.settings.follow,
+        vec![
+            Row::program(1, &[mic(1)], &[mic(2), mic(3)]),
+            Row::program(2, &[mic(2)], &[mic(1), mic(3)]),
+            Row::program(3, &[mic(3)], &[mic(1), mic(2)]),
+        ]
+    );
+    for wrong in [
+        "mixer follow 1 unmute main",
+        "mixer follow 1 mute out1",
+        "mixer follow 1 unmute dca1",
+        "mixer follow 1 1 2",
+        "mixer follow 1 unmute 1 mute 1",
+        "mixer follow 1 unmute",
+        "mixer follow camera unmute 1",
+    ] {
+        assert!(command(&mut mixer, &words(wrong)).is_err(), "{wrong}");
+    }
+    assert_eq!(mixer.settings.follow.len(), 3, "a row refused changes nothing");
+    command(&mut mixer, &words("mixer follow 3 off")).expect("camera 3 off");
+    command(&mut mixer, &words("mixer automation on")).expect("on");
+    let shown = command(&mut mixer, &words("mixer follow")).expect("follow");
+    assert!(shown.text.contains("Input 1 on program unmutes ch1 and mutes ch2, ch3."), "{}", shown.text);
+    assert!(shown.text.contains("mutes aren't allowed"), "{}", shown.text);
+    // Kept: the rows and the switch come back with the app; nothing else was turned on.
+    let again = Connection::with(Some(file.clone()), quick());
+    assert_eq!(again.settings.follow.len(), 2);
+    assert!(again.armed, "automations come back as they were left");
+    assert!(!again.settings.allow.mutes && !again.settings.connect);
+    command(&mut mixer, &words("mixer automation off")).expect("off");
+    command(&mut mixer, &words("mixer follow clear")).expect("clear");
+    let again = Connection::with(Some(file), quick());
+    assert!(!again.armed && again.settings.follow.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -477,7 +647,7 @@ fn look(address: &str, listen: Duration) -> Vec<Status> {
     while mixer.holds() && watch.elapsed() < listen {
         for heard in mixer.tick() {
             match heard {
-                Heard::Value { param, value, by } => {
+                Heard::Value { param, value, by, .. } => {
                     println!("{} {} ({by:?})", param.key(), super::connection::value_words(value));
                 }
                 Heard::Status { status, .. } => {

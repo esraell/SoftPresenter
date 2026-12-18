@@ -353,6 +353,8 @@ pub struct State {
     pub mutes: BTreeMap<Strip, bool>,
     /// In dB; `f32::NEG_INFINITY` is all the way down.
     pub levels: BTreeMap<Fader, f32>,
+    /// Each level's 14 bits as the desk sent them, beside what they were read as.
+    pub level_raws: BTreeMap<Fader, u16>,
     pub pans: BTreeMap<Fader, i8>,
     /// The scene last recalled from SoftPresenter, or that the desk said it recalled.
     pub scene: Option<u16>,
@@ -373,8 +375,9 @@ impl State {
             Reading::Value { param: Param::Mute(strip), value: Value::Mute(on), .. } => {
                 self.mutes.insert(strip, on);
             }
-            Reading::Value { param: Param::Level(fader), value: Value::Level(db), .. } => {
+            Reading::Value { param: Param::Level(fader), raw, value: Value::Level(db) } => {
                 self.levels.insert(fader, db);
+                self.level_raws.insert(fader, raw);
             }
             Reading::Value { param: Param::Pan(fader), value: Value::Pan(at), .. } => {
                 self.pans.insert(fader, at);

@@ -1503,6 +1503,62 @@ stand-in in place of TimelyChurch's address, such as the one the tests run
 (`http://127.0.0.1:4320/api/v1/worship`, pairing code `DEMO-2026`); a copy paired at one address
 asks for a new code at another.
 
+## A sound desk and a video switcher
+
+For a studio: SoftPresenter can hold an Allen & Heath CQ's control connection and read a
+Blackmagic ATEM, so that the mics follow the cameras, and so that a Stream Deck or Companion
+paired with SoftPresenter (the Buttons role) mutes and unmutes through it. Both are off until
+given an address, and both connect again when SoftPresenter starts.
+
+**The desk takes one control connection.** While SoftPresenter holds it no other program can
+(Companion's own CQ connection, Allen & Heath's MIDI Control): turn theirs off first. On
+connecting, SoftPresenter reads every mute and level, which takes a few seconds, and sends
+nothing until it has. Nothing may be sent at all until its kind is allowed (`mixer allow`).
+
+| Command | Does |
+|---|---|
+| `mixer`, `mixer status` | Who holds the desk's connection, and each strip's mute and level as last read (each level with the desk's own value for it). JSON: `connected`, `holder`, `status`, `automations`, `channels` (`n`, `name`, `muted`, `level_db`), and `strips`, `allow`, `follow` |
+| `mixer connect [ADDRESS[:PORT]]` | Holds the desk's connection, now and at each start. An address on this network only; without one, the address kept |
+| `mixer disconnect --yes` | Lets the connection go for another program, and stays off. The address is kept |
+| `mixer mute STRIP…`, `mixer unmute STRIP…` | Mutes or unmutes one strip or several, together or not at all. A STRIP is an input's number (`1`) or `ch1`, `st1`, `usb`, `bt`, `fx1`, `main`, `out1`, `mg1`, `dca1`, or a name given with `mixer name` |
+| `mixer toggle STRIP` | The other way round, for a mute that has been read; sent as an explicit mute or unmute |
+| `mixer level STRIP [main\|outN\|fxN] DB\|up\|down\|off` | A level, never above the ceiling (0 dB) |
+| `mixer pan STRIP main\|outN left\|right\|centre\|-100..100` | A pan |
+| `mixer softkey N [tap\|press\|release]`, `mixer scene N --yes` | A soft key; a scene recalled (it replaces the desk's gains and mutes, and can't be undone) |
+| `mixer allow mutes\|levels\|pan\|softkeys\|scenes\|masters on\|off` | What may be sent to the desk at all. Each is off until turned on |
+| `mixer automation on\|off` | Whether rules may mute and unmute by themselves. Kept for the next start. Off stops them at once |
+| `mixer follow` | The follow rule's rows, and whether anything would be sent |
+| `mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]` | When the switcher's INPUT goes on program, unmute these channels and mute those. Replaces that input's row |
+| `mixer follow INPUT off`, `mixer follow clear` | Takes one camera's row away, or all of them |
+| `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read) |
+| `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording |
+| `atem connect ADDRESS` | Connects to it, now and at each start. It is only read unless a kind of action is allowed |
+| `atem off`, `atem on` | Connects to nothing, with the address kept; connects again |
+| `atem disconnect` | Disconnects and forgets the address |
+| `atem check` | Whether its video standard and its keyer suit SoftPresenter's fill and key |
+| `atem allow SWITCH…\|all`, `atem forbid SWITCH…\|all` | Which kinds of action may be sent to it. None, as it comes |
+
+The follow rule, for two cameras and three mics:
+
+    $ sp mixer follow 1 unmute 1 mute 2 3
+    $ sp mixer follow 2 unmute 2 mute 1 3
+    $ sp mixer allow mutes on
+    $ sp mixer automation on
+
+- It follows the camera on program (the mix effect's own source), not the switcher's tally,
+  which also counts a keyer's fill and key.
+- It acts on a change of camera. Turning it on, or starting SoftPresenter, sends nothing: the
+  mics stay as they are until the next cut.
+- It only ever mutes and unmutes channels: never a toggle, never Main LR, an output or a group,
+  never a scene.
+- A mute changed on the desk itself in the last ten seconds is left alone: the engineer wins.
+- An input with no row (full-screen graphics, a wide shot) changes nothing.
+- A cut made while the desk couldn't be sent anything is made up for once it can, with the
+  camera on program then.
+
+From a page or a paired device only `mixer status`, `mixer mute` and `mixer unmute` can be
+sent; the rest, and all of `atem`, are done at the computer.
+
 ## Notices
 
 The list under the status button (≡) after the find box: information, trouble and questions.

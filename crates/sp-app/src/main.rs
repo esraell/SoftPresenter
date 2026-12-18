@@ -7,8 +7,8 @@
 mod add_bar;
 mod announcements;
 mod applog;
-// The switcher's connection, checks, actions and triggers: built and tested, but not yet joined
-// to the command handler, the macros or Settings, so nothing in the app calls it until then.
+// The switcher's connection, checks, actions and triggers. The app holds it in `gear`; its
+// actions and triggers aren't joined to the macros or Settings yet, so some of it isn't called.
 #[allow(dead_code)]
 mod atem;
 mod audio;
@@ -48,6 +48,7 @@ mod find_songs_cli;
 mod followed;
 mod free_songbooks;
 mod free_songbooks_cli;
+mod gear;
 mod home;
 mod host;
 mod i18n;
@@ -78,8 +79,8 @@ mod media_row;
 mod menubar;
 mod messages;
 mod mirror;
-// Not called yet: the command handler, the window and the triggers table take it up once the
-// branches changing them today have landed.
+// The sound desk. The app holds it in `gear`; the window and the triggers table don't use it
+// yet, so some of it (the live values, the steps of macros and slides) isn't called.
 #[allow(dead_code)]
 mod mixer;
 mod move_app;
@@ -4026,6 +4027,8 @@ struct App {
     voxlive: voxlive::Client,
     /// Canva Sync: the church's Canva sign-in, its design, and a sync under way.
     canva: canva::Client,
+    /// A studio's sound desk and video switcher, and the rule that joins them.
+    gear: gear::Gear,
     /// The song catalog: downloaded songs, kept apart from the library (see `catalog_cli`).
     catalog: catalog_cli::CatalogState,
     /// The free songbooks shared by churches being downloaded (see `free_songbooks_cli`).
@@ -6547,6 +6550,17 @@ impl App {
 
     /// Does what Settings › Integrations asked of VoxLive, keeps the connection going, and shows
     /// its state in the window. Says when to look again.
+    /// Takes in what the sound desk and the video switcher said, and runs the rule that joins
+    /// them (`gear`). A change pages are told of goes to them at once. Says when to look again:
+    /// never, while neither is connected.
+    fn tick_gear(&mut self) -> Option<Instant> {
+        let tick = self.gear.tick();
+        if tick.changed {
+            self.remote.stir();
+        }
+        tick.again
+    }
+
     fn tick_voxlive(&mut self) -> Option<Instant> {
         #[cfg(target_os = "linux")]
         let quiet = self.quiet();
@@ -18046,6 +18060,9 @@ impl App {
             )
         };
         let canva_at = self.tick_canva();
+        // The sound desk and the video switcher: what they said, and the rule that joins them.
+        // Nothing while neither is connected.
+        let gear_at = self.tick_gear();
         let catalog_at = self.tick_catalog();
         let songbooks_at = self.tick_free_songbooks();
         let find_at = self.tick_find_songs();
@@ -18143,6 +18160,7 @@ impl App {
             #[cfg(target_os = "linux")]
             (gtk_at, "GTK web pages"),
             (canva_at, "Canva"),
+            (gear_at, "the mixer and the switcher"),
             (catalog_at, "the song catalog"),
             (songbooks_at, "songbooks"),
             (find_at, "finding songs"),
@@ -19032,6 +19050,7 @@ fn main() -> ExitCode {
         ndi_drawn: None,
         voxlive,
         canva,
+        gear: gear::Gear::for_app(),
         catalog: catalog_cli::CatalogState::default(),
         free_songbooks: free_songbooks_cli::Installs::default(),
         finding: find_songs_cli::Finding::default(),
@@ -19132,6 +19151,11 @@ fn main() -> ExitCode {
     stall::watch();
     app.wake_for_updates();
     app.start_updates();
+    // The sound desk and the video switcher connect again if they were left connected (never for
+    // a run that only lists the displays).
+    if !app.options.list_displays {
+        app.gear.start();
+    }
     #[cfg(target_os = "linux")]
     if let Some((own_loop, ..)) = on_planes {
         own_loop.run(&mut app);

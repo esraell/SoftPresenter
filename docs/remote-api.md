@@ -336,6 +336,13 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   with the media item. With an NDI item on screen, `video mute on|off` is refused too, its sound
   being kept with the item; this one is told apart by what is on screen, so the app refuses it
   (`policy::refusal_on_screen`), not the server.
+- **The sound desk's mutes:** `mixer mute N…`, `mixer unmute N…` and `mixer status`
+  ([the `mixer` part](#the-state-part-by-part) says how they stand). A channel is its number on
+  the desk (`1`), and one command takes several: `["mixer", "mute", "1", "2", "3"]` is sent to
+  the desk together or not at all. Send several channels in one command, not one command each:
+  a socket holds only a few commands waiting. Everything else of `mixer` (connecting, what may
+  be sent, the follow rule, levels, scenes, soft keys, `toggle`) and all of `atem` are done at
+  the computer, for every role.
 - **The window's own show-running switches**, open by name though they are remembered:
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
@@ -962,6 +969,41 @@ A `keychain-denied` entry is an amber warning in the app. Its `names` array list
 sign-ins in order: `VoxLive`, `TimelyChurch`, `Canva Sync`. The entry keeps its id and time as
 the list changes and disappears when the last sign-in is read. Try Again is available at the
 computer, where macOS asks for permission.
+
+**`mixer`** — the sound desk SoftPresenter holds the control connection of, if one is set up
+(`sp mixer connect`):
+
+    {"mixer": {"connected": true, "holder": "SoftPresenter", "status": "connected", "automations": false,
+               "channels": [{"n": 1, "name": "Pastor", "muted": true, "level_db": -3.5}, …]}}
+
+`connected` is true only once SoftPresenter holds the desk's connection **and** has read every
+mute and level (a few seconds after connecting); until then, and whenever the connection is
+lost, `channels` is empty, so nothing stale is ever shown as a mute. `holder` is
+`"SoftPresenter"`, `"Another program"` when the desk refused, closed or never answered the
+connection (it takes only one), or `null`. `status` is one word: `off`, `connecting`, `reading`,
+`connected`, `refused`, `taken`, `silent`, `unreachable` or `lost`. `channels` are the desk's
+inputs by number, each with the `name` given in SoftPresenter (`null` for none; the desk's own
+names can't be read), `muted`, and `level_db`, its level in the main mix (`null` at −∞ or not
+read). A channel the desk never answered for is left out. `automations` says whether rules may
+mute and unmute by themselves. `["mixer", "status"]` replies with the same object as `data`,
+with more beside it. A mute sent is read back from the desk, and the part changes when the
+desk has answered; a mute changed on the desk itself changes it too.
+
+**`atem`** — the video switcher, if one is set up (`sp atem connect`); it is only read:
+
+    {"atem": {"connected": true, "status": "connected", "model": "ATEM Mini Extreme ISO",
+              "program": {"input": 1, "name": "Host Cam"}, "preview": {"input": 2, "name": "Second Cam"},
+              "in_transition": false, "tally": {"program": [1, 7, 8], "preview": [2]},
+              "keyers": {"downstream": [{"n": 1, "on_air": true, "in_transition": false, "tie": false, "fill": 7, "key": 8}],
+                         "upstream": [{"n": 1, "on_air": false, "fill": 3010, "key": 3011}]},
+              "graphics_on_air": true, "stream": "streaming", "record": "idle"}}
+
+`program` and `preview` are the first mix effect's own sources. `tally` is the switcher's own,
+which also counts a keyer's fill and key while the keyer is on air, so use `program` for "which
+camera". `graphics_on_air` says whether SoftPresenter's fill is on air. `stream` is `idle`,
+`connecting`, `streaming` or `stopping`, and `record` `idle`, `recording` or `stopping` (`null`
+on a model without). Not connected, it is `{"connected": false, "status": "off"}` (or
+`connecting`, `reading`, `refused`). Neither part ever holds an address or the stream's key.
 
 **`versions`** — `{"versions": [{"id", "name"}], "on": {"id", "keep", "waiting"}}`.
 

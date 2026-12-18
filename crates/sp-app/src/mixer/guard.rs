@@ -285,9 +285,10 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    /// Ten steps a second, ten at once: a camera cut is a few mutes.
+    /// Ten steps a second, sixteen at once: a camera cut is a few mutes, and one press may mute
+    /// every input of the largest desk.
     pub fn new() -> Limiter {
-        Limiter::with(10.0, 10.0)
+        Limiter::with(10.0, 16.0)
     }
 
     pub fn with(per_second: f32, most: f32) -> Limiter {
@@ -296,13 +297,19 @@ impl Limiter {
 
     /// Whether a step may go now; one that may is counted.
     pub fn take(&mut self, now: Instant) -> bool {
+        self.take_all(now, 1)
+    }
+
+    /// Whether `steps` steps may all go now; if they may, all are counted, and if not, none is.
+    pub fn take_all(&mut self, now: Instant, steps: usize) -> bool {
         if let Some(at) = self.at {
             let since = now.saturating_duration_since(at).as_secs_f32();
             self.room = (self.room + since * self.per_second).min(self.most);
         }
         self.at = Some(now);
-        if self.room >= 1.0 {
-            self.room -= 1.0;
+        let steps = steps as f32;
+        if self.room >= steps {
+            self.room -= steps;
             true
         } else {
             false

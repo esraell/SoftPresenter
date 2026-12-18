@@ -53,8 +53,9 @@ pub struct Connection {
     pub status: Status,
     /// What the desk has said: replaced whole each time a connection is read, then kept up to date.
     pub state: State,
-    /// Mixer automations are on: rules, macros and slides may send steps. Off whenever the app
-    /// starts; turning it off stops every automatic step at once.
+    /// Mixer automations are on: rules, macros and slides may send steps. Off until someone turns
+    /// them on, and as they were left when the app starts again ([`Settings::automations`]);
+    /// turning it off stops every automatic step at once.
     pub armed: bool,
     /// What the window should say, once each (taken by the app).
     pub said: Vec<Said>,
@@ -79,12 +80,13 @@ impl Connection {
     pub fn with(file: Option<PathBuf>, timing: Timing) -> Connection {
         let settings = store::load(file.as_deref());
         let encoder = super::mixer_for(&settings.model).unwrap_or_else(|| Box::new(super::cq::Cq::new()));
+        let armed = settings.automations;
         Connection {
             file,
             settings,
             status: Status::Off,
             state: State::default(),
-            armed: false,
+            armed,
             said: Vec::new(),
             epoch: 0,
             desk_changed: HashMap::new(),
@@ -193,8 +195,8 @@ impl Connection {
                     self.state = state.clone();
                     self.desk_changed.clear();
                 }
-                Heard::Value { param, value, by } => {
-                    let reading = super::Reading::Value { param: *param, raw: 0, value: *value };
+                Heard::Value { param, raw, value, by } => {
+                    let reading = super::Reading::Value { param: *param, raw: *raw, value: *value };
                     if !matches!(param, Param::Mute(Strip::MuteGroup(_) | Strip::Dca(_))) {
                         self.state.apply(&reading);
                     }
@@ -217,6 +219,17 @@ impl Connection {
     }
 
     pub fn act_at(&mut self, action: Action, origin: Origin, now: Instant) -> Result<Action, Refused> {
+        self.act_all_at(&[action], origin, now).map(|sent| sent[0])
+    }
+
+    /// Sends several steps together, or none of them: each goes through the guards first, and
+    /// only when every one may go (and the rate limit has room for them all) is any sent. Each is
+    /// read back, as a step sent alone is. The steps as sent, or why none was.
+    pub fn act_all(&mut self, actions: &[Action], origin: Origin) -> Result<Vec<Action>, Refused> {
+        self.act_all_at(actions, origin, Instant::now())
+    }
+
+    pub fn act_all_at(&mut self, actions: &[Action], origin: Origin, now: Instant) -> Result<Vec<Action>, Refused> {
         let rules = Rules {
             allow: self.settings.allow,
             ceiling_db: self.settings.ceiling_db,
@@ -225,32 +238,95 @@ impl Connection {
             state: &self.state,
         };
         let desk_changed = &self.desk_changed;
-        let action = guard::check(action, origin, &rules, |param| {
-            desk_changed.get(&param).map(|at| now.saturating_duration_since(*at))
-        })?;
+        let mut checked = Vec::with_capacity(actions.len());
+        for action in actions {
+            checked.push(guard::check(*action, origin, &rules, |param| {
+                desk_changed.get(&param).map(|at| now.saturating_duration_since(*at))
+            })?);
+        }
         let worker = match &self.worker {
             Some(worker) if self.status.holds() => worker,
             _ => return Err(Refused::NotConnected(self.status)),
         };
-        let bytes = self.encoder.encode(&action).ok_or(Refused::NotOnDesk)?;
-        if !self.limiter.take(now) {
+        let mut jobs = Vec::with_capacity(checked.len());
+        for action in &checked {
+            let bytes = self.encoder.encode(action).ok_or(Refused::NotOnDesk)?;
+            let check = self.encoder.expected(action);
+            jobs.push(Job { epoch: self.epoch, by: now + self.timing.deadline, bytes, check });
+        }
+        if !self.limiter.take_all(now, jobs.len()) {
             return Err(Refused::TooMany);
         }
-        let check = self.encoder.expected(&action);
-        let job = Job { epoch: self.epoch, by: now + self.timing.deadline, bytes, check };
-        if worker.jobs.send(job).is_err() {
-            return Err(Refused::NotConnected(Status::Lost));
+        for job in jobs {
+            if worker.jobs.send(job).is_err() {
+                return Err(Refused::NotConnected(Status::Lost));
+            }
         }
-        if let Action::Scene(number) = action {
-            self.state.scene = Some(number);
+        for action in &checked {
+            if let Action::Scene(number) = action {
+                self.state.scene = Some(*number);
+            }
         }
-        Ok(action)
+        Ok(checked)
     }
 
-    /// Mixer automations on or off. Off stops every automatic step at once: nothing waiting is
-    /// sent (steps go out as they are asked for, so none is waiting longer than a moment).
+    /// Mixer automations on or off, kept for the next start. Off stops every automatic step at
+    /// once: nothing waiting is sent (steps go out as they are asked for, so none is waiting
+    /// longer than a moment).
     pub fn arm(&mut self, on: bool) {
         self.armed = on;
+        if self.settings.automations != on {
+            self.settings.automations = on;
+            self.save();
+        }
+    }
+
+    /// Whether a connection is open or being tried: the worker has something to say now and then.
+    pub fn open_or_trying(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    /// Who holds the desk's one control connection, as far as SoftPresenter can tell: itself,
+    /// another program (the desk refused, closed or never answered), or not known.
+    pub fn holder(&self) -> Option<&'static str> {
+        match self.status {
+            _ if self.holds() => Some("SoftPresenter"),
+            Status::Taken | Status::Silent | Status::Refused if self.worker.is_some() => Some("Another program"),
+            _ => None,
+        }
+    }
+
+    /// The mixer as pages and paired devices are told it (the `mixer` part, and `sp mixer`'s
+    /// data): `{ connected, holder, status, automations, channels: [ { n, name, muted, level_db } ] }`.
+    /// `channels` are the desk's inputs whose mute was read on the connection held now, by
+    /// number: one that never answered (the second of a linked pair doesn't) is left out, and
+    /// with no connection held there are none, so nothing stale is ever shown as a mute.
+    /// `level_db` is the channel's level in the main mix (`null` at −∞ or not read). Never the
+    /// desk's address.
+    pub fn part(&self) -> Json {
+        let holds = self.holds();
+        let channels: Vec<Json> = self
+            .state
+            .mutes
+            .iter()
+            .filter(|_| holds)
+            .filter_map(|(strip, muted)| match strip {
+                Strip::Input(n) => Some(json!({
+                    "n": n,
+                    "name": self.name(*strip),
+                    "muted": muted,
+                    "level_db": self.state.level(Fader::of(*strip)).filter(|db| db.is_finite()),
+                })),
+                _ => None,
+            })
+            .collect();
+        json!({
+            "connected": holds,
+            "holder": self.holder(),
+            "status": self.status.word(),
+            "automations": self.armed,
+            "channels": channels,
+        })
     }
 
     /// Runs the follow rule for an input put on program: its mutes and unmutes, each through the

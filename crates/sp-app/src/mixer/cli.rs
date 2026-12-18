@@ -6,11 +6,14 @@
 //! The command handler (`control.rs`) calls [`command`] with the words after `sp`.
 
 use super::connection::value_words;
+use super::follow::When;
 use super::guard::Origin;
-use super::{Action, Connection, Fader, Key, LevelTo, PanTo, Strip};
+use super::{Action, Channel, Connection, Fader, Key, LevelTo, PanTo, Row, Strip};
 use crate::control::Reply;
 
-const USAGE: &str = "mixer [status] | mixer connect [ADDRESS[:PORT]] | mixer disconnect --yes | mixer mute|unmute|toggle STRIP | mixer level STRIP [main|outN|fxN] DB|up|down|off | mixer pan STRIP [main|outN] -100..100|left|right | mixer softkey 1-3 [tap|press|release] | mixer scene N --yes | mixer allow mutes|levels|pan|softkeys|scenes|masters on|off | mixer automation on|off | mixer name STRIP [NAME]";
+const USAGE: &str = "mixer [status] | mixer connect [ADDRESS[:PORT]] | mixer disconnect --yes | mixer mute|unmute STRIP… | mixer toggle STRIP | mixer level STRIP [main|outN|fxN] DB|up|down|off | mixer pan STRIP main|outN left|right|centre|-100..100 | mixer softkey N [tap|press|release] | mixer scene N --yes | mixer allow mutes|levels|pan|softkeys|scenes|masters on|off | mixer automation on|off | mixer follow [INPUT unmute CHANNEL… [mute CHANNEL…] | INPUT off | clear] | mixer name STRIP [NAME]   (a STRIP is 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4, dca1–dca4, or a name given)";
+
+const FOLLOW_USAGE: &str = "mixer follow | mixer follow INPUT unmute CHANNEL… [mute CHANNEL…] | mixer follow INPUT mute CHANNEL… | mixer follow INPUT off | mixer follow clear   (INPUT is the switcher's number for a camera; a CHANNEL is 1–16 or ch1, st1, usb, bt, fx1)";
 
 /// Runs `sp mixer …`; `args` are the words after `sp` (`["mixer", "mute", "ch1"]`).
 pub fn command(mixer: &mut Connection, args: &[String]) -> Result<Reply, String> {
@@ -44,15 +47,32 @@ pub fn command(mixer: &mut Connection, args: &[String]) -> Result<Reply, String>
             crate::applog::event("mixer", "disconnected");
             Ok(Reply::done("Let go of the mixer's control connection."))
         }
-        Some(word @ ("mute" | "unmute" | "toggle")) => {
+        // One strip or several: every word is read before anything is sent, and the steps go
+        // together or not at all, so a press for five mics never leaves some of them open.
+        Some(word @ ("mute" | "unmute")) => {
+            if rest.is_empty() {
+                return Err(USAGE.to_owned());
+            }
+            let mut strips: Vec<Strip> = Vec::new();
+            for typed in rest {
+                let strip = strip_of(mixer, typed)?;
+                if !strips.contains(&strip) {
+                    strips.push(strip);
+                }
+            }
+            let on = word == "mute";
+            let actions: Vec<Action> = strips.iter().map(|&strip| Action::Mute { strip, on }).collect();
+            mixer.act_all(&actions, Origin::Person).map_err(|refused| refused.english())?;
+            let shown: Vec<String> = strips.iter().map(|&strip| shown(mixer, strip)).collect();
+            let text = format!("{} {}.", if on { "Muted" } else { "Unmuted" }, shown.join(", "));
+            crate::applog::event("mixer", &text);
+            let keys: Vec<String> = strips.iter().map(|strip| strip.key()).collect();
+            Ok(Reply::with(text, serde_json::json!({ "sent": true, "muted": on, "strips": keys })))
+        }
+        Some("toggle") => {
             let [strip] = rest else { return Err(USAGE.to_owned()) };
             let strip = strip_of(mixer, strip)?;
-            let action = match word {
-                "mute" => Action::Mute { strip, on: true },
-                "unmute" => Action::Mute { strip, on: false },
-                _ => Action::ToggleMute(strip),
-            };
-            send(mixer, action)
+            send(mixer, Action::ToggleMute(strip))
         }
         Some("level") => {
             let (strip, to, amount) = match rest {
@@ -134,11 +154,15 @@ pub fn command(mixer: &mut Connection, args: &[String]) -> Result<Reply, String>
             let [on] = rest else { return Err(USAGE.to_owned()) };
             let on = on_off(on)?;
             mixer.arm(on);
+            crate::applog::event("mixer", if on { "automations on" } else { "automations off" });
             Ok(Reply::done(match on {
-                true => "Mixer automations are on: rules and macros may mute and unmute.",
+                true => {
+                    "Mixer automations are on, and stay on when SoftPresenter starts again: rules and macros may mute and unmute. The follow rule acts from the next change of camera."
+                }
                 false => "Mixer automations are off: rules and macros send nothing to the mixer.",
             }))
         }
+        Some("follow") => follow(mixer, rest),
         Some("name") => {
             let Some((strip, name)) = rest.split_first() else { return Err(USAGE.to_owned()) };
             let strip = strip_of(mixer, strip)?;
@@ -160,9 +184,105 @@ pub fn command(mixer: &mut Connection, args: &[String]) -> Result<Reply, String>
     }
 }
 
-/// A strip by its key (`ch1`) or by the name it was given.
+/// The follow rule's rows for cameras, read and set: `mixer follow`, `mixer follow 1 unmute 1
+/// mute 2 3`, `mixer follow 1 off`, `mixer follow clear`. Setting an input's row replaces the one
+/// it had. Only channels can be named, so a row can't touch Main LR, an output or a group.
+fn follow(mixer: &mut Connection, words: &[String]) -> Result<Reply, String> {
+    let usage = || FOLLOW_USAGE.to_owned();
+    let Some((first, rest)) = words.split_first() else { return Ok(follow_rows(mixer)) };
+    if first.eq_ignore_ascii_case("clear") && rest.is_empty() {
+        mixer.settings.follow.retain(|row| !matches!(row.when, When::Program { .. }));
+        mixer.save();
+        return Ok(follow_rows(mixer));
+    }
+    let input = first.parse::<u16>().map_err(|_| usage())?;
+    let of_input = |row: &Row| row.when == When::Program { input };
+    if let [off] = rest
+        && off.eq_ignore_ascii_case("off")
+    {
+        mixer.settings.follow.retain(|row| !of_input(row));
+        mixer.save();
+        return Ok(follow_rows(mixer));
+    }
+    let (mut open, mut close): (Vec<Channel>, Vec<Channel>) = (Vec::new(), Vec::new());
+    let mut into: Option<bool> = None;
+    for word in rest {
+        match word.to_lowercase().as_str() {
+            "unmute" | "open" => into = Some(false),
+            "mute" | "close" => into = Some(true),
+            typed => {
+                let channel = Channel::new(strip_of(mixer, typed)?).ok_or_else(|| {
+                    format!("The follow rule only mutes and unmutes channels, never {typed}: use 1–16, st1, usb, bt or fx1–fx4.")
+                })?;
+                let list = match into.ok_or_else(usage)? {
+                    false => &mut open,
+                    true => &mut close,
+                };
+                if !list.contains(&channel) {
+                    list.push(channel);
+                }
+            }
+        }
+    }
+    if open.is_empty() && close.is_empty() {
+        return Err(usage());
+    }
+    if let Some(both) = open.iter().find(|channel| close.contains(channel)) {
+        return Err(format!("{} can't be both unmuted and muted by one camera.", both.strip().key()));
+    }
+    let row = Row::program(input, &open, &close);
+    match mixer.settings.follow.iter().position(of_input) {
+        Some(at) => {
+            mixer.settings.follow.retain(|row| !of_input(row));
+            mixer.settings.follow.insert(at.min(mixer.settings.follow.len()), row);
+        }
+        None => mixer.settings.follow.push(row),
+    }
+    mixer.save();
+    Ok(follow_rows(mixer))
+}
+
+/// The follow rule as it stands: each camera's row, and whether anything would be sent.
+fn follow_rows(mixer: &Connection) -> Reply {
+    let keys =
+        |channels: &[Channel]| channels.iter().map(|channel| channel.strip().key()).collect::<Vec<_>>().join(", ");
+    let mut lines = Vec::new();
+    for row in &mixer.settings.follow {
+        let When::Program { input } = row.when else { continue };
+        let mut does = Vec::new();
+        if !row.unmute.is_empty() {
+            does.push(format!("unmutes {}", keys(&row.unmute)));
+        }
+        if !row.mute.is_empty() {
+            does.push(format!("mutes {}", keys(&row.mute)));
+        }
+        lines.push(format!("  Input {input} on program {}.", does.join(" and ")));
+    }
+    let mut text = match lines.is_empty() {
+        true => "The follow rule has no cameras: sp mixer follow INPUT unmute CHANNEL… mute CHANNEL…".to_owned(),
+        false => format!("When the switcher's program changes:\n{}", lines.join("\n")),
+    };
+    text.push_str(match (mixer.armed, mixer.settings.allow.mutes) {
+        (true, true) => "\nMixer automations are on: the rule acts from the next change of camera.",
+        (true, false) => "\nNothing is sent: mutes aren't allowed (sp mixer allow mutes on).",
+        (false, _) => "\nNothing is sent: mixer automations are off (sp mixer automation on).",
+    });
+    Reply::with(
+        text,
+        serde_json::json!({
+            "follow": mixer.settings.follow,
+            "automations": mixer.armed,
+            "mutes_allowed": mixer.settings.allow.mutes,
+        }),
+    )
+}
+
+/// A strip by its key (`ch1`), by an input's number alone (`1` is `ch1`: what a paired device
+/// sends), or by the name it was given.
 fn strip_of(mixer: &Connection, word: &str) -> Result<Strip, String> {
+    let numbered = || word.trim().parse::<u8>().ok().filter(|n| (1..=99).contains(n)).map(Strip::Input);
     Strip::parse(word)
+        .or_else(numbered)
         .or_else(|| {
             mixer
                 .settings
@@ -173,7 +293,7 @@ fn strip_of(mixer: &Connection, word: &str) -> Result<Strip, String> {
         })
         .ok_or_else(|| {
             format!(
-                "No such channel: {word}. Use ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4 or dca1–dca4."
+                "No such channel: {word}. Use 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4 or dca1–dca4."
             )
         })
 }
@@ -215,22 +335,39 @@ fn shown(mixer: &Connection, strip: Strip) -> String {
 }
 
 /// `sp mixer`: how the connection stands, in one sentence that says who holds it, then each
-/// channel's mute and level as last read.
+/// strip's mute and level as last read. Its data is the `mixer` part pages and paired devices
+/// are sent ([`Connection::part`]), and beside it every strip read (`strips`, each level with the
+/// desk's own 14 bits for it), what is allowed, and the follow rule. Never the desk's address.
 fn status(mixer: &Connection) -> Reply {
+    if mixer.settings.address.is_empty() {
+        let mut data = mixer.part();
+        data["said"] = serde_json::json!("No mixer is set up.");
+        return Reply::with("No mixer is set up. sp mixer connect ADDRESS (its IP address on this network)", data);
+    }
     let mut text = format!("Mixer: {}", mixer.status.english());
-    if !mixer.settings.address.is_empty() && mixer.status != super::Status::Off {
+    if mixer.status != super::Status::Off {
         text.push_str(&format!(" ({})", mixer.where_to()));
     }
+    let mut strips = Vec::new();
     if mixer.holds() {
         let mut lines = Vec::new();
         for (strip, muted) in &mixer.state.mutes {
-            let level = mixer.state.level(Fader::of(*strip)).map(|db| value_words(super::Value::Level(db)));
-            lines.push(format!(
-                "  {:<6}{:<9}{}",
-                strip.key(),
-                if *muted { "muted" } else { "on" },
-                level.unwrap_or_default()
-            ));
+            let fader = Fader::of(*strip);
+            let level = mixer.state.level(fader);
+            let raw = mixer.state.level_raws.get(&fader).copied();
+            let level_words = match (level, raw) {
+                (Some(db), Some(raw)) => format!("{} (the desk's value {raw})", value_words(super::Value::Level(db))),
+                (Some(db), None) => value_words(super::Value::Level(db)),
+                (None, _) => String::new(),
+            };
+            lines.push(format!("  {:<6}{:<9}{level_words}", strip.key(), if *muted { "muted" } else { "on" }));
+            strips.push(serde_json::json!({
+                "strip": strip.key(),
+                "name": mixer.name(*strip),
+                "muted": muted,
+                "level_db": level.filter(|db| db.is_finite()),
+                "level_raw": raw,
+            }));
         }
         if !lines.is_empty() {
             text.push('\n');
@@ -242,12 +379,11 @@ fn status(mixer: &Connection) -> Reply {
             allowed_words(mixer)
         ));
     }
-    let mut data = mixer.values();
-    if let Some(object) = data.get_mut("mixer").and_then(|mixer| mixer.as_object_mut()) {
-        object.insert("address".to_owned(), serde_json::json!(mixer.settings.address));
-        object.insert("allow".to_owned(), serde_json::json!(mixer.settings.allow));
-        object.insert("said".to_owned(), serde_json::json!(mixer.status.english()));
-    }
+    let mut data = mixer.part();
+    data["said"] = serde_json::json!(mixer.status.english());
+    data["allow"] = serde_json::json!(mixer.settings.allow);
+    data["follow"] = serde_json::json!(mixer.settings.follow);
+    data["strips"] = serde_json::json!(strips);
     Reply::with(text, data)
 }
 

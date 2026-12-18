@@ -78,6 +78,9 @@ pub struct Desk {
     pub push: Vec<u8>,
     /// Drop the connection now.
     pub kick: bool,
+    /// Values it never answers a get for, as a real desk doesn't for some of its strips (the
+    /// second channel of a linked pair, it seems).
+    pub never_answers: Vec<(u8, u8)>,
 }
 
 /// The pretend desk, running on its own thread until dropped.
@@ -103,6 +106,7 @@ impl Fake {
             connections: 0,
             push: Vec::new(),
             kick: false,
+            never_answers: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -218,7 +222,7 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
                         reply.extend(nrpn(msb, lsb, coarse, fine));
                     }
                 }
-                Heard::Get { msb, lsb } if mode == Mode::Answer => {
+                Heard::Get { msb, lsb } if mode == Mode::Answer && !desk.never_answers.contains(&(msb, lsb)) => {
                     let (coarse, fine) = desk.values.get(&(msb, lsb)).copied().unwrap_or((0, 0));
                     reply.extend(nrpn(msb, lsb, coarse, fine));
                 }

@@ -21,8 +21,9 @@
 //! - **Never a real switcher in the tests:** they talk to a pretend one on this computer
 //!   (`fake`). A studio's switcher may be on air.
 //!
-//! Not wired into the app yet: `cli::command` is what `sp atem …` will call, and the action and
-//! trigger become a macro's step and a row of Keys and triggers when those are joined up.
+//! The app holds it in [`crate::gear`], which connects it as the app starts, carries out
+//! `sp atem …` ([`command`]) and tells pages what it is doing. The action and trigger become a
+//! macro's step and a row of Keys and triggers when those are joined up.
 
 mod action;
 mod checks;
@@ -44,6 +45,7 @@ use serde::{Deserialize, Serialize};
 
 pub use action::{Action, Switch, Switches};
 pub use checks::{FormatMatch, KeyerProblem, KeyerWanted, OnAir};
+pub use cli::command;
 pub use client::{Known, Log, Status};
 pub use state::{AtemState, Event};
 pub use triggers::Trigger;
@@ -71,6 +73,9 @@ pub(crate) const NEVER_SENT: [&[u8; 4]; 20] = [
 pub struct Config {
     /// The switcher's address; empty while none is set up, and then nothing is ever sent.
     pub address: String,
+    /// Connects to the address as the app starts. Off keeps the address and connects to nothing
+    /// (`atem off`), until it is turned on again.
+    pub connect: bool,
     /// The inputs our fill and key go into, the downstream keyer that shows them (from 0), and
     /// whether the fill is premultiplied.
     pub fill: u16,
@@ -83,7 +88,15 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Config {
-        Config { address: String::new(), fill: 7, key: 8, keyer: 0, premultiplied: true, allowed: Switches::default() }
+        Config {
+            address: String::new(),
+            connect: true,
+            fill: 7,
+            key: 8,
+            keyer: 0,
+            premultiplied: true,
+            allowed: Switches::default(),
+        }
     }
 }
 
@@ -158,9 +171,9 @@ impl Atem {
         &self.config
     }
 
-    /// Connects to the address kept, if there is one.
+    /// Connects to the address kept, if there is one and it wasn't switched off.
     pub fn start(&mut self) -> Result<(), String> {
-        if self.config.address.is_empty() || self.client.is_some() {
+        if self.config.address.is_empty() || !self.config.connect || self.client.is_some() {
             return Ok(());
         }
         let to = address(&self.config.address)?;
@@ -181,9 +194,23 @@ impl Atem {
     pub fn connect(&mut self, typed: &str) -> Result<SocketAddr, String> {
         let to = address(typed)?;
         self.config.address = to.to_string();
+        self.config.connect = true;
         save(self.path.as_deref(), &self.config)?;
         self.open(to)?;
         Ok(to)
+    }
+
+    /// The off switch: off says goodbye and connects to nothing, now and at the next start, with
+    /// the address kept; on connects to it again.
+    pub fn switch(&mut self, on: bool) -> Result<(), String> {
+        if !on {
+            self.client = None;
+        }
+        if self.config.connect != on {
+            self.config.connect = on;
+            save(self.path.as_deref(), &self.config)?;
+        }
+        if on { self.start() } else { Ok(()) }
     }
 
     /// Says goodbye and forgets the address, so nothing connects at the next start.
