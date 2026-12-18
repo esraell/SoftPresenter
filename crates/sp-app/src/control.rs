@@ -847,29 +847,13 @@ macro_rules! say_err {
 }
 
 pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
-    let first = args.iter().position(|word| !matches!(word.as_str(), "--json" | "--wait")).unwrap_or(0);
-    let literal_at = if args
-        .get(first..first + 2)
-        .is_some_and(|words| words[0].eq_ignore_ascii_case("value") && words[1].eq_ignore_ascii_case("set"))
-    {
-        first + 2
-    } else {
-        args.len()
-    };
-    let options = &args[..literal_at];
-    let json = options.iter().any(|a| a == "--json");
-    // `status --wait SECONDS` is the app's to carry out; after other commands `--wait` waits
-    // for the job it started. The name and reading of a value are literal words.
+    let json = args.iter().any(|a| a == "--json");
+    // `status --wait SECONDS` is the app's to carry out (wait for a change); after any other
+    // command, `--wait` waits here for the job it started.
     let status = args.first().is_some_and(|word| word.eq_ignore_ascii_case("status"));
-    let wait = !status && options.iter().any(|a| a == "--wait");
-    let args = with_full_paths(by_old_name(
-        args.into_iter()
-            .enumerate()
-            .filter_map(|(at, arg)| {
-                (at >= literal_at || (arg != "--json" && (status || arg != "--wait"))).then_some(arg)
-            })
-            .collect(),
-    ));
+    let wait = !status && args.iter().any(|a| a == "--wait");
+    let args =
+        with_full_paths(by_old_name(args.into_iter().filter(|a| a != "--json" && (status || a != "--wait")).collect()));
     // `voxlive connect`: the key is read from the standard input (piped in, or pasted), never
     // taken as an argument, where it would stay in the shell's history and show in the list of
     // processes.

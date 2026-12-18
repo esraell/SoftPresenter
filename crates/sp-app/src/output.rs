@@ -1755,7 +1755,8 @@ impl TakenOff {
 /// count here either: a fault of theirs would otherwise be taken off for ever and never held.
 fn nothing_on(frame: &Frame, announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
     let Frame { slide, media, ndi_media, video, slide_video, ndi, voxlive, .. } = frame;
-    let Overlay { message, props, copyright, .. } = overlay;
+    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _, live_values: _, clock_12: _ } =
+        overlay;
     slide.is_none()
         && media.is_none()
         && ndi_media.is_none()
