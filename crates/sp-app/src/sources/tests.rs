@@ -129,6 +129,11 @@ fn run_here(config: SourceConfig, clock: Arc<TestClock>, limits: Limits) -> Rece
 /// An HTTP server on 127.0.0.1 that answers each connection in turn with the next of
 /// `answers`, then closes it; each request's head comes out of the receiver, lower case.
 fn serve(answers: Vec<Vec<u8>>) -> (u16, Receiver<String>) {
+    serve_slowly(answers, Duration::ZERO)
+}
+
+/// [`serve`], waiting `delay` after each request before answering it.
+fn serve_slowly(answers: Vec<Vec<u8>>, delay: Duration) -> (u16, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     let port = listener.local_addr().expect("its address").port();
     let (heads, from) = mpsc::channel();
@@ -142,6 +147,7 @@ fn serve(answers: Vec<Vec<u8>>) -> (u16, Receiver<String>) {
                 head.push(byte[0]);
             }
             let _ = heads.send(String::from_utf8_lossy(&head).to_lowercase());
+            std::thread::sleep(delay);
             let _ = stream.write_all(&answer);
             let _ = stream.flush();
         }
@@ -264,6 +270,19 @@ fn a_redirect_elsewhere_never_carries_the_sources_own_headers() {
     assert!(heads.recv_timeout(PATIENCE).expect("the first").contains("room-secret"));
     let moved = other_heads.recv_timeout(PATIENCE).expect("the second");
     assert!(moved.starts_with("get /moved") && !moved.contains("room-secret"), "{moved}");
+}
+
+#[test]
+fn a_fetch_and_its_redirects_together_end_by_one_timeout() {
+    // Each answer takes 0.6 s, well inside a 1.5 s timeout, but four of them don't fit in it.
+    let moved = http("302 Found", &[("Location", "/next")], b"");
+    let answers = vec![moved.clone(), moved.clone(), moved, http("200 OK", &[], b"7")];
+    let (port, _heads) = serve_slowly(answers, Duration::from_millis(600));
+    let config = SourceConfig::new("slow", Kind::Fetch, &format!("http://127.0.0.1:{port}/start"));
+    let limits = Limits { timeout: Duration::from_millis(1500), ..Limits::USUAL };
+    let started = Instant::now();
+    assert_eq!(super::fetch::once(&config, limits).err(), Some(Trouble::TimedOut));
+    assert!(started.elapsed() < Duration::from_millis(2300), "{:?}", started.elapsed());
 }
 
 #[test]

@@ -159,7 +159,14 @@ impl Url {
             // A name without a dot is a name on the local network.
             return host.parse::<std::net::Ipv6Addr>().map_or(true, |ip| local_ip(ip.into()));
         }
-        host.parse::<std::net::IpAddr>().is_ok_and(local_ip)
+        // No name on the internet ends in a number, so a host that does is an address. One the
+        // parser refuses (127.1, 0x7f.1, 017.0.0.1) may still be read as one by the system's
+        // resolver: counted as local, so nothing is sent there from outside.
+        let last = host.rsplit('.').next().unwrap_or_default();
+        if last.bytes().all(|byte| byte.is_ascii_digit()) || last.starts_with("0x") {
+            return host.parse::<std::net::IpAddr>().map_or(true, local_ip);
+        }
+        false
     }
 
     /// The address as lists and the status show it: anything in it that looks like a key (a
@@ -418,6 +425,9 @@ mod tests {
             "https://router/",
             "https://nas.local/",
             "https://169.254.169.254/",
+            "https://127.1/",
+            "https://0x7f.0.0.1/",
+            "https://017.0.0.1/",
         ] {
             assert!(url(local).is_local(), "{local}");
             assert!(!redirect_allowed(&public, &url(local)), "{local}");
