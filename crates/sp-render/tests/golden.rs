@@ -960,7 +960,7 @@ fn a_picture_object_sits_in_its_place_as_its_fit_says() {
     let draw = |file: &str, fit: ImageFit| {
         let mut object = Object::image(file.to_owned(), "Picture".to_owned(), 200, 100);
         object.frame = Some(place);
-        object.kind = ObjectKind::Image { file: file.to_owned(), file_name: None, fit };
+        object.kind = ObjectKind::image(file.to_owned(), None, fit);
         render_layers(None, Some(&Slide::new(vec![object])), w, h)
     };
     // The square's middle, a point near its top (above a fitted picture), and outside it.
@@ -979,6 +979,56 @@ fn a_picture_object_sits_in_its_place_as_its_fit_says() {
     let missing = draw("missing.png", ImageFit::Fit);
     let grey = pixel(&missing, w, near_top.0, near_top.1);
     assert!(grey[0] > 60 && grey[0].abs_diff(grey[2]) < 20, "{grey:?}");
+}
+
+/// A person's photo cut to a circle (the owner, 18 December: "maybe image of person circle"),
+/// on a see-through screen, as key and fill send it: the circle's middle is the picture,
+/// solid; its square's corners are clear, so the key cuts them out; and its edge is soft, part
+/// solid in the picture's own colour (straight, never darkened).
+#[test]
+fn a_picture_cut_to_a_circle_has_clear_corners_and_a_soft_edge_on_a_see_through_screen() {
+    use sp_model::{ImageMask, Rgba, SlideRect};
+    let (w, h) = (192, 108);
+    let file = "golden-circle-mask.png";
+    let red = [230, 30, 30];
+    sp_render::show_picture(file, flat(100, 100, red));
+    // A square of 540 slide units in the middle: 54 pixels across, from (69, 27) to (123, 81).
+    let mut object = Object::image(file.to_owned(), "Face".to_owned(), 100, 100);
+    object.frame = Some(SlideRect { x: 690.0, y: 270.0, w: 540.0, h: 540.0 });
+    object.kind = ObjectKind::image(file.to_owned(), None, sp_model::ImageFit::Fill);
+    object.kind.set_image_mask(ImageMask::Circle, None);
+    let slide = Slide::new(vec![object]);
+    let layers = sp_render::Layers {
+        slide: Some(&slide),
+        backdrop: Some(Rgba { r: 0, g: 0, b: 0, a: 0 }),
+        ..Default::default()
+    };
+    let scene = sp_render::build_layers(&mut Fonts::bundled_only(), &layers, &Theme::builtin(), w, h).scene;
+    let mut easel = Easel::new();
+    let (_, pixels) = easel.paint_see_through(&scene, w, h);
+    sp_render::forget_picture(file);
+    assert_eq!(pixel(&pixels, w, 96, 54), [red[0], red[1], red[2], 255], "the middle is the picture, solid");
+    for (x, y) in [(70, 28), (122, 28), (70, 80), (122, 80), (2, 2)] {
+        assert_eq!(pixel(&pixels, w, x, y)[3], 0, "({x}, {y}) is clear");
+    }
+    // Every pixel of the square: the ones on the circle's edge are part solid, in red.
+    let mut soft = 0;
+    for y in 27..81 {
+        for x in 69..123 {
+            let seen = pixel(&pixels, w, x, y);
+            let (dx, dy) = (f64::from(x) + 0.5 - 96.0, f64::from(y) + 0.5 - 54.0);
+            let from_middle = dx.hypot(dy);
+            if from_middle < 25.5 {
+                assert_eq!(seen[3], 255, "({x}, {y}) inside the circle is solid");
+            } else if from_middle > 28.5 {
+                assert_eq!(seen[3], 0, "({x}, {y}) outside the circle is clear");
+            } else if (64..255).contains(&seen[3]) {
+                soft += 1;
+                assert!(is_about(seen, red), "({x}, {y}) on the edge keeps the picture's colour: {seen:?}");
+            }
+        }
+    }
+    assert!(soft > 40, "the edge is soft all round: {soft} part-solid pixels");
 }
 
 #[test]
@@ -1014,7 +1064,7 @@ fn shared_box_planes_match_rows_in_two_painters() {
     let mut object = Object::image(file.to_owned(), "Video".to_owned(), width, height);
     object.frame = Some(sp_model::SlideRect { x: 400.0, y: 160.0, w: 700.0, h: 700.0 });
     object.opacity = 0.6;
-    object.kind = ObjectKind::Image { file: file.to_owned(), file_name: None, fit: sp_model::ImageFit::Fill };
+    object.kind = ObjectKind::image(file.to_owned(), None, sp_model::ImageFit::Fill);
     let slide = Slide::new(vec![object]);
     let (w, h) = (192, 108);
     let scene = || build_scene(&mut Fonts::bundled_only(), Some(&slide), &Theme::builtin(), w, h).scene;

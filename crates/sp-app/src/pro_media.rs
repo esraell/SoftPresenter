@@ -145,11 +145,11 @@ fn picture_box(found: &Found, frame: sp_model::SlideRect) -> Object {
         Path::new(&found.name).file_stem().map_or_else(|| found.name.clone(), |s| s.to_string_lossy().into_owned());
     Object {
         frame: Some(frame),
-        kind: ObjectKind::Image {
-            file: found.path.to_string_lossy().into_owned(),
-            file_name: Some(found.name.clone()).filter(|name| !name.is_empty()),
-            fit: found.fit,
-        },
+        kind: ObjectKind::image(
+            found.path.to_string_lossy().into_owned(),
+            Some(found.name.clone()).filter(|name| !name.is_empty()),
+            found.fit,
+        ),
         ..Object::image(String::new(), name, 16, 9)
     }
 }
