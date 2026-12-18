@@ -1,0 +1,2658 @@
+//! One row per command shape: every line of `control::HELP`, split where one line holds shapes
+//! that differ in what they do or who may send them.
+//!
+//! Each row says what the command is meant to be: what it does ([`Access`]), the widest
+//! principal it may ever be open to ([`Reach`]), whether it can be undone ([`Undo`]), how it
+//! finishes ([`Finishes`]) and what it may change ([`Part`]). Those were set from what each
+//! command does (its handler and its help), from the plan's rules (a file makes a shape
+//! computer-only; secrets, who can connect, other programs, code from the internet and new egress
+//! are never open to a page or an agent), and from the reasons the policy files give. They were
+//! not copied from the hand-kept lists, which the tests below compare with them.
+//!
+//! [`KNOWN_DRIFT`] names each place a hand-kept list disagrees with its row today, and why. The
+//! test fails when a new disagreement appears and when a listed one stops being true, so each fix
+//! takes its entry out, and the list shrinks to nothing once the lists are made from the table.
+//!
+//! Only `access`, `reach`, `touches` (its redraw), the `Secret` params and the words are
+//! compared with today's code. `params`, `undo`, `finishes` and `summary` were set by reading,
+//! and nothing checks them yet.
+
+use Access::{Configure, Edit, Live, Machine, Prepare, Read, Remove, Secret, Setup};
+use Area::{
+    Bible, Import, Macros, Media, Messages, Playlists, Props, Remote, Screens, Settings, Show, Slides, Songs, Stage,
+    Themes, Timers, Updates,
+};
+use Finishes::{Camera, Connection, Job, Output, Track};
+use Reach::{Admin, Computer, Everyone, NotButtons};
+use Undo::{Irreversible, Undoable};
+
+/// One command shape.
+#[derive(Clone, Copy, Debug)]
+pub struct Spec {
+    /// Stable, dotted, never translated: `slide.style`. A second shape of the same words gets a
+    /// name after a dash: `slide.web-off`.
+    pub id: &'static str,
+    /// The part of the window's inventory it belongs to.
+    pub area: Area,
+    /// The fixed words it starts with, as typed: `["slide", "style"]`.
+    pub words: &'static [&'static str],
+    /// What follows the words, in order.
+    pub params: &'static [Param],
+    /// What it does, for policy.
+    pub access: Access,
+    /// The widest principal it can ever be open to.
+    pub reach: Reach,
+    pub undo: Undo,
+    pub finishes: Finishes,
+    /// What it may change. Only [`Part::Redraw`] is filled in so far (from what the command
+    /// changes in the window); the others come as each is made from the table.
+    pub touches: &'static [Part],
+    /// One line for the help and for an assistant's description of it.
+    pub summary: Words,
+    /// Commands as the app receives them, first the most usual: names with spaces in quotes, and
+    /// a secret, which `sp` reads from its standard input, left out.
+    pub examples: &'static [&'static str],
+    /// The version it first shipped in.
+    pub since: &'static str,
+}
+
+/// Words to show, in English, with their key in the language tables.
+#[derive(Clone, Copy, Debug)]
+pub struct Words {
+    /// The key, under `cmd.` in the language tables: the row's id. The tables get these entries
+    /// when the help is made from the table.
+    pub key: &'static str,
+    pub en: &'static str,
+}
+
+/// What follows a command's words, typed.
+///
+/// A `key` that is one of the joining words (`to`, `in`, `from`, `at`, `as`, `with`, `after`,
+/// `group`, `on`) or starts with `--` is typed before its value: `in PLAYLIST`, `--to FILE`.
+#[derive(Clone, Copy, Debug)]
+pub enum Param {
+    /// One thing, by its id, its number in the list or its name (in part).
+    Name {
+        key: &'static str,
+        of: Kind,
+    },
+    Number {
+        key: &'static str,
+        min: f64,
+        max: f64,
+        unit: Unit,
+    },
+    Choice {
+        key: &'static str,
+        values: &'static [&'static str],
+    },
+    /// `key=value…`, each key typed the same way.
+    Settings {
+        keys: &'static [Key],
+    },
+    /// A file or folder on the computer: computer-only.
+    File {
+        key: &'static str,
+        exists: bool,
+    },
+    /// Read from the standard input by `sp`, never logged, never in an agent's reach.
+    Secret {
+        key: &'static str,
+    },
+    /// Free words, as many as `most`.
+    Words {
+        key: &'static str,
+        most: usize,
+    },
+    /// A fixed word: `--keep`, or `set` after a song's name.
+    Flag {
+        word: &'static str,
+    },
+    Optional(&'static Param),
+}
+
+/// One `key=value` a [`Param::Settings`] takes.
+#[derive(Clone, Copy, Debug)]
+pub struct Key {
+    pub key: &'static str,
+    pub value: Param,
+}
+
+/// What a [`Param::Name`] names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Song,
+    Library,
+    Playlist,
+    Item,
+    Slide,
+    Object,
+    Group,
+    Arrangement,
+    Theme,
+    Template,
+    Version,
+    Screen,
+    Display,
+    Layout,
+    Message,
+    Prop,
+    Timer,
+    Macro,
+    Step,
+    Media,
+    MediaPlaylist,
+    Track,
+    AudioPlaylist,
+    Bible,
+    Reference,
+    Notice,
+    Device,
+    Page,
+    Job,
+    Language,
+    MenuItem,
+    App,
+    CatalogSong,
+    Songbook,
+    VoxLiveScreen,
+    Command,
+    Token,
+    Rev,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    /// A place in a list, from 1.
+    Place,
+    Count,
+    Seconds,
+    Percent,
+    Pixels,
+    Port,
+}
+
+/// What a command does, for policy. This replaces the network roles' "keeps something", the
+/// assistants' kinds (`Reads`, `Prepares`, `Removes`, `Live`, `SetsUp`, one for one with `Read`,
+/// `Prepare`, `Remove`, `Live` and `Setup`) and the log's `only_reads`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Changes nothing kept, nothing shown and nothing playing.
+    Read,
+    /// Changes only what is on the screens, what plays, or what the operator's window shows;
+    /// nothing kept (the show-running switches, such as Continuous, among it).
+    Live,
+    /// Makes something new, or adds to a list: a song, a playlist or its items, a library, a
+    /// timer, a message.
+    Prepare,
+    /// Changes something kept: a song, a slide, a theme, a layout, a timer's settings.
+    Edit,
+    /// The screens: adds one, sets what it shows and where it sends it, or deletes it.
+    Setup,
+    /// Deletes something, or takes it out of a list.
+    Remove,
+    /// Changes a choice kept between runs: settings, the Bible page's, an integration's,
+    /// Remote Control's, AirPlay's.
+    Configure,
+    /// Takes a key, a password or a pairing code.
+    Secret,
+    /// The app and the computer themselves: the menu bar, the window, updates, other programs'
+    /// settings.
+    Machine,
+}
+
+/// The widest principal a shape can ever be open to, narrowest last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    /// Any page, a device paired to run the show (Buttons) too.
+    Everyone,
+    /// A page with Control (the password, or paired with editing), not Buttons.
+    NotButtons,
+    /// The computer, and later an Admin role and agents given Full control; no page today.
+    Admin,
+    /// The computer's own user only: never a page, never an agent.
+    Computer,
+}
+
+/// Whether a change can be taken back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undo {
+    /// The one history (`undo`) takes it back: a change to a song, or something deleted that
+    /// it keeps (an item, a playlist, a library, an audio playlist, a timer, a message, a prop,
+    /// a macro).
+    Undoable,
+    /// Nothing takes it back: a deletion confirmed with `--yes`, a key or sign-in forgotten,
+    /// the devices forgotten.
+    Irreversible,
+    /// Nothing to take back: it reads, changes only what is shown or playing, or is set back
+    /// the way it was set (a name, a setting).
+    Nothing,
+}
+
+/// When the command's outcome is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finishes {
+    /// In its reply.
+    Now,
+    /// A job carries on in the background (`job N`, `--wait`).
+    Job,
+    /// Once a track can be played or not.
+    Track,
+    /// Once a camera or other input opens.
+    Camera,
+    /// Once an output (a display, NDI, DeckLink) opens.
+    Output,
+    /// Once a service on the network answers.
+    Connection,
+}
+
+/// A part of the app's state a command may change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// What the operator's window shows: it is drawn again.
+    Redraw,
+    /// What the pages and the outputs are sent.
+    Publish,
+    /// What the screens are expected to show next.
+    Expect,
+    /// The events sent to whoever listens.
+    Events,
+    /// The revisions of what it changed.
+    Revs,
+}
+
+/// The parts of the window's inventory (`2026-12-18-full-control.md` §1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    Show,
+    Songs,
+    Playlists,
+    Slides,
+    Themes,
+    Props,
+    Messages,
+    Stage,
+    Screens,
+    Media,
+    Bible,
+    Timers,
+    Macros,
+    Values,
+    Settings,
+    Remote,
+    Import,
+    Updates,
+}
+
+impl Area {
+    /// Its section of the inventory.
+    pub const fn section(self) -> &'static str {
+        match self {
+            Area::Show => "1.3",
+            Area::Songs => "1.4",
+            Area::Playlists => "1.5",
+            Area::Slides => "1.6",
+            Area::Themes => "1.7",
+            Area::Props => "1.8",
+            Area::Messages => "1.9",
+            Area::Stage => "1.10",
+            Area::Screens => "1.11",
+            Area::Media => "1.12",
+            Area::Bible => "1.13",
+            Area::Timers => "1.14",
+            Area::Macros => "1.15",
+            Area::Values => "1.16",
+            Area::Settings => "1.17",
+            Area::Remote => "1.18",
+            Area::Import => "1.19",
+            Area::Updates => "1.20",
+        }
+    }
+}
+
+/// Every shape in this first table was in 0.9.0-dev.39, the version it was read from.
+const SINCE: &str = "0.9.0-dev.39";
+
+const REDRAW: &[Part] = &[Part::Redraw];
+
+/// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
+/// drawn again unless it only reads.
+const fn row(id: &'static str, area: Area, words: &'static [&'static str], access: Access, reach: Reach) -> Spec {
+    Spec {
+        id,
+        area,
+        words,
+        params: &[],
+        access,
+        reach,
+        undo: Undo::Nothing,
+        finishes: Finishes::Now,
+        touches: match access {
+            Access::Read => &[],
+            _ => REDRAW,
+        },
+        summary: Words { key: id, en: "" },
+        examples: &[],
+        since: SINCE,
+    }
+}
+
+impl Spec {
+    const fn params(self, params: &'static [Param]) -> Self {
+        Spec { params, ..self }
+    }
+
+    const fn undo(self, undo: Undo) -> Self {
+        Spec { undo, ..self }
+    }
+
+    const fn finishes(self, finishes: Finishes) -> Self {
+        Spec { finishes, ..self }
+    }
+
+    const fn touches(self, touches: &'static [Part]) -> Self {
+        Spec { touches, ..self }
+    }
+
+    const fn says(self, en: &'static str) -> Self {
+        Spec { summary: Words { key: self.id, en }, ..self }
+    }
+
+    const fn ex(self, examples: &'static [&'static str]) -> Self {
+        Spec { examples, ..self }
+    }
+}
+
+// The params the rows share.
+const SONG: Param = Param::Name { key: "song", of: Kind::Song };
+const SONGS: Param = Param::Words { key: "songs", most: usize::MAX };
+const TITLE: Param = Param::Words { key: "title", most: 1 };
+const NEW_NAME: Param = Param::Words { key: "to", most: 1 };
+const PLAYLIST: Param = Param::Name { key: "playlist", of: Kind::Playlist };
+const IN_PLAYLIST: Param = Param::Optional(&Param::Name { key: "in", of: Kind::Playlist });
+const TO_PLAYLIST: Param = Param::Optional(&Param::Name { key: "to", of: Kind::Playlist });
+const AT: Param = Param::Optional(&Param::Number { key: "at", min: 1.0, max: f64::MAX, unit: Unit::Place });
+const ITEM: Param = Param::Name { key: "item", of: Kind::Item };
+const ITEMS: Param = Param::Words { key: "items", most: usize::MAX };
+const ITEM_NUMBER: Param = Param::Number { key: "item", min: 1.0, max: f64::MAX, unit: Unit::Place };
+const PLACE: Param = Param::Number { key: "to", min: 1.0, max: f64::MAX, unit: Unit::Place };
+const SLIDE: Param = Param::Number { key: "slide", min: 1.0, max: f64::MAX, unit: Unit::Place };
+const OPT_SLIDE: Param = Param::Optional(&SLIDE);
+/// A slide's number, or `all`.
+const SLIDES: Param = Param::Name { key: "slide", of: Kind::Slide };
+const OBJECT: Param = Param::Name { key: "object", of: Kind::Object };
+const OPT_OBJECT: Param = Param::Optional(&OBJECT);
+const LIBRARY: Param = Param::Name { key: "library", of: Kind::Library };
+const THEME: Param = Param::Name { key: "theme", of: Kind::Theme };
+const TEMPLATE: Param = Param::Name { key: "template", of: Kind::Template };
+const VERSION: Param = Param::Name { key: "version", of: Kind::Version };
+const SCREEN: Param = Param::Name { key: "screen", of: Kind::Screen };
+const LAYOUT: Param = Param::Name { key: "layout", of: Kind::Layout };
+const MESSAGE: Param = Param::Name { key: "message", of: Kind::Message };
+const PROP: Param = Param::Name { key: "prop", of: Kind::Prop };
+const TIMER: Param = Param::Name { key: "timer", of: Kind::Timer };
+const MACRO: Param = Param::Name { key: "macro", of: Kind::Macro };
+const STEP: Param = Param::Words { key: "step", most: usize::MAX };
+const MEDIA: Param = Param::Name { key: "item", of: Kind::Media };
+const MEDIA_PLAYLIST: Param = Param::Name { key: "playlist", of: Kind::MediaPlaylist };
+const IN_MEDIA_PLAYLIST: Param = Param::Name { key: "in", of: Kind::MediaPlaylist };
+const AUDIO_PLAYLIST: Param = Param::Name { key: "playlist", of: Kind::AudioPlaylist };
+const REFERENCE: Param = Param::Name { key: "reference", of: Kind::Reference };
+const BIBLE: Param = Param::Name { key: "bible", of: Kind::Bible };
+const VOXLIVE_SCREEN: Param = Param::Name { key: "screen", of: Kind::VoxLiveScreen };
+const ON_OFF: Param = Param::Choice { key: "on", values: &["on", "off"] };
+const YES: Param = Param::Flag { word: "--yes" };
+const WAIT: Param = Param::Optional(&Param::Flag { word: "--wait" });
+const SECONDS: Param = Param::Number { key: "seconds", min: 0.0, max: f64::MAX, unit: Unit::Seconds };
+const WAIT_SECONDS: Param = Param::Number { key: "--wait", min: 0.0, max: 30.0, unit: Unit::Seconds };
+const PERCENT: Param = Param::Number { key: "volume", min: 0.0, max: 100.0, unit: Unit::Percent };
+const PORT: Param = Param::Number { key: "port", min: 1024.0, max: 65535.0, unit: Unit::Port };
+const TEXT: Param = Param::Words { key: "text", most: usize::MAX };
+const TRANSITION: Param = Param::Words { key: "transition", most: 2 };
+const ANY_SETTINGS: Param = Param::Settings { keys: &[] };
+const STYLE: Param = Param::Settings { keys: STYLE_KEYS };
+const FRAME: Param = Param::Settings { keys: FRAME_KEYS };
+const STYLE_AND_FRAME: Param = Param::Settings { keys: STYLE_AND_FRAME_KEYS };
+const OPTIONAL_FILE: Param = Param::Optional(&Param::File { key: "file", exists: true });
+
+const PIXELS: Param = Param::Number { key: "px", min: -100_000.0, max: 100_000.0, unit: Unit::Pixels };
+const ON_OFF_VALUE: Param = Param::Choice { key: "value", values: &["on", "off"] };
+const COLOUR: Param = Param::Words { key: "colour", most: 1 };
+const ANY_WORD: Param = Param::Words { key: "value", most: 1 };
+
+/// `slide style`'s keys (`slide_cli::STYLE_KEYS`).
+const STYLE_KEYS: &[Key] = &[
+    Key { key: "font", value: ANY_WORD },
+    Key { key: "size", value: Param::Number { key: "size", min: 1.0, max: 1000.0, unit: Unit::Pixels } },
+    Key { key: "weight", value: ANY_WORD },
+    Key { key: "italic", value: ON_OFF_VALUE },
+    Key { key: "underline", value: ON_OFF_VALUE },
+    Key { key: "strike", value: ON_OFF_VALUE },
+    Key { key: "shadow", value: ON_OFF_VALUE },
+    Key { key: "color", value: COLOUR },
+    Key { key: "outline", value: Param::Number { key: "outline", min: 0.0, max: 100.0, unit: Unit::Pixels } },
+    Key { key: "outline_color", value: COLOUR },
+    Key { key: "align", value: Param::Choice { key: "align", values: &["left", "center", "right", "justify"] } },
+    Key { key: "valign", value: Param::Choice { key: "valign", values: &["top", "middle", "bottom"] } },
+    Key {
+        key: "caps",
+        value: Param::Choice { key: "caps", values: &["none", "all_caps", "small_caps", "title_case", "start_case"] },
+    },
+    Key {
+        key: "scaling",
+        value: Param::Choice {
+            key: "scaling",
+            values: &["none", "text_down", "text_up", "text_up_or_down", "container_up_or_down"],
+        },
+    },
+    Key {
+        key: "line_transform",
+        value: Param::Choice {
+            key: "line_transform",
+            values: &["none", "remove_line_returns", "line_returns_as_slashes"],
+        },
+    },
+    Key { key: "line_height", value: Param::Number { key: "line_height", min: 0.1, max: 10.0, unit: Unit::Count } },
+    Key {
+        key: "letter_spacing",
+        value: Param::Number { key: "letter_spacing", min: -50.0, max: 200.0, unit: Unit::Pixels },
+    },
+    Key {
+        key: "paragraph_spacing",
+        value: Param::Number { key: "paragraph_spacing", min: 0.0, max: 500.0, unit: Unit::Pixels },
+    },
+    Key { key: "baseline", value: Param::Number { key: "baseline", min: -500.0, max: 500.0, unit: Unit::Pixels } },
+];
+
+const FRAME_KEYS: &[Key] = &[
+    Key { key: "x", value: PIXELS },
+    Key { key: "y", value: PIXELS },
+    Key { key: "w", value: PIXELS },
+    Key { key: "h", value: PIXELS },
+];
+
+/// A theme box takes both: its look and its place.
+const STYLE_AND_FRAME_KEYS: &[Key] = &[
+    Key { key: "font", value: ANY_WORD },
+    Key { key: "size", value: Param::Number { key: "size", min: 1.0, max: 1000.0, unit: Unit::Pixels } },
+    Key { key: "weight", value: ANY_WORD },
+    Key { key: "color", value: COLOUR },
+    Key { key: "align", value: Param::Choice { key: "align", values: &["left", "center", "right", "justify"] } },
+    Key { key: "x", value: PIXELS },
+    Key { key: "y", value: PIXELS },
+    Key { key: "w", value: PIXELS },
+    Key { key: "h", value: PIXELS },
+];
+
+/// `screen set`'s keys, as its help lists them.
+const SCREEN_KEYS: &[Key] = &[
+    Key { key: "name", value: ANY_WORD },
+    Key { key: "output", value: ANY_WORD },
+    Key { key: "mode", value: ANY_WORD },
+    Key { key: "keyer", value: Param::Choice { key: "keyer", values: &["off", "external", "internal"] } },
+    Key { key: "kind", value: Param::Choice { key: "kind", values: &["audience", "stage"] } },
+    Key { key: "layers", value: ANY_WORD },
+    Key { key: "color", value: COLOUR },
+    Key { key: "edges", value: ANY_WORD },
+    Key { key: "theme", value: ANY_WORD },
+    Key { key: "layout", value: ANY_WORD },
+    Key { key: "background", value: Param::Choice { key: "background", values: &["solid", "see-through"] } },
+    Key { key: "alpha", value: Param::Choice { key: "alpha", values: &["straight", "premultiplied"] } },
+    Key { key: "key", value: ANY_WORD },
+    Key { key: "sound", value: ON_OFF_VALUE },
+    Key { key: "voxlive", value: ON_OFF_VALUE },
+];
+
+/// `settings set`'s keys, as its help lists them.
+const SETTINGS_KEYS: &[Key] = &[
+    Key { key: "transition", value: ANY_WORD },
+    Key { key: "media_transition", value: ANY_WORD },
+    Key { key: "copyright", value: Param::Choice { key: "copyright", values: &["never", "first", "last", "every"] } },
+    Key { key: "ccli_licence", value: ANY_WORD },
+    Key { key: "start_audience", value: ON_OFF_VALUE },
+    Key { key: "continuous", value: ON_OFF_VALUE },
+    Key { key: "end_mark", value: ON_OFF_VALUE },
+    Key { key: "start_with", value: ANY_WORD },
+    Key { key: "view", value: Param::Choice { key: "view", values: &["grid", "words", "table"] } },
+    Key { key: "columns", value: Param::Number { key: "columns", min: 1.0, max: 12.0, unit: Unit::Count } },
+];
+
+const BIBLE_OPTIONS_KEYS: &[Key] = &[
+    Key { key: "verses", value: ON_OFF_VALUE },
+    Key { key: "break", value: ON_OFF_VALUE },
+    Key { key: "translation", value: ON_OFF_VALUE },
+    Key { key: "reference", value: Param::Choice { key: "reference", values: &["verse", "passage", "last", "none"] } },
+];
+
+const SONG_INFO_KEYS: &[Key] = &[
+    Key { key: "artist", value: ANY_WORD },
+    Key { key: "author", value: ANY_WORD },
+    Key { key: "publisher", value: ANY_WORD },
+    Key { key: "year", value: ANY_WORD },
+    Key { key: "ccli", value: ANY_WORD },
+];
+
+const MEDIA_SET_KEYS: &[Key] = &[
+    Key { key: "scaling", value: Param::Choice { key: "scaling", values: &["fit", "fill", "stretch"] } },
+    Key { key: "loop", value: ON_OFF_VALUE },
+];
+
+const MESSAGE_KEYS: &[Key] = &[
+    Key { key: "text", value: ANY_WORD },
+    Key { key: "leaves", value: ANY_WORD },
+    Key { key: "name", value: ANY_WORD },
+];
+
+/// Every command shape, in the order of `control::HELP`.
+pub const CATALOG: &[Spec] = &[
+    // What is going on.
+    row("status", Show, &["status"], Read, Everyone)
+        .says("What is on screen, what is next, and what is playing.")
+        .ex(&["status"]),
+    // A page is sent each change as it happens, and a wait holds a place on the app's main thread.
+    row("status.wait", Show, &["status"], Read, Admin)
+        .params(&[WAIT_SECONDS, Param::Optional(&Param::Name { key: "--since", of: Kind::Token })])
+        .says("The same, once something changes, or when the seconds are up.")
+        .ex(&["status --wait 5", "status --wait 5 --since 0123456789abcdef"]),
+    row("songs", Songs, &["songs"], Read, Everyone).says("Every song in the library.").ex(&["songs"]),
+    row("slides", Slides, &["slides"], Read, Everyone)
+        .params(&[SONG])
+        .says("A song's slides.")
+        .ex(&["slides \"Amazing Grace\"", "slides 3"]),
+    row("playlists", Playlists, &["playlists"], Read, Everyone).says("The playlists.").ex(&["playlists"]),
+    row("playlist", Playlists, &["playlist"], Read, Everyone)
+        .params(&[Param::Optional(&PLAYLIST)])
+        .says("A playlist's items: the one in front, or the one named.")
+        .ex(&["playlist", "playlist 2", "playlist Sunday"]),
+    row("media", Media, &["media"], Read, Everyone).says("The pictures and videos of the media bin.").ex(&["media"]),
+    row("themes", Themes, &["themes"], Read, Everyone).says("The themes.").ex(&["themes"]),
+    row("screens", Screens, &["screens"], Read, Everyone).says("Each screen and what it is doing.").ex(&["screens"]),
+    row("timers", Timers, &["timers"], Read, Everyone).says("The timers.").ex(&["timers"]),
+    row("messages", Messages, &["messages"], Read, Everyone).says("The messages.").ex(&["messages"]),
+    row("props", Props, &["props"], Read, Everyone).says("The props.").ex(&["props"]),
+    row("macros", Macros, &["macros"], Read, Everyone).says("The macros.").ex(&["macros"]),
+    row("audio", Media, &["audio"], Read, Everyone).says("What the audio player is playing.").ex(&["audio"]),
+    row("menu", Settings, &["menu"], Read, Everyone).says("The menu bar's items.").ex(&["menu"]),
+    row("slides.item", Slides, &["slides", "item"], Read, Everyone)
+        .params(&[ITEM_NUMBER, IN_PLAYLIST])
+        .says("The slides of a playlist's item: a song, or a saved Bible passage.")
+        .ex(&["slides item 2", "slides item 2 in Sunday"]),
+    row("slides.full", Slides, &["slides"], Read, Everyone)
+        .params(&[SONG, Param::Flag { word: "--full" }])
+        .says("Every slide of a song with its objects and looks, in one go.")
+        .ex(&["slides \"Amazing Grace\" --full"]),
+    // Running the show.
+    row("next", Show, &["next"], Live, Everyone).says("The next slide on screen.").ex(&["next"]),
+    row("previous", Show, &["previous"], Live, Everyone).says("The slide before on screen.").ex(&["previous"]),
+    row("first", Show, &["first"], Live, Everyone).says("The open item's first slide on screen.").ex(&["first"]),
+    row("last", Show, &["last"], Live, Everyone).says("The open item's last slide on screen.").ex(&["last"]),
+    row("next.aim", Show, &["next"], Live, Everyone)
+        .params(&[
+            Param::Name { key: "--aim", of: Kind::Item },
+            Param::Optional(&Param::Name { key: "--rev", of: Kind::Rev }),
+        ])
+        .says("Next, as if that item of the playlist in front were the open one.")
+        .ex(&["next --aim 2", "next --aim 2 --rev 0123456789abcdef"]),
+    row("previous.aim", Show, &["previous"], Live, Everyone)
+        .params(&[
+            Param::Name { key: "--aim", of: Kind::Item },
+            Param::Optional(&Param::Name { key: "--rev", of: Kind::Rev }),
+        ])
+        .says("Previous, as if that item of the playlist in front were the open one.")
+        .ex(&["previous --aim 2"]),
+    row("go.aim", Show, &["go"], Live, Everyone)
+        .params(&[
+            Param::Name { key: "--aim", of: Kind::Item },
+            OPT_SLIDE,
+            Param::Optional(&Param::Name { key: "--rev", of: Kind::Rev }),
+        ])
+        .says("A slide of that item of the playlist in front on screen, leaving the window's open item alone.")
+        .ex(&["go --aim 2", "go --aim 2 3"]),
+    row("group", Show, &["group"], Live, Everyone)
+        .params(&[
+            Param::Name { key: "group", of: Kind::Group },
+            Param::Optional(&Param::Name { key: "in", of: Kind::Song }),
+        ])
+        .says("A group's first slide on screen.")
+        .ex(&["group C", "group Chorus in \"Amazing Grace\""]),
+    row("hotkey", Show, &["hotkey"], Live, Everyone)
+        .params(&[Param::Words { key: "key", most: 1 }])
+        .says("The slide with that hot key on screen.")
+        .ex(&["hotkey A"]),
+    row("playlist.go", Show, &["playlist", "go"], Live, Everyone)
+        .params(&[ITEM, OPT_SLIDE, IN_PLAYLIST])
+        .says("Open a playlist's item as a click does, and a slide of it on screen.")
+        .ex(&["playlist go 2", "playlist go 2 3 in Sunday"]),
+    row("continuous", Show, &["continuous"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("After a song's last slide, go on to the playlist's next item, or not.")
+        .ex(&["continuous on"]),
+    row("video.status", Media, &["video", "status"], Read, Everyone)
+        .says("The video playing: where it is, how long it is, its sound.")
+        .ex(&["video status"]),
+    row("video.play", Media, &["video", "play"], Live, Everyone).says("Play the video.").ex(&["video play"]),
+    row("video.pause", Media, &["video", "pause"], Live, Everyone).says("Pause the video.").ex(&["video pause"]),
+    row("video.restart", Media, &["video", "restart"], Live, Everyone)
+        .says("Play the video from its start.")
+        .ex(&["video restart"]),
+    row("video.seek", Media, &["video", "seek"], Live, Everyone)
+        .params(&[SECONDS])
+        .says("Go to a time in the video.")
+        .ex(&["video seek 30"]),
+    // Kept with the item, as `video end` is.
+    row("video.loop", Media, &["video", "loop"], Edit, NotButtons)
+        .params(&[ON_OFF])
+        .says("Loop the video, or not.")
+        .ex(&["video loop on"]),
+    row("video.mute", Media, &["video", "mute"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("Mute the video's sound, or not.")
+        .ex(&["video mute on"]),
+    row("video.end", Media, &["video", "end"], Edit, NotButtons)
+        .params(&[Param::Choice { key: "end", values: &["stop", "clear", "loop", "next"] }])
+        .says("What the video does at its end.")
+        .ex(&["video end next"]),
+    row("video.starts-at", Media, &["video", "starts-at"], Edit, NotButtons)
+        .params(&[Param::Words { key: "at", most: 1 }])
+        .says("Where the video starts: here, a time, or its own start.")
+        .ex(&["video starts-at 5"]),
+    row("video.ends-at", Media, &["video", "ends-at"], Edit, NotButtons)
+        .params(&[Param::Words { key: "at", most: 1 }])
+        .says("Where the video ends: here, a time, or its own end.")
+        .ex(&["video ends-at here"]),
+    row("media.next", Media, &["media", "next"], Live, Everyone)
+        .says("The next picture or video behind the words.")
+        .ex(&["media next"]),
+    row("media.previous", Media, &["media", "previous"], Live, Everyone)
+        .says("The picture or video before behind the words.")
+        .ex(&["media previous"]),
+    row("media.set", Media, &["media", "set"], Edit, NotButtons)
+        .params(&[MEDIA, Param::Settings { keys: MEDIA_SET_KEYS }])
+        .says("How a picture or video fills the screen, and whether it loops.")
+        .ex(&["media set 2 scaling=fill loop=on"]),
+    row("stage.message", Stage, &["stage", "message"], Live, Everyone)
+        .params(&[TEXT])
+        .says("Words for the stage screens only.")
+        .ex(&["stage message \"Two minutes\""]),
+    row("stage.message-clear", Stage, &["stage", "message", "clear"], Live, Everyone)
+        .says("Take the stage screens' words off.")
+        .ex(&["stage message clear"]),
+    row("stage.layouts", Stage, &["stage", "layouts"], Read, Everyone)
+        .says("The stage layouts.")
+        .ex(&["stage layouts"]),
+    row("stage.layout", Stage, &["stage", "layout"], Live, Everyone)
+        .params(&[SCREEN, LAYOUT])
+        .says("Which layout a stage screen shows.")
+        .ex(&["stage layout Stage Lyrics"]),
+    row("stage.objects", Stage, &["stage", "objects"], Read, Everyone)
+        .params(&[LAYOUT])
+        .says("A stage layout's objects, what each shows and where.")
+        .ex(&["stage objects Lyrics"]),
+    row("stage.picture", Stage, &["stage", "picture"], Edit, NotButtons)
+        .params(&[LAYOUT, Param::Words { key: "shows", most: 1 }])
+        .says("A picture of what an audience screen shows, live, on a stage layout.")
+        .ex(&["stage picture Lyrics main"]),
+    row("stage.frame", Stage, &["stage", "frame"], Edit, NotButtons)
+        .params(&[LAYOUT, OBJECT, FRAME])
+        .says("Where one of a stage layout's objects sits.")
+        .ex(&["stage frame Lyrics 1 x=0 y=0 w=960 h=540"]),
+    row("test", Screens, &["test"], Live, Everyone)
+        .params(&[Param::Choice { key: "pattern", values: &["bars", "grid", "white", "off"] }])
+        .says("A test pattern on the audience screens, or none.")
+        .ex(&["test bars", "test off"]),
+    row("go", Show, &["go"], Live, Everyone)
+        .params(&[SONG, OPT_SLIDE])
+        .says("Put a song's slide on screen.")
+        .ex(&["go \"Amazing Grace\"", "go \"Amazing Grace\" 2"]),
+    row("select", Show, &["select"], Live, Everyone)
+        .params(&[SONG])
+        .says("Show a song's slides in the window without putting anything on screen.")
+        .ex(&["select \"Amazing Grace\""]),
+    row("clear", Show, &["clear"], Live, Everyone)
+        .params(&[Param::Optional(&Param::Choice {
+            key: "layer",
+            values: &["all", "slide", "media", "props", "messages", "audio", "announcements"],
+        })])
+        .says("Take everything off the screens, or one layer.")
+        .ex(&["clear", "clear all", "clear slide"]),
+    row("audience", Show, &["audience"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("Switch the audience screens on or off.")
+        .ex(&["audience on"]),
+    row("stage", Show, &["stage"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("Switch the stage screens on or off.")
+        .ex(&["stage on"]),
+    row("identify", Screens, &["identify"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("Show each screen's name on it, or stop.")
+        .ex(&["identify on"]),
+    row("view", Show, &["view"], Live, Everyone)
+        .params(&[Param::Choice { key: "view", values: &["service", "bible", "edit", "themes"] }])
+        .says("Which view the operator's window shows.")
+        .ex(&["view service", "view themes"]),
+    // Layers and controls.
+    row("media.show", Media, &["media", "show"], Live, Everyone)
+        .params(&[MEDIA])
+        .finishes(Camera)
+        .says("A picture or video of the media bin behind the words.")
+        .ex(&["media show 2", "media show Sunrise"]),
+    row("media.add", Media, &["media", "add"], Prepare, Computer)
+        .params(&[Param::File { key: "files", exists: true }])
+        .says("Add pictures and videos to the media bin.")
+        .ex(&["media add sunrise.jpg"]),
+    // Adds the backgrounds that come with the app: no file is named, but a page may not.
+    row("media.samples", Media, &["media", "samples"], Prepare, Admin)
+        .says("Add the sample backgrounds to the media bin.")
+        .ex(&["media samples"]),
+    row("media.delete", Media, &["media", "delete"], Remove, NotButtons)
+        .params(&[MEDIA, YES])
+        .undo(Irreversible)
+        .says("Delete a picture or video from the media bin.")
+        .ex(&["media delete 2 --yes"]),
+    row("media.move", Media, &["media", "move"], Edit, NotButtons)
+        .params(&[MEDIA, Param::Choice { key: "move", values: &["earlier", "later"] }])
+        .says("Move a picture or video earlier or later in the media bin.")
+        .ex(&["media move 2 earlier"]),
+    row("media.move-to", Media, &["media", "move"], Edit, NotButtons)
+        .params(&[MEDIA, PLACE])
+        .says("Move a picture or video to a place in the media bin.")
+        .ex(&["media move 2 to 1"]),
+    row("backdrop", Media, &["backdrop"], Read, Everyone)
+        .says("The picture the screens show where they would be black.")
+        .ex(&["backdrop"]),
+    row("backdrop.set", Media, &["backdrop", "set"], Configure, Computer)
+        .params(&[
+            Param::File { key: "picture", exists: true },
+            Param::Optional(&Param::Choice { key: "fit", values: &["--fit", "--fill"] }),
+            Param::Optional(&Param::Choice { key: "keep", values: &["--keep", "--no-keep"] }),
+        ])
+        .says("The backdrop: a picture file or a media bin item.")
+        .ex(&["backdrop set sunrise.jpg --fill"]),
+    row("backdrop.clear", Media, &["backdrop", "clear"], Configure, Admin)
+        .says("Take the backdrop off.")
+        .ex(&["backdrop clear"]),
+    row("media-playlist.play", Media, &["media-playlist", "play"], Live, Everyone)
+        .params(&[MEDIA_PLAYLIST])
+        .says("Play a media playlist behind the words.")
+        .ex(&["media-playlist play Loop"]),
+    row("media-playlist.stop", Media, &["media-playlist", "stop"], Live, Everyone)
+        .says("Stop the media playlist playing.")
+        .ex(&["media-playlist stop"]),
+    row("message.show", Messages, &["message", "show"], Live, Everyone)
+        .params(&[MESSAGE])
+        .says("Show a message.")
+        .ex(&["message show Welcome"]),
+    row("message.hide", Messages, &["message", "hide"], Live, Everyone)
+        .says("Take the messages off.")
+        .ex(&["message hide"]),
+    row("prop.show", Props, &["prop", "show"], Live, Everyone)
+        .params(&[PROP])
+        .says("Show a prop.")
+        .ex(&["prop show Logo"]),
+    row("prop.hide", Props, &["prop", "hide"], Live, Everyone)
+        .params(&[PROP])
+        .says("Take a prop off.")
+        .ex(&["prop hide Logo"]),
+    row("timer.start", Timers, &["timer", "start"], Live, Everyone)
+        .params(&[TIMER])
+        .says("Start a timer.")
+        .ex(&["timer start Countdown"]),
+    row("timer.stop", Timers, &["timer", "stop"], Live, Everyone)
+        .params(&[TIMER])
+        .says("Stop a timer.")
+        .ex(&["timer stop Countdown"]),
+    row("timer.reset", Timers, &["timer", "reset"], Live, Everyone)
+        .params(&[TIMER])
+        .says("Set a timer back to its start.")
+        .ex(&["timer reset Countdown"]),
+    row("timer.new", Timers, &["timer", "new"], Prepare, NotButtons)
+        .params(&[TIMER, Param::Words { key: "counts", most: 3 }])
+        .says("A new timer: a countdown, to a time of day, or counting up.")
+        .ex(&["timer new Countdown countdown 5:00", "timer new Service to 10:30", "timer new Elapsed up"]),
+    row("timer.set", Timers, &["timer", "set"], Edit, NotButtons)
+        .params(&[TIMER, Param::Words { key: "settings", most: 3 }])
+        .says("A timer's kind and time, whether it runs over, or its name.")
+        .ex(&["timer set Countdown countdown 10:00", "timer set Countdown overrun on"]),
+    row("timer.rename", Timers, &["timer", "rename"], Edit, NotButtons)
+        .params(&[TIMER, NEW_NAME])
+        .says("Rename a timer.")
+        .ex(&["timer rename Countdown to Walk-in"]),
+    row("timer.delete", Timers, &["timer", "delete"], Remove, NotButtons)
+        .params(&[TIMER])
+        .undo(Undoable)
+        .says("Delete a timer.")
+        .ex(&["timer delete Countdown"]),
+    row("message.new", Messages, &["message", "new"], Prepare, NotButtons)
+        .params(&[MESSAGE, Param::Optional(&TEXT)])
+        .says("A new message.")
+        .ex(&["message new Welcome \"Welcome, friends\""]),
+    row("message.set", Messages, &["message", "set"], Edit, NotButtons)
+        .params(&[MESSAGE, Param::Settings { keys: MESSAGE_KEYS }])
+        .says("A message's words, how long it stays, or its name.")
+        .ex(&["message set Welcome text=Hello leaves=10"]),
+    row("message.delete", Messages, &["message", "delete"], Remove, NotButtons)
+        .params(&[MESSAGE])
+        .undo(Undoable)
+        .says("Delete a message.")
+        .ex(&["message delete Welcome"]),
+    // Keeps the words, as the message Quick message.
+    row("message.show-text", Messages, &["message", "show"], Live, NotButtons)
+        .params(&[Param::Flag { word: "--text" }, TEXT])
+        .says("Show words once, as Quick message.")
+        .ex(&["message show --text \"Parking lot full\""]),
+    row("prop.new", Props, &["prop", "new"], Prepare, NotButtons)
+        .params(&[PROP])
+        .says("A new prop.")
+        .ex(&["prop new Logo"]),
+    row("prop.new-picture", Props, &["prop", "new"], Prepare, Computer)
+        .params(&[PROP, Param::File { key: "picture", exists: true }])
+        .says("A new prop showing a picture file.")
+        .ex(&["prop new Logo logo.png"]),
+    row("prop.delete", Props, &["prop", "delete"], Remove, NotButtons)
+        .params(&[PROP])
+        .undo(Undoable)
+        .says("Delete a prop.")
+        .ex(&["prop delete Logo"]),
+    row("macro.new", Macros, &["macro", "new"], Prepare, NotButtons)
+        .params(&[MACRO])
+        .says("A new macro.")
+        .ex(&["macro new Start"]),
+    row("macro.add", Macros, &["macro", "add"], Edit, NotButtons)
+        .params(&[MACRO, STEP])
+        .says("Add steps to a macro.")
+        .ex(&["macro add Start clear all then show message Welcome"]),
+    row("macro.remove", Macros, &["macro", "remove"], Edit, NotButtons)
+        .params(&[MACRO, Param::Number { key: "step", min: 1.0, max: f64::MAX, unit: Unit::Place }])
+        .says("Take a step out of a macro.")
+        .ex(&["macro remove Start 2"]),
+    row("macro.delete", Macros, &["macro", "delete"], Remove, NotButtons)
+        .params(&[MACRO])
+        .undo(Undoable)
+        .says("Delete a macro.")
+        .ex(&["macro delete Start"]),
+    row("macro.step", Macros, &["macro", "step"], Edit, NotButtons)
+        .params(&[MACRO, Param::Number { key: "step", min: 1.0, max: f64::MAX, unit: Unit::Place }, STEP])
+        .says("A macro's step does something else, at the same point.")
+        .ex(&["macro step Start 1 clear slide"]),
+    row("macro.move", Macros, &["macro", "move"], Edit, NotButtons)
+        .params(&[MACRO, Param::Number { key: "step", min: 1.0, max: f64::MAX, unit: Unit::Place }, PLACE])
+        .says("Move a macro's step to another place.")
+        .ex(&["macro move Start 2 to 1"]),
+    row("macro.startup", Macros, &["macro", "startup"], Configure, NotButtons)
+        .params(&[MACRO, ON_OFF])
+        .says("Run a macro when SoftPresenter opens, or not.")
+        .ex(&["macro startup Start on"]),
+    row("macro.run", Macros, &["macro", "run"], Live, Everyone)
+        .params(&[MACRO])
+        .says("Run a macro.")
+        .ex(&["macro run Start"]),
+    row("announce", Show, &["announce"], Live, Everyone)
+        .params(&[SONG])
+        .says("Play a song on the Announcements layer.")
+        .ex(&["announce Notices"]),
+    row("announce.media", Show, &["announce", "media"], Live, Everyone)
+        .params(&[MEDIA])
+        .says("Play a picture or video on the Announcements layer.")
+        .ex(&["announce media 2"]),
+    row("announce.media-playlist", Show, &["announce", "media-playlist"], Live, Everyone)
+        .params(&[MEDIA_PLAYLIST])
+        .says("Play a media playlist on the Announcements layer.")
+        .ex(&["announce media-playlist Loop"]),
+    row("announce.stop", Show, &["announce", "stop"], Live, Everyone)
+        .says("Stop what plays on the Announcements layer.")
+        .ex(&["announce stop"]),
+    row("audio.play", Media, &["audio", "play"], Live, Everyone)
+        .params(&[Param::Name { key: "track", of: Kind::Track }])
+        .finishes(Track)
+        .says("Play a track.")
+        .ex(&["audio play Prelude"]),
+    row("audio.pause", Media, &["audio", "pause"], Live, Everyone).says("Pause the track.").ex(&["audio pause"]),
+    row("audio.stop", Media, &["audio", "stop"], Live, Everyone).says("Stop the track.").ex(&["audio stop"]),
+    row("audio.volume", Media, &["audio", "volume"], Live, Everyone)
+        .params(&[PERCENT])
+        .says("The audio player's volume.")
+        .ex(&["audio volume 80"]),
+    row("audio.mute", Media, &["audio", "mute"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("Mute the audio player, or not.")
+        .ex(&["audio mute on"]),
+    row("audio.next", Media, &["audio", "next"], Live, Everyone)
+        .finishes(Track)
+        .says("The next track.")
+        .ex(&["audio next"]),
+    row("audio.previous", Media, &["audio", "previous"], Live, Everyone)
+        .finishes(Track)
+        .says("The track before.")
+        .ex(&["audio previous"]),
+    // How the tracks follow on is remembered, but flipped during a service as Continuous is.
+    row("audio.shuffle", Media, &["audio", "shuffle"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("Play the tracks in any order, or in order.")
+        .ex(&["audio shuffle on"]),
+    row("audio.through", Media, &["audio", "through"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("Play on through the playlist, or stop after each track.")
+        .ex(&["audio through on"]),
+    row("audio.crossfade", Media, &["audio", "crossfade"], Live, Everyone)
+        .params(&[SECONDS])
+        .says("How long one track fades into the next.")
+        .ex(&["audio crossfade 3"]),
+    row("audio.loop", Media, &["audio", "loop"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("After the last track, the first again, or not.")
+        .ex(&["audio loop on"]),
+    row("audio.seek", Media, &["audio", "seek"], Live, Everyone)
+        .params(&[Param::Words { key: "time", most: 1 }])
+        .says("Go to a time in the track, or 15 seconds on or back.")
+        .ex(&["audio seek 1:23", "audio seek +15"]),
+    row("audio.add", Media, &["audio", "add"], Prepare, Computer)
+        .params(&[Param::File { key: "files", exists: true }, TO_PLAYLIST])
+        .says("Add tracks to the audio player.")
+        .ex(&["audio add prelude.mp3", "audio add prelude.mp3 to Walk-in"]),
+    row("audio.playlists", Media, &["audio", "playlists"], Read, Everyone)
+        .says("The audio playlists.")
+        .ex(&["audio playlists"]),
+    row("audio.playlist.new", Media, &["audio", "playlist", "new"], Prepare, NotButtons)
+        .params(&[AUDIO_PLAYLIST])
+        .says("A new audio playlist.")
+        .ex(&["audio playlist new Walk-in"]),
+    row("audio.playlist.delete", Media, &["audio", "playlist", "delete"], Remove, NotButtons)
+        .params(&[AUDIO_PLAYLIST])
+        .undo(Undoable)
+        .says("Delete an audio playlist.")
+        .ex(&["audio playlist delete Walk-in"]),
+    row("media-playlist.new", Media, &["media-playlist", "new"], Prepare, NotButtons)
+        .params(&[MEDIA_PLAYLIST])
+        .says("A new media playlist.")
+        .ex(&["media-playlist new Loop"]),
+    row("media-playlist.add", Media, &["media-playlist", "add"], Edit, NotButtons)
+        .params(&[ITEMS, Param::Name { key: "to", of: Kind::MediaPlaylist }])
+        .says("Add pictures and videos to a media playlist.")
+        .ex(&["media-playlist add 2 3 to Loop"]),
+    row("media-playlist.remove", Media, &["media-playlist", "remove"], Remove, NotButtons)
+        .params(&[ITEMS, Param::Name { key: "from", of: Kind::MediaPlaylist }])
+        .says("Take pictures and videos out of a media playlist.")
+        .ex(&["media-playlist remove 2 from Loop"]),
+    row("media-playlist.items", Media, &["media-playlist", "items"], Read, Everyone)
+        .params(&[MEDIA_PLAYLIST])
+        .says("What is in a media playlist, what is off, and how long each is shown.")
+        .ex(&["media-playlist items Loop"]),
+    row("media-playlist.off", Media, &["media-playlist", "off"], Edit, NotButtons)
+        .params(&[ITEMS, IN_MEDIA_PLAYLIST])
+        .says("Switch items of a media playlist off: it passes over them.")
+        .ex(&["media-playlist off 2 in Loop"]),
+    row("media-playlist.on", Media, &["media-playlist", "on"], Edit, NotButtons)
+        .params(&[ITEMS, IN_MEDIA_PLAYLIST])
+        .says("Switch items of a media playlist on again.")
+        .ex(&["media-playlist on 2 in Loop"]),
+    row("media-playlist.seconds", Media, &["media-playlist", "seconds"], Edit, NotButtons)
+        .params(&[MEDIA_PLAYLIST, Param::Words { key: "seconds", most: 1 }])
+        .says("How long a media playlist shows each picture.")
+        .ex(&["media-playlist seconds Loop 10"]),
+    row("media-playlist.item-seconds", Media, &["media-playlist", "item-seconds"], Edit, NotButtons)
+        .params(&[ITEMS, IN_MEDIA_PLAYLIST, Param::Words { key: "seconds", most: 1 }])
+        .says("A picture's or video's own time in a media playlist.")
+        .ex(&["media-playlist item-seconds 2 in Loop 5"]),
+    row("media-playlist.follow", Media, &["media-playlist", "follow"], Configure, Computer)
+        .params(&[MEDIA_PLAYLIST, Param::File { key: "folder", exists: true }])
+        .says("A media playlist follows a folder: what is put in it plays.")
+        .ex(&["media-playlist follow Loop announcements"]),
+    row("media-playlist.follow-off", Media, &["media-playlist", "follow"], Configure, NotButtons)
+        .params(&[MEDIA_PLAYLIST, Param::Flag { word: "off" }])
+        .says("A media playlist stops following its folder.")
+        .ex(&["media-playlist follow Loop off"]),
+    row("media-playlist.delete", Media, &["media-playlist", "delete"], Remove, NotButtons)
+        .params(&[MEDIA_PLAYLIST, YES])
+        .undo(Irreversible)
+        .says("Delete a media playlist.")
+        .ex(&["media-playlist delete Loop --yes"]),
+    // VoxLive.
+    row("voxlive", Settings, &["voxlive"], Read, Everyone)
+        .says("Whether VoxLive is connected, and how many screens it has.")
+        .ex(&["voxlive"]),
+    row("voxlive.screens", Show, &["voxlive", "screens"], Read, Everyone)
+        .says("The church's VoxLive screens.")
+        .ex(&["voxlive screens"]),
+    row("voxlive.connect", Settings, &["voxlive", "connect"], Secret, Computer)
+        .params(&[Param::Secret { key: "key" }])
+        .finishes(Connection)
+        .says("Connect VoxLive with an API key read from the standard input.")
+        .ex(&["voxlive connect"]),
+    row("voxlive.show", Show, &["voxlive", "show"], Live, Everyone)
+        .params(&[VOXLIVE_SCREEN])
+        .says("A VoxLive screen's captions on screen, in place of a verse.")
+        .ex(&["voxlive show 1"]),
+    row("voxlive.look", Settings, &["voxlive", "look"], Read, Everyone)
+        .params(&[VOXLIVE_SCREEN])
+        .says("A VoxLive screen's look.")
+        .ex(&["voxlive look 1"]),
+    row("voxlive.look-set", Settings, &["voxlive", "look"], Configure, NotButtons)
+        .params(&[VOXLIVE_SCREEN, ANY_SETTINGS])
+        .finishes(Connection)
+        .says("Save settings of a VoxLive screen's look to VoxLive.")
+        .ex(&["voxlive look 1 size=48"]),
+    // Asks VoxLive again for the screens and their looks, which replace a look changed here.
+    row("voxlive.refresh", Settings, &["voxlive", "refresh"], Live, Everyone)
+        .finishes(Connection)
+        .says("Find the VoxLive screens again.")
+        .ex(&["voxlive refresh"]),
+    row("voxlive.disconnect", Settings, &["voxlive", "disconnect"], Configure, Admin)
+        .params(&[YES])
+        .undo(Irreversible)
+        .says("Forget VoxLive's key on this computer.")
+        .ex(&["voxlive disconnect --yes"]),
+    // Canva Sync.
+    row("canva", Settings, &["canva"], Read, Everyone)
+        .says("Canva Sync: signed in or not, the presentation, a sync under way, the last video made.")
+        .ex(&["canva", "canva status"]),
+    row("canva.sync", Settings, &["canva", "sync"], Prepare, NotButtons)
+        .params(&[WAIT])
+        .finishes(Job)
+        .says("Fetch a fresh announcements video from Canva now.")
+        .ex(&["canva sync"]),
+    row("canva.connect", Settings, &["canva", "connect"], Secret, Computer)
+        .params(&[Param::Secret { key: "client" }])
+        .finishes(Connection)
+        .says("Sign in to Canva with the integration's client ID and secret, read from the standard input.")
+        .ex(&["canva connect"]),
+    // Reads the old sync script's sign-in from this computer.
+    row("canva.import", Settings, &["canva", "import"], Secret, Computer)
+        .says("Take over the old sync script's sign-in on this computer.")
+        .ex(&["canva import"]),
+    row("canva.presentation", Settings, &["canva", "presentation"], Configure, Admin)
+        .params(&[Param::Words { key: "link", most: 1 }])
+        .finishes(Connection)
+        .says("The Canva presentation to make the announcements video from.")
+        .ex(&["canva presentation https://www.canva.com/design/EXAMPLE/view"]),
+    row("canva.pages", Settings, &["canva", "pages"], Read, Everyone)
+        .says("The presentation's pages.")
+        .ex(&["canva pages"]),
+    row("canva.divider", Settings, &["canva", "divider"], Configure, NotButtons)
+        .params(&[Param::Number { key: "page", min: 1.0, max: f64::MAX, unit: Unit::Place }])
+        .says("The divider page: the pages above it go in the video.")
+        .ex(&["canva divider 4"]),
+    row("canva.disconnect", Settings, &["canva", "disconnect"], Configure, Admin)
+        .params(&[YES])
+        .undo(Irreversible)
+        .says("Forget the Canva sign-in on this computer.")
+        .ex(&["canva disconnect --yes"]),
+    // TimelyChurch.
+    row("timelychurch", Settings, &["timelychurch"], Read, Everyone)
+        .says("Whether TimelyChurch is connected, to which church, and when it last checked.")
+        .ex(&["timelychurch"]),
+    row("timelychurch.connect", Settings, &["timelychurch", "connect"], Secret, Computer)
+        .params(&[Param::Secret { key: "code" }])
+        .finishes(Connection)
+        .says("Connect TimelyChurch with a pairing code read from the standard input.")
+        .ex(&["timelychurch connect"]),
+    row("timelychurch.check", Settings, &["timelychurch", "check"], Prepare, Admin)
+        .finishes(Connection)
+        .says("Check TimelyChurch for changes now.")
+        .ex(&["timelychurch check"]),
+    row("timelychurch.services", Settings, &["timelychurch", "services"], Read, Everyone)
+        .says("The playlists made from TimelyChurch's services.")
+        .ex(&["timelychurch services"]),
+    row("timelychurch.newer", Settings, &["timelychurch", "newer"], Read, Everyone)
+        .says("What TimelyChurch has newer, waiting.")
+        .ex(&["timelychurch newer"]),
+    row("timelychurch.use-newer", Settings, &["timelychurch", "use-newer"], Edit, NotButtons)
+        .params(&[Param::Words { key: "song", most: 1 }])
+        .says("Take TimelyChurch's newer version of a song or playlist.")
+        .ex(&["timelychurch use-newer \"Amazing Grace\""]),
+    row("timelychurch.keep-mine", Settings, &["timelychurch", "keep-mine"], Edit, NotButtons)
+        .params(&[SONG])
+        .says("Keep your version of a song, not TimelyChurch's newer one.")
+        .ex(&["timelychurch keep-mine \"Amazing Grace\""]),
+    row("timelychurch.disconnect", Settings, &["timelychurch", "disconnect"], Configure, Admin)
+        .params(&[YES])
+        .undo(Irreversible)
+        .says("Forget the TimelyChurch connection on this computer.")
+        .ex(&["timelychurch disconnect --yes"]),
+    // The Bible.
+    row("bible", Bible, &["bible"], Live, Everyone)
+        .params(&[REFERENCE, Param::Optional(&Param::Flag { word: "--show" })])
+        .says("Look a passage up on the Bible page, and put its first verse on screen with --show.")
+        .ex(&["bible \"John 3:16\"", "bible \"John 3:16\" --show"]),
+    row("bible.add", Bible, &["bible"], Prepare, NotButtons)
+        .params(&[REFERENCE, Param::Flag { word: "--add" }, TO_PLAYLIST])
+        .says("Look a passage up and put it in a playlist, as Add to does.")
+        .ex(&["bible \"John 3:16\" --add", "bible \"John 3:16\" --add to Sunday"]),
+    row("bible.text", Bible, &["bible", "text"], Read, Everyone)
+        .params(&[REFERENCE])
+        .says("A passage's verses in the page's translations, leaving the page as it is.")
+        .ex(&["bible text \"John 3:16\""]),
+    row("bible.search", Bible, &["bible", "search"], Read, Everyone)
+        .params(&[TEXT])
+        .says("Verses with those words, in the first translation.")
+        .ex(&["bible search \"living water\""]),
+    row("bible.rows", Bible, &["bible", "rows"], Read, Everyone)
+        .says("The translations the Bible page shows, first to last.")
+        .ex(&["bible rows"]),
+    row("bible.rows-set", Bible, &["bible", "rows"], Configure, NotButtons)
+        .params(&[Param::Words { key: "bibles", most: usize::MAX }])
+        .says("The translations the Bible page shows.")
+        .ex(&["bible rows ASV WEB"]),
+    row("bible.options", Bible, &["bible", "options"], Read, Everyone)
+        .says("The Bible page's options.")
+        .ex(&["bible options"]),
+    row("bible.options-set", Bible, &["bible", "options"], Configure, NotButtons)
+        .params(&[Param::Settings { keys: BIBLE_OPTIONS_KEYS }])
+        .says("The Bible page's options: verse numbers, breaks, translation names, the reference.")
+        .ex(&["bible options verses=on reference=passage"]),
+    row("bible.history", Bible, &["bible", "history"], Read, Everyone)
+        .says("The passages looked up.")
+        .ex(&["bible history"]),
+    row("bible.view", Bible, &["bible", "view"], Read, Everyone)
+        .says("Whether the Bible page shows the chapter as a page or the slides.")
+        .ex(&["bible view"]),
+    row("bible.view-set", Bible, &["bible", "view"], Configure, NotButtons)
+        .params(&[Param::Choice { key: "view", values: &["page", "slides"] }])
+        .says("Show the chapter as a page to read, or the passage's slides.")
+        .ex(&["bible view page"]),
+    row("bible.books", Bible, &["bible", "books"], Read, Everyone)
+        .says("Whether the Bible page offers the books as a keypad or as lists.")
+        .ex(&["bible books"]),
+    row("bible.books-set", Bible, &["bible", "books"], Configure, NotButtons)
+        .params(&[Param::Choice { key: "books", values: &["keypad", "lists"] }])
+        .says("Offer the books as a keypad, or as lists.")
+        .ex(&["bible books lists"]),
+    row("bible.language", Bible, &["bible", "language"], Read, Everyone)
+        .says("The language the operator reads the Bible page in.")
+        .ex(&["bible language"]),
+    row("bible.language-set", Bible, &["bible", "language"], Configure, NotButtons)
+        .params(&[Param::Choice { key: "language", values: &["auto", "en", "ru", "uk", "de", "es"] }])
+        .says("The language the operator reads the Bible page in (never the slides).")
+        .ex(&["bible language en"]),
+    row("bibles", Bible, &["bibles"], Read, Everyone)
+        .says("The Bibles installed, and those offered to download.")
+        .ex(&["bibles"]),
+    row("bible.install", Bible, &["bible", "install"], Prepare, NotButtons)
+        .params(&[BIBLE])
+        .finishes(Job)
+        .says("Download and install a Bible SoftPresenter offers.")
+        .ex(&["bible install ASV"]),
+    row("bible.install-file", Bible, &["bible", "install"], Prepare, Computer)
+        .params(&[Param::File { key: "file", exists: true }])
+        .says("Install a Bible from a file.")
+        .ex(&["bible install web.spb"]),
+    row("bible.remove", Bible, &["bible", "remove"], Remove, NotButtons)
+        .params(&[BIBLE, YES])
+        .undo(Irreversible)
+        .says("Remove a Bible.")
+        .ex(&["bible remove ASV --yes"]),
+    // Songs, libraries and playlists.
+    row("song.new", Songs, &["song", "new"], Prepare, NotButtons)
+        .params(&[TITLE])
+        .says("A new presentation.")
+        .ex(&["song new \"Morning Song\""]),
+    row("song.new-file", Songs, &["song", "new"], Prepare, Computer)
+        .params(&[TITLE, Param::File { key: "file", exists: true }])
+        .says("A new presentation, its words from a song text file.")
+        .ex(&["song new \"Morning Song\" morning.txt"]),
+    row("song.new-words", Songs, &["song", "new"], Prepare, NotButtons)
+        .params(&[TITLE, Param::Flag { word: "--words" }, Param::Words { key: "words", most: 1 }])
+        .says("A new presentation, its words given as song text.")
+        .ex(&["song new \"Morning Song\" --words \"Wake up, wake up\""]),
+    row("song.new-blank", Songs, &["song", "new"], Prepare, NotButtons)
+        .params(&[TITLE, Param::Flag { word: "--blank" }])
+        .says("A new presentation of one blank slide.")
+        .ex(&["song new \"Morning Song\" --blank"]),
+    row("song.import", Import, &["song", "import"], Prepare, Computer)
+        .params(&[Param::File { key: "files", exists: true }, Param::Optional(&Param::Flag { word: "--as-written" })])
+        .says("Import songs from files, or folders as libraries.")
+        .ex(&["song import hymns.txt", "song import hymns"]),
+    row("songs.report", Import, &["songs", "report"], Read, Everyone)
+        .params(&[
+            Param::Optional(&Param::Words { key: "--from", most: 1 }),
+            Param::Optional(&Param::Words { key: "--to", most: 1 }),
+            Param::Optional(&Param::Flag { word: "--csv" }),
+        ])
+        .says("Song use totals for inclusive dates.")
+        .ex(&["songs report", "songs report --from 2026-11-01 --to 2026-11-30 --csv"]),
+    // A job the window shows (Settings › Song files).
+    row("songs.find", Import, &["songs", "find"], Read, Computer)
+        .params(&[Param::Optional(&Param::File { key: "--in", exists: true })])
+        .finishes(Job)
+        .touches(REDRAW)
+        .says("Look for songbooks, libraries and song files on this computer; nothing comes in.")
+        .ex(&["songs find", "songs find --in hymns"]),
+    row("songs.find-import", Import, &["songs", "find"], Prepare, Computer)
+        .params(&[Param::Words { key: "--import", most: usize::MAX }])
+        .finishes(Job)
+        .says("Bring in the new songs of those found, each into a library of its name.")
+        .ex(&["songs find --import 1 2"]),
+    row("libraries", Songs, &["libraries"], Read, Everyone)
+        .says("The libraries, with how many songs each has.")
+        .ex(&["libraries"]),
+    row("library", Songs, &["library"], Read, Everyone)
+        .params(&[LIBRARY])
+        .says("A library's songs.")
+        .ex(&["library 2", "library Hymns"]),
+    row("library.open", Songs, &["library", "open"], Live, Everyone)
+        .params(&[LIBRARY])
+        .says("Show a library's songs in the window, or all songs.")
+        .ex(&["library open Hymns", "library open all"]),
+    row("song.delete", Songs, &["song", "delete"], Remove, NotButtons)
+        .params(&[SONG, YES])
+        .undo(Irreversible)
+        .says("Delete a song.")
+        .ex(&["song delete \"Morning Song\" --yes"]),
+    row("playlist.open", Playlists, &["playlist", "open"], Live, Everyone)
+        .params(&[PLAYLIST])
+        .says("Show a playlist in the window.")
+        .ex(&["playlist open Sunday"]),
+    row("playlist.add", Playlists, &["playlist", "add"], Prepare, NotButtons)
+        .params(&[SONG, TO_PLAYLIST])
+        .says("Add a song to a playlist.")
+        .ex(&["playlist add \"Amazing Grace\"", "playlist add \"Amazing Grace\" to Sunday"]),
+    row("playlist.new", Playlists, &["playlist", "new"], Prepare, NotButtons)
+        .params(&[TITLE])
+        .says("A new playlist.")
+        .ex(&["playlist new Sunday"]),
+    row("playlist.rename", Playlists, &["playlist", "rename"], Edit, NotButtons)
+        .params(&[PLAYLIST, NEW_NAME])
+        .says("Rename a playlist.")
+        .ex(&["playlist rename Sunday to Easter"]),
+    row("playlist.delete", Playlists, &["playlist", "delete"], Remove, NotButtons)
+        .params(&[PLAYLIST])
+        .undo(Undoable)
+        .says("Delete a playlist.")
+        .ex(&["playlist delete Sunday"]),
+    row("playlist.remove", Playlists, &["playlist", "remove"], Remove, NotButtons)
+        .params(&[ITEM, Param::Optional(&Param::Name { key: "from", of: Kind::Playlist })])
+        .undo(Undoable)
+        .says("Take an item out of a playlist.")
+        .ex(&["playlist remove 2", "playlist remove 2 from Sunday"]),
+    row("playlist.move", Playlists, &["playlist", "move"], Edit, NotButtons)
+        .params(&[ITEM, PLACE, IN_PLAYLIST])
+        .says("Move an item of a playlist to another place.")
+        .ex(&["playlist move 2 to 1", "playlist move 2 to 1 in Sunday"]),
+    row("playlist.move-in-list", Playlists, &["playlist", "move"], Edit, NotButtons)
+        .params(&[PLAYLIST, Param::Words { key: "place", most: 1 }])
+        .says("Move a playlist up or down the list of playlists.")
+        .ex(&["playlist move Sunday up", "playlist move 2 1"]),
+    row("playlist.header", Playlists, &["playlist", "header"], Prepare, NotButtons)
+        .params(&[TEXT, AT, IN_PLAYLIST])
+        .says("A header in a playlist.")
+        .ex(&["playlist header Worship", "playlist header Worship in Sunday"]),
+    row("playlist.media", Playlists, &["playlist", "media"], Prepare, NotButtons)
+        .params(&[MEDIA, AT, IN_PLAYLIST])
+        .says("A picture or video from the media bin in a playlist.")
+        .ex(&["playlist media 2", "playlist media 2 in Sunday"]),
+    row("playlist.media-playlist", Playlists, &["playlist", "media-playlist"], Prepare, NotButtons)
+        .params(&[MEDIA_PLAYLIST, AT, IN_PLAYLIST])
+        .says("A media playlist in a playlist, to play round.")
+        .ex(&["playlist media-playlist Loop in Sunday"]),
+    row("playlist.placeholder", Playlists, &["playlist", "placeholder"], Prepare, NotButtons)
+        .params(&[TITLE, AT, IN_PLAYLIST])
+        .says("A place kept in a playlist for something to come.")
+        .ex(&["playlist placeholder Sermon in Sunday"]),
+    row("playlist.passage", Playlists, &["playlist", "passage"], Prepare, NotButtons)
+        .params(&[REFERENCE, AT, IN_PLAYLIST])
+        .says("A Bible passage in a playlist, leaving the Bible page as it is.")
+        .ex(&["playlist passage \"John 3:16\" in Sunday"]),
+    row("playlist.fill", Playlists, &["playlist", "fill"], Edit, NotButtons)
+        .params(&[
+            Param::Name { key: "placeholder", of: Kind::Item },
+            Param::Words { key: "with", most: 2 },
+            IN_PLAYLIST,
+        ])
+        .says("Fill a playlist's placeholder with a song or a media item.")
+        .ex(&["playlist fill Sermon with \"Amazing Grace\"", "playlist fill Sermon with media 2"]),
+    row("library.new", Songs, &["library", "new"], Prepare, NotButtons)
+        .params(&[TITLE])
+        .says("A new library.")
+        .ex(&["library new Hymns"]),
+    row("library.rename", Songs, &["library", "rename"], Edit, NotButtons)
+        .params(&[LIBRARY, NEW_NAME])
+        .says("Rename a library.")
+        .ex(&["library rename Hymns to Classics"]),
+    row("library.delete", Songs, &["library", "delete"], Remove, NotButtons)
+        .params(&[LIBRARY])
+        .undo(Undoable)
+        .says("Delete a library; its songs stay.")
+        .ex(&["library delete Hymns"]),
+    row("playlist.list", Playlists, &["playlist", "list"], Read, Everyone)
+        .says("The playlists, as the window lists them.")
+        .ex(&["playlist list"]),
+    row("library.list", Songs, &["library", "list"], Read, Everyone)
+        .says("The libraries, as the window lists them.")
+        .ex(&["library list"]),
+    row("library.move", Songs, &["library", "move"], Edit, NotButtons)
+        .params(&[LIBRARY, Param::Words { key: "place", most: 1 }])
+        .says("Move a library up or down the list of libraries.")
+        .ex(&["library move Hymns up"]),
+    row("library.add", Songs, &["library", "add"], Prepare, NotButtons)
+        .params(&[SONGS, Param::Name { key: "to", of: Kind::Library }])
+        .says("Add songs to a library.")
+        .ex(&["library add \"Amazing Grace\" to Hymns"]),
+    row("library.remove", Songs, &["library", "remove"], Remove, NotButtons)
+        .params(&[SONGS, Param::Name { key: "from", of: Kind::Library }])
+        .says("Take songs out of a library.")
+        .ex(&["library remove \"Amazing Grace\" from Hymns"]),
+    // Rewrites every song's file and can read the folder they came from: at the computer, even
+    // to look.
+    row("library.tidy", Songs, &["library", "tidy"], Read, Computer)
+        .params(&[
+            Param::Optional(&Param::Flag { word: "--keep-numbers" }),
+            Param::Optional(&Param::File { key: "--titles-from", exists: true }),
+        ])
+        .says("List the changes that would put songs' titles and words right.")
+        .ex(&["library tidy"]),
+    row("library.tidy-apply", Songs, &["library", "tidy"], Edit, Computer)
+        .params(&[
+            Param::Flag { word: "--apply" },
+            Param::Optional(&Param::Flag { word: "--keep-numbers" }),
+            Param::Optional(&Param::File { key: "--titles-from", exists: true }),
+        ])
+        .says("Put songs' titles and words right, keeping a copy of each file.")
+        .ex(&["library tidy --apply"]),
+    row("song.rename", Songs, &["song", "rename"], Edit, NotButtons)
+        .params(&[SONG, NEW_NAME])
+        .undo(Undoable)
+        .says("Rename a song.")
+        .ex(&["song rename \"Morning Song\" to \"Evening Song\""]),
+    row("song.duplicate", Songs, &["song", "duplicate"], Prepare, NotButtons)
+        .params(&[SONG, Param::Optional(&Param::Words { key: "as", most: 1 })])
+        .says("Make a copy of a song.")
+        .ex(&["song duplicate \"Amazing Grace\"", "song duplicate \"Amazing Grace\" as \"Grace (short)\""]),
+    row("song.theme", Songs, &["song", "theme"], Edit, NotButtons)
+        .params(&[SONG, THEME])
+        .undo(Undoable)
+        .says("The theme a song shows in, or the main one.")
+        .ex(&["song theme \"Amazing Grace\" Classic", "song theme \"Amazing Grace\" main"]),
+    row("song.transition", Songs, &["song", "transition"], Edit, NotButtons)
+        .params(&[SONG, TRANSITION])
+        .undo(Undoable)
+        .says("How a song's slides change, or none.")
+        .ex(&["song transition \"Amazing Grace\" fade 1", "song transition \"Amazing Grace\" none"]),
+    row("song.info", Songs, &["song", "info"], Read, Everyone)
+        .params(&[SONG])
+        .says("A song's details: artist, author, publisher, year, CCLI number.")
+        .ex(&["song info \"Amazing Grace\""]),
+    row("song.info-set", Songs, &["song", "info"], Edit, NotButtons)
+        .params(&[SONG, Param::Settings { keys: SONG_INFO_KEYS }])
+        .undo(Undoable)
+        .says("Set a song's details.")
+        .ex(&["song info \"Amazing Grace\" author=Newton year=1779"]),
+    row("search", Songs, &["search"], Read, Everyone)
+        .params(&[TEXT])
+        .says("Songs with those words in their title or slides.")
+        .ex(&["search grace"]),
+    row("song.arrangements", Songs, &["song", "arrangements"], Read, Everyone)
+        .params(&[SONG])
+        .says("A song's arrangements.")
+        .ex(&["song arrangements \"Amazing Grace\""]),
+    row("song.arrangement.use", Songs, &["song", "arrangement"], Edit, NotButtons)
+        .params(&[SONG, Param::Flag { word: "use" }, Param::Name { key: "arrangement", of: Kind::Arrangement }])
+        .undo(Undoable)
+        .says("The arrangement a song is sung in, or none.")
+        .ex(&["song arrangement \"Amazing Grace\" use Short"]),
+    row("song.arrangement.set", Songs, &["song", "arrangement"], Edit, NotButtons)
+        .params(&[
+            SONG,
+            Param::Flag { word: "set" },
+            Param::Name { key: "arrangement", of: Kind::Arrangement },
+            Param::Words { key: "groups", most: usize::MAX },
+        ])
+        .undo(Undoable)
+        .says("Make or change an arrangement: its groups, in order.")
+        .ex(&["song arrangement \"Amazing Grace\" set Short V1 C V2 C"]),
+    row("song.arrangement.delete", Songs, &["song", "arrangement"], Remove, NotButtons)
+        .params(&[SONG, Param::Flag { word: "delete" }, Param::Name { key: "arrangement", of: Kind::Arrangement }])
+        .undo(Undoable)
+        .says("Delete an arrangement.")
+        .ex(&["song arrangement \"Amazing Grace\" delete Short"]),
+    row("song.arrangement.chorus-after", Songs, &["song", "arrangement"], Edit, NotButtons)
+        .params(&[SONG, Param::Flag { word: "chorus-after" }])
+        .undo(Undoable)
+        .says("Sing the chorus after each verse.")
+        .ex(&["song arrangement \"Amazing Grace\" chorus-after"]),
+    // The song catalog.
+    row("catalog", Songs, &["catalog"], Read, Everyone)
+        .says("The catalog's languages downloaded: songs, sizes, when fetched and checked.")
+        .ex(&["catalog"]),
+    row("catalog.search", Songs, &["catalog", "search"], Read, Everyone)
+        .params(&[TEXT, Param::Optional(&Param::Number { key: "--limit", min: 1.0, max: f64::MAX, unit: Unit::Count })])
+        .says("Songs of the catalog with those words in their title or first lines.")
+        .ex(&["catalog search grace", "catalog search grace --limit 5"]),
+    row("catalog.list", Songs, &["catalog", "list"], Read, Everyone)
+        .params(&[
+            Param::Name { key: "language", of: Kind::Language },
+            Param::Optional(&Param::Words { key: "from", most: 2 }),
+        ])
+        .says("A language's songs in title order.")
+        .ex(&["catalog list en", "catalog list en 100 20"]),
+    row("catalog.add", Songs, &["catalog", "add"], Prepare, NotButtons)
+        .params(&[
+            Param::Name { key: "key", of: Kind::CatalogSong },
+            Param::Optional(&Param::Name { key: "--second", of: Kind::Language }),
+        ])
+        .says("Put a catalog song in the library.")
+        .ex(&["catalog add abc123", "catalog add abc123 --second ru"]),
+    row("catalog.newer", Songs, &["catalog", "newer"], Read, Everyone)
+        .says("Songs of the library with a newer version waiting, or dropped.")
+        .ex(&["catalog newer"]),
+    row("catalog.use-newer", Songs, &["catalog", "use-newer"], Edit, NotButtons)
+        .params(&[SONG])
+        .undo(Undoable)
+        .says("Take a song's newer version from the catalog.")
+        .ex(&["catalog use-newer \"Amazing Grace\""]),
+    row("catalog.keep-mine", Songs, &["catalog", "keep-mine"], Edit, NotButtons)
+        .params(&[SONG])
+        .says("Keep your version of a song, and not be offered the newer one again.")
+        .ex(&["catalog keep-mine \"Amazing Grace\""]),
+    row("catalog.download", Settings, &["catalog", "download"], Prepare, Admin)
+        .params(&[Param::Name { key: "language", of: Kind::Language }])
+        .finishes(Job)
+        .says("Download a language of the catalog.")
+        .ex(&["catalog download en"]),
+    row("catalog.check", Settings, &["catalog", "check"], Prepare, Admin)
+        .finishes(Job)
+        .says("Ask the catalog's source now whether the languages here changed.")
+        .ex(&["catalog check"]),
+    row("catalog.remove", Settings, &["catalog", "remove"], Remove, Admin)
+        .params(&[Param::Name { key: "language", of: Kind::Language }, YES])
+        .undo(Irreversible)
+        .says("Take a language of the catalog off this computer.")
+        .ex(&["catalog remove en --yes"]),
+    // Decides what to download; --ask asks the source, from the computer.
+    row("catalog.sizes", Settings, &["catalog", "sizes"], Read, Admin)
+        .params(&[
+            Param::Optional(&Param::Words { key: "languages", most: usize::MAX }),
+            Param::Optional(&Param::Flag { word: "--ask" }),
+        ])
+        .says("Songs, download size and room on disk, per language.")
+        .ex(&["catalog sizes", "catalog sizes en --ask"]),
+    // Free songbooks.
+    row("songbooks", Settings, &["songbooks"], Read, Everyone)
+        .says("Every free songbook offered: language, songs, size, installed or not.")
+        .ex(&["songbooks"]),
+    row("songbook.install", Settings, &["songbook", "install"], Prepare, Admin)
+        .params(&[Param::Name { key: "songbook", of: Kind::Songbook }])
+        .finishes(Job)
+        .says("Download a free songbook and bring its songs into a library of its own.")
+        .ex(&["songbook install Hymnal"]),
+    row("songbook.remove", Settings, &["songbook", "remove"], Remove, Admin)
+        .params(&[Param::Name { key: "songbook", of: Kind::Songbook }, YES])
+        .undo(Irreversible)
+        .says("Take a free songbook's songs back out, but those changed or used.")
+        .ex(&["songbook remove Hymnal --yes"]),
+    // Themes.
+    row("theme.templates", Themes, &["theme", "templates"], Read, Everyone)
+        .params(&[THEME])
+        .says("A theme's templates.")
+        .ex(&["theme templates Classic"]),
+    row("theme.main", Themes, &["theme", "main"], Configure, NotButtons)
+        .params(&[THEME])
+        .says("The main theme.")
+        .ex(&["theme main Classic"]),
+    row("theme.duplicate", Themes, &["theme", "duplicate"], Prepare, NotButtons)
+        .params(&[THEME, Param::Optional(&Param::Words { key: "as", most: 1 })])
+        .says("Make a copy of a theme.")
+        .ex(&["theme duplicate Classic", "theme duplicate Classic as Easter"]),
+    row("theme.rename", Themes, &["theme", "rename"], Edit, NotButtons)
+        .params(&[THEME, NEW_NAME])
+        .says("Rename a theme.")
+        .ex(&["theme rename Classic to Plain"]),
+    row("theme.delete", Themes, &["theme", "delete"], Remove, NotButtons)
+        .params(&[THEME, YES])
+        .undo(Irreversible)
+        .says("Delete a theme.")
+        .ex(&["theme delete Easter --yes"]),
+    row("theme.box", Themes, &["theme", "box"], Edit, NotButtons)
+        .params(&[THEME, TEMPLATE, OBJECT, STYLE_AND_FRAME])
+        .says("A template box's look and place.")
+        .ex(&["theme box Classic Lyrics 1 size=80 x=0"]),
+    row("theme.template", Themes, &["theme", "template"], Edit, NotButtons)
+        .params(&[THEME, TEMPLATE, Param::Choice { key: "for", values: &["songs", "bible", "both", "none"] }])
+        .says("Whether a template is used for songs, for the Bible, both, or neither.")
+        .ex(&["theme template Classic Lyrics for=songs"]),
+    row("version.list", Themes, &["version", "list"], Read, Everyone)
+        .says("The theme versions, the themes that have each, and the one on.")
+        .ex(&["version list"]),
+    row("version.add", Themes, &["version", "add"], Prepare, NotButtons)
+        .params(&[
+            TITLE,
+            Param::Name { key: "to", of: Kind::Theme },
+            Param::Optional(&Param::Words { key: "from", most: usize::MAX }),
+        ])
+        .says("Give a theme a version, starting from copies of its templates.")
+        .ex(&["version add Offering to Classic"]),
+    row("version.rename", Themes, &["version", "rename"], Edit, NotButtons)
+        .params(&[VERSION, TITLE])
+        .says("Rename a theme version.")
+        .ex(&["version rename Offering Giving"]),
+    row("version.remove", Themes, &["version", "remove"], Remove, NotButtons)
+        .params(&[VERSION, Param::Name { key: "from", of: Kind::Theme }])
+        .says("Take a version off a theme.")
+        .ex(&["version remove Offering from Classic"]),
+    row("version.use", Themes, &["version", "use"], Live, Everyone)
+        .params(&[VERSION, Param::Optional(&Param::Flag { word: "--keep" })])
+        .says("Show every screen in that version, until the next item (with --keep, until switched back).")
+        .ex(&["version use Offering", "version use Offering --keep"]),
+    row("version.off", Themes, &["version", "off"], Live, Everyone)
+        .says("Back to the usual look.")
+        .ex(&["version off"]),
+    row("version.keep", Themes, &["version", "keep"], Live, Everyone)
+        .params(&[ON_OFF])
+        .says("The version on stays after the next item, or not.")
+        .ex(&["version keep on"]),
+    row("playlist.item-show-with", Playlists, &["playlist", "item"], Edit, NotButtons)
+        .params(&[
+            ITEM_NUMBER,
+            Param::Flag { word: "show-with" },
+            VERSION,
+            Param::Optional(&Param::Flag { word: "--keep" }),
+            IN_PLAYLIST,
+        ])
+        .says("A playlist's song or passage goes on screen in that version.")
+        .ex(&["playlist item 2 show-with Offering", "playlist item 2 show-with usual in Sunday"]),
+    row("song.text", Songs, &["song", "text"], Read, Everyone)
+        .params(&[SONG])
+        .says("A song as song text.")
+        .ex(&["song text \"Amazing Grace\""]),
+    row("song.text-file", Songs, &["song", "text"], Edit, Computer)
+        .params(&[SONG, Param::File { key: "file", exists: true }])
+        .undo(Undoable)
+        .says("Replace a song's words from a song text file; its slides keep their looks.")
+        .ex(&["song text \"Amazing Grace\" grace.txt"]),
+    row("song.reload", Import, &["song", "reload"], Edit, NotButtons)
+        .params(&[SONG, Param::Optional(&Param::Flag { word: "--now" })])
+        .says("Read a song again from its file, if changed outside the app.")
+        .ex(&["song reload \"Amazing Grace\"", "song reload \"Amazing Grace\" --now"]),
+    // Every song at once: from a page, one song at a time.
+    row("song.reload-all", Import, &["song", "reload"], Edit, Admin)
+        .params(&[Param::Optional(&Param::Flag { word: "--now" })])
+        .says("Read every song again from its file, and the songs put in the Songs folder.")
+        .ex(&["song reload", "song reload all"]),
+    row("song.keep", Import, &["song", "keep"], Edit, NotButtons)
+        .params(&[SONG])
+        .says("Save SoftPresenter's version over a file changed outside it.")
+        .ex(&["song keep \"Amazing Grace\""]),
+    row("song.export", Import, &["song", "export"], Prepare, Computer)
+        .params(&[
+            SONGS,
+            Param::Optional(&Param::Name { key: "--playlist", of: Kind::Playlist }),
+            Param::File { key: "--to", exists: false },
+            Param::Optional(&Param::Flag { word: "--no-videos" }),
+        ])
+        .says("A song pack of songs, and a playlist, to open on another computer.")
+        .ex(&["song export \"Amazing Grace\" --to grace.sppack"]),
+    row("song.import-pack", Import, &["song", "import"], Prepare, Computer)
+        .params(&[
+            Param::File { key: "file", exists: true },
+            Param::Optional(&Param::Choice { key: "same", values: &["--skip", "--replace", "--keep-both"] }),
+        ])
+        .finishes(Job)
+        .says("A song pack's songs; ones already here are skipped unless told.")
+        .ex(&["song import grace.sppack --keep-both"]),
+    row("job", Import, &["job"], Read, Everyone)
+        .params(&[Param::Number { key: "job", min: 1.0, max: f64::MAX, unit: Unit::Place }])
+        .says("How a job is going, or how it went.")
+        .ex(&["job 1"]),
+    row("song.import-pptx", Import, &["song", "import"], Prepare, Computer)
+        .params(&[
+            Param::File { key: "file", exists: true },
+            Param::Optional(&Param::Choice { key: "--as", values: &["slides", "pictures"] }),
+        ])
+        .says("A presentation as editable slides, or as pictures of its slides.")
+        .ex(&["song import talk.pptx", "song import talk.pptx --as pictures"]),
+    // Changing a slide.
+    row("slide", Slides, &["slide"], Read, Everyone)
+        .params(&[SONG, SLIDE])
+        .says("A slide's objects: words, place and look.")
+        .ex(&["slide \"Amazing Grace\" 2", "slide 3 2"]),
+    row("slide.item", Slides, &["slide", "item"], Read, Everyone)
+        .params(&[ITEM_NUMBER, SLIDE, IN_PLAYLIST])
+        .says("The same for a slide of a playlist's item.")
+        .ex(&["slide item 2 1", "slide item 2 1 in Sunday"]),
+    row("slide.text", Slides, &["slide", "text"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, OPT_OBJECT, TEXT])
+        .undo(Undoable)
+        .says("An object's words.")
+        .ex(&["slide text \"Amazing Grace\" 2 \"New words\""]),
+    row("slide.style", Slides, &["slide", "style"], Edit, NotButtons)
+        .params(&[SONG, SLIDES, OPT_OBJECT, STYLE])
+        .undo(Undoable)
+        .says("An object's look, on one slide or all of them.")
+        .ex(&["slide style \"Amazing Grace\" 2 size=90", "slide style \"Amazing Grace\" all size=90"]),
+    row("slide.style.keys", Slides, &["slide", "style", "keys"], Read, Everyone)
+        .says("The settings slide style takes.")
+        .ex(&["slide style keys"]),
+    row("slide.frame", Slides, &["slide", "frame"], Edit, NotButtons)
+        .params(&[SONG, SLIDES, OBJECT, FRAME])
+        .undo(Undoable)
+        .says("Where an object sits, in the slide's pixels.")
+        .ex(&["slide frame \"Amazing Grace\" 2 1 x=100 y=100 w=800 h=400"]),
+    row("slide.add", Slides, &["slide", "add"], Edit, NotButtons)
+        .params(&[
+            SONG,
+            Param::Optional(&Param::Number { key: "after", min: 1.0, max: f64::MAX, unit: Unit::Place }),
+            Param::Optional(&Param::Name { key: "group", of: Kind::Group }),
+            TEXT,
+        ])
+        .undo(Undoable)
+        .says("A new slide, at the end unless after another.")
+        .ex(&["slide add \"Amazing Grace\" \"New words\"", "slide add \"Amazing Grace\" after 2 \"New words\""]),
+    row("slide.delete", Slides, &["slide", "delete"], Remove, NotButtons)
+        .params(&[SONG, SLIDE])
+        .undo(Undoable)
+        .says("Delete a slide.")
+        .ex(&["slide delete \"Amazing Grace\" 2"]),
+    row("slide.duplicate", Slides, &["slide", "duplicate"], Edit, NotButtons)
+        .params(&[SONG, SLIDE])
+        .undo(Undoable)
+        .says("Make a copy of a slide.")
+        .ex(&["slide duplicate \"Amazing Grace\" 2"]),
+    row("slide.move", Slides, &["slide", "move"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, PLACE])
+        .undo(Undoable)
+        .says("Move a slide to another place.")
+        .ex(&["slide move \"Amazing Grace\" 2 to 1"]),
+    row("slide.group", Slides, &["slide", "group"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, TITLE])
+        .undo(Undoable)
+        .says("A slide starts a group of that name, or renames its group.")
+        .ex(&["slide group \"Amazing Grace\" 2 Chorus"]),
+    row("slide.label", Slides, &["slide", "label"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, Param::Words { key: "label", most: 1 }])
+        .undo(Undoable)
+        .says("A slide's label, or none.")
+        .ex(&["slide label \"Amazing Grace\" 2 Ending"]),
+    row("slide.notes", Slides, &["slide", "notes"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, TEXT])
+        .undo(Undoable)
+        .says("A slide's notes, or none.")
+        .ex(&["slide notes \"Amazing Grace\" 2 \"Slow down\""]),
+    row("slide.enable", Slides, &["slide", "enable"], Edit, NotButtons)
+        .params(&[SONG, SLIDE])
+        .undo(Undoable)
+        .says("Switch a slide on again.")
+        .ex(&["slide enable \"Amazing Grace\" 2"]),
+    row("slide.disable", Slides, &["slide", "disable"], Edit, NotButtons)
+        .params(&[SONG, SLIDE])
+        .undo(Undoable)
+        .says("Switch a slide off: it is passed over.")
+        .ex(&["slide disable \"Amazing Grace\" 2"]),
+    row("slide.checked", Slides, &["slide", "checked"], Edit, NotButtons)
+        .params(&[SONG, SLIDE])
+        .undo(Undoable)
+        .says("Take the tag off a slide that came in from a presentation needing a look.")
+        .ex(&["slide checked \"Amazing Grace\" 2"]),
+    row("slide.hotkey", Slides, &["slide", "hotkey"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, Param::Words { key: "key", most: 1 }])
+        .undo(Undoable)
+        .says("A slide's hot key, or none.")
+        .ex(&["slide hotkey \"Amazing Grace\" 2 A"]),
+    row("slide.transition", Slides, &["slide", "transition"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, TRANSITION])
+        .undo(Undoable)
+        .says("How a slide comes on, or none.")
+        .ex(&["slide transition \"Amazing Grace\" 2 fade 1"]),
+    row("slide.go-next", Slides, &["slide", "go-next"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, Param::Words { key: "seconds", most: 1 }])
+        .undo(Undoable)
+        .says("On to the next slide by itself after so long, or not.")
+        .ex(&["slide go-next \"Amazing Grace\" 2 8"]),
+    row("slide.template", Slides, &["slide", "template"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, TEMPLATE])
+        .undo(Undoable)
+        .says("The template a slide uses, or the automatic one.")
+        .ex(&["slide template \"Amazing Grace\" 2 Lyrics"]),
+    row("slide.media", Slides, &["slide", "media"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, MEDIA])
+        .undo(Undoable)
+        .says("A picture or video behind a slide, or none.")
+        .ex(&["slide media \"Amazing Grace\" 2 Sunrise"]),
+    row("slide.macro", Slides, &["slide", "macro"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, MACRO])
+        .undo(Undoable)
+        .says("A macro a slide runs when it goes on screen, or none.")
+        .ex(&["slide macro \"Amazing Grace\" 2 Start"]),
+    row("slide.timer", Slides, &["slide", "timer"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, TIMER])
+        .undo(Undoable)
+        .says("A timer a slide starts when it goes on screen, or none.")
+        .ex(&["slide timer \"Amazing Grace\" 2 Countdown"]),
+    // A web page runs its own scripts on the screens: put up at the computer only.
+    row("slide.web", Slides, &["slide", "web"], Edit, Computer)
+        .params(&[SONG, SLIDE, Param::Words { key: "url", most: 1 }])
+        .undo(Undoable)
+        .says("A live web page on a slide.")
+        .ex(&["slide web \"Amazing Grace\" 2 example.org"]),
+    row("slide.web-off", Slides, &["slide", "web"], Edit, NotButtons)
+        .params(&[SONG, SLIDE, Param::Flag { word: "off" }])
+        .undo(Undoable)
+        .says("Take a slide's web page off.")
+        .ex(&["slide web \"Amazing Grace\" 2 off"]),
+    // Screens and settings.
+    row("displays", Screens, &["displays"], Read, Everyone).says("The displays connected now.").ex(&["displays"]),
+    row("decklink", Screens, &["decklink"], Read, Everyone)
+        .says("The DeckLink outputs, their formats and keying.")
+        .ex(&["decklink"]),
+    row("screen.add", Screens, &["screen", "add"], Setup, NotButtons)
+        .params(&[
+            Param::Choice { key: "kind", values: &["audience", "stage"] },
+            TITLE,
+            Param::Optional(&Param::Words { key: "on", most: 2 }),
+        ])
+        .finishes(Output)
+        .says("A new screen, on a display, in a window, or on a DeckLink output.")
+        .ex(&["screen add audience Main", "screen add stage Stage on window"]),
+    // NDI sends a screen to anyone on the network who asks, with no password.
+    row("screen.add-ndi", Screens, &["screen", "add"], Setup, Computer)
+        .params(&[
+            Param::Choice { key: "kind", values: &["audience", "stage"] },
+            TITLE,
+            Param::Words { key: "on", most: 2 },
+        ])
+        .finishes(Output)
+        .says("A new screen sent over NDI.")
+        .ex(&["screen add audience Stream on ndi Stream"]),
+    row("screen.set", Screens, &["screen", "set"], Setup, NotButtons)
+        .params(&[SCREEN, Param::Settings { keys: SCREEN_KEYS }])
+        .finishes(Output)
+        .says("A screen's settings: its name, output, format, keyer, layers, theme and more.")
+        .ex(&["screen set Main name=Front", "screen set Main output=window"]),
+    row("screen.set-ndi", Screens, &["screen", "set"], Setup, Computer)
+        .params(&[SCREEN, Param::Settings { keys: SCREEN_KEYS }])
+        .finishes(Output)
+        .says("Send a screen over NDI, or rename its NDI output.")
+        .ex(&["screen set Main output=ndi:Stream"]),
+    row("screen.voxlive", Screens, &["screen"], Setup, NotButtons)
+        .params(&[SCREEN, Param::Flag { word: "voxlive" }, ON_OFF])
+        .says("Whether a screen shows VoxLive's captions in their place, the short way.")
+        .ex(&["screen Main voxlive off"]),
+    row("screen.delete", Screens, &["screen", "delete"], Remove, NotButtons)
+        .params(&[SCREEN, YES])
+        .undo(Irreversible)
+        .says("Delete a screen.")
+        .ex(&["screen delete Stage --yes"]),
+    row("settings", Settings, &["settings"], Read, Everyone).says("The choices kept between runs.").ex(&["settings"]),
+    row("groups", Settings, &["groups"], Read, Everyone)
+        .says("Each group's colour, and the letter key that jumps to it.")
+        .ex(&["groups"]),
+    row("settings.set", Settings, &["settings", "set"], Configure, NotButtons)
+        .params(&[Param::Settings { keys: SETTINGS_KEYS }])
+        .says("Set choices kept between runs: transitions, the copyright line, the end mark, the view.")
+        .ex(&["settings set transition=fade:1", "settings set copyright=first"]),
+    // The window's language is the operator's: a page never changes it.
+    row("settings.set-language", Settings, &["settings", "set"], Configure, Admin)
+        .params(&[Param::Settings {
+            keys: &[Key {
+                key: "language",
+                value: Param::Choice { key: "language", values: &["auto", "en", "es", "ru", "uk", "de"] },
+            }],
+        }])
+        .says("The app's own language.")
+        .ex(&["settings set language=de"]),
+    // Opened again, it puts the song's words in place of what the operator has typed there.
+    row("view.words", Slides, &["view", "words"], Live, NotButtons)
+        .params(&[Param::Optional(&SONG)])
+        .says("Edit Words: a song's words as text to change.")
+        .ex(&["view words", "view words \"Amazing Grace\""]),
+    row("help", Settings, &["help"], Read, Everyone)
+        .params(&[Param::Optional(&Param::Name { key: "command", of: Kind::Command })])
+        .says("The help, or the help for one command.")
+        .ex(&["help", "help slide"]),
+    // Undo.
+    row("undo", Show, &["undo"], Edit, NotButtons)
+        .undo(Undoable)
+        .says("Undo the last change to a song, whatever the window shows.")
+        .ex(&["undo"]),
+    row("redo", Show, &["redo"], Edit, NotButtons).undo(Undoable).says("Do it again.").ex(&["redo"]),
+    // The menu bar's items include Quit.
+    row("menu.choose", Settings, &["menu"], Machine, Computer)
+        .params(&[Param::Name { key: "item", of: Kind::MenuItem }])
+        .says("Choose a menu bar item, as a click on it does.")
+        .ex(&["menu ShowLiveSong"]),
+    row("front", Settings, &["front"], Machine, Computer)
+        .says("Bring the window to the front, restored if it was minimised.")
+        .ex(&["front"]),
+    // Updates.
+    row("update", Updates, &["update"], Read, Computer)
+        .says("What the last check for a newer version found, and when.")
+        .ex(&["update", "update status"]),
+    row("update.check", Updates, &["update", "check"], Machine, Computer)
+        .finishes(Connection)
+        .says("Ask now whether there is a newer version, and wait for the answer.")
+        .ex(&["update check"]),
+    // Notices.
+    row("notices", Settings, &["notices"], Read, Everyone)
+        .says("The notices: information, trouble and questions, each with its answers.")
+        .ex(&["notices"]),
+    row("notices.answer", Settings, &["notices", "answer"], Edit, NotButtons)
+        .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
+        .says("Answer a question, as its button does.")
+        .ex(&["notices answer 1 outside:reload", "notices answer 1 drop:add"]),
+    // Letting a device show its screen is decided at the computer.
+    row("notices.answer-mirror", Settings, &["notices", "answer"], Configure, Computer)
+        .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
+        .says("Let a device show its screen, or not, as the question's button does.")
+        .ex(&["notices answer 1 mirror:allow"]),
+    row("notices.seen", Settings, &["notices", "seen"], Live, NotButtons)
+        .says("Mark every notice seen, as closing the list does.")
+        .ex(&["notices seen"]),
+    row("notices.clear", Settings, &["notices", "clear"], Live, NotButtons)
+        .says("Clear the notices; a question stays until it is answered.")
+        .ex(&["notices clear"]),
+    // Anonymous reports.
+    row("reports", Settings, &["reports"], Read, Admin)
+        .says("Whether anonymous reports are on, and how many have gone this run.")
+        .ex(&["reports"]),
+    row("reports.show", Settings, &["reports", "show"], Read, Admin)
+        .says("The next report, exactly as it would be sent.")
+        .ex(&["reports show"]),
+    row("reports.switch", Settings, &["reports"], Configure, Computer)
+        .params(&[ON_OFF])
+        .says("Switch anonymous reports on or off; off deletes what was waiting.")
+        .ex(&["reports on", "reports off"]),
+    row("reports.reset-id", Settings, &["reports", "reset-id"], Configure, Computer)
+        .undo(Irreversible)
+        .says("A new random anonymous id.")
+        .ex(&["reports reset-id"]),
+    // Remote Control.
+    row("remote", Remote, &["remote"], Read, Admin)
+        .says("Remote Control: on or off, its address, the pages connected and the devices remembered.")
+        .ex(&["remote", "remote status"]),
+    row("remote.switch", Remote, &["remote"], Configure, Computer)
+        .params(&[ON_OFF])
+        .finishes(Connection)
+        .says("Listen for remote pages, or stop.")
+        .ex(&["remote on", "remote off"]),
+    row("remote.password", Remote, &["remote", "password"], Secret, Computer)
+        .params(&[Param::Secret { key: "password" }])
+        .undo(Irreversible)
+        .says("Set the password, read from the standard input; every device remembered is forgotten.")
+        .ex(&["remote password"]),
+    row("remote.port", Remote, &["remote", "port"], Configure, Computer)
+        .params(&[PORT])
+        .says("The port Remote Control listens on.")
+        .ex(&["remote port 4316"]),
+    row("remote.listen", Remote, &["remote", "listen"], Configure, Computer)
+        .params(&[Param::Choice { key: "on", values: &["this-computer", "network"] }])
+        .says("Listen on this computer only, or on every network it is on.")
+        .ex(&["remote listen this-computer", "remote listen network"]),
+    row("remote.forget", Remote, &["remote", "forget"], Remove, Computer)
+        .params(&[Param::Name { key: "device", of: Kind::Device }])
+        .undo(Irreversible)
+        .says("Forget a device, or all of them: it signs in again.")
+        .ex(&["remote forget all"]),
+    row("remote.disconnect", Remote, &["remote", "disconnect"], Configure, Admin)
+        .params(&[Param::Number { key: "page", min: 1.0, max: f64::MAX, unit: Unit::Place }])
+        .says("Close a page's connection; its device stays remembered.")
+        .ex(&["remote disconnect 1"]),
+    row("remote.pair", Remote, &["remote", "pair"], Configure, Computer)
+        .params(&[Param::Optional(&Param::Flag { word: "--editing" })])
+        .says("A one-time code, for two minutes, a program types in to run the show.")
+        .ex(&["remote pair", "remote pair --editing"]),
+    row("remote.pair-off", Remote, &["remote", "pair", "off"], Configure, Computer)
+        .says("Close the pairing open.")
+        .ex(&["remote pair off"]),
+    // AirPlay.
+    row("mirror", Settings, &["mirror"], Read, Admin)
+        .says("AirPlay: on or off, the name devices see, who is showing a screen, who waits.")
+        .ex(&["mirror", "mirror status"]),
+    row("mirror.switch", Settings, &["mirror"], Configure, Computer)
+        .params(&[ON_OFF])
+        .finishes(Connection)
+        .says("Start receiving screens, or stop.")
+        .ex(&["mirror on", "mirror off"]),
+    row("mirror.name", Settings, &["mirror", "name"], Configure, Admin)
+        .params(&[TITLE])
+        .says("The name devices see.")
+        .ex(&["mirror name Sanctuary"]),
+    row("mirror.ask", Settings, &["mirror", "ask"], Configure, Computer)
+        .params(&[ON_OFF])
+        .says("Ask before each device is let in, or not.")
+        .ex(&["mirror ask on"]),
+    row("mirror.allow", Settings, &["mirror", "allow"], Configure, Computer)
+        .params(&[Param::Optional(&Param::Name { key: "device", of: Kind::Device })])
+        .says("Let a device that is waiting in.")
+        .ex(&["mirror allow"]),
+    row("mirror.deny", Settings, &["mirror", "deny"], Configure, Computer)
+        .params(&[Param::Optional(&Param::Name { key: "device", of: Kind::Device })])
+        .says("Turn a device that is waiting away.")
+        .ex(&["mirror deny"]),
+    row("mirror.stop", Settings, &["mirror", "stop"], Live, Admin)
+        .says("End the screen being shown now.")
+        .ex(&["mirror stop"]),
+    // AI assistants: answered by `sp` itself, without the app.
+    row("mcp", Settings, &["mcp"], Machine, Computer).says("The MCP server an assistant starts.").ex(&["mcp"]),
+    row("mcp.status", Settings, &["mcp", "status"], Read, Computer)
+        .says("The assistants' switches, and which assistant apps here have SoftPresenter.")
+        .ex(&["mcp status"]),
+    row("mcp.connect", Settings, &["mcp", "connect"], Machine, Computer)
+        .params(&[Param::Name { key: "app", of: Kind::App }, Param::Optional(&Param::Flag { word: "--replace" })])
+        .says("Add SoftPresenter to an assistant app.")
+        .ex(&["mcp connect code"]),
+    row("mcp.disconnect", Settings, &["mcp", "disconnect"], Machine, Computer)
+        .params(&[Param::Name { key: "app", of: Kind::App }])
+        .says("Take SoftPresenter out of an assistant app.")
+        .ex(&["mcp disconnect code"]),
+];
+
+/// The reasons [`KNOWN_DRIFT`] gives most often.
+const READ_REDRAWN: &str = "only reads, by its help (its handler not traced), but redraws_after doesn't list it, so \
+     the window is drawn again after it";
+const READ_LOGGED: &str =
+    "only reads, by its help, but only_reads doesn't list it, so it is written to the log as a change";
+const READ_NOT_BUTTONS: &str =
+    "only reads, but Buttons' words for the command leave it out, so a device paired to run the show is refused";
+const READ_BY_NUMBER: &str = "only reads, but Buttons takes it by number only (a name might be one of the command's own \
+     words), so a name is refused";
+const BACKDROP_CLOSED: &str = "only reads, but `backdrop` is closed to pages as a whole (CLOSED), for setting it, which \
+     can name a file";
+const TIMELYCHURCH_CLOSED: &str = "only reads, but `timelychurch` is closed to pages as a whole (CLOSED), the reading too \
+     (the audit's D3)";
+const TIMELYCHURCH_CHOICE: &str = "closed with the whole of `timelychurch` (CLOSED), while `catalog use-newer|keep-mine`, \
+     the same choice for the catalog's songs, is open to Control";
+const ONE_WORD_SONG_NEW: &str = "control_refusal refuses a `song new` with more than a title, as it could end in a file; \
+     --words and --blank name none (and an assistant may send --words)";
+const SP_ITSELF: &str = "answered by `sp` itself, without the app, so the app's lists don't know it";
+
+/// Where a hand-kept list disagrees with the table today: the row, the check, and why. Each is
+/// for Phase B (making the lists from the table) or for the owner to decide; fixing one takes it
+/// out (the test says when one is no longer true).
+///
+/// The checks: `help` (the row's words are in its HELP lines), `only_reads` (it only reads
+/// exactly when `access` is `Read`), `redraws_after` (the window is drawn again exactly when
+/// `touches` holds `Redraw`), `remote_control` and `remote_buttons` (the network roles let it by
+/// exactly as `reach` says), `mcp` (what an assistant may send is never computer-only and does
+/// what its kind says) and `shown_args` (a secret is kept out of the log).
+pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
+    // What an assistant may send.
+    (
+        "screen.set-ndi",
+        "mcp",
+        "kind_of lets an assistant set `output=ndi:NAME` (to rename an output already on NDI), which pages may not and \
+         the plan keeps at the computer",
+    ),
+    // What a page with Control may send.
+    ("backdrop", "remote_control", BACKDROP_CLOSED),
+    ("song.new-blank", "remote_control", ONE_WORD_SONG_NEW),
+    ("song.new-words", "remote_control", ONE_WORD_SONG_NEW),
+    ("timelychurch", "remote_control", TIMELYCHURCH_CLOSED),
+    ("timelychurch.keep-mine", "remote_control", TIMELYCHURCH_CHOICE),
+    ("timelychurch.newer", "remote_control", TIMELYCHURCH_CLOSED),
+    ("timelychurch.services", "remote_control", TIMELYCHURCH_CLOSED),
+    ("timelychurch.use-newer", "remote_control", TIMELYCHURCH_CHOICE),
+    // What a device paired to run the show (Buttons) may send.
+    ("backdrop", "remote_buttons", BACKDROP_CLOSED),
+    ("bible.books", "remote_buttons", READ_NOT_BUTTONS),
+    ("bible.language", "remote_buttons", READ_NOT_BUTTONS),
+    ("bible.options", "remote_buttons", READ_NOT_BUTTONS),
+    ("bible.rows", "remote_buttons", READ_NOT_BUTTONS),
+    ("bible.view", "remote_buttons", READ_NOT_BUTTONS),
+    ("library", "remote_buttons", READ_BY_NUMBER),
+    ("media-playlist.items", "remote_buttons", READ_NOT_BUTTONS),
+    ("playlist", "remote_buttons", READ_BY_NUMBER),
+    ("slide", "remote_buttons", READ_BY_NUMBER),
+    ("slide.style.keys", "remote_buttons", "only reads the list of keys; Buttons refuses every `slide style`"),
+    ("songs.report", "remote_buttons", READ_NOT_BUTTONS),
+    ("timelychurch", "remote_buttons", TIMELYCHURCH_CLOSED),
+    ("timelychurch.newer", "remote_buttons", TIMELYCHURCH_CLOSED),
+    ("timelychurch.services", "remote_buttons", TIMELYCHURCH_CLOSED),
+    ("video.status", "remote_buttons", READ_NOT_BUTTONS),
+    // What is written to the log.
+    ("bible.books", "only_reads", READ_LOGGED),
+    ("bible.history", "only_reads", READ_LOGGED),
+    ("bible.language", "only_reads", READ_LOGGED),
+    ("bible.options", "only_reads", READ_LOGGED),
+    ("bible.rows", "only_reads", READ_LOGGED),
+    ("bible.view", "only_reads", READ_LOGGED),
+    ("canva.pages", "only_reads", READ_LOGGED),
+    ("library", "only_reads", READ_LOGGED),
+    ("library.tidy", "only_reads", "without --apply it only lists the changes; logged as a change"),
+    ("mcp.status", "only_reads", SP_ITSELF),
+    ("slide.style.keys", "only_reads", READ_LOGGED),
+    ("song.arrangements", "only_reads", READ_LOGGED),
+    ("song.info", "only_reads", READ_LOGGED),
+    ("song.text", "only_reads", READ_LOGGED),
+    ("stage.layouts", "only_reads", READ_LOGGED),
+    ("stage.objects", "only_reads", READ_LOGGED),
+    ("theme.templates", "only_reads", READ_LOGGED),
+    ("voxlive.look", "only_reads", READ_LOGGED),
+    // When the window is drawn again.
+    ("audio", "redraws_after", READ_REDRAWN),
+    ("audio.playlists", "redraws_after", READ_REDRAWN),
+    ("backdrop", "redraws_after", READ_REDRAWN),
+    ("bible.books", "redraws_after", READ_REDRAWN),
+    ("bible.history", "redraws_after", READ_REDRAWN),
+    ("bible.language", "redraws_after", READ_REDRAWN),
+    ("bible.options", "redraws_after", READ_REDRAWN),
+    ("bible.rows", "redraws_after", READ_REDRAWN),
+    ("bible.search", "redraws_after", READ_REDRAWN),
+    ("bible.text", "redraws_after", READ_REDRAWN),
+    ("bible.view", "redraws_after", READ_REDRAWN),
+    ("canva", "redraws_after", READ_REDRAWN),
+    ("canva.pages", "redraws_after", READ_REDRAWN),
+    ("catalog", "redraws_after", READ_REDRAWN),
+    ("catalog.list", "redraws_after", READ_REDRAWN),
+    ("catalog.newer", "redraws_after", READ_REDRAWN),
+    ("catalog.search", "redraws_after", READ_REDRAWN),
+    ("catalog.sizes", "redraws_after", READ_REDRAWN),
+    ("library", "redraws_after", READ_REDRAWN),
+    ("library.list", "redraws_after", READ_REDRAWN),
+    ("library.tidy", "redraws_after", READ_REDRAWN),
+    ("mcp.status", "redraws_after", SP_ITSELF),
+    ("media", "redraws_after", READ_REDRAWN),
+    ("media-playlist.items", "redraws_after", READ_REDRAWN),
+    ("menu", "redraws_after", READ_REDRAWN),
+    ("mirror", "redraws_after", READ_REDRAWN),
+    ("notices", "redraws_after", READ_REDRAWN),
+    ("playlist", "redraws_after", READ_REDRAWN),
+    ("playlist.list", "redraws_after", READ_REDRAWN),
+    ("remote", "redraws_after", READ_REDRAWN),
+    ("reports", "redraws_after", READ_REDRAWN),
+    ("reports.show", "redraws_after", READ_REDRAWN),
+    ("settings", "redraws_after", READ_REDRAWN),
+    ("slide", "redraws_after", READ_REDRAWN),
+    ("slide.item", "redraws_after", READ_REDRAWN),
+    ("slide.style.keys", "redraws_after", READ_REDRAWN),
+    ("slides", "redraws_after", READ_REDRAWN),
+    ("slides.full", "redraws_after", READ_REDRAWN),
+    ("slides.item", "redraws_after", READ_REDRAWN),
+    ("song.arrangements", "redraws_after", READ_REDRAWN),
+    ("song.info", "redraws_after", READ_REDRAWN),
+    ("song.text", "redraws_after", READ_REDRAWN),
+    ("songs.report", "redraws_after", READ_REDRAWN),
+    ("stage.layouts", "redraws_after", READ_REDRAWN),
+    ("stage.objects", "redraws_after", READ_REDRAWN),
+    ("theme.templates", "redraws_after", READ_REDRAWN),
+    ("timelychurch", "redraws_after", READ_REDRAWN),
+    ("timelychurch.newer", "redraws_after", READ_REDRAWN),
+    ("timelychurch.services", "redraws_after", READ_REDRAWN),
+    ("update", "redraws_after", READ_REDRAWN),
+    ("version.list", "redraws_after", READ_REDRAWN),
+    ("video.status", "redraws_after", READ_REDRAWN),
+    ("voxlive", "redraws_after", READ_REDRAWN),
+    ("voxlive.look", "redraws_after", READ_REDRAWN),
+    ("voxlive.screens", "redraws_after", READ_REDRAWN),
+];
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::*;
+    use crate::mcp::policy::Kind as McpKind;
+    use crate::remote::policy::Role;
+
+    /// The checks [`KNOWN_DRIFT`] names.
+    const CHECKS: &[&str] =
+        &["help", "only_reads", "redraws_after", "remote_control", "remote_buttons", "mcp", "shown_args"];
+
+    /// Stands in for a secret `sp` reads from its standard input and sends after the words.
+    const SECRET: &str = "secret-kept-out-7f3a";
+
+    /// The HELP lines that are no command: notes.
+    const NOTES: &[&str] = &["Put a song name with spaces in quotes", "presentation … | presentations"];
+
+    /// Each command line of `control::HELP`, by how it starts, and the rows it documents. A
+    /// line goes with the longest start it has here.
+    const DOCUMENTED: &[(&str, &[&str])] = &[
+        ("status", &["status"]),
+        ("status --wait SECONDS [--since TOKEN]", &["status.wait"]),
+        (
+            "songs | slides SONG | playlists | playlist [NAME] | media | themes | screens",
+            &["songs", "slides", "playlists", "playlist", "media", "themes", "screens"],
+        ),
+        (
+            "timers | messages | props | macros | audio | menu",
+            &["timers", "messages", "props", "macros", "audio", "menu"],
+        ),
+        ("slides item N [in PLAYLIST]", &["slides.item"]),
+        ("slides SONG --full", &["slides.full"]),
+        ("next | previous (or back) | first | last", &["next", "previous", "first", "last"]),
+        ("next|previous --aim ITEM [--rev REV]", &["next.aim", "previous.aim"]),
+        ("go --aim ITEM [SLIDE] [--rev REV]", &["go.aim"]),
+        ("group NAME|LETTER [in SONG]", &["group"]),
+        ("hotkey KEY", &["hotkey"]),
+        ("playlist go ITEM [SLIDE] [in PLAYLIST]", &["playlist.go"]),
+        ("continuous on|off", &["continuous"]),
+        (
+            "video status | video play|pause|restart | video seek SECONDS | video loop on|off | video mute on|off",
+            &["video.status", "video.play", "video.pause", "video.restart", "video.seek", "video.loop", "video.mute"],
+        ),
+        (
+            "video end stop|clear|loop|next | video starts-at|ends-at here|SECONDS|reset",
+            &["video.end", "video.starts-at", "video.ends-at"],
+        ),
+        ("media next|previous", &["media.next", "media.previous"]),
+        ("media set ITEM scaling=fit|fill|stretch loop=on|off", &["media.set"]),
+        ("stage message TEXT | stage message clear", &["stage.message", "stage.message-clear"]),
+        ("stage layouts | stage layout SCREEN LAYOUT", &["stage.layouts", "stage.layout"]),
+        ("stage objects LAYOUT", &["stage.objects"]),
+        ("stage picture LAYOUT main|SCREEN|off", &["stage.picture"]),
+        ("stage frame LAYOUT OBJECT x= y= w= h=", &["stage.frame"]),
+        ("test bars|grid|white|off", &["test"]),
+        ("go SONG [SLIDE]", &["go"]),
+        ("select SONG", &["select"]),
+        ("clear [all|slide|media|props|messages|audio|announcements]", &["clear"]),
+        ("audience on|off", &["audience", "stage", "identify"]),
+        ("view service|bible|edit|themes", &["view"]),
+        (
+            "media show ITEM | media add FILE… | media samples | media delete ITEM --yes",
+            &["media.show", "media.add", "media.samples", "media.delete"],
+        ),
+        ("media move ITEM earlier|later | media move ITEM to N", &["media.move", "media.move-to"]),
+        ("backdrop", &["backdrop"]),
+        (
+            "backdrop set PICTURE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear",
+            &["backdrop.set", "backdrop.clear"],
+        ),
+        ("media-playlist play NAME | media-playlist stop", &["media-playlist.play", "media-playlist.stop"]),
+        ("message show NAME | message hide", &["message.show", "message.hide"]),
+        ("prop show NAME | prop hide NAME", &["prop.show", "prop.hide"]),
+        ("timer start|stop|reset NAME", &["timer.start", "timer.stop", "timer.reset"]),
+        ("timer new NAME countdown M:SS | to HH:MM | up [to M:SS]", &["timer.new"]),
+        ("timer set NAME countdown …|to …|up … | overrun on|off | name NEW", &["timer.set"]),
+        ("timer rename OLD to NEW", &["timer.rename"]),
+        ("timer delete NAME", &["timer.delete"]),
+        (
+            "message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…",
+            &["message.new", "message.set"],
+        ),
+        ("message delete NAME | message show --text WORDS", &["message.delete", "message.show-text"]),
+        ("prop new NAME [PICTURE] | prop delete NAME", &["prop.new", "prop.new-picture", "prop.delete"]),
+        (
+            "macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME",
+            &["macro.new", "macro.add", "macro.remove", "macro.delete"],
+        ),
+        ("macro step NAME N STEP", &["macro.step"]),
+        ("macro move NAME N to M", &["macro.move"]),
+        ("macro startup NAME on|off", &["macro.startup"]),
+        ("macro run NAME", &["macro.run"]),
+        (
+            "announce SONG | announce media ITEM | announce media-playlist NAME | announce stop",
+            &["announce", "announce.media", "announce.media-playlist", "announce.stop"],
+        ),
+        (
+            "audio play TRACK | audio pause | audio stop | audio volume 0-100 | audio mute on|off",
+            &["audio.play", "audio.pause", "audio.stop", "audio.volume", "audio.mute"],
+        ),
+        (
+            "audio next|previous | audio shuffle on|off | audio through on|off | audio crossfade SECONDS",
+            &["audio.next", "audio.previous", "audio.shuffle", "audio.through", "audio.crossfade"],
+        ),
+        ("audio loop on|off", &["audio.loop"]),
+        ("audio seek TIME", &["audio.seek"]),
+        (
+            "audio add FILE… [to PLAYLIST] | audio playlists | audio playlist new NAME | delete NAME",
+            &["audio.add", "audio.playlists", "audio.playlist.new", "audio.playlist.delete"],
+        ),
+        (
+            "media-playlist new NAME | media-playlist add ITEM… to NAME | remove ITEM… from NAME",
+            &["media-playlist.new", "media-playlist.add", "media-playlist.remove"],
+        ),
+        ("media-playlist items NAME", &["media-playlist.items"]),
+        (
+            "media-playlist off ITEM… in NAME | media-playlist on ITEM… in NAME",
+            &["media-playlist.off", "media-playlist.on"],
+        ),
+        ("media-playlist seconds NAME N|usual", &["media-playlist.seconds"]),
+        ("media-playlist item-seconds ITEM… in NAME N|usual", &["media-playlist.item-seconds"]),
+        (
+            "media-playlist follow NAME FOLDER|off | media-playlist delete NAME --yes",
+            &["media-playlist.follow", "media-playlist.follow-off", "media-playlist.delete"],
+        ),
+        ("voxlive", &["voxlive"]),
+        ("voxlive screens", &["voxlive.screens"]),
+        ("voxlive connect", &["voxlive.connect"]),
+        ("voxlive show N|NAME", &["voxlive.show"]),
+        ("voxlive look N|NAME [setting=value …]", &["voxlive.look", "voxlive.look-set"]),
+        ("voxlive refresh | voxlive disconnect --yes", &["voxlive.refresh", "voxlive.disconnect"]),
+        ("canva | canva status", &["canva"]),
+        ("canva sync [--wait]", &["canva.sync"]),
+        ("canva connect", &["canva.connect"]),
+        ("canva import", &["canva.import"]),
+        (
+            "canva presentation LINK | canva pages | canva divider N",
+            &["canva.presentation", "canva.pages", "canva.divider"],
+        ),
+        ("canva disconnect --yes", &["canva.disconnect"]),
+        ("timelychurch", &["timelychurch"]),
+        ("timelychurch connect", &["timelychurch.connect"]),
+        (
+            "timelychurch check | timelychurch services | timelychurch newer",
+            &["timelychurch.check", "timelychurch.services", "timelychurch.newer"],
+        ),
+        (
+            "timelychurch use-newer SONG|PLAYLIST | timelychurch keep-mine SONG",
+            &["timelychurch.use-newer", "timelychurch.keep-mine"],
+        ),
+        ("timelychurch disconnect --yes", &["timelychurch.disconnect"]),
+        ("bible REFERENCE [--show]", &["bible"]),
+        ("bible REFERENCE --add [to PLAYLIST]", &["bible.add"]),
+        ("bible text REFERENCE", &["bible.text"]),
+        ("bible search WORDS", &["bible.search"]),
+        ("bible rows [BIBLE…]", &["bible.rows", "bible.rows-set"]),
+        ("bible options [", &["bible.options", "bible.options-set"]),
+        ("bible history", &["bible.history"]),
+        ("bible view [page|slides]", &["bible.view", "bible.view-set"]),
+        ("bible books [keypad|lists]", &["bible.books", "bible.books-set"]),
+        ("bible language [auto|en|ru|uk|de|es]", &["bible.language", "bible.language-set"]),
+        (
+            "bibles | bible install NAME|FILE | bible remove NAME --yes",
+            &["bibles", "bible.install", "bible.install-file", "bible.remove"],
+        ),
+        ("song new TITLE [FILE.txt]", &["song.new", "song.new-file"]),
+        ("song new TITLE --words TEXT", &["song.new-words"]),
+        ("song new TITLE --blank", &["song.new-blank"]),
+        ("song import FILE… | FOLDER…", &["song.import"]),
+        ("songs report [--from DATE] [--to DATE] [--csv]", &["songs.report"]),
+        ("songs find [--in FOLDER]…", &["songs.find"]),
+        ("songs find --import N…|NAME", &["songs.find-import"]),
+        ("libraries", &["libraries"]),
+        ("library NAME", &["library"]),
+        ("library open NAME | all", &["library.open"]),
+        ("song delete SONG --yes", &["song.delete"]),
+        ("playlist open NAME", &["playlist.open"]),
+        ("playlist add SONG [to PLAYLIST]", &["playlist.add"]),
+        (
+            "playlist new NAME | playlist rename OLD to NEW | playlist delete NAME",
+            &["playlist.new", "playlist.rename", "playlist.delete"],
+        ),
+        ("playlist remove ITEM [from PLAYLIST]", &["playlist.remove"]),
+        ("playlist move ITEM to N [in PLAYLIST]", &["playlist.move"]),
+        ("playlist move NAME|NUMBER PLACE|up|down", &["playlist.move-in-list"]),
+        ("playlist header TEXT [at N] [in PLAYLIST]", &["playlist.header"]),
+        ("playlist media ITEM [at N] [in PLAYLIST]", &["playlist.media"]),
+        ("playlist media-playlist NAME [at N] [in PLAYLIST]", &["playlist.media-playlist"]),
+        ("playlist placeholder NAME [at N] [in PLAYLIST]", &["playlist.placeholder"]),
+        ("playlist passage REFERENCE [at N] [in PLAYLIST]", &["playlist.passage"]),
+        ("playlist fill PLACEHOLDER with SONG | with media ITEM [in PLAYLIST]", &["playlist.fill"]),
+        (
+            "library new NAME | library rename OLD to NEW | library delete NAME (songs stay)",
+            &["library.new", "library.rename", "library.delete"],
+        ),
+        ("playlist list | library list", &["playlist.list", "library.list"]),
+        ("library move NAME|NUMBER PLACE|up|down", &["library.move"]),
+        ("library add SONG… to LIBRARY | library remove SONG… from LIBRARY", &["library.add", "library.remove"]),
+        ("library tidy [--apply] [--keep-numbers] [--titles-from FOLDER]", &["library.tidy", "library.tidy-apply"]),
+        ("song rename SONG to TITLE | song duplicate SONG [as TITLE]", &["song.rename", "song.duplicate"]),
+        ("song theme SONG THEME|main | song transition SONG KIND [SECONDS] | none", &["song.theme", "song.transition"]),
+        ("song info SONG [artist=… author=… publisher=… year=… ccli=…]", &["song.info", "song.info-set"]),
+        ("search WORDS", &["search"]),
+        (
+            "song arrangements SONG | song arrangement SONG use NAME|none",
+            &["song.arrangements", "song.arrangement.use"],
+        ),
+        (
+            "song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME",
+            &["song.arrangement.set", "song.arrangement.delete"],
+        ),
+        ("song arrangement SONG chorus-after", &["song.arrangement.chorus-after"]),
+        ("catalog", &["catalog"]),
+        ("catalog search WORDS [--limit N]", &["catalog.search"]),
+        ("catalog list LANG [FROM [COUNT]]", &["catalog.list"]),
+        ("catalog add KEY [--second LANG]", &["catalog.add"]),
+        ("catalog newer", &["catalog.newer"]),
+        ("catalog use-newer SONG | catalog keep-mine SONG", &["catalog.use-newer", "catalog.keep-mine"]),
+        (
+            "catalog download LANG | catalog check | catalog remove LANG --yes",
+            &["catalog.download", "catalog.check", "catalog.remove"],
+        ),
+        ("catalog sizes [LANG…] [--ask]", &["catalog.sizes"]),
+        ("songbooks", &["songbooks"]),
+        ("songbook install NAME", &["songbook.install"]),
+        ("songbook remove NAME --yes", &["songbook.remove"]),
+        ("themes | theme templates THEME | theme main THEME", &["themes", "theme.templates", "theme.main"]),
+        (
+            "theme duplicate THEME [as NAME] | theme rename THEME to NAME | theme delete THEME --yes",
+            &["theme.duplicate", "theme.rename", "theme.delete"],
+        ),
+        ("theme box THEME TEMPLATE BOX key=value…", &["theme.box"]),
+        ("theme template THEME TEMPLATE for=songs|bible|both|none", &["theme.template"]),
+        ("version list", &["version.list"]),
+        ("version add NAME to THEME [from TEMPLATE…]", &["version.add"]),
+        ("version rename OLD NEW | version remove NAME from THEME", &["version.rename", "version.remove"]),
+        ("version use NAME [--keep] | version off", &["version.use", "version.off"]),
+        ("version keep on|off", &["version.keep"]),
+        ("playlist item N show-with NAME|usual [--keep] [in PLAYLIST]", &["playlist.item-show-with"]),
+        ("song text SONG [FILE]", &["song.text", "song.text-file"]),
+        ("song reload [SONG [--now]]", &["song.reload", "song.reload-all"]),
+        ("song keep SONG", &["song.keep"]),
+        ("song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]", &["song.export"]),
+        ("song import FILE.sppack [--skip|--replace|--keep-both]", &["song.import-pack", "job"]),
+        ("song import FILE.pptx [--as slides|pictures]", &["song.import-pptx"]),
+        ("slide SONG N [--json]", &["slide"]),
+        ("slide item N SLIDE [in PLAYLIST]", &["slide.item"]),
+        ("slide text SONG N [OBJECT] WORDS", &["slide.text"]),
+        ("slide style SONG N|all [OBJECT] key=value…", &["slide.style", "slide.style.keys"]),
+        ("slide frame SONG N|all OBJECT x= y= w= h=", &["slide.frame"]),
+        ("slide add SONG [after N] [group NAME] WORDS", &["slide.add"]),
+        (
+            "slide delete SONG N | slide duplicate SONG N | slide move SONG N to M",
+            &["slide.delete", "slide.duplicate", "slide.move"],
+        ),
+        ("slide group SONG N NAME", &["slide.group"]),
+        ("slide label SONG N LABEL|none | slide notes SONG N TEXT|none", &["slide.label", "slide.notes"]),
+        ("slide enable SONG N | slide disable SONG N", &["slide.enable", "slide.disable"]),
+        ("slide checked SONG N", &["slide.checked"]),
+        (
+            "slide hotkey SONG N KEY|none | slide transition SONG N KIND [SECONDS] | none",
+            &["slide.hotkey", "slide.transition"],
+        ),
+        ("slide go-next SONG N SECONDS|none", &["slide.go-next"]),
+        (
+            "slide template SONG N TEMPLATE|auto | slide media SONG N MEDIA-ITEM|none",
+            &["slide.template", "slide.media"],
+        ),
+        ("slide macro SONG N MACRO|none | slide timer SONG N TIMER|none", &["slide.macro", "slide.timer"]),
+        ("slide web SONG N URL|off", &["slide.web", "slide.web-off"]),
+        ("screens", &["screens"]),
+        ("displays", &["displays"]),
+        ("decklink", &["decklink"]),
+        ("screen add audience|stage NAME", &["screen.add", "screen.add-ndi"]),
+        ("screen set SCREEN key=value…", &["screen.set", "screen.set-ndi"]),
+        ("screen SCREEN voxlive on|off", &["screen.voxlive"]),
+        ("screen delete SCREEN --yes", &["screen.delete"]),
+        ("settings", &["settings"]),
+        ("groups", &["groups"]),
+        ("settings set key=value…", &["settings.set", "settings.set-language"]),
+        ("view words [SONG]", &["view.words"]),
+        ("help COMMAND", &["help"]),
+        ("undo", &["undo"]),
+        ("redo", &["redo"]),
+        ("menu", &["menu"]),
+        ("menu ITEM", &["menu.choose"]),
+        ("front", &["front"]),
+        ("update [status]", &["update"]),
+        ("update check", &["update.check"]),
+        ("notices", &["notices"]),
+        ("notices answer N ANSWER", &["notices.answer", "notices.answer-mirror"]),
+        ("notices seen | notices clear", &["notices.seen", "notices.clear"]),
+        ("reports", &["reports"]),
+        ("reports show", &["reports.show"]),
+        ("reports on | reports off", &["reports.switch"]),
+        ("reports reset-id", &["reports.reset-id"]),
+        ("remote [status]", &["remote"]),
+        ("remote on | remote off", &["remote.switch"]),
+        ("remote password", &["remote.password"]),
+        ("remote port N", &["remote.port"]),
+        ("remote listen this-computer", &["remote.listen"]),
+        ("remote listen network", &["remote.listen"]),
+        ("remote forget ID|all", &["remote.forget"]),
+        ("remote disconnect N", &["remote.disconnect"]),
+        ("remote pair [--editing]", &["remote.pair"]),
+        ("remote pair off", &["remote.pair-off"]),
+        ("mirror [status]", &["mirror"]),
+        ("mirror on | mirror off", &["mirror.switch"]),
+        ("mirror name NAME", &["mirror.name"]),
+        ("mirror ask on|off", &["mirror.ask"]),
+        ("mirror allow [ID] | mirror deny [ID]", &["mirror.allow", "mirror.deny"]),
+        ("mirror stop", &["mirror.stop"]),
+        ("mcp", &["mcp"]),
+        ("mcp status", &["mcp.status"]),
+        ("mcp connect APP [--replace]", &["mcp.connect"]),
+        ("mcp disconnect APP", &["mcp.disconnect"]),
+    ];
+
+    /// An example's words as the app receives them: split at spaces, a quoted name kept whole,
+    /// and a secret (which `sp` reads from its standard input) sent after them.
+    fn received(spec: &Spec, example: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word = String::new();
+        let (mut quoted, mut started) = (false, false);
+        for c in example.chars() {
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    started = true;
+                }
+                ' ' if !quoted => {
+                    if started {
+                        words.push(std::mem::take(&mut word));
+                    }
+                    started = false;
+                }
+                c => {
+                    word.push(c);
+                    started = true;
+                }
+            }
+        }
+        if started {
+            words.push(word);
+        }
+        if takes_a_secret(spec) {
+            words.push(SECRET.to_owned());
+        }
+        words
+    }
+
+    fn takes_a_secret(spec: &Spec) -> bool {
+        spec.params.iter().any(|param| matches!(param, Param::Secret { .. }))
+    }
+
+    fn takes_a_file(spec: &Spec) -> bool {
+        let file = |param: &Param| matches!(param, Param::File { .. });
+        spec.params.iter().any(|param| file(param) || matches!(param, Param::Optional(inner) if file(inner)))
+    }
+
+    /// Each entry of the help: a command line with the lines that go on from it, by its first
+    /// line (without the indent). The notes are left out.
+    fn help_entries() -> Vec<(String, String)> {
+        let mut entries: Vec<(String, String)> = Vec::new();
+        let mut taking = false;
+        for line in crate::control::HELP.lines() {
+            let trimmed = line.trim_start();
+            let indent = line.len() - trimmed.len();
+            if indent == 2 {
+                taking = !NOTES.iter().any(|note| trimmed.starts_with(note));
+                if taking {
+                    entries.push((trimmed.to_owned(), trimmed.to_owned()));
+                }
+            } else if taking && indent > 2 {
+                let entry = entries.last_mut().expect("an entry");
+                entry.1.push(' ');
+                entry.1.push_str(trimmed);
+            } else {
+                taking = false;
+            }
+        }
+        entries
+    }
+
+    /// The start in [`DOCUMENTED`] a help line goes with: the longest it has.
+    fn documented(line: &str) -> Option<usize> {
+        DOCUMENTED
+            .iter()
+            .enumerate()
+            .filter(|(_, (start, _))| line.starts_with(start))
+            .max_by_key(|(_, (start, _))| start.len())
+            .map(|(at, _)| at)
+    }
+
+    /// The words of a help entry, lower case, without the brackets and marks around them.
+    fn help_words(entry: &str) -> Vec<String> {
+        entry
+            .split(|c: char| c.is_whitespace() || c == '|')
+            .map(|word| word.trim_matches(|c: char| "[](),.…:;`\"'".contains(c)).to_lowercase())
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
+
+    /// Whether `words` come in `entry`, in that order (others may come between).
+    fn in_order(words: &[&str], entry: &[String]) -> bool {
+        let mut entry = entry.iter();
+        words.iter().all(|word| entry.any(|seen| seen == &word.to_lowercase()))
+    }
+
+    fn row_of(id: &str) -> Option<&'static Spec> {
+        CATALOG.iter().find(|spec| spec.id == id)
+    }
+
+    /// What an assistant's kind says a command does, in the table's words.
+    fn kind_is(kind: McpKind, access: Access) -> bool {
+        matches!(
+            (kind, access),
+            (McpKind::Reads, Access::Read)
+                | (McpKind::Prepares, Access::Prepare)
+                | (McpKind::Removes, Access::Remove)
+                | (McpKind::Live, Access::Live)
+                | (McpKind::SetsUp, Access::Setup)
+        )
+    }
+
+    /// Every place a hand-kept list disagrees with the table, by row and check, with what was
+    /// seen.
+    fn disagreements() -> BTreeMap<(&'static str, &'static str), Vec<String>> {
+        let mut found: BTreeMap<(&'static str, &'static str), Vec<String>> = BTreeMap::new();
+        let mut say = |id: &'static str, check: &'static str, seen: String| {
+            found.entry((id, check)).or_default().push(seen);
+        };
+        // `help`: the row's words are in each HELP entry that documents it.
+        for (line, entry) in help_entries() {
+            let Some(at) = documented(&line) else { continue };
+            let words = help_words(&entry);
+            for id in DOCUMENTED[at].1 {
+                let Some(spec) = row_of(id) else { continue };
+                if !in_order(spec.words, &words) {
+                    say(spec.id, "help", format!("{:?} not in “{line}”", spec.words.join(" ")));
+                }
+            }
+        }
+        for spec in CATALOG {
+            for example in spec.examples {
+                let args = received(spec, example);
+                let reads = crate::control::only_reads(&args);
+                if reads != (spec.access == Access::Read) {
+                    say(spec.id, "only_reads", format!("{example}: only_reads {reads}"));
+                }
+                let redraws = crate::control::redraws_after(&args);
+                if redraws != spec.touches.contains(&Part::Redraw) {
+                    say(spec.id, "redraws_after", format!("{example}: redraws_after {redraws}"));
+                }
+                let control = crate::remote::policy::refusal(Role::Control, &args);
+                if control.is_none() != matches!(spec.reach, Everyone | NotButtons) {
+                    say(spec.id, "remote_control", format!("{example}: {}", control.as_deref().unwrap_or("let by")));
+                }
+                let buttons = crate::remote::policy::refusal(Role::Buttons, &args);
+                if buttons.is_none() != (spec.reach == Everyone) {
+                    say(spec.id, "remote_buttons", format!("{example}: {}", buttons.as_deref().unwrap_or("let by")));
+                }
+                if let Ok(kind) = crate::mcp::policy::kind_of(&args) {
+                    if spec.reach == Computer {
+                        say(spec.id, "mcp", format!("{example}: open to assistants as {kind:?}"));
+                    }
+                    if !kind_is(kind, spec.access) {
+                        say(spec.id, "mcp", format!("{example}: an assistant's {kind:?}"));
+                    }
+                }
+                if takes_a_secret(spec) && crate::control::shown_args(&args).iter().any(|word| word.contains(SECRET)) {
+                    say(spec.id, "shown_args", format!("{example}: the secret is in the log"));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_disagreement_with_the_hand_kept_lists_is_known() {
+        let found = disagreements();
+        let known: BTreeSet<(&str, &str)> = KNOWN_DRIFT.iter().map(|(id, check, _)| (*id, *check)).collect();
+        let mut said = String::new();
+        for ((id, check), seen) in &found {
+            if !known.contains(&(*id, *check)) {
+                said.push_str(&format!("    (\"{id}\", \"{check}\", \"{}\"),\n", seen.join("; ").replace('"', "'")));
+            }
+        }
+        let stale: Vec<_> = known.iter().filter(|key| !found.contains_key(*key)).collect();
+        for (id, check) in &stale {
+            said.push_str(&format!("    no longer true, take it out: (\"{id}\", \"{check}\")\n"));
+        }
+        assert!(
+            said.is_empty(),
+            "{} rows; {} known disagreements; the table and the hand-kept lists differ here:\n{said}",
+            CATALOG.len(),
+            KNOWN_DRIFT.len()
+        );
+    }
+
+    #[test]
+    fn known_drift_names_rows_and_checks_once_each_with_a_reason() {
+        let mut seen = BTreeSet::new();
+        for (id, check, reason) in KNOWN_DRIFT {
+            assert!(row_of(id).is_some(), "KNOWN_DRIFT names no row: {id}");
+            assert!(CHECKS.contains(check), "KNOWN_DRIFT names no check: {check}");
+            assert!(!reason.trim().is_empty(), "KNOWN_DRIFT gives no reason for {id} {check}");
+            assert!(seen.insert((id, check)), "KNOWN_DRIFT names {id} {check} twice");
+        }
+    }
+
+    #[test]
+    fn every_help_line_has_its_rows_and_every_row_its_help_line() {
+        let entries = help_entries();
+        // 213 command lines, less the one that gives the general names (`presentation …`), which
+        // names words, not a shape of its own.
+        assert_eq!(entries.len(), 212, "the command lines of control::HELP");
+        let mut used = vec![0; DOCUMENTED.len()];
+        for (line, _) in &entries {
+            let at = documented(line).unwrap_or_else(|| panic!("no rows for the help line “{line}”"));
+            used[at] += 1;
+        }
+        for ((start, _), uses) in DOCUMENTED.iter().zip(&used) {
+            assert_eq!(*uses, 1, "“{start}” goes with {uses} help lines, not one");
+        }
+        let on_lines: BTreeSet<&str> = DOCUMENTED.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+        for id in &on_lines {
+            assert!(row_of(id).is_some(), "the help documents {id}, which has no row");
+        }
+        for spec in CATALOG {
+            assert!(on_lines.contains(spec.id), "{} is on no help line", spec.id);
+        }
+    }
+
+    #[test]
+    fn ids_are_dotted_words_once_each() {
+        let mut seen = BTreeSet::new();
+        for spec in CATALOG {
+            let id = spec.id;
+            assert!(seen.insert(id), "{id} twice");
+            assert!(
+                !id.is_empty()
+                    && id.split('.').all(|part| !part.is_empty())
+                    && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'),
+                "{id}: lower-case words, dotted"
+            );
+            assert_eq!(spec.summary.key, id, "{id}'s summary key");
+            assert!(!spec.summary.en.is_empty(), "{id} has no summary");
+            assert!(!spec.words.is_empty(), "{id} has no words");
+            assert_eq!(spec.since, SINCE, "{id}");
+        }
+    }
+
+    #[test]
+    fn every_example_starts_with_its_rows_words() {
+        for spec in CATALOG {
+            assert!(!spec.examples.is_empty(), "{} has no example", spec.id);
+            for example in spec.examples {
+                let args = received(spec, example);
+                let starts = spec.words.iter().zip(&args).all(|(word, arg)| arg.eq_ignore_ascii_case(word));
+                assert!(starts && args.len() >= spec.words.len(), "{}: “{example}”", spec.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_rows_keep_the_plans_rules() {
+        for spec in CATALOG {
+            // A device paired to run the show keeps nothing.
+            if spec.reach == Everyone {
+                assert!(matches!(spec.access, Read | Live), "{} is open to Buttons but keeps something", spec.id);
+            }
+            // Files, secrets and the computer itself are the computer's alone.
+            if takes_a_file(spec) || takes_a_secret(spec) || spec.access == Machine || spec.access == Secret {
+                assert_eq!(spec.reach, Computer, "{}", spec.id);
+            }
+            if spec.access == Read {
+                assert_eq!(spec.undo, Undo::Nothing, "{} only reads", spec.id);
+            }
+        }
+    }
+}
