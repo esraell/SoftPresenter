@@ -269,7 +269,7 @@ fn words_look() -> sp_model::Transition {
 pub(crate) fn filled_announcement(
     shown: Announcement,
     timers: &[crate::timers::Timer],
-    live_values: &[(Uuid, String)],
+    live_values: Option<&crate::live_values::Snapshot>,
     stage_message: Option<&str>,
     clock: crate::clock::Reading,
 ) -> Announcement {
@@ -287,14 +287,9 @@ pub(crate) fn filled_announcement(
     }
 }
 
-/// Changes to visible strings, including a value disappearing when cleared or made stale.
-fn live_value_changes(before: &[(Uuid, String)], after: &[(Uuid, String)]) -> HashSet<Uuid> {
-    let before: HashMap<_, _> = before.iter().map(|(id, text)| (*id, text)).collect();
-    let after: HashMap<_, _> = after.iter().map(|(id, text)| (*id, text)).collect();
-    before.keys().chain(after.keys()).copied().filter(|id| before.get(id) != after.get(id)).collect()
-}
-
-fn layout_reads_values(slide: &Slide, theme: &Theme, next: Option<&Slide>, changed: &HashSet<Uuid>) -> bool {
+/// Whether a box of the slide's theme layout (not one of the slide's own) shows one of the live
+/// values that changed.
+fn layout_reads_values(slide: &Slide, theme: &Theme, next: Option<&Slide>, changed: &HashSet<String>) -> bool {
     theme.template_for(slide).is_some_and(|template| {
         template.objects.iter().any(|object| {
             crate::links::value_changes(object, next, changed) && !slide.objects.iter().any(|own| own.id == object.id)
@@ -1755,8 +1750,16 @@ impl TakenOff {
 /// count here either: a fault of theirs would otherwise be taken off for ever and never held.
 fn nothing_on(frame: &Frame, announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
     let Frame { slide, media, ndi_media, video, slide_video, ndi, voxlive, .. } = frame;
-    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _, live_values: _, clock_12: _ } =
-        overlay;
+    let Overlay {
+        message,
+        props,
+        copyright,
+        stage_message: _,
+        test_pattern: _,
+        timers: _,
+        live_values: _,
+        clock_12: _,
+    } = overlay;
     slide.is_none()
         && media.is_none()
         && ndi_media.is_none()
@@ -4752,7 +4755,7 @@ impl Output {
         let theme = screen_theme(&self.themes, id, &frame.theme);
         let values = crate::links::Values {
             timers: &self.overlay.timers,
-            live_values: &self.overlay.live_values,
+            live_values: Some(&self.overlay.live_values),
             clock: crate::clock::Reading::now(self.overlay.clock_12),
             title: frame.about.title.as_deref(),
             group: frame.about.group.as_deref(),
@@ -6555,13 +6558,13 @@ impl Output {
             .then(|| self.live_values_after.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now())))
     }
 
-    fn take_live_value_changes(&mut self) -> Option<HashSet<Uuid>> {
+    fn take_live_value_changes(&mut self) -> Option<HashSet<String>> {
         if self.live_values_in() != Some(Duration::ZERO) {
             return None;
         }
         let next = self.next_live_values.take()?;
         let previous = std::mem::replace(&mut self.overlay.live_values, next);
-        let changed = live_value_changes(&previous, &self.overlay.live_values);
+        let changed = previous.changes(&self.overlay.live_values);
         if changed.is_empty() {
             return None;
         }
@@ -6600,7 +6603,7 @@ impl Output {
         true
     }
 
-    fn screen_reads_values(&self, id: Uuid, frame: &Frame, changed: &HashSet<Uuid>) -> bool {
+    fn screen_reads_values(&self, id: Uuid, frame: &Frame, changed: &HashSet<String>) -> bool {
         if self.dark.contains(&id) || self.key_of(id).is_some() {
             return false;
         }
@@ -8023,20 +8026,20 @@ mod tests {
 
     #[test]
     fn value_changes_select_their_boxes() {
-        let one = Uuid::new_v4();
-        let two = Uuid::new_v4();
-        let before = [(one, "100".to_owned()), (two, "unchanged".to_owned())];
-        let after = [(two, "unchanged".to_owned())];
-        let changed = live_value_changes(&before, &after);
-        assert_eq!(changed, HashSet::from([one]));
+        let before = crate::live_values::tests::showing("Giving", "100");
+        let after = crate::live_values::tests::showing("Giving", "120");
+        let changed = before.changes(&after);
+        assert_eq!(changed, HashSet::from([sp_model::values::name_key("giving")]));
+        assert!(after.changes(&after).is_empty());
         let mut theme = Theme::builtin();
-        let mut label = sp_model::Object::text(sp_model::Role::primary(), "[Giving]");
-        label.link = Some(sp_model::TextLink::Value { id: one });
+        let mut label = sp_model::Object::text(sp_model::Role::primary(), "Given: {giving}");
+        label.link = Some(sp_model::TextLink::Fields);
         let own_slide = Slide::new(vec![label.clone()]);
         theme.templates[0].objects.push(label.clone());
         let slide = Slide { template: Some(theme.templates[0].id), ..Slide::new(Vec::new()) };
         assert!(layout_reads_values(&slide, &theme, None, &changed));
         assert!(!layout_reads_values(&Slide { template: slide.template, ..own_slide }, &theme, None, &changed));
+        assert!(!layout_reads_values(&slide, &theme, None, &HashSet::from(["OTHER".to_owned()])));
         let screen = Uuid::new_v4();
         let affected = HashSet::from([screen]);
         let draw = Which::Values { screens: &affected, audience: true, stage: false };
@@ -8087,14 +8090,14 @@ mod tests {
             video: None,
             on_slide_screens: true,
         };
-        let filled = filled_announcement(shown.clone(), &[timer], &[], None, Default::default());
+        let filled = filled_announcement(shown.clone(), &[timer], None, None, Default::default());
         let words: Vec<&str> = filled.slide.objects.iter().filter_map(sp_model::Object::as_text).collect();
         assert_eq!(words[..2], ["Welcome", "25:00"]);
         assert_eq!(words[2].matches(':').count(), 1, "the time of day: {words:?}");
         assert_eq!(words[3], "", "not the song on screen's title");
         assert!(Arc::ptr_eq(&filled.theme, &shown.theme));
         // A timer deleted shows nothing, as on a slide.
-        let filled = filled_announcement(shown, &[], &[], None, Default::default());
+        let filled = filled_announcement(shown, &[], None, None, Default::default());
         assert_eq!(filled.slide.objects[1].as_text(), Some(""));
         // One with nothing linked is handed back as it is.
         let plain = Announcement {
@@ -8104,7 +8107,7 @@ mod tests {
             on_slide_screens: true,
         };
         assert!(Arc::ptr_eq(
-            &filled_announcement(plain.clone(), &[], &[], None, Default::default()).slide,
+            &filled_announcement(plain.clone(), &[], None, None, Default::default()).slide,
             &plain.slide
         ));
     }
@@ -8143,7 +8146,7 @@ mod tests {
                     video: None,
                     on_slide_screens: true,
                 };
-                let shown = filled_announcement(shown, &[], &[], None, clock);
+                let shown = filled_announcement(shown, &[], None, None, clock);
                 assert_eq!(shown.slide.objects[0].as_text(), Some(expected), "announcement");
 
                 let mut theme = theme.clone();
@@ -9558,7 +9561,7 @@ mod tests {
             message: Some(("Welcome".to_owned(), crate::messages::Look::Centre)),
             stage_message: Some("Two minutes".to_owned()),
             timers: vec![timer.clone()],
-            live_values: vec![(Uuid::new_v4(), "45".to_owned())].into(),
+            live_values: crate::live_values::tests::showing("score", "45"),
             props: vec![(*slide_saying("Prop")).clone()],
             copyright: Some("Words: someone".to_owned()),
             test_pattern: None,

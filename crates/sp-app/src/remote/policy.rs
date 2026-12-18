@@ -129,7 +129,9 @@ pub const CLOSED: &[&str] = &["remote", "timelychurch", "mirror", "mcp", "update
 /// link or a file, stays closed until it is looked at and listed. (`bible` is not here: a word
 /// after it that isn't one of its sub-commands is a reference to look up.)
 pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
-    ("value", &["set", "clear", "list"]),
+    // What values hold, and which item of a list shows; making, changing and removing a value
+    // is done at the computer.
+    ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
     ("voxlive", &["", "screens", "show", "look", "refresh"]),
     ("canva", &["", "status", "sync", "pages", "divider"]),
     ("catalog", &["", "status", "languages", "search", "list", "add", "newer", "use-newer", "keep-mine"]),
@@ -285,7 +287,9 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("message", &["show", "hide"]),
     ("prop", &["show", "hide"]),
     ("timer", &["start", "stop", "reset"]),
-    ("value", &["set", "clear", "list"]),
+    // What values hold, and which item of a list shows; making, changing and removing a value
+    // is done at the computer.
+    ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
     ("values", &[""]),
     ("macro", &["run"]),
     ("announce", &["*"]),
@@ -932,7 +936,18 @@ mod tests {
     #[test]
     fn pages_may_read_and_set_live_values() {
         for role in [Role::Control, Role::Buttons] {
-            for line in ["values", "value list", "VALUE SET Offering 20", "value clear Offering"] {
+            let open = [
+                "values",
+                "value list",
+                "VALUE SET Offering 20",
+                "value set fundraiser.raised 15200",
+                r#"value set-many {"fundraiser.raised":15200,"needs.current":2}"#,
+                "value clear Offering",
+                "value next needs",
+                "value PREV needs",
+                "value current needs 3",
+            ];
+            for line in open {
                 assert_eq!(refusal(role, &words(line)), None, "{line}");
             }
             for line in ["value add Offering", "value edit Offering kind=number", "value remove Offering"] {

@@ -115,7 +115,7 @@ pub fn item_for(link: TextLink) -> Option<&'static str> {
         TextLink::SongTitle => Some(TITLE),
         TextLink::Group => Some(GROUP),
         TextLink::StageMessage => Some(MESSAGE),
-        TextLink::Date | TextLink::SlideLabel | TextLink::Copyright | TextLink::Value { .. } => None,
+        TextLink::Date | TextLink::SlideLabel | TextLink::Copyright | TextLink::Fields => None,
     }
 }
 
@@ -953,12 +953,13 @@ fn item_value(
     }
 }
 
-/// Whether a changed live value is shown by the layout itself or in its words now or next.
+/// Whether a live value that changed (by [`sp_model::values::name_key`]) is shown by the layout
+/// itself or in its words now or next.
 pub fn value_changes(
     layout: &ThemeTemplate,
     now: Option<&Slide>,
     next: Option<&Slide>,
-    changed: &std::collections::HashSet<Uuid>,
+    changed: &std::collections::HashSet<String>,
 ) -> bool {
     objects(layout).iter().filter(|object| !object.hidden && object.opacity > 0.0).any(|object| match item_of(object) {
         Some(NOW) => now.is_some_and(|slide| {
@@ -1007,7 +1008,7 @@ fn slide_at(
 ) -> Slide {
     let values = crate::links::Values {
         timers: &overlay.timers,
-        live_values: &overlay.live_values,
+        live_values: Some(&overlay.live_values),
         clock,
         title: about.title.as_deref(),
         group: about.group.as_deref(),
@@ -1044,11 +1045,7 @@ fn slide_at(
                     object.fill = Some(Rgba::rgb(190, 30, 30));
                 }
             }
-            None => {
-                if let Some(link) = object.link {
-                    object.set_text(&crate::links::value(link, now.unwrap_or(&empty), &values));
-                }
-            }
+            None => crate::links::fill_object(&mut object, now.unwrap_or(&empty), &values),
         }
         shown.push(object);
     }

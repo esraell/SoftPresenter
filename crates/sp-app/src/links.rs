@@ -4,6 +4,7 @@
 //! and every one is filled in here.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::time::Instant;
 
 use sp_model::{BIBLE_TEMPLATE, Role, Slide, StageWords, TextLink, Theme, ThemeTemplate, TimerFormat, Uuid};
@@ -14,7 +15,8 @@ use crate::timers::{self, Timer};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Values<'a> {
     pub timers: &'a [Timer],
-    pub live_values: &'a [(Uuid, String)],
+    /// What the live values hold now, for boxes with fields (`None` before any is set).
+    pub live_values: Option<&'a crate::live_values::Snapshot>,
     pub clock: crate::clock::Reading,
     pub title: Option<&'a str>,
     pub group: Option<&'a str>,
@@ -87,9 +89,8 @@ pub fn value(link: TextLink, slide: &Slide, values: &Values) -> String {
         TextLink::Clock { format } => values.clock.text(format),
         TextLink::Date => jiff::ZonedDateTime::now().strftime("%A, %-d %B %Y").to_string(),
         TextLink::Timer { id, format } => timer_value(id, format, values.timers).unwrap_or_default(),
-        TextLink::Value { id } => {
-            values.live_values.iter().find(|(have, _)| *have == id).map_or_else(String::new, |(_, shown)| shown.clone())
-        }
+        // A box's fields are filled in its own words ([`fill_object`]).
+        TextLink::Fields => String::new(),
         TextLink::SongTitle => owned(values.title),
         TextLink::Group => owned(values.group),
         TextLink::SlideLabel => owned(slide.label.as_deref()),
@@ -119,11 +120,34 @@ pub fn fill<'s>(slide: &'s Slide, values: &Values) -> Cow<'s, Slide> {
     }
     let mut filled = slide.clone();
     for object in &mut filled.objects {
-        if let Some(link) = object.link {
-            object.set_text(&value(link, slide, values));
-        }
+        fill_object(object, slide, values);
     }
     Cow::Owned(filled)
+}
+
+/// Fills in one linked box on `slide`: what its link shows now, or, for a box with live value
+/// fields, each field in its words, keeping the words around them and how each is styled.
+pub fn fill_object(object: &mut sp_model::Object, slide: &Slide, values: &Values) {
+    match object.link {
+        Some(TextLink::Fields) => {
+            let sp_model::ObjectKind::Text { text, spans, .. } = &mut object.kind else { return };
+            // From the last field back, so each field's place is still where it was found.
+            for field in crate::live_values::fields(text).iter().rev() {
+                let shown = crate::live_values::field_text(field, values.live_values);
+                sp_model::edit_text(text, spans, field.start, field.end, &shown);
+            }
+        }
+        Some(link) => object.set_text(&value(link, slide, values)),
+        None => {}
+    }
+}
+
+/// What a linked box on the theme's layout shows for `slide`.
+fn layout_value(object: &sp_model::Object, slide: &Slide, values: &Values) -> Option<String> {
+    match object.link? {
+        TextLink::Fields => Some(crate::live_values::fill_words(object.as_text()?, values.live_values)),
+        link => Some(value(link, slide, values)),
+    }
 }
 
 /// Fills in the linked text of the slide's theme layout (a clock, the song's title, a timer…)
@@ -139,7 +163,7 @@ pub fn fill_layout(slide: &mut Slide, theme: &Theme, values: &Values) {
         .into_iter()
         .flat_map(|template| &template.objects)
         .filter(|object| !object.hidden && object.is_linked_text())
-        .filter_map(|object| Some((object.id, value(object.link?, slide, values))))
+        .filter_map(|object| Some((object.id, layout_value(object, slide, values)?)))
         .collect();
     slide.layout_link_text = filled;
 }
@@ -168,18 +192,17 @@ pub fn layout_ticks(slide: &Slide, theme: &Theme, version: Option<Uuid>, next: O
 
 /// The slide with each box linked to a timer showing its time now, in the box's format, as the
 /// screens show it (nothing for a timer that no longer exists), in place of the words it keeps
-/// (`[Timer: name]` in an older box): for a slide's words drawn in another box (the stage's
-/// words on screen now and next, a box showing the next slide). Other links keep their words.
+/// (`[Timer: name]` in an older box), and each box with live value fields showing them: for a
+/// slide's words drawn in another box (the stage's words on screen now and next, a box showing
+/// the next slide). Other links keep their words.
 fn readouts_now<'s>(slide: &'s Slide, values: &Values) -> Cow<'s, Slide> {
-    if !slide.objects.iter().any(|object| matches!(object.link, Some(TextLink::Timer { .. } | TextLink::Value { .. })))
-    {
+    let readout = |object: &sp_model::Object| matches!(object.link, Some(TextLink::Timer { .. } | TextLink::Fields));
+    if !slide.objects.iter().any(readout) {
         return Cow::Borrowed(slide);
     }
     let mut filled = slide.clone();
-    for object in &mut filled.objects {
-        if let Some(link @ (TextLink::Timer { .. } | TextLink::Value { .. })) = object.link {
-            object.set_text(&value(link, slide, values));
-        }
+    for object in filled.objects.iter_mut().filter(|object| readout(object)) {
+        fill_object(object, slide, values);
     }
     Cow::Owned(filled)
 }
@@ -203,29 +226,18 @@ pub fn ticks(slide: &Slide, next: Option<&Slide>) -> bool {
 /// The words stored in a linked box before it is filled in: `[Clock]`, `[Timer]`. A box linked
 /// to a timer draws a time and never the timer's name, so its words don't name it either (a box
 /// linked before may keep `[Timer: name]`, which nothing draws: see [`at_rest`]).
-pub fn placeholder(link: TextLink, definitions: &[crate::live_values::Entry]) -> String {
-    let name = match link {
-        TextLink::Value { id } => definitions
-            .iter()
-            .find(|entry| entry.definition.id == id)
-            .map_or_else(|| crate::inspector::link_name(link), |entry| entry.definition.name.as_str()),
-        _ => link.name(),
-    };
-    format!("[{name}]")
+pub fn placeholder(link: TextLink) -> String {
+    format!("[{}]", link.name())
 }
 
-/// Whether a changed value is read directly by this box, or in the words it takes from
-/// the next slide.
-pub fn value_changes(
-    object: &sp_model::Object,
-    next: Option<&Slide>,
-    changed: &std::collections::HashSet<Uuid>,
-) -> bool {
+/// True when the box shows one of the live values that changed (by
+/// [`sp_model::values::name_key`]): in its fields, or in the words it takes from the next slide.
+pub fn value_changes(object: &sp_model::Object, next: Option<&Slide>, changed: &HashSet<String>) -> bool {
     if object.hidden || object.opacity <= 0.0 || !object.is_linked_text() {
         return false;
     }
     match object.link {
-        Some(TextLink::Value { id }) => changed.contains(&id),
+        Some(TextLink::Fields) => reads_values(object, changed),
         Some(TextLink::NextSlide { songs, bible }) => {
             next.is_some_and(|next| words_value_changes(next, songs, bible, changed))
         }
@@ -233,17 +245,18 @@ pub fn value_changes(
     }
 }
 
-/// Whether the words of a slide, drawn in another box in the chosen languages, change.
-pub fn words_value_changes(
-    slide: &Slide,
-    songs: StageWords,
-    bible: StageWords,
-    changed: &std::collections::HashSet<Uuid>,
-) -> bool {
+/// Whether a box with fields shows one of these values.
+fn reads_values(object: &sp_model::Object, changed: &HashSet<String>) -> bool {
+    object.as_text().is_some_and(|words| crate::live_values::reads_any(words, changed))
+}
+
+/// Whether the words of a slide, drawn in another box in the chosen languages, show one of the
+/// live values that changed.
+pub fn words_value_changes(slide: &Slide, songs: StageWords, bible: StageWords, changed: &HashSet<String>) -> bool {
     let chosen = words_chosen(slide, songs, bible);
     slide.objects.iter().any(|object| {
-        matches!(object.link, Some(TextLink::Value { id }) if changed.contains(&id))
-            && object.as_text().is_some()
+        matches!(object.link, Some(TextLink::Fields))
+            && reads_values(object, changed)
             && shows_language(chosen, language_of(object.role.as_ref()))
     })
 }
@@ -254,7 +267,7 @@ pub fn words_value_changes(
 /// for the first one running, while none is).
 pub fn timer_at_rest(id: Option<Uuid>, format: TimerFormat, timers: &[Timer]) -> String {
     timer_for(timers, id).map_or_else(
-        || placeholder(TextLink::Timer { id, format }, &[]),
+        || placeholder(TextLink::Timer { id, format }),
         |timer| timers::format_timer(timer.start_value(timers::seconds_into_day()), format),
     )
 }
@@ -298,29 +311,54 @@ mod tests {
     use sp_model::{Object, Role};
 
     #[test]
-    fn fill_a_live_value() {
-        let entry = crate::live_values::Entry::new("Score".to_owned());
-        let id = entry.definition.id;
-        let link = TextLink::Value { id };
-        assert_eq!(placeholder(link, &[entry]), "[Score]");
-        let slide = Slide::new(vec![linked(link), linked(TextLink::Value { id: Uuid::new_v4() })]);
-        let shown = [(id, "4".to_owned())];
-        let values = Values { live_values: &shown, ..Values::default() };
+    fn a_box_with_fields_shows_live_values_where_its_words_say() {
+        let mut store = crate::live_values::LiveValues::default();
+        let mut entry = crate::live_values::Entry::new("fundraiser".to_owned());
+        crate::live_values::options(&mut entry, &["kind=record".to_owned(), "prefix=$".to_owned()], false).unwrap();
+        store.entries.push(entry);
+        store.entries.push(crate::live_values::Entry::new("note".to_owned()));
+        let document = r#"{"fundraiser": {"raised": 15200, "goal": 50000}, "note": "{fundraiser.raised}"}"#;
+        store.set_document(document, 1).unwrap();
+        let shown = store.refresh(Instant::now(), 1, crate::i18n::Language::English).shown.unwrap();
+        let mut raised = Object::text(Role::primary(), "Raised {fundraiser.raised:money} of {fundraiser.goal:money}");
+        raised.link = Some(TextLink::Fields);
+        // The words around a field keep their style: "Raised" bold.
+        if let sp_model::ObjectKind::Text { spans, .. } = &mut raised.kind {
+            let bold = sp_model::SpanStyle { weight: Some(700), ..Default::default() };
+            spans.push(sp_model::TextSpan::new(0, 6, bold));
+        }
+        let mut note = Object::text(Role::primary(), "Note: {note}");
+        note.link = Some(TextLink::Fields);
+        let plain = Object::text(Role::primary(), "{fundraiser.raised}");
+        let slide = Slide::new(vec![raised, note, plain]);
+        let values = Values { live_values: Some(&shown), ..Values::default() };
         let filled = fill(&slide, &values);
-        assert_eq!(filled.objects[0].as_text(), Some("4"));
-        assert_eq!(filled.objects[1].as_text(), Some(""));
-        assert!(!ticks(&slide, None), "value changes have their own drawing");
+        assert_eq!(filled.objects[0].as_text(), Some("Raised $15,200 of $50,000"));
+        if let sp_model::ObjectKind::Text { spans, .. } = &filled.objects[0].kind {
+            assert_eq!((spans[0].start, spans[0].end), (0, 6), "{spans:?}");
+        }
+        assert_eq!(filled.objects[1].as_text(), Some("Note: {fundraiser.raised}"), "filled once, never again");
+        assert_eq!(filled.objects[2].as_text(), Some("{fundraiser.raised}"), "a box without the link keeps its words");
+        assert!(!ticks(&slide, None), "a change of a value has its own drawing");
+        // Saved and read back, the link is the same.
         let read: Slide = serde_json::from_str(&serde_json::to_string(&slide).unwrap()).unwrap();
         assert_eq!(read, slide);
+        // Shown by a box with the next slide's words, and on a stage layout.
         let next = Slide::new(vec![linked(TextLink::NEXT_SLIDE)]);
-        let values = Values { next: Some(&slide), ..values };
-        assert_eq!(fill(&next, &values).objects[0].as_text(), Some("4"));
+        let with_next = Values { next: Some(&slide), ..values };
+        let words = fill(&next, &with_next).objects[0].as_text().unwrap().to_owned();
+        assert!(words.starts_with("Raised $15,200 of $50,000\nNote: {fundraiser.raised}"), "{words}");
+        let changed = HashSet::from([sp_model::values::name_key("Fundraiser")]);
+        assert!(value_changes(&next.objects[0], Some(&slide), &changed));
+        assert!(value_changes(&slide.objects[0], None, &changed));
+        assert!(!value_changes(&slide.objects[1], None, &changed), "the note shows another value");
+        assert!(!value_changes(&slide.objects[2], None, &changed), "nor does a box without the link");
         let mut layout = crate::stage::builtin_layouts().remove(0);
-        layout.objects = vec![linked(link)];
+        layout.objects = vec![slide.objects[0].clone()];
         layout.boxes.clear();
-        let overlay = crate::output::Overlay { live_values: shown.to_vec().into(), ..Default::default() };
+        let overlay = crate::output::Overlay { live_values: shown.clone(), ..Default::default() };
         let stage = crate::stage::slide(None, None, &overlay, &crate::stage::About::default(), &layout);
-        assert_eq!(stage.objects[0].as_text(), Some("4"));
+        assert_eq!(stage.objects[0].as_text(), Some("Raised $15,200 of $50,000"));
     }
 
     #[test]
@@ -369,11 +407,11 @@ mod tests {
         assert!(!ticks(&unlinked, None));
         // A new box linked to a timer keeps words that don't name it.
         assert_eq!(
-            placeholder(TextLink::Timer { id: Some(sp_model::Uuid::nil()), format: TimerFormat::Automatic }, &[]),
+            placeholder(TextLink::Timer { id: Some(sp_model::Uuid::nil()), format: TimerFormat::Automatic }),
             "[Timer]"
         );
-        assert_eq!(placeholder(TextLink::FIRST_TIMER, &[]), "[Timer]");
-        assert_eq!(placeholder(TextLink::CLOCK, &[]), "[Clock]");
+        assert_eq!(placeholder(TextLink::FIRST_TIMER), "[Timer]");
+        assert_eq!(placeholder(TextLink::CLOCK), "[Clock]");
     }
 
     /// A box linked to a timer, with the words a box linked before this change kept: the
@@ -481,7 +519,7 @@ mod tests {
 
     /// A box on a slide linked to `link`, with its placeholder.
     fn linked(link: TextLink) -> Object {
-        let mut object = Object::text(Role::primary(), placeholder(link, &[]));
+        let mut object = Object::text(Role::primary(), placeholder(link));
         object.link = Some(link);
         object
     }

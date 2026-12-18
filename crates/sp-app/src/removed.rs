@@ -409,7 +409,6 @@ impl Removed {
                 } else if take_again(&mut store.entries, |have| have.definition.id == id).is_none() {
                     return false;
                 }
-                store.discard_pending(id);
                 store.changed();
                 true
             }

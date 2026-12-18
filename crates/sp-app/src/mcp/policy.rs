@@ -152,8 +152,9 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         {
             Some(Kind::Live)
         }
-        ("value", 3) if word(1) == "clear" && sp_model::LiveValue::valid_name(word(2)) => Some(Kind::Live),
-        ("value", 4..) if word(1) == "set" && sp_model::LiveValue::valid_name(word(2)) => Some(Kind::Live),
+        // What a value, or a part of one, holds (`fundraiser.raised`): what the screens show.
+        ("value", 3) if word(1) == "clear" && sp_model::values::parse_path(word(2)).is_ok() => Some(Kind::Live),
+        ("value", 4..) if word(1) == "set" && sp_model::values::parse_path(word(2)).is_ok() => Some(Kind::Live),
         ("message", 3) if word(1) == "show" && name(2) => Some(Kind::Live),
         ("message", 4) if word(1) == "show" && word(2) == "--text" && name(3) => Some(Kind::Live),
         _ => None,
@@ -331,13 +332,23 @@ mod tests {
         for args in [&["values"][..], &["value", "list"]] {
             assert_eq!(decide(reading, &words(args), &not_asked()), Ok(Kind::Reads));
         }
-        for args in [&["value", "set", "Offering", "20"][..], &["value", "clear", "Offering"]] {
+        let changes: [&[&str]; 4] = [
+            &["value", "set", "Offering", "20"],
+            &["value", "clear", "Offering"],
+            &["value", "set", "needs.current.text", "Healing", "for", "Sam"],
+            &["value", "clear", "testimonial.photo"],
+        ];
+        for args in changes {
             assert_eq!(decide(on(), &words(args), &yes()), Ok(Kind::Live));
             assert_eq!(decide(reading, &words(args), &yes()), Err(SCREENS_OFF.to_owned()));
             assert_eq!(decide(on(), &words(args), &not_asked()), Err(NO_YES.to_owned()));
         }
         for sub in ["add", "edit", "remove"] {
             assert!(decide(on(), &words(&["value", sub, "Offering"]), &yes()).is_err());
+        }
+        // Only the commands its tools send: not a bad path, nor many at once.
+        for args in [&["value", "set", "a.b.c.d.e", "1"][..], &["value", "set-many", "{}"], &["value", "next", "x"]] {
+            assert!(decide(on(), &words(args), &yes()).is_err(), "{args:?}");
         }
     }
 

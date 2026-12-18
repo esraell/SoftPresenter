@@ -461,15 +461,15 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "set_live_value",
         title: "Set a live value",
-        description: "Sets an existing live value by name. Only when the person asks for it now. SoftPresenter asks them first.",
+        description: "Sets an existing live value, or one part of it, such as fundraiser.raised or needs.current.text. Only when the person asks for it now. SoftPresenter asks them first.",
         need: Need::Asks,
         screens: true,
         idempotent: true,
         schema: || {
             object(
                 json!({
-                    "name": {"type": "string"},
-                    "value": {"type": "string", "description": "Text, or a number written with a decimal point, such as 1520 or -3.5."}
+                    "name": {"type": "string", "description": "The value's name, or a path to a part of it: a field's name, an item's number from 1, or current, after dots."},
+                    "value": {"type": "string", "description": "Text, a number such as 1520 or -3.5, or a picture's web address. A whole record or list as JSON."}
                 }),
                 &["name", "value"],
             )
@@ -478,11 +478,16 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "clear_live_value",
         title: "Clear a live value",
-        description: "Empties an existing live value by name. Only when the person asks for it now. SoftPresenter asks them first.",
+        description: "Empties an existing live value, or takes one part of it away, such as needs.2. Only when the person asks for it now. SoftPresenter asks them first.",
         need: Need::Asks,
         screens: true,
         idempotent: true,
-        schema: || object(json!({"name": {"type": "string"}}), &["name"]),
+        schema: || {
+            object(
+                json!({"name": {"type": "string", "description": "The value's name, or a path to a part of it."}}),
+                &["name"],
+            )
+        },
     },
 ];
 
@@ -1480,23 +1485,22 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
             let name = args
                 .get("name")
                 .and_then(Value::as_str)
-                .filter(|name| sp_model::LiveValue::valid_name(name))
+                .filter(|name| sp_model::values::parse_path(name).is_ok())
                 .ok_or_else(|| {
                     t(
-                        "live_values.bad_name",
-                        "Use 1 to 40 letters, digits, spaces, hyphens or underscores for the name.",
+                        "live_values.bad_path",
+                        "Give a live value's name, or a part of it such as fundraiser.raised or needs.current.text.",
                     )
                     .to_owned()
                 })?;
-            let quoted = quoted_name(name, 40);
+            let quoted = quoted_name(name, 170);
             let mut command = words(&["value", if set { "set" } else { "clear" }, name]);
             let question = if set {
-                let value = args
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| t("live_values.give_reading", "Give the reading as text.").to_owned())?;
-                if !crate::live_values::valid_reading_text(value) {
-                    return Err(crate::live_values::bad_text().to_owned());
+                let value = args.get("value").and_then(Value::as_str).ok_or_else(|| {
+                    t("live_values.give_value", "Give what the live value is set to as text.").to_owned()
+                })?;
+                if value.len() > sp_model::values::MOST_DOCUMENT_BYTES {
+                    return Err(t("live_values.too_big", "A live value may hold at most 256 KB.").to_owned());
                 }
                 command.push(value.to_owned());
                 tf(

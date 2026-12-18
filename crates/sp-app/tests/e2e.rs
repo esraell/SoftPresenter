@@ -10557,6 +10557,50 @@ fn a_slide_starts_its_timer_and_runs_its_macro_when_it_goes_on_screen() {
     copy.quit().assert_clean(&run);
 }
 
+/// Live values: a fundraiser's record and a list of needs set together by one JSON document, read
+/// back in `status --json`; a bad document changes nothing; the list moves; and the values are
+/// kept through a quit.
+#[test]
+fn live_values_set_many_at_once_show_in_status_and_are_kept() {
+    let Some(run) = Run::new("live_values_set_many_at_once_show_in_status_and_are_kept") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["value", "add", "fundraiser", "kind=record", "prefix=$"]);
+    copy.ok(&["value", "add", "needs", "kind=list"]);
+    copy.ok(&["value", "add", "speaker"]);
+    let document = r#"{"fundraiser": {"raised": 15200, "goal": 50000}, "needs": [{"text": "Healing for Sam"}, {"text": "A job for Lee"}], "speaker": "Ann"}"#;
+    let set = copy.ok(&["value", "set-many", document]);
+    assert_eq!(set.data["changed"], serde_json::json!(["fundraiser", "needs", "speaker"]), "{}", set.text);
+    let value = |status: &Value, name: &str| {
+        status["values"].as_array().and_then(|values| values.iter().find(|v| v["name"] == name).cloned())
+    };
+    let status = copy.status();
+    let fundraiser = value(&status, "fundraiser").expect("fundraiser in status");
+    assert_eq!(fundraiser["value"], serde_json::json!({"raised": 15200.0, "goal": 50000.0}), "{status}");
+    let needs = value(&status, "needs").expect("needs in status");
+    assert_eq!((needs["current"].as_u64(), needs["count"].as_u64()), (Some(1), Some(2)), "{needs}");
+    assert_eq!(needs["value"]["text"], "Healing for Sam", "a list gives its current item: {needs}");
+    assert_eq!(value(&status, "speaker").expect("speaker")["shown"], "Ann");
+    // One bad part: nothing changes.
+    copy.refused(&["value", "set-many", r#"{"speaker": "Lee", "zebra": 1}"#], "zebra");
+    copy.refused(&["value", "set", "needs.9.text", "x"], "no such part");
+    assert_eq!(value(&copy.status(), "speaker").expect("speaker")["shown"], "Ann", "all or none");
+    // The list moves by button, and by number.
+    assert_eq!(copy.ok(&["value", "next", "needs"]).data["current"], 2);
+    assert_eq!(copy.ok(&["value", "next", "needs"]).data["current"], 1, "round from the end");
+    copy.ok(&["value", "current", "needs", "2"]);
+    copy.ok(&["value", "set", "fundraiser.raised", "15250.5"]);
+    let status = copy.status();
+    assert_eq!(value(&status, "needs").expect("needs")["value"]["text"], "A job for Lee");
+    assert_eq!(value(&status, "fundraiser").expect("fundraiser")["value"]["raised"], 15250.5);
+    // What a value is set to stays out of the log.
+    assert!(!run.log().contains("Healing for Sam"), "set-many's words are not logged");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    let needs = value(&copy.status(), "needs").expect("needs kept");
+    assert_eq!(needs["value"]["text"], "A job for Lee", "kept with its current item: {needs}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A slide's own Start starts its timer when the slide goes on screen as the timer's Start does,
 /// except that one that has finished begins again from the top: a countdown that has reached
 /// zero begins again; a timer stopped by hand goes on from where it stopped (as a song's Start

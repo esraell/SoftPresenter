@@ -387,7 +387,7 @@ pub fn item_object(role: &str) -> Object {
 /// copyright line), named `name`, saying what it is linked to: placed and sized as an item is,
 /// with the plain stage look at 72 points.
 pub fn linked_object(link: sp_model::TextLink, name: String) -> Object {
-    let mut object = Object::text(Role::primary(), crate::links::placeholder(link, &[]));
+    let mut object = Object::text(Role::primary(), crate::links::placeholder(link));
     (object.role, object.name, object.link) = (None, name, Some(link));
     placed_as_item(object)
 }

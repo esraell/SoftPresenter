@@ -22,7 +22,7 @@ mod theme;
 mod tidy;
 mod transition;
 mod types;
-mod values;
+pub mod values;
 
 pub use action::{Announced, ClearWhat, ShowAction, TimerDo};
 pub use build::{Build, BuildClock, BuildEffect};
@@ -91,4 +91,4 @@ pub const SLIDE_HEIGHT: f32 = 1080.0;
 /// The whole slide, edge to edge.
 pub const WHOLE_SLIDE: SlideRect = SlideRect { x: 0.0, y: 0.0, w: SLIDE_WIDTH, h: SLIDE_HEIGHT };
 
-pub use values::{LiveValue, NumberFormat, ValueKind, ValueReading, WhenStale};
+pub use values::{DataList, Datum, LiveValue, NumberFormat, PictureRef, ValueKind, ValueReading, WhenStale};

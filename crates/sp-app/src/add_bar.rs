@@ -556,7 +556,7 @@ fn add_linked(draft: &mut EditDraft, link: sp_model::TextLink, name: String) {
         object.name = name;
         object.link = Some(link);
         if let sp_model::ObjectKind::Text { text, spans, .. } = &mut object.kind {
-            sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(link, &[]));
+            sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(link));
         }
     }
 }

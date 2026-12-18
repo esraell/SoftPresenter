@@ -81,9 +81,11 @@ pub enum TextLink {
         #[serde(default)]
         format: TimerFormat,
     },
-    /// A live value by its id.
+    /// Live values: the box's own words, with each field in them (`{fundraiser.raised:money}`)
+    /// showing that part of a value now. Written as a link to a timer with [`FIELDS_ID`], which
+    /// no timer has, so a build from before it reads the file and shows nothing there.
     #[serde(skip)]
-    Value { id: Uuid },
+    Fields,
     /// The title of the song on screen.
     SongTitle,
     /// The group of the slide on screen.
@@ -109,23 +111,17 @@ pub enum TextLink {
     Copyright,
 }
 
-// The timer id is also written for older builds, which find no timer with this id.
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "to", rename_all = "snake_case")]
-enum ValueLink {
-    Timer { id: Uuid, value: ValueMarker },
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ValueMarker {
-    Live,
-}
+/// The id a box with live value fields is written with, as a link to a timer: no timer has it, so
+/// a build from before fields reads the box and shows nothing in it. One that writes the box again
+/// keeps this id, and it still reads as fields here.
+pub const FIELDS_ID: Uuid = Uuid::from_u128(0x6669_656c_6473_4c69_7665_5661_6c75_6573);
 
 impl Serialize for TextLink {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         match *self {
-            Self::Value { id } => ValueLink::Timer { id, value: ValueMarker::Live }.serialize(to),
+            Self::Fields => {
+                TextLink::serialize(&Self::Timer { id: Some(FIELDS_ID), format: TimerFormat::Automatic }, to)
+            }
             _ => TextLink::serialize(self, to),
         }
     }
@@ -133,15 +129,9 @@ impl Serialize for TextLink {
 
 impl<'de> Deserialize<'de> for TextLink {
     fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum SavedLink {
-            Value(ValueLink),
-            Other(#[serde(with = "TextLink")] TextLink),
-        }
-        Ok(match SavedLink::deserialize(from)? {
-            SavedLink::Value(ValueLink::Timer { id, .. }) => Self::Value { id },
-            SavedLink::Other(link) => link,
+        Ok(match TextLink::deserialize(from)? {
+            Self::Timer { id: Some(id), .. } if id == FIELDS_ID => Self::Fields,
+            link => link,
         })
     }
 }
@@ -161,7 +151,8 @@ impl TextLink {
     /// The most lines of the notes a box can be set to show (0 shows them all).
     pub const MOST_LINES: u8 = 40;
 
-    /// The links that need nothing more to choose, in menu order. Timers and live values are chosen by name.
+    /// The links that need nothing more to choose, in menu order. A timer is chosen by name, and
+    /// live value fields are typed in the box's words.
     pub const SIMPLE: [TextLink; 9] = [
         Self::CLOCK,
         TextLink::Date,
@@ -179,7 +170,7 @@ impl TextLink {
             TextLink::Clock { .. } => "Clock",
             TextLink::Date => "Date",
             TextLink::Timer { .. } => "Timer",
-            TextLink::Value { .. } => "Live value",
+            TextLink::Fields => "Live values",
             TextLink::SongTitle => "Song Title",
             TextLink::Group => "Group",
             TextLink::SlideLabel => "Slide Label",
@@ -247,15 +238,17 @@ mod tests {
     }
 
     #[test]
-    fn a_live_value_link_reads_in_an_older_build() {
-        let id = Uuid::from_u128(17);
-        let link = TextLink::Value { id };
-        let saved = serde_json::to_string(&link).unwrap();
-        assert_eq!(serde_json::from_str::<TextLink>(&saved).unwrap(), link);
-        assert_eq!(
-            serde_json::from_str::<Dev33Link>(&saved).unwrap(),
-            Dev33Link::Timer { id, format: TimerFormat::Automatic }
-        );
+    fn a_box_with_fields_reads_in_an_older_build_and_back() {
+        let saved = serde_json::to_string(&TextLink::Fields).unwrap();
+        assert_eq!(serde_json::from_str::<TextLink>(&saved).unwrap(), TextLink::Fields);
+        // dev.33 (and every build since) reads a timer no timer has, and shows nothing.
+        let old = serde_json::from_str::<Dev33Link>(&saved).unwrap();
+        assert_eq!(old, Dev33Link::Timer { id: FIELDS_ID, format: TimerFormat::Automatic });
+        assert_ne!(FIELDS_ID, Uuid::nil(), "nil is the first running timer");
+        // Written again by an older build, without its format: still fields.
+        let again = format!(r#"{{"to":"timer","id":"{FIELDS_ID}"}}"#);
+        assert_eq!(serde_json::from_str::<TextLink>(&again).unwrap(), TextLink::Fields);
+        assert!(!TextLink::Fields.ticks());
     }
 
     #[test]

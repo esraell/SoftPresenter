@@ -7503,7 +7503,9 @@ impl App {
         }
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
-        if control::is_value_command(args) {
+        // What a value holds reaches the screens on its own (`tick_live_values`), and nothing
+        // else changes: values set many times a second don't bring the screens up to date each time.
+        if live_values::is_reading(args) {
             return;
         }
         self.sync_screens_and_show_notices(el);
@@ -7840,7 +7842,7 @@ impl App {
         let stage_message = state.stage_message_live.then_some(state.stage_message.as_str());
         let clock = clock::Reading::now(state.clock.known().twelve);
         let announcement = announcement.map(|shown| {
-            output::filled_announcement(shown, &state.timers, state.live_values.shown(), stage_message, clock)
+            output::filled_announcement(shown, &state.timers, Some(state.live_values.shown()), stage_message, clock)
         });
         // The slide as far as its builds have got, with nothing moving, and its linked text filled in.
         let step = self.show.build_step();
@@ -7848,7 +7850,7 @@ impl App {
         let copyright = running.overlay_sent.as_ref().and_then(|sent| sent.copyright.clone());
         let values = links::Values {
             timers: &state.timers,
-            live_values: state.live_values.shown(),
+            live_values: Some(state.live_values.shown()),
             clock,
             title: about.title.as_deref(),
             group: about.group.as_deref(),
@@ -7901,7 +7903,7 @@ impl App {
             // The stage screens' picture: the time, this slide, the next, a timer, the stage message.
             let slide = slide_in(None, false, None);
             let overlay = output::Overlay {
-                live_values: state.live_values.shown().clone(),
+                live_values: state.live_values.shared(),
                 ..running.overlay_sent.clone().unwrap_or_default()
             };
             // The layout of the stage screen looked at, or of the first, as the people on stage
@@ -13778,11 +13780,8 @@ impl App {
                     Some(sp_model::TextLink::Timer { .. }) if stage && stage::item_of(object).is_some() => {}
                     Some(link @ sp_model::TextLink::Timer { id, format }) => {
                         let words = links::timer_value(id, format, &running.home_state.timers)
-                            .unwrap_or_else(|| links::placeholder(link, &[]));
+                            .unwrap_or_else(|| links::placeholder(link));
                         object.set_text(&words);
-                    }
-                    Some(link @ sp_model::TextLink::Value { .. }) => {
-                        object.set_text(&links::placeholder(link, &running.home_state.live_values.entries));
                     }
                     Some(sp_model::TextLink::Clock { format: Some(format) }) => {
                         let clock = clock::Reading::sample(running.home_state.clock.known().twelve);
@@ -16058,9 +16057,6 @@ impl App {
 
     fn save_live_values(&mut self, now: Instant, quitting: bool) -> Option<Instant> {
         let state = &mut self.running.as_mut()?.home_state;
-        if quitting {
-            state.live_values.finish_page_sets(live_values::now_ms());
-        }
         state.live_values.save_due(now, quitting, |entries| match live_values::to_save(entries) {
             Ok(save) => {
                 self.writer.write(save);
@@ -16069,18 +16065,16 @@ impl App {
         })
     }
 
-    /// Takes any page reading whose turn has come and sends the current display strings.
-    /// This clock belongs to the event loop, so it runs even with the window hidden.
+    /// Sends the screens what the live values hold when it changed (at most 30 times a second),
+    /// moves lists whose time has come and notices a value going stale. This clock belongs to the
+    /// event loop, so it runs even with the window hidden.
     fn tick_live_values(&mut self, now: Instant) -> Option<Instant> {
         let running = self.running.as_mut()?;
-        let store = &mut running.home_state.live_values;
-        let timestamp = live_values::now_ms();
-        let pending_at = store.tick_page_sets(now, timestamp);
-        let (status_changed, shown, stale_in) = store.refresh(timestamp, i18n::current());
-        if status_changed {
+        let refresh = running.home_state.live_values.refresh(now, live_values::now_ms(), i18n::current());
+        if refresh.status {
             self.remote.stir();
         }
-        if let Some(shown) = shown {
+        if let Some(shown) = refresh.shown {
             if let Some(output) = &running.output {
                 output.send(OutputMsg::LiveValues(shown));
             }
@@ -16092,7 +16086,7 @@ impl App {
                 }
             }
         }
-        pending_at.into_iter().chain(stale_in.and_then(|wait| now.checked_add(wait))).min()
+        refresh.wake
     }
 
     /// Hands the library's writer changed lists and layouts each loop and at quit. At quit, the

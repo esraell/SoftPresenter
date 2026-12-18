@@ -1,21 +1,33 @@
-//! Live value storage, formatting, and the clocks that spread out incoming writes and saves.
+//! Live values in the app: the values and what they hold, setting many parts at once, lists that
+//! move, the fields text boxes show them through, and keeping them (spread-out saves).
+//!
+//! Every change is made here, on the app's thread, and reaches the screens as a [`Snapshot`]: at
+//! once after a quiet moment, and at most 30 times a second while changes keep coming (the latest
+//! each time, never an error). The output thread fills each box's fields from the snapshot, and
+//! draws again only the screens with a box showing a value that changed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use sp_model::{LiveValue, Uuid, ValueKind, ValueReading, WhenStale};
+use serde_json::{Value, json};
+use sp_model::values::{self, Part, PathError, name_key, same_name};
+use sp_model::{DataList, Datum, LiveValue, NumberFormat, PictureRef, ValueKind, ValueReading, WhenStale};
 
-use crate::i18n::{Language, t};
+use crate::i18n::{Language, t, tf};
 
 const SAVE_EVERY: Duration = Duration::from_secs(2);
-const PAGE_SET_EVERY: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(30));
+/// Changes reach the screens at most this often: the latest each time.
+const PUBLISH_EVERY: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(30));
+/// The longest a list may wait before moving to its next item, in seconds.
+const MOST_EVERY: u32 = 3600;
+/// The longest a field may be between its braces.
+const MOST_FIELD_CHARS: usize = 200;
 
-pub type Shown = Arc<[(Uuid, String)]>;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A value: its definition and what it holds now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub definition: LiveValue,
     #[serde(default)]
@@ -27,172 +39,516 @@ impl Entry {
         Self { definition: LiveValue::new(name), reading: ValueReading::default() }
     }
 
-    pub fn shown(&self, now: u64, language: Language) -> Option<String> {
-        let current = self.reading.current.as_deref()?;
-        let value = &self.definition;
-        if self.reading.stale(value, now) {
-            match &value.when_stale {
+    /// What the screens show of it now: nothing, its data, or (gone stale) the words set for that.
+    fn now(&self, now: u64) -> Option<Now> {
+        let data = self.reading.data.as_ref()?;
+        if self.reading.stale(&self.definition, now) {
+            match &self.definition.when_stale {
                 WhenStale::KeepLast => {}
                 WhenStale::Hide => return None,
-                WhenStale::Show(text) => return Some(text.clone()),
+                WhenStale::Show(text) => return Some(Now::Said(text.clone())),
             }
         }
-        match value.kind {
-            ValueKind::Text => Some(current.to_owned()),
-            ValueKind::Number => {
-                let format = &value.format;
-                let number = finite_number(current)?;
-                let shown =
-                    crate::i18n::formatted_number(number, usize::from(format.decimals), format.grouping, language);
-                Some(format!("{}{shown}{}", format.prefix, format.suffix))
-            }
-        }
+        Some(Now::Data(data.clone()))
     }
 
-    pub fn validate_reading(&self, typed: &str) -> Result<(), String> {
-        match self.definition.kind {
-            ValueKind::Text if !valid_reading_text(typed) => Err(bad_text().to_owned()),
-            ValueKind::Number if finite_number(typed).is_none() => {
-                Err(t("live_values.bad_number", "Enter a finite number, such as 1520, -3.5 or 1e3.").to_owned())
-            }
-            _ => Ok(()),
-        }
+    /// What a field naming only the value shows (`{offering}`): a text, a number in its format,
+    /// a list's current item; nothing for a record or a picture.
+    pub fn shown(&self, now: u64, language: Language) -> Option<String> {
+        let showing = Showing { key: String::new(), format: self.definition.format.clone(), now: self.now(now) };
+        Some(showing.text(&[], &Formats::default(), language)).filter(|text| !text.is_empty())
     }
 
-    pub fn status(&self, now: u64, language: Language) -> serde_json::Value {
+    /// For `value list`, `sp status` and the pages: its name, kind, what `{name}` shows, whether
+    /// it is stale and when it was set, and what it holds as JSON. A list says its current item
+    /// (from 1) and how many it has; unless `whole`, only its current item is given.
+    pub fn status(&self, now: u64, language: Language, whole: bool) -> Value {
         let value = &self.definition;
-        serde_json::json!({
+        let mut status = json!({
             "name": value.name,
             "kind": value.kind,
             "shown": self.shown(now, language),
             "stale": self.reading.stale(value, now),
-        })
+            "set_at": self.reading.set_at,
+        });
+        status["value"] = match &self.reading.data {
+            Some(Datum::List(list)) if !whole => list.items.get(list.current).map_or(Value::Null, Datum::to_json),
+            Some(data) => data.to_json(),
+            None => Value::Null,
+        };
+        if let Some(Datum::List(list)) = &self.reading.data {
+            status["count"] = list.items.len().into();
+            status["current"] = (!list.items.is_empty()).then_some(list.current + 1).into();
+        }
+        status
     }
 }
 
+/// What the screens show of the values, as one piece: each value's state now (after going stale)
+/// and the language numbers are written in. The output thread fills boxes' fields from it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    language: Option<Language>,
+    values: Vec<Showing>,
+}
+
+/// The snapshot the screens have, shared between the threads.
+pub type Shown = Arc<Snapshot>;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Showing {
+    /// The value's name as names compare ([`name_key`]).
+    key: String,
+    format: NumberFormat,
+    now: Option<Now>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Now {
+    Data(Datum),
+    /// The words a stale value shows in place of each of its fields.
+    Said(String),
+}
+
+impl Snapshot {
+    fn of(entries: &[Entry], now: u64, language: Language) -> Snapshot {
+        let values = entries
+            .iter()
+            .map(|entry| Showing {
+                key: name_key(&entry.definition.name),
+                format: entry.definition.format.clone(),
+                now: entry.now(now),
+            })
+            .collect();
+        Snapshot { language: Some(language), values }
+    }
+
+    fn find(&self, key: &str) -> Option<&Showing> {
+        self.values.iter().find(|showing| showing.key == key)
+    }
+
+    /// The values (by [`name_key`]) whose fields show something else in `after`: all of them when
+    /// the language changed.
+    pub fn changes(&self, after: &Snapshot) -> HashSet<String> {
+        let keys = self.values.iter().chain(&after.values).map(|showing| &showing.key);
+        if self.language != after.language {
+            return keys.cloned().collect();
+        }
+        keys.filter(|key| self.find(key) != after.find(key)).cloned().collect()
+    }
+
+    /// What a field shows now.
+    fn field_text(&self, field: &Field) -> String {
+        let Ok(path) = values::parse_path(&field.path) else { return String::new() };
+        let language = self.language.unwrap_or(Language::English);
+        self.find(&name_key(path.name))
+            .map_or_else(String::new, |showing| showing.text(&path.parts, &field.formats, language))
+    }
+}
+
+impl Showing {
+    fn text(&self, parts: &[Part<'_>], formats: &Formats, language: Language) -> String {
+        match &self.now {
+            None => String::new(),
+            Some(Now::Said(text)) => text.clone(),
+            Some(Now::Data(data)) => {
+                data.get(parts).map_or_else(String::new, |part| datum_text(part, &self.format, formats, language))
+            }
+        }
+    }
+}
+
+fn datum_text(datum: &Datum, base: &NumberFormat, formats: &Formats, language: Language) -> String {
+    match datum {
+        Datum::Text(text) => match finite_number(text).filter(|_| formats.numeric()) {
+            Some(number) => number_text(number, base, formats, language),
+            None => formats.around(text),
+        },
+        Datum::Number(number) => number_text(*number, base, formats, language),
+        Datum::List(list) => {
+            list.items.get(list.current).map_or_else(String::new, |item| datum_text(item, base, formats, language))
+        }
+        Datum::Picture(_) | Datum::Record(_) => String::new(),
+    }
+}
+
+/// A number in the value's format, with what the field asks for in its place: `money` (thousands
+/// apart, and cents only when there are any), `thousands`, `decimals=N`, `prefix=` and `suffix=`.
+/// Money has no currency of its own: the value's prefix or suffix, or the field's, gives it.
+fn number_text(number: f64, base: &NumberFormat, formats: &Formats, language: Language) -> String {
+    let whole = ((number * 100.0).round() % 100.0).abs() < 0.5;
+    let money_places = if whole { 0 } else { 2 };
+    let decimals = formats
+        .decimals
+        .map_or_else(|| if formats.money { money_places } else { usize::from(base.decimals) }, usize::from);
+    let grouping = formats.money || formats.thousands || base.grouping;
+    let prefix = formats.prefix.as_deref().unwrap_or(&base.prefix);
+    let suffix = formats.suffix.as_deref().unwrap_or(&base.suffix);
+    let shown = crate::i18n::formatted_number(number, decimals, grouping, language);
+    format!("{prefix}{shown}{suffix}")
+}
+
+/// What a field asks for after its colon, the words apart by commas:
+/// `{fundraiser.raised:money,prefix=$}`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Formats {
+    money: bool,
+    thousands: bool,
+    decimals: Option<u8>,
+    prefix: Option<String>,
+    suffix: Option<String>,
+}
+
+impl Formats {
+    fn parse(text: &str) -> Option<Formats> {
+        let mut formats = Formats::default();
+        for word in text.split(',') {
+            let (key, given) =
+                word.split_once('=').map_or((word.trim(), None), |(key, given)| (key.trim(), Some(given)));
+            match (key.to_ascii_lowercase().as_str(), given) {
+                ("money", None) => formats.money = true,
+                ("thousands", None) => formats.thousands = true,
+                ("decimals", Some(places)) => {
+                    formats.decimals = Some(places.trim().parse::<u8>().ok().filter(|places| *places <= 6)?);
+                }
+                ("prefix", Some(text)) if text.chars().count() <= 20 => formats.prefix = Some(text.to_owned()),
+                ("suffix", Some(text)) if text.chars().count() <= 20 => formats.suffix = Some(text.to_owned()),
+                _ => return None,
+            }
+        }
+        Some(formats)
+    }
+
+    fn numeric(&self) -> bool {
+        self.money || self.thousands || self.decimals.is_some()
+    }
+
+    /// A text with the field's prefix and suffix, if it shows anything.
+    fn around(&self, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        format!("{}{text}{}", self.prefix.as_deref().unwrap_or(""), self.suffix.as_deref().unwrap_or(""))
+    }
+}
+
+/// A field in a box's words: where it is, in characters, its braces included, and what it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub start: usize,
+    pub end: usize,
+    path: String,
+    formats: Formats,
+}
+
+/// The fields in a box's words: `{path}` or `{path:formats}`, where the path names a value or a
+/// part of one. Anything else in braces is no field, and shows as it is typed.
+pub fn fields(words: &str) -> Vec<Field> {
+    let letters: Vec<char> = words.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < letters.len() {
+        if letters[at] == '{' {
+            let end = (at + 2 + MOST_FIELD_CHARS).min(letters.len());
+            let close = letters[at + 1..end].iter().position(|c| matches!(c, '{' | '}' | '\n')).map(|p| at + 1 + p);
+            if let Some(close) = close.filter(|close| letters[*close] == '}') {
+                let inside: String = letters[at + 1..close].iter().collect();
+                if let Some((path, formats)) = parse_field(&inside) {
+                    found.push(Field { start: at, end: close + 1, path, formats });
+                    at = close + 1;
+                    continue;
+                }
+            }
+        }
+        at += 1;
+    }
+    found
+}
+
+fn parse_field(inside: &str) -> Option<(String, Formats)> {
+    let (path, formats) = inside.split_once(':').map_or((inside, None), |(path, formats)| (path, Some(formats)));
+    let path = path.trim();
+    values::parse_path(path).ok()?;
+    let formats = formats.map_or(Some(Formats::default()), Formats::parse)?;
+    Some((path.to_owned(), formats))
+}
+
+/// What a field shows now (nothing before any value has been set).
+pub fn field_text(field: &Field, live: Option<&Snapshot>) -> String {
+    live.map_or_else(String::new, |live| live.field_text(field))
+}
+
+/// The words with each field showing its value now. What a value holds is never read as a field
+/// itself.
+pub fn fill_words(words: &str, live: Option<&Snapshot>) -> String {
+    let found = fields(words);
+    if found.is_empty() {
+        return words.to_owned();
+    }
+    let letters: Vec<char> = words.chars().collect();
+    let mut out = String::new();
+    let mut from = 0;
+    for field in &found {
+        out.extend(&letters[from..field.start]);
+        out.push_str(&field_text(field, live));
+        from = field.end;
+    }
+    out.extend(&letters[from..]);
+    out
+}
+
+/// Whether the words have a field showing one of these values (by [`name_key`]).
+pub fn reads_any(words: &str, changed: &HashSet<String>) -> bool {
+    !changed.is_empty()
+        && fields(words)
+            .iter()
+            .any(|field| values::parse_path(&field.path).is_ok_and(|path| changed.contains(&name_key(path.name))))
+}
+
+/// What the app's thread does next for the values: tell the pages (`status`), send the screens a
+/// new snapshot (`shown`), and when to look again (`wake`).
+#[derive(Debug, Default)]
+pub struct Refresh {
+    pub status: bool,
+    pub shown: Option<Shown>,
+    pub wake: Option<Instant>,
+}
+
+/// The values, what they hold, and the clocks that pace the screens and the saves.
 #[derive(Default)]
-pub struct Store {
+pub struct LiveValues {
     pub entries: Vec<Entry>,
     shown: Shown,
     language: Option<Language>,
+    /// Something shown may have changed since the last snapshot.
+    dirty: bool,
+    published_at: Option<Instant>,
+    /// When the next value goes stale, as the last snapshot found.
     stale_at: Option<u64>,
-    changed: bool,
     save_pending: bool,
     last_save: Option<Instant>,
-    page_sets: HashMap<Uuid, PageSet>,
 }
 
-struct PageSet {
-    next: Instant,
-    pending: Option<String>,
-}
-
-impl Store {
+impl LiveValues {
     pub fn find(&self, name: &str) -> Option<usize> {
-        let key = name_key(name);
-        self.entries.iter().position(|entry| name_key(&entry.definition.name) == key)
+        self.entries.iter().position(|entry| same_name(&entry.definition.name, name))
     }
 
+    /// A definition or what a value holds changed: shown again, and saved.
     pub fn changed(&mut self) {
-        self.changed = true;
+        self.dirty = true;
         self.save_pending = true;
     }
 
-    pub fn set(&mut self, at: usize, current: Option<String>, now: u64) -> bool {
-        let entry = &mut self.entries[at];
-        if entry.reading.current == current {
-            return false;
-        }
-        let set_at = current.as_ref().map(|_| now);
-        entry.reading = ValueReading { current, set_at };
-        self.changed();
-        true
-    }
-
-    /// Keep just the newest page reading during each interval, across all connected pages.
-    pub fn set_from_page(&mut self, at: usize, current: String, now: Instant, timestamp: u64) {
-        let id = self.entries[at].definition.id;
-        if let Some(set) = self.page_sets.get_mut(&id)
-            && now < set.next
-        {
-            set.pending = Some(current);
-            return;
-        }
-        self.page_sets.remove(&id);
-        if self.set(at, Some(current), timestamp) {
-            self.page_sets.insert(id, PageSet { next: now + PAGE_SET_EVERY, pending: None });
-        }
-    }
-
-    /// A later clear or edit wins over a reading waiting its turn.
-    pub fn discard_pending(&mut self, id: Uuid) {
-        if let Some(set) = self.page_sets.get_mut(&id) {
-            set.pending = None;
-        }
-    }
-
-    pub fn tick_page_sets(&mut self, now: Instant, timestamp: u64) -> Option<Instant> {
-        let ready: Vec<_> = self.page_sets.extract_if(|_, set| set.next <= now).collect();
-        for (id, set) in ready {
-            if let Some(current) = set.pending
-                && let Some(at) = self.entries.iter().position(|entry| entry.definition.id == id)
-            {
-                self.set_from_page(at, current, now, timestamp);
-            }
-        }
-        self.page_sets.values().filter(|set| set.pending.is_some()).map(|set| set.next).min()
-    }
-
-    pub fn shown(&self) -> &Shown {
+    /// What the screens were last sent.
+    pub fn shown(&self) -> &Snapshot {
         &self.shown
     }
 
-    /// Returns a new screen snapshot only when the displayed text has changed. The separate
-    /// status flag also covers renames and a reading becoming stale while keeping its text.
-    pub fn refresh(&mut self, now: u64, language: Language) -> (bool, Option<Shown>, Option<Duration>) {
-        let refresh = std::mem::take(&mut self.changed)
-            || self.language != Some(language)
-            || self.stale_at.is_some_and(|at| at <= now);
-        let mut changed = None;
-        if refresh {
-            self.language = Some(language);
-            self.stale_at = self
-                .entries
-                .iter()
-                .filter_map(|entry| entry.reading.stale_at(&entry.definition))
-                .filter(|at| *at > now)
-                .min();
-            let shown: Vec<_> = self
-                .entries
-                .iter()
-                .filter_map(|entry| {
-                    let text = entry.shown(now, language).filter(|text| !text.is_empty())?;
-                    Some((entry.definition.id, text))
-                })
-                .collect();
-            if self.shown.as_ref() != shown.as_slice() {
-                self.shown = shown.into();
-                changed = Some(self.shown.clone());
+    /// The same, to hand to another thread.
+    pub fn shared(&self) -> Shown {
+        self.shown.clone()
+    }
+
+    /// Sets many parts of values at once, each a path and what it is set to (JSON): every one,
+    /// or none when one can't be set (the error says which and why). The screens are drawn again
+    /// once for all of them. A part set to what it holds already is no change: nothing is drawn
+    /// or saved for it, though it counts as fresh for going stale.
+    ///
+    /// Never adds a value or changes its kind: a value is made with `value add` at the computer.
+    /// Inside a record or a list, the shape is the data's own. Returns the paths that changed.
+    pub fn set_many(&mut self, batch: &[(String, Value)], now: u64) -> Result<Vec<String>, String> {
+        let mut working: Vec<(usize, Entry)> = Vec::new();
+        let mut changed = Vec::new();
+        for (path, json) in batch {
+            let at_path = |why: String| tf("live_values.at_path", "{path}: {why}", &[("path", path), ("why", &why)]);
+            let parsed = values::parse_path(path).map_err(|error| at_path(path_error(error)))?;
+            let at = self.find(parsed.name).ok_or_else(|| missing(parsed.name))?;
+            let slot = match working.iter().position(|(have, _)| *have == at) {
+                Some(slot) => slot,
+                None => {
+                    working.push((at, self.entries[at].clone()));
+                    working.len() - 1
+                }
+            };
+            if apply(&mut working[slot].1, &parsed.parts, json).map_err(at_path)? {
+                changed.push(path.clone());
             }
         }
-        (refresh, changed, self.stale_at.map(|at| Duration::from_millis(at - now)))
+        for (_, entry) in &working {
+            check_entry(entry).map_err(|why| {
+                tf("live_values.at_path", "{path}: {why}", &[("path", &entry.definition.name), ("why", &why)])
+            })?;
+        }
+        let mut any = false;
+        for (at, entry) in working {
+            let stored = &mut self.entries[at];
+            let kept = &mut stored.reading;
+            if entry.reading.data != kept.data {
+                kept.set_at = entry.reading.data.as_ref().map(|_| now);
+                if matches!(entry.reading.data, Some(Datum::List(_))) {
+                    kept.moved_at = Some(now);
+                }
+                kept.data = entry.reading.data;
+                any = true;
+            } else if kept.data.is_some() && stored.definition.stale_after.is_some() {
+                // The same again keeps it fresh: drawn again only if it was stale, never saved.
+                kept.set_at = Some(now);
+                self.dirty = true;
+            }
+        }
+        if !any {
+            return Ok(Vec::new());
+        }
+        self.changed();
+        Ok(changed)
+    }
+
+    /// `value set PATH WORDS…`: a whole text, number or picture value takes the words as they
+    /// are; a whole record or list takes them as JSON; a part inside one takes them as JSON when
+    /// they read as JSON (`15200`, `{"text": "…"}`), and as text when they don't.
+    pub fn set_words(&mut self, path: &str, words: &str, now: u64) -> Result<Vec<String>, String> {
+        let parsed = values::parse_path(path).ok();
+        let kind = parsed.as_ref().and_then(|path| self.find(path.name)).map(|at| self.entries[at].definition.kind);
+        let whole = parsed.is_some_and(|path| path.parts.is_empty());
+        let json = match (whole, kind) {
+            (true, Some(ValueKind::Record | ValueKind::List)) => {
+                serde_json::from_str(words).map_err(|_| needs_json())?
+            }
+            (true, _) => Value::String(words.to_owned()),
+            (false, _) => serde_json::from_str(words).unwrap_or_else(|_| Value::String(words.to_owned())),
+        };
+        self.set_many(&[(path.to_owned(), json)], now)
+    }
+
+    /// `value set-many JSON`: one JSON object, each key a path and each value what it is set to.
+    pub fn set_document(&mut self, document: &str, now: u64) -> Result<Vec<String>, String> {
+        if document.len() > values::MOST_DOCUMENT_BYTES {
+            return Err(t(
+                "live_values.document_too_big",
+                "A JSON document setting live values may be at most 256 KB.",
+            )
+            .to_owned());
+        }
+        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(document) else {
+            return Err(t(
+                "live_values.bad_document",
+                "Give one JSON object, each key a path such as fundraiser.raised and each value what it is set to.",
+            )
+            .to_owned());
+        };
+        let batch: Vec<(String, Value)> = map.into_iter().collect();
+        self.set_many(&batch, now)
+    }
+
+    /// A list's current item (from 1) and how many items it has.
+    pub fn position(&self, name: &str) -> Option<(usize, usize)> {
+        let entry = &self.entries[self.find(name)?];
+        match &entry.reading.data {
+            Some(Datum::List(list)) if !list.items.is_empty() => Some((list.current + 1, list.items.len())),
+            _ => None,
+        }
+    }
+
+    /// Moves a list's current item on by `by` (back for less than 0), round from the end to the
+    /// start. Returns the item now current (from 1) and how many there are.
+    pub fn step(&mut self, name: &str, by: isize, now: u64) -> Result<(usize, usize), String> {
+        let at = self.find(name).ok_or_else(|| missing(name))?;
+        let entry = &mut self.entries[at];
+        if entry.definition.kind != ValueKind::List {
+            return Err(not_a_list(&entry.definition.name));
+        }
+        let list = match entry.reading.data.as_mut() {
+            Some(Datum::List(list)) if !list.items.is_empty() => list,
+            _ => return Err(no_items(&entry.definition.name)),
+        };
+        let count = list.items.len();
+        let current = (list.current as isize + by).rem_euclid(count as isize) as usize;
+        let moved = current != list.current;
+        list.current = current;
+        entry.reading.moved_at = Some(now);
+        if moved {
+            self.changed();
+        }
+        Ok((current + 1, count))
+    }
+
+    /// Moves each list with a timer whose time has come on to its next item. True when one moved.
+    fn tick_lists(&mut self, now: u64) -> bool {
+        let mut moved = false;
+        for entry in &mut self.entries {
+            let Some(every) = entry.definition.every else { continue };
+            let Some(Datum::List(list)) = &mut entry.reading.data else { continue };
+            let since = *entry.reading.moved_at.get_or_insert(now);
+            if list.items.len() > 1 && now >= since.saturating_add(u64::from(every) * 1000) {
+                list.current = (list.current + 1) % list.items.len();
+                entry.reading.moved_at = Some(now);
+                moved = true;
+            }
+        }
+        if moved {
+            self.changed();
+        }
+        moved
+    }
+
+    /// When the next list with a timer moves.
+    fn next_move(&self) -> Option<u64> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let every = entry.definition.every?;
+                let count = match &entry.reading.data {
+                    Some(Datum::List(list)) => list.items.len(),
+                    _ => 0,
+                };
+                (count > 1).then(|| entry.reading.moved_at.unwrap_or(0).saturating_add(u64::from(every) * 1000))
+            })
+            .min()
+    }
+
+    /// Run on the app's event loop, so it goes on with the window hidden: moves lists whose time
+    /// has come, notices a value going stale, and makes the screens a new snapshot when what they
+    /// show changed, at most every [`PUBLISH_EVERY`].
+    pub fn refresh(&mut self, now: Instant, now_ms: u64, language: Language) -> Refresh {
+        self.tick_lists(now_ms);
+        if self.stale_at.is_some_and(|at| at <= now_ms) || self.language != Some(language) {
+            self.dirty = true;
+        }
+        let mut refresh = Refresh::default();
+        if self.dirty {
+            match self.published_at.map(|at| at + PUBLISH_EVERY).filter(|due| *due > now) {
+                Some(due) => refresh.wake = Some(due),
+                None => {
+                    self.dirty = false;
+                    self.published_at = Some(now);
+                    self.language = Some(language);
+                    self.stale_at = self
+                        .entries
+                        .iter()
+                        .filter_map(|entry| entry.reading.stale_at(&entry.definition))
+                        .filter(|at| *at > now_ms)
+                        .min();
+                    let snapshot = Snapshot::of(&self.entries, now_ms, language);
+                    refresh.status = true;
+                    if *self.shown != snapshot {
+                        self.shown = Arc::new(snapshot);
+                        refresh.shown = Some(self.shown.clone());
+                    }
+                }
+            }
+        }
+        let in_ms = |at: u64| now + Duration::from_millis(at.saturating_sub(now_ms));
+        let later = [self.stale_at, self.next_move()].into_iter().flatten().map(in_ms);
+        refresh.wake = refresh.wake.into_iter().chain(later).min();
+        refresh
     }
 
     pub fn retry_save(&mut self) {
         self.save_pending = true;
     }
 
-    pub fn finish_page_sets(&mut self, timestamp: u64) {
-        for (id, set) in std::mem::take(&mut self.page_sets) {
-            if let Some(current) = set.pending
-                && let Some(at) = self.entries.iter().position(|entry| entry.definition.id == id)
-            {
-                self.set(at, Some(current), timestamp);
-            }
-        }
-    }
-
-    /// Sends a snapshot to the writer at most once in two seconds, or immediately at quit.
+    /// Sends a snapshot to the writer at most once in two seconds, or at once at quit.
     pub fn save_due(&mut self, now: Instant, quitting: bool, save: impl FnOnce(&[Entry])) -> Option<Instant> {
         if !self.save_pending {
             return None;
@@ -210,48 +566,371 @@ impl Store {
     }
 }
 
+/// Sets one part of a value to `json` (null takes it away). True when it changed.
+fn apply(entry: &mut Entry, parts: &[Part<'_>], json: &Value) -> Result<bool, String> {
+    let value = &entry.definition;
+    let data = &mut entry.reading.data;
+    if parts.is_empty() {
+        let new = if json.is_null() { None } else { Some(whole_value(value, json, data.as_ref())?) };
+        return Ok(replace(data, new));
+    }
+    if data.is_none() {
+        // A record not set yet takes its first field.
+        if value.kind != ValueKind::Record {
+            return Err(no_part());
+        }
+        *data = Some(Datum::Record(BTreeMap::new()));
+    }
+    let Some(datum) = data.as_mut() else { return Err(no_part()) };
+    set_part(value, datum, parts, json)
+}
+
+fn set_part(value: &LiveValue, datum: &mut Datum, parts: &[Part<'_>], json: &Value) -> Result<bool, String> {
+    let Some((first, rest)) = parts.split_first() else { return Err(no_part()) };
+    match (datum, *first) {
+        (Datum::Record(fields), Part::Field(name)) => {
+            let key = fields.keys().find(|have| same_name(have, name)).cloned().unwrap_or_else(|| name.to_owned());
+            if !rest.is_empty() {
+                return set_part(value, fields.get_mut(&key).ok_or_else(no_part)?, rest, json);
+            }
+            if json.is_null() {
+                return Ok(fields.remove(&key).is_some());
+            }
+            let new = inner(value, &key, json)?;
+            Ok(fields.insert(key, new.clone()).is_none_or(|old| old != new))
+        }
+        (Datum::List(list), Part::Current) if rest.is_empty() => {
+            let count = list.items.len();
+            let number = item_number(json).filter(|number| (1..=count).contains(number)).ok_or_else(|| {
+                tf(
+                    "live_values.bad_current",
+                    "Give an item's number, from 1 to {count}.",
+                    &[("count", &count.to_string())],
+                )
+            })?;
+            let changed = list.current != number - 1;
+            list.current = number - 1;
+            Ok(changed)
+        }
+        (Datum::List(list), part @ (Part::Item(_) | Part::Current)) => {
+            let at = if let Part::Item(at) = part { at } else { list.current };
+            if at >= list.items.len() {
+                return Err(no_part());
+            }
+            if !rest.is_empty() {
+                return set_part(value, &mut list.items[at], rest, json);
+            }
+            if json.is_null() {
+                list.items.remove(at);
+                if list.current >= list.items.len() {
+                    list.current = list.items.len().saturating_sub(1);
+                }
+                return Ok(true);
+            }
+            let new = inner(value, "", json)?;
+            Ok(replace(&mut list.items[at], new))
+        }
+        _ => Err(no_part()),
+    }
+}
+
+fn replace<T: PartialEq>(slot: &mut T, new: T) -> bool {
+    if *slot == new {
+        return false;
+    }
+    *slot = new;
+    true
+}
+
+/// A whole value from JSON, by its kind: a text (a number or yes/no given as one, too), a number
+/// (or a text that is one), a picture's address or file name, an object for a record and an
+/// array for a list (which keeps its current item while there is one).
+fn whole_value(value: &LiveValue, json: &Value, before: Option<&Datum>) -> Result<Datum, String> {
+    let wrong = || {
+        let kind = kind_word(value.kind);
+        tf("live_values.wrong_kind", "The kind of {name} is {kind}.", &[("name", &value.name), ("kind", kind)])
+    };
+    match value.kind {
+        ValueKind::Text => match json {
+            Value::String(text) => Ok(Datum::Text(text.clone())),
+            Value::Number(number) => Ok(Datum::Text(number.to_string())),
+            Value::Bool(yes) => Ok(Datum::Text(yes.to_string())),
+            _ => Err(wrong()),
+        },
+        ValueKind::Number => number_of(json).map(Datum::Number).ok_or_else(bad_number),
+        ValueKind::Picture => json.as_str().and_then(PictureRef::parse).map(Datum::Picture).ok_or_else(bad_picture),
+        ValueKind::Record if json.is_object() => inner(value, "", json),
+        ValueKind::List if json.is_array() => {
+            let Datum::List(mut list) = inner(value, "", json)? else { return Err(wrong()) };
+            let was = match before {
+                Some(Datum::List(before)) => before.current,
+                _ => 0,
+            };
+            list.current = if was < list.items.len() { was } else { 0 };
+            Ok(Datum::List(list))
+        }
+        ValueKind::Record | ValueKind::List => Err(wrong()),
+    }
+}
+
+/// A part inside a record or list, from JSON as it comes: a field the value names as a picture
+/// takes a picture; null fields are left out. Limits are checked after ([`check_entry`]).
+fn inner(value: &LiveValue, field: &str, json: &Value) -> Result<Datum, String> {
+    Ok(match json {
+        Value::String(text) if !field.is_empty() && value.is_picture_field(field) => {
+            Datum::Picture(PictureRef::parse(text).ok_or_else(bad_picture)?)
+        }
+        Value::String(text) => Datum::Text(text.clone()),
+        Value::Number(number) => Datum::Number(number.as_f64().ok_or_else(bad_number)?),
+        Value::Bool(yes) => Datum::Text(yes.to_string()),
+        Value::Null => return Err(t("live_values.null_item", "A list's item can't be null.").to_owned()),
+        Value::Object(map) => {
+            let mut fields = BTreeMap::new();
+            for (name, json) in map.iter().filter(|(_, json)| !json.is_null()) {
+                fields.insert(name.clone(), inner(value, name, json)?);
+            }
+            Datum::Record(fields)
+        }
+        Value::Array(items) => Datum::List(DataList {
+            items: items.iter().map(|item| inner(value, "", item)).collect::<Result<_, _>>()?,
+            current: 0,
+        }),
+    })
+}
+
+fn item_number(json: &Value) -> Option<usize> {
+    match json {
+        Value::Number(number) => number.as_u64().and_then(|number| usize::try_from(number).ok()),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn number_of(json: &Value) -> Option<f64> {
+    match json {
+        Value::Number(number) => number.as_f64().filter(|number| number.is_finite()),
+        Value::String(text) => finite_number(text),
+        _ => None,
+    }
+}
+
+fn finite_number(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|number| number.is_finite())
+}
+
+/// Every limit, for a value set and for a value read from the file: the definition's settings,
+/// what it holds being of its kind, texts (500 characters, 10 lines, no control characters but
+/// line breaks), finite numbers, pictures, records (50 fields), lists (500 items), 4 parts deep
+/// and 256 KB in all.
+pub fn check_entry(entry: &Entry) -> Result<(), String> {
+    let value = &entry.definition;
+    check_definition(value)?;
+    let Some(data) = &entry.reading.data else { return Ok(()) };
+    if !data.is(value.kind) {
+        return Err(tf(
+            "live_values.kind_differs",
+            "Clear the live value {name} first to change its kind.",
+            &[("name", &value.name)],
+        ));
+    }
+    check_datum(data, 1)?;
+    if data.weight() > values::MOST_VALUE_BYTES {
+        return Err(t("live_values.too_big", "A live value may hold at most 256 KB.").to_owned());
+    }
+    Ok(())
+}
+
+fn check_datum(datum: &Datum, depth: usize) -> Result<(), String> {
+    match datum {
+        Datum::Text(text) if !valid_text(text) => Err(bad_text().to_owned()),
+        Datum::Number(number) if !number.is_finite() => Err(bad_number()),
+        Datum::Picture(picture) if PictureRef::parse(picture.as_str()).as_ref() != Some(picture) => Err(bad_picture()),
+        Datum::Text(_) | Datum::Number(_) | Datum::Picture(_) => Ok(()),
+        Datum::Record(_) | Datum::List(_) if depth >= values::MOST_DEPTH => Err(too_deep()),
+        Datum::Record(fields) => {
+            if fields.len() > values::MOST_FIELDS {
+                return Err(t("live_values.too_many_fields", "A record may have at most 50 fields.").to_owned());
+            }
+            let mut names = HashSet::new();
+            for (name, inner) in fields {
+                if !LiveValue::valid_field(name) || !names.insert(name_key(name)) {
+                    return Err(tf(
+                        "live_values.bad_field",
+                        "{field} can't be a field's name: use 1 to 40 letters, digits, spaces, hyphens or underscores, not only digits and not current, each name once.",
+                        &[("field", name)],
+                    ));
+                }
+                check_datum(inner, depth + 1)?;
+            }
+            Ok(())
+        }
+        Datum::List(list) => {
+            if list.items.len() > values::MOST_ITEMS {
+                return Err(t("live_values.too_many_items", "A list may have at most 500 items.").to_owned());
+            }
+            if list.current >= list.items.len().max(1) {
+                return Err(no_part());
+            }
+            list.items.iter().try_for_each(|item| check_datum(item, depth + 1))
+        }
+    }
+}
+
+fn check_definition(value: &LiveValue) -> Result<(), String> {
+    let format = &value.format;
+    if !LiveValue::valid_name(&value.name) {
+        return Err(bad_name().to_owned());
+    }
+    if format.decimals > 6 {
+        return Err(t("live_values.bad_decimals", "Use 0 to 6 decimal places.").to_owned());
+    }
+    if format.prefix.chars().count() > 20 || format.suffix.chars().count() > 20 {
+        return Err(t("live_values.bad_affix", "Use up to 20 characters for the prefix or suffix.").to_owned());
+    }
+    if matches!(&value.when_stale, WhenStale::Show(text) if text.chars().count() > 100 || !valid_text(text)) {
+        return Err(bad_stale());
+    }
+    if value.pictures.len() > values::MOST_FIELDS || !value.pictures.iter().all(|name| LiveValue::valid_field(name)) {
+        return Err(bad_pictures());
+    }
+    if value.every.is_some_and(|every| !(1..=MOST_EVERY).contains(&every)) {
+        return Err(bad_every());
+    }
+    Ok(())
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |now| now.as_secs().saturating_mul(1000).saturating_add(u64::from(now.subsec_millis())))
 }
 
+/// `value set` and `value set-many`, whose words (what a value is set to: names, needs, totals)
+/// are kept out of the log.
 pub fn is_set(args: &[String]) -> bool {
-    matches!(args, [first, second, _, _, ..] if first.eq_ignore_ascii_case("value") && second.eq_ignore_ascii_case("set"))
+    args.len() > 2
+        && args[0].eq_ignore_ascii_case("value")
+        && (args[1].eq_ignore_ascii_case("set") || args[1].eq_ignore_ascii_case("set-many"))
 }
 
-fn name_key(name: &str) -> String {
-    // Upper-case after lower-case gives both forms of Greek sigma the same key.
-    name.to_lowercase().to_uppercase()
+/// The commands that change what values hold, which may come many times a second: they change
+/// nothing else on the screens, so the screens aren't brought up to date for them.
+pub fn is_reading(args: &[String]) -> bool {
+    args.first().is_some_and(|word| word.eq_ignore_ascii_case("value"))
+        && args.get(1).is_some_and(|word| {
+            ["set", "set-many", "clear", "next", "prev", "current"].iter().any(|sub| word.eq_ignore_ascii_case(sub))
+        })
 }
 
-fn finite_number(text: &str) -> Option<f64> {
-    text.parse::<f64>().ok().filter(|number| number.is_finite())
-}
-
-pub fn valid_reading_text(text: &str) -> bool {
-    text.chars().count() <= 500 && text.split('\n').count() <= 10 && text.chars().all(|c| c == '\n' || !c.is_control())
+pub fn valid_text(text: &str) -> bool {
+    text.chars().count() <= values::MOST_CHARS
+        && text.split('\n').count() <= values::MOST_LINES
+        && text.chars().all(|c| c == '\n' || !c.is_control())
 }
 
 pub fn bad_text() -> &'static str {
     t("live_values.bad_text", "Use up to 500 characters and 10 lines, with no control characters except line breaks.")
 }
 
-/// Apply settings to a copy so a bad setting leaves the entry as it was.
+fn bad_number() -> String {
+    t("live_values.bad_number", "Enter a finite number, such as 1520, -3.5 or 1e3.").to_owned()
+}
+
+fn bad_picture() -> String {
+    t("live_values.bad_picture", "Give a picture's web address (http or https) or its file name in the Images library.")
+        .to_owned()
+}
+
+fn bad_name() -> &'static str {
+    t("live_values.bad_name", "Use 1 to 40 letters, digits, spaces, hyphens or underscores for the name.")
+}
+
+fn bad_stale() -> String {
+    t(
+        "live_values.bad_stale",
+        "Use when_stale=keep, when_stale=hide or when_stale=text: followed by up to 100 characters.",
+    )
+    .to_owned()
+}
+
+fn bad_pictures() -> String {
+    t("live_values.bad_pictures", "Use pictures= with the names of the fields that hold pictures, apart by commas.")
+        .to_owned()
+}
+
+fn bad_every() -> String {
+    t("live_values.bad_every", "Use every= with 1 to 3600 seconds, or every=off.").to_owned()
+}
+
+fn too_deep() -> String {
+    t("live_values.too_deep", "Live values go at most 4 parts deep, the name first.").to_owned()
+}
+
+fn needs_json() -> String {
+    t("live_values.needs_json", "Give a record as a JSON object, and a list as a JSON array.").to_owned()
+}
+
+fn no_part() -> String {
+    t("live_values.no_part", "There is no such part of the live value.").to_owned()
+}
+
+pub fn missing(name: &str) -> String {
+    tf("live_values.missing", "There is no live value named {name}.", &[("name", name)])
+}
+
+fn not_a_list(name: &str) -> String {
+    tf("live_values.not_a_list", "{name} isn't a list.", &[("name", name)])
+}
+
+fn no_items(name: &str) -> String {
+    tf("live_values.no_items", "The list {name} has no items.", &[("name", name)])
+}
+
+fn path_error(error: PathError) -> String {
+    match error {
+        PathError::Name => bad_name().to_owned(),
+        PathError::TooDeep => too_deep(),
+        PathError::Part(part) => tf(
+            "live_values.bad_part",
+            "{part} isn't a field's name, an item's number (1 to 500) or current.",
+            &[("part", &part)],
+        ),
+    }
+}
+
+/// The kind's name, in the language set.
+pub fn kind_word(kind: ValueKind) -> &'static str {
+    match kind {
+        ValueKind::Text => t("live_values.text", "text"),
+        ValueKind::Number => t("live_values.number", "number"),
+        ValueKind::Picture => t("live_values.picture", "picture"),
+        ValueKind::Record => t("live_values.record", "record"),
+        ValueKind::List => t("live_values.list", "list"),
+    }
+}
+
+/// Applies `value add` and `value edit` settings (`key=value`) to a copy, so a bad setting leaves
+/// the value as it was.
 pub fn options(entry: &mut Entry, settings: &[String], rename: bool) -> Result<(), String> {
     let value = &mut entry.definition;
     for setting in settings {
-        let bad = |words: &'static str| words.to_owned();
         let (key, typed) = setting
             .split_once('=')
-            .ok_or_else(|| bad(t("live_values.bad_option", "Use key=value for each live value setting.")))?;
+            .ok_or_else(|| t("live_values.bad_option", "Use key=value for each live value setting.").to_owned())?;
         match key.to_ascii_lowercase().as_str() {
             "name" if rename => value.name = typed.to_owned(),
             "kind" => {
                 value.kind = match typed.to_ascii_lowercase().as_str() {
                     "text" => ValueKind::Text,
                     "number" => ValueKind::Number,
-                    _ => return Err(bad(t("live_values.bad_kind", "Use kind=text or kind=number."))),
+                    "picture" => ValueKind::Picture,
+                    "record" => ValueKind::Record,
+                    "list" => ValueKind::List,
+                    _ => {
+                        return Err(
+                            t("live_values.bad_kind", "Use kind=text, number, picture, record or list.").to_owned()
+                        );
+                    }
                 }
             }
             "decimals" => {
@@ -259,33 +938,27 @@ pub fn options(entry: &mut Entry, settings: &[String], rename: bool) -> Result<(
                     .parse::<u8>()
                     .ok()
                     .filter(|n| *n <= 6)
-                    .ok_or_else(|| bad(t("live_values.bad_decimals", "Use 0 to 6 decimal places.")))?
+                    .ok_or_else(|| t("live_values.bad_decimals", "Use 0 to 6 decimal places.").to_owned())?;
             }
             "grouping" => {
                 value.format.grouping = match typed.to_ascii_lowercase().as_str() {
                     "on" => true,
                     "off" => false,
-                    _ => return Err(bad(t("live_values.bad_grouping", "Use grouping=on or grouping=off."))),
+                    _ => return Err(t("live_values.bad_grouping", "Use grouping=on or grouping=off.").to_owned()),
                 }
             }
-            "prefix" if typed.chars().count() <= 20 => {
-                value.format.prefix = typed.to_owned();
-            }
-            "suffix" if typed.chars().count() <= 20 => {
-                value.format.suffix = typed.to_owned();
-            }
-            "prefix" | "suffix" => {
-                return Err(bad(t("live_values.bad_affix", "Use up to 20 characters for the prefix or suffix.")));
-            }
+            "prefix" => value.format.prefix = typed.to_owned(),
+            "suffix" => value.format.suffix = typed.to_owned(),
             "stale" => {
                 value.stale_after = if typed.eq_ignore_ascii_case("off") {
                     None
                 } else {
                     Some(typed.parse().map_err(|_| {
-                        bad(t(
+                        t(
                             "live_values.bad_seconds",
                             "Enter the time before a value is stale in seconds, or use stale=off.",
-                        ))
+                        )
+                        .to_owned()
                     })?)
                 };
             }
@@ -293,39 +966,26 @@ pub fn options(entry: &mut Entry, settings: &[String], rename: bool) -> Result<(
                 value.when_stale = match typed {
                     "keep" => WhenStale::KeepLast,
                     "hide" => WhenStale::Hide,
-                    _ => {
-                        let wrong = || {
-                            bad(t(
-                                "live_values.bad_stale",
-                                "Use when_stale=keep, when_stale=hide or when_stale=text: followed by up to 100 characters.",
-                            ))
-                        };
-                        let words =
-                            typed.strip_prefix("text:").filter(|text| text.chars().count() <= 100).ok_or_else(wrong)?;
-                        WhenStale::Show(words.to_owned())
-                    }
+                    _ => WhenStale::Show(typed.strip_prefix("text:").ok_or_else(bad_stale)?.to_owned()),
                 }
             }
+            "pictures" => {
+                value.pictures =
+                    typed.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned).collect();
+            }
+            "every" => {
+                value.every = if typed.eq_ignore_ascii_case("off") {
+                    None
+                } else {
+                    Some(typed.parse().map_err(|_| bad_every())?)
+                };
+            }
             _ => {
-                return Err(crate::i18n::tf(
-                    "live_values.unknown_option",
-                    "Unknown live value setting: {key}.",
-                    &[("key", key)],
-                ));
+                return Err(tf("live_values.unknown_option", "Unknown live value setting: {key}.", &[("key", key)]));
             }
         }
     }
-    if !LiveValue::valid_name(&value.name) {
-        return Err(t(
-            "live_values.bad_name",
-            "Use 1 to 40 letters, digits, spaces, hyphens or underscores for the name.",
-        )
-        .to_owned());
-    }
-    if let Some(current) = entry.reading.current.as_deref() {
-        entry.validate_reading(current)?;
-    }
-    Ok(())
+    check_entry(entry)
 }
 
 fn file() -> Option<std::path::PathBuf> {
@@ -343,17 +1003,11 @@ fn load_from(path: &Path) -> (Vec<Entry>, Option<crate::whole_file::Unread>) {
         let mut ids = HashSet::new();
         for entry in &values {
             let value = &entry.definition;
-            let format = &value.format;
-            if !LiveValue::valid_name(&value.name)
-                || !names.insert(name_key(&value.name))
+            check_entry(entry)?;
+            if !names.insert(name_key(&value.name))
                 || value.id.is_nil()
                 || !ids.insert(value.id)
-                || format.decimals > 6
-                || format.prefix.chars().count() > 20
-                || format.suffix.chars().count() > 20
-                || matches!(&value.when_stale, WhenStale::Show(text) if text.chars().count() > 100)
-                || entry.reading.current.as_deref().is_some_and(|text| entry.validate_reading(text).is_err())
-                || entry.reading.current.is_some() != entry.reading.set_at.is_some()
+                || entry.reading.data.is_some() != entry.reading.set_at.is_some()
             {
                 return Err(t("live_values.invalid_file", "Invalid live values.").to_owned());
             }
@@ -373,112 +1027,304 @@ pub fn to_save(values: &[Entry]) -> Result<crate::writer::Save, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    #[test]
-    fn format_and_expiry() {
-        let mut store = Store { entries: vec![Entry::new("Giving".to_owned())], ..Default::default() };
-        let mut settings =
-            ["kind=number", "decimals=2", "grouping=on", "prefix=€", "suffix= raised", "stale=2"].map(str::to_owned);
-        options(&mut store.entries[0], &settings, false).unwrap();
-        store.set(0, Some("13613.456".to_owned()), 1000);
-        for (language, expected) in [
-            (Language::English, "€13,613.46 raised"),
-            (Language::Spanish, "€13.613,46 raised"),
-            (Language::German, "€13.613,46 raised"),
-            (Language::Russian, "€13\u{a0}613,46 raised"),
-            (Language::Ukrainian, "€13\u{a0}613,46 raised"),
-        ] {
-            assert_eq!(store.entries[0].shown(2999, language).as_deref(), Some(expected));
-            assert_eq!(store.entries[0].shown(3000, language).as_deref(), Some(expected), "keep last");
+    /// A snapshot with one text value, for the tests of the parts that show them.
+    pub fn showing(name: &str, text: &str) -> Shown {
+        let mut store = defined(&[(name, &[])]);
+        store.set_many(&batch(&[(name, json!(text))]), 1).unwrap();
+        store.refresh(Instant::now(), 1, Language::English).shown.unwrap()
+    }
+
+    fn defined(definitions: &[(&str, &[&str])]) -> LiveValues {
+        let mut store = LiveValues::default();
+        for (name, settings) in definitions {
+            let mut entry = Entry::new((*name).to_owned());
+            let settings: Vec<String> = settings.iter().map(|s| (*s).to_owned()).collect();
+            options(&mut entry, &settings, false).unwrap();
+            store.entries.push(entry);
         }
-        settings[2] = "grouping=off".to_owned();
-        let entry = &mut store.entries[0];
-        options(entry, &settings, false).unwrap();
-        assert_eq!(entry.shown(2000, Language::Spanish).as_deref(), Some("€13613,46 raised"));
-        entry.definition.when_stale = WhenStale::Hide;
-        assert_eq!(store.refresh(2000, Language::English).2, Some(Duration::from_secs(1)));
-        let (status_changed, shown, next) = store.refresh(3000, Language::English);
-        assert!(status_changed && shown.unwrap().is_empty());
-        assert_eq!(next, None);
-        store.entries[0].definition.when_stale = WhenStale::Show("Waiting".to_owned());
-        assert_eq!(store.entries[0].shown(3000, Language::English).as_deref(), Some("Waiting"));
-        store.set(0, None, 3001);
-        assert_eq!(store.entries[0].shown(3001, Language::English), None);
+        store
+    }
+
+    fn batch(items: &[(&str, Value)]) -> Vec<(String, Value)> {
+        items.iter().map(|(path, json)| ((*path).to_owned(), json.clone())).collect()
+    }
+
+    /// The two scenes the owner named: a fundraiser (totals and a testimonial with a photo) and
+    /// a prayer stream (the needs, one at a time).
+    fn scenes() -> LiveValues {
+        defined(&[
+            ("fundraiser", &["kind=record", "prefix=$"]),
+            ("testimonial", &["kind=record", "pictures=photo"]),
+            ("needs", &["kind=list", "every=8"]),
+            ("speaker", &[]),
+        ])
+    }
+
+    fn shown(store: &LiveValues, words: &str) -> String {
+        fill_words(words, Some(&Snapshot::of(&store.entries, 0, Language::English)))
     }
 
     #[test]
-    fn valid_names_and_readings() {
+    fn many_parts_are_set_at_once_and_fields_show_them() {
+        let mut store = scenes();
+        let changed = store
+            .set_document(
+                r#"{"fundraiser": {"raised": 15200, "goal": 50000},
+                    "testimonial": {"name": "Ann", "photo": "https://example.org/ann.jpg", "body": "Thank you"},
+                    "needs": [{"text": "Healing for Sam"}, {"text": "A job for Lee"}],
+                    "speaker": "Pastor Mark"}"#,
+                1000,
+            )
+            .unwrap();
+        assert_eq!(changed, ["fundraiser", "needs", "speaker", "testimonial"]);
+        let words = "Raised {fundraiser.raised:money} of {fundraiser.goal:money}";
+        assert_eq!(shown(&store, words), "Raised $15,200 of $50,000");
+        assert_eq!(shown(&store, "{needs.current.text} / {needs.2.text}"), "Healing for Sam / A job for Lee");
+        assert_eq!(shown(&store, "{testimonial.name}: {testimonial.body}"), "Ann: Thank you");
+        assert_eq!(shown(&store, "[{testimonial.photo}]"), "[]", "a picture shows no words");
+        assert_eq!(
+            store.entries[1].reading.data.as_ref().unwrap().get(&[Part::Field("photo")]),
+            Some(&Datum::Picture(PictureRef::Web("https://example.org/ann.jpg".into())))
+        );
+        // One part, then the same again: no change.
+        let more = batch(&[("fundraiser.raised", json!(15250.5)), ("needs.current", json!(2))]);
+        assert_eq!(store.set_many(&more, 2000).unwrap(), ["fundraiser.raised", "needs.current"]);
+        assert_eq!(shown(&store, "{fundraiser.raised:money} {needs.current.text}"), "$15,250.50 A job for Lee");
+        assert_eq!(shown(&store, "[{needs.text}{needs}]"), "[]", "a list's fields are its items'");
+        assert!(store.set_many(&more, 3000).unwrap().is_empty());
+        // Typed words: a part takes a number or JSON as such, anything else as text.
+        store.set_words("fundraiser.raised", "15300", 4000).unwrap();
+        store.set_words("needs.2", r#"{"text": "Rest"}"#, 4000).unwrap();
+        store.set_words("testimonial.body", "Thank you, all", 4000).unwrap();
+        store.set_words("speaker", "[Guest]", 4000).unwrap();
+        let data = |at: usize| store.entries[at].reading.data.clone().unwrap().to_json();
+        assert_eq!(data(0)["raised"], json!(15300.0));
+        assert_eq!(data(2)[1], json!({"text": "Rest"}));
+        assert_eq!(data(1)["body"], json!("Thank you, all"));
+        assert_eq!(data(3), json!("[Guest]"), "a whole text takes the words as they are");
+        assert!(store.set_words("needs", "not json", 4000).unwrap_err().contains("JSON"));
+    }
+
+    #[test]
+    fn one_bad_part_leaves_every_value_as_it_was() {
+        let mut store = scenes();
+        store.set_document(r#"{"fundraiser": {"raised": 1}, "speaker": "Mark"}"#, 1000).unwrap();
+        let before = store.entries.clone();
+        store.save_pending = false;
+        store.dirty = false;
+        let bad: &[(&str, Value)] = &[("speaker", json!("Lee")), ("fundraiser.raised", json!(2)), ("nobody", json!(1))];
+        assert!(store.set_many(&batch(bad), 2000).unwrap_err().contains("nobody"));
+        // A limit that fails only on the last item, after the whole batch.
+        let many: Vec<Value> = (0..501).map(|n| json!({"text": n.to_string()})).collect();
+        let late: &[(&str, Value)] = &[("speaker", json!("Lee")), ("needs", Value::Array(many))];
+        assert!(store.set_many(&batch(late), 2000).unwrap_err().contains("500"));
+        let photo: &[(&str, Value)] = &[("speaker", json!("Lee")), ("testimonial.photo", json!("file:///etc/passwd"))];
+        assert!(store.set_many(&batch(photo), 2000).is_err());
+        assert_eq!(store.entries, before);
+        assert!(!store.save_pending && !store.dirty, "nothing to draw or save");
+    }
+
+    #[test]
+    fn the_limits_are_refused_with_a_reason() {
+        let mut store = scenes();
+        let refused =
+            |store: &mut LiveValues, path: &str, json: Value| store.set_many(&batch(&[(path, json)]), 1).unwrap_err();
+        assert!(refused(&mut store, "speaker", json!("a".repeat(501))).contains("500 characters"));
+        assert!(refused(&mut store, "speaker", json!("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11")).contains("10 lines"));
+        assert!(refused(&mut store, "speaker", json!("a\u{7}b")).contains("control"));
+        let fields: serde_json::Map<String, Value> = (0..51).map(|n| (format!("f{n}"), json!(n))).collect();
+        assert!(refused(&mut store, "fundraiser", Value::Object(fields)).contains("50 fields"));
+        assert!(refused(&mut store, "fundraiser", json!({"a": {"b": {"c": {"d": 1}}}})).contains("4 parts"));
+        assert!(refused(&mut store, "fundraiser.a.b.c.d", json!(1)).contains("4 parts"));
+        assert!(refused(&mut store, "fundraiser", json!({"has.dot": 1})).contains("has.dot"));
+        assert!(refused(&mut store, "fundraiser", json!({"Raised": 1, "raised": 2})).contains("once"));
+        assert!(refused(&mut store, "fundraiser", json!([1])).contains("record"));
+        assert!(refused(&mut store, "needs.current", json!(1)).contains("no such part"), "an empty list");
+        let big: Vec<Value> = (0..300).map(|_| json!({"text": "x".repeat(499), "more": "y".repeat(499)})).collect();
+        assert!(refused(&mut store, "needs", Value::Array(big)).contains("256 KB"));
+        let huge = format!(r#"{{"speaker": "{}"}}"#, "a".repeat(256 * 1024));
+        assert!(store.set_document(&huge, 1).unwrap_err().contains("256 KB"));
+        assert!(store.set_document("[1, 2]", 1).is_err());
+        let mut numbers = defined(&[("total", &["kind=number"])]);
+        for good in [json!(1520), json!("-3.5"), json!("1e3")] {
+            assert!(numbers.set_many(&batch(&[("total", good.clone())]), 1).is_ok(), "{good}");
+        }
+        for bad in [json!("NaN"), json!("inf"), json!("1e999"), json!(""), json!("12,000"), json!(true)] {
+            assert!(numbers.set_many(&batch(&[("total", bad.clone())]), 1).unwrap_err().contains("finite"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lists_move_by_button_by_the_server_and_by_their_timer() {
+        let mut store = scenes();
+        let needs = json!([{"text": "one"}, {"text": "two"}, {"text": "three"}]);
+        store.set_many(&batch(&[("needs", needs)]), 10_000).unwrap();
+        assert_eq!(store.step("needs", 1, 10_500), Ok((2, 3)));
+        assert_eq!(store.step("NEEDS", 2, 10_600), Ok((1, 3)), "round from the end");
+        assert_eq!(store.step("needs", -1, 10_700), Ok((3, 3)), "and back from the start");
+        assert!(store.step("speaker", 1, 0).unwrap_err().contains("isn't a list"));
+        store.set_many(&batch(&[("needs.current", json!("2"))]), 11_000).unwrap();
+        assert_eq!(store.position("needs"), Some((2, 3)));
+        // Its timer, every 8 seconds from the last move.
+        let start = Instant::now();
+        assert!(!store.tick_lists(18_999));
+        assert_eq!(store.next_move(), Some(19_000));
+        let refresh = store.refresh(start, 19_000, Language::English);
+        assert_eq!(store.position("needs"), Some((3, 3)));
+        assert!(refresh.shown.is_some(), "the move reaches the screens");
+        assert_eq!(shown(&store, "{needs.current.text}"), "three");
+        // A new list keeps the current item while it has one.
+        let four = json!([{"text": "a"}, {"text": "b"}, {"text": "c"}, {"text": "d"}]);
+        store.set_many(&batch(&[("needs", four)]), 20_000).unwrap();
+        assert_eq!(store.position("needs"), Some((3, 4)));
+        store.set_many(&batch(&[("needs", json!([{"text": "a"}]))]), 20_000).unwrap();
+        assert_eq!(store.position("needs"), Some((1, 1)));
+        store.set_many(&batch(&[("needs", json!([]))]), 20_000).unwrap();
+        assert!(store.step("needs", 1, 0).unwrap_err().contains("no items"));
+    }
+
+    #[test]
+    fn fields_take_formats_and_leave_anything_else_as_typed() {
+        let mut store = defined(&[("total", &["kind=number", "decimals=1", "suffix= raised"]), ("note", &[])]);
+        store.set_many(&batch(&[("total", json!(1234567.891)), ("note", json!("{total}"))]), 1).unwrap();
+        let fill = |words: &str| shown(&store, words);
+        assert_eq!(fill("{total}"), "1234567.9 raised");
+        assert_eq!(fill("{total:thousands}"), "1,234,567.9 raised");
+        assert_eq!(fill("{total:decimals=0,thousands,prefix=€,suffix=}"), "€1,234,568");
+        assert_eq!(fill("{total:money,prefix=$,suffix=}"), "$1,234,567.89");
+        assert_eq!(fill("{note}"), "{total}", "a value's own braces are never filled");
+        assert_eq!(fill("{note:prefix=(,suffix=)}"), "({total})");
+        assert_eq!(fill("{nobody} {total:wrong} {a b!} {total"), " {total:wrong} {a b!} {total");
+        let words = "Total: {total:decimals=0}";
+        let found = fields(words);
+        assert_eq!((found[0].start, found[0].end), (7, words.chars().count()));
+        let spanish = Snapshot::of(&store.entries, 1, Language::Spanish);
+        assert_eq!(fill_words("{total:thousands}", Some(&spanish)), "1.234.567,9 raised");
+        assert_eq!(fill_words("{total}", None), "");
+        assert!(reads_any("x {TOTAL:money}", &HashSet::from([name_key("total")])));
+        assert!(!reads_any("x {note}", &HashSet::from([name_key("total")])));
+    }
+
+    #[test]
+    fn a_stale_value_shows_what_it_is_set_to_on_its_own() {
+        let mut store = defined(&[("score", &["kind=number", "stale=2", "when_stale=text:Waiting"])]);
+        store.set_many(&batch(&[("score", json!(3))]), 1000).unwrap();
+        let start = Instant::now();
+        let first = store.refresh(start, 1000, Language::English);
+        assert_eq!(first.wake, Some(start + Duration::from_millis(2000)), "wakes when it goes stale");
+        assert!(store.refresh(start + Duration::from_secs(1), 2999, Language::English).shown.is_none());
+        let stale = store.refresh(start + Duration::from_secs(2), 3000, Language::English).shown.unwrap();
+        assert_eq!(fill_words("{score}", Some(&stale)), "Waiting");
+        // The same again counts as fresh.
+        store.set_many(&batch(&[("score", json!(3))]), 4000).unwrap();
+        let fresh = store.refresh(start + Duration::from_secs(4), 4000, Language::English).shown.unwrap();
+        assert_eq!(fill_words("{score}", Some(&fresh)), "3");
+        assert_eq!(stale.changes(&fresh), HashSet::from([name_key("score")]));
+        store.entries[0].definition.when_stale = WhenStale::Hide;
+        store.changed();
+        let hidden = store.refresh(start + Duration::from_secs(9), 9000, Language::English).shown.unwrap();
+        assert_eq!(fill_words("[{score}]", Some(&hidden)), "[]");
+    }
+
+    #[test]
+    fn changes_reach_the_screens_at_most_thirty_times_a_second_the_latest_each_time() {
+        let mut store = defined(&[("score", &[])]);
+        let start = Instant::now();
+        let mut sent = Vec::new();
+        let text = |shown: Shown| fill_words("{score}", Some(&shown));
+        for n in 0..100_u32 {
+            store.set_many(&batch(&[("score", json!(n.to_string()))]), u64::from(n)).unwrap();
+            let at = start + Duration::from_millis(u64::from(n) * 10);
+            sent.extend(store.refresh(at, u64::from(n), Language::English).shown.map(text));
+        }
+        sent.extend(store.refresh(start + Duration::from_millis(995), 99, Language::English).shown.map(text));
+        assert!(sent.len() <= 31, "{} snapshots in a second", sent.len());
+        assert_eq!(sent.first().map(String::as_str), Some("0"), "the first goes at once");
+        assert_eq!(sent.last().map(String::as_str), Some("99"), "the last is never lost");
+        // Unchanged: nothing sent, nothing saved.
+        store.save_due(start, true, |_| {});
+        store.set_many(&batch(&[("score", json!("99"))]), 200).unwrap();
+        assert!(store.refresh(start + Duration::from_secs(5), 200, Language::English).shown.is_none());
+        assert_eq!(store.save_due(start + Duration::from_secs(5), false, |_| panic!("unchanged")), None);
+    }
+
+    #[test]
+    fn saves_are_spread_out() {
+        let mut store = defined(&[("score", &[])]);
+        let start = Instant::now();
+        let mut written = Vec::new();
+        let set = |store: &mut LiveValues, n: &str| store.set_many(&batch(&[("score", json!(n))]), 1).unwrap();
+        set(&mut store, "1");
+        store.save_due(start, false, |entries| written.push(entries.to_vec()));
+        set(&mut store, "2");
+        let soon = store.save_due(start + Duration::from_secs(1), false, |_| panic!("too soon"));
+        assert_eq!(soon, Some(start + SAVE_EVERY));
+        set(&mut store, "3");
+        store.save_due(start + SAVE_EVERY, false, |entries| written.push(entries.to_vec()));
+        set(&mut store, "4");
+        store.save_due(start + SAVE_EVERY + Duration::from_millis(1), true, |entries| written.push(entries.to_vec()));
+        let saved: Vec<String> = written
+            .iter()
+            .map(|entries| fill_words("{score}", Some(&Snapshot::of(entries, 1, Language::English))))
+            .collect();
+        assert_eq!(saved, ["1", "3", "4"], "one at quit");
+    }
+
+    #[test]
+    fn names_settings_and_kinds() {
         for name in ["Giving 2026", "Équipe-A_2", "Приношення", "献金", &"Å".repeat(40)] {
             assert!(LiveValue::valid_name(name), "{name}");
         }
-        for name in ["", "Giving/Total", "Giving\nTotal", "½", &"Å".repeat(41)] {
+        for name in ["", "Giving/Total", "Giving.Total", "Giving\nTotal", "½", &"Å".repeat(41)] {
             assert!(!LiveValue::valid_name(name), "{name}");
         }
-        let mut store = Store { entries: vec![Entry::new("ПРИНОШЕННЯ".to_owned())], ..Default::default() };
+        let store = defined(&[("ПРИНОШЕННЯ", &[])]);
         assert_eq!(store.find("приношення"), Some(0));
         assert_eq!(name_key("Οδυσσεύς"), name_key("ΟΔΥΣΣΕΎΣ"));
-        let entry = &mut store.entries[0];
-        for text in [&"å".repeat(500), "1\n2\n3\n4\n5\n6\n7\n8\n9\n10"] {
-            assert!(entry.validate_reading(text).is_ok(), "{text}");
+        let mut entry = Entry::new("x".into());
+        let bad: [&[&str]; 8] = [
+            &["kind=colour"],
+            &["decimals=7"],
+            &["prefix=123456789012345678901"],
+            &["every=0"],
+            &["pictures=a.b"],
+            &["when_stale=maybe"],
+            &["volume=3"],
+            &["kind"],
+        ];
+        for settings in bad {
+            let settings: Vec<String> = settings.iter().map(|s| (*s).to_owned()).collect();
+            assert!(options(&mut entry.clone(), &settings, false).is_err(), "{settings:?}");
         }
-        for text in [&"å".repeat(501), "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n", "a\tb", "\u{0000}"] {
-            assert!(entry.validate_reading(text).is_err(), "{text}");
-        }
-        entry.definition.kind = ValueKind::Number;
-        for text in ["1520", "-3.5", "1e3"] {
-            assert!(entry.validate_reading(text).is_ok(), "{text}");
-        }
-        for text in ["NaN", "inf", "-inf", "1e999", "", "12,000", "1 2"] {
-            assert!(entry.validate_reading(text).is_err(), "{text}");
-        }
+        // What it holds must fit a new kind.
+        entry.reading = ValueReading { data: Some(Datum::Text("Ann".into())), set_at: Some(1), moved_at: None };
+        assert!(options(&mut entry.clone(), &["kind=number".to_owned()], false).unwrap_err().contains("Clear"));
+        assert!(options(&mut entry, &["name=y".to_owned()], false).is_err(), "a rename only in edit");
     }
 
     #[test]
-    fn unchanged_and_paced() {
-        let mut store = Store { entries: vec![Entry::new("Score".to_owned())], ..Default::default() };
-        let start = Instant::now();
-        let mut written = Vec::new();
-        store.set_from_page(0, "1".to_owned(), start, 100);
-        assert!(store.refresh(100, Language::English).1.is_some());
-        store.save_due(start, false, |entries| written.push(entries.to_vec()));
-        for reading in ["2", "3", "4"] {
-            store.set_from_page(0, reading.to_owned(), start + Duration::from_millis(5), 105);
-        }
-        assert_eq!(store.tick_page_sets(start + Duration::from_millis(5), 105), Some(start + PAGE_SET_EVERY));
-        assert_eq!(store.entries[0].reading.current.as_deref(), Some("1"));
-        store.tick_page_sets(start + PAGE_SET_EVERY, 134);
-        assert_eq!(store.entries[0].reading.current.as_deref(), Some("4"));
-        assert!(store.refresh(134, Language::English).1.is_some());
-        assert_eq!(store.save_due(start + PAGE_SET_EVERY, false, |_| panic!("too soon")), Some(start + SAVE_EVERY));
-        store.save_due(start + SAVE_EVERY, false, |entries| written.push(entries.to_vec()));
-        assert!(!store.set(0, Some("4".to_owned()), 3000));
-        assert_eq!(store.entries[0].reading.set_at, Some(134));
-        assert!(store.refresh(3000, Language::English).1.is_none());
-        assert_eq!(store.save_due(start + 2 * SAVE_EVERY, false, |_| panic!("unchanged")), None);
-        store.set(0, Some("5".to_owned()), 3100);
-        store.save_due(start + SAVE_EVERY + Duration::from_millis(1), true, |entries| written.push(entries.to_vec()));
-        assert_eq!(
-            written.iter().filter_map(|entries| entries[0].reading.current.as_deref()).collect::<Vec<_>>(),
-            ["1", "4", "5"]
-        );
-    }
-
-    #[test]
-    fn values_file_compatibility() {
+    fn the_file_reads_back_and_a_broken_one_starts_empty() {
         let dir = crate::whole_file::tests::TestDir::new("live-values");
         let path = dir.0.join("live-values.json");
         let (empty, unread) = load_from(&path);
         assert!(empty.is_empty() && unread.is_none(), "a data folder from before live values");
-        let mut entry = Entry::new("Speaker".to_owned());
-        entry.reading = ValueReading { current: Some("Alex".to_owned()), set_at: Some(2468) };
-        std::fs::write(&path, serde_json::to_vec(&[&entry]).unwrap()).unwrap();
+        let mut store = scenes();
+        let document =
+            r#"{"testimonial": {"name": "Ann", "photo": "ann.jpg"}, "needs": [{"text": "a"}, {"text": "b"}]}"#;
+        store.set_document(document, 5).unwrap();
+        store.step("needs", 1, 6).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&store.entries).unwrap()).unwrap();
         let (loaded, unread) = load_from(&path);
-        assert_eq!(loaded, [entry]);
+        assert_eq!(loaded, store.entries);
         assert!(unread.is_none());
-        std::fs::write(&path, b"{broken").unwrap();
-        let (empty, unread) = load_from(&path);
-        assert!(empty.is_empty() && unread.is_some());
+        let nil = br#"[{"definition": {"id": "00000000-0000-0000-0000-000000000000", "name": "x"}}]"#;
+        for broken in [&b"{broken"[..], &nil[..]] {
+            std::fs::write(&path, broken).unwrap();
+            let (empty, unread) = load_from(&path);
+            assert!(empty.is_empty() && unread.is_some());
+        }
     }
 }

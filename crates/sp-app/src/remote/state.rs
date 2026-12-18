@@ -405,7 +405,7 @@ impl crate::App {
         let now = crate::live_values::now_ms();
         let language = crate::i18n::current();
         let entries = self.running.as_ref().map_or(&[][..], |r| r.home_state.live_values.entries.as_slice());
-        Value::Array(entries.iter().map(|entry| entry.status(now, language)).collect())
+        Value::Array(entries.iter().map(|entry| entry.status(now, language, false)).collect())
     }
 
     /// What is on screen, and the switches beside it: `sp status` less what ticks, and more.
@@ -414,6 +414,8 @@ impl crate::App {
         if let Some(said) = live.as_object_mut() {
             said.remove("timers");
             said.remove("audio");
+            // The page has them as a part of their own (`remote_values`).
+            said.remove("values");
         }
         let clock = self.remote.clock;
         let on_screen = self.show.live();

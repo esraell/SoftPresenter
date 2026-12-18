@@ -771,6 +771,12 @@ fn without_clocks(status: &serde_json::Value) -> serde_json::Value {
     if let Some(audio) = said.get_mut("audio").and_then(serde_json::Value::as_object_mut) {
         audio.remove("seconds");
     }
+    // A value set to what it holds again is fresh again, and no change.
+    if let Some(values) = said.get_mut("values").and_then(serde_json::Value::as_array_mut) {
+        for value in values.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            value.remove("set_at");
+        }
+    }
     if let Some(said) = said.as_object_mut() {
         said.remove("token");
         said.remove("media_seconds_left");
@@ -1138,10 +1144,6 @@ pub(crate) const PLAYLIST_CHANGES: &[&str] = &[
     "item",
 ];
 
-pub(crate) fn is_value_command(args: &[String]) -> bool {
-    args.first().is_some_and(|word| word.eq_ignore_ascii_case("value") || word.eq_ignore_ascii_case("values"))
-}
-
 /// Whether a command only reads: it changes nothing, so it isn't written to the log, and a
 /// script or page asking every second or two (`status`) doesn't fill it. Only these shapes
 /// count; any other command, a new one included, is logged.
@@ -1212,8 +1214,10 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
 /// password given to `remote password` are left out, and a VoxLive live display's address
 /// anywhere in the words (it can start paid captions) is only its host.
 pub fn shown_args(args: &[String]) -> Vec<String> {
+    // What a value is set to (names, needs, totals) stays out of the log; `set-many` has no path.
     if crate::live_values::is_set(args) {
-        return vec![args[0].clone(), args[1].clone(), args[2].clone(), "…".to_owned()];
+        let set_many = args[1].eq_ignore_ascii_case("set-many");
+        return args.iter().take(if set_many { 2 } else { 3 }).cloned().chain(["…".to_owned()]).collect();
     }
     let secret = args.len() > 2
         && (((args[0].eq_ignore_ascii_case("voxlive")
@@ -1598,11 +1602,14 @@ Layers and controls
   timer rename OLD to NEW
   timer delete NAME
   values | value list
-  value add NAME [kind=text|number] [decimals=N] [grouping=on|off] [prefix=…] [suffix=…]
-                               [stale=SECONDS|off] [when_stale=keep|hide|text:…]
+  value add NAME [kind=text|number|picture|record|list] [decimals=N] [grouping=on|off]
+                               [prefix=…] [suffix=…] [stale=SECONDS|off] [when_stale=keep|hide|text:…]
+                               [pictures=FIELD,…] [every=SECONDS|off]
   value edit NAME key=value…   the same settings, and name=NEW
-  value set NAME VALUE…
-  value clear NAME
+  value set PATH WORDS…        PATH: NAME, NAME.FIELD, NAME.2, NAME.current.FIELD (a record or list: JSON)
+  value set-many JSON          one JSON object, each key a PATH: all of them or none
+  value clear PATH
+  value next|prev NAME | value current NAME N
   value remove NAME
   message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…
   message delete NAME | message show --text WORDS   (words once, as Quick message)
@@ -2780,6 +2787,10 @@ impl crate::App {
             "stage_on": state.is_some_and(|s| s.stage_on),
             "display_kept_awake": {"kept": kept_awake, "how": kept_how},
             "selected_song": selected,
+            "values": state.map_or_else(Vec::new, |s| {
+                let (now, language) = (crate::live_values::now_ms(), crate::i18n::current());
+                s.live_values.entries.iter().map(|entry| entry.status(now, language, false)).collect()
+            }),
         });
         let mut data = data;
         if let Some(seconds) = media_seconds_left {
@@ -3032,21 +3043,27 @@ impl crate::App {
         Reply::with(numbered(&lines), serde_json::json!(timers))
     }
 
+    /// `values`: each live value with its kind and what `{NAME}` shows (a list: which item of
+    /// how many), when it was set and whether it is stale; as JSON, what each holds (a list whole).
     fn ctl_values(&self) -> Reply {
-        use crate::i18n::{current, t};
+        use crate::i18n::{current, t, tf};
+        use crate::live_values::kind_word;
         let now = crate::live_values::now_ms();
         let entries = self.running.as_ref().map_or(&[][..], |r| r.home_state.live_values.entries.as_slice());
         let mut lines = Vec::new();
         let mut data = Vec::new();
         for entry in entries {
-            let mut status = entry.status(now, current());
+            let mut status = entry.status(now, current(), true);
             status["id"] = serde_json::json!(entry.definition.id);
-            status["set_at"] = serde_json::json!(entry.reading.set_at);
-            let kind = match entry.definition.kind {
-                sp_model::ValueKind::Text => t("live_values.text", "text"),
-                sp_model::ValueKind::Number => t("live_values.number", "number"),
+            let kind = kind_word(entry.definition.kind);
+            let shown = match (&status["current"], &status["count"]) {
+                (serde_json::Value::Number(at), serde_json::Value::Number(count)) => tf(
+                    "live_values.item_of",
+                    "item {at} of {count}",
+                    &[("at", &at.to_string()), ("count", &count.to_string())],
+                ),
+                _ => status["shown"].as_str().unwrap_or("").to_owned(),
             };
-            let shown = status["shown"].as_str().unwrap_or("");
             let set_at = entry.reading.set_at.map_or_else(
                 || t("live_values.never", "never set").to_owned(),
                 |at| {
@@ -4250,6 +4267,9 @@ impl crate::App {
         Ok(Reply::done(format!("{} the prop {}.", if show { "Showing" } else { "Hid" }, names[at])))
     }
 
+    /// `value list|add|edit|set|set-many|clear|next|prev|current|remove`. A part set to what it
+    /// holds already is no change, and says so in the same words: a page or a button sending the
+    /// same total again needs no other answer.
     fn ctl_value(&mut self, args: &[String]) -> Result<Reply, String> {
         use crate::i18n::{t, tf};
         use crate::live_values::{self, Entry};
@@ -4257,11 +4277,54 @@ impl crate::App {
         if sub == "list" && args.len() == 2 {
             return Ok(self.ctl_values());
         }
-        let usage =
-            || t("live_values.usage", "Use value list, add, edit, set, clear or remove. See sp help.").to_owned();
+        let usage = || {
+            t(
+                "live_values.usage",
+                "Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help.",
+            )
+            .to_owned()
+        };
         let [_, _, name, settings @ ..] = args else { return Err(usage()) };
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let store = &mut state.live_values;
+        let now = live_values::now_ms();
+        let moved = |(at, count): (usize, usize)| {
+            let said = tf(
+                "live_values.moved",
+                "Showing item {at} of {count}.",
+                &[("at", &at.to_string()), ("count", &count.to_string())],
+            );
+            Reply::with(said, serde_json::json!({ "current": at, "count": count }))
+        };
+        // What a value holds: from the computer, a page, a button or the assistant.
+        match sub.as_str() {
+            "set" if !settings.is_empty() => {
+                store.set_words(name, &settings.join(" "), now)?;
+                return Ok(Reply::done(tf("live_values.set", "Set {path}.", &[("path", name)])));
+            }
+            "set-many" => {
+                let document = args[2..].join(" ");
+                let changed = store.set_document(&document, now)?;
+                let said = tf(
+                    "live_values.set_many",
+                    "Set live values: {count} changed.",
+                    &[("count", &changed.len().to_string())],
+                );
+                return Ok(Reply::with(said, serde_json::json!({ "changed": changed })));
+            }
+            "clear" if settings.is_empty() => {
+                store.set_many(&[(name.clone(), serde_json::Value::Null)], now)?;
+                return Ok(Reply::done(tf("live_values.cleared", "Cleared {path}.", &[("path", name)])));
+            }
+            "next" if settings.is_empty() => return Ok(moved(store.step(name, 1, now)?)),
+            "prev" if settings.is_empty() => return Ok(moved(store.step(name, -1, now)?)),
+            "current" if settings.len() == 1 => {
+                let path = format!("{name}.current");
+                store.set_many(&[(path, serde_json::Value::String(settings[0].clone()))], now)?;
+                return Ok(moved(store.position(name).unwrap_or_default()));
+            }
+            _ => {}
+        }
         let already_named =
             |name: &str| tf("live_values.exists", "A live value already has the name {name}.", &[("name", name)]);
         if sub == "add" {
@@ -4274,11 +4337,7 @@ impl crate::App {
             store.changed();
             return Ok(Reply::done(tf("live_values.added", "Added the live value {name}.", &[("name", name)])));
         }
-        let at = store
-            .find(name)
-            .ok_or_else(|| tf("live_values.missing", "There is no live value named {name}.", &[("name", name)]))?;
-        let id = store.entries[at].definition.id;
-        let now = live_values::now_ms();
+        let at = store.find(name).ok_or_else(|| live_values::missing(name))?;
         let answer = match sub.as_str() {
             "edit" if !settings.is_empty() => {
                 let mut edited = store.entries[at].clone();
@@ -4289,32 +4348,12 @@ impl crate::App {
                 }
                 let said = tf("live_values.edited", "Updated the live value {name}.", &[("name", new_name)]);
                 if store.entries[at] != edited {
-                    if store.entries[at].definition.kind != edited.definition.kind {
-                        store.discard_pending(id);
-                    }
                     store.entries[at] = edited;
                     store.changed();
                 }
                 said
             }
-            "set" if !settings.is_empty() => {
-                let typed = settings.join(" ");
-                store.entries[at].validate_reading(&typed)?;
-                if self.remote_call {
-                    store.set_from_page(at, typed, std::time::Instant::now(), now);
-                } else {
-                    store.discard_pending(id);
-                    store.set(at, Some(typed), now);
-                }
-                tf("live_values.set", "Set the live value {name}.", &[("name", name)])
-            }
-            "clear" if settings.is_empty() => {
-                store.discard_pending(id);
-                store.set(at, None, now);
-                tf("live_values.cleared", "Cleared the live value {name}.", &[("name", name)])
-            }
             "remove" if settings.is_empty() => {
-                store.discard_pending(id);
                 let entry = store.entries.remove(at);
                 store.changed();
                 state.removed.push(crate::removed::Removed::LiveValue { at, entry });
