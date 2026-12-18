@@ -20,6 +20,7 @@ sp-bible = { path = "crates/sp-bible" }
 sp-video = { path = "crates/sp-video" }
 sp-winapi = { path = "crates/sp-winapi" }
 sp-wayland = { path = "crates/sp-wayland" }
+sp-streamdeck = { path = "crates/sp-streamdeck" }
 # Fetching Bibles: a small blocking HTTPS client, and the checksum each download is checked against.
 # Its TLS is rustls on aws-lc-rs, as the app's own (sp-app).
 ureq = "3.6"

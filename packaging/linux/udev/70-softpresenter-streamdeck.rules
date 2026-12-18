@@ -1,0 +1,10 @@
+# Lets the person at this computer (and the account a SoftPresenter Room box runs as, when it is
+# in the group `plugdev`) open a Stream Deck plugged into its USB, so SoftPresenter can put its
+# own keys on it with no other program between.
+#
+# Install as /etc/udev/rules.d/70-softpresenter-streamdeck.rules, then:
+#   udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw
+#
+# `uaccess` gives the device to whoever is signed in at the screen; the group covers a box with
+# nobody signed in. 0fd9 is Elgato's USB vendor number.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0fd9", TAG+="uaccess", GROUP="plugdev", MODE="0660"
