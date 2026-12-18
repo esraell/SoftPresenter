@@ -1117,6 +1117,7 @@ mod tests {
         "mediarow",
         "inputs",
         "install",
+        "sources",
     ];
 
     // Russian is translated in full too: every area Spanish has finished, Russian has, so a
