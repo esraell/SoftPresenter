@@ -11,11 +11,11 @@ license.workspace = true
 # brings linux-raw-sys 0.9: constants only); nix, already in the tree, polls the card and hears
 # the kernel say that a display was plugged in or out, and makes the ioctls and maps the buffers
 # of a Raspberry Pi 4's H.264 decoder (V4L2; `ioctl` and `mman` are features of nix, no new
-# crate). docs/licences/display-planes.md.
+# crate), and reads the clock the card stamps its refreshes with (`time`, a feature too). docs/licences/display-planes.md.
 [target.'cfg(target_os = "linux")'.dependencies]
 drm = "0.15"
 drm-ffi = "0.9"
-nix = { version = "0.32", features = ["ioctl", "mman", "poll", "socket"] }
+nix = { version = "0.32", features = ["ioctl", "mman", "poll", "socket", "time"] }
 
 # The H.264 decoder's ioctls and mapped buffers need `unsafe`, in the `v4l2` module only
 # (AGENTS.md). Every unsafe block says why it is sound.

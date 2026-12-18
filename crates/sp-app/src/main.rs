@@ -13325,11 +13325,20 @@ impl App {
         let mut look_again = false;
         #[cfg(target_os = "linux")]
         if let Some(planes) = self.planes.as_mut() {
-            let fills: Vec<(Uuid, &str, usize)> = list
+            let fills: Vec<planes::Wanted<'_>> = list
                 .iter()
                 .zip(&placed)
                 .filter_map(|(screen, place)| match place {
-                    Placed::Fullscreen(index) => Some((screen.id, screen.name.as_str(), *index)),
+                    Placed::Fullscreen(index) => Some(planes::Wanted {
+                        id: screen.id,
+                        name: screen.name.as_str(),
+                        index: *index,
+                        format: screen.display_format(),
+                        key_of: screen.look.key_of.filter(|_| screen.kind == screens::Kind::Audience),
+                        straight: screen.kind == screens::Kind::Audience
+                            && screen.look.key_of.is_none()
+                            && screen.look.see_through == Some(screens::Alpha::Straight),
+                    }),
                     _ => None,
                 })
                 .collect();

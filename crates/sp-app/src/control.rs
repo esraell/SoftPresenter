@@ -3366,6 +3366,10 @@ impl crate::App {
                 crate::screens::key_trouble(&state.screens, at, &shown)
             })
         };
+        #[cfg(target_os = "linux")]
+        let on_planes = |id: sp_model::Uuid| self.planes.as_ref().and_then(|planes| planes.road(id));
+        #[cfg(not(target_os = "linux"))]
+        let on_planes = |_: sp_model::Uuid| None::<String>;
         let lines: Vec<String> = state
             .screens
             .iter()
@@ -3377,6 +3381,9 @@ impl crate::App {
                 };
                 if let Some((format, _)) = crate::screens::decklink_format(screen, &state.decklink) {
                     line.push_str(&format!("; format {format}"));
+                }
+                if let Some(road) = on_planes(screen.id) {
+                    line.push_str(&format!("; {road}"));
                 }
                 if let Some(background) = crate::screens::background_words(&state.screens, at) {
                     line.push_str(&format!("; {background}"));
@@ -3417,8 +3424,12 @@ impl crate::App {
                     "on": screen.on,
                     "format": match &screen.output {
                         crate::screens::Output::DeckLink(out) => Some(out.mode.clone()),
+                        crate::screens::Output::Display(_) | crate::screens::Output::Automatic => screen.format.clone(),
                         _ => None,
                     },
+                    // On a box with no window system: the mode its display is driven at, and
+                    // how a key leaves beside its fill (or why not in the same commit).
+                    "planes": on_planes(screen.id),
                     "format_from": format.as_ref().map(|(_, from)| *from),
                     "format_words": format.map(|(words, _)| words),
                     "background": if see_through.is_some() { "see-through" } else { "solid" },

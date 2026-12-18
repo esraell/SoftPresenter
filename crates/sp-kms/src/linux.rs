@@ -17,16 +17,12 @@ use drm::control::{
 };
 
 use crate::chip::{CHIP_SLOTS, ChipSlots};
-use crate::plan::{self, Alphas, Hold, Mix, ModeFacts, Placed, SOLID, Shown, WholeFormat};
+use crate::plan::{self, Alphas, Format, Hold, Mix, ModeFacts, Placed, SOLID, Shown, WholeFormat};
 
 /// How many buffers a screen has. Two may be on the display (the two pictures of a fade) while
 /// two more are filled (a new slide that comes part way through that fade, and the mix it
 /// starts from).
 const BUFFERS: usize = 4;
-
-/// How long a commit is waited for to reach the display before it is given up (a display that
-/// was unplugged never says): six refreshes at 60 a second.
-const FLIP_WAIT: Duration = Duration::from_millis(100);
 
 /// How many of a video's pictures wait for the display at most. At 60 pictures a second on a
 /// display of 60 refreshes two often come between two flips (the player's clock and the
@@ -66,6 +62,9 @@ pub(crate) struct Shared {
     stages: Mutex<Vec<(u32, Weak<Stage>)>>,
     /// The card's stamps on this program's clock.
     clock: Mutex<plan::FlipClock>,
+    /// The format chosen for an output, by its connector's name ("HDMI-A-1"); nothing chosen
+    /// for the rest.
+    formats: Mutex<Vec<(String, Format)>>,
     /// The framebuffers made of video decoders' pictures (`chip.rs`), and which of them the
     /// screens show.
     pub(crate) chip: Mutex<ChipSlots>,
@@ -86,10 +85,32 @@ pub struct Display {
     pub name: String,
     pub w: u32,
     pub h: u32,
-    /// Refreshes a second.
+    /// Refreshes a second, rounded.
     pub refresh: u32,
+    /// Refreshes in a thousand seconds, from the mode's pixel clock: 23976 for 1080p23.976.
+    pub millihertz: u32,
+    /// The mode's pixel clock, in kHz.
+    pub clock: u32,
+    /// The format chosen for it ([`Card::set_formats`]), where one was; `as_asked` is false
+    /// when the display offers no such mode, and it is driven at its usual one.
+    pub format: Format,
+    pub as_asked: bool,
     connector: connector::Handle,
     mode: Mode,
+}
+
+impl Display {
+    /// The mode in words: "1920 x 1080 at 23.976 Hz".
+    pub fn mode_words(&self) -> String {
+        let rate = f64::from(self.millihertz) / 1000.0;
+        let rate = if self.millihertz.is_multiple_of(1000) { format!("{rate:.0}") } else { format!("{rate:.3}") };
+        format!("{} x {} at {rate} Hz", self.w, self.h)
+    }
+
+    /// How long one of its refreshes lasts.
+    fn period(&self) -> Duration {
+        Duration::from_micros(facts_of(&self.mode).period_us().unsigned_abs())
+    }
 }
 
 fn other(said: String) -> io::Error {
@@ -123,12 +144,13 @@ impl Card {
                 Ok(_) => match node.acquire_master_lock() {
                     Ok(()) => {
                         let (taken, stages, clock) = (Mutex::default(), Mutex::default(), Mutex::default());
+                        let formats = Mutex::default();
                         let chip = Mutex::new(ChipSlots::new());
                         let chip_shown = Arc::new(plan::Shown::new(CHIP_SLOTS));
                         // (The same open device, to wait on without keeping the card.)
                         let waited_on = node.0.try_clone()?;
                         let (ends, _ends_hearing) = io::pipe()?;
-                        let shared = Shared { node, taken, stages, clock, chip, chip_shown, _ends_hearing };
+                        let shared = Shared { node, taken, stages, clock, formats, chip, chip_shown, _ends_hearing };
                         let card = Card(Arc::new(shared));
                         let weak = Arc::downgrade(&card.0);
                         std::thread::Builder::new()
@@ -144,31 +166,64 @@ impl Card {
         Err(why)
     }
 
+    /// Sets the format each output is driven at, by its connector's name ("HDMI-A-1"); an
+    /// output not named is driven as before there was a choice. The displays found from now
+    /// on ([`Card::displays`]) have the modes these choose.
+    pub fn set_formats(&self, formats: Vec<(String, Format)>) {
+        *self.0.formats.lock().unwrap_or_else(PoisonError::into_inner) = formats;
+    }
+
     /// The displays connected now. With `probe` each connector is asked afresh, which reads
     /// the display's own description and can take tens of milliseconds: for a thread nothing
     /// waits for.
     pub fn displays(&self, probe: bool) -> Vec<Display> {
         let node = &self.0.node;
         let Ok(resources) = node.resource_handles() else { return Vec::new() };
+        let formats = self.0.formats.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let mut displays = Vec::new();
         for &handle in resources.connectors() {
             let Ok(info) = node.get_connector(handle, probe) else { continue };
             if info.state() != connector::State::Connected {
                 continue;
             }
+            let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+            let format = formats.iter().find(|(of, _)| *of == name).map_or(Format::Usual, |(_, format)| *format);
             let facts: Vec<ModeFacts> = info.modes().iter().map(facts_of).collect();
-            let Some(mode) = plan::choose_mode(&facts).and_then(|at| info.modes().get(at)) else { continue };
+            let Some(chosen) = plan::choose_mode(&facts, format) else { continue };
+            let Some(mode) = info.modes().get(chosen.at) else { continue };
             let (w, h) = mode.size();
             displays.push(Display {
-                name: format!("{}-{}", info.interface().as_str(), info.interface_id()),
+                name,
                 w: u32::from(w),
                 h: u32::from(h),
                 refresh: mode.vrefresh(),
+                millihertz: facts[chosen.at].millihertz(),
+                clock: mode.clock(),
+                format,
+                as_asked: chosen.as_asked,
                 connector: handle,
                 mode: *mode,
             });
         }
         displays
+    }
+
+    /// The formats a connected display offers, by their names (`plan::Format::name`), the
+    /// usual sizes only and none interlaced: for the log, and for whoever chooses one.
+    pub fn formats_of(&self, display: &Display) -> Vec<String> {
+        let Ok(info) = self.0.node.get_connector(display.connector, false) else { return Vec::new() };
+        let mut names: Vec<String> = Vec::new();
+        for facts in info.modes().iter().map(facts_of).filter(|facts| !facts.interlaced) {
+            let (w, h, millihertz) = (facts.w, facts.h, facts.millihertz());
+            // (Only the sizes formats are named for.)
+            if let Some(name) = (Format::Chosen { w, h, millihertz }).name()
+                && matches!(Format::parse(&name), Some(Format::Chosen { w: named_w, .. }) if named_w == w)
+                && !names.contains(&name)
+            {
+                names.push(name);
+            }
+        }
+        names
     }
 
     /// Starts the thread that says when a display was plugged in or out: `changed` is called
@@ -230,14 +285,14 @@ impl Card {
     /// of what left the display and makes its next commit at once if something waits for it.
     /// Every screen is also looked at for a commit its display never answered.
     fn heard(&self, said: bool) {
-        let mut flips: Vec<(u32, Instant)> = Vec::new();
+        let mut flips: Vec<(u32, Instant, Duration)> = Vec::new();
         if said && let Ok(events) = self.0.node.receive_events() {
             let heard = Instant::now();
             let mut clock = self.0.clock.lock().unwrap_or_else(PoisonError::into_inner);
             for event in events {
                 if let drm::control::Event::PageFlip(flip) = event {
                     clock.heard(heard, flip.duration);
-                    flips.push((flip.crtc.into(), clock.instant(flip.duration).unwrap_or(heard)));
+                    flips.push((flip.crtc.into(), clock.instant(flip.duration).unwrap_or(heard), flip.duration));
                 }
             }
         }
@@ -245,10 +300,11 @@ impl Card {
             let stages = self.0.stages.lock().unwrap_or_else(PoisonError::into_inner);
             stages.iter().filter_map(|(crtc, stage)| Some((*crtc, stage.upgrade()?))).collect()
         };
+        // (A fill and its key are one stage under both their CRTCs: each hears its own.)
         for (crtc, stage) in stages {
             let mut state = stage.lock();
-            for (_, at) in flips.iter().filter(|(flipped, _)| *flipped == crtc) {
-                state.flipped(self, Some(*at));
+            for (_, at, stamp) in flips.iter().filter(|(flipped, ..)| *flipped == crtc) {
+                state.heard_flip(self, crtc, *at, *stamp);
             }
             state.give_up_if_late(self);
             state.pump(self);
@@ -288,6 +344,9 @@ fn facts_of(mode: &Mode) -> ModeFacts {
         refresh: mode.vrefresh(),
         preferred: mode.mode_type().contains(ModeTypeFlags::PREFERRED),
         interlaced: mode.flags().contains(ModeFlags::INTERLACE),
+        clock: mode.clock(),
+        htotal: u32::from(mode.hsync().2),
+        vtotal: u32::from(mode.vsync().2),
     }
 }
 
@@ -687,6 +746,10 @@ pub struct Reached {
 struct Flips {
     crtc: u32,
     size: (u32, u32),
+    /// How long one refresh of the display lasts.
+    period: Duration,
+    /// The key's output, for a fill whose key leaves beside it ([`Screen::open_pair`]).
+    key: Option<KeySide>,
     bottom: Layer,
     /// The plane between the two, where the display has one that shows a video's picture as
     /// the lower plane does (`Screen::open`).
@@ -748,6 +811,65 @@ struct Flips {
     held_up: [u64; 4],
 }
 
+/// The key's output of a fill and its key ([`Screen::open_pair`]): the same planes as the
+/// fill's on a pipeline of its own, set in the fill's commits. Each shows the mirror of what
+/// the fill's plane shows (`plan::mirror_rows`: white at each pixel's alpha), read the same way
+/// at the same plane alpha, so the display hardware makes of them what it makes of the fill's
+/// alpha, at every refresh, with no pixel touched for a step of a fade. A video's picture has
+/// no alpha: its mirror is solid white, where the video is.
+struct KeySide {
+    crtc: u32,
+    bottom: Layer,
+    middle: Option<Layer>,
+    top: Option<Layer>,
+    /// The mirrors of the screen's buffers as framebuffers, as `Flips::fbs` has the buffers.
+    fbs: Vec<(u32, Option<u32>)>,
+    /// A buffer of the screen's size, white all over.
+    white: u32,
+    /// As `Flips::setup`, for the key's connector and pipeline.
+    setup: Vec<(u32, u32, u64)>,
+    /// The fill is solid all over (it is not see-through): its key is white all over, whatever
+    /// the planes show.
+    solid: bool,
+    /// The fill's and the key's pipelines by their places in the card's list, as the kernel
+    /// is asked when their last refresh was.
+    pipes: (u32, u32),
+    /// The flips the commit in flight is still owed, the fill's and the key's; the card's
+    /// stamps of those heard; and when the fill's was, on this program's clock.
+    owed: [bool; 2],
+    stamps: [Option<Duration>; 2],
+    fill_at: Option<Instant>,
+    facts: PairFacts,
+}
+
+impl KeySide {
+    fn layers(&self) -> impl Iterator<Item = &Layer> {
+        std::iter::once(&self.bottom).chain(self.middle.as_ref()).chain(self.top.as_ref())
+    }
+}
+
+/// How a fill and its key leave together ([`Screen::pair`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PairFacts {
+    /// The planes each of the two outputs has: 3, or 1 where the computer delivers no more
+    /// with both lit (`plan::pair_planes`); a fade is then painted.
+    pub planes: usize,
+    /// How long after the fill's refreshes the key's are, in microseconds, as measured when
+    /// they were lit (`None`: it could not be measured), and how many times the key's output
+    /// was lit again to bring them into step.
+    pub phase_us: Option<i64>,
+    pub lit_again: usize,
+    /// The commits both outputs have answered; how many of them the two took a refresh or
+    /// more apart; and the widest the two answers' stamps were apart, in microseconds.
+    pub commits: u64,
+    pub apart: u64,
+    pub widest_us: i64,
+    /// The commits held back until a refresh of the outputs had passed (`plan::pair_wait_us`).
+    pub waited: u64,
+    /// What went wrong bringing the two into step, if anything did.
+    pub trouble: Option<String>,
+}
+
 /// A screen's [`Flips`], and what says that they changed (a commit was made, or reached the
 /// display).
 struct Stage {
@@ -766,6 +888,9 @@ impl Flips {
     /// (the display never said). What it took off the display is free again.
     fn flipped(&mut self, card: &Card, at: Option<Instant>) {
         let Some(made) = self.in_flight.take() else { return };
+        if let Some(key) = &mut self.key {
+            (key.owed, key.stamps, key.fill_at) = ([false; 2], [None; 2], None);
+        }
         self.on_glass = None;
         let fresh = std::mem::take(&mut self.fresh);
         if at.is_none() {
@@ -773,12 +898,12 @@ impl Flips {
         }
         if let Some(at) = at {
             if let Some(before) = self.flipped_at
-                && at.saturating_duration_since(before) > Duration::from_millis(25)
-                && made.saturating_duration_since(before) < Duration::from_millis(8)
+                && at.saturating_duration_since(before) > self.period * 3 / 2
+                && made.saturating_duration_since(before) < self.period / 2
             {
                 self.held_up[1] += 1;
             }
-            if at.elapsed() > Duration::from_millis(8) {
+            if at.elapsed() > self.period / 2 {
                 self.held_up[2] += 1;
             }
             self.flips += 1;
@@ -800,12 +925,44 @@ impl Flips {
         card.chip_sweep();
     }
 
-    /// Gives up a commit the display has not answered in [`FLIP_WAIT`] (a display that was
-    /// unplugged never says): it is not waited for again.
+    /// Gives up a commit the display has not answered in six refreshes (`plan::flip_wait`; a
+    /// display that was unplugged never says): it is not waited for again.
     fn give_up_if_late(&mut self, card: &Card) {
-        if self.in_flight.is_some_and(|since| since.elapsed() >= FLIP_WAIT) {
+        if self.in_flight.is_some_and(|since| since.elapsed() >= plan::flip_wait(self.period)) {
             self.flipped(card, None);
         }
+    }
+
+    /// The card said that the commit in flight reached the display of `crtc`, at `at` (the
+    /// card's own `stamp`). A fill with its key waits for both: the commit has reached the
+    /// displays when both have said so, and the next is not made before (the kernel refuses a
+    /// commit for an output that still takes one).
+    fn heard_flip(&mut self, card: &Card, crtc: u32, at: Instant, stamp: Duration) {
+        let period = self.period.as_micros() as i64;
+        let fill = crtc == self.crtc;
+        let Some(key) = &mut self.key else { return self.flipped(card, Some(at)) };
+        if self.in_flight.is_none() {
+            return;
+        }
+        let side = usize::from(!fill);
+        key.owed[side] = false;
+        key.stamps[side] = Some(stamp);
+        if fill {
+            key.fill_at = Some(at);
+        }
+        if key.owed != [false; 2] {
+            return;
+        }
+        if let [Some(of_fill), Some(of_key)] = key.stamps {
+            let (of_fill, of_key) = (of_fill.as_micros() as i64, of_key.as_micros() as i64);
+            key.facts.commits += 1;
+            if plan::frames_apart(of_fill, of_key, period) != 0 {
+                key.facts.apart += 1;
+            }
+            key.facts.widest_us = key.facts.widest_us.max((of_key - of_fill).abs());
+        }
+        let at = key.fill_at.take().unwrap_or(at);
+        self.flipped(card, Some(at));
     }
 
     /// Lets go of a picture that waits for a display that does not show its video, once it
@@ -916,12 +1073,13 @@ impl Flips {
     /// card says when it is on the display. `picture` is the video's picture to put on the
     /// lower plane with it (`None`: the one that is there stays).
     fn commit(&mut self, card: &Card, look: Look, picture: Option<Pic>) -> io::Result<()> {
-        let Flips { request, bottom, middle, top, shown, fbs, size, setup, on_plane, kept, .. } = self;
+        let period = self.period.as_micros() as i64;
+        let Flips { request, bottom, middle, top, shown, fbs, size, setup, on_plane, kept, key, .. } = self;
         let crtc = u64::from(self.crtc);
         request.clear();
         let first = shown.is_none();
         if first {
-            for &(object, property, value) in setup.iter() {
+            for &(object, property, value) in setup.iter().chain(key.iter().flat_map(|key| &key.setup)) {
                 request.set(object, property, value);
             }
         }
@@ -964,7 +1122,31 @@ impl Flips {
             let (fb, see_through) = fbs[buffer];
             Sent { fb: see_through.filter(|_| look.see_through).unwrap_or(fb), place: whole, alpha, colours: None }
         });
-        let lay = |request: &mut Request, layer: &Layer, now: Option<Sent>| {
+        // The key's planes: the mirrors of the fill's, laid and read as the fill's are, at the
+        // same alphas; white where a video is. All white for a fill that is solid all over.
+        let mirrored = key.as_ref().map(|key| {
+            if key.solid {
+                return (Sent { fb: key.white, place: whole, alpha: SOLID, colours: None }, None, None);
+            }
+            // (White, unscaled, where the video's picture is on the display.)
+            let white = |place: [u64; 8], alpha: u16| {
+                let place = [0, 0, place[6] << 16, place[7] << 16, place[4], place[5], place[6], place[7]];
+                Sent { fb: key.white, place, alpha, colours: None }
+            };
+            let below_it = match look.bottom.0 {
+                Below::Whole(buffer) => {
+                    Sent { fb: key.fbs[buffer].0, place: whole, alpha: look.bottom.1, colours: None }
+                }
+                Below::Video { .. } => white(below.place, look.bottom.1),
+            };
+            let between_it = between.map(|sent| white(sent.place, sent.alpha));
+            let above_it = look.top.map(|(buffer, alpha)| {
+                let (fb, see_through) = key.fbs[buffer];
+                Sent { fb: see_through.filter(|_| look.see_through).unwrap_or(fb), place: whole, alpha, colours: None }
+            });
+            (below_it, between_it, above_it)
+        });
+        let lay = |request: &mut Request, layer: &Layer, crtc: u64, now: Option<Sent>| {
             let before = layer.sent.filter(|_| !first);
             match now {
                 Some(now) => {
@@ -1002,18 +1184,44 @@ impl Flips {
                 None => {}
             }
         };
-        lay(request, bottom, Some(below));
+        lay(request, bottom, crtc, Some(below));
         if let Some(middle) = middle {
-            lay(request, middle, between);
+            lay(request, middle, crtc, between);
         }
         if let Some(top) = top {
-            lay(request, top, above);
+            lay(request, top, crtc, above);
         }
         if request.is_empty() {
             // Nothing differs (a fade's first steps, too small for an alpha to show): the same
             // buffer is asked for again, so that this step too takes one of the display's
             // refreshes, as a window's does, and whoever steps the fade is not left spinning.
             request.set(bottom.id, bottom.fb, u64::from(below.fb));
+        }
+        if let (Some(key), Some((below_it, between_it, above_it))) = (key.as_mut(), mirrored) {
+            let key_crtc = u64::from(key.crtc);
+            let before = request.properties.len();
+            lay(request, &key.bottom, key_crtc, Some(below_it));
+            if let Some(middle) = &key.middle {
+                lay(request, middle, key_crtc, between_it);
+            }
+            if let Some(top) = &key.top {
+                lay(request, top, key_crtc, above_it);
+            }
+            // The key's output is in every commit, so that it answers each one beside the
+            // fill's: the two are counted against each other, and neither is asked for the
+            // next commit while it still takes this one.
+            if request.properties.len() == before {
+                request.set(key.bottom.id, key.bottom.fb, u64::from(below_it.fb));
+            }
+            // Not made just before a refresh of either output: both take it at the same one.
+            if !first && let Some(phase) = key.facts.phase_us {
+                let since = vblank_us(&card.0.node, key.pipes.0).map(|fill| now_us() - fill);
+                let wait = since.map_or(0, |since| plan::pair_wait_us(since, phase, period));
+                if wait > 0 {
+                    key.facts.waited += 1;
+                    std::thread::sleep(Duration::from_micros(wait.unsigned_abs()));
+                }
+            }
         }
         let flags = if first {
             AtomicCommitFlags::ALLOW_MODESET
@@ -1034,6 +1242,21 @@ impl Flips {
         }
         if let Some(top) = top {
             top.sent = above;
+        }
+        if let (Some(key), Some((below_it, between_it, above_it))) = (key.as_mut(), mirrored) {
+            key.bottom.sent = Some(below_it);
+            if let Some(middle) = &mut key.middle {
+                middle.sent = between_it;
+            }
+            if let Some(top) = &mut key.top {
+                top.sent = above_it;
+            }
+            (key.owed, key.stamps, key.fill_at) = ([!first; 2], [None; 2], None);
+            // Both are lit now, each begun at its own moment: the key's refreshes are brought
+            // into step with the fill's before anything more is shown.
+            if first {
+                steer(&card.0.node, key, period);
+            }
         }
         let before = shown.replace(look);
         self.on_glass = before.filter(|_| !first);
@@ -1067,6 +1290,317 @@ impl Flips {
     }
 }
 
+/// Makes a commit now and waits for it.
+fn commit_now(node: &Node, request: &mut Request, flags: AtomicCommitFlags) -> io::Result<()> {
+    drm_ffi::mode::atomic_commit(
+        node.as_fd(),
+        flags.bits(),
+        &mut request.objects,
+        &mut request.counts,
+        &mut request.properties,
+        &mut request.values,
+    )
+}
+
+/// This moment on the clock the card stamps its refreshes with, in microseconds.
+fn now_us() -> i64 {
+    nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC)
+        .map_or(0, |now| now.tv_sec() * 1_000_000 + now.tv_nsec() / 1000)
+}
+
+/// When the last refresh of a pipeline was (`pipe`: its place in the card's list), on the
+/// card's clock, in microseconds. Asked of the kernel, which answers at once.
+fn vblank_us(node: &Node, pipe: u32) -> io::Result<i64> {
+    let reply = node.wait_vblank(drm::VblankWaitTarget::Relative(0), drm::VblankWaitFlags::empty(), pipe, 0)?;
+    let at = reply.time().ok_or_else(|| other("the display's last refresh has no time".to_owned()))?;
+    Ok(at.as_micros() as i64)
+}
+
+/// How long after the fill's refreshes the key's are now: the middle of three measurements, a
+/// refresh apart (one alone may be off by the blanking's length, as the kernel corrects it).
+fn phase_now(node: &Node, pipes: (u32, u32), period: i64) -> io::Result<i64> {
+    let mut found = [0; 3];
+    for phase in &mut found {
+        std::thread::sleep(Duration::from_micros(period.unsigned_abs()));
+        *phase = plan::phase_us(vblank_us(node, pipes.0)?, vblank_us(node, pipes.1)?, period);
+    }
+    found.sort_unstable();
+    Ok(found[1])
+}
+
+/// Brings the key's refreshes into step with the fill's, once both outputs are lit.
+///
+/// One modeset for both does not start them together: each pipeline starts when the driver
+/// turns it on, one after the other (measured 18 Dec 2026: 4.4 ms apart on a Raspberry Pi 5,
+/// 1.3 ms on a Raspberry Pi 4, and anything when one was running already). A video switcher
+/// times each of its inputs by itself, so for as long as its own frame begins between the
+/// fill's refresh and the key's, it shows the key a picture behind the fill. So the phase is
+/// measured, and while it is more than `plan::PHASE_NEAR_US` the key's output is turned off
+/// and lit again a set time after one of the fill's refreshes: the phase follows that time one
+/// for one, so the second try lands on the fill's refresh (`plan::steer_delay_us`). The fill's
+/// output is never touched. What was reached is kept for [`Screen::pair`].
+fn steer(node: &Node, key: &mut KeySide, period: i64) {
+    let mut request = Request::default();
+    let mut delay: Option<i64> = None;
+    for again in 0..=plan::PHASE_TRIES {
+        let phase = match phase_now(node, key.pipes, period) {
+            Ok(phase) => phase,
+            Err(e) => {
+                key.facts.trouble = Some(format!("the two outputs' refreshes could not be timed ({e})"));
+                return;
+            }
+        };
+        (key.facts.phase_us, key.facts.lit_again) = (Some(phase), again);
+        if phase.abs() <= plan::PHASE_NEAR_US || again == plan::PHASE_TRIES {
+            return;
+        }
+        let next = delay.map_or(0, |delay| plan::steer_delay_us(delay, phase, period));
+        // Off: the connector's pipeline, its mode, and every plane on it.
+        request.clear();
+        for &(object, property, _) in &key.setup[..3] {
+            request.set(object, property, 0);
+        }
+        for layer in key.layers() {
+            request.set(layer.id, layer.fb, 0);
+            request.set(layer.id, layer.crtc, 0);
+        }
+        if let Err(e) = commit_now(node, &mut request, AtomicCommitFlags::ALLOW_MODESET) {
+            key.facts.trouble = Some(format!("the key's output could not be turned off to be lit in step ({e})"));
+            return;
+        }
+        // On again, with what its planes showed, `next` after one of the fill's refreshes.
+        request.clear();
+        for &(object, property, value) in &key.setup {
+            request.set(object, property, value);
+        }
+        let key_crtc = u64::from(key.crtc);
+        for layer in key.layers() {
+            let Some(sent) = layer.sent else { continue };
+            request.set(layer.id, layer.fb, u64::from(sent.fb));
+            request.set(layer.id, layer.crtc, key_crtc);
+            if let Some((property, value)) = layer.zpos {
+                request.set(layer.id, property, value);
+            }
+            for (at, property) in layer.place.iter().enumerate() {
+                request.set(layer.id, *property, sent.place[at]);
+            }
+            if let Some(property) = layer.alpha {
+                request.set(layer.id, property, u64::from(sent.alpha));
+            }
+        }
+        if let Ok(fill) = vblank_us(node, key.pipes.0) {
+            let mut at = fill + next;
+            while at < now_us() + 2000 {
+                at += period.max(1);
+            }
+            // (Slept until just before, then waited out: a sleep ends late by tens of µs.)
+            loop {
+                let left = at - now_us();
+                if left <= 0 {
+                    break;
+                }
+                if left > 400 {
+                    std::thread::sleep(Duration::from_micros((left - 300).unsigned_abs()));
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        // (Tried twice: the key's output must not stay off.)
+        let lit = commit_now(node, &mut request, AtomicCommitFlags::ALLOW_MODESET)
+            .or_else(|_| commit_now(node, &mut request, AtomicCommitFlags::ALLOW_MODESET));
+        if let Err(e) = lit {
+            key.facts.trouble = Some(format!("the key's output could not be lit again ({e})"));
+            return;
+        }
+        delay = Some(next);
+    }
+}
+
+/// Whether this computer is a Raspberry Pi 4, by what its firmware says it is.
+fn is_pi4() -> bool {
+    std::fs::read("/proc/device-tree/compatible").is_ok_and(|said| said.windows(7).any(|part| part == b"bcm2711"))
+}
+
+/// An output's part of the card, picked for a screen: its pipeline and the planes on it.
+struct Side {
+    crtc: crtc::Handle,
+    bottom: Layer,
+    top: Option<Layer>,
+    middle: Option<Layer>,
+    format: WholeFormat,
+    /// The format of the same bytes with each pixel's alpha counted, where the upper plane
+    /// takes it and the lower one takes a video's picture.
+    with_alpha: Option<DrmFourcc>,
+    /// Every other plane on the pipeline now, to go off: its id, FB_ID and CRTC_ID.
+    off: Vec<(u32, u32, u32)>,
+}
+
+impl Side {
+    fn ids(&self) -> impl Iterator<Item = u32> {
+        let layers = [self.top.as_ref(), self.middle.as_ref()].into_iter().flatten().map(|layer| layer.id);
+        [u32::from(self.crtc), self.bottom.id].into_iter().chain(layers)
+    }
+
+    /// What the first commit sets beside the planes (`Flips::setup`).
+    fn setup(&self, node: &Node, display: &Display, mode_blob: u64) -> io::Result<Vec<(u32, u32, u64)>> {
+        let connector_named = properties(node, display.connector)?;
+        let crtc_named = properties(node, self.crtc)?;
+        let crtc = u32::from(self.crtc);
+        let mut setup = vec![
+            (u32::from(display.connector), id_of(&connector_named, "CRTC_ID")?, u64::from(crtc)),
+            (crtc, id_of(&crtc_named, "MODE_ID")?, mode_blob),
+            (crtc, id_of(&crtc_named, "ACTIVE")?, 1),
+        ];
+        for &(plane, fb, on) in &self.off {
+            setup.extend([(plane, fb, 0), (plane, on, 0)]);
+        }
+        // (Whoever had the upper plane last may have left it reading alphas another way.)
+        if let Some(top) = &self.top
+            && let Some((property, value)) = top.premultiplied
+        {
+            setup.push((top.id, property, value));
+        }
+        Ok(setup)
+    }
+}
+
+/// Picks a pipeline and planes for a display, of those not `taken`.
+fn pick_side(
+    node: &Node,
+    resources: &drm::control::ResourceHandles,
+    taken: &[u32],
+    display: &Display,
+) -> io::Result<Side> {
+    // The CRTC the connector has now, when no other screen has it, else the first free one
+    // an encoder of the connector can be driven from.
+    let connector = node.get_connector(display.connector, false)?;
+    let mut crtcs = Vec::new();
+    let now = connector.current_encoder().and_then(|encoder| node.get_encoder(encoder).ok()?.crtc());
+    crtcs.extend(now);
+    for &encoder in connector.encoders() {
+        if let Ok(encoder) = node.get_encoder(encoder) {
+            crtcs.extend(resources.filter_crtcs(encoder.possible_crtcs()));
+        }
+    }
+    let crtc = crtcs
+        .into_iter()
+        .find(|&crtc| !taken.contains(&crtc.into()))
+        .ok_or_else(|| other(format!("no free display pipeline for {}", display.name)))?;
+
+    // The planes this CRTC can show: its primary one for the lower picture, and the first
+    // overlay that takes the same pixels and has an alpha, for the upper.
+    let (mut primary, mut overlay, mut between, mut off) = (None, None, None, Vec::new());
+    for handle in node.plane_handles()? {
+        let info = node.get_plane(handle)?;
+        let id = u32::from(handle);
+        if !resources.filter_crtcs(info.possible_crtcs()).contains(&crtc) || taken.contains(&id) {
+            continue;
+        }
+        let named = properties(node, handle)?;
+        let kind = named.iter().find(|(name, ..)| name == "type").map(|&(_, _, value)| value);
+        let zpos_now = named.iter().find(|(name, ..)| name == "zpos").map(|&(_, _, value)| value);
+        if kind == Some(PlaneType::Primary as u64) && primary.is_none() {
+            primary = Some((Layer::new(id, &named, 1)?, info.formats().to_vec(), zpos_now));
+            continue;
+        }
+        if kind == Some(PlaneType::Overlay as u64) && overlay.is_none() {
+            // (Above the plane between the two where it can be put there, else where it
+            // was put before there was one.)
+            let layer = match Layer::new(id, &named, 3)? {
+                layer if layer.zpos.is_some() => layer,
+                _ => Layer::new(id, &named, 2)?,
+            };
+            if layer.alpha.is_some() {
+                overlay = Some((layer, info.formats().to_vec(), zpos_now));
+                continue;
+            }
+        } else if kind == Some(PlaneType::Overlay as u64) && between.is_none() {
+            // A second overlay, for the plane between the two: one that can be put there,
+            // has an alpha and takes a video's picture as it was decoded.
+            let layer = Layer::new(id, &named, 2)?;
+            if layer.alpha.is_some() && layer.zpos.is_some() && info.formats().contains(&plan::NV12) {
+                between = Some(layer);
+                continue;
+            }
+        }
+        // Any other plane that is on this CRTC now (a pointer's) goes off with the first
+        // commit; a box behind a room's televisions never shows a pointer.
+        if info.crtc() == Some(crtc) {
+            off.push((id, id_of(&named, "FB_ID")?, id_of(&named, "CRTC_ID")?));
+        }
+    }
+    let (bottom, formats, bottom_zpos) =
+        primary.ok_or_else(|| other(format!("no primary plane for {}", display.name)))?;
+    // The upper plane is used only where it takes the lower's pixels and is known to lie
+    // above it: each by the place it is given, or, where that can't be set, the place the
+    // driver says it has.
+    let overlay = overlay.filter(|(top, top_formats, top_zpos)| {
+        let place = |layer: &Layer, now: &Option<u64>| layer.zpos.map(|(_, place)| place).or(*now);
+        let above =
+            matches!((place(&bottom, &bottom_zpos), place(top, top_zpos)), (Some(lower), Some(upper)) if upper > lower);
+        above && plan::whole_format(top_formats) == plan::whole_format(&formats)
+    });
+    let format = plan::whole_format(&formats)
+        .ok_or_else(|| other(format!("the primary plane of {} takes no 32-bit colour picture", display.name)))?;
+    // A video goes on the lower plane as it is decoded, with the slide over it on the upper
+    // one, each pixel with its own alpha: where the planes take those pictures.
+    let with_alpha = overlay
+        .as_ref()
+        .filter(|(_, top_formats, _)| top_formats.contains(&plan::with_alpha(format)) && formats.contains(&plan::NV12))
+        .and_then(|_| DrmFourcc::try_from(plan::with_alpha(format)).ok());
+    let top = overlay.map(|(top, ..)| top);
+    // The plane between the two is used only where it lies between them for certain (each
+    // by the place it is given; the lower one may have a fixed place under both), where a
+    // video goes on the lower plane at all, and where it reads a video's colours by the
+    // same values as the lower plane does.
+    let middle = between.filter(|middle| {
+        let lower = bottom.zpos.map(|(_, place)| place).or(bottom_zpos);
+        let upper = top.as_ref().and_then(|top| top.zpos).map(|(_, place)| place);
+        let place = middle.zpos.map(|(_, place)| place);
+        let ordered =
+            matches!((lower, place, upper), (Some(lower), Some(place), Some(upper)) if lower < place && place < upper);
+        let colours = |layer: &Layer| (layer.encoding.map(|(_, values)| values), layer.range.map(|(_, values)| values));
+        ordered && with_alpha.is_some() && colours(middle) == colours(&bottom) && middle.encoding.is_some()
+    });
+    Ok(Side { crtc, bottom, top, middle, format, with_alpha, off })
+}
+
+/// Makes `count` buffers of a size for whole pictures, each a framebuffer, and one with its
+/// pixels' alphas counted where `with_alpha` gives the format. None is left when one fails.
+fn make_buffers(
+    node: &Node,
+    size: (u32, u32),
+    fourcc: DrmFourcc,
+    with_alpha: Option<DrmFourcc>,
+    count: usize,
+) -> io::Result<Vec<Scanout>> {
+    let mut buffers: Vec<Scanout> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let made = node.create_dumb_buffer(size, fourcc, 32).and_then(|buffer| {
+            match node.add_planar_framebuffer(&Whole(&buffer, fourcc), FbCmd2Flags::empty()) {
+                Ok(fb) => Ok((buffer, fb)),
+                Err(e) => {
+                    let _ = node.destroy_dumb_buffer(buffer);
+                    Err(e)
+                }
+            }
+        });
+        match made {
+            Ok((buffer, fb)) => {
+                let see_through = with_alpha
+                    .and_then(|fourcc| node.add_planar_framebuffer(&Whole(&buffer, fourcc), FbCmd2Flags::empty()).ok());
+                buffers.push(Scanout { buffer, fb, see_through, holds: None });
+            }
+            Err(e) => {
+                release(node, &mut buffers);
+                return Err(e);
+            }
+        }
+    }
+    Ok(buffers)
+}
+
 /// One display shown on through planes: a lower plane for the picture on screen (or a video's
 /// pictures) and an upper one for the picture a fade goes to (or the slide over the video).
 pub struct Screen {
@@ -1086,6 +1620,15 @@ pub struct Screen {
     encodings: Option<[Option<u64>; 3]>,
     ranges: Option<[Option<u64>; 2]>,
     mode_blob: u64,
+    /// How long one refresh of the display lasts.
+    period: Duration,
+    /// For a fill whose key leaves beside it ([`Screen::open_pair`]): a mirror for each of
+    /// `buffers`, a buffer that is white all over, and the key's pipeline and planes by id.
+    mirrors: Vec<Scanout>,
+    white: Vec<Scanout>,
+    key_ids: Vec<u32>,
+    /// See [`Screen::set_key_solid`].
+    key_solid: bool,
 }
 
 /// An object's properties by name, with their values now.
@@ -1158,161 +1701,155 @@ impl Screen {
     /// Takes a CRTC and planes for a display and makes its buffers. Nothing is shown, and the
     /// display's mode is not touched, until the first picture.
     pub fn open(card: &Card, display: &Display) -> io::Result<Screen> {
+        Screen::open_with(card, display, None)
+    }
+
+    /// As [`Screen::open`], for a screen on `fill` whose key leaves on `key` beside it: the
+    /// second output is lit in the same modeset, at the fill's mode, and every commit from then
+    /// on sets both, so the fill and its key change at the same refresh. The key's output shows
+    /// the mirrors of the fill's planes (`plan::mirror_rows`), or white all over for a fill
+    /// that is solid ([`Screen::set_key_solid`]). Their refreshes are brought into step as
+    /// they are lit ([`Screen::pair`] says how near). An error, with nothing taken, when the
+    /// two displays are not driven at one mode or the card has no planes for both.
+    pub fn open_pair(card: &Card, fill: &Display, key: &Display) -> io::Result<Screen> {
+        Screen::open_with(card, fill, Some(key))
+    }
+
+    fn open_with(card: &Card, display: &Display, key: Option<&Display>) -> io::Result<Screen> {
         let node = &card.0.node;
         let resources = node.resource_handles()?;
         let mut taken = card.0.taken.lock().unwrap_or_else(PoisonError::into_inner);
-        // The CRTC the connector has now, when no other screen has it, else the first free one
-        // an encoder of the connector can be driven from.
-        let connector = node.get_connector(display.connector, false)?;
-        let mut crtcs = Vec::new();
-        let now = connector.current_encoder().and_then(|encoder| node.get_encoder(encoder).ok()?.crtc());
-        crtcs.extend(now);
-        for &encoder in connector.encoders() {
-            if let Ok(encoder) = node.get_encoder(encoder) {
-                crtcs.extend(resources.filter_crtcs(encoder.possible_crtcs()));
+        let mut fill = pick_side(node, &resources, &taken, display)?;
+        let mut planes = 3;
+        let mut beside = None;
+        if let Some(key) = key {
+            let same = |a: &Mode, b: &Mode| {
+                (a.clock(), a.size(), a.hsync(), a.vsync()) == (b.clock(), b.size(), b.hsync(), b.vsync())
+                    && a.flags().contains(ModeFlags::INTERLACE) == b.flags().contains(ModeFlags::INTERLACE)
+            };
+            if !same(&display.mode, &key.mode) {
+                return Err(other(format!(
+                    "{} is driven at {} and {} at {}: a key leaves at its fill's format",
+                    display.name,
+                    display.mode_words(),
+                    key.name,
+                    key.mode_words()
+                )));
             }
-        }
-        let crtc = crtcs
-            .into_iter()
-            .find(|&crtc| !taken.contains(&crtc.into()))
-            .ok_or_else(|| other(format!("no free display pipeline for {}", display.name)))?;
-
-        // The planes this CRTC can show: its primary one for the lower picture, and the first
-        // overlay that takes the same pixels and has an alpha, for the upper.
-        let (mut primary, mut overlay, mut between, mut off) = (None, None, None, Vec::new());
-        for handle in node.plane_handles()? {
-            let info = node.get_plane(handle)?;
-            let id = u32::from(handle);
-            if !resources.filter_crtcs(info.possible_crtcs()).contains(&crtc) || taken.contains(&id) {
-                continue;
+            let mut with = taken.clone();
+            with.extend(fill.ids());
+            let mut side = pick_side(node, &resources, &with, key)?;
+            if side.format != fill.format {
+                return Err(other(format!("the planes of {} and {} take different pictures", display.name, key.name)));
             }
-            let named = properties(node, handle)?;
-            let kind = named.iter().find(|(name, ..)| name == "type").map(|&(_, _, value)| value);
-            let zpos_now = named.iter().find(|(name, ..)| name == "zpos").map(|&(_, _, value)| value);
-            if kind == Some(PlaneType::Primary as u64) && primary.is_none() {
-                primary = Some((Layer::new(id, &named, 1)?, info.formats().to_vec(), zpos_now));
-                continue;
-            }
-            if kind == Some(PlaneType::Overlay as u64) && overlay.is_none() {
-                // (Above the plane between the two where it can be put there, else where it
-                // was put before there was one.)
-                let layer = match Layer::new(id, &named, 3)? {
-                    layer if layer.zpos.is_some() => layer,
-                    _ => Layer::new(id, &named, 2)?,
-                };
-                if layer.alpha.is_some() {
-                    overlay = Some((layer, info.formats().to_vec(), zpos_now));
-                    continue;
+            // Both outputs are given the same planes, and no more than the computer delivers
+            // with both lit.
+            planes = plan::pair_planes(is_pi4(), display.clock);
+            let top = planes >= 3 && fill.top.is_some() && side.top.is_some();
+            let alpha = top && fill.with_alpha.is_some() && side.with_alpha.is_some();
+            let middle = alpha && fill.middle.is_some() && side.middle.is_some();
+            let lower_alpha = fill.bottom.alpha.is_some() && side.bottom.alpha.is_some();
+            for each in [&mut fill, &mut side] {
+                if !top {
+                    each.top = None;
                 }
-            } else if kind == Some(PlaneType::Overlay as u64) && between.is_none() {
-                // A second overlay, for the plane between the two: one that can be put there,
-                // has an alpha and takes a video's picture as it was decoded.
-                let layer = Layer::new(id, &named, 2)?;
-                if layer.alpha.is_some() && layer.zpos.is_some() && info.formats().contains(&plan::NV12) {
-                    between = Some(layer);
-                    continue;
+                if !alpha {
+                    each.with_alpha = None;
+                }
+                if !middle {
+                    each.middle = None;
+                }
+                if !lower_alpha {
+                    each.bottom.alpha = None;
                 }
             }
-            // Any other plane that is on this CRTC now (a pointer's) goes off with the first
-            // commit; a box behind a room's televisions never shows a pointer.
-            if info.crtc() == Some(crtc) {
-                off.push((id, id_of(&named, "FB_ID")?, id_of(&named, "CRTC_ID")?));
-            }
+            planes = 1 + usize::from(top) + usize::from(middle);
+            beside = Some((side, key));
         }
-        let (bottom, formats, bottom_zpos) =
-            primary.ok_or_else(|| other(format!("no primary plane for {}", display.name)))?;
-        // The upper plane is used only where it takes the lower's pixels and is known to lie
-        // above it: each by the place it is given, or, where that can't be set, the place the
-        // driver says it has.
-        let overlay = overlay.filter(|(top, top_formats, top_zpos)| {
-            let place = |layer: &Layer, now: &Option<u64>| layer.zpos.map(|(_, place)| place).or(*now);
-            let above =
-                matches!((place(&bottom, &bottom_zpos), place(top, top_zpos)), (Some(lower), Some(upper)) if upper > lower);
-            above && plan::whole_format(top_formats) == plan::whole_format(&formats)
-        });
-        let format = plan::whole_format(&formats)
-            .ok_or_else(|| other(format!("the primary plane of {} takes no 32-bit colour picture", display.name)))?;
+        let Side { format, with_alpha, .. } = fill;
         let fourcc = DrmFourcc::try_from(format.fourcc).map_err(|e| other(e.to_string()))?;
-        // A video goes on the lower plane as it is decoded, with the slide over it on the upper
-        // one, each pixel with its own alpha: where the planes take those pictures.
-        let with_alpha = overlay
-            .as_ref()
-            .filter(|(_, top_formats, _)| {
-                top_formats.contains(&plan::with_alpha(format)) && formats.contains(&plan::NV12)
-            })
-            .and_then(|_| DrmFourcc::try_from(plan::with_alpha(format)).ok());
-        let top = overlay.map(|(top, ..)| top);
-        // The plane between the two is used only where it lies between them for certain (each
-        // by the place it is given; the lower one may have a fixed place under both), where a
-        // video goes on the lower plane at all, and where it reads a video's colours by the
-        // same values as the lower plane does.
-        let middle = between.filter(|middle| {
-            let lower = bottom.zpos.map(|(_, place)| place).or(bottom_zpos);
-            let upper = top.as_ref().and_then(|top| top.zpos).map(|(_, place)| place);
-            let place = middle.zpos.map(|(_, place)| place);
-            let ordered = matches!((lower, place, upper), (Some(lower), Some(place), Some(upper)) if lower < place && place < upper);
-            let colours = |layer: &Layer| (layer.encoding.map(|(_, values)| values), layer.range.map(|(_, values)| values));
-            ordered && with_alpha.is_some() && colours(middle) == colours(&bottom) && middle.encoding.is_some()
-        });
 
         let size = (display.w, display.h);
-        let mut buffers: Vec<Scanout> = Vec::with_capacity(BUFFERS);
+        let trouble = |e: io::Error, count: usize| {
+            other(format!(
+                "the display's picture memory could not be made for {} ({count} buffers of {} x {}): {e}",
+                display.name, size.0, size.1
+            ))
+        };
+        let mut buffers = make_buffers(node, size, fourcc, with_alpha, BUFFERS).map_err(|e| trouble(e, BUFFERS))?;
+        // The key's: a mirror for each buffer, and one that is white all over.
+        let (mut mirrors, mut white) = (Vec::new(), Vec::new());
         let made = (|| {
-            for _ in 0..BUFFERS {
-                let buffer = node.create_dumb_buffer(size, fourcc, 32)?;
-                let fb = node.add_planar_framebuffer(&Whole(&buffer, fourcc), FbCmd2Flags::empty());
-                let see_through = with_alpha
-                    .and_then(|fourcc| node.add_planar_framebuffer(&Whole(&buffer, fourcc), FbCmd2Flags::empty()).ok());
-                match fb {
-                    Ok(fb) => buffers.push(Scanout { buffer, fb, see_through, holds: None }),
-                    Err(e) => {
-                        let _ = node.destroy_dumb_buffer(buffer);
-                        return Err(e);
-                    }
+            if beside.is_some() {
+                mirrors = make_buffers(node, size, fourcc, with_alpha, BUFFERS)?;
+                white = make_buffers(node, size, fourcc, None, 1)?;
+                for scanout in &mut white {
+                    node.map_dumb_buffer(&mut scanout.buffer)?.fill(u8::MAX);
                 }
             }
             let property::Value::Blob(blob) = node.create_property_blob(&display.mode)? else {
                 return Err(other("the mode could not be handed to the driver".to_owned()));
             };
-            Ok(blob)
+            let setup = fill.setup(node, display, blob).and_then(|setup| {
+                let beside = beside.as_ref().map(|(side, key)| side.setup(node, key, blob)).transpose()?;
+                Ok((setup, beside))
+            });
+            match setup {
+                Ok((setup, beside)) => Ok((blob, setup, beside)),
+                Err(e) => {
+                    let _ = node.destroy_property_blob(blob);
+                    Err(e)
+                }
+            }
         })();
-        let mode_blob = match made {
-            Ok(blob) => blob,
+        let (mode_blob, setup, key_setup) = match made {
+            Ok(made) => made,
             Err(e) => {
                 release(node, &mut buffers);
-                return Err(other(format!(
-                    "the display's picture memory could not be made for {} ({} buffers of {} x {}): {e}",
-                    display.name, BUFFERS, size.0, size.1
-                )));
+                release(node, &mut mirrors);
+                release(node, &mut white);
+                return Err(trouble(e, BUFFERS * 2 + 1));
             }
         };
 
-        let connector_named = properties(node, display.connector)?;
-        let crtc_named = properties(node, crtc)?;
-        let mut setup = vec![
-            (u32::from(display.connector), id_of(&connector_named, "CRTC_ID")?, u64::from(u32::from(crtc))),
-            (u32::from(crtc), id_of(&crtc_named, "MODE_ID")?, mode_blob),
-            (u32::from(crtc), id_of(&crtc_named, "ACTIVE")?, 1),
-        ];
-        for (plane, fb, on) in off {
-            setup.extend([(plane, fb, 0), (plane, on, 0)]);
-        }
-        // (Whoever had the upper plane last may have left it reading alphas another way.)
-        if let Some((property, value)) = top.as_ref().and_then(|top| top.premultiplied) {
-            setup.push((top.as_ref().map_or(0, |top| top.id), property, value));
-        }
-        taken.push(crtc.into());
-        taken.push(bottom.id);
-        taken.extend(top.as_ref().map(|top| top.id));
-        taken.extend(middle.as_ref().map(|middle| middle.id));
+        let pipe = |crtc: crtc::Handle| resources.crtcs().iter().position(|has| *has == crtc).unwrap_or(0) as u32;
+        let fbs_of = |buffers: &[Scanout]| -> Vec<(u32, Option<u32>)> {
+            buffers.iter().map(|scanout| (scanout.fb.into(), scanout.see_through.map(u32::from))).collect()
+        };
+        taken.extend(fill.ids());
+        let mut key_ids = Vec::new();
+        let key = beside.zip(key_setup).map(|((side, _), setup)| {
+            key_ids = side.ids().collect();
+            taken.extend(side.ids());
+            KeySide {
+                crtc: side.crtc.into(),
+                pipes: (pipe(fill.crtc), pipe(side.crtc)),
+                bottom: side.bottom,
+                middle: side.middle,
+                top: side.top,
+                fbs: fbs_of(&mirrors),
+                white: white.first().map_or(0, |scanout| scanout.fb.into()),
+                setup,
+                solid: false,
+                owed: [false; 2],
+                stamps: [None; 2],
+                fill_at: None,
+                facts: PairFacts { planes, ..PairFacts::default() },
+            }
+        });
         drop(taken);
+        let Side { crtc, bottom, top, middle, .. } = fill;
         let (has_top, has_middle, bottom_alpha) = (top.is_some(), middle.is_some(), bottom.alpha.is_some());
         let (encodings, ranges) = (bottom.encoding.map(|(_, values)| values), bottom.range.map(|(_, values)| values));
-        let fbs = buffers.iter().map(|scanout| (scanout.fb.into(), scanout.see_through.map(u32::from))).collect();
+        let fbs = fbs_of(&buffers);
+        let period = display.period();
+        let key_crtc = key.as_ref().map(|key| key.crtc);
         let stage = Arc::new(Stage {
             state: Mutex::new(Flips {
                 crtc: crtc.into(),
                 size,
+                period,
+                key,
                 bottom,
                 middle,
                 top,
@@ -1344,6 +1881,8 @@ impl Screen {
         });
         let mut stages = card.0.stages.lock().unwrap_or_else(PoisonError::into_inner);
         stages.push((crtc.into(), Arc::downgrade(&stage)));
+        // (The key's pipeline answers to the same stage: `Card::heard`.)
+        stages.extend(key_crtc.map(|crtc| (crtc, Arc::downgrade(&stage))));
         drop(stages);
         Ok(Screen {
             card: card.clone(),
@@ -1358,7 +1897,36 @@ impl Screen {
             encodings,
             ranges,
             mode_blob,
+            period,
+            mirrors,
+            white,
+            key_ids,
+            key_solid: false,
         })
+    }
+
+    /// How the fill and its key leave together, for a screen opened with its key
+    /// ([`Screen::open_pair`]); `None` for any other.
+    pub fn pair(&self) -> Option<PairFacts> {
+        self.stage.lock().key.as_ref().map(|key| key.facts.clone())
+    }
+
+    /// Says whether the fill is solid all over (it is not see-through), for a screen opened
+    /// with its key: its key is then white all over, whatever is shown; else the key shows the
+    /// mirrors of what the fill shows. The next picture shown is the first shown so.
+    pub fn set_key_solid(&mut self, solid: bool) {
+        if self.mirrors.is_empty() || self.key_solid == solid {
+            return;
+        }
+        self.key_solid = solid;
+        // (No mirror was made of the pictures the buffers hold while the key was white: each
+        // is copied in again when it is next shown.)
+        for scanout in &mut self.buffers {
+            scanout.holds = None;
+        }
+        if let Some(key) = &mut self.stage.lock().key {
+            key.solid = solid;
+        }
     }
 
     /// The screen's size in pixels: its display's mode.
@@ -1426,7 +1994,8 @@ impl Screen {
         state.posted += 1;
         let mine = state.posted;
         state.wanted = Some((look, picture));
-        let until = Instant::now() + 2 * FLIP_WAIT;
+        let wait = plan::flip_wait(self.period);
+        let until = Instant::now() + 2 * wait;
         loop {
             state.give_up_if_late(card);
             state.pump(card);
@@ -1440,8 +2009,7 @@ impl Screen {
                 state.taken = mine;
                 return Err(io::Error::from_raw_os_error(16));
             }
-            state =
-                self.stage.changed.wait_timeout(state, left.min(FLIP_WAIT)).unwrap_or_else(PoisonError::into_inner).0;
+            state = self.stage.changed.wait_timeout(state, left.min(wait)).unwrap_or_else(PoisonError::into_inner).0;
         }
         self.stage.changed.notify_all();
         state.refused.take().map_or(Ok(()), Err)
@@ -1452,7 +2020,8 @@ impl Screen {
     /// is free. Waits for the commit in flight to reach the display when there is none.
     fn free_buffer(&self, beside: Option<usize>, kept: impl Fn(usize) -> bool) -> io::Result<usize> {
         let mut state = self.stage.lock();
-        let until = Instant::now() + 2 * FLIP_WAIT;
+        let wait = plan::flip_wait(self.period);
+        let until = Instant::now() + 2 * wait;
         loop {
             state.give_up_if_late(&self.card);
             let looks = [state.shown.as_ref(), state.on_glass.as_ref(), state.wanted.as_ref().map(|(look, _)| look)];
@@ -1465,8 +2034,7 @@ impl Screen {
             if left.is_zero() {
                 return Err(other("no display buffer is free".to_owned()));
             }
-            state =
-                self.stage.changed.wait_timeout(state, left.min(FLIP_WAIT)).unwrap_or_else(PoisonError::into_inner).0;
+            state = self.stage.changed.wait_timeout(state, left.min(wait)).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
@@ -1648,6 +2216,14 @@ impl Screen {
         let pitch = scanout.buffer.pitch() as usize;
         let mut map = self.card.0.node.map_dumb_buffer(&mut scanout.buffer)?;
         plan::mix_rows(from.bytes, to.bytes, &mut map, plan::Rows { w, h, pitch, swap: self.format.swap }, mix);
+        // The key's mirror of the mix, from the mix itself.
+        if !self.key_solid
+            && let Some(mirror) = self.mirrors.get_mut(at)
+        {
+            let mirror_pitch = mirror.buffer.pitch() as usize;
+            let mut into = self.card.0.node.map_dumb_buffer(&mut mirror.buffer)?;
+            plan::mirror_rows(&map, pitch, &mut into, w, h, mirror_pitch);
+        }
         drop(map);
         Ok(at)
     }
@@ -1682,7 +2258,15 @@ impl Screen {
         let mut map = self.card.0.node.map_dumb_buffer(&mut scanout.buffer)?;
         plan::copy_rows(picture.bytes, &mut map, w, h, pitch, self.format.swap);
         drop(map);
-        scanout.holds = Some(Arc::downgrade(picture.held));
+        // The key's mirror of it, made at the same moment: the one extra copy a key costs.
+        if !self.key_solid
+            && let Some(mirror) = self.mirrors.get_mut(at)
+        {
+            let pitch = mirror.buffer.pitch() as usize;
+            let mut into = self.card.0.node.map_dumb_buffer(&mut mirror.buffer)?;
+            plan::mirror_rows(picture.bytes, w * 4, &mut into, w, h, pitch);
+        }
+        self.buffers[at].holds = Some(Arc::downgrade(picture.held));
         Ok(at)
     }
 }
@@ -1760,13 +2344,15 @@ impl Drop for Screen {
         drop(stages);
         let mut state = self.stage.lock();
         if state.shown.is_some() {
-            let Flips { request, setup, bottom, middle, top, .. } = &mut *state;
+            let Flips { request, setup, bottom, middle, top, key, .. } = &mut *state;
             request.clear();
-            // The connector's CRTC, the CRTC's mode and that it is on: all let go.
-            for &(object, property, _) in &setup[..3] {
+            // The connector's CRTC, the CRTC's mode and that it is on: all let go, the key's
+            // output with the fill's.
+            for &(object, property, _) in setup[..3].iter().chain(key.iter().flat_map(|key| &key.setup[..3])) {
                 request.set(object, property, 0);
             }
-            for layer in std::iter::once(&*bottom).chain(middle.as_ref()).chain(top.as_ref()) {
+            let fills = std::iter::once(&*bottom).chain(middle.as_ref()).chain(top.as_ref());
+            for layer in fills.chain(key.iter().flat_map(KeySide::layers)) {
                 request.set(layer.id, layer.fb, 0);
                 request.set(layer.id, layer.crtc, 0);
             }
@@ -1792,6 +2378,8 @@ impl Drop for Screen {
         drop(state);
         self.stage.changed.notify_all();
         release(node, &mut self.buffers);
+        release(node, &mut self.mirrors);
+        release(node, &mut self.white);
         self.card.chip_sweep();
         let _ = node.destroy_property_blob(self.mode_blob);
         let mut taken = self.card.0.taken.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1800,7 +2388,7 @@ impl Drop for Screen {
             let id = |layer: &Option<Layer>| layer.as_ref().map_or(0, |layer| layer.id);
             [u32::from(self.crtc), state.bottom.id, id(&state.middle), id(&state.top)]
         };
-        taken.retain(|id| !mine.contains(id));
+        taken.retain(|id| !mine.contains(id) && !self.key_ids.contains(id));
     }
 }
 

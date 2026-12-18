@@ -6766,20 +6766,25 @@ impl Output {
             let follows = self.video_follows_on_plane(index, frame);
             #[cfg(not(target_os = "linux"))]
             let follows = false;
+            #[cfg(target_os = "linux")]
+            let clear = self.fades_clear_on_planes(index);
+            #[cfg(not(target_os = "linux"))]
+            let clear = false;
             if follows {
                 wanted.push(Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true });
             } else if leaves {
                 wanted.push(Wanted { scene, w, h, see_through: false });
             } else if kept.is_some_and(|from| fades_over_video(self.over_video_road(id, frame, from, w, h))) {
                 wanted.push(Wanted { scene: self.over_part(id, frame, w, h), w, h, see_through: true });
-            } else if self.sides_kept(see_through) {
+            } else if self.sides_kept(see_through && !clear) {
                 let target = &self.targets[index];
                 let from = match &target.fade {
                     Some(fade) => Some(fade_start(&fade.from, &fade.to, amount.unwrap_or(1.0), new_picture)),
                     None => target.shown.as_ref(),
                 };
-                wanted.extend(from.map(|from| Wanted { scene: from.clone(), w, h, see_through: false }));
-                wanted.push(Wanted { scene, w, h, see_through: false });
+                // (A see-through screen's on a display's planes are painted on clear.)
+                wanted.extend(from.map(|from| Wanted { scene: from.clone(), w, h, see_through: clear }));
+                wanted.push(Wanted { scene, w, h, see_through: clear });
             }
         }
         // The operator's preview of what the audience sees, drawn whole: fading as the windows
@@ -6965,7 +6970,7 @@ impl Output {
                     None
                 } else {
                     let sides = Sides { from: &from, painted: None, to: &scene };
-                    self.cache_sides(For::Preview, self.see_through(looking).is_some(), sides, w, h)
+                    self.cache_sides(For::Preview, self.see_through(looking).is_some(), false, sides, w, h)
                 };
                 self.preview_fade = Some(Fade { from, to: scene, cache, over, leaves: None, waits_for_video: false });
                 self.step_live_preview(Some(0.0));
@@ -7247,7 +7252,13 @@ impl Output {
                         None
                     } else {
                         let sides = Sides { from: &from, painted: painted.as_ref(), to: &scene };
-                        self.cache_sides(For::Window(id), see_through, sides, w, h)
+                        // A see-through screen on a display's planes keeps its sides too,
+                        // painted on clear: the planes fade them by their alphas.
+                        #[cfg(target_os = "linux")]
+                        let clear = self.fades_clear_on_planes(index);
+                        #[cfg(not(target_os = "linux"))]
+                        let clear = false;
+                        self.cache_sides(For::Window(id), see_through && !clear, clear, sides, w, h)
                     };
                     self.targets[index].fade =
                         Some(Fade { from, to: scene, cache, over, leaves, waits_for_video: follows });
@@ -7393,7 +7404,8 @@ impl Output {
     /// every step as it always did:
     /// - the switch is off (`fade_cache_wanted`);
     /// - the GPU was too slow with a picture of this drawing (the wait is not asked for again);
-    /// - the screen is see-through (its pictures keep their transparency);
+    /// - the screen is see-through (its pictures keep their transparency), unless it is shown
+    ///   through a display's planes, which fade two such pictures themselves (`clear`);
     /// - something on the screens moves by itself: a playing video, a video or NDI picture in a
     ///   box on the slide or on the Announcements layer;
     /// - the GPU could not draw one of the pictures into a texture.
@@ -7406,6 +7418,7 @@ impl Output {
         &mut self,
         what: For,
         see_through: bool,
+        clear: bool,
         sides: Sides<'_>,
         w: u32,
         h: u32,
@@ -7413,6 +7426,19 @@ impl Output {
         let Sides { from, painted, to } = sides;
         if !self.sides_kept(see_through) {
             return None;
+        }
+        // (`clear`: a see-through screen on a display's planes, whose sides are painted on
+        // clear, on the processor, and shown from their pixels; see `fades_clear_on_planes`.)
+        if clear {
+            self.caching_fade = true;
+            let cached = self.cache_with(what, |painter, device, queue| {
+                Ok((
+                    painter.cache_whole_clear(device, queue, from, w, h)?,
+                    painter.cache_whole_clear(device, queue, to, w, h)?,
+                ))
+            });
+            self.caching_fade = false;
+            return cached;
         }
         // Painted on the processor, the side the fade starts from is the picture painted
         // before, kept there (or painted again from its scene): a copy made on the GPU would
@@ -8015,7 +8041,7 @@ impl Output {
                 None
             } else {
                 let sides = Sides { from: &from, painted: None, to: &to };
-                self.cache_sides(For::Ndi(of), self.see_through(of).is_some(), sides, w, h)
+                self.cache_sides(For::Ndi(of), self.see_through(of).is_some(), false, sides, w, h)
             };
             let fade = Fade { from, to, cache, over, leaves: None, waits_for_video: false };
             self.ndi_fades.push(NdiFade { of, fade, built: self.video_moves });
@@ -8514,7 +8540,7 @@ impl Output {
         // A screen on planes is shown a picture painted on the processor, and a fade between
         // two of them, with no texture at all, where that can be.
         #[cfg(target_os = "linux")]
-        let on_planes = self.present_on_planes(index, &draw, see_through.is_some());
+        let on_planes = self.present_on_planes(index, &draw, see_through);
         #[cfg(not(target_os = "linux"))]
         let on_planes: Option<Result<(), sp_render::PaintError>> = None;
         let shown_already = on_planes.is_some();

@@ -1308,10 +1308,21 @@ impl Painter {
     /// cannot paint whole (the reason is kept for [`Painter::take_left_to_gpu`]): it is then
     /// painted into a texture as any picture is.
     pub fn paint_pixels(&mut self, scene: &Scene, w: u32, h: u32) -> Option<Pixels> {
+        self.paint_pixels_on(scene, w, h, false)
+    }
+
+    /// As [`Painter::paint_pixels`], painted on clear: each pixel keeps how solid it is, its
+    /// colours multiplied by that. What a see-through screen shown through the display's
+    /// planes puts on a plane as it is (the picture over black), and makes its key from.
+    pub fn paint_pixels_clear(&mut self, scene: &Scene, w: u32, h: u32) -> Option<Pixels> {
+        self.paint_pixels_on(scene, w, h, true)
+    }
+
+    fn paint_pixels_on(&mut self, scene: &Scene, w: u32, h: u32, clear: bool) -> Option<Pixels> {
         self.processor.as_ref()?;
         self.paints += 1;
         self.retire_finished();
-        let painted = self.processor_picture(scene, w, h, false)?;
+        let painted = self.processor_picture(scene, w, h, clear)?;
         self.forget_unused_moving_pictures(scene, false);
         Some(Pixels(painted.pixmap().clone()))
     }
@@ -1703,6 +1714,26 @@ impl Painter {
     ) -> Result<CachedSide, PaintError> {
         let picture = self.cache_texture(device, w, h)?;
         let owed = self.paint_into(device, queue, scene, &picture, false)?;
+        Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed, content: None })
+    }
+
+    /// As [`Painter::cache_whole`], painted on clear: a side of a see-through screen's fade,
+    /// each pixel as solid as it was painted. For a screen shown through the display's planes
+    /// by a painter on the processor, which puts the side's pixels ([`Painter::side_pixels`])
+    /// on a plane of its own; an error for any other painter.
+    pub fn cache_whole_clear(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        w: u32,
+        h: u32,
+    ) -> Result<CachedSide, PaintError> {
+        if !(self.sides_late && self.paints_on_processor()) {
+            return Err(PaintError::Failed("see-through pictures are not kept as pixels by this painter".to_owned()));
+        }
+        let picture = self.cache_texture(device, w, h)?;
+        let owed = self.paint_into(device, queue, scene, &picture, true)?;
         Ok(CachedSide { scene: CachedSide::compose(None, &picture), picture, under: None, owed, content: None })
     }
 

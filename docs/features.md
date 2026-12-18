@@ -3396,6 +3396,23 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on it lets a phone run the screens, so it stays in the room: a screen sent over NDI or to a
   DeckLink output never has it (it is black while empty), and neither does a stage screen's
   picture of an audience screen.
+- **Fill and key from the box's two HDMI outputs.** On a box that shows its screens through the
+  display's own planes (below), a screen and its Key on the two outputs are set up together and
+  every change is made for both in one commit: the key's planes show the mirrors of the fill's
+  (white at each pixel's own alpha) at the same plane alphas, so the key is the fill's alpha at
+  every step of a dissolve, and neither is painted again for one. The fill is a solid screen
+  (its key all white) or a see-through one sent premultiplied; one sent straight, or two
+  displays whose modes differ, are shown each by itself as before, and `sp screens` says why.
+  The two outputs do not start in step by themselves, so the key's is lit a measured moment
+  after one of the fill's refreshes until the two are within 150 µs, and no commit is made in
+  the last 1.5 ms before a refresh, so both take it at the same one. A Raspberry Pi 4 misses
+  refreshes with three planes on each of two outputs above 1080p30, and is given one each
+  there (a fade is then painted); a Pi 5 keeps three each.
+- **A format for each display.** `sp screen set NAME mode=1080p23.98` drives that screen's
+  display at that format on such a box, matched by the mode's exact pixel clock (23.976 is
+  74.176 MHz, 24 is 74.25); `mode=auto` takes the mode the device asks for, and with none
+  chosen it is 1080p60 where offered, as before. A format the display does not offer is said
+  in the log and in `sp screens`, and the usual one is used.
 - **Screens on the display's own planes, on a Linux box with no desktop.** Started from the
   console or as a service, with no Wayland or X11 desktop running, a screens-only copy shows its
   screens through the display hardware itself (the kernel's mode setting), so the box needs no

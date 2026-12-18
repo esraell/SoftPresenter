@@ -489,9 +489,31 @@ impl crate::App {
                         ));
                     }
                 }
+                // A display's format, on a box with no window system: "1080p23.98", "auto", or
+                // "usual" for none chosen.
+                "mode" | "format" if matches!(screen.output, Output::Display(_) | Output::Automatic) => {
+                    let named = value.trim().to_lowercase();
+                    if ["usual", "default", "none"].contains(&named.as_str()) {
+                        screen.format = None;
+                        said.push("its display at its usual format".to_owned());
+                    } else {
+                        let format = sp_kms::plan::Format::parse(&named).and_then(|format| format.name()).ok_or_else(|| {
+                            format!(
+                                "{value} is no display format. A display's format is auto (the one the device asks for), \
+                                 usual, or a size and rate such as 1080p23.98, 1080p24, 1080p29.97, 1080p59.94, 1080p60 or 720p60."
+                            )
+                        })?;
+                        said.push(format!(
+                            "its display at {format} (on a box with no window system; anywhere else a display keeps its own format)"
+                        ));
+                        screen.format = Some(format);
+                    }
+                }
                 "mode" | "format" => {
                     let Output::DeckLink(out) = &mut screen.output else {
-                        return Err("mode is for a screen on a DeckLink output (output=decklink:NAME).".to_owned());
+                        return Err("mode is for a screen on a DeckLink output (output=decklink:NAME), or one that \
+                                    fills a display (output=display:NAME)."
+                            .to_owned());
                     };
                     let mode = decklink_mode(out, value, &found)?;
                     out.mode = mode.name.clone();

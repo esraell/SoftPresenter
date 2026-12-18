@@ -302,6 +302,51 @@ impl sp_video::Lender for &'static VideoRooms {
     }
 }
 
+/// A screen that fills a display: its place in the list of displays, the format its settings
+/// choose for it, whose key it shows (an audience screen's `Look::key_of`), and whether its
+/// see-through pictures' colours are sent straight.
+pub(crate) struct Wanted<'a> {
+    pub(crate) id: Uuid,
+    pub(crate) name: &'a str,
+    pub(crate) index: usize,
+    pub(crate) format: sp_kms::plan::Format,
+    pub(crate) key_of: Option<Uuid>,
+    pub(crate) straight: bool,
+}
+
+/// The fills and their keys among screens that fill displays (each: its id, whose key it
+/// shows, and its display), as places in that list: a key and the screen it is the key of, on
+/// two displays, the fill no key itself. One key for a fill: the first.
+fn pairs(screens: &[(Uuid, Option<Uuid>, usize)]) -> Vec<(usize, usize)> {
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (key, &(id, key_of, display)) in screens.iter().enumerate() {
+        let Some(of) = key_of.filter(|of| *of != id) else { continue };
+        let fill = screens.iter().position(|&(fill, is_key, on)| fill == of && is_key.is_none() && on != display);
+        if let Some(fill) = fill.filter(|fill| !pairs.iter().any(|(has, _)| has == fill)) {
+            pairs.push((fill, key));
+        }
+    }
+    pairs
+}
+
+/// A screen shown on a display; with `key`, its key's screen on another, both set in the same
+/// commits, each output with so many planes.
+struct OnDisplay {
+    id: Uuid,
+    display: sp_kms::Display,
+    key: Option<(Uuid, sp_kms::Display)>,
+    planes: usize,
+}
+
+/// A fill and its key that could not be set in the same commits, on these two displays, and
+/// why: each is shown by itself, the key made from the fill's painted picture.
+struct Unpaired {
+    fill: Uuid,
+    key: Uuid,
+    displays: (sp_kms::Display, sp_kms::Display),
+    why: String,
+}
+
 /// The graphics card's displays, and the screens shown on them.
 pub(crate) struct Planes {
     card: sp_kms::Card,
@@ -309,7 +354,12 @@ pub(crate) struct Planes {
     /// Says when a display is plugged in or out, for as long as it is kept.
     _watch: Option<sp_kms::Watch>,
     /// The screens shown now, each with the display it was given.
-    shown: Vec<(Uuid, sp_kms::Display)>,
+    shown: Vec<OnDisplay>,
+    unpaired: Vec<Unpaired>,
+    /// The format chosen for each output, as the card was last told.
+    formats: Vec<(String, sp_kms::plan::Format)>,
+    /// The displays whose formats the log has listed.
+    listed: Vec<String>,
     /// A display that could not be taken for a screen: said once while it lasts.
     trouble: applog::Lasting,
     /// The screens set to a window of their own, as last said: none is opened here.
@@ -336,6 +386,9 @@ impl Planes {
             found,
             _watch: watch.ok(),
             shown: Vec::new(),
+            unpaired: Vec::new(),
+            formats: Vec::new(),
+            listed: Vec::new(),
             trouble: applog::Lasting::default(),
             windowed: String::new(),
         })
@@ -448,55 +501,205 @@ impl Planes {
         }
     }
 
-    /// Brings the displays in line with the screens that fill one (`wanted`: each screen, its
-    /// name and its display's place in the list): a screen whose display has gone or changed,
-    /// or that fills none any more, is let go; one with none yet is given its display. True
-    /// when one was let go: its display is free once the screens' thread has let it go, so
-    /// the caller looks again in a moment.
-    pub(crate) fn sync(&mut self, wanted: &[(Uuid, &str, usize)], output: &OutputHandle) -> bool {
-        let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+    /// How a screen is shown through the planes, for `sp screens`: its display's mode, and
+    /// for a fill or a key whether the two are set in the same commits, or why not. `None` for
+    /// a screen that is on no display here.
+    pub(crate) fn road(&self, id: Uuid) -> Option<String> {
+        let mode = |display: &sp_kms::Display| {
+            let asked = display.format.name().filter(|_| !display.as_asked);
+            let not_offered = asked.map(|name| format!(" (it does not offer {name}, which was chosen)"));
+            format!("{} at {}{}", display.name, display.mode_words(), not_offered.unwrap_or_default())
+        };
+        let apart = |why: &str| {
+            format!("its key is made from the fill's painted picture and may leave a refresh apart, because {why}")
+        };
+        for on in &self.shown {
+            let together = |planes: usize| match planes {
+                3.. => "set in the same commit, three planes each".to_owned(),
+                _ => format!(
+                    "set in the same commit, {planes} plane each: this computer misses refreshes with more at this \
+                     format, so a fade is painted"
+                ),
+            };
+            if on.id == id {
+                let unpaired = self.unpaired.iter().find(|pair| pair.fill == id || pair.key == id);
+                return Some(match (&on.key, unpaired) {
+                    (Some((_, key)), _) => {
+                        format!(
+                            "{}; its key leaves beside it on {}, {}",
+                            mode(&on.display),
+                            key.name,
+                            together(on.planes)
+                        )
+                    }
+                    (None, Some(pair)) => format!("{}; {}", mode(&on.display), apart(&pair.why)),
+                    (None, None) => mode(&on.display),
+                });
+            }
+            if let Some((_, key)) = on.key.as_ref().filter(|(key, _)| *key == id) {
+                return Some(format!("{}; beside its fill, {}", mode(key), together(on.planes)));
+            }
+        }
+        None
+    }
+
+    /// Brings the displays in line with the screens that fill one (`wanted`): a screen whose
+    /// display has gone or changed, or that fills none any more, is let go; one with none yet
+    /// is given its display. Each display is driven at the format its screen chooses, a key's
+    /// at its fill's. A fill and its key on two displays are opened as one
+    /// (`sp_kms::Screen::open_pair`), so both change in the same commit; where that can't be,
+    /// each is opened by itself and the reason kept for [`Planes::road`]. True when the caller
+    /// should look again in a moment: a screen was let go (its display is free once the
+    /// screens' thread has let it go), or a pair turned out to be two.
+    pub(crate) fn sync(&mut self, wanted: &[Wanted<'_>], output: &OutputHandle) -> bool {
+        let mut found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        // The screens whose displays are there, and the fills and keys among them.
+        let there: Vec<&Wanted<'_>> = wanted.iter().filter(|screen| found.0.get(screen.index).is_some()).collect();
+        let listed: Vec<(Uuid, Option<Uuid>, usize)> =
+            there.iter().map(|screen| (screen.id, screen.key_of, screen.index)).collect();
+        let pairs = pairs(&listed);
+        // Each display's format: its screen's, and a key's display its fill's.
+        let formats: Vec<(String, sp_kms::plan::Format)> = there
+            .iter()
+            .enumerate()
+            .map(|(at, screen)| {
+                let of =
+                    pairs.iter().find(|(_, key)| *key == at).map_or(screen.format, |(fill, _)| there[*fill].format);
+                (found.0[screen.index].name.clone(), of)
+            })
+            .collect();
+        if formats != self.formats {
+            self.card.set_formats(formats.clone());
+            self.formats = formats;
+            found.0 = self.card.displays(false);
+        }
+        let display_of = |screen: &Wanted<'_>| found.0.get(screen.index);
+        // A pair found to be two stays two while both are on the same displays at the same modes.
+        self.unpaired.retain(|pair| {
+            let on = |id: Uuid| there.iter().find(|screen| screen.id == id).and_then(|screen| display_of(screen));
+            on(pair.fill) == Some(&pair.displays.0) && on(pair.key) == Some(&pair.displays.1)
+        });
+        let unpaired = |fill: Uuid, key: Uuid| self.unpaired.iter().any(|pair| pair.fill == fill && pair.key == key);
+        let pairs: Vec<(usize, usize)> =
+            pairs.into_iter().filter(|&(fill, key)| !unpaired(there[fill].id, there[key].id)).collect();
+        // What should be shown: each screen with its key's, a paired key with its fill only.
+        let should: Vec<(&Wanted<'_>, Option<&Wanted<'_>>)> = there
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| !pairs.iter().any(|(_, key)| key == at))
+            .map(|(at, screen)| (*screen, pairs.iter().find(|(fill, _)| *fill == at).map(|&(_, key)| there[key])))
+            .collect();
         let mut let_go = false;
-        self.shown.retain(|(id, on)| {
-            let keep = wanted.iter().any(|(screen, _, index)| screen == id && found.0.get(*index) == Some(on));
+        self.shown.retain(|on| {
+            let keep = should.iter().any(|(screen, key)| {
+                let same_key = match (key, &on.key) {
+                    (Some(key), Some((id, display))) => key.id == *id && display_of(key) == Some(display),
+                    (None, None) => true,
+                    _ => false,
+                };
+                screen.id == on.id && display_of(screen) == Some(&on.display) && same_key
+            });
             if !keep {
-                output.send(OutputMsg::RemoveSurface(*id));
-                applog::event("screens", &format!("{} is let go", on.name));
+                output.send(OutputMsg::RemoveSurface(on.id));
+                let with_key = on.key.as_ref().map(|(_, key)| format!(" and {}", key.name)).unwrap_or_default();
+                applog::event("screens", &format!("{}{with_key} is let go", on.display.name));
                 let_go = true;
             }
             keep
         });
-        for (id, name, index) in wanted {
-            let Some(display) = found.0.get(*index) else { continue };
-            if self.shown.iter().any(|(screen, _)| screen == id) {
+        let mut again = let_go;
+        for (screen, key) in should {
+            let Some(display) = display_of(screen) else { continue };
+            if self.shown.iter().any(|on| on.id == screen.id) {
                 continue;
             }
-            match sp_kms::Screen::open(&self.card, display) {
-                Ok(screen) => {
-                    TAPS.lock().unwrap_or_else(PoisonError::into_inner).push(screen.tap());
+            if !self.listed.contains(&display.name) {
+                self.listed.push(display.name.clone());
+                let offered = self.card.formats_of(display).join(", ");
+                applog::event("screens", &format!("{} offers these formats: {offered}", display.name));
+            }
+            // With its key: both outputs in one, where they can be.
+            let mut opened = None;
+            if let Some((key, key_display)) = key.and_then(|key| Some((key, display_of(key)?))) {
+                let together = if screen.straight {
+                    Err("the fill's soft edges are sent straight, and the planes show a see-through picture \
+                         premultiplied only (alpha=premultiplied)"
+                        .to_owned())
+                } else {
+                    sp_kms::Screen::open_pair(&self.card, display, key_display).map_err(|e| e.to_string())
+                };
+                match together {
+                    Ok(pair) => {
+                        let planes = pair.pair().map_or(0, |facts| facts.planes);
+                        applog::event(
+                            "screens",
+                            &format!(
+                                "{} and its key {}: on {} and {} through their planes, set in the same commits, {} \
+                                 plane(s) each, {}",
+                                screen.name,
+                                key.name,
+                                display.name,
+                                key_display.name,
+                                planes,
+                                display.mode_words()
+                            ),
+                        );
+                        opened = Some((pair, Some((key.id, key_display.clone())), planes));
+                    }
+                    Err(why) => {
+                        applog::event(
+                            "screens",
+                            &format!(
+                                "{} and its key {} are shown by themselves, the key made from the fill's painted \
+                                 picture: {why}",
+                                screen.name, key.name
+                            ),
+                        );
+                        let displays = (display.clone(), key_display.clone());
+                        self.unpaired.push(Unpaired { fill: screen.id, key: key.id, displays, why });
+                        // (The key is opened by itself at the next look.)
+                        again = true;
+                    }
+                }
+            }
+            let opened = match opened {
+                Some(opened) => Ok(opened),
+                None => sp_kms::Screen::open(&self.card, display).map(|alone| (alone, None, 3)),
+            };
+            match opened {
+                Ok((opened, key, planes)) => {
+                    TAPS.lock().unwrap_or_else(PoisonError::into_inner).push(opened.tap());
                     self.lend_video_rooms();
                     media::note_screen(display.w, display.h);
+                    let not_offered = display.format.name().filter(|_| !display.as_asked).map(|name| {
+                        format!(" (it does not offer {name}, which was chosen: it is driven at its usual format)")
+                    });
                     applog::event(
                         "screens",
                         &format!(
-                            "{name}: on {} through its planes, {} x {} at {} Hz",
-                            display.name, display.w, display.h, display.refresh
+                            "{}: on {} through its planes, {}{}",
+                            screen.name,
+                            display.name,
+                            display.mode_words(),
+                            not_offered.unwrap_or_default()
                         ),
                     );
-                    output.send(OutputMsg::AddPlanes { id: *id, name: (*name).to_owned(), screen: Box::new(screen) });
-                    self.shown.push((*id, display.clone()));
+                    let name = screen.name.to_owned();
+                    output.send(OutputMsg::AddPlanes { id: screen.id, name, screen: Box::new(opened) });
+                    self.shown.push(OnDisplay { id: screen.id, display: display.clone(), key, planes });
                     if let Some(more) = self.trouble.over() {
                         applog::event("screens", &format!("The display was taken, after {more} more tries"));
                     }
                 }
                 Err(e) => {
-                    let message = format!("{name}: {} could not be taken: {e}", display.name);
+                    let message = format!("{}: {} could not be taken: {e}", screen.name, display.name);
                     if self.trouble.is_news(&message) {
                         applog::problem("screens", &message);
                     }
                 }
             }
         }
-        let_go
+        again
     }
 }
 
@@ -561,5 +764,27 @@ impl Loop {
             }
         }
         app.leaving();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_goes_with_its_fill_when_both_fill_displays() {
+        let ids: Vec<Uuid> = (0..4).map(|_| Uuid::new_v4()).collect();
+        let (stream, key, stage, other) = (ids[0], ids[1], ids[2], ids[3]);
+        // A stream screen on the first display and its key on the second: one pair.
+        assert_eq!(pairs(&[(stream, None, 0), (key, Some(stream), 1)]), [(0, 1)]);
+        // In whichever order they are listed.
+        assert_eq!(pairs(&[(key, Some(stream), 1), (stream, None, 0)]), [(1, 0)]);
+        // A key whose fill fills no display, or is a key itself, or is itself: no pair.
+        assert_eq!(pairs(&[(key, Some(stream), 1), (stage, None, 0)]), []);
+        assert_eq!(pairs(&[(stream, Some(other), 0), (key, Some(stream), 1)]), []);
+        assert_eq!(pairs(&[(key, Some(key), 1)]), []);
+        // Both on one display is no pair of outputs; a fill has one key beside it, the first.
+        assert_eq!(pairs(&[(stream, None, 0), (key, Some(stream), 0)]), []);
+        assert_eq!(pairs(&[(stream, None, 0), (key, Some(stream), 1), (other, Some(stream), 2)]), [(0, 1)]);
     }
 }

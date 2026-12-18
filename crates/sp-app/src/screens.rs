@@ -216,6 +216,14 @@ pub struct Screen {
     /// on, and one saved going nowhere (`Output::Off`) still goes nowhere.
     #[serde(default = "sound_on", skip_serializing_if = "is_on")]
     pub on: bool,
+    /// For a screen that fills a display on a box with no window system (a Room box): the
+    /// format the display is driven at, by its name: "1080p23.98" (matched by the mode's exact
+    /// pixel clock, so 23.976 is never taken for 24), or "auto" for the mode the device says it
+    /// is made for. `None`, the usual: 1080p60 where the display offers it, else its own mode.
+    /// A key leaves at its fill's format, whatever its own says. Anywhere else a display
+    /// keeps the mode the system gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }
 
 /// How many pictures a second a screen sent over NDI sends: the rate the equipment that shows it
@@ -582,7 +590,13 @@ impl Screen {
             sound: true,
             rate: NdiRate::default(),
             on: true,
+            format: None,
         }
+    }
+
+    /// The format its display is driven at on a box with no window system (see `format`).
+    pub fn display_format(&self) -> sp_kms::plan::Format {
+        self.format.as_deref().and_then(sp_kms::plan::Format::parse).unwrap_or_default()
     }
 
     /// True when the screen goes nowhere: switched off, or with nowhere to go.

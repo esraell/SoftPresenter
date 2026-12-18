@@ -31,7 +31,15 @@
 //!   free), its colours are ones the plane does not know, or
 //!   something shows around or under it (it does not hide all it lies over);
 //! - a video starts, stops or changes during a fade, or something else moves on the screen;
-//! - the screen is see-through, or another screen shows its key.
+//! - the screen is see-through with its colours sent straight, or another screen shows its key
+//!   on a display of its own (see below).
+//!
+//! A see-through screen whose colours are sent multiplied by their alpha is the picture over
+//! black, which is what a plane shows of it as it is. Its key, on the box's other display, is
+//! set in the same commits (`sp_kms::Screen::open_pair`, chosen in `crate::planes`): the key's
+//! planes show the mirrors of the fill's (white at each pixel's alpha) at the same alphas, so
+//! a dissolve is two numbers a refresh for both outputs, and the key is the fill's alpha at
+//! every step. A solid screen's key is white all over.
 //!
 //! A commit is not made before the one before it has reached the display, which is what paces
 //! a fade's steps to the display, as a window's next picture does.
@@ -76,6 +84,8 @@ pub(super) struct OnPlanes {
     reached: Reached,
     /// For the sync trace: how long after their sound was heard they reached it.
     with_sound: WithSound,
+    /// For a fill whose key leaves beside it: what the log last said of the two outputs.
+    pair_said: Option<sp_kms::PairFacts>,
 }
 
 /// How solid a live source's plane is (`frames`, the video playing): as the screens paint a
@@ -260,6 +270,7 @@ impl Output {
                 counted: 0,
                 reached: Reached::default(),
                 with_sound: WithSound::default(),
+                pair_said: None,
             })),
             pass: None,
             // Made at the screen's size when a picture is first painted into it.
@@ -288,21 +299,25 @@ impl Output {
         &mut self,
         index: usize,
         draw: &Draw<'_>,
-        see_through: bool,
+        see_through: Option<crate::screens::Alpha>,
     ) -> Option<Result<(), PaintError>> {
+        // A see-through screen is painted on clear, and its key (if one leaves beside it)
+        // shows how solid each pixel is; a solid screen's key is white all over.
+        let clear = see_through.is_some();
+        let Onto::Planes(planes) = &mut self.targets[index].onto else { return None };
+        planes.screen.set_key_solid(!clear);
         let target = &self.targets[index];
-        if !matches!(target.onto, Onto::Planes(_)) {
-            return None;
-        }
         let (id, w, h) = (target.id, target.config.width, target.config.height);
         let has_keys =
             (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
         // Whether a slide kept over a video went onto the planes with the video on its own.
         let mut laid = false;
-        let shown = if see_through {
-            Err("the screen is see-through")
+        let shown = if see_through == Some(crate::screens::Alpha::Straight) {
+            Err(
+                "the screen is see-through with its colours sent straight (a plane shows them multiplied by their alpha)",
+            )
         } else if has_keys {
-            Err("another screen shows its key")
+            Err("another screen shows its key on a display of its own")
         } else {
             // A slide kept over a video that can't go onto the video's plane is painted as any
             // scene is: on the processor, with the video's newest picture, and shown with one copy.
@@ -321,7 +336,11 @@ impl Output {
                     // (Painted with the video's newest picture, if the video is in it.)
                     self.video_into_texture();
                     let painting = Instant::now();
-                    let pixels = self.painter.paint_pixels(scene, w, h);
+                    let pixels = if clear {
+                        self.painter.paint_pixels_clear(scene, w, h)
+                    } else {
+                        self.painter.paint_pixels(scene, w, h)
+                    };
                     self.held.since(Part::Paint, For::Window(id), painting);
                     self.say_left_to_gpu();
                     match pixels {
@@ -360,6 +379,17 @@ impl Output {
                 crate::applog::event("output", &format!("\"{}\": {words}", target.name));
             }
             planes.video_on_plane = on_plane;
+            // A fill and its key: how the two outputs were lit, said once, and any commit the
+            // two took a refresh apart, said when it happens.
+            if matches!(shown, Ok(Ok(()))) || planes.pair_said.is_some() {
+                let facts = planes.screen.pair();
+                if let Some(facts) = facts.filter(|facts| planes.pair_said.as_ref() != Some(facts)) {
+                    let before = planes.pair_said.replace(facts.clone());
+                    if let Some(words) = pair_words(before.as_ref(), &facts) {
+                        crate::applog::event("output", &format!("\"{}\": {words}", target.name));
+                    }
+                }
+            }
         }
         match shown {
             Ok(shown) => {
@@ -386,6 +416,23 @@ impl Output {
                 None
             }
         }
+    }
+
+    /// Whether a fade of the screen at `index` keeps its two sides painted on clear: a
+    /// see-through screen whose colours are sent multiplied by their alpha, on a display whose
+    /// planes fade two pictures by their alphas, with the slides painted on the processor. The
+    /// planes then show each side as it is and step the fade by two numbers, and a key beside
+    /// the screen follows by its mirrors. Any other see-through screen's fade is drawn whole
+    /// at each step, as before.
+    pub(super) fn fades_clear_on_planes(&self, index: usize) -> bool {
+        let Some(target) = self.targets.get(index) else { return false };
+        let Onto::Planes(planes) = &target.onto else { return false };
+        let has_keys =
+            (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
+        self.see_through(target.id) == Some(crate::screens::Alpha::Premultiplied)
+            && !has_keys
+            && self.painter.paints_on_processor()
+            && planes.screen.blends(sp_kms::plan::Alphas { from: 0, to: 0 })
     }
 
     /// Says in the log, once for each reason, why a screen's picture did not go onto the
@@ -1420,6 +1467,10 @@ pub(super) fn show_texture(
 ) -> bool {
     let Onto::Planes(planes) = &mut target.onto else { return false };
     let reading = Instant::now();
+    // A fill whose key leaves beside it keeps its pixels' alphas, which the key is made of:
+    // read back as painted (colours as they are), and multiplied by them here.
+    let keep_alpha = solid == Some(Solid::Premultiplied) && planes.screen.pair().is_some();
+    let solid = solid.filter(|_| !keep_alpha);
     let texture = match solid {
         Some(shown) => {
             let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -1450,7 +1501,10 @@ pub(super) fn show_texture(
     };
     let read = sp_render::read_pixels(device, queue, &texture);
     let showing = held.since(Part::Blit, For::Window(target.id), reading);
-    let shown = read.and_then(|read| {
+    let shown = read.and_then(|mut read| {
+        if keep_alpha {
+            sp_kms::plan::premultiply(&mut read);
+        }
         let read = Arc::new(read);
         let kept: Arc<dyn Any + Send + Sync> = read.clone();
         planes.screen.show(sp_kms::Pixels { bytes: &read, held: &kept }).map_err(|e| e.to_string())
@@ -1463,6 +1517,30 @@ pub(super) fn show_texture(
         }
     }
     shown.is_ok()
+}
+
+/// What the log says of a fill and its key on two outputs: how they were lit, the first time
+/// (`before` is `None`); later only a commit the two took a refresh apart, or a trouble.
+fn pair_words(before: Option<&sp_kms::PairFacts>, now: &sp_kms::PairFacts) -> Option<String> {
+    let Some(before) = before else {
+        let phase = match now.phase_us {
+            Some(phase) => format!("the key's refreshes are {phase} µs after the fill's"),
+            None => "how far the key's refreshes are from the fill's is not known".to_owned(),
+        };
+        let trouble = now.trouble.as_ref().map(|trouble| format!("; {trouble}")).unwrap_or_default();
+        return Some(format!(
+            "the fill and its key are set in the same commits, {} plane(s) each; {phase}, after the key's output was \
+             lit again {} time(s){trouble}",
+            now.planes, now.lit_again
+        ));
+    };
+    if now.apart > before.apart {
+        return Some(format!(
+            "the fill and its key took a commit a refresh apart ({} of {} commits so far)",
+            now.apart, now.commits
+        ));
+    }
+    now.trouble.as_ref().filter(|_| now.trouble != before.trouble).cloned()
 }
 
 /// How often the phone pages' preview of a video on a plane is given a new still at most.

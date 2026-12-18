@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 
 /// A mode a display offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModeFacts {
     pub w: u32,
     pub h: u32,
@@ -14,18 +14,260 @@ pub struct ModeFacts {
     /// The mode the display says it is made for.
     pub preferred: bool,
     pub interlaced: bool,
+    /// The pixel clock in kHz, and the pixels of a whole line and the lines of a whole picture,
+    /// blanking included: what the exact rate is worked out from ([`ModeFacts::millihertz`]).
+    /// 1080p23.976 is 74176 kHz and 1080p24 is 74250, both 2750 x 1125.
+    pub clock: u32,
+    pub htotal: u32,
+    pub vtotal: u32,
 }
 
-/// Which of a display's modes it is driven at: 1920 x 1080 at 60 when it offers that (a slide
-/// is painted on the processor at the mode's size, and one at 4K is four times the work and
-/// the memory, which a Pi has for neither), else the mode it says it is made for, else its
-/// first. Never an interlaced one while another is offered.
-pub fn choose_mode(modes: &[ModeFacts]) -> Option<usize> {
+impl ModeFacts {
+    /// Refreshes in a thousand seconds, from the pixel clock: 23976 for 1080p23.976 and 24000
+    /// for 1080p24, which the kernel's rounded figure calls 24 both. From that rounded figure
+    /// where the clock is not known.
+    pub fn millihertz(&self) -> u32 {
+        let pixels = u64::from(self.htotal) * u64::from(self.vtotal);
+        if self.clock == 0 || pixels == 0 {
+            return self.refresh * 1000;
+        }
+        ((u64::from(self.clock) * 1_000_000 + pixels / 2) / pixels) as u32
+    }
+
+    /// How long one refresh lasts, in microseconds.
+    pub fn period_us(&self) -> i64 {
+        match self.millihertz() {
+            0 => 16_667,
+            millihertz => (1_000_000_000 + i64::from(millihertz) / 2) / i64::from(millihertz),
+        }
+    }
+}
+
+/// The format an output is driven at, as its screen's settings say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Format {
+    /// Nothing chosen: 1920 x 1080 at 60 where the display offers it, else the mode it says it
+    /// is made for, as before there was a choice.
+    #[default]
+    Usual,
+    /// The mode the device says it is made for.
+    Auto,
+    /// A chosen size and exact rate (refreshes in a thousand seconds), never interlaced.
+    Chosen { w: u32, h: u32, millihertz: u32 },
+}
+
+impl Format {
+    /// A format by its name: "auto", or lines, "p" and a rate, as capture cards' formats are
+    /// named ("1080p23.98", "1080p24", "1080p59.94", "720p60", "2160p30"). A rate with a
+    /// fraction is the television one just under the whole number (24000/1001 for "23.98" or
+    /// "23.976"). `None` for anything else.
+    pub fn parse(name: &str) -> Option<Format> {
+        let name = name.trim().to_ascii_lowercase();
+        if name == "auto" {
+            return Some(Format::Auto);
+        }
+        let (lines, rate) = name.split_once('p')?;
+        let (w, h) = match lines {
+            "720" => (1280, 720),
+            "1080" => (1920, 1080),
+            "2160" => (3840, 2160),
+            _ => return None,
+        };
+        let millihertz = if let Ok(whole) = rate.parse::<u32>() {
+            whole.checked_mul(1000).filter(|rate| (1000..=240_000).contains(rate))?
+        } else {
+            let said: f64 = rate.parse().ok().filter(|said: &f64| (1.0..=240.0).contains(said))?;
+            // The whole rate it is just under, and that rate over 1.001.
+            let whole = (said * 1.001).round();
+            let exact = whole * 1000.0 / 1.001;
+            if (exact / 1000.0 - said).abs() > 0.02 {
+                return None;
+            }
+            exact.round() as u32
+        };
+        Some(Format::Chosen { w, h, millihertz })
+    }
+
+    /// Its name, as [`Format::parse`] reads it; `None` for nothing chosen.
+    pub fn name(&self) -> Option<String> {
+        match *self {
+            Format::Usual => None,
+            Format::Auto => Some("auto".to_owned()),
+            Format::Chosen { h, millihertz, .. } => Some(format!("{h}p{}", rate_words(millihertz))),
+        }
+    }
+}
+
+/// A rate as formats are named by: "60", "59.94", "23.98".
+fn rate_words(millihertz: u32) -> String {
+    if millihertz.is_multiple_of(1000) {
+        (millihertz / 1000).to_string()
+    } else {
+        format!("{:.2}", f64::from(millihertz) / 1000.0)
+    }
+}
+
+/// How far a mode's exact rate may lie from a chosen one, in refreshes in a thousand seconds:
+/// what rounding leaves. (23.976 and 24 are 24 apart.)
+const RATE_NEAR: u32 = 3;
+
+/// Which of a display's modes it is driven at, and whether that is what was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChosenMode {
+    pub at: usize,
+    /// False when a chosen format is not among the display's modes, and the usual one was
+    /// taken in its place.
+    pub as_asked: bool,
+}
+
+/// Which of a display's modes it is driven at.
+/// - Nothing chosen: 1920 x 1080 at 60 when it offers that (a slide is painted on the processor
+///   at the mode's size, and one at 4K is four times the work and the memory, which a Pi has
+///   for neither), else the mode it says it is made for, else its first.
+/// - Auto: the mode it says it is made for, else its first.
+/// - A chosen format: the mode of that size whose exact rate, from its pixel clock, is the
+///   chosen one; the usual one when it offers none, which is then said.
+///
+/// Never an interlaced one while another is offered.
+pub fn choose_mode(modes: &[ModeFacts], format: Format) -> Option<ChosenMode> {
     let find = |wanted: &dyn Fn(&ModeFacts) -> bool| modes.iter().position(|mode| !mode.interlaced && wanted(mode));
-    find(&|mode| (mode.w, mode.h, mode.refresh) == (1920, 1080, 60))
-        .or_else(|| find(&|mode| mode.preferred))
-        .or_else(|| find(&|_| true))
-        .or(if modes.is_empty() { None } else { Some(0) })
+    let own =
+        || find(&|mode| mode.preferred).or_else(|| find(&|_| true)).or(if modes.is_empty() { None } else { Some(0) });
+    let usual = || {
+        find(&|mode| (mode.w, mode.h, mode.refresh) == (1920, 1080, 60) && mode.millihertz() == 60_000)
+            .or_else(|| find(&|mode| (mode.w, mode.h, mode.refresh) == (1920, 1080, 60)))
+            .or_else(own)
+    };
+    match format {
+        Format::Usual => usual().map(|at| ChosenMode { at, as_asked: true }),
+        Format::Auto => own().map(|at| ChosenMode { at, as_asked: true }),
+        Format::Chosen { w, h, millihertz } => {
+            match find(&|mode| (mode.w, mode.h) == (w, h) && mode.millihertz().abs_diff(millihertz) <= RATE_NEAR) {
+                Some(at) => Some(ChosenMode { at, as_asked: true }),
+                None => usual().map(|at| ChosenMode { at, as_asked: false }),
+            }
+        }
+    }
+}
+
+/// How many planes each output of a fill and its key is given, of the three a screen uses
+/// (the picture's, one between, one above), from what was measured with both outputs lit
+/// (18 Dec 2026): a Raspberry Pi 5 delivers three and three at 1080p60; a Raspberry Pi 4
+/// delivers three and three up to 1080p30 (a pixel clock of 74.25 MHz), and above that takes
+/// them but misses refreshes, so each output is given one there, and a fade is painted.
+pub fn pair_planes(pi4: bool, clock_khz: u32) -> usize {
+    if pi4 && clock_khz > 74_250 { 1 } else { 3 }
+}
+
+/// A picture's mirror for a key: every pixel white at the picture's own alpha, colours
+/// multiplied by it as the picture's are, so all four bytes are the alpha. Shown on the same
+/// plane of the key's output, read the same way (with or without its pixels' alphas) at the
+/// same plane alpha, the display hardware works out for the key exactly what it works out for
+/// the fill's alpha. `from` has rows `from_pitch` bytes apart and `into` rows `pitch` apart,
+/// both of `w` pixels of four bytes with the alpha last. Nothing is written when either is too
+/// small.
+pub fn mirror_rows(from: &[u8], from_pitch: usize, into: &mut [u8], w: usize, h: usize, pitch: usize) {
+    let row = w * 4;
+    let fits = |len: usize, pitch: usize| pitch >= row && len >= pitch * h.saturating_sub(1) + row;
+    if row == 0 || h == 0 || !fits(from.len(), from_pitch) || !fits(into.len(), pitch) {
+        return;
+    }
+    for (source, dest) in from.chunks(from_pitch).zip(into.chunks_mut(pitch)).take(h) {
+        for (source, dest) in source[..row].as_chunks::<4>().0.iter().zip(dest[..row].as_chunks_mut::<4>().0) {
+            *dest = [source[3]; 4];
+        }
+    }
+}
+
+/// Multiplies each pixel's colours by its alpha, in place (four bytes a pixel, the alpha
+/// last): a picture read back from the GPU with its colours as they are, made what a plane
+/// shows over black.
+pub fn premultiply(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 255 {
+            continue;
+        }
+        for value in &mut pixel[..3] {
+            *value = ((u32::from(*value) * alpha + 127) / 255) as u8;
+        }
+    }
+}
+
+/// How far the key's refreshes are from the fill's, in microseconds: the key's stamp less the
+/// fill's, less the whole refreshes between them, so from half a refresh before to half after.
+pub fn phase_us(fill_us: i64, key_us: i64, period_us: i64) -> i64 {
+    let period = period_us.max(1);
+    (key_us - fill_us + period / 2).rem_euclid(period) - period / 2
+}
+
+/// How many whole refreshes apart two flips of one commit were: 0 when the fill and the key
+/// took it at the same refresh (their stamps differ by the phase alone).
+pub fn frames_apart(fill_us: i64, key_us: i64, period_us: i64) -> i64 {
+    let period = period_us.max(1);
+    (key_us - fill_us + period / 2).div_euclid(period)
+}
+
+/// The key's refreshes count as in step with the fill's within this many microseconds. A
+/// Raspberry Pi 5 lands within about 100 of where it is aimed, a Raspberry Pi 4 within 500.
+pub const PHASE_NEAR_US: i64 = 150;
+
+/// How many times the key's output is lit again to bring its refreshes into step.
+pub const PHASE_TRIES: usize = 5;
+
+/// How long after one of the fill's refreshes the key's output is lit next, when lighting it
+/// `delay_us` after one left its refreshes `phase_us` after the fill's: the phase follows the
+/// delay one for one (measured), so the phase is taken off the delay, within one refresh.
+pub fn steer_delay_us(delay_us: i64, phase_us: i64, period_us: i64) -> i64 {
+    (delay_us - phase_us).rem_euclid(period_us.max(1))
+}
+
+/// How near one of the fill's or the key's refreshes a commit for both is not made, in
+/// microseconds before it: the kernel hands each output its part one after the other, and a
+/// refresh of one that falls between the two would show the fill and the key a picture apart.
+pub const PAIR_GUARD_US: i64 = 1500;
+
+/// How long a commit for a fill and its key waits, in microseconds, so that both outputs take
+/// it at the same refresh: nothing when the next refresh of either is more than
+/// [`PAIR_GUARD_US`] away; else until just after the later of the two. `since_fill_us` is how
+/// long ago the fill's last refresh was, and `phase_us` the key's refreshes after the fill's.
+pub fn pair_wait_us(since_fill_us: i64, phase_us: i64, period_us: i64) -> i64 {
+    let period = period_us.max(1);
+    // The next refresh of each, from now.
+    let fill = period - since_fill_us.rem_euclid(period);
+    let key = (fill + phase_us).rem_euclid(period);
+    let key = if key == 0 { period } else { key };
+    let after = 200;
+    // One of them is near: wait until it is past, and the other too if it follows closely.
+    let near = |next: i64| next <= PAIR_GUARD_US;
+    match (near(fill), near(key)) {
+        (false, false) => {
+            // (Both far, unless the two are so far apart that one has just been and the other
+            // comes within the guard: then they are not in step at all, and no wait helps.)
+            0
+        }
+        (true, true) => fill.max(key) + after,
+        (true, false) => {
+            if key - fill <= PAIR_GUARD_US {
+                key + after
+            } else {
+                fill + after
+            }
+        }
+        (false, true) => {
+            if fill - key <= PAIR_GUARD_US {
+                fill + after
+            } else {
+                key + after
+            }
+        }
+    }
+}
+
+/// How long a commit is waited for to reach the display before it is given up, for a display
+/// of this refresh: six refreshes, and a tenth of a second at least.
+pub fn flip_wait(period: std::time::Duration) -> std::time::Duration {
+    (period * 6).max(std::time::Duration::from_millis(100))
 }
 
 /// A pixel format's four-letter code, as DRM numbers it.
@@ -1024,7 +1266,17 @@ mod tests {
     }
 
     fn mode(w: u32, h: u32, refresh: u32) -> ModeFacts {
-        ModeFacts { w, h, refresh, preferred: false, interlaced: false }
+        ModeFacts { w, h, refresh, ..ModeFacts::default() }
+    }
+
+    /// A mode with its timing: the pixel clock in kHz, and a whole line and a whole picture.
+    fn timed(w: u32, h: u32, clock: u32, htotal: u32, vtotal: u32) -> ModeFacts {
+        let refresh = ((u64::from(clock) * 1000 + u64::from(htotal * vtotal) / 2) / u64::from(htotal * vtotal)) as u32;
+        ModeFacts { w, h, refresh, clock, htotal, vtotal, ..ModeFacts::default() }
+    }
+
+    fn at(modes: &[ModeFacts], format: Format) -> Option<usize> {
+        choose_mode(modes, format).map(|chosen| chosen.at)
     }
 
     #[test]
@@ -1032,21 +1284,214 @@ mod tests {
         let preferred = |facts: ModeFacts| ModeFacts { preferred: true, ..facts };
         // A 4K television: 1080p60, not the 4K it is made for.
         let tv = [preferred(mode(3840, 2160, 60)), mode(1920, 1080, 50), mode(1920, 1080, 60)];
-        assert_eq!(choose_mode(&tv), Some(2));
+        assert_eq!(at(&tv, Format::Usual), Some(2));
         // A small panel that has no 1080p: its own mode, wherever it is in the list.
         let panel = [mode(800, 600, 60), preferred(mode(1024, 768, 60))];
-        assert_eq!(choose_mode(&panel), Some(1));
+        assert_eq!(at(&panel, Format::Usual), Some(1));
         // None marked: the first.
-        assert_eq!(choose_mode(&[mode(1280, 720, 60), mode(640, 480, 60)]), Some(0));
-        assert_eq!(choose_mode(&[]), None);
+        assert_eq!(at(&[mode(1280, 720, 60), mode(640, 480, 60)], Format::Usual), Some(0));
+        assert_eq!(choose_mode(&[], Format::Usual), None);
+        // Of 59.94 and 60, which the kernel both calls 60: the one that is 60.
+        let both = [timed(1920, 1080, 148_352, 2200, 1125), timed(1920, 1080, 148_500, 2200, 1125)];
+        assert_eq!(at(&both, Format::Usual), Some(1));
+        assert_eq!(at(&both[..1], Format::Usual), Some(0));
     }
 
     #[test]
     fn an_interlaced_mode_is_taken_only_when_there_is_no_other() {
         let interlaced = |facts: ModeFacts| ModeFacts { interlaced: true, ..facts };
         let old_tv = [interlaced(mode(1920, 1080, 60)), mode(1280, 720, 60)];
-        assert_eq!(choose_mode(&old_tv), Some(1));
-        assert_eq!(choose_mode(&[interlaced(mode(1920, 1080, 60))]), Some(0));
+        assert_eq!(at(&old_tv, Format::Usual), Some(1));
+        assert_eq!(at(&[interlaced(mode(1920, 1080, 60))], Format::Usual), Some(0));
+        assert_eq!(at(&old_tv, Format::Auto), Some(1));
+    }
+
+    /// What a video switcher offers on an HDMI input (read from one on 18 Dec 2026): 1080p60
+    /// marked as its own, and every other rate beside it.
+    fn switcher() -> Vec<ModeFacts> {
+        vec![
+            ModeFacts { preferred: true, ..timed(1920, 1080, 148_500, 2200, 1125) },
+            timed(1920, 1080, 148_352, 2200, 1125),
+            timed(1920, 1080, 148_500, 2640, 1125),
+            timed(1920, 1080, 74_250, 2200, 1125),
+            timed(1920, 1080, 74_176, 2200, 1125),
+            timed(1920, 1080, 74_250, 2640, 1125),
+            timed(1920, 1080, 74_250, 2750, 1125),
+            timed(1920, 1080, 74_176, 2750, 1125),
+            ModeFacts { interlaced: true, ..timed(1920, 1080, 74_250, 2200, 1125) },
+            timed(1280, 720, 74_250, 1650, 750),
+            timed(1280, 720, 74_176, 1650, 750),
+        ]
+    }
+
+    #[test]
+    fn a_chosen_format_is_matched_by_its_exact_clock() {
+        let modes = switcher();
+        // 23.976 and 24 are the same size and the same rounded rate: the clock tells them apart.
+        assert_eq!(modes[7].refresh, modes[6].refresh);
+        assert_eq!((modes[7].millihertz(), modes[6].millihertz()), (23_976, 24_000));
+        let chosen = |name: &str| choose_mode(&modes, Format::parse(name).expect(name));
+        assert_eq!(chosen("1080p23.98"), Some(ChosenMode { at: 7, as_asked: true }));
+        assert_eq!(chosen("1080p23.976"), Some(ChosenMode { at: 7, as_asked: true }));
+        assert_eq!(modes[7].clock, 74_176);
+        assert_eq!(chosen("1080p24"), Some(ChosenMode { at: 6, as_asked: true }));
+        assert_eq!(modes[6].clock, 74_250);
+        // The same clock is not the same format: 29.97 is 74176 kHz too, and 25 and 30 are 74250.
+        assert_eq!(chosen("1080p29.97").map(|chosen| chosen.at), Some(4));
+        assert_eq!(chosen("1080p30").map(|chosen| chosen.at), Some(3));
+        assert_eq!(chosen("1080p25").map(|chosen| chosen.at), Some(5));
+        assert_eq!(chosen("1080p59.94").map(|chosen| chosen.at), Some(1));
+        assert_eq!(chosen("1080p60").map(|chosen| chosen.at), Some(0));
+        assert_eq!(chosen("1080p50").map(|chosen| chosen.at), Some(2));
+        assert_eq!(chosen("720p59.94").map(|chosen| chosen.at), Some(10));
+        // Never the interlaced one, and one it does not offer is the usual mode, said as such.
+        assert_eq!(chosen("2160p30"), Some(ChosenMode { at: 0, as_asked: false }));
+        assert_eq!(chosen("720p24"), Some(ChosenMode { at: 0, as_asked: false }));
+    }
+
+    #[test]
+    fn auto_is_the_mode_the_device_says_it_is_made_for() {
+        // A switcher marks 1080p60 whatever its own standard is.
+        assert_eq!(at(&switcher(), Format::Auto), Some(0));
+        // A 4K television: its 4K, where nothing chosen stays at 1080p60.
+        let preferred = |facts: ModeFacts| ModeFacts { preferred: true, ..facts };
+        let tv = [mode(1920, 1080, 60), preferred(mode(3840, 2160, 30))];
+        assert_eq!(at(&tv, Format::Auto), Some(1));
+        assert_eq!(at(&tv, Format::Usual), Some(0));
+        // None marked: the first that is not interlaced.
+        assert_eq!(at(&[mode(1280, 720, 60), mode(640, 480, 60)], Format::Auto), Some(0));
+    }
+
+    #[test]
+    fn a_format_is_read_from_its_name_and_named_again() {
+        assert_eq!(Format::parse("auto"), Some(Format::Auto));
+        assert_eq!(Format::parse(" Auto "), Some(Format::Auto));
+        assert_eq!(Format::parse("1080p23.98"), Some(Format::Chosen { w: 1920, h: 1080, millihertz: 23_976 }));
+        assert_eq!(Format::parse("1080P23.976"), Format::parse("1080p23.98"));
+        assert_eq!(Format::parse("1080p24"), Some(Format::Chosen { w: 1920, h: 1080, millihertz: 24_000 }));
+        assert_eq!(Format::parse("720p59.94"), Some(Format::Chosen { w: 1280, h: 720, millihertz: 59_940 }));
+        assert_eq!(Format::parse("2160p29.97"), Some(Format::Chosen { w: 3840, h: 2160, millihertz: 29_970 }));
+        for name in ["auto", "1080p23.98", "1080p24", "1080p29.97", "1080p59.94", "1080p60", "720p50"] {
+            assert_eq!(Format::parse(name).and_then(|format| format.name()).as_deref(), Some(name));
+        }
+        assert_eq!(Format::Usual.name(), None);
+        for name in ["", "1080i59.94", "1080p", "1080p23.5", "1080p0", "999p60", "p60", "1080p-24", "1080p1e9"] {
+            assert_eq!(Format::parse(name), None, "{name}");
+        }
+    }
+
+    /// What the display hardware shows of one value (a colour, or a key's grey; from 0 to 1)
+    /// of planes over black, lowest first: each a value multiplied by its pixel's alpha
+    /// already, that alpha where the plane's format counts it (`None` where it does not), and
+    /// the plane's own alpha.
+    fn stacked(planes: &[(f64, Option<f64>, u16)]) -> f64 {
+        planes.iter().fold(0.0, |under, &(value, pixel, plane)| {
+            let plane = f64::from(plane) / f64::from(SOLID);
+            value * plane + under * (1.0 - pixel.unwrap_or(1.0) * plane)
+        })
+    }
+
+    #[test]
+    fn a_keys_mirrors_show_the_fills_alpha_at_every_step_of_a_dissolve() {
+        // Two pixels' alphas of the picture a dissolve starts from and of the one it goes to.
+        for (a_from, a_to) in [(0.0, 1.0), (1.0, 0.0), (0.75, 0.25), (0.2, 0.9), (1.0, 1.0), (0.0, 0.0), (0.5, 0.5)] {
+            for step in 0..=24 {
+                let t = f64::from(step) / 24.0;
+                // As the screens fade two whole pictures: their plain bytes on two planes, at
+                // the alphas that make the app's own sum of the two (`alphas`). The fill's
+                // alpha in that sum is the two alphas in the same shares.
+                let planes = alphas(1.0 - t as f32, t as f32, [0.0; 3]).expect("a dissolve");
+                let fill_alpha = a_from * (1.0 - t) + a_to * t;
+                let key = stacked(&[(a_from, None, planes.from), (a_to, None, planes.to)]);
+                assert!((key - fill_alpha).abs() < 0.5 / 255.0, "{a_from} to {a_to} at {t}: {key} for {fill_alpha}");
+                // As a picture is laid over another with its pixels' alphas counted, at a plane
+                // alpha of t (B over A): the fill's alpha is aB t + aA (1 - aB t), and the
+                // mirrors, laid and read the same way, come to that very number.
+                let plane = (t * f64::from(SOLID)).round() as u16;
+                let t = f64::from(plane) / f64::from(SOLID);
+                let over = a_to * t + a_from * (1.0 - a_to * t);
+                let key = stacked(&[(a_from, Some(a_from), SOLID), (a_to, Some(a_to), plane)]);
+                assert!((key - over).abs() < 1e-9, "{a_from} under {a_to} at {t}: {key} for {over}");
+            }
+        }
+        // A video under a slide has no alpha of its own: its mirror is solid white, and the
+        // key is white wherever the video shows whole, whatever the slide over it.
+        for a_slide in [0.0, 0.3, 1.0] {
+            assert!((stacked(&[(1.0, None, SOLID), (a_slide, Some(a_slide), SOLID)]) - 1.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_mirror_is_white_at_each_pixels_own_alpha() {
+        // Two rows of two pixels, the fill's rows 12 bytes apart and the mirror's 10.
+        let fill = [10, 20, 30, 40, 0, 0, 0, 0, 9, 9, 9, 9, 200, 100, 50, 255, 1, 2, 3, 128];
+        let mut mirror = [7u8; 18];
+        mirror_rows(&fill, 12, &mut mirror, 2, 2, 10);
+        assert_eq!(mirror, [40, 40, 40, 40, 0, 0, 0, 0, 7, 7, 255, 255, 255, 255, 128, 128, 128, 128]);
+        // A buffer too small for the picture is left as it is.
+        let mut small = [7u8; 15];
+        mirror_rows(&fill, 12, &mut small, 2, 2, 10);
+        assert_eq!(small, [7u8; 15]);
+        // Colours as they are become colours multiplied by their alpha; a solid pixel stays.
+        let mut read = [255, 128, 0, 128, 10, 20, 30, 255, 200, 200, 200, 0];
+        premultiply(&mut read);
+        assert_eq!(read, [128, 64, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_keys_refreshes_are_steered_onto_the_fills() {
+        let period = 16_667;
+        // As measured on a Raspberry Pi 5 at 1080p60: 4.4 ms after the fill's, lit together.
+        assert_eq!(phase_us(1_000_000, 1_004_401, period), 4401);
+        assert_eq!(phase_us(1_000_000, 1_000_000 + 3 * period - 250, period), -250);
+        assert_eq!(phase_us(1_000_000, 999_000, period), -1000);
+        assert_eq!(frames_apart(1_000_000, 1_004_401, period), 0);
+        assert_eq!(frames_apart(1_000_000, 1_000_000 + period + 8, period), 1);
+        assert_eq!(frames_apart(1_000_000, 1_000_100 - period, period), -1);
+        // Lit at once after a refresh of the fill's it came 3348 after: lit 13319 after, it
+        // comes with it (the measurement found 13300).
+        let delay = steer_delay_us(0, 3348, period);
+        assert_eq!(delay, 13_319);
+        // What is left is taken off the next time, and a delay stays within one refresh.
+        assert_eq!(steer_delay_us(delay, 80, period), 13_239);
+        assert_eq!(steer_delay_us(100, 300, period), period - 200);
+        // At 23.976 a refresh is 41.7 ms.
+        let film = ModeFacts { clock: 74_176, htotal: 2750, vtotal: 1125, ..ModeFacts::default() }.period_us();
+        assert_eq!(film, 41_708);
+        assert_eq!(steer_delay_us(0, 4041, film), 37_667);
+    }
+
+    #[test]
+    fn a_commit_for_both_is_not_made_just_before_a_refresh_of_either() {
+        let period = 16_667;
+        // In step: far from the next refresh nothing waits; within the guard, until past it.
+        assert_eq!(pair_wait_us(5000, 0, period), 0);
+        assert_eq!(pair_wait_us(period - 1000, 0, period), 1200);
+        assert_eq!(pair_wait_us(period - 1000, 50, period), 1250);
+        assert_eq!(pair_wait_us(period - 1000, -50, period), 1200);
+        // Just after both: nothing.
+        assert_eq!(pair_wait_us(300, 50, period), 0);
+        // The fill's has just been and the key's follows 100 after: until past the key's.
+        assert_eq!(pair_wait_us(40, 100, period), 260);
+        // Not in step (4.4 ms apart): each refresh is waited past by itself.
+        assert_eq!(pair_wait_us(period - 1000, 4400, period), 1200);
+        assert_eq!(pair_wait_us(3400, 4400, period), 1200);
+        assert_eq!(pair_wait_us(8000, 4400, period), 0);
+    }
+
+    #[test]
+    fn a_pair_is_given_the_planes_its_computer_delivers() {
+        // A Raspberry Pi 5: three and three at 1080p60. A Raspberry Pi 4: up to 1080p30.
+        assert_eq!(pair_planes(false, 148_500), 3);
+        assert_eq!(pair_planes(true, 148_500), 1);
+        assert_eq!(pair_planes(true, 148_352), 1);
+        assert_eq!(pair_planes(true, 74_250), 3);
+        assert_eq!(pair_planes(true, 74_176), 3);
+        // A slow display waits longer for its flips than a tenth of a second.
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(flip_wait(ms(10)), ms(100));
+        assert_eq!(flip_wait(std::time::Duration::from_micros(16_667)), std::time::Duration::from_micros(100_002));
+        assert_eq!(flip_wait(std::time::Duration::from_micros(41_708)), std::time::Duration::from_micros(250_248));
     }
 
     #[test]
