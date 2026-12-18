@@ -100,6 +100,17 @@ pipeline the app builds is accepted (wgpu's own, Vello's last stage with a workg
 SoftPresenter's two with 64), and no crash report of the compiler is left. `CHANGELOG.md` and
 the commit say what was drawn with them.
 
+The OpenGL changes, on the conference PC (Intel UHD 770, Windows 11, OpenGL asked for with
+`WGPU_BACKEND=gl`, a slow driver played by the testing aid), 18 December 2026: with the wait at
+1 s and holds of 1.5 s, the start panicked (`Could not lock adapter context`) and ended; with
+6 s it answered. With the painters made one after the other and holds of 7 s,
+`a_slow_opengl_driver_holds_up_the_start_without_ending_it` passed, and the same start with
+them made at once (`SOFTPRESENTER_PAINTERS_TOGETHER`) panicked after its 6 s wait and ended.
+`opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long` passed, its log
+with one line for each wait over a second (`The thread main waited 1.5 s for the OpenGL context
+(asked for in device at line 698)`). A start with no testing aid waited 0.3 s for the screens'
+painter. Not run on an Intel HD Graphics 5500 itself.
+
 ## Updating
 
 As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies, but only
