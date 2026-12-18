@@ -78,6 +78,10 @@ mod media_row;
 mod menubar;
 mod messages;
 mod mirror;
+// Not called yet: the command handler, the window and the triggers table take it up once the
+// branches changing them today have landed.
+#[allow(dead_code)]
+mod mixer;
 mod move_app;
 mod ndi_download;
 mod ndi_in;

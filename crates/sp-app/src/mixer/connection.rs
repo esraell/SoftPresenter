@@ -1,0 +1,322 @@
+//! The mixer as the window's thread keeps it: the settings, how the connection stands, what the
+//! desk has said, and the guards every step goes through. Its calls never wait: steps are handed
+//! to the worker ([`super::worker`]) and what the worker found is read with [`Connection::tick`].
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value as Json, json};
+
+use super::guard::{self, Limiter, Origin, Refused, Rules};
+use super::store::{self, Settings};
+use super::worker::{self, By, Heard, Job, Status, Target, Timing};
+use super::{Action, Fader, Mixer, Param, State, Strip, Value, follow};
+
+/// Something to say in the window's notices.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Said {
+    Status(Status),
+    /// The desk answered a step's read-back with another value: it didn't take it.
+    NotTaken(Param),
+    /// The desk didn't answer a step's read-back.
+    NoAnswer(Param),
+    /// Steps that were never sent.
+    Dropped(usize),
+}
+
+/// The worker and its channels.
+struct Worker {
+    jobs: Sender<Job>,
+    heard: Receiver<Heard>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The mixer, kept on the window's thread.
+pub struct Connection {
+    file: Option<PathBuf>,
+    pub settings: Settings,
+    pub status: Status,
+    /// What the desk has said: replaced whole each time a connection is read, then kept up to date.
+    pub state: State,
+    /// Mixer automations are on: rules, macros and slides may send steps. Off whenever the app
+    /// starts; turning it off stops every automatic step at once.
+    pub armed: bool,
+    /// What the window should say, once each (taken by the app).
+    pub said: Vec<Said>,
+    /// The connection steps are sent on (counted by the worker).
+    epoch: u64,
+    /// When each value was last changed on the desk itself.
+    desk_changed: HashMap<Param, Instant>,
+    limiter: Limiter,
+    /// Makes the steps' bytes; the worker has its own, which reads.
+    encoder: Box<dyn Mixer>,
+    timing: Timing,
+    worker: Option<Worker>,
+}
+
+impl Connection {
+    /// The mixer as it was left (`file`: where it is kept, none for a run with no data folder).
+    /// Nothing is connected until [`Connection::start`] or [`Connection::connect`].
+    pub fn new(file: Option<PathBuf>) -> Connection {
+        Connection::with(file, Timing::DESK)
+    }
+
+    pub fn with(file: Option<PathBuf>, timing: Timing) -> Connection {
+        let settings = store::load(file.as_deref());
+        let encoder = super::mixer_for(&settings.model).unwrap_or_else(|| Box::new(super::cq::Cq::new()));
+        Connection {
+            file,
+            settings,
+            status: Status::Off,
+            state: State::default(),
+            armed: false,
+            said: Vec::new(),
+            epoch: 0,
+            desk_changed: HashMap::new(),
+            limiter: Limiter::new(),
+            encoder,
+            timing,
+            worker: None,
+        }
+    }
+
+    /// The app's mixer, kept in its data folder.
+    pub fn for_app() -> Connection {
+        Connection::new(store::file())
+    }
+
+    /// As the app starts: connects when it was left connected.
+    pub fn start(&mut self) {
+        if self.settings.connect && !self.settings.address.is_empty() {
+            let _ = self.open();
+        }
+    }
+
+    /// Connects to an address as typed (`192.168.1.20`, or with `:PORT`), or the one kept. Returns
+    /// where it connects. The error is a sentence.
+    pub fn connect(&mut self, typed: Option<&str>) -> Result<String, String> {
+        let typed = typed.map(str::to_owned).unwrap_or_else(|| self.where_to());
+        let (host, port) = store::address(&typed)?;
+        self.settings.address = host;
+        if let Some(port) = port {
+            self.settings.port = port;
+        }
+        self.settings.connect = true;
+        self.save();
+        self.open()?;
+        Ok(self.where_to())
+    }
+
+    /// The address and port, as `sp mixer connect` takes them.
+    pub fn where_to(&self) -> String {
+        match self.settings.address.contains(':') {
+            true => format!("[{}]:{}", self.settings.address, self.settings.port),
+            false => format!("{}:{}", self.settings.address, self.settings.port),
+        }
+    }
+
+    fn open(&mut self) -> Result<(), String> {
+        self.close();
+        let mixer = super::mixer_for(&self.settings.model)
+            .ok_or_else(|| "That mixer isn't one SoftPresenter knows.".to_owned())?;
+        let (jobs, jobs_in) = channel();
+        let (heard_out, heard) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let target = Target { host: self.settings.address.clone(), port: self.settings.port };
+        let (timing, stopping) = (self.timing, stop.clone());
+        let thread = std::thread::Builder::new()
+            .name("mixer".to_owned())
+            .spawn(move || worker::run(target, mixer, timing, jobs_in, heard_out, stopping))
+            .map_err(|_| "SoftPresenter couldn't start talking to the mixer.".to_owned())?;
+        self.worker = Some(Worker { jobs, heard, stop, thread: Some(thread) });
+        self.status = Status::Connecting;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.worker = None;
+        self.status = Status::Off;
+        self.epoch = 0;
+    }
+
+    /// Lets the desk's connection go (for another program to take), and doesn't connect again as
+    /// the app starts.
+    pub fn disconnect(&mut self) {
+        self.close();
+        self.settings.connect = false;
+        self.save();
+    }
+
+    /// Keeps the settings. A problem saving is said in the notices.
+    pub fn save(&mut self) {
+        if let Err(problem) = store::save(self.file.as_deref(), &self.settings) {
+            crate::applog::event("mixer", &format!("the settings couldn't be saved: {problem}"));
+        }
+    }
+
+    /// Whether SoftPresenter holds the desk's connection and has read it.
+    pub fn holds(&self) -> bool {
+        self.status.holds() && self.worker.is_some()
+    }
+
+    /// Reads what the worker found: the state is brought up to date, and what happened is
+    /// returned, for the triggers.
+    pub fn tick(&mut self) -> Vec<Heard> {
+        let Some(worker) = &self.worker else { return Vec::new() };
+        let heard: Vec<Heard> = worker.heard.try_iter().collect();
+        let now = Instant::now();
+        for item in &heard {
+            match item {
+                Heard::Status { status, epoch } => {
+                    if *status != self.status {
+                        self.said.push(Said::Status(*status));
+                    }
+                    self.status = *status;
+                    self.epoch = *epoch;
+                }
+                Heard::Snapshot(state) => {
+                    self.state = state.clone();
+                    self.desk_changed.clear();
+                }
+                Heard::Value { param, value, by } => {
+                    let reading = super::Reading::Value { param: *param, raw: 0, value: *value };
+                    if !matches!(param, Param::Mute(Strip::MuteGroup(_) | Strip::Dca(_))) {
+                        self.state.apply(&reading);
+                    }
+                    if *by == By::Desk {
+                        self.desk_changed.insert(*param, now);
+                    }
+                }
+                Heard::Scene(number) => self.state.scene = Some(*number),
+                Heard::NotTaken(param) => self.said.push(Said::NotTaken(*param)),
+                Heard::NoAnswer(param) => self.said.push(Said::NoAnswer(*param)),
+                Heard::Dropped(count) => self.said.push(Said::Dropped(*count)),
+            }
+        }
+        heard
+    }
+
+    /// Sends a step, after the guards, or says why it isn't sent.
+    pub fn act(&mut self, action: Action, origin: Origin) -> Result<Action, Refused> {
+        self.act_at(action, origin, Instant::now())
+    }
+
+    pub fn act_at(&mut self, action: Action, origin: Origin, now: Instant) -> Result<Action, Refused> {
+        let rules = Rules {
+            allow: self.settings.allow,
+            ceiling_db: self.settings.ceiling_db,
+            desk_wins: Duration::from_secs(self.settings.desk_wins_seconds),
+            armed: self.armed,
+            state: &self.state,
+        };
+        let desk_changed = &self.desk_changed;
+        let action = guard::check(action, origin, &rules, |param| {
+            desk_changed.get(&param).map(|at| now.saturating_duration_since(*at))
+        })?;
+        let worker = match &self.worker {
+            Some(worker) if self.status.holds() => worker,
+            _ => return Err(Refused::NotConnected(self.status)),
+        };
+        let bytes = self.encoder.encode(&action).ok_or(Refused::NotOnDesk)?;
+        if !self.limiter.take(now) {
+            return Err(Refused::TooMany);
+        }
+        let check = self.encoder.expected(&action);
+        let job = Job { epoch: self.epoch, by: now + self.timing.deadline, bytes, check };
+        if worker.jobs.send(job).is_err() {
+            return Err(Refused::NotConnected(Status::Lost));
+        }
+        if let Action::Scene(number) = action {
+            self.state.scene = Some(number);
+        }
+        Ok(action)
+    }
+
+    /// Mixer automations on or off. Off stops every automatic step at once: nothing waiting is
+    /// sent (steps go out as they are asked for, so none is waiting longer than a moment).
+    pub fn arm(&mut self, on: bool) {
+        self.armed = on;
+    }
+
+    /// Runs the follow rule for an input put on program: its mutes and unmutes, each through the
+    /// guards as automation. Each step with what became of it.
+    pub fn follow(&mut self, program: u16) -> Vec<(Action, Result<Action, Refused>)> {
+        let actions = follow::on_program(program, &self.settings.follow);
+        actions.into_iter().map(|action| (action, self.act(action, Origin::Automation { because: None }))).collect()
+    }
+
+    /// A strip's name: the one typed, or none.
+    pub fn name(&self, strip: Strip) -> Option<&str> {
+        self.settings.names.get(&strip).map(String::as_str)
+    }
+
+    /// The mixer as live values, for buttons and the phone page: `mixer.connected`,
+    /// `mixer.status`, and for each strip `mixer.ch1.muted`, `mixer.ch1.level_db` (a channel's
+    /// level in the main mix, a master's own; `null` at −∞) and `mixer.ch1.name`. A value not read,
+    /// or read on a connection SoftPresenter no longer holds, is `null`.
+    pub fn values(&self) -> Json {
+        let holds = self.holds();
+        let mut mixer = Map::new();
+        mixer.insert("connected".to_owned(), json!(holds));
+        mixer.insert("status".to_owned(), json!(self.status.word()));
+        mixer.insert("automations".to_owned(), json!(self.armed));
+        let strips = (1..=16)
+            .map(Strip::Input)
+            .chain([Strip::Stereo(1), Strip::Usb, Strip::Bluetooth])
+            .chain((1..=4).map(Strip::Fx))
+            .chain(std::iter::once(Strip::Main))
+            .chain((1..=6).map(Strip::Out))
+            .chain((1..=4).map(Strip::MuteGroup))
+            .chain((1..=4).map(Strip::Dca));
+        for strip in strips {
+            let muted = self.state.muted(strip).filter(|_| holds);
+            let fader = match strip {
+                Strip::MuteGroup(_) => None,
+                _ => Some(Fader::of(strip)),
+            };
+            let level = fader.and_then(|fader| self.state.level(fader)).filter(|_| holds);
+            let mut part = Map::new();
+            part.insert("muted".to_owned(), json!(muted));
+            if fader.is_some() {
+                part.insert("level_db".to_owned(), json!(level.filter(|db| db.is_finite())));
+            }
+            part.insert("name".to_owned(), json!(self.name(strip)));
+            mixer.insert(strip.key(), Json::Object(part));
+        }
+        json!({ "mixer": mixer })
+    }
+
+    /// Whether the worker has stopped (for tests).
+    #[cfg(test)]
+    pub fn running(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.thread.as_ref().is_some_and(|thread| !thread.is_finished()))
+    }
+}
+
+/// A value the desk said, for the command line.
+pub fn value_words(value: Value) -> String {
+    match value {
+        Value::Mute(true) => "muted".to_owned(),
+        Value::Mute(false) => "unmuted".to_owned(),
+        Value::Level(db) if db.is_finite() => format!("{db} dB"),
+        Value::Level(_) => "off".to_owned(),
+        Value::Pan(0) => "centre".to_owned(),
+        Value::Pan(at) if at < 0 => format!("{}% left", -i16::from(at)),
+        Value::Pan(at) => format!("{at}% right"),
+    }
+}
