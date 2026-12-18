@@ -1,0 +1,245 @@
+//! `sp atem`: the switcher from the command line, as plain functions the command handler will
+//! call. Its replies are in English, as `sp`'s are, and never hold the stream's address or key
+//! (the state they are made from never has them).
+//!
+//! Connecting, disconnecting and the switches are the operator's: when this is wired in, the
+//! phone page and the assistants must not reach `connect`, `disconnect`, `allow`, `forbid` or
+//! `keyer`.
+
+use super::state::{AtemState, RecordState, StreamState};
+use super::{Atem, FormatMatch, KeyerWanted, Status, Switch};
+use crate::control::Reply;
+
+const USAGE: &str = "atem | atem connect ADDRESS | atem disconnect | atem check | atem allow SWITCH…|all | atem forbid SWITCH…|all | atem keyer [N] fill INPUT key INPUT [straight] | atem cut | atem auto | atem program INPUT | atem preview INPUT | atem dsk [N] on|off|auto | atem dsk [N] tie on|off | atem dsk [N] fill|key INPUT | atem dsk [N] premultiplied on|off | atem usk [N] on|off | atem macro run NAME|NUMBER | atem macro stop | atem label INPUT NAME [short ABCD] | atem stream start|stop | atem record start|stop";
+
+fn status_words(status: Status) -> &'static str {
+    match status {
+        Status::Connecting => "connecting",
+        Status::Reading => "reading its state",
+        Status::Connected => "connected",
+        Status::Refused => "the ATEM has no room for another controller; asking again later",
+    }
+}
+
+fn hours(seconds: u32) -> String {
+    format!("{} h {:02} min", seconds / 3600, seconds % 3600 / 60)
+}
+
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// What the switcher is doing, as lines.
+fn state_lines(atem: &Atem, state: &AtemState) -> Vec<String> {
+    let mut lines = Vec::new();
+    let version = state.version.map_or_else(|| "?".to_owned(), |(major, minor)| format!("{major}.{minor}"));
+    lines.push(format!("Model: {} (protocol {version}).", state.product));
+    lines.push(match super::checks::format_match(state) {
+        FormatMatch::Use { mode, standard } => format!(
+            "Video standard: {} ({}).",
+            mode.name(),
+            match standard {
+                super::checks::Standard::Pinned => "set by hand",
+                super::checks::Standard::Auto => "automatic: the first HDMI source can change it",
+                super::checks::Standard::NotSaid => "the ATEM doesn't say whether it is automatic",
+            }
+        ),
+        FormatMatch::Unknown { standard } => {
+            format!("Video standard: number {standard}, which this version doesn't know.")
+        }
+        FormatMatch::NotKnown => "Video standard: not said.".to_owned(),
+    });
+    for (me, mix) in &state.mix_effects {
+        let name = |input: Option<u16>| input.map_or_else(|| "?".to_owned(), |input| state.input_name(input));
+        lines.push(format!(
+            "Mix effect {}: program {}, preview {}{}.",
+            u16::from(*me) + 1,
+            name(mix.program),
+            name(mix.preview),
+            if mix.in_transition { ", in a transition" } else { "" }
+        ));
+        for (keyer, key) in &mix.keyers {
+            lines.push(format!(
+                "  Upstream keyer {}: fill {}, key {}, {}.",
+                u16::from(*keyer) + 1,
+                state.input_name(key.fill),
+                state.input_name(key.key),
+                if key.on_air { "on air" } else { "off air" }
+            ));
+        }
+    }
+    for (keyer, key) in &state.downstream_keyers {
+        lines.push(format!(
+            "Downstream keyer {}: fill {}, key {}, premultiplied {}, tie {}, rate {} frames, {}.",
+            u16::from(*keyer) + 1,
+            state.input_name(key.fill),
+            state.input_name(key.key),
+            on_off(key.premultiplied),
+            on_off(key.tie),
+            key.rate,
+            if key.on_air { "on air" } else { "off air" }
+        ));
+    }
+    let wanted = atem.wanted();
+    let problems = super::checks::keyer_check(state, &wanted);
+    if problems.is_empty() {
+        lines.push("Keyer check: right for our fill and key.".to_owned());
+    }
+    lines.extend(problems.iter().map(|problem| format!("Keyer check: {}", problem.said(state, wanted.keyer))));
+    let on_air = super::checks::on_air(state, wanted.fill);
+    lines.push(format!("Our graphics: {}.", if on_air.is_on() { "on air" } else { "off air" }));
+    if let Some(streaming) = &state.streaming {
+        lines.push(format!(
+            "Streaming: {}{}.",
+            match streaming.state {
+                StreamState::Idle => "not streaming".to_owned(),
+                StreamState::Connecting => "connecting".to_owned(),
+                StreamState::Streaming => format!("on, {:.1} Mb/s", f64::from(streaming.bitrate) / 1_048_576.0),
+                StreamState::Stopping => "stopping".to_owned(),
+            },
+            streaming
+                .duration
+                .map_or_else(String::new, |at| format!(", {}:{:02}:{:02}", at.hours, at.minutes, at.seconds))
+        ));
+    }
+    if let Some(recording) = &state.recording {
+        lines.push(format!(
+            "Recording: {}{}{}.",
+            match recording.state {
+                RecordState::Idle => "not recording",
+                RecordState::Recording => "on",
+                RecordState::Stopping => "stopping",
+            },
+            recording.seconds_left.map_or_else(String::new, |left| format!(", room for {}", hours(left))),
+            match recording.iso {
+                Some(true) => ", every input recorded too",
+                _ => "",
+            }
+        ));
+    }
+    let running = state.macro_run;
+    if let Some(index) = running.index.filter(|_| running.running) {
+        let name = state.macros.get(&index).map_or_else(String::new, |named| format!(" ({})", named.name));
+        lines.push(format!("Macro {}{name} is running.", u32::from(index) + 1));
+    }
+    lines
+}
+
+fn status(atem: &Atem) -> Reply {
+    let config = atem.config();
+    let allowed: Vec<&str> = config.allowed.on().map(Switch::word).collect();
+    let allowed_line = if allowed.is_empty() {
+        "Allowed to do: nothing (it only reads).".to_owned()
+    } else {
+        format!("Allowed to do: {}.", allowed.join(", "))
+    };
+    let Some(known) = atem.known() else {
+        let text = if config.address.is_empty() { "No ATEM is set up." } else { "The ATEM isn't connected." };
+        return Reply::with(
+            format!("{text}\n{allowed_line}"),
+            serde_json::json!({ "status": "off", "address": config.address, "allowed": allowed }),
+        );
+    };
+    let mut lines = vec![format!("ATEM at {}: {}.", config.address, status_words(known.status))];
+    let connected = known.status == Status::Connected;
+    if connected {
+        lines.extend(state_lines(atem, &known.state));
+    }
+    lines.push(allowed_line);
+    let mut data = serde_json::json!({ "status": known.status, "address": config.address, "allowed": allowed });
+    if connected {
+        let wanted = atem.wanted();
+        data["state"] = serde_json::to_value(&known.state).unwrap_or_default();
+        data["format"] = serde_json::to_value(super::checks::format_match(&known.state)).unwrap_or_default();
+        data["keyer_problems"] =
+            serde_json::to_value(super::checks::keyer_check(&known.state, &wanted)).unwrap_or_default();
+        data["on_air"] = serde_json::to_value(super::checks::on_air(&known.state, wanted.fill)).unwrap_or_default();
+    }
+    Reply::with(lines.join("\n"), data)
+}
+
+/// The format match and the keyer check, and whether our graphics are on air.
+fn check(atem: &Atem) -> Result<Reply, String> {
+    let format = atem.format()?;
+    let problems = atem.keyer_problems()?;
+    let on_air = atem.on_air()?;
+    let state = atem.known().map(|known| known.state).unwrap_or_default();
+    let mut lines = vec![format.said()];
+    lines.extend(format.warning());
+    if problems.is_empty() {
+        lines.push("The keyer is right for our fill and key.".to_owned());
+    }
+    lines.extend(problems.iter().map(|problem| problem.said(&state, atem.config().keyer)));
+    lines.push(format!("Our graphics are {}.", if on_air.is_on() { "on air" } else { "off air" }));
+    let data = serde_json::json!({ "format": format, "keyer_problems": problems, "on_air": on_air });
+    Ok(Reply::with(lines.join("\n"), data))
+}
+
+fn switches(atem: &mut Atem, words: &[String], on: bool) -> Result<Reply, String> {
+    let chosen: Vec<Switch> = match words {
+        [] => return Err(USAGE.to_owned()),
+        [all] if all == "all" => Switch::ALL.to_vec(),
+        words => words
+            .iter()
+            .map(|word| {
+                Switch::from_word(word).ok_or_else(|| {
+                    let every: Vec<&str> = Switch::ALL.into_iter().map(Switch::word).collect();
+                    format!("There is no switch named {word}. The switches: {}.", every.join(", "))
+                })
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    for switch in chosen {
+        atem.allow(switch, on)?;
+    }
+    Ok(status(atem))
+}
+
+/// `atem keyer [N] fill INPUT key INPUT [straight]`: where our fill and key go.
+fn keyer(atem: &mut Atem, words: &[String]) -> Result<Reply, String> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (number, rest) = match words.split_first() {
+        Some((first, rest)) if first.parse::<u8>().is_ok_and(|n| n >= 1) => {
+            (first.parse::<u8>().unwrap_or(1) - 1, rest)
+        }
+        _ => (atem.config().keyer, &words[..]),
+    };
+    let (fill, key, premultiplied) = match rest {
+        ["fill", fill, "key", key] => (fill, key, true),
+        ["fill", fill, "key", key, "straight"] => (fill, key, false),
+        _ => return Err(USAGE.to_owned()),
+    };
+    let input = |word: &str| word.parse::<u16>().map_err(|_| USAGE.to_owned());
+    atem.set_keyer(KeyerWanted { keyer: number, fill: input(fill)?, key: input(key)?, premultiplied })?;
+    Ok(status(atem))
+}
+
+/// Carries out `atem …` (`args[0]` is `atem`).
+pub fn command(atem: &mut Atem, args: &[String]) -> Result<Reply, String> {
+    let word = args.get(1).map(|word| word.to_lowercase());
+    let rest = &args[args.len().min(2)..];
+    match word.as_deref() {
+        None | Some("status") => Ok(status(atem)),
+        Some("connect") => {
+            let [typed] = rest else { return Err("atem connect ADDRESS".to_owned()) };
+            let to = atem.connect(typed)?;
+            Ok(Reply::done(format!("Connecting to the ATEM at {to}; sp atem says how it went.")))
+        }
+        Some("disconnect") => {
+            atem.disconnect()?;
+            Ok(Reply::done("Disconnected from the ATEM."))
+        }
+        Some("check") => check(atem),
+        Some("allow") => switches(atem, rest, true),
+        Some("forbid") => switches(atem, rest, false),
+        Some("keyer") => keyer(atem, rest),
+        Some("help") => Err(USAGE.to_owned()),
+        Some(_) => {
+            let words: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let action = atem.action(&words)?;
+            let said = action.said();
+            atem.act(action)?;
+            Ok(Reply::done(format!("Sent to the ATEM: {said}.")))
+        }
+    }
+}
