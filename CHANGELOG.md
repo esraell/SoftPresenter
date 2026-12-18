@@ -7,6 +7,20 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 Nothing yet.
 
+## 0.9.0-dev.39 — 18 December 2026 (development build)
+
+Opening SoftPresenter on a Mac no longer brings up the Keychain's password window, and on Linux the sound comes back by itself after SoftPresenter is held up.
+
+### Better
+
+- **No Keychain password window when SoftPresenter opens on a Mac.** Sign-ins saved by the unsigned builds before dev.37 trust only those builds, so macOS asked for the Mac's password at every start until someone chose Always Allow. Now SoftPresenter never brings up macOS's question by itself: if macOS won't let it read a sign-in, Notices says so, and the question comes only after you press something, such as Try Again. Once a sign-in can be read, SoftPresenter keeps it in a Keychain item of its own, which later builds read without asking. If you go back to an older build, you may have to pair TimelyChurch again.
+
+### Fixed
+
+- **The first open after an update on macOS 11.** After an update put in at quit, macOS 11 could refuse to open SoftPresenter the first time. The updater now registers the new copy with macOS.
+- **Sound on Linux after a hold-up.** When SoftPresenter was held up for a moment, on a busy computer for example, the sound card could run dry. From then on nothing was heard, and the sound thread took a whole processor core. The sound output is now opened again by itself, and a playing video's sound is back in step with its pictures.
+- **VoxLive's Disconnect on a Mac.** If macOS won't let SoftPresenter remove the key, Disconnect says so and keeps the connection, instead of looking disconnected with the key still saved.
+
 ## 0.9.0-dev.38 — 17 December 2026 (development build)
 
 Copies from GitHub's releases can now update themselves, checking every download before it goes in. A Mac copy offers to move itself into Applications, and on a Mac only NDI's own library is ever opened.

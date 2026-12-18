@@ -4,6 +4,20 @@ Traducido de CHANGELOG.md, versión por versión. Aún no lo ha revisado un habl
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native Spanish speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in Spanish when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.39 — 18 December 2026 (development build)
+
+Al abrir SoftPresenter en un Mac ya no aparece la ventana de contraseña del Llavero, y en Linux el sonido vuelve solo después de que SoftPresenter se detenga un momento.
+
+### Better
+
+- **Sin ventana de contraseña del Llavero al abrir SoftPresenter en un Mac.** Los inicios de sesión guardados por las versiones sin firmar anteriores a dev.37 solo confían en esas versiones, así que macOS pedía la contraseña del Mac en cada arranque hasta que alguien elegía Permitir siempre. Ahora SoftPresenter nunca hace aparecer la pregunta de macOS por su cuenta: si macOS no le deja leer un inicio de sesión, Avisos lo dice, y la pregunta solo llega después de que pulses algo, como Reintentar. En cuanto puede leer un inicio de sesión, SoftPresenter lo guarda en un elemento propio del Llavero, que las versiones posteriores leen sin preguntar. Si vuelves a una versión anterior, puede que tengas que emparejar TimelyChurch de nuevo.
+
+### Fixed
+
+- **La primera apertura después de una actualización en macOS 11.** Tras una actualización instalada al salir, macOS 11 podía negarse a abrir SoftPresenter la primera vez. Ahora el actualizador registra la copia nueva en macOS.
+- **El sonido en Linux después de un parón.** Cuando SoftPresenter se detenía un momento, por ejemplo en un ordenador muy ocupado, la tarjeta de sonido podía quedarse sin datos. Desde entonces no se oía nada y el hilo de sonido ocupaba un núcleo entero del procesador. Ahora la salida de sonido se vuelve a abrir sola, y el sonido de un vídeo en reproducción vuelve a ir a la par con su imagen.
+- **Desconectar de VoxLive en un Mac.** Si macOS no deja que SoftPresenter quite la clave, Desconectar lo dice y mantiene la conexión, en vez de parecer desconectado con la clave todavía guardada.
+
 ## 0.9.0-dev.38 — 17 December 2026 (development build)
 
 Las copias de las versiones publicadas en GitHub ya se actualizan solas y comprueban cada descarga antes de instalarla. Una copia en Mac se ofrece a moverse a Aplicaciones, y en Mac solo se abre la biblioteca auténtica de NDI.

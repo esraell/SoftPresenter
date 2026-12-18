@@ -4,6 +4,20 @@ Aus CHANGELOG.md übersetzt, Version für Version. Noch nicht von einem Muttersp
 
 > Translated from [CHANGELOG.md](../../../../CHANGELOG.md); not yet reviewed by a native German speaker. Every `## ` heading and every `### New`, `### Better` and `### Fixed` stays exactly as CHANGELOG.md writes it. What's new shows a version in German when this file has it, and in English otherwise. See docs/translating.md.
 
+## 0.9.0-dev.39 — 18 December 2026 (development build)
+
+Beim Öffnen von SoftPresenter auf dem Mac erscheint das Passwortfenster des Schlüsselbunds nicht mehr, und unter Linux kommt der Ton von selbst wieder, nachdem SoftPresenter kurz aufgehalten wurde.
+
+### Better
+
+- **Kein Passwortfenster des Schlüsselbunds beim Öffnen auf dem Mac.** Anmeldungen, die die unsignierten Versionen vor dev.37 gespeichert haben, vertrauen nur diesen Versionen. Deshalb fragte macOS bei jedem Start nach dem Passwort des Mac, bis jemand „Immer erlauben“ wählte. Jetzt ruft SoftPresenter die Frage von macOS nie von sich aus auf: Lässt macOS eine Anmeldung nicht lesen, sagt Meldungen das, und die Frage kommt erst, nachdem du etwas drückst, etwa „Erneut versuchen“. Sobald eine Anmeldung lesbar ist, legt SoftPresenter sie in einem eigenen Eintrag im Schlüsselbund ab, den spätere Versionen ohne Nachfrage lesen. Gehst du zu einer älteren Version zurück, musst du TimelyChurch eventuell neu koppeln.
+
+### Fixed
+
+- **Das erste Öffnen nach einem Update unter macOS 11.** Nach einem Update, das beim Beenden installiert wurde, konnte macOS 11 das erste Öffnen von SoftPresenter verweigern. Der Updater meldet die neue Kopie jetzt bei macOS an.
+- **Ton unter Linux nach einem Hänger.** Wurde SoftPresenter kurz aufgehalten, etwa auf einem stark ausgelasteten Computer, konnte die Soundkarte leerlaufen. Danach war nichts mehr zu hören, und der Ton-Thread belegte einen ganzen Prozessorkern. Die Tonausgabe wird jetzt von selbst neu geöffnet, und der Ton eines laufenden Videos ist wieder synchron mit dem Bild.
+- **„Trennen“ bei VoxLive auf dem Mac.** Lässt macOS SoftPresenter den Schlüssel nicht entfernen, sagt „Trennen“ das und behält die Verbindung, statt getrennt auszusehen, während der Schlüssel noch gespeichert ist.
+
 ## 0.9.0-dev.38 — 17 December 2026 (development build)
 
 Kopien aus den Veröffentlichungen auf GitHub aktualisieren sich jetzt selbst und prüfen jeden Download, bevor er installiert wird. Eine Kopie auf dem Mac bietet an, sich in den Ordner „Programme“ zu verschieben, und auf dem Mac wird nur noch die echte Bibliothek von NDI geöffnet.
