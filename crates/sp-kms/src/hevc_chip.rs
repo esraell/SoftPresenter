@@ -27,7 +27,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::chip::{ChipPicture, DECODERS, Layout};
@@ -81,6 +81,16 @@ pub fn hevc_decoder_path() -> Option<(PathBuf, PathBuf)> {
         .collect();
     found.sort();
     found.into_iter().next()
+}
+
+/// Why the decoder is taken to have stopped answering, once it has: one that gives nothing
+/// back for [`ANSWERS_WITHIN`] is left alone until the computer is restarted, as nothing
+/// decodes on it after that (FFmpeg's own use of it waits for ever too).
+static STOPPED: OnceLock<String> = OnceLock::new();
+
+/// Why the computer's HEVC decoder is not used any more, if it stopped answering.
+pub fn hevc_decoder_stopped() -> Option<String> {
+    STOPPED.get().cloned()
 }
 
 fn other(said: String) -> io::Error {
@@ -336,7 +346,13 @@ impl HevcDecoder {
     fn decode(&mut self, picture: &Picture) -> io::Result<()> {
         match &self.pictures {
             None => self.set_up(picture)?,
-            Some(pictures) if pictures.facts != picture.facts => {
+            // (Another sequence of the same pictures, holding no more of them, is decoded
+            // into the same buffers.)
+            Some(Pictures { facts, .. })
+                if (facts.coded, facts.shown, facts.ten_bit)
+                    != (picture.facts.coded, picture.facts.shown, picture.facts.ten_bit)
+                    || picture.facts.holds > facts.holds =>
+            {
                 return Err(other("the video's pictures change their size part way".to_owned()));
             }
             Some(_) => {}
@@ -446,6 +462,11 @@ impl HevcDecoder {
         if self.decoding.is_empty() {
             self.answered = Instant::now();
         } else if self.answered.elapsed() >= ANSWERS_WITHIN {
+            let _ = STOPPED.set(format!(
+                "it gave nothing back for {:.1} s with {} pictures to decode",
+                self.answered.elapsed().as_secs_f64(),
+                self.decoding.len()
+            ));
             return Err(other(format!(
                 "the decoder gave nothing back for {:.1} s with {} pictures to decode",
                 self.answered.elapsed().as_secs_f64(),

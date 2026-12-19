@@ -1,7 +1,8 @@
 //! A run of a video whose pictures a decoder of the computer's own decodes ([`crate::chip`]):
-//! FFmpeg only takes its access units out of the file, as FLV with their times; one thread
-//! reads them, another hands them to the decoder and puts each picture out at its time, as
-//! the pipe's reader does for FFmpeg's own pictures.
+//! FFmpeg only takes its access units out of the file, with their times (H.264 as FLV, HEVC
+//! as an MPEG transport stream, which every FFmpeg writes HEVC into); one thread reads them,
+//! another hands them to the decoder and puts each picture out at its time, as the pipe's
+//! reader does for FFmpeg's own pictures.
 //!
 //! Each picture's time is its own (the file's, through FFmpeg's `-copyts`), not counted: a run
 //! from part way in starts at the key picture before that place (FFmpeg can't start a copy
@@ -18,10 +19,33 @@ use std::time::{Duration, Instant};
 
 use super::{Clock, Decoded, PlaneLayout, Room, Slot, picture_wait, quiet, trace, trace_picture, tracing};
 use crate::Colours;
+use crate::chip::Own;
 use crate::flv::{Flv, Unit};
+use crate::ts::Ts;
 
-/// The decoder's name, as a video's decoder is named (`Direct::hardware`).
+/// The decoders' names, as a video's decoder is named (`Direct::hardware`): a Raspberry
+/// Pi 4's for H.264, and a Raspberry Pi 5's and 4's for HEVC.
 pub(super) const CHIP: &str = "bcm2835-codec";
+pub(super) const CHIP_HEVC: &str = "rpi-hevc-dec";
+
+/// Which of the computer's own decoders a video's decoder is, if it is one.
+pub(super) fn own(hardware: Option<&str>) -> Option<Own> {
+    match hardware {
+        Some(CHIP) => Some(Own::H264),
+        Some(CHIP_HEVC) => Some(Own::Hevc),
+        _ => None,
+    }
+}
+
+impl Own {
+    /// As the log names it.
+    pub(super) fn words(self) -> &'static str {
+        match self {
+            Own::H264 => "H.264",
+            Own::Hevc => "HEVC",
+        }
+    }
+}
 
 /// What FFmpeg adds to every time it gives (in seconds), so none is below zero: FLV has no
 /// times before its start, and a video's first pictures are decoded before zero.
@@ -35,8 +59,17 @@ const UNITS_AHEAD: usize = 16;
 const FIRST_PICTURE_WITHIN: Duration = Duration::from_secs(5);
 
 /// FFmpeg asked for a video's access units from `from` seconds, untouched, with the file's own
-/// times; for `limit` seconds of the file at most.
-pub(super) fn command(ffmpeg: &Path, path: &Path, from: f64, goes_round: bool, limit: Option<f64>) -> Command {
+/// times; for `limit` seconds of the file at most. For `own`'s decoder: H.264 as FLV, HEVC as
+/// a transport stream, whose writer is told to leave the times as they are (it adds 1.4 s of
+/// its own otherwise).
+pub(super) fn command(
+    ffmpeg: &Path,
+    path: &Path,
+    from: f64,
+    goes_round: bool,
+    limit: Option<f64>,
+    own: Own,
+) -> Command {
     let mut command = quiet(ffmpeg);
     command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
     if goes_round {
@@ -49,9 +82,12 @@ pub(super) fn command(ffmpeg: &Path, path: &Path, from: f64, goes_round: bool, l
     command.args(["-ss", &format!("{from:.3}"), "-copyts", "-i"]).arg(path).stdin(Stdio::null());
     command
         .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-c:v", "copy"])
-        .args(["-output_ts_offset", &format!("{OFFSET}"), "-f", "flv", "pipe:1"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .args(["-output_ts_offset", &format!("{OFFSET}")]);
+    match own {
+        Own::H264 => command.args(["-f", "flv"]),
+        Own::Hevc => command.args(["-muxdelay", "0", "-muxpreload", "0", "-mpegts_copyts", "1", "-f", "mpegts"]),
+    };
+    command.arg("pipe:1").stdout(Stdio::piped()).stderr(Stdio::piped());
     command
 }
 
@@ -78,6 +114,8 @@ pub(super) struct ChipRun {
     pub(super) looping: bool,
     pub(super) fps: f64,
     pub(super) colours: Colours,
+    /// Which of the computer's own decoders decodes it.
+    pub(super) own: Own,
     /// The video's decoder from its run before, if that left one; and where this run leaves
     /// its own.
     pub(super) kept: crate::chip::KeptDecoder,
@@ -93,16 +131,21 @@ pub(super) fn spawn(out: ChildStdout, then: Option<ChildStdout>, run: ChipRun, t
     let origin = ((OFFSET + run.start) * 1000.0).round() as i64;
     let (apart, from) = ((1000.0 / run.fps.max(1.0)).round() as i64, (run.from * 1000.0).round() as i64);
     let mut then = then.map(|then| BufReader::with_capacity(1 << 18, then));
+    let own = run.own;
     // The access units, as FFmpeg gives them; ends at FFmpeg's end (or its pipe closed).
     threads.push(std::thread::spawn(move || {
-        let mut flv = Flv::new(out);
+        let mut flv = Units::new(out, own);
         // The latest picture's time so far, and what is added to a unit's time.
         let (mut latest, mut added) = (None::<i64>, 0);
+        let mut starts = Starts::default();
         while !stop.load(Ordering::Relaxed) {
             match flv.next_unit() {
                 Ok(Some(mut unit)) => {
                     unit.millis += added;
                     latest = Some(latest.map_or(unit.millis, |latest| latest.max(unit.millis)));
+                    if own == Own::Hevc {
+                        starts.mark(&mut unit);
+                    }
                     if send.send(Ok(unit)).is_err() {
                         return;
                     }
@@ -111,7 +154,8 @@ pub(super) fn spawn(out: ChildStdout, then: Option<ChildStdout>, run: ChipRun, t
                 Ok(None) if then.is_some() => {
                     let Some(then) = then.take() else { return };
                     added = joined_times(latest, origin, from, apart);
-                    flv = Flv::new(then);
+                    flv = Units::new(then, own);
+                    starts.joins();
                 }
                 Ok(None) => return,
                 Err(e) => {
@@ -123,6 +167,131 @@ pub(super) fn spawn(out: ChildStdout, then: Option<ChildStdout>, run: ChipRun, t
     }));
     let run = Pictures { run };
     threads.push(std::thread::spawn(move || run.go(units)));
+}
+
+/// FFmpeg's access units out of the container each decoder's are asked in ([`command`]).
+enum Units<R> {
+    Flv(Flv<R>),
+    Ts(Ts<R>),
+}
+
+impl<R: std::io::Read> Units<R> {
+    fn new(from: R, own: Own) -> Units<R> {
+        match own {
+            Own::H264 => Units::Flv(Flv::new(from)),
+            Own::Hevc => Units::Ts(Ts::new(from, hevc::is_key)),
+        }
+    }
+
+    fn next_unit(&mut self) -> std::io::Result<Option<Unit>> {
+        match self {
+            Units::Flv(flv) => flv.next_unit(),
+            Units::Ts(ts) => ts.next_unit(),
+        }
+    }
+}
+
+/// Marks the HEVC units a stream starts again at: the first of a second FFmpeg's, and the
+/// first of each pass of one that goes round by itself (`-stream_loop`), which is the same
+/// unit, byte for byte, as its first. Such a unit is given an end of sequence before it, so
+/// the decoder shows what it still held of the pass before and takes the unit as a stream's
+/// start: a stream may start with pictures predicted from ones before it (after a cut, or
+/// part way in), which are not decoded there, and decoded at the join they would be made of
+/// the wrong pictures. (H.264's decoder is the chip's firmware, which reads the stream
+/// itself.) A unit that only happens to equal the first, in a video that stands still, costs
+/// nothing seen: at most the few pictures of that kind after it are not shown, and those
+/// are of the same still picture.
+#[derive(Default)]
+struct Starts {
+    first: Option<Vec<u8>>,
+    joined: bool,
+}
+
+impl Starts {
+    fn joins(&mut self) {
+        (self.first, self.joined) = (None, true);
+    }
+
+    fn mark(&mut self, unit: &mut Unit) {
+        let again = self.first.as_ref().is_some_and(|first| *first == unit.bytes);
+        if self.first.is_none() {
+            self.first = Some(unit.bytes.clone());
+        }
+        if again || std::mem::take(&mut self.joined) {
+            hevc::starts_again(&mut unit.bytes);
+        }
+    }
+}
+
+/// What the units' thread and the feeder read of an HEVC access unit: its NAL units' kinds.
+/// (The decoder reads the rest: `sp_kms`'s.)
+pub(super) mod hevc {
+    /// An end of sequence, after a start code: the NAL unit of kind 36.
+    const SEQUENCE_END: [u8; 6] = [0, 0, 0, 1, 36 << 1, 1];
+    /// The kinds: slices are below 32, those a stream can start at are 16 to 23, a sequence
+    /// parameter set is 33; below 16, the even ones are pictures no other of their layer is
+    /// made from.
+    const FIRST_KEY: u8 = 16;
+    const LAST_KEY: u8 = 23;
+    const AFTER_SLICES: u8 = 32;
+    const SEQUENCE: u8 = 33;
+
+    /// An access unit's NAL units (Annex B, each after a start code of three or four bytes),
+    /// without their start codes.
+    pub(super) fn nals(unit: &[u8]) -> impl Iterator<Item = &[u8]> {
+        const START: [u8; 3] = [0, 0, 1];
+        let after = |bytes: &[u8]| bytes.windows(3).position(|bytes| bytes == START);
+        let mut rest = after(unit).map(|at| &unit[at + 3..]);
+        std::iter::from_fn(move || {
+            loop {
+                let now = rest?;
+                let to = after(now);
+                let nal = &now[..to.unwrap_or(now.len())];
+                rest = to.map(|to| &now[to + 3..]);
+                // (A NAL unit never ends with a zero byte: those before a start code are the
+                // start code's own.)
+                let end = nal.iter().rposition(|byte| *byte != 0).map_or(0, |last| last + 1);
+                if end > 0 {
+                    return Some(&nal[..end]);
+                }
+            }
+        })
+    }
+
+    /// A NAL unit's kind, and its temporal layer.
+    fn kind(nal: &[u8]) -> Option<(u8, u8)> {
+        let [first, second, ..] = nal else { return None };
+        Some(((first >> 1) & 0x3f, (second & 7).saturating_sub(1)))
+    }
+
+    /// Whether a unit holds a picture a stream can start at.
+    pub(super) fn is_key(unit: &[u8]) -> bool {
+        nals(unit).filter_map(kind).any(|(kind, _)| (FIRST_KEY..=LAST_KEY).contains(&kind))
+    }
+
+    /// Whether no other picture is made from an access unit's: every slice of it is of a kind
+    /// that says so of its own temporal layer, and that layer is the stream's highest
+    /// (`top_layer`, from its sequence parameter set), which no other is made from.
+    pub(super) fn is_unused(unit: &[u8], top_layer: Option<u8>) -> bool {
+        let Some(top) = top_layer else { return false };
+        let mut slices = nals(unit).filter_map(kind).filter(|(kind, _)| *kind < AFTER_SLICES).peekable();
+        slices.peek().is_some() && slices.all(|(kind, layer)| kind < FIRST_KEY && kind % 2 == 0 && layer >= top)
+    }
+
+    /// The last sequence parameter set in an access unit.
+    pub(super) fn sequence_of(unit: &[u8]) -> Option<&[u8]> {
+        nals(unit).filter(|nal| kind(nal).is_some_and(|(kind, _)| kind == SEQUENCE)).last()
+    }
+
+    /// The highest temporal layer a sequence parameter set says its stream has.
+    pub(super) fn top_layer(sequence: &[u8]) -> Option<u8> {
+        sequence.get(2).map(|byte| (byte >> 1) & 7)
+    }
+
+    /// Puts an end of sequence before a unit.
+    pub(super) fn starts_again(unit: &mut Vec<u8>) {
+        unit.splice(0..0, SEQUENCE_END);
+    }
 }
 
 /// What is added to the times of a second FFmpeg's units, which start at `origin`, so that
@@ -162,7 +331,7 @@ impl Pictures {
         drop(decoder);
         // The reader stops at its next unit, and FFmpeg once its pipe is closed.
         drop(units);
-        let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, .. } = self.run;
+        let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, own, .. } = self.run;
         if stop.load(Ordering::Relaxed) {
             return;
         }
@@ -171,7 +340,7 @@ impl Pictures {
             End::Stream(shown) => shown,
             End::Refused(why) => {
                 if tracing() {
-                    trace(format!("the computer's own H.264 decoder did not take the video: {why}"));
+                    trace(format!("the computer's own {} decoder did not take the video: {why}", own.words()));
                 }
                 refused.store(true, Ordering::Relaxed);
                 hardware_failed.store(true, Ordering::Relaxed);
@@ -183,7 +352,7 @@ impl Pictures {
                 // as for a graphics chip's decoder that fails to start. It says what's wrong
                 // with the file, if anything is.
                 if tracing() {
-                    trace(format!("the computer's own H.264 decoder stopped after {shown} pictures: {why}"));
+                    trace(format!("the computer's own {} decoder stopped after {shown} pictures: {why}", own.words()));
                 }
                 hardware_failed.store(true, Ordering::Relaxed);
                 return;
@@ -235,9 +404,9 @@ impl Pictures {
         });
         let opened = match again {
             Some(decoder) => decoder,
-            None => match crate::chip::decoders().map(|decoders| decoders.open()) {
+            None => match crate::chip::decoders(run.own).map(|decoders| decoders.open()) {
                 Some(Ok(decoder)) => decoder,
-                Some(Err(e)) if e.kind() == std::io::ErrorKind::ResourceBusy => return End::Refused(e.to_string()),
+                Some(Err(e)) if no_place(&e) => return End::Refused(e.to_string()),
                 Some(Err(e)) => return End::Failed(0, format!("it could not be opened ({e})")),
                 None => return End::Failed(0, "there is none".to_owned()),
             },
@@ -259,7 +428,7 @@ impl Pictures {
         changed: &mut bool,
     ) -> End {
         let run = &self.run;
-        let mut feeder = Feeder::default();
+        let mut feeder = Feeder::new(run.own);
         let half = 0.5 / run.fps.max(1.0);
         let mut shown: u64 = 0;
         let mut decoded = false;
@@ -270,7 +439,7 @@ impl Pictures {
                 return End::Stopped;
             }
             if let Err(why) = feeder.feed(decoder.as_mut(), units) {
-                return End::Failed(shown, why);
+                return feeder.failed(shown, why);
             }
             if tracing() {
                 second.say(decoder.as_ref(), &feeder);
@@ -283,7 +452,7 @@ impl Pictures {
                 // they are not made again in place.
                 Ok(None) if decoder.ended() && feeder.changes => {
                     *changed = true;
-                    *decoder = match crate::chip::decoders().map(|decoders| decoders.open()) {
+                    *decoder = match crate::chip::decoders(run.own).map(|decoders| decoders.open()) {
                         Some(Ok(decoder)) => decoder,
                         Some(Err(e)) => return End::Failed(shown, format!("it could not be opened again ({e})")),
                         None => return End::Failed(shown, "there is none".to_owned()),
@@ -346,7 +515,7 @@ impl Pictures {
                 };
                 // The decoder is kept fed while the picture waits for its time.
                 if let Err(why) = feeder.feed(decoder.as_mut(), units) {
-                    return End::Failed(shown, why);
+                    return feeder.failed(shown, why);
                 }
                 std::thread::sleep(Duration::from_secs_f64(rest));
                 second.for_time += Duration::from_secs_f64(rest);
@@ -370,12 +539,19 @@ impl Pictures {
             }
             run.pace.decoded();
             let (width, height, chroma_at) = (picture.width, picture.height, picture.chroma_at);
-            let len = chroma_at + crate::Planes::bytes(width, height) - width as usize * height as usize;
+            // (A packed picture's room is the display's to read, whole.)
+            let (len, layout) = match picture.packed {
+                true => (usize::MAX, PlaneLayout::Packed),
+                false => {
+                    let len = chroma_at + crate::Planes::bytes(width, height) - width as usize * height as usize;
+                    (len, PlaneLayout::Nv12At(chroma_at))
+                }
+            };
             let out = Decoded {
                 width,
                 height,
                 bytes: Room::decoded(picture.room, len),
-                planes: Some((PlaneLayout::Nv12At(chroma_at), run.colours)),
+                planes: Some((layout, run.colours)),
                 at: run.from + due,
                 due: due_at,
             };
@@ -433,9 +609,20 @@ impl Second {
     }
 }
 
+/// Whether an error says the decoder has no place for one more video: it decodes as many as
+/// it can, or there is no memory for another's pictures. Nothing is wrong with it or with
+/// the video.
+fn no_place(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::ResourceBusy | std::io::ErrorKind::OutOfMemory)
+}
+
 /// Hands the decoder the access units read so far, as far as it takes them.
-#[derive(Default)]
 struct Feeder {
+    own: Own,
+    /// The decoder had no place for the video's pictures ([`no_place`]).
+    refused: bool,
+    /// An HEVC stream's highest temporal layer, as its sequence parameter set says.
+    top_layer: Option<u8>,
     /// A unit it had no room for.
     pending: Option<Unit>,
     finished: bool,
@@ -619,6 +806,25 @@ fn with_one_sequence(unit: Vec<u8>, sequence: &[u8]) -> Vec<u8> {
 }
 
 impl Feeder {
+    fn new(own: Own) -> Feeder {
+        Feeder {
+            own,
+            refused: false,
+            top_layer: None,
+            pending: None,
+            finished: false,
+            first_fed: None,
+            sequence: None,
+            changes: false,
+            keeps_up: KeepsUp::default(),
+        }
+    }
+
+    /// How the run ends after `feed` failed, saying `why`.
+    fn failed(&self, shown: u64, why: String) -> End {
+        if self.refused { End::Refused(why) } else { End::Failed(shown, why) }
+    }
+
     /// Another decoder takes the stream from the unit that waits.
     fn goes_on(&mut self) {
         self.changes = false;
@@ -651,9 +857,16 @@ impl Feeder {
                 },
             };
             let mut unit = unit;
-            if let Some(sequence) = sequence_of(&unit.bytes).map(<[u8]>::to_vec) {
+            let sequence = match self.own {
+                Own::H264 => sequence_of(&unit.bytes),
+                Own::Hevc => hevc::sequence_of(&unit.bytes),
+            };
+            if let Some(sequence) = sequence.map(<[u8]>::to_vec) {
                 let changes = self.sequence.as_ref().is_some_and(|before| *before != sequence);
-                unit.bytes = with_one_sequence(unit.bytes, &sequence);
+                match self.own {
+                    Own::H264 => unit.bytes = with_one_sequence(unit.bytes, &sequence),
+                    Own::Hevc => self.top_layer = hevc::top_layer(&sequence),
+                }
                 self.sequence = Some(sequence);
                 if changes {
                     // The pictures change here (most often their size; a set that differs in
@@ -670,8 +883,18 @@ impl Feeder {
                 }
             }
             // (Asked once of each unit, as it comes: not again of one that waited for room.)
-            if fresh && self.keeps_up.leaves_out(unit.key, is_unused(&unit.bytes), unit.millis) {
+            let unused = match self.own {
+                Own::H264 => is_unused(&unit.bytes),
+                Own::Hevc => hevc::is_unused(&unit.bytes, self.top_layer),
+            };
+            let jumping = self.keeps_up.jumps;
+            if fresh && self.keeps_up.leaves_out(unit.key, unused, unit.millis) {
                 continue;
+            }
+            // The key picture a jump ends at is where the HEVC stream starts again: the
+            // pictures after it that are predicted from ones left out are not decoded.
+            if fresh && jumping && unit.key && self.own == Own::Hevc {
+                hevc::starts_again(&mut unit.bytes);
             }
             match decoder.feed(&unit.bytes, unit.millis * 1000) {
                 Ok(true) => {
@@ -681,7 +904,10 @@ impl Feeder {
                     self.pending = Some(unit);
                     return Ok(());
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => {
+                    self.refused = no_place(&e);
+                    return Err(e.to_string());
+                }
             }
         }
     }
@@ -694,7 +920,7 @@ mod tests {
     #[test]
     fn the_access_units_are_asked_for_with_the_files_own_times_and_an_input_limit() {
         let args = |from: f64, goes_round: bool, limit: Option<f64>| {
-            command(Path::new("ffmpeg"), Path::new("clip.mp4"), from, goes_round, limit)
+            command(Path::new("ffmpeg"), Path::new("clip.mp4"), from, goes_round, limit, Own::H264)
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
@@ -711,6 +937,103 @@ mod tests {
         let input = at(&limited, "-i").expect("an input");
         assert!(at(&limited, "-t").is_some_and(|t| t < input), "the limit reads less of the file: {limited:?}");
         assert!(at(&limited, "-stream_loop").is_some_and(|looped| looped < input));
+        // HEVC as a transport stream, its times left as they are.
+        let hevc = command(Path::new("ffmpeg"), Path::new("clip.mp4"), 5.0, false, None, Own::Hevc)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            hevc.windows(2).any(|pair| pair == ["-f", "mpegts"]) && hevc.last().is_some_and(|last| last == "pipe:1")
+        );
+        assert!(hevc.windows(2).any(|pair| pair == ["-mpegts_copyts", "1"]));
+        assert!(hevc.windows(2).any(|pair| pair == ["-muxdelay", "0"]));
+        assert!(hevc.windows(2).any(|pair| pair == ["-output_ts_offset", "10"]));
+        assert_eq!(plain.last().map(String::as_str), Some("pipe:1"));
+    }
+
+    /// An HEVC NAL unit of a kind in a temporal layer, after a start code of `zeros` zero
+    /// bytes and a one.
+    fn hevc_nal(zeros: usize, kind: u8, layer: u8, body: &[u8]) -> Vec<u8> {
+        let mut nal = vec![0; zeros];
+        nal.extend_from_slice(&[1, kind << 1, layer + 1]);
+        nal.extend_from_slice(body);
+        nal
+    }
+
+    #[test]
+    fn an_hevc_units_kinds_are_read_after_start_codes_of_either_length() {
+        // A sequence parameter set of three temporal layers, then a key picture's slice.
+        let mut key = hevc_nal(3, 33, 0, &[0x04, 9]);
+        key.extend(hevc_nal(3, 34, 0, &[7]));
+        key.extend(hevc_nal(2, 19, 0, &[0xaf, 0x80]));
+        let nals: Vec<&[u8]> = hevc::nals(&key).collect();
+        assert_eq!(nals, [&[66, 1, 4, 9][..], &[68, 1, 7], &[38, 1, 0xaf, 0x80]]);
+        assert!(hevc::is_key(&key));
+        assert_eq!(hevc::sequence_of(&key), Some(&[66, 1, 4, 9][..]));
+        assert_eq!(hevc::sequence_of(&key).and_then(hevc::top_layer), Some(2));
+        assert!(!hevc::is_unused(&key, Some(0)));
+        // A picture no other of its layer is made from is unused only in the top layer, and
+        // only once the stream has said which that is.
+        let low = hevc_nal(2, 0, 0, &[0x80]);
+        let top = hevc_nal(2, 0, 2, &[0x80]);
+        assert!(!hevc::is_key(&low));
+        assert!(hevc::is_unused(&low, Some(0)) && !hevc::is_unused(&low, Some(2)) && !hevc::is_unused(&low, None));
+        assert!(hevc::is_unused(&top, Some(2)));
+        // One others are made from; and one of two slices, one of each kind.
+        assert!(!hevc::is_unused(&hevc_nal(2, 1, 0, &[0x80]), Some(0)));
+        let mut mixed = low.clone();
+        mixed.extend(hevc_nal(2, 1, 0, &[0x80]));
+        assert!(!hevc::is_unused(&mixed, Some(0)));
+        // Nothing, bytes that hold no NAL unit, and a start code at the very end.
+        assert_eq!(
+            hevc::nals(&[]).count() + hevc::nals(&[0, 0, 0, 0, 5]).count() + hevc::nals(&[9, 0, 0, 1]).count(),
+            0
+        );
+        assert!(!hevc::is_unused(&[], Some(0)) && !hevc::is_key(&[0, 0, 1, 38]));
+    }
+
+    #[test]
+    fn an_hevc_stream_that_starts_again_is_told_so_with_an_end_of_sequence() {
+        let unit = |bytes: Vec<u8>| Unit { bytes, millis: 0, key: true };
+        let first = hevc_nal(3, 21, 0, &[1, 2, 3]);
+        let other = hevc_nal(3, 1, 0, &[4, 5]);
+        let ended = |bytes: &[u8]| [&[0, 0, 0, 1, 72, 1][..], bytes].concat();
+        let mut starts = Starts::default();
+        let marked = |starts: &mut Starts, bytes: &[u8]| {
+            let mut unit = unit(bytes.to_vec());
+            starts.mark(&mut unit);
+            unit.bytes
+        };
+        // The first as it is; the same unit again is the next pass's first.
+        assert_eq!(marked(&mut starts, &first), first);
+        assert_eq!(marked(&mut starts, &other), other);
+        assert_eq!(marked(&mut starts, &first), ended(&first));
+        assert_eq!(marked(&mut starts, &other), other);
+        // A second FFmpeg's first unit, whatever it is; then its own passes.
+        starts.joins();
+        assert_eq!(marked(&mut starts, &other), ended(&other));
+        assert_eq!(marked(&mut starts, &first), first);
+        assert_eq!(marked(&mut starts, &other), ended(&other));
+        // The end of sequence reads as a NAL unit of its kind.
+        assert_eq!(hevc::nals(&ended(&first)).next(), Some(&[72, 1][..]));
+    }
+
+    #[test]
+    fn the_hevc_feeder_starts_the_stream_again_at_the_key_picture_a_jump_ends_at() {
+        let (send, units) = sync_channel(8);
+        let key = hevc_nal(3, 19, 0, &[0x80]);
+        let between = hevc_nal(3, 1, 0, &[0x80]);
+        for (bytes, key, millis) in [(&key, true, 0), (&between, false, 33), (&between, false, 66), (&key, true, 100)] {
+            send.send(Ok(Unit { bytes: bytes.clone(), millis, key })).unwrap();
+        }
+        let mut feeder = Feeder::new(Own::Hevc);
+        // Two seconds behind: everything is left out up to the next key picture.
+        feeder.keeps_up.late = JUMPS_BEHIND_ANYWAY;
+        let mut decoder = Noting::default();
+        feeder.feed(&mut decoder, &units).unwrap();
+        let mut again = key.clone();
+        hevc::starts_again(&mut again);
+        assert_eq!(decoder.fed, [key, again]);
     }
 
     /// A decoder that notes what it is fed and ends when told to.
@@ -881,7 +1204,7 @@ mod tests {
         for unit in stream {
             send.send(Ok(unit)).unwrap();
         }
-        let mut feeder = Feeder::default();
+        let mut feeder = Feeder::new(Own::H264);
         let mut first = Noting::default();
         feeder.feed(&mut first, &units).unwrap();
         assert_eq!(first.fed.len(), 3, "the same set again changes nothing");

@@ -47,7 +47,7 @@ mod columns;
 pub use chip::{ChipDecoder, ChipPicture, Layout, chip_decoder_answers, chip_decoder_path, chip_decoder_state};
 pub use columns::Columns;
 #[cfg(target_os = "linux")]
-pub use hevc_chip::{HevcDecoder, hevc_decoder_path};
+pub use hevc_chip::{HevcDecoder, hevc_decoder_path, hevc_decoder_stopped};
 #[cfg(target_os = "linux")]
 pub use linux::{
     Card, Display, Encoding, PairFacts, Pixels, Reached, Room, Screen, Video, VideoBuffer, VideoTap, Watch,

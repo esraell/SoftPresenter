@@ -81,6 +81,29 @@ impl Columns {
         true
     }
 
+    /// One pixel of the picture of `size` in `bytes`: its brightness and its colour pair,
+    /// eight bits a value (of ten, the top eight). For whoever needs a few of a picture's
+    /// pixels (a small still), without the whole picture made plain. `None` outside the
+    /// picture, or when `bytes` does not hold it.
+    pub fn pixel(self, bytes: &[u8], size: (u32, u32), x: u32, y: u32) -> Option<[u8; 3]> {
+        if x >= size.0 || y >= size.1 || !self.holds(size, bytes.len()) {
+            return None;
+        }
+        let values = self.values();
+        let read = |x: usize, line: usize| -> Option<u8> {
+            let from = (x / values) * ACROSS * self.height as usize + line * ACROSS;
+            let within = x % values;
+            if self.ten_bit {
+                let word = bytes.get(from + within / 3 * 4..)?.first_chunk::<4>()?;
+                Some((u32::from_le_bytes(*word) >> (10 * (within % 3) + 2)) as u8)
+            } else {
+                bytes.get(from + within).copied()
+            }
+        };
+        let (pair, line) = (x as usize / 2 * 2, (self.chroma_line + y / 2) as usize);
+        Some([read(x as usize, y as usize)?, read(pair, line)?, read(pair + 1, line)?])
+    }
+
     /// The same for a picture of ten bits a value, each value whole, in sixteen bits. False
     /// for a picture of eight bits, or one `bytes` does not hold.
     pub fn unpack_wide(self, bytes: &[u8], size: (u32, u32), into: &mut Vec<u16>) -> bool {

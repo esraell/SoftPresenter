@@ -857,27 +857,31 @@ impl Output {
         }
         // (The video's newest picture, whether or not it was taken before.)
         frames.lend_again();
+        // (A picture packed the decoder's way is made plain first: this reads its pixels.)
+        let mut plain = Vec::new();
         let left = frames.next_with(|lending| {
-            let sp_video::Lending::Planes(planes) = lending else { return Vec::new() };
-            let video = (planes.width, planes.height);
-            let picture = Nv12 {
-                luma: planes.luma,
-                chroma: planes.chroma,
-                size: video,
-                chroma_row: planes.chroma_row(),
-                colours: planes.colours,
-            };
-            let whole = |(id, size, fit, slide): (Uuid, (u32, u32), sp_kms::plan::Fit, sp_render::Pixels)| {
-                let (w, h) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
-                let placed = sp_kms::plan::place(video, fit, slide_area(size))?;
-                let pixels = sp_render::Pixels::filled(w, h, |into| {
-                    compose_whole(&picture, placed, slide.bytes(), size, into);
-                });
-                Some(LeftWhole { id, size, pixels, on_plane: false })
-            };
-            screens.into_iter().filter_map(whole).collect()
+            lending.read(&mut plain, |lending| {
+                let sp_video::Lending::Planes(planes) = lending else { return Vec::new() };
+                let video = (planes.width, planes.height);
+                let picture = Nv12 {
+                    luma: planes.luma,
+                    chroma: planes.chroma,
+                    size: video,
+                    chroma_row: planes.chroma_row(),
+                    colours: planes.colours,
+                };
+                let whole = |(id, size, fit, slide): (Uuid, (u32, u32), sp_kms::plan::Fit, sp_render::Pixels)| {
+                    let (w, h) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
+                    let placed = sp_kms::plan::place(video, fit, slide_area(size))?;
+                    let pixels = sp_render::Pixels::filled(w, h, |into| {
+                        compose_whole(&picture, placed, slide.bytes(), size, into);
+                    });
+                    Some(LeftWhole { id, size, pixels, on_plane: false })
+                };
+                screens.into_iter().filter_map(whole).collect()
+            })
         });
-        let left = left.unwrap_or_default();
+        let left = left.flatten().unwrap_or_default();
         self.held.since(Part::VideoCopy, For::Nothing, keeping);
         if !left.is_empty() {
             crate::applog::event("output", &left_kept_words(left.len(), keeping.elapsed()));
@@ -1741,24 +1745,33 @@ impl VideoRoom {
         texture: Option<&sp_render::MovingPicture>,
         small: Option<(u32, u32)>,
     ) -> Option<sp_render::Picture> {
-        let sp_video::Lending::Planes(planes) = lending else {
-            (self.room, self.stale) = (None, false);
-            self.hold(None);
-            return None;
-        };
         // (In two planes or in three: a picture is read into a room only in a layout the display
-        // shows, `sp_video::Lender::takes_three_planes`.)
-        self.room = planes.room.map(|room| (room, (planes.width, planes.height), planes.colours));
+        // shows, `sp_video::Lender::takes_three_planes`. Or packed a decoder's own way, which
+        // the display shows too.)
+        let (room, video, colours) = match lending {
+            sp_video::Lending::Planes(planes) => (planes.room, (planes.width, planes.height), planes.colours),
+            sp_video::Lending::Packed(packed) => (Some(packed.room), (packed.width, packed.height), packed.colours),
+            sp_video::Lending::Rows(_) => {
+                (self.room, self.stale) = (None, false);
+                self.hold(None);
+                return None;
+            }
+        };
+        self.room = room.map(|room| (room, video, colours));
         self.hold(self.room.map(|(room, ..)| room));
         self.stale = false;
         self.room?;
         if let Some(size) = small.filter(|_| self.small_at.is_none_or(|at| at.elapsed() >= STILL_EVERY)) {
             self.small.resize(size.0 as usize * size.1 as usize * 4, 0);
-            sample_small(planes, size, &mut self.small);
+            match lending {
+                sp_video::Lending::Planes(planes) => sample_small(planes, size, &mut self.small),
+                sp_video::Lending::Packed(packed) => sample_small_packed(packed, size, &mut self.small),
+                sp_video::Lending::Rows(_) => {}
+            }
             (self.small_size, self.small_at, self.small_new) = (size, Some(Instant::now()), true);
         }
         let kept = texture
-            .filter(|kept| stays && kept.fits(planes.width, planes.height, sp_render::PixelOrder::Rgba))
+            .filter(|kept| stays && kept.fits(video.0, video.1, sp_render::PixelOrder::Rgba))
             .map(sp_render::MovingPicture::picture)?;
         self.stale = true;
         Some(kept)
@@ -1795,6 +1808,15 @@ impl VideoRoom {
         video_texture: &mut Option<sp_render::MovingPicture>,
         making: &mut Duration,
     ) -> Option<sp_render::Picture> {
+        // A picture packed a decoder's own way is made plain first, whoever paints.
+        if let sp_video::Lending::Packed(packed) = &lending {
+            let mut plain = std::mem::take(&mut self.plain);
+            let shown = packed.planes(&mut plain, |planes| {
+                into_texture(sp_video::Lending::Planes(planes), painter, device, queue, video_texture, making)
+            });
+            self.plain = plain;
+            return shown.flatten();
+        }
         if let sp_video::Lending::Planes(planes) = &lending
             && planes.room.is_some()
             && painter.paints_on_processor()
@@ -1857,6 +1879,27 @@ fn sample_small(planes: &sp_video::Planes<'_>, size: (u32, u32), into: &mut [u8]
             let (cb, cr) =
                 if separate { (chroma[x / 2], second[x / 2]) } else { (chroma[x / 2 * 2], chroma[x / 2 * 2 + 1]) };
             let [red, green, blue] = whole.rgb(luma[x], whole.of_colour(cb, cr));
+            *pixel = [red, green, blue, 255];
+        }
+    }
+}
+
+/// [`sample_small`] for a picture packed a decoder's own way, read a pixel at a time where it
+/// lies (made plain whole, a 2160p picture is 12 MB copied for a still of a few thousand
+/// pixels).
+fn sample_small_packed(packed: &sp_video::Packed<'_>, size: (u32, u32), into: &mut [u8]) {
+    let (w, h) = (packed.width as usize, packed.height as usize);
+    let (small_w, small_h) = (size.0 as usize, size.1 as usize);
+    if small_w == 0 || small_h == 0 {
+        return;
+    }
+    let whole = super::yuv_colours(packed.colours).whole();
+    for (row, pixels) in into.chunks_exact_mut(small_w * 4).take(small_h).enumerate() {
+        let y = (row * 2 + 1) * h / (small_h * 2);
+        for (column, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = (column * 2 + 1) * w / (small_w * 2);
+            let Some([luma, cb, cr]) = packed.pixel(x as u32, y as u32) else { continue };
+            let [red, green, blue] = whole.rgb(luma, whole.of_colour(cb, cr));
             *pixel = [red, green, blue, 255];
         }
     }

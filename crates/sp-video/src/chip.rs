@@ -1,10 +1,11 @@
 //! A video decoder of the computer's own that decodes straight into memory a display shows: a
-//! Raspberry Pi 4's H.264 decoder, on a Room box's planes. Whoever drives the display provides
-//! it ([`decode_on_chip_with`]); FFmpeg then only takes the video's access units out of its
+//! Raspberry Pi 4's H.264 decoder, or a Raspberry Pi 5's and 4's HEVC decoder, on a Room
+//! box's planes. Whoever drives the display provides them ([`decode_on_chip_with`],
+//! [`decode_hevc_on_chip_with`]); FFmpeg then only takes the video's access units out of its
 //! file (`-c:v copy`), and each picture comes back in memory a display plane shows as it is,
 //! with nothing copied. Played that way only where a display shows the video's pictures from
-//! its own memory (`lend_planes_from`), for H.264 the decoder takes; anything else is decoded
-//! by FFmpeg as before, and so is a video the decoder fails on before its first picture.
+//! its own memory (`lend_planes_from`), for the videos the decoder takes; anything else is
+//! decoded by FFmpeg as before, and so is a video the decoder fails on.
 
 use std::io;
 use std::sync::{Arc, OnceLock};
@@ -22,11 +23,22 @@ pub struct ChipPicture {
     pub width: u32,
     pub height: u32,
     pub chroma_at: usize,
+    /// The room's bytes are the picture packed the decoder's own way, which only the display
+    /// reads (the Raspberry Pi's HEVC decoder's columns): `chroma_at` says nothing, and
+    /// whoever needs the pixels asks the room for them ([`LentRoom::unpack`]).
+    pub packed: bool,
+}
+
+/// Which of the computer's own decoders: each takes one way of coding pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Own {
+    H264,
+    Hevc,
 }
 
 /// One stream's decoder: access units in, pictures out in the order they are shown.
 pub trait ChipDecoder: Send {
-    /// Hands it one access unit (H.264, Annex B) with a time its picture comes back with.
+    /// Hands it one access unit (Annex B) with a time its picture comes back with.
     /// False when it has no room for one now.
     fn feed(&mut self, unit: &[u8], micros: i64) -> io::Result<bool>;
     /// The stream has ended: the pictures it holds come out, then [`ChipDecoder::ended`].
@@ -57,9 +69,10 @@ pub(crate) type KeptDecoder = Arc<std::sync::Mutex<Option<Box<dyn ChipDecoder>>>
 
 /// Opens decoders.
 pub trait ChipDecoders: Send + Sync {
-    /// A decoder for an H.264 stream (of a size the decoder takes: see `chip_decoder`). An
-    /// error of the kind `ResourceBusy` when it decodes as many videos as it can already:
-    /// nothing is wrong with it or with the video.
+    /// A decoder for a stream (of a size the decoder takes: see `chip_decoder` and
+    /// `hevc_chip_decoder`). An error of the kind `ResourceBusy` when it decodes as many
+    /// videos as it can already, or `OutOfMemory` when there is no memory for one more's
+    /// pictures: nothing is wrong with it or with the video.
     fn open(&self) -> io::Result<Box<dyn ChipDecoder>>;
     /// Why the computer's decoder is taken to have stopped answering, once it is (one gave
     /// nothing back for a second, or its opening or closing has lasted that long): from then
@@ -71,6 +84,7 @@ pub trait ChipDecoders: Send + Sync {
 }
 
 static CHIP: OnceLock<Arc<dyn ChipDecoders>> = OnceLock::new();
+static CHIP_HEVC: OnceLock<Arc<dyn ChipDecoders>> = OnceLock::new();
 
 /// From now on, H.264 videos whose pictures are read into lent rooms are decoded by `decoders`
 /// where they can be. Set once for the process.
@@ -78,12 +92,22 @@ pub fn decode_on_chip_with(decoders: Arc<dyn ChipDecoders>) {
     let _ = CHIP.set(decoders);
 }
 
-/// The decoders, once set.
-pub(crate) fn decoders() -> Option<&'static Arc<dyn ChipDecoders>> {
-    CHIP.get()
+/// From now on, HEVC videos whose pictures a display shows from its own memory are decoded
+/// by `decoders` where they can be. Set once for the process.
+pub fn decode_hevc_on_chip_with(decoders: Arc<dyn ChipDecoders>) {
+    let _ = CHIP_HEVC.set(decoders);
 }
 
-/// Why the decoders have stopped answering, if they are set and have ([`ChipDecoders::stopped`]).
-pub(crate) fn stopped() -> Option<String> {
-    CHIP.get().and_then(|decoders| decoders.stopped())
+/// The decoders of a kind, once set.
+pub(crate) fn decoders(own: Own) -> Option<&'static Arc<dyn ChipDecoders>> {
+    match own {
+        Own::H264 => CHIP.get(),
+        Own::Hevc => CHIP_HEVC.get(),
+    }
+}
+
+/// Why the decoders of a kind have stopped answering, if they are set and have
+/// ([`ChipDecoders::stopped`]).
+pub(crate) fn stopped(own: Own) -> Option<String> {
+    decoders(own).and_then(|decoders| decoders.stopped())
 }

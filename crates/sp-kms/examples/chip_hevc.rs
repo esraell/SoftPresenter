@@ -129,12 +129,8 @@ mod linux {
         units.truncate(most);
         let card = Card::open_beside()?;
         let mut decoder = HevcDecoder::open(&card)?;
-        let mut writer = Writer {
-            out: (!quiet).then(|| io::stdout().lock()),
-            plain: Vec::new(),
-            wide: Vec::new(),
-            count: 0,
-        };
+        let mut writer =
+            Writer { out: (!quiet).then(|| io::stdout().lock()), plain: Vec::new(), wide: Vec::new(), count: 0 };
         // (Two pictures are kept after they are written, as a player keeps the one shown and
         // the one before: their buffers must not be written meanwhile.)
         let mut kept: VecDeque<ChipPicture> = VecDeque::new();

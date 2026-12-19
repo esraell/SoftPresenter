@@ -61,6 +61,10 @@ pub(crate) struct Facts {
     pub(crate) holds: usize,
 }
 
+/// The most slices a picture is handed over in: the most the standard's highest level allows
+/// (600 slice segments, at level 6 and above).
+pub(crate) const MOST_SLICES: usize = 600;
+
 /// One stream's pictures, as its access units come.
 pub(crate) struct Stream {
     sequences: Vec<Option<Arc<Sequence>>>,
@@ -142,6 +146,10 @@ impl Stream {
         }
         let picture = if slices.is_empty() { None } else { self.picture(&slices, out)? };
         if ends {
+            // The sequence is over: its pictures whose turn had not come are all shown, and
+            // the next picture starts another.
+            while self.bump(out) {}
+            self.held.clear();
             self.starts = true;
         }
         Ok(picture)
@@ -168,6 +176,9 @@ impl Stream {
         let starts = irap && (idr || kind <= nal::BLA_N_LP || self.starts);
         if nal::is_rasl(kind) && self.drops_leading {
             return Ok(None);
+        }
+        if slices.len() > MOST_SLICES {
+            return Err(format!("a picture of {} slices, over {MOST_SLICES}", slices.len()));
         }
         let mut headers: Vec<Slice> = Vec::with_capacity(slices.len());
         for (at, unit) in slices.iter().enumerate() {
@@ -474,6 +485,81 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What the kernel is handed for a picture stays within its structures and the picture's
+    /// own bytes, whatever the stream says.
+    fn within_bounds(picture: &Picture) {
+        assert_eq!((picture.sequence.len(), picture.picture_set.len(), picture.decode.len()), (40, 64, 328));
+        assert!(picture.scaling.as_ref().is_none_or(|scaling| scaling.len() == 1000));
+        assert!(picture.slices.len().is_multiple_of(280) && picture.slices.len() <= 280 * MOST_SLICES);
+        assert!(!picture.slices.is_empty());
+        for slice in picture.slices.chunks(280) {
+            let (end_bits, data_at) = (u32_at(slice, 0) as usize, u32_at(slice, 4) as usize);
+            assert!(end_bits <= picture.data.len() * 8, "a slice ends past the picture's bytes");
+            assert!(data_at * 8 < end_bits, "a slice's data starts past its end");
+        }
+        // How many pictures are kept, and how many of them each kind of reference names.
+        assert!(picture.decode[8..12].iter().all(|count| *count <= 16));
+        assert!(picture.decode[12..60].iter().all(|place| *place < 16));
+        let (coded, shown) = (picture.facts.coded, picture.facts.shown);
+        assert!(coded.0 <= 8192 && coded.1 <= 8192 && shown.0 <= coded.0 && shown.1 <= coded.1);
+        assert!((1..=17).contains(&picture.facts.holds));
+    }
+
+    #[test]
+    fn a_stream_with_bits_turned_or_cut_short_is_refused_or_stays_within_bounds() {
+        // Decoded I0 P4 B2 b1 P8, with the parameter sets before the first.
+        let mut units = vec![parameter_sets()];
+        units[0].extend(unit_of(nal::IDR_W_RADL, SLICE_I, 0, |_| ()));
+        units.push(unit_of(1, SLICE_P, 4, set_of(&[4], &[])));
+        units.push(unit_of(1, SLICE_B, 2, set_of(&[2], &[2])));
+        units.push(unit_of(0, SLICE_B, 1, set_of(&[1], &[1, 3])));
+        units.push(unit_of(1, SLICE_P, 8, set_of(&[4, 6], &[])));
+        // (A generator of its own, so that every run turns the same bits.)
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut decoded, mut refused) = (0, 0);
+        for round in 0..6000 {
+            let mut stream = Stream::new();
+            let mut out = Vec::new();
+            for unit in &units {
+                let mut unit = unit.clone();
+                match round % 3 {
+                    // One to four bits turned, anywhere.
+                    0 => {
+                        for _ in 0..=next() % 4 {
+                            let at = (next() % (unit.len() as u64 * 8)) as usize;
+                            unit[at / 8] ^= 1 << (at % 8);
+                        }
+                    }
+                    // Cut short.
+                    1 => unit.truncate((next() % (unit.len() as u64 + 1)) as usize),
+                    // A run of bytes made anything.
+                    _ => {
+                        let from = (next() % unit.len() as u64) as usize;
+                        let to = (from + 1 + (next() % 12) as usize).min(unit.len());
+                        unit[from..to].iter_mut().for_each(|byte| *byte = next() as u8);
+                    }
+                }
+                match stream.unit(&unit, &mut out) {
+                    Ok(Some(picture)) => {
+                        within_bounds(&picture);
+                        decoded += 1;
+                    }
+                    Ok(None) => {}
+                    Err(_) => refused += 1,
+                }
+            }
+            let _ = stream.end();
+        }
+        // (Both happen: the test turns bits that matter and bits that don't.)
+        assert!(decoded > 1000 && refused > 1000, "{decoded} decoded, {refused} refused");
     }
 
     fn u32_at(bytes: &[u8], at: usize) -> u32 {

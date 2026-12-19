@@ -49,9 +49,10 @@ mod room;
 pub use room::{Lender, LentRoom, PictureSink, Refreshes, lend_planes_from, put_pictures_out_through};
 
 mod chip;
-pub use chip::{ChipDecoder, ChipDecoders, ChipPicture, decode_on_chip_with};
+pub use chip::{ChipDecoder, ChipDecoders, ChipPicture, decode_hevc_on_chip_with, decode_on_chip_with};
 
 mod flv;
+mod ts;
 
 mod live;
 pub use live::{LiveFrames, heard_after_due, put_out_late, set_shown_after, shown_after, shown_painted, stamp_instant};
@@ -424,6 +425,9 @@ pub enum Lending<'a> {
     Rows(&'a Lent<'a>),
     /// A video's planes, for the GPU to turn into colours.
     Planes(&'a Planes<'a>),
+    /// A video's picture in memory a display shows as it is, packed in a way only the
+    /// display reads (see [`Packed`]).
+    Packed(&'a Packed<'a>),
 }
 
 impl<'a> Lending<'a> {
@@ -432,8 +436,53 @@ impl<'a> Lending<'a> {
     pub fn rows(&self) -> Option<&'a Lent<'a>> {
         match self {
             Lending::Rows(lent) => Some(lent),
-            Lending::Planes(_) => None,
+            Lending::Planes(_) | Lending::Packed(_) => None,
         }
+    }
+
+    /// The picture for whoever reads its pixels: as it is lent, or a packed one as plain
+    /// planes, unpacked into `scratch` first ([`Packed::planes`]). `None` for a packed
+    /// picture that can't be unpacked.
+    pub fn read<R>(self, scratch: &mut Vec<u8>, with: impl FnOnce(Lending<'_>) -> R) -> Option<R> {
+        match self {
+            Lending::Packed(packed) => packed.planes(scratch, |planes| with(Lending::Planes(planes))),
+            other => Some(with(other)),
+        }
+    }
+}
+
+/// A video's picture from a decoder of the computer's own, lent for the length of a call, in
+/// memory a display shows as it is ([`LentRoom::number`]) and packed the decoder's way (a
+/// Raspberry Pi's HEVC decoder writes columns 128 bytes wide). A display's plane shows it
+/// with nothing copied; nothing else reads it where it lies.
+pub struct Packed<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub colours: Colours,
+    /// Which lent room the picture is in.
+    pub room: usize,
+    pub(crate) unpack: &'a dyn Fn(&mut Vec<u8>) -> bool,
+    pub(crate) pixel: &'a dyn Fn(u32, u32) -> Option<[u8; 3]>,
+}
+
+impl Packed<'_> {
+    /// One pixel of the picture, as its brightness, Cb and Cr: for whoever needs a few of
+    /// them (a small still), without the whole picture unpacked. `None` outside the picture.
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        (self.pixel)(x, y)
+    }
+
+    /// The picture as plain planes for whoever reads its pixels, unpacked into `scratch` (a
+    /// copy of the whole picture: a 2160p one is 12 MB): lent to `with`, as in no room.
+    /// `None` when it can't be unpacked.
+    pub fn planes<R>(&self, scratch: &mut Vec<u8>, with: impl FnOnce(&Planes<'_>) -> R) -> Option<R> {
+        let luma = self.width as usize * self.height as usize;
+        if !(self.unpack)(scratch) || scratch.len() != Planes::bytes(self.width, self.height) {
+            return None;
+        }
+        let (luma, chroma) = scratch.split_at(luma);
+        let (width, height, colours) = (self.width, self.height, self.colours);
+        Some(with(&Planes { width, height, luma, chroma: Chroma::Interleaved(chroma), colours, room: None }))
     }
 }
 
@@ -1880,6 +1929,7 @@ mod tests {
                         .collect();
                     (planes.width, planes.height, rgb, Some(planes.colours))
                 }
+                Lending::Packed(_) => panic!("FFmpeg's pictures are never packed"),
             });
             if let Some(taken) = taken {
                 return taken;

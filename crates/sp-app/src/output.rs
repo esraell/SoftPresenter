@@ -2805,6 +2805,9 @@ fn into_texture(
         sp_video::Lending::Planes(planes) => {
             return planes_into_texture(planes, painter, device, queue, video_texture, making);
         }
+        // (A picture packed a decoder's own way lies in a display's memory, which only Linux's
+        // displays have: made plain before it comes here, `VideoRoom::show_in_texture`.)
+        sp_video::Lending::Packed(_) => return None,
     };
     // The GPU draws each pixel's fourth byte as its alpha. A picture shown opaque whatever those
     // bytes say goes there as it is only when every one is full (as the system's player decodes
@@ -3000,9 +3003,12 @@ fn box_picture(
     // look changed while it played) is turned into pixels here where slides are painted on the
     // processor: that painter can't draw from planes, and the GPU painting each picture and
     // reading it back held this thread 0.7 s a picture on a Raspberry Pi 5.
+    // (A picture packed a decoder's own way is made plain first.)
+    let mut plain = Vec::new();
     let picture = frames.next_with(|lending| {
         let began = Instant::now();
-        let picture = match lending {
+        let picture = lending.read(&mut plain, |lending| match lending {
+            sp_video::Lending::Packed(_) => None,
             sp_video::Lending::Rows(rows) => copied(rows),
             sp_video::Lending::Planes(planes)
                 if turned_on_processor(planes.room.is_some(), painter.paints_on_processor()) =>
@@ -3022,9 +3028,9 @@ fn box_picture(
                 pixels.and_then(|pixels| Picture::from_rgba(planes.width, planes.height, pixels))
             }
             sp_video::Lending::Planes(planes) => painter.picture_from_planes(device, queue, &render_planes(planes)),
-        };
+        });
         copying = began.elapsed();
-        picture
+        picture.flatten()
     });
     held.add(Part::VideoFetch, For::Nothing, fetching.elapsed().saturating_sub(copying));
     if picture.is_some() {
@@ -7968,21 +7974,27 @@ impl Output {
             let mut by_copy = || {
                 frames.next_with(|lending| {
                     let began = Instant::now();
-                    as_planes = matches!(lending, sp_video::Lending::Planes(_));
+                    as_planes = matches!(lending, sp_video::Lending::Planes(_) | sp_video::Lending::Packed(_));
                     // A picture every screen shows from the display's own memory goes into no
                     // texture. (The video's first: its texture is made, for what asks about the
                     // video's picture, and nothing is sent into it.)
                     #[cfg(target_os = "linux")]
+                    let in_room = match &lending {
+                        sp_video::Lending::Planes(planes) if planes.room.is_some() => {
+                            Some((planes.width, planes.height))
+                        }
+                        sp_video::Lending::Packed(packed) => Some((packed.width, packed.height)),
+                        _ => None,
+                    };
+                    #[cfg(target_os = "linux")]
                     if stays
-                        && let sp_video::Lending::Planes(planes) = &lending
-                        && planes.room.is_some()
+                        && let Some((width, height)) = in_room
                         && !video_texture
                             .as_ref()
-                            .is_some_and(|kept| kept.fits(planes.width, planes.height, sp_render::PixelOrder::Rgba))
+                            .is_some_and(|kept| kept.fits(width, height, sp_render::PixelOrder::Rgba))
                     {
                         let began = Instant::now();
-                        *video_texture =
-                            painter.moving_picture(device, planes.width, planes.height, sp_render::PixelOrder::Rgba);
+                        *video_texture = painter.moving_picture(device, width, height, sp_render::PixelOrder::Rgba);
                         making = began.elapsed();
                     }
                     #[cfg(target_os = "linux")]

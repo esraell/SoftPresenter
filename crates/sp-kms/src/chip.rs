@@ -337,6 +337,12 @@ impl ChipPicture {
     pub fn unpack(&self, into: &mut Vec<u8>) -> bool {
         self.layout.columns.is_some_and(|columns| columns.unpack(self.bytes(), self.layout.size, into))
     }
+
+    /// For a picture laid out in columns: one of its pixels, as brightness and a colour pair
+    /// ([`Columns::pixel`]). `None` for a picture that is plain, or outside the picture.
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        self.layout.columns?.pixel(self.bytes(), self.layout.size, x, y)
+    }
 }
 
 impl Drop for ChipPicture {

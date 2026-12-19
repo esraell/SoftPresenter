@@ -497,7 +497,9 @@ impl Sequence {
         bits.skip(3)?;
         let profile = bits.bits(5)?;
         let fits = bits.bits(32)?;
-        let main = profile == 1 || profile == 2 || fits & (0b11 << 29) != 0;
+        // (Some streams of Main name no profile at all, 0: what they hold is checked below,
+        // by the sampling, the depths and the extensions.)
+        let main = profile <= 2 || fits & (0b11 << 29) != 0;
         if !main {
             return Err(format!("it is of H.265 profile {profile}, not Main or Main 10"));
         }
@@ -733,10 +735,15 @@ impl PictureSet {
         let lists_modification = bits.flag()?;
         let merge_level = bits.ue_to(4, "the merge level")? as u8;
         let slice_extension = bits.flag()?;
-        // An extension changes what slices say (the range extension's colour quantiser lists):
-        // parts of other profiles, which a Main or Main 10 stream does not have.
-        if bits.flag()? && bits.bits(8)? != 0 {
-            return Err("its picture parameter set has an extension of another profile".to_owned());
+        // Extensions: the range and screen content ones change what slices say (colour
+        // quantiser lists, palettes), parts of other profiles that this does not read. The
+        // others (more layers, depth, and those not yet made) say nothing of the base layer's
+        // slices, and a decoder passes over them.
+        if bits.flag()? {
+            let (range, _layers, _depth, screen) = (bits.flag()?, bits.flag()?, bits.flag()?, bits.flag()?);
+            if range || screen {
+                return Err("its picture parameter set has an extension of another profile".to_owned());
+            }
         }
         Ok(PictureSet {
             id,
