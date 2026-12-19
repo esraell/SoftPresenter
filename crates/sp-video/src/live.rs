@@ -67,6 +67,27 @@ pub fn shown_after(live: bool) -> Option<Duration> {
     (micros != u64::MAX).then(|| Duration::from_micros(micros))
 }
 
+/// The videos (by their feeds) whose pictures the screens paint, the last few: see
+/// [`shown_painted`].
+static PAINTED: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+/// For the screens: a picture of the video `feed` was painted into a screen's picture, not
+/// shown by a display by itself (see [`crate::PictureSink::shown`]). Its sound does not wait
+/// for a display to say that it shows the video.
+pub fn shown_painted(feed: u64) {
+    let Ok(mut painted) = PAINTED.lock() else { return };
+    if !painted.contains(&feed) {
+        if painted.len() >= 8 {
+            painted.remove(0);
+        }
+        painted.push(feed);
+    }
+}
+
+pub(crate) fn is_shown_painted(feed: u64) -> bool {
+    PAINTED.lock().is_ok_and(|painted| painted.contains(&feed))
+}
+
 /// What each video playing (by its feed) last said of its pictures' way out, for the screens,
 /// which know when each picture reached a display: how long after its time the last picture
 /// was put out, and (for the sync trace) how long after the instant a picture is due its sound

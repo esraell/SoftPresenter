@@ -194,6 +194,10 @@ impl sp_video::PictureSink for ToDisplays {
         });
         taken
     }
+
+    fn shown(&self, feed: u64) -> Option<Option<(Instant, std::time::Duration)>> {
+        TAPS.lock().unwrap_or_else(PoisonError::into_inner).iter().find_map(|tap| tap.shown(feed))
+    }
 }
 
 /// The computer's own H.264 decoder (a Raspberry Pi 4's), for the videos whose pictures a

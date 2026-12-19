@@ -37,6 +37,11 @@ const HEAR_EVERY: u8 = 50;
 /// the video on its plane (it is the first one shown if the display turns to the video).
 const KEPT_UNSHOWN: Duration = Duration::from_millis(500);
 
+/// For how long after a display's last refresh its next ones are said from it
+/// ([`VideoTap::shown`]): the display's clock and this program's part by some tens of
+/// millionths, a millisecond or two in this time.
+const REFRESH_KNOWN: Duration = Duration::from_secs(60);
+
 /// How many figures of when a video's pictures reached the display are kept until asked for.
 const REACHED_KEPT: usize = 256;
 
@@ -1001,6 +1006,11 @@ impl Flips {
                 None => return,
             },
         };
+        // (A look over a video that plays goes with the video's next picture.)
+        if asked && self.look_waits(&look).is_some() {
+            self.wanted = Some((look, in_hand));
+            return;
+        }
         let picture = match look.bottom.0 {
             Below::Video { feed, size, .. } => self.next_picture(feed, size, in_hand),
             Below::Whole(_) => None,
@@ -1027,6 +1037,18 @@ impl Flips {
         if matches!(self.shown, Some(Look { bottom: (Below::Whole(_), _), .. })) {
             self.waiting.keep_newest();
         }
+    }
+
+    /// How long more a look asked for waits for the next picture of the video it is shown
+    /// over (`plan::look_waits`): a video whose player puts its own pictures on the plane,
+    /// with one of them there and none waiting. `None` when it is committed now.
+    fn look_waits(&self, look: &Look) -> Option<Duration> {
+        let Below::Video { feed, size, .. } = look.bottom.0 else { return None };
+        let on_plane = self.on_plane.as_ref().is_some_and(|on| on.feed == feed && on.size == size);
+        if !self.waiting.is_of(feed) || !on_plane || !self.waiting.is_empty() {
+            return None;
+        }
+        plan::look_waits(self.flipped_at?.elapsed(), self.period)
     }
 
     /// The picture a commit of the video `feed` puts on the plane; `None` to leave the one
@@ -2055,7 +2077,11 @@ impl Screen {
                 state.taken = mine;
                 return Err(io::Error::from_raw_os_error(16));
             }
-            state = self.stage.changed.wait_timeout(state, left.min(wait)).unwrap_or_else(PoisonError::into_inner).0;
+            // (A look that waits for a video's picture is committed without it by this thread,
+            // when none came.)
+            let held = state.wanted.as_ref().and_then(|(look, _)| state.look_waits(look));
+            let wait = left.min(wait).min(held.unwrap_or(wait));
+            state = self.stage.changed.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0;
         }
         self.stage.changed.notify_all();
         state.refused.take().map_or(Ok(()), Err)
@@ -2368,6 +2394,23 @@ impl VideoTap {
         state.give_up_if_late(&card);
         state.pump(&card);
         Some(followed)
+    }
+}
+
+impl VideoTap {
+    /// Whether the screen's display has a picture of the video `feed` on its plane (one that
+    /// reached it); and with that, when the display's last refresh was and how long one
+    /// lasts, unless that refresh is too long ago to say the next ones from. For the video's
+    /// sound, which starts with a refresh.
+    pub fn shown(&self, feed: u64) -> Option<Option<(Instant, Duration)>> {
+        let stage = self.stage.upgrade()?;
+        let state = stage.lock();
+        let on_plane = state.on_plane.as_ref().is_some_and(|picture| picture.feed == Some(feed));
+        if !on_plane || (state.fresh && state.in_flight.is_some()) {
+            return None;
+        }
+        let refresh = state.flipped_at.filter(|at| at.elapsed() <= REFRESH_KNOWN);
+        Some(refresh.map(|at| (at, state.period)))
     }
 }
 

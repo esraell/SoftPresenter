@@ -1533,10 +1533,37 @@ struct SoundSource {
     /// For the sync trace: when a sample was last asked for, and the last whole second of
     /// sound it has said a line for.
     traced: (Option<Instant>, u64),
-    /// Where the card's delay is known (a Room box): when a sample was last asked for, to find
-    /// where each block the card takes begins (see `note_block`).
-    times_blocks: bool,
+    /// Where the card's delay is known (a Room box): how long after the card takes a block its
+    /// first sample is heard; and when a sample was last asked for, to find where each block
+    /// the card takes begins (see `note_block`).
+    heard_block: Option<Duration>,
     asked: Option<Instant>,
+    /// Which video's sound it is ([`Frames::feed`]).
+    feed: u64,
+    /// Before the start, on a Room box (see `starts_in_step`): when this was made; how many
+    /// frames of silence the card has taken from it; how long after `made` the card would have
+    /// taken the first of them, smoothed over the blocks; since when the sound might start;
+    /// and, once that is settled, how many more frames of silence come before it does.
+    made: Instant,
+    silent: u64,
+    silent_from: Option<f64>,
+    might_since: Option<Instant>,
+    silent_left: Option<u64>,
+}
+
+/// How long a video's sound waits at most, on a Room box, for a display to say that it shows
+/// the video's first picture (see `SoundSource::starts_in_step`).
+const SOUND_WAITS_FOR_DISPLAY: Duration = Duration::from_millis(400);
+
+/// How many frames of silence come before a video's sound so that it starts with one of the
+/// display's refreshes: a sample handed to the card now is heard at `heard` seconds, the
+/// display's refreshes are `period` seconds apart and one was at `refresh` seconds (on one
+/// clock), and the card plays `rate` frames a second. Less than a refresh of them.
+fn silence_to_refresh(heard: f64, refresh: f64, period: f64, rate: u32) -> u64 {
+    if period <= 0.0 || !(heard - refresh).is_finite() {
+        return 0;
+    }
+    ((refresh - heard).rem_euclid(period) * f64::from(rate)).round() as u64
 }
 
 impl SoundSource {
@@ -1548,9 +1575,102 @@ impl SoundSource {
             right: None,
             frames_played: 0,
             traced: (None, 0),
-            times_blocks: false,
+            heard_block: None,
             asked: None,
+            feed: 0,
+            made: Instant::now(),
+            silent: 0,
+            silent_from: None,
+            might_since: None,
+            silent_left: None,
         }
+    }
+
+    /// Before the start, on a Room box: counts a frame of silence, and says whether the card
+    /// begins taking a block with it. When each block is taken says when the card would have
+    /// taken the first frame, smoothed as `note_block` smooths it after the start.
+    fn note_silence(&mut self) -> bool {
+        let now = Instant::now();
+        let begins = self.asked.replace(now).is_none_or(|last| now.duration_since(last) > BLOCK_PAUSE);
+        if begins {
+            let from = now.duration_since(self.made).as_secs_f64() - self.silent as f64 / f64::from(self.sound.rate);
+            self.silent_from = Some(self.silent_from.map_or(from, |before| before + (from - before) / 8.0));
+        }
+        self.silent += 1;
+        begins
+    }
+
+    /// On a Room box, whether the sound starts with this frame, once it may (`may_start`).
+    ///
+    /// A display shows a picture at its refreshes only. So that each picture's sound is heard
+    /// as a refresh shows it, the sound starts to be heard with a refresh: where a display
+    /// shows the video's pictures by itself, the sound waits until the display has the first
+    /// one on it (`PictureSink::shown`), and then for less than one refresh more of silence.
+    /// (Started whenever the first picture was out, the sound lay anywhere between two
+    /// refreshes for as long as the video played: -20 to +19 ms from its pictures on a display
+    /// of 23.976 refreshes a second. And the pictures that came while the screens' thread was
+    /// still putting the first one on its plane were shown up to two and a half refreshes
+    /// late, until some were passed over.)
+    ///
+    /// It doesn't wait where the screens paint the video's pictures, nor longer than
+    /// [`SOUND_WAITS_FOR_DISPLAY`]; and a display whose last refresh is long past says no time.
+    /// The card's delay isn't known elsewhere, and nothing waits there.
+    fn starts_in_step(&mut self, block_begins: bool) -> bool {
+        let Some(heard_block) = self.heard_block else { return true };
+        if let Some(left) = &mut self.silent_left {
+            *left = left.saturating_sub(1);
+            return *left == 0;
+        }
+        // (Looked at as the card begins a block: a hundred times a second.)
+        let (true, Some(from)) = (block_begins, self.silent_from) else { return false };
+        let now = Instant::now();
+        let since = *self.might_since.get_or_insert(now);
+        let shown = crate::room::sink().map(|sink| sink.shown(self.feed));
+        let refreshes = match shown {
+            Some(Some(refreshes)) => refreshes,
+            Some(None)
+                if !crate::live::is_shown_painted(self.feed) && now.duration_since(since) < SOUND_WAITS_FOR_DISPLAY =>
+            {
+                return false;
+            }
+            _ => None,
+        };
+        // This frame is the `silent`th: the card takes it that long after the first, and it is
+        // heard `heard_block` after that.
+        let taken = from + (self.silent - 1) as f64 / f64::from(self.sound.rate);
+        let left = refreshes.map_or(0, |(refresh, period)| {
+            let refresh = match refresh.checked_duration_since(self.made) {
+                Some(after) => after.as_secs_f64(),
+                None => -self.made.duration_since(refresh).as_secs_f64(),
+            };
+            silence_to_refresh(taken + heard_block.as_secs_f64(), refresh, period.as_secs_f64(), self.sound.rate)
+        });
+        if tracing() {
+            let waited = now.duration_since(since).as_secs_f64() * 1000.0;
+            let why = match shown {
+                Some(Some(_)) => "a display shows its first picture",
+                Some(None) if crate::live::is_shown_painted(self.feed) => "its pictures are painted",
+                Some(None) => "no display said that it shows its pictures",
+                None => "no display takes pictures",
+            };
+            let frames = self.silent;
+            trace(match refreshes {
+                Some((refresh, period)) => format!(
+                    "sync sound of video {} starts with a refresh: {left} frames of silence more, after {frames} \
+                     and {waited:.1} ms of waiting ({why}; a refresh is {:.3} ms, the last was {:.1} ms ago)",
+                    self.feed,
+                    period.as_secs_f64() * 1000.0,
+                    now.saturating_duration_since(refresh).as_secs_f64() * 1000.0
+                ),
+                None => format!(
+                    "sync sound of video {} starts with no refresh known, after {frames} frames of silence and \
+                     {waited:.1} ms of waiting ({why})",
+                    self.feed
+                ),
+            });
+        }
+        self.silent_left = Some(left);
+        left == 0
     }
 
     /// Where the card's delay is known (a Room box), as the card begins taking a block: how far
@@ -1652,8 +1772,10 @@ impl Iterator for SoundSource {
         if self.sound.stop.load(Ordering::Relaxed) {
             return None;
         }
+        let block_begins = !self.started && self.heard_block.is_some() && self.note_silence();
         if self.sound.paused.load(Ordering::Relaxed)
-            || (!self.started && (!self.sound.may_start() || crate::sound::catching_up()))
+            || (!self.started
+                && (!self.sound.may_start() || crate::sound::catching_up() || !self.starts_in_step(block_begins)))
         {
             self.right = Some(0.0);
             return Some(0.0);
@@ -1673,13 +1795,23 @@ impl Iterator for SoundSource {
                 if !self.started {
                     self.started = true;
                     self.sound.clock.start();
+                    // On a Room box, the blocks of silence say when the card takes this frame:
+                    // the clock, which starts now, is that far past the sound handed over
+                    // (`note_block` goes on from it), and the pictures are timed by it from
+                    // the first.
+                    if let Some(from) = self.silent_from {
+                        let taken = from + self.silent.saturating_sub(1) as f64 / f64::from(self.sound.rate);
+                        let behind = taken - self.made.elapsed().as_secs_f64();
+                        self.sound.clock.handed_behind.store((behind * 1e6) as i64, Ordering::Relaxed);
+                        self.sound.clock.handed_known.store(true, Ordering::Relaxed);
+                    }
                 }
                 let volume = f32::from_bits(self.sound.volume.load(Ordering::Relaxed));
                 self.right = Some(self.taken.pop_front().unwrap_or(0.0) * volume);
                 if tracing() {
                     self.trace_block_start();
                 }
-                if self.times_blocks {
+                if self.heard_block.is_some() {
                     self.note_block();
                 }
                 self.frames_played += 1;
@@ -3065,7 +3197,13 @@ impl Direct {
                             // Paused: nothing is due; look again a little later.
                             Some(_) if clock_v.paused() => std::thread::sleep(Duration::from_millis(30)),
                             Some(now) => std::thread::sleep(Duration::from_secs_f64((due + wait - now).min(0.01))),
-                            None => std::thread::sleep(Duration::from_millis(5)),
+                            None => {
+                                // (The sound has not started: when it does, it says how far the
+                                // clock is past the sound handed over.)
+                                std::thread::sleep(Duration::from_millis(5));
+                                wait =
+                                    picture_wait(heard_after, clock_v.handed_behind(), crate::live::shown_after(false));
+                            }
                         }
                     }
                     if tracing() && shown.is_multiple_of(fps.round().max(1.0) as u64) {
@@ -3235,7 +3373,8 @@ impl Direct {
             let reader = sound.clone();
             run.threads.push(std::thread::spawn(move || reader.read(out)));
             let mut source = SoundSource::new(sound.clone());
-            source.times_blocks = stream.heard_after().is_some();
+            source.heard_block = stream.heard_after().map(|heard| heard.block);
+            source.feed = self.slot.lock().map_or(0, |slot| slot.feed);
             stream.mixer().add(source);
             run.sound = Some(sound);
         }
@@ -6033,6 +6172,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(position > 1.0 && position < 2.0, "{position} s");
         assert_eq!(player.problem(), None);
+    }
+
+    #[test]
+    fn a_sound_started_with_a_refresh_waits_less_than_one_refresh_of_silence() {
+        let period = 1001.0 / 24000.0;
+        // A sample handed over now is heard at 1.25000 s; the display refreshed at 1.00000 s, so
+        // it will at 1.25025 s (6 refreshes on): 0.25 ms of silence, 12 frames at 48 kHz.
+        assert_eq!(silence_to_refresh(1.25, 1.0, period, 48_000), 12);
+        // Heard exactly at a refresh: none. A refresh long before or after counts the same.
+        assert_eq!(silence_to_refresh(1.0 + period * 3.0, 1.0, period, 48_000), 0);
+        assert_eq!(silence_to_refresh(1.25, 1.0 + period * 100.0, period, 48_000), 12);
+        // Never a whole refresh or more; and none where no refresh's length is known.
+        for step in 0..100 {
+            let frames = silence_to_refresh(2.0 + f64::from(step) * 0.0007, 1.0, period, 48_000);
+            assert!(frames <= 2002, "{step}: {frames}");
+        }
+        assert_eq!(silence_to_refresh(1.25, 1.0, 0.0, 48_000), 0);
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub use chip::{ChipDecoder, ChipDecoders, ChipPicture, decode_on_chip_with};
 mod flv;
 
 mod live;
-pub use live::{LiveFrames, heard_after_due, put_out_late, set_shown_after, shown_after, stamp_instant};
+pub use live::{LiveFrames, heard_after_due, put_out_late, set_shown_after, shown_after, shown_painted, stamp_instant};
 
 /// Whether the sync trace is on (`SOFTPRESENTER_TRACE_SYNC`, in any copy): once a second, how
 /// far the sound and the pictures have got, to check they keep in step.
