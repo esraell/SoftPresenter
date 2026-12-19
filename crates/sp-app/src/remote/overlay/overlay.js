@@ -480,6 +480,13 @@
     open();
   }
 
+  // The faces are fetched now, so the first words come in their own face and not a moment late.
+  if (document.fonts && typeof document.fonts.load === "function") {
+    for (const face of ["400 1em 'SoftPresenter Sans'", "700 1em 'SoftPresenter Sans'", "600 1em 'SP UI'", "600 1em 'SP Mono'"]) {
+      document.fonts.load(face).catch(() => {});
+    }
+  }
+
   // Several sources in one program share one browser: one page reads the stream and tells the
   // others, so a scene of many overlays holds one connection, not one each. The page that
   // holds the lock reads; when it closes, the next takes over.

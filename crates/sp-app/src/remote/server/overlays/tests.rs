@@ -561,18 +561,17 @@ fn a_corner_mark_is_a_picture_by_its_first_bytes() {
     assert_eq!(test.get("/overlay/logo").status, 404);
 }
 
-/// For looking at the pages: the listener at `SOFTPRESENTER_OVERLAY_PICTURES=PORT,SECONDS`, with
+/// For looking at the pages: the listener at `SP_OVERLAY_PICTURES=PORT,SECONDS`, with
 /// a service's state behind it, held open that long for a browser to draw them. Run by name
 /// (`-- --ignored the_pages_held_open_for_pictures`); without the variable it does nothing.
 #[test]
-#[ignore = "holds the listener open for a browser; run by name with SOFTPRESENTER_OVERLAY_PICTURES"]
+#[ignore = "holds the listener open for a browser; run by name with SP_OVERLAY_PICTURES"]
 fn the_pages_held_open_for_pictures() {
-    let Some(asked) = std::env::var("SOFTPRESENTER_OVERLAY_PICTURES").ok() else { return };
+    let Some(asked) = std::env::var("SP_OVERLAY_PICTURES").ok() else { return };
     let (port, seconds) = asked.split_once(',').expect("PORT,SECONDS");
     let (port, seconds): (u16, u64) = (port.parse().expect("a port"), seconds.parse().expect("seconds"));
     let engine = Engine::new();
-    let folder = std::env::var_os("SOFTPRESENTER_OVERLAY_LOGO_FOLDER").map(PathBuf::from);
-    let local = Local::start(port, engine.clone(), Box::new(FakeBackend(Arc::default())), folder).expect("listening");
+    let local = Local::start(port, engine.clone(), Box::new(FakeBackend(Arc::default())), None).expect("listening");
     let started = crate::remote::server::now_ms();
     let now = serde_json::json!({
         "song": "Amazing Grace",
