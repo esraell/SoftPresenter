@@ -26,6 +26,7 @@ mod files;
 mod osc;
 mod reach;
 mod run;
+mod webhook;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -137,18 +138,24 @@ struct Runner {
 impl Runner {
     /// Starts `config`'s thread, with the latest `now` in its mailbox; `None` for a kind that
     /// doesn't send yet.
-    fn start(config: &OutputConfig, hub: &Arc<Hub>) -> Option<Runner> {
+    fn start(config: &OutputConfig, hub: &Arc<Hub>, secrets: &crate::secrets::Store) -> Option<Runner> {
         let run: fn(Ctx) = match config.kind {
             Kind::Osc => osc::run,
             Kind::Files => files::run,
-            Kind::Webhook => return None,
+            Kind::Webhook => webhook::run,
         };
         let inbox = Arc::new(Inbox::new(config));
         if let Some(now) = hub.latest.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             inbox.put_now(now);
         }
         let status = Arc::new(Status::default());
-        let ctx = Ctx { config: config.clone(), inbox: inbox.clone(), status: status.clone(), hub: hub.clone() };
+        let ctx = Ctx {
+            config: config.clone(),
+            inbox: inbox.clone(),
+            status: status.clone(),
+            hub: hub.clone(),
+            secrets: secrets.clone(),
+        };
         let started = std::thread::Builder::new().name(format!("output {}", config.id)).spawn(move || run(ctx));
         if let Err(e) = started {
             hub.say(crate::i18n::tf(
@@ -265,7 +272,7 @@ impl Outputs {
         }
         for config in self.configs.iter().filter(|config| !config.paused) {
             if !self.runners.iter().any(|runner| runner.config.id == config.id)
-                && let Some(runner) = Runner::start(config, &self.hub)
+                && let Some(runner) = Runner::start(config, &self.hub, &self.secrets)
             {
                 self.runners.push(runner);
             }

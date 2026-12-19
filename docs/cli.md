@@ -711,6 +711,22 @@ one. A name in a file name keeps its letters, digits, `-` and `_` (anything else
 same get `-2`, `-3`. A timer or value that goes away leaves its file empty: nothing in the folder
 is deleted, and nothing is written outside it.
 
+**What a webhook sends.** Each event it takes, as a `POST` with the body `{"id", "at", "event",
+"data", "by"}` (`id` is the same on each try of one event, and unique, so a receiver can drop a
+repeat) and the headers `Content-Type: application/json`, `X-SoftPresenter-Event: NAME` and
+`X-SoftPresenter-Signature: t=SECONDS,v1=HEX`. `HEX` is HMAC-SHA256, keyed with the whole secret
+the reply to `output add` showed (`spwh_…`), of `SECONDS`, a `.` and the body exactly as sent. A
+receiver should work out the same HMAC, compare the two in constant time, and refuse a request
+whose `SECONDS` (since 1970) is more than a few minutes from its own clock. Any 2xx answer is
+done. A 408, 425, 429 or 5xx, or a network failure, is tried again 1, 5 and 30 seconds later and
+then given up, said once in the window until one goes through; a redirect is never followed, and
+other answers are given up at once. Events wait for a webhook that is behind, at most 256 (past
+that the oldest are left out, and that is said once). What the address's name resolves to is
+checked as each request connects, on the addresses it connects to: an `http` webhook's must all
+be on the local network, and no webhook is sent to the address clouds answer their machines'
+questions on (`169.254.169.254` and the like), nor to an unspecified, multicast or broadcast
+address. No proxy is used.
+
 At most 16 outputs. They are kept in `outputs.json` in the data folder, which only the
 computer's user may read; a webhook's secret is never in it, but in the system's own store of
 secrets (the Keychain on a Mac, Credential Manager on Windows, the Secret Service on Linux, which

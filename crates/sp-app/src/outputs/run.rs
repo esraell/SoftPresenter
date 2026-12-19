@@ -172,7 +172,6 @@ impl Inbox {
 
     /// Waits for the next event alone (a webhook sends them one at a time), leaving the rest in the
     /// line; `None` once stopped. A `now` is dropped: a webhook sends events only.
-    #[allow(dead_code, reason = "used by the webhook sender")]
     pub fn next_event(&self) -> Option<(Arc<Value>, u64)> {
         let mut pending = self.pending();
         loop {
@@ -189,7 +188,6 @@ impl Inbox {
     }
 
     /// Waits `time`, or less once stopped: `true` when stopped.
-    #[allow(dead_code, reason = "used by the webhook sender between tries")]
     pub fn sleep(&self, time: Duration) -> bool {
         let until = Instant::now() + time;
         let mut pending = self.pending();
@@ -321,6 +319,8 @@ pub struct Ctx {
     pub inbox: Arc<Inbox>,
     pub status: Arc<Status>,
     pub hub: Arc<Hub>,
+    /// Where a webhook's secret is kept.
+    pub secrets: crate::secrets::Store,
 }
 
 impl Ctx {
@@ -369,7 +369,6 @@ impl Ctx {
     }
 
     /// One event that couldn't be sent was given up on: counted, and said as trouble is.
-    #[allow(dead_code, reason = "used by the webhook sender")]
     pub fn gave_up(&self, trouble: Trouble) {
         self.status.counts.lock().unwrap_or_else(PoisonError::into_inner).dropped += 1;
         self.trouble(trouble);

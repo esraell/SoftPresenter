@@ -607,6 +607,7 @@ mod tests {
             inbox: inbox.clone(),
             status: Arc::new(Status::default()),
             hub: crate::outputs::Hub::for_tests(),
+            secrets: crate::secrets::Store::TestCopy(std::env::temp_dir()),
         };
         let status = ctx.status.clone();
         let thread = std::thread::spawn(move || run(ctx));
