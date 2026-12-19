@@ -317,8 +317,7 @@ mod tests {
     #[test]
     fn outputs_are_added_listed_changed_paused_and_removed() {
         let (mut outputs, folder) = outputs("commands");
-        let added =
-            run_line(&mut outputs, "add osc 192.168.1.20:8000 --keys song,words --rate 20", Asked::Computer);
+        let added = run_line(&mut outputs, "add osc 192.168.1.20:8000 --keys song,words --rate 20", Asked::Computer);
         assert!(added.ok, "{}", added.text);
         assert_eq!(added.data["id"], "osc-1");
         let added = run_line(&mut outputs, &format!("add files {}", files_folder()), Asked::Computer);

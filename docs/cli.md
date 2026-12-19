@@ -686,6 +686,19 @@ outputs, and nothing more; their list has each output's id, kind and state, neve
 sends. An output's address, folder and settings are left out of the log: only the command, and
 the kind or id, are written there.
 
+**What an OSC output sends.** Each part of what is on screen, when it changes, as
+`/softpresenter/now/KEY`: a string as `s`, a whole number as `i` (one too big for 32 bits, such
+as a time in milliseconds since 1970, as `s` of its digits), a fraction as `f`, true or false as
+`i` 1 or 0, nothing as `s` "", and a list (`lines`, `props`) as one argument for each entry. Each
+timer as `/softpresenter/timer/ID/name` (`s`), `…/elapsed_ms` and `…/left_ms` (a countdown) as
+`i`, and `…/running` (`i` 1 or 0); while one runs, its times are sent `--rate` times a second.
+Each live value as `/softpresenter/value/NAME`, `f` for a number and `s` for anything else. Each
+event as `/softpresenter/event/NAME`, with the event's JSON as `s`. A part of an address that
+isn't a letter, a digit or one of `-._~` is written `%XX` (`Offering total` becomes
+`Offering%20total`). What one change sends goes as one OSC bundle, or several of at most 1200
+bytes. An OSC output's name is looked up again every 30 seconds, and each address it gives must
+be on the local network.
+
 At most 16 outputs. They are kept in `outputs.json` in the data folder, which only the
 computer's user may read; a webhook's secret is never in it, but in the system's own store of
 secrets (the Keychain on a Mac, Credential Manager on Windows, the Secret Service on Linux, which

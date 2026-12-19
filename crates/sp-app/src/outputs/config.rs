@@ -174,6 +174,11 @@ impl OutputConfig {
         self.rate.unwrap_or(USUAL_RATE)
     }
 
+    /// Whether an OSC output sends this key of `now`.
+    pub fn takes_key(&self, key: &str) -> bool {
+        self.keys.is_empty() || self.keys.iter().any(|have| have == key)
+    }
+
     /// Whether it can be used: what [`add`](super::commands) checks, and what loading checks of
     /// each output in the file. The error is a sentence.
     pub fn check(&self) -> Result<(), String> {
@@ -328,6 +333,15 @@ pub fn parse_events(text: &str, kind: Kind) -> Result<Option<Vec<String>>, Strin
         Ok(Some(patterns))
     } else {
         Err(events_problem())
+    }
+}
+
+/// Whether an event named `name` is one `pattern` names: the name itself, or a start of names
+/// (`timer.*`), or `*` for all.
+pub fn pattern_matches(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(start) => name.starts_with(start),
+        None => pattern == name,
     }
 }
 
