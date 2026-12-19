@@ -392,7 +392,6 @@ impl Patterns {
     }
 
     /// The same, from a list of words separated by commas (as a URL's query gives them).
-    #[cfg_attr(not(test), allow(dead_code))] // For the events over HTTP, as they come.
     pub fn from_words(words: &str) -> Option<Patterns> {
         let list: Vec<String> = words.split(',').filter(|word| !word.is_empty()).map(str::to_owned).collect();
         (list.len() <= MOST_PATTERNS && list.iter().all(|word| is_pattern(word))).then_some(Patterns(list))

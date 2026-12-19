@@ -2648,3 +2648,292 @@ mod room_link {
         wait_for("the box to let it go", || test.shared.follow.lock().unwrap().main.is_none());
     }
 }
+
+/// An event stream read as a program reads it: the answer's head, then each event.
+struct Events {
+    stream: TlsStream<TcpStream>,
+    got: String,
+    at: usize,
+}
+
+impl Events {
+    async fn open(test: &Test, path: &str, headers: &[(&str, &str)]) -> Events {
+        let mut stream = test.tls().await.expect("connected");
+        let mut request = format!("GET {path} HTTP/1.1\r\nHost: {}\r\n", test.host());
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        stream.flush().await.expect("sent");
+        Events { stream, got: String::new(), at: 0 }
+    }
+
+    async fn more(&mut self) -> bool {
+        let mut buffer = [0u8; 16 * 1024];
+        match tokio::time::timeout(Duration::from_secs(5), self.stream.read(&mut buffer)).await {
+            Ok(Ok(read)) if read > 0 => {
+                self.got.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The status line and headers.
+    async fn head(&mut self) -> String {
+        loop {
+            if let Some(end) = self.got.find("\r\n\r\n") {
+                self.at = end + 4;
+                return self.got[..end].to_owned();
+            }
+            assert!(self.more().await, "no head: {}", self.got);
+        }
+    }
+
+    /// The next event (beats and the chunks' sizes passed over): its type, id and JSON; `None`
+    /// when the stream has ended.
+    async fn next(&mut self) -> Option<(String, String, serde_json::Value)> {
+        loop {
+            if let Some(start) = self.got[self.at..].find("event: ").map(|start| self.at + start)
+                && let Some(end) = self.got[start..].find("\n\n")
+            {
+                let block = self.got[start..start + end].to_owned();
+                self.at = start + end + 2;
+                let (mut kind, mut id, mut data) = (String::new(), String::new(), String::new());
+                for line in block.lines() {
+                    if let Some(word) = line.strip_prefix("event: ") {
+                        kind = word.to_owned();
+                    } else if let Some(word) = line.strip_prefix("id: ") {
+                        id = word.to_owned();
+                    } else if let Some(word) = line.strip_prefix("data: ") {
+                        data.push_str(word);
+                    }
+                }
+                return Some((kind, id, serde_json::from_str(&data).expect("JSON")));
+            }
+            if !self.more().await {
+                return None;
+            }
+        }
+    }
+}
+
+fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !ok() {
+        assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Nothing in an answer lets another site's page read it.
+fn not_for_other_sites(answer: &Answer) {
+    assert!(answer.headers.iter().all(|(name, _)| !name.starts_with("access-control-")), "{:?}", answer.headers);
+    assert_eq!(answer.header("cross-origin-resource-policy"), Some("same-origin"));
+    assert_eq!(answer.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+}
+
+#[test]
+fn a_program_reads_the_state_over_http_and_another_sites_page_cant() {
+    let test = start_test("api-state");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let bearer = format!("Bearer {}", test.paired_token(&code, "Overlay"));
+    let engine = test.shared.engine.clone();
+    let publish = |words: &str| {
+        engine.publish([("live", format!("{{\"words\":\"{words}\"}}")), ("now", format!("{{\"words\":\"{words}\"}}"))])
+    };
+    publish("Grace");
+    let ask = |method: &str, path: &str, headers: &[(&str, &str)]| {
+        test.runtime.block_on(test.http(method, path, headers, b""))
+    };
+    let get = |path: &str, headers: &[(&str, &str)]| ask("GET", path, headers);
+    let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+    let state = get("/api/v1/state", &[("Authorization", &bearer)]);
+    assert_eq!(state.status, 200, "{}", state.text());
+    not_for_other_sites(&state);
+    assert_eq!(state.header("content-type"), Some("application/json"));
+    assert!(test.fake.refreshed.load(Ordering::Acquire) > refreshed, "the app published it first");
+    let body = said(&state);
+    assert_eq!(body["api"], 1);
+    assert!(body["now"].as_u64().is_some());
+    assert_eq!(body["parts"]["now"]["words"], "Grace");
+    let tag = format!("\"{}.{}\"", body["epoch"].as_str().expect("an epoch"), body["version"]);
+    assert_eq!(state.header("etag"), Some(tag.as_str()));
+    // Asked again with its tag: unchanged, until a part changes.
+    let same = get("/api/v1/state", &[("Authorization", &bearer), ("If-None-Match", &tag)]);
+    assert_eq!((same.status, same.body.len()), (304, 0));
+    assert_eq!(same.header("etag"), Some(tag.as_str()));
+    not_for_other_sites(&same);
+    publish("Mercy");
+    assert_eq!(get("/api/v1/state", &[("Authorization", &bearer), ("If-None-Match", &tag)]).status, 200);
+    // One part, and `now` as the short way to it.
+    for path in ["/api/v1/state/now", "/api/v1/now"] {
+        let part = get(path, &[("Authorization", &bearer)]);
+        assert_eq!(part.status, 200, "{path}");
+        let body = said(&part);
+        assert_eq!((body["api"].as_u64(), body["part"].as_str()), (Some(1), Some("now")));
+        assert_eq!(body["value"]["words"], "Mercy");
+    }
+    assert_eq!(get("/api/v1/state/nothing", &[("Authorization", &bearer)]).status, 404);
+    let head = ask("HEAD", "/api/v1/now", &[("Authorization", &bearer)]);
+    assert_eq!((head.status, head.body.len()), (200, 0));
+    // Only GET and HEAD: a preflight is refused with no Access-Control header.
+    for method in ["POST", "OPTIONS", "DELETE"] {
+        let answer = ask(
+            method,
+            "/api/v1/state",
+            &[("Authorization", &bearer), ("Origin", "https://example.com"), ("Access-Control-Request-Method", "GET")],
+        );
+        assert_eq!(answer.status, 405, "{method}");
+        assert_eq!(answer.header("allow"), Some("GET, HEAD"));
+        not_for_other_sites(&answer);
+    }
+    // No token, or one that isn't one: refused.
+    let none = get("/api/v1/now", &[]);
+    assert_eq!((none.status, none.header("www-authenticate")), (401, Some("Bearer")));
+    assert_eq!(get("/api/v1/now", &[("Authorization", "Bearer nobody")]).status, 401);
+    // A program's token is taken whatever page it says it is from; a page's cookie only from
+    // this page (or from none, an address typed).
+    assert_eq!(get("/api/v1/now", &[("Authorization", &bearer), ("Origin", "https://example.com")]).status, 200);
+    let cookie = format!("{COOKIE}={}", test.token());
+    let origin = test.origin();
+    for (headers, status) in [
+        (vec![], 200),
+        (vec![("Origin", origin.as_str()), ("Sec-Fetch-Site", "same-origin")], 200),
+        (vec![("Sec-Fetch-Site", "none")], 200),
+        (vec![("Origin", "https://example.com")], 403),
+        (vec![("Origin", "null")], 403),
+        (vec![("Sec-Fetch-Site", "cross-site")], 403),
+        (vec![("Sec-Fetch-Site", "same-site")], 403),
+    ] {
+        let mut headers = headers;
+        headers.push(("Cookie", cookie.as_str()));
+        assert_eq!(get("/api/v1/now", &headers).status, status, "{headers:?}");
+    }
+    // A device asking too often is told to wait.
+    let answers: Vec<Answer> = (0..40).map(|_| get("/api/v1/now", &[("Cookie", &cookie)])).collect();
+    let slowed = answers.iter().find(|answer| answer.status == 429).expect("slowed down");
+    assert_eq!(slowed.header("retry-after"), Some("1"));
+}
+
+#[test]
+fn a_program_follows_the_state_and_the_events_as_a_stream_and_takes_up_where_it_was() {
+    let test = start_test("api-events");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let bearer = format!("Bearer {}", test.paired_token(&code, "Overlay"));
+    let engine = test.shared.engine.clone();
+    let publish =
+        |n: u64| engine.publish([("live", format!("{{\"slide\":{n}}}")), ("now", format!("{{\"slide\":{n}}}"))]);
+    let say = |event: &str, n: u64| engine.emit(event, serde_json::json!({"n": n}), &crate::showstate::Who::Clock);
+    publish(1);
+    say("slide.changed", 0);
+    let asked = "/api/v1/events?parts=now&events=slide.%2A";
+    let last = test.runtime.block_on(async {
+        let mut events = Events::open(&test, asked, &[("Authorization", &bearer)]).await;
+        let head = events.head().await.to_lowercase();
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        for line in
+            ["content-type: text/event-stream", "connection: close", "cross-origin-resource-policy: same-origin"]
+        {
+            assert!(head.contains(line), "{head}");
+        }
+        assert!(!head.contains("access-control-"), "{head}");
+        // A snapshot of the part it asked for, its id where it is.
+        let (kind, id, snapshot) = events.next().await.expect("a snapshot");
+        assert_eq!(kind, "snapshot");
+        assert_eq!((snapshot["api"].as_u64(), snapshot["you"]["role"].as_str()), (Some(1), Some("read")));
+        assert_eq!(snapshot["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
+        assert_eq!(id, format!("{}.{}.1", snapshot["epoch"].as_str().unwrap(), snapshot["version"]));
+        assert_eq!(test.shared.pages().len(), 1, "it is a page connected");
+        // A change, then the events it asked for, and only those.
+        publish(2);
+        let (kind, _, change) = events.next().await.expect("a change");
+        assert_eq!((kind.as_str(), change["parts"]["now"]["slide"].as_u64()), ("change", Some(2)));
+        say("timer.zero", 1);
+        say("slide.changed", 2);
+        let (kind, id, event) = events.next().await.expect("an event");
+        assert_eq!(
+            (kind.as_str(), event["event"].as_str(), event["seq"].as_u64()),
+            ("event", Some("slide.changed"), Some(3))
+        );
+        assert_eq!(event["by"]["kind"], "clock");
+        assert!(id.ends_with(".3"), "{id}");
+        id
+    });
+    // Gone: its place is given back.
+    wait_until("the stream's place given back", || test.shared.pages().is_empty());
+    // Away, it misses a change and three events; back with its last id: the change and the
+    // two slide events, no snapshot.
+    publish(3);
+    say("slide.changed", 3);
+    say("timer.zero", 4);
+    say("slide.changed", 5);
+    test.runtime.block_on(async {
+        let mut events = Events::open(&test, asked, &[("Authorization", &bearer), ("Last-Event-ID", &last)]).await;
+        events.head().await;
+        let (kind, _, change) = events.next().await.expect("what it missed");
+        assert_eq!((kind.as_str(), change["parts"]["now"]["slide"].as_u64()), ("change", Some(3)));
+        let mut seqs = Vec::new();
+        for _ in 0..2 {
+            let (kind, _, event) = events.next().await.expect("an event it missed");
+            assert_eq!(kind, "event");
+            seqs.push(event["seq"].as_u64().unwrap());
+        }
+        assert_eq!(seqs, [4, 6]);
+        // Signed out at the computer: told why, and the stream ends.
+        let device = test.shared.store.lock().unwrap().saved.read[0].id.clone();
+        test.shared.sign_out(&device);
+        let (kind, _, closed) = events.next().await.expect("why it ends");
+        assert_eq!((kind.as_str(), closed["code"].as_u64()), ("closed", Some(u64::from(close::SIGNED_OUT))));
+        assert!(events.next().await.is_none(), "ended");
+    });
+    wait_until("the signed-out stream's place given back", || test.shared.pages().is_empty());
+    // An id from another run: a snapshot, of every part when it names none.
+    test.runtime.block_on(async {
+        let mut events =
+            Events::open(&test, "/api/v1/events", &[("Authorization", &bearer), ("Last-Event-ID", "other.1.1")]).await;
+        events.head().await;
+        let (kind, _, snapshot) = events.next().await.expect("a snapshot");
+        assert_eq!((kind.as_str(), snapshot["parts"].as_object().map(|parts| parts.len())), ("snapshot", Some(2)));
+    });
+    // A page's cookie from another site's page: refused, and nothing is started.
+    let cookie = format!("{COOKIE}={}", test.token());
+    test.runtime.block_on(async {
+        let mut events =
+            Events::open(&test, "/api/v1/events", &[("Cookie", &cookie), ("Origin", "https://example.com")]).await;
+        assert!(events.head().await.starts_with("HTTP/1.1 403"));
+        let mut events = Events::open(&test, "/api/v1/events?events=Slide", &[("Authorization", &bearer)]).await;
+        assert!(events.head().await.starts_with("HTTP/1.1 400"));
+    });
+    wait_until("no stream left", || test.shared.pages().is_empty());
+}
+
+#[test]
+fn a_stream_whose_reader_takes_nothing_is_let_go_and_gives_its_place_back() {
+    let test = start_test("api-slow");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    test.paired_token(&code, "Overlay");
+    let device = test.shared.store.lock().unwrap().saved.read[0].clone();
+    let caller =
+        Caller { client: 9, device: device.id, name: device.name, ip: IpAddr::from([127, 0, 0, 1]), role: Role::Read };
+    let engine = test.shared.engine.clone();
+    test.runtime.block_on(async {
+        let kick = Arc::new(Kick::default());
+        let registered = register(&test.shared, &caller, kick.clone()).expect("a place");
+        let (frames, never_taken) = mpsc::channel(api::EVENTS_WAITING);
+        let running = tokio::spawn(api::stream_for_test(test.shared.clone(), caller, kick, registered, frames));
+        for n in 0..3 * api::EVENTS_WAITING {
+            engine.publish([("now", format!("{{\"n\":{n}}}"))]);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(test.shared.pages().len(), 1, "still waiting for room");
+        tokio::time::timeout(WRITE_WITHIN + Duration::from_secs(3), running)
+            .await
+            .expect("let go in time")
+            .expect("ran");
+        assert!(test.shared.pages().is_empty(), "its place given back");
+        drop(never_taken);
+    });
+}

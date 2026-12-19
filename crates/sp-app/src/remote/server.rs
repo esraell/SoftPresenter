@@ -446,6 +446,10 @@ pub struct Shared {
     commands: Mutex<Bucket>,
     /// Connects by each device.
     connects: Mutex<HashMap<String, Bucket>>,
+    /// Requests to `/api/v1/` by each device.
+    reads: Mutex<HashMap<String, Bucket>>,
+    /// When the app was last asked to publish for a request to `/api/v1/` (`api::fresh`).
+    refreshed: Mutex<Option<Instant>>,
     /// The theme versions there are: a picture asked for in any other is drawn in the usual
     /// look, so made-up version ids can't make the app draw again and again.
     versions: Mutex<std::collections::HashSet<Uuid>>,
@@ -509,6 +513,8 @@ impl Shared {
             closing: watch::channel(false).0,
             commands: Mutex::new(Bucket::new(ALL_COMMANDS_A_SECOND, ALL_COMMANDS_A_SECOND * 2.0)),
             connects: Mutex::new(HashMap::new()),
+            reads: Mutex::new(HashMap::new()),
+            refreshed: Mutex::new(None),
             versions: Mutex::new(std::collections::HashSet::new()),
             local_name: Mutex::new(None),
             language: AtomicU8::new(0),
@@ -1121,8 +1127,11 @@ async fn serve(
             let _slot = slot;
             let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE_WITHIN, acceptor.accept(tcp)).await else { return };
             let conn = Conn { local, peer };
+            let streaming = Arc::new(api::Streaming::new());
+            let held = streaming.clone();
             let service = hyper::service::service_fn(move |mut request: Request<hyper::body::Incoming>| {
                 request.extensions_mut().insert(conn);
+                request.extensions_mut().insert(held.clone());
                 tower::ServiceExt::oneshot(router.clone(), request)
             });
             let mut http = hyper::server::conn::http1::Builder::new();
@@ -1132,7 +1141,16 @@ async fn serve(
                 .max_headers(64)
                 .keep_alive(true);
             let serving = http.serve_connection(hyper_util::rt::TokioIo::new(stream), service).with_upgrades();
-            let _ = tokio::time::timeout(LONGEST_CONNECTION, serving).await;
+            tokio::pin!(serving);
+            if tokio::time::timeout(LONGEST_CONNECTION, serving.as_mut()).await.is_err() {
+                // An event stream outlives the limit for as long as its reader keeps taking what
+                // it is sent; one that stops is let go, its connection with it.
+                while let Some(left) = streaming.left() {
+                    if tokio::time::timeout(left, serving.as_mut()).await.is_ok() {
+                        break;
+                    }
+                }
+            }
         });
     }
     // Every page is told Remote Control is switching off, and given a moment to hear it.
@@ -1163,6 +1181,10 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/join", any(join))
         .route("/api/ws", any(socket))
         .route("/api/room", any(room::link))
+        .route("/api/v1/state", any(api::state))
+        .route("/api/v1/state/{part}", any(api::state_part))
+        .route("/api/v1/now", any(api::now))
+        .route("/api/v1/events", any(api::events))
         .route("/thumb/{slide}/{version}/{file}", any(thumb))
         .fallback(not_found)
         .with_state(shared)
@@ -3143,6 +3165,7 @@ async fn take_message(
     }
 }
 
+mod api;
 mod room;
 #[cfg(test)]
 mod tests;

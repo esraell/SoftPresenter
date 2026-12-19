@@ -110,6 +110,11 @@ impl Hub {
     pub fn all(&self) -> Vec<(String, Arc<str>)> {
         self.parts.iter().map(|(name, part)| (name.clone(), part.json.clone())).collect()
     }
+
+    /// One part, by name, as published.
+    pub fn part(&self, name: &str) -> Option<Arc<str>> {
+        self.parts.get(name).map(|part| part.json.clone())
+    }
 }
 
 /// The JSON object `{"name": part, …}` of some parts, written without parsing them again.
