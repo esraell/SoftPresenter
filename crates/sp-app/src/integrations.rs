@@ -3329,6 +3329,8 @@ mod tests {
     }
 
     /// The page says what a command refused, and the made-up problems are said in amber's words.
+    /// Who holds the mixer is said once, by its status (a line of its own said it again until
+    /// 19 Dec).
     #[test]
     fn a_page_says_what_was_refused_and_what_is_wrong() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
@@ -3345,7 +3347,9 @@ mod tests {
             }
             let mut taken = studio_gear("mixer-taken");
             let shown = drawn(&ctx, &mut taken, 740.0, vec![]);
-            assert!(has(&shown, "Another program, such as Companion"), "{shown:?}");
+            let status = "Another program holds the mixer's only control connection, such as Companion. Turn its connection off; trying again.";
+            assert!(has(&shown, status), "{shown:?}");
+            assert!(!shown.iter().any(|(said, _)| said.starts_with("Who holds")), "said once: {shown:?}");
             assert!(has(&shown, "Let Go"), "the connection is still being tried: {shown:?}");
         });
     }

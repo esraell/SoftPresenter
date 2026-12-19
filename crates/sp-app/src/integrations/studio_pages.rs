@@ -12,7 +12,7 @@ use crate::i18n::{t, tf, tn};
 use crate::logos::Mark;
 use crate::quick_help::Hint;
 use crate::studio::{BUTTON, CARE, LINE, PANEL, TALLY, TEXT, TEXT_DIM, TEXT_FAINT, fixed, semibold};
-use crate::studio_cards::{AtemStatus, CheckOf, DeckView, Found, Holder, Page, View};
+use crate::studio_cards::{AtemStatus, CheckOf, DeckView, Found, Page, View};
 use crate::{atem, mixer};
 
 pub(super) const ATEM: &str = "ATEM";
@@ -493,8 +493,9 @@ fn db_typed(db: f32) -> String {
     if db.fract() == 0.0 { format!("{db:.0}") } else { format!("{db:.1}") }
 }
 
-/// Settings › Integrations › Mixer: the connection and who holds the desk, its channels as last
-/// read, what SoftPresenter may send with the level ceiling, and the mics that follow the camera.
+/// Settings › Integrations › Mixer: the connection (its status says who holds the desk), its
+/// channels as last read, what SoftPresenter may send with the level ceiling, and the mics that
+/// follow the camera.
 fn mixer_page(ui: &mut egui::Ui, view: &mut View) {
     let name = mixer_name();
     let initials = Mark::initials_of(name);
@@ -509,26 +510,16 @@ fn mixer_page(ui: &mut egui::Ui, view: &mut View) {
         if let Some(refused) = view.refused_on(Page::Mixer) {
             warn(ui, refused);
         }
-        let names = [t("integrations.mixer.status", "Status"), t("integrations.mixer.holder", "Who holds the mixer")];
-        let room = names_room(ui, &names);
+        // The status says who holds the desk: SoftPresenter when connected, another program when
+        // it is taken. (A line of its own for it, under this one, said it again until 19 Dec.)
+        let name = t("integrations.mixer.status", "Status");
+        let room = names_room(ui, &[name]);
         let tone = match status {
             mixer::Status::Connected => Tone::Good,
             mixer::Status::Off | mixer::Status::Connecting | mixer::Status::Reading => Tone::Off,
             _ => Tone::Care,
         };
-        found_line(ui, names[0], room, status.said(), tone);
-        let (holder, tone) = match view.mixer.holder {
-            Holder::SoftPresenter => ("SoftPresenter", Tone::Good),
-            Holder::Another => {
-                (t("integrations.mixer.holder.another", "Another program, such as Companion"), Tone::Care)
-            }
-            Holder::NotKnown if wanted => (t("integrations.mixer.holder.not_known", "Not known yet"), Tone::Off),
-            Holder::NotKnown => (
-                t("integrations.mixer.holder.not_connected", "Not known while SoftPresenter isn\u{2019}t connected"),
-                Tone::Off,
-            ),
-        };
-        found_line(ui, names[1], room, holder, tone);
+        found_line(ui, name, room, status.said(), tone);
         ui.add_space(8.0);
         let typed = view.typed.mixer_address.get_or_insert_with(|| address.clone());
         let let_go = wanted && typed.trim() == address;

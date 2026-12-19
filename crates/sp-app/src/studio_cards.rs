@@ -140,15 +140,6 @@ pub struct AtemView {
     pub cameras: Vec<(u16, String)>,
 }
 
-/// Who holds the desk's one control connection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Holder {
-    #[default]
-    NotKnown,
-    SoftPresenter,
-    Another,
-}
-
 /// A channel of the desk, as last read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChannelRow {
@@ -179,7 +170,6 @@ pub struct MixerView {
     /// A connection is open or being tried.
     pub wanted: bool,
     pub status: mixer::Status,
-    pub holder: Holder,
     pub channels: Vec<ChannelRow>,
     pub allow: mixer::Allow,
     pub ceiling_db: f32,
@@ -195,7 +185,6 @@ impl Default for MixerView {
             address: String::new(),
             wanted: false,
             status: mixer::Status::Off,
-            holder: Holder::NotKnown,
             channels: Vec::new(),
             allow: mixer::Allow::default(),
             ceiling_db: 0.0,
@@ -433,11 +422,6 @@ pub fn mixer_view(mixer: &mixer::Connection, cameras: &[(u16, String)]) -> Mixer
         address: mixer.settings.address.clone(),
         wanted: mixer.open_or_trying(),
         status: mixer.status,
-        holder: match mixer.holder() {
-            _ if holds => Holder::SoftPresenter,
-            Some(_) => Holder::Another,
-            None => Holder::NotKnown,
-        },
         channels,
         allow: mixer.settings.allow,
         ceiling_db: mixer.settings.ceiling_db,
@@ -580,7 +564,6 @@ pub fn staged(word: &str) -> Option<View> {
         address: "192.168.10.150".to_owned(),
         wanted: true,
         status: mixer::Status::Connected,
-        holder: Holder::SoftPresenter,
         channels,
         allow: mixer::Allow { mutes: true, ..mixer::Allow::default() },
         ceiling_db: 0.0,
@@ -607,7 +590,6 @@ pub fn staged(word: &str) -> Option<View> {
     };
     if word == "mixer-taken" {
         mixer.status = mixer::Status::Taken;
-        mixer.holder = Holder::Another;
         mixer.channels.clear();
         mixer.automations = false;
     }
@@ -722,7 +704,7 @@ mod tests {
         let mixer = mixer::Connection::new(None);
         let cameras = vec![(1, "Camera 1".to_owned()), (2, "Camera 2".to_owned())];
         let view = mixer_view(&mixer, &cameras);
-        assert_eq!((view.status, view.holder, view.wanted), (mixer::Status::Off, Holder::NotKnown, false));
+        assert_eq!((view.status, view.wanted), (mixer::Status::Off, false));
         assert!(view.channels.is_empty() && !view.automations && view.cameras_known);
         assert_eq!(view.allow, mixer::Allow::default());
         assert!(!view.allow.mutes && !view.allow.levels && !view.allow.scenes);
