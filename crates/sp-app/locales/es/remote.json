@@ -117,6 +117,7 @@
   "remote.refused.command": "La página remota no puede usar el comando {command}.",
   "remote.refused.buttons": "Un dispositivo emparejado para llevar el culto no puede usar {command}; vuelve a emparejarlo permitiendo editar.",
   "remote.refused.read": "Un dispositivo emparejado para leer no puede usar {command}: solo lee.",
+  "remote.refused.admin": "Un dispositivo emparejado o una tecla de Stream Deck no puede usar {command}: las salidas se configuran en el ordenador o desde una página con la sesión iniciada con la contraseña.",
   "remote.refused.room": "Un móvil unido a la sala no puede usar {command}; para eso, inicia sesión con la contraseña.",
   "remote.room.wrong": "Este código no funciona. Pide el código de la sala a quien lleva las pantallas.",
   "remote.room.in_use": "Las pantallas están en uso; pregunta a quien las lleva.",

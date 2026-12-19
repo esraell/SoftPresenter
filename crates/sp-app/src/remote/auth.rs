@@ -358,6 +358,16 @@ impl Store {
         found.filter(|device| !device.unused(now_seconds()))
     }
 
+    /// How a device came in, by its id: signed in with the password (the pages' own list), or
+    /// paired (every other list).
+    pub fn via(&self, id: &str) -> super::policy::Via {
+        if self.saved.devices.iter().any(|device| device.id == id) {
+            super::policy::Via::Password
+        } else {
+            super::policy::Via::Paired
+        }
+    }
+
     /// Notes that a device was seen now, from this address.
     pub fn seen(&mut self, id: &str, ip: IpAddr) {
         let mut every = self

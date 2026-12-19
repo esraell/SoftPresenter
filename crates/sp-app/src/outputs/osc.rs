@@ -24,7 +24,8 @@
 //! 30), and only while one runs.
 //!
 //! **Where:** the target's name is looked up on this thread (again each 30 seconds), and every
-//! address it gives must be on the local network (`reach`); the message goes to the one checked.
+//! address it gives must be on the local network (`reach`), and not this computer for an output a
+//! remote page set up; the message goes to the one checked.
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
@@ -240,14 +241,16 @@ pub fn event_message(event: &Value) -> Option<(String, Vec<Arg>)> {
 struct Target {
     host: String,
     port: u16,
+    /// Set up from a remote page: never sent to this computer.
+    from_page: bool,
     /// Written as an address, so never looked up again.
     literal: bool,
     found: Option<(SocketAddr, Instant)>,
 }
 
 impl Target {
-    fn new(host: String, port: u16) -> Target {
-        Target { literal: host.parse::<IpAddr>().is_ok(), host, port, found: None }
+    fn new(host: String, port: u16, from_page: bool) -> Target {
+        Target { literal: host.parse::<IpAddr>().is_ok(), host, port, from_page, found: None }
     }
 
     fn addr(&mut self) -> Result<SocketAddr, Trouble> {
@@ -264,6 +267,9 @@ impl Target {
         }
         let ips: Vec<IpAddr> = found.iter().map(SocketAddr::ip).collect();
         reach::judge_all(&ips, true, reach::is_local)?;
+        if self.from_page {
+            reach::judge_from_page(&ips, reach::is_this_computer)?;
+        }
         let addr = found.iter().find(|addr| addr.is_ipv4()).unwrap_or(&found[0]).to_owned();
         self.found = Some((addr, Instant::now()));
         Ok(addr)
@@ -310,7 +316,7 @@ impl Sender {
 /// listens on the port (OSC itself never answers).
 pub fn test(config: &OutputConfig) -> Result<String, Trouble> {
     let (host, port) = config::osc_target(&config.target).map_err(|_| Trouble::NotLocal)?;
-    let addr = Target::new(host, port).addr()?;
+    let addr = Target::new(host, port, config.from_page).addr()?;
     let any: SocketAddr = if addr.is_ipv4() { ([0, 0, 0, 0], 0).into() } else { ([0u16; 8], 0).into() };
     let socket = UdpSocket::bind(any).map_err(|e| trouble_of_io(&e))?;
     socket.connect(addr).map_err(|e| trouble_of_io(&e))?;
@@ -352,7 +358,7 @@ pub fn run(ctx: Ctx) {
         return;
     };
     let interval = Duration::from_millis(1000 / u64::from(ctx.config.rate().clamp(1, MOST_RATE)));
-    let mut sender = Sender { target: Target::new(host, port), socket: None };
+    let mut sender = Sender { target: Target::new(host, port, ctx.config.from_page), socket: None };
     // What each address was last sent with: only what changes is sent again.
     let mut sent: HashMap<String, Vec<Arg>> = HashMap::new();
     let mut now: Option<Arc<Value>> = None;
@@ -768,11 +774,31 @@ mod tests {
 
     #[test]
     fn an_osc_output_refuses_a_name_outside_the_network() {
-        let mut target = Target::new("8.8.8.8".into(), 9000);
+        let mut target = Target::new("8.8.8.8".into(), 9000, false);
         assert_eq!(target.addr(), Err(Trouble::NotLocal));
-        let mut target = Target::new("224.0.0.1".into(), 9000);
+        let mut target = Target::new("224.0.0.1".into(), 9000, false);
         assert_eq!(target.addr(), Err(Trouble::Never));
-        let mut target = Target::new("127.0.0.1".into(), 9000);
+        let mut target = Target::new("127.0.0.1".into(), 9000, false);
         assert!(target.addr().is_ok());
+        // Set up from a remote page, never to this computer, however its name is written: judged on
+        // what it resolves to as it is sent.
+        for host in ["127.0.0.1", "localhost", "::1"] {
+            let mut target = Target::new(host.into(), 9000, true);
+            assert_eq!(target.addr(), Err(Trouble::ThisComputer), "{host}");
+        }
+    }
+
+    /// An output a page set up and the computer's own test of it: refused as it is sent, before
+    /// anything goes, when its name turns out to be this computer.
+    #[test]
+    fn an_osc_output_a_page_set_up_never_sends_to_this_computer() {
+        let listener = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let port = listener.local_addr().expect("its address").port();
+        let mut config =
+            OutputConfig::new("osc-1".into(), crate::outputs::config::Kind::Osc, format!("localhost:{port}"));
+        config.from_page = true;
+        assert_eq!(test(&config), Err(Trouble::ThisComputer));
+        config.from_page = false;
+        assert!(test(&config).is_ok(), "set up at the computer, it may");
     }
 }

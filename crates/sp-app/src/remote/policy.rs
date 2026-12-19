@@ -54,6 +54,23 @@ pub enum Role {
     Read,
 }
 
+/// How whoever sends a command came in, beside its role. Setting up the outputs that send what
+/// is on screen off the computer (OSC and webhooks: `admin_refusal`) asks more than a role: the
+/// person at the computer, or a page signed in with the password (the admin), never a device
+/// paired, whatever role it was paired in (a program paired with editing allowed is Control too),
+/// nor a key of a Stream Deck plugged into the computer, which anyone at the deck may press.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Via {
+    /// A page signed in with the password: the admin.
+    Password,
+    /// A device paired at the computer: a program, a Stream Deck plugin, a room phone, a program
+    /// paired to read (its token in a cookie or as a bearer token, alike).
+    #[default]
+    Paired,
+    /// A key of a Stream Deck plugged into the computer, in its layout's role.
+    Deck,
+}
+
 impl Role {
     pub fn word(self) -> &'static str {
         match self {
@@ -68,7 +85,8 @@ impl Role {
 
 /// The first words of the commands a program paired to read may send, each only in the shapes
 /// that change nothing (`control::only_reads`), and only those Control may send: what is on
-/// screen (`status`), the lists, a song's slides (`slides`, `slide … --json`), the values and
+/// screen (`status`), the lists, a song's slides (`slides`, `slide … --json`), the values, the
+/// outputs (`outputs`, `output list`: each one's id, kind and state, never where it sends) and
 /// `help`. Nothing here asks the internet, starts a job or reads the computer's folders.
 pub const READ_OPEN: &[&str] = &[
     "help",
@@ -89,6 +107,8 @@ pub const READ_OPEN: &[&str] = &[
     "value",
     "sources",
     "source",
+    "outputs",
+    "output",
     "messages",
     "props",
     "macros",
@@ -484,6 +504,40 @@ pub fn refusal_code(role: Role, args: &[String]) -> crate::commands::codes::Code
         _ if control_refusal(&as_carried_out(args)).is_some() => Code::RefusedHere,
         _ => Code::RefusedRole,
     }
+}
+
+/// Why a command may not be sent by one who came in `via` this way, though its role may send it:
+/// the admin's commands, which set up, change, try, pause, resume or take away an output (OSC and
+/// webhooks send song words and notices off the computer, and a files output is the computer's
+/// alone already), are a password sign-in's only. `None` when it may.
+pub fn admin_refusal(via: Via, args: &[String]) -> Option<String> {
+    if via == Via::Password {
+        return None;
+    }
+    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    let admin = word(0) == "output"
+        && matches!(word(1).as_str(), "add" | "set" | "remove" | "delete" | "pause" | "resume" | "test");
+    admin.then(|| {
+        tf(
+            "remote.refused.admin",
+            "A paired device or a Stream Deck key can't use {command}: outputs are set up at the computer, or from a page signed in with the password.",
+            &[("command", &quoted(&args[..2].join(" ")))],
+        )
+    })
+}
+
+/// Why a page or device in this role, come in `via` this way, may not send this command
+/// ([`refusal`], then [`admin_refusal`]); `None` when it may.
+pub fn refusal_by(role: Role, via: Via, args: &[String]) -> Option<String> {
+    refusal(role, args).or_else(|| admin_refusal(via, &as_carried_out(args)))
+}
+
+/// [`refusal_by`] with its reply's code: [`refusal_code`] for a role's refusal, `refused_role`
+/// for an admin's command from a paired device or a deck key.
+pub fn refusal_by_coded(role: Role, via: Via, args: &[String]) -> Option<(crate::commands::codes::Code, String)> {
+    refusal(role, args).map(|refused| (refusal_code(role, args), refused)).or_else(|| {
+        admin_refusal(via, &as_carried_out(args)).map(|refused| (crate::commands::codes::Code::RefusedRole, refused))
+    })
 }
 
 /// What `refusal` can't tell by the words alone, asked where the command is carried out: with an
@@ -2536,6 +2590,10 @@ mod tests {
         "sources",
         "source",
         "source list",
+        "outputs",
+        "output",
+        "output list",
+        "OUTPUT LIST",
         "messages",
         "props",
         "macros",
@@ -2593,6 +2651,18 @@ mod tests {
         "remote off",
         "remote pair --read",
         "menu Quit",
+        // The outputs are listed, never set up, changed, tried, paused or taken away.
+        "output add osc 192.168.1.20:8000",
+        "output add webhook https://hooks.example.org/sp",
+        "output add files /srv/stream",
+        "output set osc-1 rate=5",
+        "output remove osc-1",
+        "output delete webhook-1",
+        "output pause osc-1",
+        "output resume osc-1",
+        "output test webhook-1",
+        "output list osc-1",
+        "outputs list",
     ];
 
     fn read(line: &str) -> Option<String> {
@@ -2610,6 +2680,71 @@ mod tests {
         }
         for word in READ_OPEN {
             assert!(OPEN.contains(word), "{word} is open to Read but not to Control");
+        }
+    }
+
+    /// The admin's commands (setting up OSC and webhooks) are a password sign-in's alone: never a
+    /// device paired, in whatever role and however it sends its token, nor a Stream Deck's key in
+    /// a Control layout. Every way in may list the outputs.
+    #[test]
+    fn only_a_password_sign_in_sets_up_osc_and_webhooks() {
+        const ADMIN: &[&str] = &[
+            "output add osc 192.168.1.20:8000 --rate 10",
+            "output add webhook https://hooks.example.org/sp",
+            "OUTPUT ADD osc desk.local:9000",
+            "output set osc-1 rate=5",
+            "output set webhook-2 secret=new",
+            "output remove webhook-1",
+            "output delete osc-3",
+            "output pause osc-1",
+            "output resume webhook-1",
+            "output test webhook-1",
+        ];
+        for line in ADMIN {
+            assert_eq!(refusal_by(Role::Control, Via::Password, &words(line)), None, "{line}: the admin may");
+            for via in [Via::Paired, Via::Deck] {
+                let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
+                    refusal_by(Role::Control, via, &words(line))
+                })
+                .unwrap_or_else(|| panic!("{line} {via:?}"));
+                assert!(refused.contains("signed in with the password"), "{line} {via:?}: {refused}");
+                assert!(refused.contains(&line.split_whitespace().take(2).collect::<Vec<_>>().join(" ")), "{refused}");
+            }
+            // The narrower roles refuse it in their own words, however they came in.
+            for role in [Role::Buttons, Role::Room, Role::Read, Role::Main] {
+                for via in [Via::Password, Via::Paired, Via::Deck] {
+                    assert_eq!(
+                        refusal_by(role, via, &words(line)),
+                        refusal(role, &words(line)),
+                        "{line}: {role:?} {via:?}"
+                    );
+                    assert!(refusal(role, &words(line)).is_some(), "{line}: {role:?}");
+                }
+            }
+        }
+        // A files output stays the computer's, even for the admin.
+        for line in ["output add files /srv/stream", "output set files-1 folder=/etc", "output test files-1"] {
+            assert!(refusal_by(Role::Control, Via::Password, &words(line)).is_some(), "{line}");
+        }
+        // Listing is open to every way in, in every role that reads.
+        for line in ["outputs", "output", "output list"] {
+            for via in [Via::Password, Via::Paired, Via::Deck] {
+                for role in [Role::Control, Role::Buttons, Role::Room, Role::Read] {
+                    assert_eq!(refusal_by(role, via, &words(line)), None, "{line}: {role:?} {via:?}");
+                }
+            }
+        }
+        // Nothing else asks how the sender came in.
+        for line in RUNNING_THE_SHOW.iter().chain(BUTTONS_KEEP).chain(ROOM_ADMIN) {
+            if !line.to_lowercase().starts_with("output ") {
+                for via in [Via::Paired, Via::Deck] {
+                    assert_eq!(
+                        refusal_by(Role::Control, via, &words(line)),
+                        refusal(Role::Control, &words(line)),
+                        "{line}"
+                    );
+                }
+            }
         }
     }
 

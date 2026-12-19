@@ -898,7 +898,9 @@ impl App {
                 continue;
             }
             let ndi_on_screen = self.live_ndi_item().is_some();
-            let refused = policy::refusal(role, args).or_else(|| policy::refusal_on_screen(role, args, ndi_on_screen));
+            // A key is pressed by anyone at the deck: never the admin, whatever its layout's role.
+            let refused = policy::refusal_by(role, policy::Via::Deck, args)
+                .or_else(|| policy::refusal_on_screen(role, args, ndi_on_screen));
             if let Some(refused) = refused {
                 applog::problem("streamdeck", &format!("key {}: {refused}", key + 1));
                 continue;
@@ -1097,6 +1099,18 @@ mod tests {
         for closed in ["song delete 1", "screen delete 1", "undo", "remote off", "settings set language de"] {
             assert!(refused(closed), "{closed}");
         }
+        // Nor, in a layout the file gives Control, setting up the outputs: a password sign-in's
+        // alone. Listing them is open.
+        let control = |text: &str| {
+            with_language(Language::English, || {
+                policy::refusal_by(policy::Role::Control, policy::Via::Deck, &words(text))
+            })
+        };
+        for admin in ["output add osc 192.168.1.20:8000", "output remove webhook-1", "output pause osc-1"] {
+            assert!(control(admin).is_some_and(|why| why.contains("Stream Deck key")), "{admin}");
+        }
+        assert_eq!(control("output list"), None);
+        assert_eq!(control("next"), None);
     }
 
     #[test]

@@ -141,6 +141,11 @@ pub struct OutputConfig {
     pub events: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    /// Where it sends was chosen from a remote page (signed in with the password), not at the
+    /// computer: it never sends to this computer itself, whatever its name resolves to
+    /// (`reach::judge_from_page`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_page: bool,
 }
 
 impl std::fmt::Debug for OutputConfig {
@@ -150,6 +155,7 @@ impl std::fmt::Debug for OutputConfig {
             .field("kind", &self.kind)
             .field("target", &self.shown_target())
             .field("paused", &self.paused)
+            .field("from_page", &self.from_page)
             .finish_non_exhaustive()
     }
 }
@@ -157,7 +163,7 @@ impl std::fmt::Debug for OutputConfig {
 impl OutputConfig {
     /// A new output with the usual settings.
     pub fn new(id: String, kind: Kind, target: String) -> OutputConfig {
-        OutputConfig { id, kind, target, keys: Vec::new(), rate: None, events: None, paused: false }
+        OutputConfig { id, kind, target, keys: Vec::new(), rate: None, events: None, paused: false, from_page: false }
     }
 
     /// Where it sends, as the computer's list shows it: a webhook's address with anything in it

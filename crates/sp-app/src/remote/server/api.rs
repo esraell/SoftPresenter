@@ -121,7 +121,14 @@ fn reader(shared: &Shared, parts: &Parts) -> Result<Reader, Box<Response<Body>>>
         answer.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
         return Err(Box::new(answer));
     }
-    let caller = Caller { client: shared.next_page.fetch_add(1, Ordering::AcqRel), device, name, ip: gate.ip, role };
+    let caller = Caller {
+        client: shared.next_page.fetch_add(1, Ordering::AcqRel),
+        device,
+        name,
+        ip: gate.ip,
+        role,
+        via: gate.via,
+    };
     Ok(Reader { host, caller })
 }
 

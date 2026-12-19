@@ -309,6 +309,8 @@ pub struct Caller {
     pub name: String,
     pub ip: IpAddr,
     pub role: Role,
+    /// Signed in with the password, or paired (`policy::admin_refusal`).
+    pub via: policy::Via,
 }
 
 /// What the server asks of the app. Each answer comes back on its channel; none blocks.
@@ -1205,6 +1207,8 @@ struct Gate {
     /// site's page can't send that header here (nothing answers the browser's preflight for
     /// it), so such a request needs no `Origin`.
     bearer: bool,
+    /// Whether that device signed in with the password, or was paired.
+    via: policy::Via,
 }
 
 /// Checks a request's `Host` against the address its connection came in on, and reads its
@@ -1247,9 +1251,12 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         Some(token) => (token, true),
         None => (cookie(parts), false),
     };
+    let mut via = policy::Via::Paired;
     let device = token.and_then(|token| {
         let store = shared.store.lock().ok()?;
-        store.device_of(&token).map(|d| (d.id.clone(), d.name.clone(), d.role))
+        let found = store.device_of(&token)?;
+        via = store.via(&found.id);
+        Some((found.id.clone(), found.name.clone(), found.role))
     });
     if let Some((id, _, role)) = &device {
         if *role == Role::Room {
@@ -1262,7 +1269,7 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         Some((id, name, Role::Main)) => (None, Some((id, name))),
         other => (other, None),
     };
-    Ok(Gate { host, ip, device, main, bearer })
+    Ok(Gate { host, ip, device, main, bearer, via })
 }
 
 /// Whether an address is on a local network: this computer, the private ranges (10/8,
@@ -2618,6 +2625,7 @@ async fn socket(State(shared): State<Arc<Shared>>, request: Request) -> Response
         // What its device may do: Control for a page signed in with the password, the role
         // chosen at the computer for a program that paired.
         role,
+        via: gate.via,
     };
     let response = upgrade
         .max_message_size(MOST_MESSAGE_BYTES)
@@ -3221,8 +3229,9 @@ async fn take_message(
                 state.seen = Instant::now();
                 shared.seen(&caller.device, caller.ip);
             }
-            if let Some(refusal) = shared.said(|| policy::refusal(caller.role, &args)) {
-                let code = policy::refusal_code(caller.role, &args);
+            if let Some((code, refusal)) =
+                shared.said(|| policy::refusal_by_coded(caller.role, caller.via, &args))
+            {
                 return Some(reply_message(&id, &Reply::refused(code, refusal)));
             }
             let expect = match message.get("expect") {

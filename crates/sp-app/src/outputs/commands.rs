@@ -11,9 +11,9 @@
 //! ```
 //!
 //! The kind is always the word after `add`, and an id always names its kind (`config::kind_of_id`),
-//! so the policy that reads the same words decides by them. Here, behind it: an assistant only
-//! lists; a page never adds or touches a files output; a page's and an assistant's list never says
-//! where an output sends.
+//! so the policy that reads the same words decides by them. Here, behind it: an assistant, a
+//! device paired and a Stream Deck's key only list; a page (signed in with the password) never
+//! adds or touches a files output; only the computer's list says where an output sends.
 
 use serde_json::{Value, json};
 
@@ -38,6 +38,13 @@ pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Resu
     let rest = words.get(1..).unwrap_or_default();
     if asked == Asked::Assistant && !matches!(verb.as_str(), "" | "list") {
         return Err(NOT_FOR_ASSISTANTS.to_owned());
+    }
+    if asked == Asked::Device && !matches!(verb.as_str(), "" | "list") {
+        return Err(t(
+            "outputs.admin_only",
+            "Outputs are set up at the computer, or from a page signed in with the password.",
+        )
+        .to_owned());
     }
     match verb.as_str() {
         "" | "list" if rest.is_empty() => Ok(list(outputs, asked)),
@@ -148,6 +155,7 @@ fn list(outputs: &Outputs, asked: Asked) -> Reply {
         });
         if !outside {
             entry["target"] = json!(output.shown_target());
+            entry["from_page"] = json!(output.from_page);
             entry["state_text"] = json!(state.words);
             entry["sent"] = json!(state.sent);
             entry["dropped"] = json!(state.dropped);
@@ -196,6 +204,8 @@ fn add(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, S
     }
     let target = normal_target(kind, target, asked)?;
     let mut output = OutputConfig::new(config::free_id(kind, &outputs.configs), kind, target);
+    // Where a page sends never turns out to be this computer (`reach::judge_from_page`).
+    output.from_page = asked == Asked::Page;
     take_options(&mut output, options)?;
     output.check()?;
     let secret = if kind == Kind::Webhook { Some(keep_new_secret(outputs, &output.id)?) } else { None };
@@ -278,6 +288,66 @@ fn refuse_this_computer(kind: Kind, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The hosts a remote page's `output add` or `output set` names for an OSC output or a webhook
+/// (`HOST:PORT`, an address), with their ports: what is looked up before such a command is carried
+/// out, on a thread of its own, for a name that turns out to be this computer
+/// ([`refuse_page_target_here`]). None for any other command.
+pub fn page_targets(args: &[String]) -> Vec<(String, u16)> {
+    let word = |at: usize| args.get(at).map(|w| w.to_ascii_lowercase()).unwrap_or_default();
+    if word(0) != "output" {
+        return Vec::new();
+    }
+    let target = |kind: Kind, text: &str| match kind {
+        Kind::Osc => config::osc_target(text).ok(),
+        Kind::Webhook => config::webhook_url(text).ok().map(|url| (url.host, url.port)),
+        Kind::Files => None,
+    };
+    match word(1).as_str() {
+        "add" => {
+            Kind::from_word(&word(2)).zip(args.get(3)).and_then(|(kind, text)| target(kind, text)).into_iter().collect()
+        }
+        "set" => {
+            let Some(kind) = config::kind_of_id(&word(2)) else { return Vec::new() };
+            args.iter()
+                .skip(3)
+                .filter_map(|setting| setting.split_once('='))
+                .filter(|(key, _)| matches!(key.trim().to_ascii_lowercase().as_str(), "target" | "url"))
+                .filter_map(|(_, value)| target(kind, value))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A remote page's `output add` or `output set` refused when a host it names resolves to this
+/// computer, as one written so is (`refuse_this_computer`): its words, or `None`. It waits for the
+/// network, so it runs on a thread of its own, never the app's; a name that isn't found is let by,
+/// as what a name resolves to is judged again as each message is sent.
+pub fn refuse_page_target_here(args: &[String], is_here: impl Fn(std::net::IpAddr) -> bool + Copy) -> Option<String> {
+    page_targets(args).iter().any(|(host, port)| super::reach::resolves_here(host, *port, is_here)).then(|| {
+        t(
+            "outputs.this_computer_page",
+            "From the remote page, an output can't send to this computer itself: set that up at the computer.",
+        )
+        .to_owned()
+    })
+}
+
+/// [`refuse_page_target_here`] for this computer's own addresses, waiting at most `wait` for the
+/// names to be looked up (on a thread of its own): one that takes longer is let by, as what it
+/// resolves to is judged again as each message is sent.
+pub fn refuse_page_target_here_within(args: &[String], wait: std::time::Duration) -> Option<String> {
+    let (found, said) = std::sync::mpsc::channel();
+    let args = args.to_vec();
+    std::thread::Builder::new()
+        .name("output name lookup".into())
+        .spawn(move || {
+            let _ = found.send(refuse_page_target_here(&args, super::reach::is_this_computer));
+        })
+        .ok()?;
+    said.recv_timeout(wait).ok().flatten()
+}
+
 /// A new secret for a webhook, kept in the system's store under its id before it is shown.
 fn keep_new_secret(outputs: &Outputs, id: &str) -> Result<String, String> {
     use aws_lc_rs::rand::SecureRandom;
@@ -304,6 +374,8 @@ fn set(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, S
         match (key.trim().to_ascii_lowercase().as_str(), output.kind) {
             ("target", Kind::Osc) | ("folder", Kind::Files) | ("url", Kind::Webhook) => {
                 output.target = normal_target(output.kind, value, asked)?;
+                // Whoever chose where it sends: a page's never turns out to be this computer.
+                output.from_page = asked == Asked::Page;
             }
             ("keys", Kind::Osc) => output.keys = config::parse_keys(value)?,
             ("rate", Kind::Osc) => output.rate = Some(config::parse_rate(value)?),
@@ -426,6 +498,51 @@ mod tests {
         }
     }
 
+    /// Where a page's output sends is kept as the page's, and judged so as it is sent; the
+    /// computer choosing it again makes it the computer's.
+    #[test]
+    fn where_a_page_chose_is_kept_as_the_pages() {
+        let (mut outputs, folder) = outputs("from-page");
+        assert!(run_line(&mut outputs, "add osc 192.168.1.30:9000", Asked::Page).ok);
+        assert!(run_line(&mut outputs, "add osc 192.168.1.31:9000", Asked::Computer).ok);
+        assert!(outputs.configs[0].from_page && !outputs.configs[1].from_page);
+        assert!(run_line(&mut outputs, "set osc-1 rate=5", Asked::Computer).ok);
+        assert!(outputs.configs[0].from_page, "the page chose where it sends");
+        assert!(run_line(&mut outputs, "set osc-1 target=192.168.1.32:9000", Asked::Computer).ok);
+        assert!(!outputs.configs[0].from_page, "the computer chose again");
+        assert!(run_line(&mut outputs, "set osc-2 target=192.168.1.33:9000", Asked::Page).ok);
+        assert!(outputs.configs[1].from_page);
+        assert_eq!(run_line(&mut outputs, "list", Asked::Computer).data[1]["from_page"], true);
+        outputs.stop();
+        let loaded = config::load(&folder);
+        assert_eq!(loaded.outputs.iter().map(|output| output.from_page).collect::<Vec<_>>(), [false, true], "kept");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Before a page's command is carried out, the hosts it names are looked up: one that is this
+    /// computer is refused as one written so is; a name not found is let by.
+    #[test]
+    fn a_pages_name_that_is_this_computer_is_refused_before_it_is_added() {
+        let w = |line: &str| words(line);
+        assert_eq!(page_targets(&w("output add osc desk.local:9000 --rate 5")), [("desk.local".to_owned(), 9000)]);
+        assert_eq!(page_targets(&w("output add webhook https://studio.lan/hook")), [("studio.lan".to_owned(), 443)]);
+        assert_eq!(page_targets(&w("output set osc-1 rate=5 target=desk:9001")), [("desk".to_owned(), 9001)]);
+        assert_eq!(
+            page_targets(&w("output set webhook-2 url=http://nr.local:1880/x")),
+            [("nr.local".to_owned(), 1880)]
+        );
+        for none in ["output add files /srv/x", "output set osc-1 rate=5", "output list", "next", "output add osc"] {
+            assert!(page_targets(&w(none)).is_empty(), "{none}");
+        }
+        let here = |ip: std::net::IpAddr| ip.is_loopback();
+        let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
+            refuse_page_target_here(&w("output add osc localhost:9000"), here)
+        });
+        assert!(refused.is_some_and(|words| words.contains("this computer")));
+        assert_eq!(refuse_page_target_here(&w("output add osc no-such-desk.invalid:9000"), here), None, "not found");
+        assert_eq!(refuse_page_target_here(&w("output set osc-1 rate=5"), here), None);
+    }
+
     #[test]
     fn a_webhooks_secret_is_shown_once_and_kept_in_the_store() {
         let (mut outputs, folder) = outputs("secret");
@@ -512,8 +629,14 @@ mod tests {
         for line in ["add osc 192.168.1.30:9000", "pause osc-1", "remove webhook-1", "set osc-1 rate=5", "test osc-1"] {
             let reply = run_line(&mut outputs, line, Asked::Assistant);
             assert!(!reply.ok && reply.text == NOT_FOR_ASSISTANTS, "{line}");
+            // A device paired, or a Stream Deck's key, whatever role let it by: never the admin.
+            let reply = crate::i18n::with_language(crate::i18n::Language::English, || {
+                run_line(&mut outputs, line, Asked::Device)
+            });
+            assert!(!reply.ok && reply.text.contains("signed in with the password"), "{line}: {}", reply.text);
         }
-        for asked in [Asked::Page, Asked::Assistant] {
+        assert_eq!(outputs.take_test_due(), None, "no test held for a device");
+        for asked in [Asked::Page, Asked::Device, Asked::Assistant] {
             let listed = run_line(&mut outputs, "list", asked);
             assert!(listed.ok);
             let shown = format!("{} {}", listed.text, listed.data);

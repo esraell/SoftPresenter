@@ -8728,6 +8728,57 @@ fn page_ask_binds_device_and_song() {
     copy.quit().assert_clean(&run);
 }
 
+/// Only a page signed in with the password sets up an OSC output, through the server's check and
+/// the app's own, and never one to this computer, by a loopback address or by this computer's own
+/// address on the network; a program paired with editing allowed (Control too) only lists them.
+#[test]
+fn only_a_page_signed_in_with_the_password_sets_up_an_output_and_never_to_this_computer() {
+    let name = "only_a_page_signed_in_with_the_password_sets_up_an_output_and_never_to_this_computer";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let (page, mut signed_in, _, _) = page_for_confirmation_test(&copy);
+    let pairing = copy.ok(&["remote", "pair", "--editing"]);
+    let program = page.pair(pairing.data["code"].as_str().expect("pairing code"), "Companion on studio-pc");
+    let mut paired = page.socket_with_bearer(&program);
+    page.send(&mut paired, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut paired, "snapshot")["you"]["role"], "control");
+    // Paused: nothing is ever sent to the address.
+    let added = page.command(&mut signed_in, 1, &["output", "add", "osc", "192.168.250.20:9000", "--paused"]);
+    assert_eq!(added["ok"], true, "{added}");
+    for (id, args) in [
+        (2, vec!["output", "add", "osc", "192.168.250.21:9000", "--paused"]),
+        (3, vec!["output", "pause", "osc-1"]),
+        (4, vec!["output", "remove", "osc-1"]),
+    ] {
+        let refused = page.command(&mut paired, id, &args);
+        assert_eq!(refused["ok"], false, "{args:?}: {refused}");
+        assert!(refused["text"].as_str().is_some_and(|text| text.contains("signed in with the password")), "{refused}");
+    }
+    let listed = page.command(&mut paired, 5, &["output", "list"]);
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert!(!listed.to_string().contains("192.168.250"), "a device's list never says where: {listed}");
+    // This computer, as written, or by its own address on the network (looked up before the app
+    // sees the command), never from a page.
+    let own = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| socket.connect("192.0.2.1:9").and_then(|()| socket.local_addr()))
+        .ok()
+        .map(|address| address.ip())
+        .filter(|ip| matches!(ip, std::net::IpAddr::V4(v4) if v4.is_private()));
+    let mut here = vec!["127.0.0.1:9000".to_owned()];
+    here.extend(own.map(|ip| format!("{ip}:9000")));
+    for (n, target) in here.iter().enumerate() {
+        let refused = page.command(&mut signed_in, 10 + n as u64, &["output", "add", "osc", target, "--paused"]);
+        assert_eq!(refused["ok"], false, "{target}: {refused}");
+        assert!(refused["text"].as_str().is_some_and(|text| text.contains("this computer")), "{refused}");
+    }
+    // The computer's list: one output, which a page set up.
+    let outputs = copy.ok(&["output", "list"]);
+    let list = outputs.data.as_array().expect("a list");
+    assert_eq!(list.len(), 1, "{}", outputs.data);
+    assert_eq!((list[0]["id"].as_str(), list[0]["from_page"].as_bool()), (Some("osc-1"), Some(true)));
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn page_history_keeps_computer_steps() {
     let Some(run) = Run::new("page_history_keeps_computer_steps") else { return };
@@ -11735,6 +11786,174 @@ fn outputs_are_set_up_and_tested_through_the_command_line() {
     assert!(!log.contains(&secret) && !log.contains(key), "neither the secret nor the key is logged");
     let copy = run.start(&[]);
     assert_eq!(copy.ok(&["outputs"]).data.as_array().map(Vec::len), Some(2), "kept");
+    copy.quit().assert_clean(&run);
+}
+
+/// The OSC messages in one datagram (a message, or a bundle of them, as OSC 1.0 writes them), each
+/// as its address and its arguments in words: a string as itself, an int32 as its digits.
+fn osc_messages(bytes: &[u8]) -> Vec<(String, Vec<String>)> {
+    fn string(bytes: &[u8], at: &mut usize) -> Option<String> {
+        let end = *at + bytes.get(*at..)?.iter().position(|b| *b == 0)?;
+        let text = String::from_utf8_lossy(&bytes[*at..end]).into_owned();
+        *at = (end + 4) & !3;
+        Some(text)
+    }
+    fn message(bytes: &[u8]) -> Option<(String, Vec<String>)> {
+        let mut at = 0;
+        let address = string(bytes, &mut at)?;
+        let tags = string(bytes, &mut at)?;
+        let mut args = Vec::new();
+        for tag in tags.strip_prefix(',')?.chars() {
+            match tag {
+                's' => args.push(string(bytes, &mut at)?),
+                'i' => {
+                    args.push(i32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?).to_string());
+                    at += 4;
+                }
+                'f' => {
+                    args.push(f32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?).to_string());
+                    at += 4;
+                }
+                _ => return None,
+            }
+        }
+        Some((address, args))
+    }
+    let Some(mut rest) = bytes.strip_prefix(b"#bundle\0") else { return message(bytes).into_iter().collect() };
+    rest = rest.get(8..).unwrap_or_default();
+    let mut found = Vec::new();
+    while rest.len() >= 4 {
+        let size = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+        let Some(one) = rest.get(4..4 + size) else { break };
+        found.extend(message(one));
+        rest = &rest[4 + size..];
+    }
+    found
+}
+
+/// The show's state reaches the outputs as it changes, through the app's own feed: a files
+/// output writes what is on screen into its folder (`slide.txt`, `song.txt`, `words.txt`,
+/// `now.json`) and an OSC output on this computer is sent the same, with the slide's event; a
+/// clear empties both. The outputs are fed only while one runs: the log says when that starts
+/// and when it stops again (both paused).
+#[test]
+fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them() {
+    let Some(run) = Run::new("what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them") else {
+        return;
+    };
+    const SOON: Duration = Duration::from_secs(20);
+    let osc = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    osc.set_read_timeout(Some(Duration::from_millis(200))).expect("a timeout");
+    let osc_port = osc.local_addr().expect("its address").port();
+    let folder = run.file("stream");
+    let copy = run.start(&[]);
+    let words = "Morning light is breaking";
+    copy.ok(&["song", "new", "Alpha", "--words", &song_text(&[("Verse 1", words), ("Chorus", "Sing it again")])]);
+    copy.ok(&["output", "add", "files", folder.to_str().expect("a path in words")]);
+    copy.ok(&[
+        "output",
+        "add",
+        "osc",
+        &format!("127.0.0.1:{osc_port}"),
+        "--keys",
+        "song,slide,words",
+        "--events",
+        "slide.*,screen.*",
+    ]);
+    // What the OSC output sent, address by address (the last arguments each had), and the events.
+    type Heard = std::collections::HashMap<String, Vec<String>>;
+    let heard = std::cell::RefCell::new((Heard::new(), Vec::<String>::new()));
+    let listen = |what: &str, ready: &dyn Fn(&Heard, &[String]) -> bool| {
+        let until = Instant::now() + SOON;
+        let mut buffer = [0u8; 2048];
+        loop {
+            {
+                let heard = heard.borrow();
+                if ready(&heard.0, &heard.1) {
+                    return;
+                }
+            }
+            assert!(Instant::now() < until, "OSC: {what}; heard {:?}{}", heard.borrow(), run.context());
+            if let Ok(size) = osc.recv(&mut buffer) {
+                let mut heard = heard.borrow_mut();
+                for (address, args) in osc_messages(&buffer[..size]) {
+                    if let Some(event) = address.strip_prefix("/softpresenter/event/") {
+                        heard.1.push(format!("{event} {}", args.join(" ")));
+                    }
+                    heard.0.insert(address, args);
+                }
+            }
+        }
+    };
+    // A file's words, or `None` while it isn't there (or is between its two names).
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).ok();
+    let files_say = |what: &str, ready: &dyn Fn() -> bool| {
+        let until = Instant::now() + SOON;
+        while !ready() {
+            let said: Vec<_> =
+                ["song.txt", "slide.txt", "words.txt"].into_iter().map(|name| (name, read(name))).collect();
+            assert!(Instant::now() < until, "files: {what}; they hold {said:?}{}", run.context());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    copy.ok(&["go", "Alpha", "1"]);
+    files_say("the slide on screen", &|| {
+        read("song.txt").as_deref() == Some("Alpha")
+            && read("slide.txt").as_deref() == Some("1")
+            && read("words.txt").is_some_and(|said| said.contains(words))
+    });
+    let now: Value = serde_json::from_str(&read("now.json").expect("now.json")).expect("now.json is JSON");
+    assert_eq!((now["song"].as_str(), now["slide"].as_u64()), (Some("Alpha"), Some(1)), "{now}");
+    assert!(now["words"].as_str().is_some_and(|said| said.contains(words)), "{now}");
+    listen("the slide on screen", &|sent, events| {
+        sent.get("/softpresenter/now/song").is_some_and(|args| args == &["Alpha"])
+            && sent.get("/softpresenter/now/slide").is_some_and(|args| args == &["1"])
+            && sent.get("/softpresenter/now/words").is_some_and(|args| args.iter().any(|arg| arg.contains(words)))
+            && events.iter().any(|event| event.starts_with("slide.changed ") && event.contains("\"slide\":1"))
+    });
+    assert!(
+        !heard.borrow().0.contains_key("/softpresenter/now/audio"),
+        "only the keys asked for: {:?}",
+        heard.borrow()
+    );
+    copy.ok(&["clear", "all"]);
+    files_say("nothing on screen", &|| {
+        read("song.txt").as_deref() == Some("")
+            && read("slide.txt").as_deref() == Some("")
+            && read("words.txt").as_deref() == Some("")
+    });
+    let now: Value = serde_json::from_str(&read("now.json").expect("now.json")).expect("now.json is JSON");
+    assert!(now["song"].is_null() && now["slide"].is_null(), "{now}");
+    listen("nothing on screen", &|sent, _| {
+        ["song", "slide", "words"]
+            .iter()
+            .all(|key| sent.get(&format!("/softpresenter/now/{key}")).is_some_and(|args| args == &[""]))
+    });
+    // A screen switched off: how it is doing changes, and is said as the app learns it, by
+    // its code (the same in every language).
+    copy.ok(&["screen", "set", "1", "output=off"]);
+    listen("the screen's health", &|_, events| {
+        events.iter().any(|event| {
+            event.starts_with("screen.health ")
+                && event.contains(r#""state":"off""#)
+                && event.contains(r#""reason":"switched_off""#)
+        })
+    });
+    wait_for_log(&run, 0, "an output runs: the show's state feeds the outputs", SOON);
+    // Both paused: nothing runs, and nothing is fed.
+    copy.ok(&["output", "pause", "osc-1"]);
+    copy.ok(&["output", "pause", "files-1"]);
+    wait_for_log(&run, 0, "no output runs: the outputs are fed nothing", SOON);
+    assert_eq!(run.log().matches("no output runs").count(), 1, "the files output ran on alone{}", run.context());
+    copy.ok(&["go", "Alpha", "2"]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(read("song.txt").as_deref(), Some(""), "paused, the files output writes nothing");
+    // Running when the app quits, an output is fed again from the start of the next run.
+    copy.ok(&["output", "resume", "files-1"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    copy.ok(&["go", "Alpha", "1"]);
+    files_say("the slide, after a restart", &|| read("song.txt").as_deref() == Some("Alpha"));
     copy.quit().assert_clean(&run);
 }
 

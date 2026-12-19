@@ -693,11 +693,18 @@ put in a webhook's address.
 
 **Who sets them up.** A files output names a folder on this computer, so it is added, changed,
 paused and removed at the computer only. OSC and webhooks are set up at the computer or from a
-[remote page](#remote-control) signed in with the password (or a program paired with editing
-allowed), though not to an address written as this computer (`localhost`, `127.0.0.1`), which is set up at the
-computer. A device paired only to run the show, a room phone and an AI assistant may list the
-outputs, and nothing more; their list has each output's id, kind and state, never where it
-sends. An output's address, folder and settings are left out of the log: only the command, and
+[remote page](#remote-control) signed in with the password, never by a device paired, whatever
+it was paired for (a program paired with editing allowed, a Stream Deck plugin, a room phone, a
+program paired to read), nor by a key of a Stream Deck plugged into the computer, whatever its
+layout's role ("A paired device or a Stream Deck key can't use …: outputs are set up at the
+computer, or from a page signed in with the password."). From a page, an output never sends to
+this computer itself: not to an address written so (`localhost`, `127.0.0.1`), nor to a name
+that resolves to a loopback address or one of this computer's own addresses. The name is looked
+up before the page's `output add` or `output set` is carried out (a name not found by then is
+let by), and again as each message is sent, so a name that changes its answer later is refused
+then (`trouble` `this_computer`). Sending to a program on this computer is set up at the
+computer. Every one of them, and an AI assistant, may list the outputs, and nothing more; their list has each output's
+id, kind and state, never where it sends. An output's address, folder and settings are left out of the log: only the command, and
 the kind or id, are written there.
 
 **What an OSC output sends.** Each part of what is on screen, when it changes, as
@@ -753,7 +760,8 @@ At most 16 outputs. They are kept in `outputs.json` in the data folder, which on
 computer's user may read; a webhook's secret is never in it, but in the system's own store of
 secrets (the Keychain on a Mac, Credential Manager on Windows, the Secret Service on Linux, which
 must be running there to add a webhook). `output list --json` gives each output's `id`, `kind`,
-`target` (a webhook's address with what looks like a key hidden), `paused`, `state`
+`target` (a webhook's address with what looks like a key hidden), `from_page` (where it sends
+was chosen from a page, so it never sends to this computer), `paused`, `state`
 (`paused`, `waiting`, `sending` or `trouble`), `state_text`, `trouble` (a code), `sent`,
 `dropped` and `last_sent_at` (milliseconds since 1970), and an OSC output's `keys` and `rate`
 and an OSC output's or webhook's `events`.
@@ -1956,7 +1964,7 @@ in [remote-api.md](remote-api.md).
 | `remote disconnect N` | Use the page number listed under Pages connected in `sp remote`. Closes that page's connection and removes it from the connected count before replying. Its device stays remembered (the page built in doesn't reconnect by itself after this) |
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
 | `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
-| `remote pair --read` | The same, for a program that only reads: an overlay, a dashboard, a confidence screen (`role` `read`). It reads the state, the events and the pictures, over the WebSocket or plain HTTP with its token as `Authorization: Bearer`, and sends only the commands that read: `status`, the lists, `slides`, `slide … --json`, the values and `help`; anything else, and `expect`, is refused ("A device paired to read can't use …: it only reads."). Listed among the devices as `(only reads)` ([remote-api.md](remote-api.md#reading-the-show-from-a-program)) |
+| `remote pair --read` | The same, for a program that only reads: an overlay, a dashboard, a confidence screen (`role` `read`). It reads the state, the events and the pictures, over the WebSocket or plain HTTP with its token as `Authorization: Bearer`, and sends only the commands that read: `status`, the lists (the outputs among them, without where they send), `slides`, `slide … --json`, the values and `help`; anything else, and `expect`, is refused ("A device paired to read can't use …: it only reads."). Listed among the devices as `(only reads)` ([remote-api.md](remote-api.md#reading-the-show-from-a-program)) |
 | `remote pair --main` | At a SoftPresenter Room box: opens the attach for a main computer, the same code with the **key check**, the first 16 figures of the key's fingerprint in four groups (`3FA2-0B1C-9D4E-77AA`), both typed at the main in `sp room attach` ([Rooms](#rooms)). A box has one main computer: a new attach replaces the one before and closes its link. The main computer is listed among the devices as `(main computer)` (`role` `main`) and is forgotten as any device is. Its token opens `/api/room` only: no page, no command (`--json` adds `check`) |
 | `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a change of where it listens, a new certificate, a new password and Forget All close it too |
 | `remote room open` | Draws the room's code and says the address a phone opens to join the room with it, `https://ADDRESS:PORT/join/CODE` (the computer's address on the network as figures, the port it listens on, and a code of 8 letters and figures written `K7M2-Q9XW`, short enough to type and taken in any case, with or without the hyphen), for a QR code: the phone that opens it while nothing is on the audience screens becomes the **room phone**, which runs the presentation as a page signed in with the password does, but can't change settings (the screens' setup among them), delete what is kept on the box or quit the app ([remote-api.md](remote-api.md#what-room-may-send)). No password is typed on the phone. The code works once; a new one is drawn as a phone joins, and the phone before is forgotten (the last to scan runs the room). After 10 wrong codes a new one is drawn and joining waits 30 seconds. A copy that runs its screens only draws its code itself, and draws none while a phone holds the room (see `remote room status`). Opened again, it draws a new code in place of the one before. The code is in this reply only, never in the log (`--json`: `url`). Refused while Remote Control is off ("Switch Remote Control on first: sp remote on.") or listens on this computer only. Switching Remote Control off, listening on this computer only, a new password and Forget All close the code; a new certificate keeps it, and a new port keeps it with the address changed; quitting the app lets it go |

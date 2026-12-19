@@ -3929,6 +3929,11 @@ struct App {
     /// Where what is on screen is sent as it changes (OSC, a folder of files, webhooks), once the
     /// app is running (see `outputs`).
     outputs: Option<outputs::Outputs>,
+    /// What feeds the outputs the show's state, while any runs (`sync_outputs_feed`).
+    outputs_feeding: Option<outputs::Feeding>,
+    /// How each screen is doing, by id, as last worked out (`screens::health`): the `outputs`
+    /// part pages read, and what a `screen.health` event is said against.
+    screen_health: Vec<(Uuid, screens::Health)>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -3953,6 +3958,9 @@ struct App {
     /// True while a command from a remote page is carried out: the handlers that would open a
     /// file or folder on the computer refuse then (`only_at_the_computer`), whatever the policy let by.
     remote_call: bool,
+    /// While a remote page's command is carried out: the page signed in with the password (the
+    /// admin), not a device paired (`policy::Via`).
+    remote_admin: bool,
     /// The same while an AI assistant's command (`sp mcp`) is carried out (`mcp::policy`).
     mcp_call: bool,
     /// The jobs an AI assistant started (a Bible download), so the log says how each ended.
@@ -14244,6 +14252,48 @@ impl App {
                 *shown = false;
             }
         }
+        // How each screen is doing, for pages and programs: from what it is set to and where it
+        // went, never from the words above. A change to a screen already known is said as it is
+        // learned (`screen.health`), and the pages' `outputs` part follows.
+        let health: Vec<(Uuid, screens::Health)> = list
+            .iter()
+            .zip(&placed)
+            .zip(&on_flags)
+            .map(|((screen, place), on)| {
+                use screens::Health;
+                let sending = match place {
+                    Placed::Ndi(_) => Some(match output.ndi_status(screen.id) {
+                        output::NdiStatus::On(..) => Health::GOOD,
+                        output::NdiStatus::Failed(reason) if reason == sp_ndi::NOT_INSTALLED => {
+                            Health::trouble("ndi_not_installed")
+                        }
+                        output::NdiStatus::Failed(_) => Health::trouble("ndi_failed"),
+                        output::NdiStatus::Off => Health::starting("ndi_starting"),
+                    }),
+                    Placed::DeckLink(_) => Some(match output.decklink_status(screen.id) {
+                        Some(sp_decklink::State::Playing(_)) => Health::GOOD,
+                        Some(sp_decklink::State::Waiting(_)) => Health::trouble("decklink_waiting"),
+                        Some(sp_decklink::State::Starting) | None => Health::starting("decklink_starting"),
+                    }),
+                    _ => None,
+                };
+                (screen.id, screens::health(screen, *on, place, &displays, quiet, sending))
+            })
+            .collect();
+        if health != self.screen_health {
+            for (id, now) in &health {
+                let before = self.screen_health.iter().find(|(known, _)| known == id).map(|(_, was)| was);
+                if before.is_some_and(|was| was != now) {
+                    let name = list.iter().find(|screen| screen.id == *id).map(|screen| screen.name.as_str());
+                    showstate::emit(
+                        "screen.health",
+                        serde_json::json!({"id": id, "name": name, "state": now.state.word(), "reason": now.reason}),
+                    );
+                }
+            }
+            self.screen_health = health;
+            self.remote.stir();
+        }
         if home_state.notices.mark() != notices_before
             || (home_state.screens_settings_open() && home_state.screen_status != status_before)
         {
@@ -16853,9 +16903,13 @@ impl App {
         if let Some(feed) = self.live_feed.as_mut() {
             feed.stop();
         }
-        // Nor go out: the outputs stop, their settings saved.
+        // Nor go out: the outputs stop, their settings saved, and their feed with them.
         if let Some(outputs) = self.outputs.as_mut() {
             outputs.stop();
+        }
+        self.sync_outputs_feed();
+        if let Some(feeding) = self.outputs_feeding.take() {
+            feeding.stop_and_wait();
         }
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
@@ -19350,6 +19404,8 @@ fn main() -> ExitCode {
         source_test_due: None,
         output_test_due: None,
         outputs: None,
+        outputs_feeding: None,
+        screen_health: Vec::new(),
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,
@@ -19360,6 +19416,7 @@ fn main() -> ExitCode {
         streamdeck: streamdeck::StreamDecks::default(),
         remote_pages_seen: 0,
         remote_call: false,
+        remote_admin: false,
         mcp_call: false,
         mcp_jobs: mcp::Jobs::default(),
         _control: control,

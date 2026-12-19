@@ -4184,7 +4184,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   data folder (pages of keys, each with its words, colour, picture, the commands a press runs,
   other commands while it is "on", and what makes it "on": a prop on the screens or the
   playlist's item on screen; `"role": "control"` there lets keys do what a page with editing
-  may). The first-generation decks (the first Stream Deck, the Mini) are not spoken to. An
+  may, but never set up the outputs). The first-generation decks (the first Stream Deck, the Mini) are not spoken to. An
   account that isn't root needs the udev rule in `packaging/linux/udev/`. A test copy and a
   quiet run open no real deck. Not yet: the `deck` commands from `sp`, a page editor in the
   window, a key lit by a live value, and the Neo's and the +'s other controls.
@@ -4252,6 +4252,23 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   object can show only while a value holds something. A value changes as a whole: a new name
   never shows with the last person's photo. [An example](examples/fundraiser) of a fundraiser
   and prayer needs, fed by a file, is ready to run.
+
+## Outputs
+
+- What is on screen goes to other programs as it changes: OSC to a lighting desk, a sound desk
+  or show control on the local network; a folder of text files (`song.txt`, `slide.txt`,
+  `words.txt`, `now.json` and more) for a streaming program's text source; or a signed webhook
+  for each event, to Node-RED, Home Assistant or a church's own system. Clearing the screens
+  empties the files and the OSC words. See
+  [Outputs in the command line guide](cli.md#outputs).
+- Set up at the computer, or from a Remote Control page signed in with the password; never by a
+  device paired (whatever it was paired for), a Stream Deck's key or an AI assistant, which may
+  list them without seeing where they send. From a page, an output never sends to this computer
+  itself, even by a name that resolves to it.
+- Programs reading the state see each screen's output and its health (`good`, `starting`, `off`,
+  `trouble`, with a reason code) and whether VoxLive, TimelyChurch and Canva are connected and
+  syncing; a screen's health changing is said as an event
+  ([remote-api.md](remote-api.md#the-state-part-by-part)).
 
 ## From the command line
 - Preparing a service from the command line, as the window does it: `playlist new|rename|delete|

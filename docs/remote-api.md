@@ -382,8 +382,11 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   they need Control; a key's picture (`--picture`, a file on the computer) and which decks are
   used or left alone (`deck on`, `deck off`) are done at the computer, for every role.
 - **Outputs:** `outputs` and `output list` read them (each output's id, kind and state, never
-  where it sends). Adding, changing, pausing and removing one needs Control (OSC and webhooks),
-  or the computer (a files output, for every role).
+  where it sends). Adding, changing, testing, pausing and removing one (OSC and webhooks) needs a
+  page signed in with the password: Control alone isn't enough, so a program paired with editing
+  allowed, and a key of a Stream Deck at the computer in a Control layout, are refused ("A paired
+  device or a Stream Deck key can't use “output add”: outputs are set up at the computer, or
+  from a page signed in with the password."). A files output is the computer's, for every role.
 - **The window's own show-running switches**, open by name though they are remembered:
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
@@ -755,6 +758,7 @@ how things stand; an event says that something happened, and who did it, which a
 | `timer.started`, `timer.stopped`, `timer.reset` | `id`, `name` |
 | `timer.zero`, `timer.overrun` | `id`, `name`: a running timer reached its end, or went past it while it may run over |
 | `audience.switched` | `on` |
+| `screen.health` | `id`, `name`, `state`, `reason`: a screen's health changed, as [the `outputs` part](#the-state-part-by-part) has it (said as the app learns it; not for a screen just added) |
 | `announcements.step` | `title` |
 | `notice.added` | `id`, `kind`, `text` |
 | `value.changed` | `names`: the live values whose words on screen changed |
@@ -824,11 +828,12 @@ Refused before they reach the app, with words saying so (read as the app would r
   Updates**: `update …` (it asks the internet from the computer);
 - **a files output**: `output add files FOLDER`, and `output set|remove|pause|resume|test` of a
   files output (its id starts `files-`), which name a folder on the computer. A page signed in
-  with the password sets up OSC and webhooks (`output add osc|webhook …`), though not to an
-  address written as this computer (`localhost`, a loopback address), which is set up at the
-  computer; a device paired to run
-  the show, a room phone and an AI assistant only list them (`outputs`, `output list`), and their
-  list never says where an output sends;
+  with the password sets up OSC and webhooks (`output add osc|webhook …`), though never to
+  this computer itself: an address written so (`localhost`, a loopback address), or a name
+  that resolves to a loopback address or one of this computer's own addresses, checked before
+  the command is carried out and again as each message is sent. That is set up at the computer; every device paired (whatever its role) and a Stream
+  Deck's key, a room phone and an AI assistant only list them (`outputs`, `output list`), and
+  their list never says where an output sends;
 - **AirPlay**: `mirror …`, and the answer to "may this device show its screen?"
   (`notices answer N mirror:allow|mirror:deny`): a device is let onto the screens at the computer;
 - **the app's language**: `settings set language=…`;
@@ -1010,8 +1015,9 @@ pictures and the live preview, and sends only the commands that read:
 - `help` and `status`;
 - the lists: `songs`, `playlists`, `playlist [NAME]`, `libraries`, `library list`, `media`,
   `media-playlist [items NAME]`, `themes`, `screens`, `timers`, `values`, `value list`,
-  `sources`, `source [list]`, `messages`, `props`, `macros`, `groups`, `bibles`,
-  `version [list]`, `audio [playlists]` and `notices`;
+  `sources`, `source [list]`, `outputs`, `output [list]` (each output's id, kind and state,
+  never where it sends), `messages`, `props`, `macros`, `groups`, `bibles`, `version [list]`,
+  `audio [playlists]` and `notices`;
 - a song's slides: `slides …`, `slide SONG N [--json]`, `slide item N SLIDE`;
 - `bible text …` and `bible search …`.
 
@@ -1271,6 +1277,34 @@ message used by the typing field and `message show --text` and `false` for saved
 
 **`screens`** — `{"screens": [ … as sp screens --json (each with `"kind": "audience|stage"`), each with "tone": "good|trouble" ],
 "audience_on", "stage_on", "identify"}`. `doing` is the screen's status in words.
+
+**`outputs`** — each screen's output, by id, for a program that watches whether the screens
+are going out (a dashboard, a stream's health light), read by its codes rather than words:
+
+    {"outputs": [{"id": "6f0c…", "name": "Lyrics stream", "kind": "audience",
+                  "output": {"type": "ndi", "target": "Lyrics"}, "on": true,
+                  "health": {"state": "trouble", "reason": "ndi_failed"}}]}
+
+`output.type` is `automatic`, `display`, `window`, `ndi`, `decklink` or `none`; `target` is the
+display's, NDI's or DeckLink output's name (`null` for the others). `on` is the screen's own
+switch. `health.state` is `good` (showing or sending), `starting` (NDI or a DeckLink output on
+its way), `off` (switched off, or going nowhere, as asked) or `trouble` (asked to show, and it
+can't). `reason` is a code, the same in every language (`null` when good): `switched_off`,
+`kind_off` (audience or stage switched off), `no_output`, `quiet_run`, `sending_black` (switched
+off, NDI or DeckLink sends black), `display_disconnected`, `display_in_use` (the operator's
+display, or another screen fills it), `ndi_unnamed`, `ndi_name_taken`, `ndi_not_installed`,
+`ndi_failed`, `ndi_starting`, `decklink_taken`, `decklink_waiting`, `decklink_starting`. How many
+watch an NDI output is never in it. A change is also said as a `screen.health` event.
+
+**`integrations`** — the services SoftPresenter connects to, each `connected` and `syncing`:
+
+    {"integrations": {"voxlive": {"connected": true, "syncing": false},
+                      "timelychurch": {"connected": true, "syncing": false, "checked_at": 1795370000000},
+                      "canva": {"connected": false, "syncing": false}}}
+
+VoxLive is syncing while its captions are on screen; TimelyChurch while a check is under way
+(`checked_at` is when it last answered one, milliseconds since 1970, or `null`); Canva while
+designs are exported or brought in.
 
 **`notices`** — the list under the app's status button, as the app keeps it (`notices.rs`):
 `[{"id", "kind": "info|trouble|ask|keychain-denied", "text", "time" (seconds since 1970), "seen", "actions":

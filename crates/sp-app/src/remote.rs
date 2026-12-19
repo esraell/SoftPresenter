@@ -78,14 +78,19 @@ struct ThumbRequest {
 
 /// The server's way to the app: each request wakes the event loop.
 pub struct Bridge {
-    send: Box<dyn Fn(ToApp) -> bool + Send + Sync>,
+    send: Arc<dyn Fn(ToApp) -> bool + Send + Sync>,
 }
 
 impl Bridge {
     pub fn new(send: impl Fn(ToApp) -> bool + Send + Sync + 'static) -> Bridge {
-        Bridge { send: Box::new(send) }
+        Bridge { send: Arc::new(send) }
     }
 }
+
+/// How long a page's `output add` or `output set` waits for the names it gives to be looked up
+/// before it is carried out; past that it is carried out, and what the name resolves to is judged
+/// as each message is sent.
+const OUTPUT_LOOKUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl server::Backend for Bridge {
     fn command(
@@ -96,6 +101,25 @@ impl server::Backend for Bridge {
         ask: Option<String>,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
+        // A page's output never sends to this computer itself: a name it gives that resolves here
+        // is refused as one written so is. Looking it up waits for the network, so it is done here,
+        // on a thread of its own, before the app sees the command. Only a page signed in with the
+        // password gets that far; anyone else is refused by the policy.
+        if caller.via == policy::Via::Password && !crate::outputs::page_targets(&args).is_empty() {
+            let send = Arc::clone(&self.send);
+            // With no thread to look it up, the reply is dropped: the page is told it failed.
+            let _ = std::thread::Builder::new().name("output lookup".into()).spawn(move || {
+                match crate::outputs::refuse_page_target_here_within(&args, OUTPUT_LOOKUP_WAIT) {
+                    Some(refused) => {
+                        let _ = reply.send(Reply::failed(refused));
+                    }
+                    None => {
+                        send(ToApp::Command { caller, args, expect, ask, reply });
+                    }
+                }
+            });
+            return answer;
+        }
         (self.send)(ToApp::Command { caller, args, expect, ask, reply });
         answer
     }
@@ -1975,9 +1999,7 @@ impl crate::App {
                 let main_drives = caller.role == Role::Room
                     && crate::room::follow::opens_the_gate(&args)
                     && self.room_main_in_control();
-                let role_code = || policy::refusal_code(caller.role, &args);
-                match policy::refusal(caller.role, &args)
-                    .map(|refused| (role_code(), refused))
+                match policy::refusal_by_coded(caller.role, caller.via, &args)
                     .or_else(|| {
                         policy::refusal_on_screen(caller.role, &args, ndi_on_screen)
                             .map(|refused| (Code::RefusedRole, refused))
@@ -2018,8 +2040,7 @@ impl crate::App {
                             }
                             // A window-only command has had its --yes removed. Check the final
                             // shape, including the rule that reload must name one song.
-                            if let Some(refused) = policy::refusal(caller.role, &args) {
-                                let code = policy::refusal_code(caller.role, &args);
+                            if let Some((code, refused)) = policy::refusal_by_coded(caller.role, caller.via, &args) {
                                 let _ = reply.send(Reply::refused(code, refused));
                                 return;
                             }
@@ -2028,11 +2049,15 @@ impl crate::App {
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
+                        // The admin's commands are a password sign-in's alone, here too
+                        // (`outputs::Asked`).
+                        self.remote_admin = caller.via == policy::Via::Password;
                         self.acting_device = Some(caller.device.clone());
                         self.run_control(el, &args, Some(&from), crate::By::Page(caller.name), true, move |answer| {
                             let _ = reply.send(reply_for_page(answer));
                         });
                         self.remote_call = false;
+                        self.remote_admin = false;
                     }
                 }
             }
@@ -2206,6 +2231,8 @@ impl crate::App {
             running.home_state.notices.secure(crate::notices::Kind::Info, news);
             running.home_window.request_redraw();
         }
+        // The outputs saved start with the app: fed once they run.
+        self.sync_outputs_feed();
         let state_at = self.tick_remote_state(false);
         [state_at, view_at].into_iter().flatten().min()
     }
@@ -2253,6 +2280,48 @@ pub enum Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page's `output add` naming this computer is refused before the app sees it, whatever
+    /// name it is given by; one naming another computer, and any other command, reaches the app.
+    #[test]
+    fn a_pages_output_to_a_name_that_is_this_computer_never_reaches_the_app() {
+        use server::Backend;
+        let reached = Arc::new(Mutex::new(Vec::new()));
+        let bridge = {
+            let reached = Arc::clone(&reached);
+            Bridge::new(move |asked| {
+                if let ToApp::Command { args, reply, .. } = asked {
+                    reached.lock().unwrap().push(args.join(" "));
+                    let _ = reply.send(Reply::with("done", serde_json::Value::Null));
+                }
+                true
+            })
+        };
+        let caller = |via| server::Caller {
+            client: 1,
+            device: "d".into(),
+            name: "Page".into(),
+            ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            role: policy::Role::Control,
+            via,
+        };
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let refused = crate::i18n::with_language(crate::i18n::Language::English, || {
+            bridge.command(caller(policy::Via::Password), words("output add osc localhost:9000"), None, None)
+        })
+        .blocking_recv()
+        .expect("an answer");
+        assert!(!refused.ok);
+        assert!(reached.lock().unwrap().is_empty(), "the app never saw it");
+        for line in ["output add osc 10.255.255.1:9000", "output list", "next"] {
+            let answer = bridge.command(caller(policy::Via::Password), words(line), None, None);
+            assert!(answer.blocking_recv().expect("an answer").ok, "{line}");
+        }
+        // A device paired is refused by the policy in the app: nothing is looked up for it.
+        let answer = bridge.command(caller(policy::Via::Paired), words("output add osc localhost:9000"), None, None);
+        assert!(answer.blocking_recv().expect("an answer").ok, "passed on as it came");
+        assert_eq!(reached.lock().unwrap().len(), 4);
+    }
 
     #[test]
     fn a_change_not_yet_sent_to_pages_counts_against_expect() {

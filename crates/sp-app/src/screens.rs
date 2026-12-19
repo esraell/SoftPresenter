@@ -857,6 +857,94 @@ pub fn place_all(screens: &[Screen], displays: &[DisplayInfo], operator: &[usize
     placed
 }
 
+/// How a screen is doing, for pages and programs: `good` (showing or sending), `starting` (NDI or
+/// a DeckLink output on its way), `off` (switched off, or going nowhere, as asked) or `trouble`
+/// (asked to show and can't). `reason` is a short code, the same in every language: never the
+/// words the window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Health {
+    pub state: HealthState,
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthState {
+    Good,
+    Starting,
+    Off,
+    Trouble,
+}
+
+impl HealthState {
+    pub fn word(self) -> &'static str {
+        match self {
+            HealthState::Good => "good",
+            HealthState::Starting => "starting",
+            HealthState::Off => "off",
+            HealthState::Trouble => "trouble",
+        }
+    }
+}
+
+impl Health {
+    pub const GOOD: Health = Health { state: HealthState::Good, reason: None };
+
+    pub const fn starting(reason: &'static str) -> Health {
+        Health { state: HealthState::Starting, reason: Some(reason) }
+    }
+
+    pub const fn off(reason: &'static str) -> Health {
+        Health { state: HealthState::Off, reason: Some(reason) }
+    }
+
+    pub const fn trouble(reason: &'static str) -> Health {
+        Health { state: HealthState::Trouble, reason: Some(reason) }
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"state": self.state.word(), "reason": self.reason})
+    }
+}
+
+/// How `screen` is doing ([`Health`]), from what it is set to and where it went: `on` is whether
+/// it and its kind (audience or stage) are switched on, `place` where it went, `quiet` whether
+/// this is a quiet run (which sends nothing over NDI or a DeckLink), and `sending` how its NDI or
+/// DeckLink output is doing, for a screen placed on one.
+pub fn health(
+    screen: &Screen,
+    on: bool,
+    place: &Placed,
+    displays: &[DisplayInfo],
+    quiet: bool,
+    sending: Option<Health>,
+) -> Health {
+    let health = match place {
+        Placed::Fullscreen(_) | Placed::Window => Health::GOOD,
+        Placed::Ndi(_) => sending.unwrap_or(Health::starting("ndi_starting")),
+        Placed::DeckLink(_) => sending.unwrap_or(Health::starting("decklink_starting")),
+        Placed::Nothing(_) if !screen.on => Health::off("switched_off"),
+        Placed::Nothing(_) => match &screen.output {
+            Output::Off => Health::off("no_output"),
+            Output::Ndi(name) if name.trim().is_empty() => Health::trouble("ndi_unnamed"),
+            Output::Ndi(_) | Output::DeckLink(_) if quiet => Health::off("quiet_run"),
+            Output::Ndi(_) => Health::trouble("ndi_name_taken"),
+            Output::DeckLink(_) => Health::trouble("decklink_taken"),
+            _ if !on => Health::off("kind_off"),
+            Output::Display(name) if !displays.iter().any(|display| display.is_named(name)) => {
+                Health::trouble("display_disconnected")
+            }
+            // The operator works on that display, or another screen fills it.
+            Output::Display(_) => Health::trouble("display_in_use"),
+            Output::Automatic | Output::Window => Health::trouble("display_in_use"),
+        },
+    };
+    // Switched off on NDI or a DeckLink output, it sends black: not going out.
+    if health.state == HealthState::Good && screen.sends_while_off() {
+        return Health::off("sending_black");
+    }
+    health
+}
+
 /// What a placed screen is doing, in words for the operator.
 pub fn describe(placed: &Placed, displays: &[DisplayInfo]) -> String {
     match placed {
@@ -1075,6 +1163,49 @@ fn to_save_at(path: std::path::PathBuf, screens: &[Screen]) -> crate::writer::Sa
 
 #[cfg(test)]
 mod tests {
+
+    /// How a screen is doing is worked out from what it is set to and where it went, never from
+    /// the words the window shows, so it is the same in every language.
+    #[test]
+    fn a_screens_health_comes_from_where_it_went_not_its_words() {
+        use super::{Health, Output, Placed, Screen, health};
+        use crate::displays::DisplayInfo;
+        let displays = [DisplayInfo { index: 1, name: "HP 27f".into(), ..DisplayInfo::default() }];
+        let screen = |output: Output, on: bool| {
+            let mut screen = Screen::new("Main".into(), output);
+            screen.on = on;
+            screen
+        };
+        let nothing = Placed::Nothing("words in any language".into());
+        let display = screen(Output::Display("HP 27f".into()), true);
+        assert_eq!(health(&display, true, &Placed::Fullscreen(1), &displays, false, None), Health::GOOD);
+        assert_eq!(health(&display, true, &nothing, &displays, false, None), Health::trouble("display_in_use"));
+        assert_eq!(health(&display, false, &nothing, &displays, false, None), Health::off("kind_off"));
+        let away = screen(Output::Display("Projector".into()), true);
+        assert_eq!(health(&away, true, &nothing, &displays, false, None), Health::trouble("display_disconnected"));
+        let off = screen(Output::Display("HP 27f".into()), false);
+        assert_eq!(health(&off, false, &nothing, &displays, false, None), Health::off("switched_off"));
+        assert_eq!(health(&screen(Output::Off, true), true, &nothing, &[], false, None), Health::off("no_output"));
+        // NDI and DeckLink: how their output is doing, starting until it says.
+        let ndi = screen(Output::Ndi("Lyrics".into()), true);
+        let on_ndi = Placed::Ndi("Lyrics".into());
+        assert_eq!(health(&ndi, true, &on_ndi, &[], false, None), Health::starting("ndi_starting"));
+        let failed = Some(Health::trouble("ndi_failed"));
+        assert_eq!(health(&ndi, true, &on_ndi, &[], false, failed), Health::trouble("ndi_failed"));
+        assert_eq!(health(&ndi, true, &on_ndi, &[], false, Some(Health::GOOD)), Health::GOOD);
+        assert_eq!(health(&ndi, true, &nothing, &[], false, None), Health::trouble("ndi_name_taken"));
+        assert_eq!(health(&ndi, true, &nothing, &[], true, None), Health::off("quiet_run"));
+        let unnamed = screen(Output::Ndi(" ".into()), true);
+        assert_eq!(health(&unnamed, true, &nothing, &[], false, None), Health::trouble("ndi_unnamed"));
+        // Switched off, NDI sends black: off, not good.
+        let black = screen(Output::Ndi("Lyrics".into()), false);
+        assert_eq!(health(&black, false, &on_ndi, &[], false, Some(Health::GOOD)), Health::off("sending_black"));
+        assert_eq!(
+            Health::trouble("ndi_failed").json(),
+            serde_json::json!({"state": "trouble", "reason": "ndi_failed"})
+        );
+        assert_eq!(Health::GOOD.json(), serde_json::json!({"state": "good", "reason": null}));
+    }
 
     #[test]
     fn a_screens_file_that_cant_be_read_is_kept_aside_and_never_saved_over() {

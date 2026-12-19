@@ -15,10 +15,11 @@
 //!
 //! **Who sets them up** (`commands.rs`, the remote page's `policy` and the assistant's
 //! `mcp::policy`): a files output names a folder on this computer, so it is set up at the computer
-//! only; OSC and webhooks at the computer or from a page signed in with the password (the Control
-//! role); never from a device paired only to run the show, a room phone or an AI assistant, which
-//! may list them. Pages and assistants are shown each output's id, kind and state, never where it
-//! sends.
+//! only; OSC and webhooks at the computer or from a page signed in with the password (the admin:
+//! `policy::admin_refusal`); never from a device paired, whatever its role (a program paired with
+//! editing allowed is Control too), a Stream Deck's key, a room phone or an AI assistant, which
+//! may list them. Pages, devices and assistants are shown each output's id, kind and state, never
+//! where it sends.
 
 mod commands;
 pub(crate) mod config;
@@ -29,12 +30,14 @@ mod run;
 mod webhook;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use serde_json::Value;
 
 use crate::control::Reply;
+pub use commands::{page_targets, refuse_page_target_here_within};
 use config::OutputConfig;
 pub use config::{Kind, kind_of_id};
 use run::{Counts, Ctx, Inbox, Status};
@@ -49,20 +52,106 @@ use run::{Counts, Ctx, Inbox, Status};
 ///   milliseconds since 1970; what is left is `total_ms` less that, when `total_ms` is set).
 /// - `event` is one event, as `{"type": "event", "seq", "at", "event", "data", "by"}`.
 /// - `listening` says whether any output wants them, for the engine's count of subscribers. When
-///   it turns true, the engine sends the current `now` at once.
-#[allow(dead_code, reason = "fed by the show-state engine's subscriber hook, wired when the engine lands")]
+///   it turns true, the engine sends the current `now` at once ([`Feeding`]).
 pub trait Feed: Send + Sync {
     fn now(&self, now: &Value);
     fn event(&self, event: &Value);
     fn listening(&self) -> bool;
 }
 
-/// Who asked for a command: the person at the computer (or a script), a remote page or a Stream
-/// Deck key in a role the policy let it by in, or an AI assistant.
+/// What feeds the outputs: a reader of the show-state engine ([`crate::showstate::Listener`], a
+/// subscriber while it lives, so the app publishes the state) on a thread of its own, handing the
+/// outputs' [`Feed`] each `now` the app publishes and each event it says. The app runs one only
+/// while an output runs (`App::sync_outputs_feed`).
+pub struct Feeding {
+    stop: Arc<AtomicBool>,
+    engine: Arc<crate::showstate::Engine>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Feeding {
+    /// Feeds `feed` from `listener` on a thread of its own. The listener is made on the caller's
+    /// thread, so it counts as a subscriber before the caller publishes the state as it is now
+    /// (which its first look then takes). `None` when no thread could be started.
+    pub fn start(
+        engine: &Arc<crate::showstate::Engine>,
+        listener: crate::showstate::Listener,
+        feed: Arc<dyn Feed>,
+    ) -> Option<Feeding> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("outputs feed".to_owned())
+            .spawn(move || feed_from(listener, &*feed, &stopping));
+        match thread {
+            Ok(thread) => Some(Feeding { stop, engine: engine.clone(), thread: Some(thread) }),
+            Err(e) => {
+                crate::applog::problem("outputs", &format!("the outputs' feed couldn't start: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Stops it and waits for its thread to end (at quit).
+    pub fn stop_and_wait(mut self) {
+        self.signal();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
+    fn signal(&self) {
+        self.stop.store(true, Ordering::Release);
+        // Its thread waits on the engine: woken, it sees the stop and lets its subscription go.
+        self.engine.wake_listeners();
+    }
+}
+
+impl Drop for Feeding {
+    /// Stops it without waiting: its thread ends at once, its subscription with it.
+    fn drop(&mut self) {
+        self.signal();
+    }
+}
+
+/// The feed's thread: each `now` and each event the listener hears goes to the outputs, until
+/// stopped.
+fn feed_from(mut listener: crate::showstate::Listener, feed: &dyn Feed, stop: &AtomicBool) {
+    let mut told_missed = false;
+    let mut heard = listener.take();
+    while !stop.load(Ordering::Acquire) {
+        if !heard.is_empty() {
+            for (name, json) in &heard.parts {
+                if name == "now"
+                    && let Ok(now) = serde_json::from_str::<Value>(json)
+                {
+                    feed.now(&now);
+                }
+            }
+            for json in &heard.events {
+                if let Ok(event) = serde_json::from_str::<Value>(json) {
+                    feed.event(&event);
+                }
+            }
+            if heard.missed && !std::mem::replace(&mut told_missed, true) {
+                crate::applog::event(
+                    "outputs",
+                    "events came faster than the outputs' feed took them: some were left out",
+                );
+            }
+        }
+        heard = listener.wait(std::time::Duration::from_secs(5));
+    }
+}
+
+/// Who asked for a command: the person at the computer (or a script), a page signed in with the
+/// password (the admin), a device paired or a Stream Deck's key (which only list, whatever role
+/// the policy let them by in), or an AI assistant (which only lists too).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
     Computer,
     Page,
+    Device,
     Assistant,
 }
 
@@ -172,7 +261,14 @@ impl Runner {
 
     fn stop(&self, hub: &Hub) {
         self.inbox.stop();
-        hub.inboxes().retain(|inbox| !Arc::ptr_eq(inbox, &self.inbox));
+        let mut inboxes = hub.inboxes();
+        inboxes.retain(|inbox| !Arc::ptr_eq(inbox, &self.inbox));
+        // The last one gone, nothing is fed until one starts again: the `now` kept would be
+        // old by then, and the first an output started later sent.
+        if inboxes.is_empty() {
+            drop(inboxes);
+            *hub.latest.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
     }
 }
 
@@ -244,7 +340,6 @@ impl Outputs {
     }
 
     /// What the engine feeds (see [`Feed`]).
-    #[allow(dead_code, reason = "handed to the show-state engine's subscriber hook when the engine lands")]
     pub fn feed(&self) -> Arc<dyn Feed> {
         self.hub.clone()
     }
@@ -450,15 +545,42 @@ impl crate::App {
         }
         let asked = if self.mcp_call {
             Asked::Assistant
-        } else if self.remote_call {
+        } else if self.remote_call && self.remote_admin {
             Asked::Page
+        } else if self.remote_call {
+            Asked::Device
         } else {
             Asked::Computer
         };
         let outputs = self.outputs.as_mut().ok_or("The app isn't ready.")?;
         let reply = outputs.command(words, asked);
         self.output_test_due = outputs.take_test_due();
+        // An output started or stopped: fed from now, or no longer.
+        self.sync_outputs_feed();
         Ok(reply)
+    }
+
+    /// The outputs are fed the show's state while any of them runs, and only then: the engine
+    /// counts their feed as a subscriber, so the app publishes for it. When the first starts,
+    /// the state is published as it is now, before the feed's first look, so the outputs begin
+    /// with what is on screen (nothing may have been reading it for a while). Called after each
+    /// `output` command, at quit, and each time round the event loop (for the outputs saved,
+    /// which start with the app).
+    pub(crate) fn sync_outputs_feed(&mut self) {
+        let wanted = self.outputs.as_ref().map(Outputs::feed).filter(|feed| feed.listening());
+        match (wanted, self.outputs_feeding.is_some()) {
+            (Some(feed), false) => {
+                let listener = self.show_state.listen(&["now"], &["*"]);
+                self.tick_remote_state(true);
+                self.outputs_feeding = Feeding::start(&self.show_state, listener, feed);
+                crate::applog::event("outputs", "an output runs: the show's state feeds the outputs");
+            }
+            (None, true) => {
+                self.outputs_feeding = None;
+                crate::applog::event("outputs", "no output runs: the outputs are fed nothing");
+            }
+            _ => {}
+        }
     }
 
     /// Takes in what the outputs' threads said: each notice goes in the window's list.
@@ -532,5 +654,106 @@ impl Saver {
         while pending.writing {
             pending = done.wait(pending).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::showstate::{Engine, Who};
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    /// A feed that keeps what it is handed.
+    #[derive(Default)]
+    struct Kept {
+        nows: Mutex<Vec<Value>>,
+        events: Mutex<Vec<Value>>,
+    }
+
+    impl Feed for Kept {
+        fn now(&self, now: &Value) {
+            self.nows.lock().unwrap().push(now.clone());
+        }
+        fn event(&self, event: &Value) {
+            self.events.lock().unwrap().push(event.clone());
+        }
+        fn listening(&self) -> bool {
+            true
+        }
+    }
+
+    fn until(what: &str, ready: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ready() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_feed_hands_on_each_now_and_event_and_counts_as_a_subscriber_while_it_runs() {
+        let engine = Engine::with_epoch("e".to_owned());
+        engine.publish([("now", json!({"song": "Old"}).to_string())]);
+        let kept = Arc::new(Kept::default());
+        let listener = engine.listen(&["now"], &["*"]);
+        assert_eq!(engine.subscribers(), 1, "counted from the moment it is made");
+        // As the app does: the state published as it is now, before the feed's first look.
+        engine.publish([("now", json!({"song": "Grace"}).to_string())]);
+        let feeding = Feeding::start(&engine, listener, kept.clone()).expect("started");
+        until("the now as it is", || kept.nows.lock().unwrap().len() == 1);
+        assert_eq!(kept.nows.lock().unwrap()[0], json!({"song": "Grace"}), "never the one before");
+        engine.publish([("live", "1".to_owned())]);
+        engine.emit("slide.changed", json!({"slide": 2}), &Who::Computer);
+        engine.publish([("now", json!({"song": "Grace", "slide": 2}).to_string())]);
+        until("the event and the next now", || {
+            kept.events.lock().unwrap().len() == 1 && kept.nows.lock().unwrap().len() == 2
+        });
+        assert_eq!(kept.events.lock().unwrap()[0]["event"], "slide.changed");
+        assert_eq!(kept.nows.lock().unwrap()[1]["slide"], 2, "only the now part, not the others");
+        drop(feeding);
+        until("its subscription let go at once", || engine.subscribers() == 0);
+        engine.emit("slide.changed", json!({"slide": 3}), &Who::Computer);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(kept.events.lock().unwrap().len(), 1, "nothing after it stopped");
+        // Stopped at quit: its thread is waited for.
+        let feeding = Feeding::start(&engine, engine.listen(&["now"], &[]), kept).expect("started");
+        feeding.stop_and_wait();
+        assert_eq!(engine.subscribers(), 0);
+    }
+
+    /// The feed is wanted while any output runs, and only then; the `now` it kept goes with the
+    /// last, so an output started later doesn't begin with an old one.
+    #[test]
+    fn outputs_listen_while_any_runs_and_forget_the_old_now_when_none_does() {
+        let folder = std::env::temp_dir().join(format!("sp-outputs-feed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let mut outputs = Outputs::start(folder.clone(), || {});
+        let feed = outputs.feed();
+        assert!(!feed.listening(), "none set up");
+        let run = |outputs: &mut Outputs, line: &str| {
+            let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            let reply = outputs.command(&words, Asked::Computer);
+            assert!(reply.ok, "{line}: {}", reply.text);
+        };
+        let out = folder.join("out");
+        run(&mut outputs, &format!("add files {}", out.display()));
+        run(&mut outputs, "add osc 192.168.1.20:8000 --paused");
+        assert!(feed.listening());
+        feed.now(&json!({"song": "Grace"}));
+        assert!(outputs.hub.latest.lock().unwrap().is_some());
+        run(&mut outputs, "pause files-1");
+        assert!(!feed.listening(), "both paused");
+        assert!(outputs.hub.latest.lock().unwrap().is_none(), "the old now forgotten");
+        run(&mut outputs, "resume osc-1");
+        assert!(feed.listening());
+        run(&mut outputs, "remove osc-1");
+        assert!(!feed.listening());
+        run(&mut outputs, "resume files-1");
+        assert!(feed.listening());
+        outputs.stop();
+        assert!(!feed.listening(), "stopped at quit");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
