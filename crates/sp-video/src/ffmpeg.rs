@@ -166,6 +166,12 @@ fn hevc_chip_decoder(
     (planes && info.codec == Codec::Hevc && info.colours.is_some() && fits && available()).then_some(CHIP_HEVC)
 }
 
+/// The size of the pictures a run gives, for the log: the video's own from the computer's own
+/// decoder (the display fits them), else the size FFmpeg was asked to fit them into.
+fn pictures_size(own: Option<Own>, video: (u32, u32), asked: (u32, u32)) -> (u32, u32) {
+    if own.is_some() { video } else { asked }
+}
+
 /// The decoder a video goes on with when the computer's own (`decoder`) could not decode it:
 /// FFmpeg's use of the HEVC decoder for a video the app's own use of it did not take (it reads
 /// more kinds of stream), where there is one and the decoder still answers (`answers`); else
@@ -4207,7 +4213,7 @@ impl Direct {
             Some(decoder) => format!("decoding asked of the graphics chip ({decoder}) where the codec allows"),
             None => "decoding on the processor".to_owned(),
         };
-        let (w, h) = self.size;
+        let (w, h) = pictures_size(chip::own(self.hardware), (self.info.width, self.info.height), self.size);
         let pictures = match self.planes {
             Some(Colours { matrix, full_range }) => {
                 let range = if full_range { "full" } else { "limited" };
@@ -5534,6 +5540,9 @@ mod tests {
         }
         // What a video goes on with after the computer's own decoder: FFmpeg's use of the
         // HEVC one while it answers and FFmpeg has it, else the processor.
+        // The own decoder's pictures are the video's size, FFmpeg's the size asked of it.
+        assert_eq!(pictures_size(Some(Own::Hevc), (3840, 2160), (1920, 1080)), (3840, 2160));
+        assert_eq!(pictures_size(None, (3840, 2160), (1920, 1080)), (1920, 1080));
         assert_eq!(after_own_decoder(CHIP_HEVC, true, || true), Some(DRM));
         assert_eq!(after_own_decoder(CHIP_HEVC, false, || panic!("stopped: nothing asked")), None);
         assert_eq!(after_own_decoder(CHIP_HEVC, true, || false), None);
