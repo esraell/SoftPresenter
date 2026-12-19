@@ -1712,6 +1712,7 @@ VoxLive screens.
 | `voxlive look N\|NAME setting=value …` | Saves those settings of the screen's look to VoxLive (the screen changes at once, wherever it shows). Each is checked against VoxLive's description first: one of its values, a colour such as `#FFE14D`, `on` or `off`, or a number in its range. If the screen changed in VoxLive since it was last found, nothing is written and the screen is taken as VoxLive has it now (so `voxlive look N` shows it, and the same command again saves over it); `voxlive` says how it went |
 | `voxlive refresh` | Finds the screens again now (they are also found every 30 seconds) |
 | `voxlive disconnect --yes` | Forgets the key on this computer (it stays in VoxLive until revoked there) |
+| `voxlive retry` | VoxLive's Try Again: reads the key kept on this computer again, when it couldn't be read (the computer may ask first; `voxlive` then says how it went). Refused when there is no such key to read again, and while something is on the screens and the display with the menu bar is one of them, where macOS would ask. At the computer only |
 
     $ echo "$VOXLIVE_KEY" | sp voxlive connect
     Checking the key with VoxLive; sp voxlive says how it went.
@@ -1758,11 +1759,13 @@ developer portal with the scope `design:content:read` and the redirect URL
 |---|---|
 | `canva`, `canva status` | Whether Canva Sync is signed in (the integration's first characters), the presentation and its divider page, a sync under way, the last video made and the last problem; after the old script's sign-in was taken over, how to switch the old script off |
 | `canva sync` | Fetches a fresh video now, in the background (a job: `sp job N`, or add `--wait`, which takes minutes while Canva renders). Only one sync runs at a time; anything that goes wrong leaves the video in the media bin as it was |
+| `canva stop` | Stop: the sign-in waiting for the browser, or the sync under way, stops; the video in the media bin stays as it was. Refused when nothing is under way |
 | `canva connect` | Signs in with the integration's client ID and secret, read from the standard input (never as arguments): typed at a terminal, the ID and then the secret, which isn't shown (the terminal shows typing again afterwards, and after Ctrl-C or Ctrl-Z too); piped, both on one line. Canva's sign-in page opens in the browser, and `canva` says how it went |
 | `canva import` | Takes over the old sync script's sign-in, when it is on this computer: kept in the Mac's Keychain, and its token file taken away so the old script can't refresh it |
 | `canva presentation LINK` | The presentation, by its link or id; its pages are read |
 | `canva pages`, `canva divider N` | The pages read, and which one is the divider (the pages above it go in the video) |
 | `canva disconnect --yes` | Forgets the sign-in on this computer |
+| `canva retry` | Canva Sync's Try Again: reads the sign-in kept on this computer again, when the computer wouldn't let SoftPresenter read it (it may ask first). Refused otherwise, and while something is on the screens and the display with the menu bar is one of them. At the computer only |
 
     $ echo "$CLIENT_ID $CLIENT_SECRET" | sp canva connect
     Canva's sign-in is open in the browser: agree there, then sp canva says how it went.
@@ -1937,7 +1940,7 @@ The list under the status button (≡) after the find box: information, trouble 
 | Command | Does |
 |---|---|
 | `notices` | The entries, questions first, then newest first: each with its number, kind (`info`, `trouble`, `ask`), words, whether it is new, and a question's answers (`--json`: id, kind, text, time in seconds since 1970, seen, actions with id and label) |
-| `notices answer N ANSWER` | Answers question N with one of its own answers (`outside:reload` reads the file again, `outside:keep` keeps SoftPresenter's version; `reports:off` turns anonymous reports off and `reports:keep` leaves them on, at the computer only; `drop:add` puts the songs of a drop held back into the playlist they were dropped on, `drop:library` leaves them in the library only), as its button does; the reply is what the list then says |
+| `notices answer N ANSWER` | Answers question N with one of its own answers (`outside:reload` reads the file again, `outside:keep` keeps SoftPresenter's version; `reports:off` turns anonymous reports off and `reports:keep` leaves them on, at the computer only; `drop:add` puts the songs of a drop held back into the playlist they were dropped on, `drop:library` leaves them in the library only), as its button does; the reply is what the list then says. `keychain:try-again` is the Try Again on the entry saying macOS kept saved sign-ins from SoftPresenter (`notices` lists it as that entry's answer): each sign-in is read again, one at a time, and the computer may ask for each; at the computer only, and refused while something is on the screens and the display with the menu bar is one of them |
 | `notices seen` | Marks every entry seen, as closing the list does (a question stays new until answered). From a remote page, entries about security (a new certificate key, wrong passwords or pairing codes coming again and again) stay unseen until the operator sees them in the app |
 | `notices clear` | Clear All: the list empties but for questions. From a remote page, entries about security stay until the operator has seen them in the app |
 
@@ -1987,13 +1990,18 @@ Check for Updates from the command line: the same check, and the same answer, as
 Check for Updates… on a Mac and the Updates row of Settings › About. A check is made only when
 asked, one at a time: asking while one runs waits for that one. A build from the public source
 asks GitHub for this repository's releases (pre-releases too) and gives up after 10 seconds.
-Nothing is downloaded or installed from here.
-Neither command can be sent from a remote page or by an AI assistant.
+`update check` downloads and installs nothing itself; the Updates row's other keys are commands
+too, each only while the row offers its key.
+None of these can be sent from a remote page, a Stream Deck key or an AI assistant.
 
 | Command | Does |
 |---|---|
 | `update`, `update status` | What the last check found and when, or "Not checked yet" (`--json`: `version` (this build's, as it shows it), `checking`, `checked` (seconds since 1970), `newer`, `page`) |
 | `update check` | Checks now and waits for the answer: the newest, or the newer version and its download page; exits with 1 when the check couldn't be made. The answer goes in the notices too |
+| `update install` | Update and Restart: the version ready goes in and SoftPresenter starts again. Refused, and nothing cleared, while anything is on the screens ("Something is on screen: SoftPresenter can't restart now. Clear the screens first, …"), and when no version is ready to put in now |
+| `update agree [on\|off]` | Update When I Quit: yes to the version ready, so it goes in when SoftPresenter quits with the screens clear; `off` is Don't Update. Only while the row offers that key |
+| `update cancel` | Cancel: the download under way stops, and what came down is deleted. Refused when nothing is downloading |
+| `update daily on\|off` | Check once a day (Settings › About): SoftPresenter looks for a newer version by itself, never while anything is on the screens, or only when asked. Kept between runs; `update --json` says it as `daily`. A development build has no daily check, and refuses it |
 
     $ sp update check
     SoftPresenter 0.9.0 is the newest.
@@ -2023,6 +2031,7 @@ in [remote-api.md](remote-api.md).
 | `remote listen network` | Listens on every network the computer is on again, as it comes; with Remote Control on, at once, as above |
 | `remote forget ID\|all` | Forgets a device (its id from `remote`), or all, a program paired too: it must sign in, or pair, again, and its open pages close now |
 | `remote disconnect N` | Use the page number listed under Pages connected in `sp remote`. Closes that page's connection and removes it from the connected count before replying. Its device stays remembered (the page built in doesn't reconnect by itself after this) |
+| `remote certificate new` | Make a New Certificate: a new certificate with a new key, so devices see a new fingerprint, and the browser's warning, again. With Remote Control on, it listens again with it. The reply gives the new fingerprint (`--json`: `fingerprint`) |
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
 | `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
 | `remote pair --read` | The same, for a program that only reads: an overlay, a dashboard, a confidence screen (`role` `read`). It reads the state, the events and the pictures, over the WebSocket or plain HTTP with its token as `Authorization: Bearer`, and sends only the commands that read: `status`, the lists (the outputs among them, without where they send), `slides`, `slide … --json`, the values and `help`; anything else, and `expect`, is refused ("A device paired to read can't use …: it only reads."). Listed among the devices as `(only reads)` ([remote-api.md](remote-api.md#reading-the-show-from-a-program)) |

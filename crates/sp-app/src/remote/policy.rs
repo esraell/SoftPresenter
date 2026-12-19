@@ -242,7 +242,8 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     // SoftPresenter uses or leaves to another program is chosen at the computer.
     ("deck", &["", "list", "page", "set", "clear", "brightness"]),
     ("voxlive", &["", "screens", "show", "look", "refresh"]),
-    ("canva", &["", "status", "sync", "pages", "divider"]),
+    // Stop, while a sign-in or sync is under way (as the window shows it); the sync itself is open.
+    ("canva", &["", "status", "sync", "stop", "pages", "divider"]),
     ("catalog", &["", "status", "languages", "search", "list", "add", "newer", "use-newer", "keep-mine"]),
     // Listing the free songbooks is open; installing one (a download from the internet) and
     // removing one are done at the computer.
@@ -304,8 +305,10 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("value", &["add", "edit", "remove"]),
     ("source", &["add", "edit", "remove", "delete", "pause", "resume", "test"]),
     ("deck", &["on", "off"]),
-    ("voxlive", &["connect", "disconnect"]),
-    ("canva", &["connect", "import", "disconnect", "presentation"]),
+    // `retry` reads a key or sign-in kept on this computer again, which may have the computer
+    // ask the person at it first.
+    ("voxlive", &["connect", "disconnect", "retry"]),
+    ("canva", &["connect", "import", "disconnect", "presentation", "retry"]),
     ("catalog", &["download", "check", "remove", "sizes"]),
     ("songbook", &["install", "remove"]),
     ("songs", &["find"]),
@@ -986,6 +989,14 @@ fn control_refusal(args: &[String]) -> Option<String> {
             )
             .to_owned(),
         ),
+        // Reading the saved sign-ins again may have macOS ask the person at the computer.
+        ("notices", "answer") if args.iter().skip(3).any(|word| word.to_lowercase().starts_with("keychain:")) => Some(
+            t(
+                "remote.at_computer.keychain",
+                "Reading the saved sign-ins again is done at the computer, where macOS may ask, not from the remote page.",
+            )
+            .to_owned(),
+        ),
         // Whether this computer sends anonymous reports is decided at the computer too.
         ("notices", "answer") if args.iter().skip(3).any(|word| word.to_lowercase().starts_with("reports:")) => Some(
             t(
@@ -1136,6 +1147,7 @@ mod tests {
         "menu",
         "voxlive",
         "canva sync",
+        "canva stop",
         "catalog",
         "catalog search grace",
         "catalog list ru 0 20",
@@ -1172,9 +1184,19 @@ mod tests {
         "bible install ASV --name x",
         "voxlive connect KEY",
         "voxlive disconnect --yes",
+        "voxlive retry",
         "canva connect ID SECRET",
         "canva import",
         "canva disconnect --yes",
+        "canva retry",
+        "notices answer 3 keychain:try-again",
+        "NOTICES ANSWER 3 Keychain:Try-Again",
+        "remote certificate new",
+        "update install",
+        "update agree",
+        "update agree off",
+        "update cancel",
+        "update daily on",
         "catalog download ru",
         "catalog check",
         "catalog remove ru --yes",

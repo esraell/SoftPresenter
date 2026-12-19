@@ -1470,6 +1470,12 @@ pub const CATALOG: &[Spec] = &[
         .undo(Irreversible)
         .says("Forget VoxLive's key on this computer.")
         .ex(&["voxlive disconnect --yes"]),
+    // A read of the key kept may have the computer ask the person at it first.
+    row("voxlive.retry", Settings, &["voxlive", "retry"], Machine, Computer)
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Read the VoxLive key kept on this computer again, when it couldn't be read (Try Again).")
+        .ex(&["voxlive retry"]),
     // Canva Sync.
     row("canva", Settings, &["canva"], Read, Everyone)
         .says("Canva Sync: signed in or not, the presentation, a sync under way, the last video made.")
@@ -1479,6 +1485,10 @@ pub const CATALOG: &[Spec] = &[
         .finishes(Job)
         .says("Fetch a fresh announcements video from Canva now.")
         .ex(&["canva sync"]),
+    row("canva.stop", Settings, &["canva", "stop"], Live, NotButtons)
+        .since(UNRELEASED)
+        .says("Stop the sign-in or sync under way; the video in the media bin stays as it was.")
+        .ex(&["canva stop"]),
     row("canva.connect", Settings, &["canva", "connect"], Secret, Computer)
         .params(&[Param::Secret { key: "client" }])
         .finishes(Connection)
@@ -1505,6 +1515,12 @@ pub const CATALOG: &[Spec] = &[
         .undo(Irreversible)
         .says("Forget the Canva sign-in on this computer.")
         .ex(&["canva disconnect --yes"]),
+    // A read of the sign-in kept may have the computer ask the person at it first.
+    row("canva.retry", Settings, &["canva", "retry"], Machine, Computer)
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Read Canva Sync's sign-in kept on this computer again, when the computer wouldn't let it be read.")
+        .ex(&["canva retry"]),
     // TimelyChurch.
     row("timelychurch", Settings, &["timelychurch"], Read, Everyone)
         .says("Whether TimelyChurch is connected, to which church, and when it last checked.")
@@ -2646,6 +2662,28 @@ pub const CATALOG: &[Spec] = &[
         .finishes(Connection)
         .says("Ask now whether there is a newer version, and wait for the answer.")
         .ex(&["update check"]),
+    // The Updates row's own keys, each only while the row offers it.
+    row("update.install", Updates, &["update", "install"], Machine, Computer)
+        .undo(Irreversible)
+        .since(UNRELEASED)
+        .says(
+            "Put the version ready in and start again (Update and Restart); refused while anything is on the screens.",
+        )
+        .ex(&["update install"]),
+    row("update.agree", Updates, &["update", "agree"], Machine, Computer)
+        .params(&[Param::Optional(&ON_OFF)])
+        .since(UNRELEASED)
+        .says("Say yes to the version ready, so it goes in at quit (Update When I Quit), or take it back.")
+        .ex(&["update agree", "update agree off"]),
+    row("update.cancel", Updates, &["update", "cancel"], Machine, Computer)
+        .since(UNRELEASED)
+        .says("Stop the download under way and delete what came down.")
+        .ex(&["update cancel"]),
+    row("update.daily", Updates, &["update", "daily"], Configure, Computer)
+        .params(&[ON_OFF])
+        .since(UNRELEASED)
+        .says("Check for a newer version once a day by itself, or only when asked.")
+        .ex(&["update daily on", "update daily off"]),
     // Notices.
     row("notices", Settings, &["notices"], Read, Everyone)
         .says("The notices: information, trouble and questions, each with its answers.")
@@ -2659,6 +2697,16 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
         .says("Let a device show its screen, or not, as the question's button does.")
         .ex(&["notices answer 1 mirror:allow"]),
+    // Reading the saved sign-ins again may have the computer ask the person at it first.
+    row("notices.answer-keychain", Settings, &["notices", "answer"], Machine, Computer)
+        .params(&[
+            Param::Name { key: "notice", of: Kind::Notice },
+            Param::Choice { key: "answer", values: &["keychain:try-again"] },
+        ])
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Read the saved sign-ins macOS kept from SoftPresenter again, as the entry's Try Again does.")
+        .ex(&["notices answer 1 keychain:try-again"]),
     row("notices.seen", Settings, &["notices", "seen"], Live, NotButtons)
         .says("Mark every notice seen, as closing the list does.")
         .ex(&["notices seen"]),
@@ -2711,6 +2759,12 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Number { key: "page", min: 1.0, max: f64::MAX, unit: Unit::Place }])
         .says("Close a page's connection; its device stays remembered.")
         .ex(&["remote disconnect 1"]),
+    row("remote.certificate-new", Remote, &["remote", "certificate", "new"], Configure, Computer)
+        .undo(Irreversible)
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Make a new certificate with a new key: devices see a new fingerprint and the browser's warning again.")
+        .ex(&["remote certificate new"]),
     row("remote.pair", Remote, &["remote", "pair"], Configure, Computer)
         .params(&[Param::Optional(&Param::Flag { word: "--editing" })])
         .says("A one-time code, for two minutes, a program types in to run the show.")

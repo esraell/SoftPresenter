@@ -3816,7 +3816,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   whether SoftPresenter may have it, or a keyring stayed locked) isn't taken for no key: the
   card says "Key not read", its page says so with Try Again (and Connect, to paste another),
   and the notices say it once. The key is read again only when the operator asks, with Try
-  Again or a click on VoxLive's card in the list. Once the saved key is read, its notice goes away.
+  Again, a click on VoxLive's card in the list, or `sp voxlive retry` at the computer (Canva
+  Sync's: `sp canva retry`; the notice's own Try Again: `sp notices answer N
+  keychain:try-again`). Once the saved key is read, its notice goes away.
   On Linux, VoxLive stays disconnected without a notice if the session has no keyring service
   or `secret-tool` is missing.
 - **Where keys and sign-ins are kept:** one store for every key and token the app holds
@@ -3893,7 +3895,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   request may take, and a sign-in that couldn't be kept before is kept. Disconnect forgets it on
   this computer, after asking ("Disconnect Canva Sync? … This can't be undone.").
   Signed in, its page has the cards Sync (when the video was last updated and its file, with
-  Sync Now, or what a job is doing with Stop), The presentation, Where it goes and Account
+  Sync Now, or what a job is doing with Stop, which `sp canva stop` presses too), The presentation, Where it goes and Account
   (the integration's ID and Disconnect), and, while the old script must be switched off, The
   old sync script first. Signed out, Connect has the redirect URL with Copy, the client ID and
   secret, and Sign In with Canva.
@@ -4154,7 +4156,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (`church-mac.local`) and `localhost`, never its address, and made again a month before it runs
   out or when that name changes, always with the same key (nobody else vouches for it, so a
   browser warns once; the pane shows the SHA-256 fingerprint of the key, which a renewal doesn't
-  change; Make a New Certificate makes a new key and says so; the address to open is by name,
+  change; Make a New Certificate, or `sp remote certificate new` at the computer, makes a new
+  key and says so; the address to open is by name,
   with the one as figures under it). The
   password is kept only as an argon2id hash; a device that signs in is remembered by a long
   random token in a cookie only the page's own requests carry (Secure, HttpOnly,
@@ -4495,6 +4498,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     Download Page) are amber, and while the row's key does something else than check a quiet
     Check Now sits under it (Don't Update once the yes is given), so checking again is in reach.
     A download goes on with Settings closed; the gear carries no mark.
+  - The row's keys are commands at the computer too, each only while the row offers its key:
+    `sp update install` (Update and Restart, refused and nothing cleared while anything is on
+    the screens), `sp update agree [on|off]` (Update When I Quit, Don't Update), `sp update
+    cancel`, and `sp update daily on|off` (Check once a day). No remote page, Stream Deck key or
+    AI assistant can send them.
 - The version a build shows (the Mac's About panel, Settings › About, the log's first line, a new
   issue's text, `sp update`, the MCP server's name) is a development build's full one,
   0.9.0-dev.15, where it has one; a release shows 0.9.0. The Mac bundle keeps the plain 0.9.0 as

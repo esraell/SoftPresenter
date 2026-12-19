@@ -838,8 +838,11 @@ Refused before they reach the app, with words saying so (read as the app would r
   `bibles` offers, by name, is fine), and `song new`, `song text`, `prop new` with more than one
   word after them (send the title as **one** word, spaces and all: `["song", "new", "Morning
   Hymn"]`, never read as a file); the app refuses them again where each would open a file;
-- **keys, sign-ins and links**: `voxlive connect|disconnect`, `canva connect|import|disconnect`,
-  `canva presentation`;
+- **keys, sign-ins and links**: `voxlive connect|disconnect|retry`, `canva
+  connect|import|disconnect|retry`, `canva presentation`, and the notices' Try Again on saved
+  sign-ins (`notices answer N keychain:try-again`): reading a kept sign-in again may have macOS
+  ask the person at the computer (`canva stop` is open to a page signed in with the password and
+  to a room phone);
 - **downloads and removals of the song catalog**: `catalog download|check|remove|sizes` (each
   fetches from the internet or takes songs off the computer); `catalog search`, `list`, `add`,
   `newer`, `use-newer` and `keep-mine` are open;
@@ -853,8 +856,9 @@ Refused before they reach the app, with words saying so (read as the app would r
   an NDI screen switched off (NDI sends to anyone on the network who asks, with no password);
   switching one off, or one already on, is open; `ndi` (`ndi status`) is the computer's only;
 - `song reload` without a song (reads every song again), and `status --wait`;
-- **Remote Control itself**: `remote …`; **TimelyChurch**: `timelychurch …`; **Check for
-  Updates**: `update …` (it asks the internet from the computer);
+- **Remote Control itself**: `remote …` (a new certificate among it); **TimelyChurch**:
+  `timelychurch …`; **updates**: `update …` (checking, putting a version in and restarting, the
+  yes to update at quit, Cancel, the daily check: the computer's own);
 - **a files output**: `output add files FOLDER`, and `output set|remove|pause|resume|test` of a
   files output (its id starts `files-`), which name a folder on the computer. A page signed in
   with the password sets up OSC and webhooks (`output add osc|webhook …`), though never to

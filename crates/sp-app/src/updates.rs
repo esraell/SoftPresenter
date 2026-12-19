@@ -35,6 +35,7 @@ use serde::Deserialize;
 use crate::i18n::{t, tf};
 use crate::quick_help::Hint;
 
+mod cli;
 pub mod daily;
 pub mod fetch;
 // The install step every updater shares (a development build's uses it too).
@@ -1740,7 +1741,10 @@ impl crate::App {
     /// `update [status]`: what the last check found and when; `update check`: checks now (or
     /// joins the check running), and the command line waits for the answer.
     pub(crate) fn ctl_update(&mut self, args: &[String]) -> Result<crate::control::Reply, String> {
-        const USAGE: &str = "update [status] | update check";
+        const USAGE: &str = "update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off";
+        if let Some(done) = self.ctl_update_keys(args) {
+            return done;
+        }
         match args.get(1).map(|word| word.to_lowercase()).as_deref() {
             None | Some("status") if args.len() <= 2 => {
                 let now = status();
@@ -1767,6 +1771,7 @@ impl crate::App {
                         "checked": now.last.as_ref().map(|(_, time)| time),
                         "newer": now.last.as_ref().and_then(|(found, _)| found.newer()),
                         "page": now.last.as_ref().and_then(|(found, _)| found.page()),
+                        "daily": self.running.as_ref().is_some_and(|r| r.home_state.updates_daily),
                     }),
                 ))
             }

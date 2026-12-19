@@ -1760,6 +1760,10 @@ impl crate::App {
                 self.remote.disconnect(id);
                 Some(format!("Disconnected page {id}."))
             }
+            // Its own reply: the new key's fingerprint.
+            "certificate" if args.len() == 3 && args[2].eq_ignore_ascii_case("new") => {
+                return self.remote_certificate_new();
+            }
             // Its own reply: the code, and the fingerprint to pin.
             "pair" => return self.remote.pair(&args[2..]),
             // Its own reply: where the overlay pages are, or the code for a browser source.
@@ -1770,8 +1774,9 @@ impl crate::App {
             "name" => return self.remote_name(&args[2..]),
             _ => {
                 return Err("remote [status] | on | off | port N | listen this-computer|network | password | forget \
-                            ID|all | disconnect N | pair [--editing | --read] | pair off | overlays [on|off|port N|pair|logo FILE] | \
-                            room open|status|release | name [status] | name csr NAME | name install FILE | name release"
+                            ID|all | disconnect N | certificate new | pair [--editing | --read] | pair off | \
+                            overlays [on|off|port N|pair|logo FILE] | room open|status|release | name [status] | \
+                            name csr NAME | name install FILE | name release"
                     .to_owned());
             }
         };

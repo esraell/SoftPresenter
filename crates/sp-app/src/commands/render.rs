@@ -494,6 +494,11 @@ pub const SECTIONS: &[Section] = &[
             )
             .at(50),
             line(
+                "voxlive retry",
+                &["voxlive.retry"],
+                &["read the key kept on this computer again, when it couldn't be", "read (the computer may ask first)"],
+            ),
+            line(
                 "canva | canva status",
                 &["canva"],
                 &[
@@ -508,6 +513,11 @@ pub const SECTIONS: &[Section] = &[
                     "fetch a fresh announcements video from Canva now (a background",
                     "job: add --wait to wait for it, which takes minutes)",
                 ],
+            ),
+            line(
+                "canva stop",
+                &["canva.stop"],
+                &["stop the sign-in or sync under way (the video in the media bin", "stays as it was)"],
             ),
             line(
                 "canva connect",
@@ -525,6 +535,14 @@ pub const SECTIONS: &[Section] = &[
             )
             .at(63),
             line("canva disconnect --yes", &["canva.disconnect"], &["forget the sign-in on this computer"]),
+            line(
+                "canva retry",
+                &["canva.retry"],
+                &[
+                    "read the sign-in kept on this computer again, when the computer",
+                    "wouldn't let SoftPresenter read it (it may ask first)",
+                ],
+            ),
             line(
                 "timelychurch",
                 &["timelychurch"],
@@ -1330,6 +1348,31 @@ pub const SECTIONS: &[Section] = &[
                     "the newest, or the newer version and its download page",
                 ],
             ),
+            line(
+                "update install",
+                &["update.install"],
+                &[
+                    "put the version ready in and start again, as Update and Restart",
+                    "does (refused while anything is on the screens)",
+                ],
+            ),
+            line(
+                "update agree [on|off]",
+                &["update.agree"],
+                &[
+                    "say yes to the version ready, so it goes in at quit (Update When",
+                    "I Quit), or take the yes back (off: Don't Update)",
+                ],
+            ),
+            line("update cancel", &["update.cancel"], &["stop the download under way and delete what came down"]),
+            line(
+                "update daily on|off",
+                &["update.daily"],
+                &[
+                    "check for a newer version once a day by itself, or only when",
+                    "asked (Check once a day; not in a development build)",
+                ],
+            ),
         ],
     },
     Section {
@@ -1345,11 +1388,12 @@ pub const SECTIONS: &[Section] = &[
             ),
             line(
                 "notices answer N ANSWER",
-                &["notices.answer", "notices.answer-mirror"],
+                &["notices.answer", "notices.answer-mirror", "notices.answer-keychain"],
                 &[
                     "answer question N with one of its answers (outside:reload,",
                     "outside:keep, mirror:allow, mirror:deny, drop:add,",
-                    "drop:library), as its button does",
+                    "drop:library), as its button does; keychain:try-again is the",
+                    "Try Again on the entry about saved sign-ins (at the computer)",
                 ],
             ),
             line(
@@ -1422,6 +1466,14 @@ pub const SECTIONS: &[Section] = &[
                 &[
                     "close page N's connection, using the page number listed under",
                     "Pages connected in sp remote (its device stays remembered)",
+                ],
+            ),
+            line(
+                "remote certificate new",
+                &["remote.certificate-new"],
+                &[
+                    "a new certificate with a new key: devices see a new fingerprint,",
+                    "and the browser's warning, again",
                 ],
             ),
             line(
@@ -1691,10 +1743,10 @@ mod tests {
         }
         // 213 command lines at dev.39, 46 the studio work added, 11 for the switcher's actions and
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
-        // pairing to read, 6 for the show keys, 5 for the video inputs and 1 for NDI's state, less
-        // the one that gives the general names (`presentation …`), which names words, not a shape
-        // of its own.
-        assert_eq!(commands, 293, "the help's command lines");
+        // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state and 8 for
+        // upkeep (updates, retries, a new certificate), less the one that gives the general names
+        // (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(commands, 301, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

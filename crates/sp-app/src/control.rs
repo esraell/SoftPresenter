@@ -2171,16 +2171,22 @@ Layers and controls
   voxlive show N|NAME          that VoxLive screen's captions on screen, in place of a verse
   voxlive look N|NAME [setting=value …]   a screen's look, or settings of it saved to VoxLive
   voxlive refresh | voxlive disconnect --yes      find the screens again | forget the key
+  voxlive retry                read the key kept on this computer again, when it couldn't be
+                               read (the computer may ask first)
   canva | canva status         Canva Sync: signed in or not, the presentation and its divider
                                page, a sync under way, the last video made
   canva sync [--wait]          fetch a fresh announcements video from Canva now (a background
                                job: add --wait to wait for it, which takes minutes)
+  canva stop                   stop the sign-in or sync under way (the video in the media bin
+                               stays as it was)
   canva connect                sign in, with the integration's client ID and secret read from
                                the standard input on one line (Canva's page opens in the browser)
   canva import                 take over the old sync script's sign-in on this computer
   canva presentation LINK | canva pages | canva divider N      the presentation, its pages, and
                                the divider page (the pages above it go in the video)
   canva disconnect --yes       forget the sign-in on this computer
+  canva retry                  read the sign-in kept on this computer again, when the computer
+                               wouldn't let SoftPresenter read it (it may ask first)
   timelychurch                 whether TimelyChurch is connected, to which church, and when it
                                last checked
   timelychurch connect         connect with a pairing code read from the standard input (made in
@@ -2463,13 +2469,21 @@ Updates (asked only when told to; closed to remote pages and AI assistants)
   update [status]              what the last check found, and when
   update check                 ask now whether there is a newer version, and wait for the answer:
                                the newest, or the newer version and its download page
+  update install               put the version ready in and start again, as Update and Restart
+                               does (refused while anything is on the screens)
+  update agree [on|off]        say yes to the version ready, so it goes in at quit (Update When
+                               I Quit), or take the yes back (off: Don't Update)
+  update cancel                stop the download under way and delete what came down
+  update daily on|off          check for a newer version once a day by itself, or only when
+                               asked (Check once a day; not in a development build)
 
 Notices (the list under the status button)
   notices                      the entries: information, trouble and questions, each with its
                                number, time and, for a question, the answers it takes
   notices answer N ANSWER      answer question N with one of its answers (outside:reload,
                                outside:keep, mirror:allow, mirror:deny, drop:add,
-                               drop:library), as its button does
+                               drop:library), as its button does; keychain:try-again is the
+                               Try Again on the entry about saved sign-ins (at the computer)
   notices seen | notices clear mark every entry seen, as closing the list does | Clear All
                                (a question stays until it is answered)
 
@@ -2493,6 +2507,8 @@ Remote Control (a web page on the church's network that runs the show)
   remote forget ID|all         forget a device: it signs in again, and its pages close now
   remote disconnect N          close page N's connection, using the page number listed under
                                Pages connected in sp remote (its device stays remembered)
+  remote certificate new       a new certificate with a new key: devices see a new fingerprint,
+                               and the browser's warning, again
   remote pair [--editing]      a one-time code, for two minutes, a program types in to run the
                                show without the password (--editing: and edit, as a page may)
   remote pair --read           the same, for a program that only reads (an overlay, a dashboard)
@@ -4036,7 +4052,10 @@ impl crate::App {
                             .ok()
                             .and_then(|k| k.as_str().map(str::to_owned))
                             .unwrap_or_default();
-                        let answers: Vec<&str> = notice.actions.iter().map(|action| action.id.as_str()).collect();
+                        let mut answers: Vec<&str> = notice.actions.iter().map(|action| action.id.as_str()).collect();
+                        if state.notices.is_keychain(notice.id) {
+                            answers.push(crate::notices::keychain::RETRY);
+                        }
                         let answers = if answers.is_empty() {
                             String::new()
                         } else {
@@ -4074,6 +4093,9 @@ impl crate::App {
                 else {
                     return Err(usage.to_owned());
                 };
+                if answer.eq_ignore_ascii_case(crate::notices::keychain::RETRY) {
+                    return self.notices_keychain_again(id);
+                }
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let (what, reload) = state
                     .notices
@@ -4437,6 +4459,8 @@ impl crate::App {
         use crate::canva::Status;
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             None | Some("status") => {}
+            Some("retry") if args.len() == 2 => return self.canva_retry(),
+            Some("stop") if args.len() == 2 => return self.canva_stop(),
             Some("sync") => {
                 self.canva.sync_now()?;
                 let job = self.start_job();
@@ -4510,10 +4534,12 @@ impl crate::App {
                 return Ok(Reply::done("Forgot Canva Sync's sign-in on this computer."));
             }
             _ => {
-                return Err("canva | canva sync [--wait] | canva connect (ID and secret on the standard input) | \
-                            canva import | canva presentation LINK | canva pages | canva divider N | canva \
-                            disconnect --yes"
-                    .to_owned());
+                return Err(
+                    "canva | canva sync [--wait] | canva stop | canva retry | canva connect (ID and secret on \
+                            the standard input) | canva import | canva presentation LINK | canva pages | canva \
+                            divider N | canva disconnect --yes"
+                        .to_owned(),
+                );
             }
         }
         let canva = &self.canva;
@@ -4592,7 +4618,7 @@ impl crate::App {
     /// church's VoxLive account. The key comes from `sp voxlive connect`'s standard input, and
     /// no reply ever has more of it than its first characters, VoxLive's own handle for it.
     fn ctl_voxlive(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "voxlive | voxlive screens | voxlive connect (key on the standard input) | voxlive refresh | voxlive disconnect --yes";
+        let usage = "voxlive | voxlive screens | voxlive connect (key on the standard input) | voxlive refresh | voxlive retry | voxlive disconnect --yes";
         match args.get(1).map(|word| word.to_lowercase()).as_deref() {
             None => {
                 let connected = self.voxlive.status == crate::voxlive::Status::Connected;
@@ -4701,6 +4727,7 @@ impl crate::App {
             // `voxlive look N|NAME [setting=value …]`: a screen's look, or settings of it saved
             // to VoxLive (checked against VoxLive's own description of each setting first).
             Some("look") => self.voxlive_look(args.get(2..).unwrap_or_default()),
+            Some("retry") if args.len() == 2 => self.voxlive_retry(),
             Some("refresh") => {
                 if !self.voxlive.has_key() {
                     return Err(self.voxlive_not_connected());

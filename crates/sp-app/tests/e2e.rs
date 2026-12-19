@@ -4408,6 +4408,69 @@ fn the_windows_show_moves_run_from_the_command_line() {
     copy.quit().assert_clean(&run);
 }
 
+/// The Updates row's keys, and the other upkeep the window does, as commands: each only while
+/// the window offers its key, Update and Restart refused with something on screen and nothing
+/// cleared. The states come from the testing aid that stages the row (no network): its keys do
+/// nothing, so what the keys do is not run here, only when each may be pressed.
+#[test]
+fn the_upkeep_keys_run_from_the_command_line_only_while_the_window_offers_them() {
+    let Some(run) = Run::new("the_upkeep_keys_run_from_the_command_line") else { return };
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
+    // A development build's updater has a version ready: Update and Restart.
+    let copy = run.start(&[("SOFTPRESENTER_UPDATES_SHOW", "ready")]);
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    let staged = copy.ok(&["update", "install"]);
+    assert!(staged.text.contains("testing aid"), "{}", staged.text);
+    // With a slide up, it is refused, and the slide stays.
+    copy.ok(&["go", "Hill Road", "1"]);
+    copy.refused(&["update", "install"], "Something is on screen");
+    copy.assert_live("Hill Road", 1);
+    copy.refused(&["update", "cancel"], "Nothing is downloading");
+    copy.refused(&["update", "agree"], "No new version is waiting");
+    copy.refused(&["update", "agree", "maybe"], "update agree [on|off]");
+    // Check once a day, kept and said.
+    copy.ok(&["update", "daily", "off"]);
+    assert_eq!(copy.ok(&["update"]).data["daily"], false);
+    copy.ok(&["update", "daily", "on"]);
+    assert_eq!(copy.ok(&["update"]).data["daily"], true);
+    copy.refused(&["update", "daily"], "update daily on|off");
+    // Nothing to read again, nothing under way to stop, no entry about saved sign-ins.
+    copy.ok(&["clear", "all"]);
+    copy.refused(&["voxlive", "retry"], "Only a key kept here");
+    copy.refused(&["canva", "retry"], "isn't waiting to be read again");
+    copy.refused(&["canva", "stop"], "Nothing of Canva Sync's is under way");
+    copy.refused(&["notices", "answer", "1", "keychain:try-again"], "saved sign-ins");
+    // Make a New Certificate: a new key each time (`remote` shows it while Remote Control is on).
+    let made = copy.ok(&["remote", "certificate", "new"]);
+    let fingerprint = made.data["fingerprint"].as_str().unwrap_or_default().to_owned();
+    assert!(fingerprint.len() > 20 && made.text.contains(&fingerprint), "{}", made.text);
+    let again = copy.ok(&["remote", "certificate", "new"]);
+    assert_ne!(again.data["fingerprint"].as_str(), Some(fingerprint.as_str()), "a new key each time");
+    copy.quit().assert_clean(&run);
+
+    // The public updater's: the yes given, Don't Update is offered; downloading, Cancel.
+    // One run at a time: the last one goes before the next starts.
+    drop(run);
+    let Some(run) = Run::new("the_upkeep_keys_run_from_the_command_line_public") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_UPDATES_SHOW", "public-agreed")]);
+    assert!(copy.ok(&["update", "agree"]).text.contains("goes in when you quit"));
+    assert!(copy.ok(&["update", "agree", "off"]).text.contains("testing aid"));
+    copy.refused(&["update", "cancel"], "Nothing is downloading");
+    copy.quit().assert_clean(&run);
+    drop(run);
+    let Some(run) = Run::new("the_upkeep_keys_run_from_the_command_line_live") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_UPDATES_SHOW", "public-agreed-live")]);
+    copy.refused(&["update", "install"], "Something is on screen");
+    copy.quit().assert_clean(&run);
+    drop(run);
+    let Some(run) = Run::new("the_upkeep_keys_run_from_the_command_line_down") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_UPDATES_SHOW", "downloading")]);
+    assert!(copy.ok(&["update", "cancel"]).text.contains("testing aid"));
+    copy.refused(&["update", "install"], "No new version is ready");
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp settings set end_mark=on|off` switches the end of a song's mark as Settings › Slides
 /// does: off until asked for, said by `sp settings`, kept between runs; and with a song's last
 /// slide up, switching it off and on again leaves the slide up and the copy quits cleanly.

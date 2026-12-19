@@ -150,6 +150,7 @@ mod timers;
 mod trash;
 mod type_on_slide;
 mod updates;
+mod upkeep_cli;
 mod versions;
 mod video_inputs;
 mod video_wait;

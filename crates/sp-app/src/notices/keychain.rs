@@ -2,7 +2,7 @@ use super::{Kind, Notices};
 use crate::i18n::{t, tf};
 use std::time::{Duration, Instant};
 
-pub(super) const RETRY: &str = "keychain:try-again";
+pub(crate) const RETRY: &str = "keychain:try-again";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub(super) enum SignIn {
@@ -64,6 +64,23 @@ fn denied_words(names: &[SignIn]) -> String {
 }
 
 impl Notices {
+    /// The entry's Try Again asked for by its id (`notices answer N keychain:try-again`), as its
+    /// click asks: the window's next pass reads each sign-in again, one at a time. False when
+    /// notice `id` isn't that entry.
+    pub(crate) fn ask_keychain_again(&mut self, id: u64) -> bool {
+        let found = self.is_keychain(id);
+        if found {
+            self.keychain_asked = Some(id);
+        }
+        found
+    }
+
+    /// Whether notice `id` is the entry about saved sign-ins macOS kept from SoftPresenter, which
+    /// is answered with [`RETRY`].
+    pub(crate) fn is_keychain(&self, id: u64) -> bool {
+        self.list.iter().any(|notice| notice.id == id && !notice.names.is_empty())
+    }
+
     fn follow_keychain(&mut self, reads: [&mut ReadDenial; 3]) -> bool {
         let mut fresh = false;
         let mut names = Vec::new();
@@ -134,7 +151,10 @@ impl Notices {
     }
 }
 
-fn menu_bar_is_output(displays: &[crate::displays::DisplayInfo], screens: &[crate::screens::Screen]) -> bool {
+pub(crate) fn menu_bar_is_output(
+    displays: &[crate::displays::DisplayInfo],
+    screens: &[crate::screens::Screen],
+) -> bool {
     displays.iter().filter(|display| display.main).any(|display| {
         screens
             .iter()

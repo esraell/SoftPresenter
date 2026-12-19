@@ -137,7 +137,6 @@ const LOCK: &str = "`object lock|unlock`, one object at a time (K23)";
 const ALIGN: &str = "`object align left|centre|right|top|middle|bottom` (K10)";
 const FLIP: &str = "`object flip across|down` (K13)";
 const LAYOUTS: &str = "a command that makes, copies, deletes, renames and moves stage layouts (G6-G10)";
-const UPDATE: &str = "`update install|cancel`, and the yes to update at quit (U3-U5)";
 const NDI: &str = "`ndi install|update|cancel|remove`, with the licence's yes, at the computer (S39-S42)";
 const PICKED: &str = "what is picked in the window: commands name what they act on";
 const BROWSER: &str = "opens a page in this computer's browser";
@@ -525,7 +524,7 @@ routes! {
         RemoteRequest::Forget(_) => Remote, Command("remote.forget");
         RemoteRequest::ForgetAll => Remote, Command("remote.forget");
         RemoteRequest::Disconnect(_) => Remote, Command("remote.disconnect");
-        RemoteRequest::NewCertificate => Remote, Missing("`remote certificate new` (P4)");
+        RemoteRequest::NewCertificate => Remote, Command("remote.certificate-new");
     }
 }
 
@@ -556,7 +555,7 @@ routes! {
         VoxLiveRequest::Connect(_) => Settings, Command("voxlive.connect");
         VoxLiveRequest::Disconnect => Settings, Command("voxlive.disconnect");
         VoxLiveRequest::Refresh => Settings, Command("voxlive.refresh");
-        VoxLiveRequest::ReadKey => Settings, Missing("read the key kept here again, after it couldn't be read (S21)");
+        VoxLiveRequest::ReadKey => Settings, Command("voxlive.retry");
         VoxLiveRequest::OpenLook(_) => Settings, Command("voxlive.look");
         VoxLiveRequest::SaveLook { anyway: false } => Settings, Command("voxlive.look-set");
         VoxLiveRequest::SaveLook { anyway: true } => Settings,
@@ -569,10 +568,9 @@ routes! {
     /// Settings › Integrations › Canva.
     of_canva, canva_arm, CANVA_ARMS: CanvaRequest {
         CanvaRequest::SignIn(..) => Settings, Command("canva.connect");
-        CanvaRequest::ReadSignIn => Settings,
-            Missing("read the sign-in kept here again, after it couldn't be read (S25)");
+        CanvaRequest::ReadSignIn => Settings, Command("canva.retry");
         CanvaRequest::Import => Settings, Command("canva.import");
-        CanvaRequest::Stop => Settings, Missing("`canva stop`: the sign-in waiting, or the sync under way (S26)");
+        CanvaRequest::Stop => Settings, Command("canva.stop");
         CanvaRequest::Disconnect => Settings, Command("canva.disconnect");
         CanvaRequest::Design(_) => Settings, Command("canva.presentation");
         // part: by sending the link again (S30).
@@ -691,10 +689,10 @@ routes! {
         UpdateAct::Check => Updates, Command("update.check");
         // part: the check gives the link; nothing opens it (U2).
         UpdateAct::Open(_) => Updates, Command("update.check");
-        UpdateAct::Install => Updates, Missing(UPDATE);
-        UpdateAct::Cancel => Updates, Missing(UPDATE);
-        UpdateAct::Agree => Updates, Missing(UPDATE);
-        UpdateAct::Disagree => Updates, Missing(UPDATE);
+        UpdateAct::Install => Updates, Command("update.install");
+        UpdateAct::Cancel => Updates, Command("update.cancel");
+        UpdateAct::Agree => Updates, Command("update.agree");
+        UpdateAct::Disagree => Updates, Command("update.agree");
     }
 }
 

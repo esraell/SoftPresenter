@@ -195,8 +195,10 @@ pub fn never_kind(args: &[String]) -> Option<Never> {
         "update" => Some(Never::FromInternet),
         "front" => Some(Never::TheApp),
         "voxlive" | "timelychurch" if second == "connect" => Some(Never::Secret),
+        // `retry` reads a key or sign-in kept on this computer again (the computer may ask).
+        "voxlive" if second == "retry" => Some(Never::Secret),
         // `canva import` takes over another program's sign-in on this computer.
-        "canva" if matches!(second.as_str(), "connect" | "import") => Some(Never::Secret),
+        "canva" if matches!(second.as_str(), "connect" | "import" | "retry") => Some(Never::Secret),
         // No such command today; one that downloads either runtime would be this.
         "ndi" | "ffmpeg" if matches!(second.as_str(), "install" | "download" | "fetch" | "get" | "update") => {
             Some(Never::FromInternet)
@@ -681,7 +683,10 @@ mod tests {
             ("voxlive connect KEY", Never::Secret),
             ("canva connect ID SECRET", Never::Secret),
             ("timelychurch connect CODE", Never::Secret),
+            ("voxlive retry", Never::Secret),
+            ("canva retry", Never::Secret),
             ("remote password hunter2", Never::WhoConnects),
+            ("remote certificate new", Never::WhoConnects),
             // Who can connect.
             ("remote on", Never::WhoConnects),
             ("remote off", Never::WhoConnects),
@@ -699,6 +704,7 @@ mod tests {
             ("mirror deny ABC", Never::WhoConnects),
             // Granting Full control itself, and the window's questions.
             ("notices answer 3 mirror:allow", Never::Grant),
+            ("notices answer 3 keychain:try-again", Never::Grant),
             ("notices answer 3 reports:on", Never::Grant),
             ("notices answer 4 agent:allow", Never::Grant),
             ("agents hold off", Never::Grant),
@@ -714,6 +720,10 @@ mod tests {
             ("update", Never::FromInternet),
             ("update check", Never::FromInternet),
             ("update status", Never::FromInternet),
+            ("update install", Never::FromInternet),
+            ("update agree", Never::FromInternet),
+            ("update cancel", Never::FromInternet),
+            ("update daily off", Never::FromInternet),
             ("ndi install", Never::FromInternet),
             ("ffmpeg download", Never::FromInternet),
             // Reports, Quit, front.
@@ -833,6 +843,7 @@ mod tests {
             "voxlive screens",
             "voxlive disconnect --yes",
             "canva sync",
+            "canva stop",
             "canva disconnect --yes",
             "timelychurch check",
             "timelychurch disconnect --yes",
