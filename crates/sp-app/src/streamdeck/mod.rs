@@ -1,0 +1,1109 @@
+//! A Stream Deck plugged straight into this computer: its keys show and run the show, with no
+//! other program and no network between (Linux; the reports are `sp-streamdeck`'s).
+//!
+//! - **Who does what.** A thread looks every two seconds for decks plugged in or taken away
+//!   ([`watch`]) and tells the main thread only when that changed. Each deck then has a thread
+//!   that waits for its keys ([`read`]) and one that sends it pictures ([`paint`]). The main
+//!   thread decides what each key shows and carries its commands out.
+//! - **A press** comes to the main thread as an event and is carried out there at once, through
+//!   the handler `sp` and the remote pages use (`run_control`), with the Buttons role unless
+//!   `deck.json` says otherwise: the least a paired panel may do. How long it took from the
+//!   report being read is in the log, and in `deck list`.
+//! - **What the keys show** is worked out again when something has happened, at most once every
+//!   [`REFRESH`]. Only a key whose face changed is sent ([`face::Face`]), and a face drawn once
+//!   for a deck is kept by its painter thread, so a prop going on and off draws nothing again.
+//!   A face is drawn by the app's own painter, as a thumbnail is; reading it back from the GPU,
+//!   making the JPEG and writing it to the deck are done on the deck's painter thread.
+//! - **The commands** (`deck list|page|set|clear|brightness`) are [`crate::App::deck_command`].
+//!
+//! A test copy (`SOFTPRESENTER_DATA`) and a quiet run open no real deck unless
+//! `SOFTPRESENTER_STREAMDECK_ALLOW` is set in the test copy; `SOFTPRESENTER_PRETEND_STREAMDECK`
+//! gives a test copy a made-up XL whose key pictures are files in a folder.
+
+mod face;
+pub(crate) mod layout;
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use sp_render::wgpu;
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+
+use crate::control::Reply;
+use crate::i18n::tf;
+use crate::remote::policy;
+use crate::{App, AppEvent, By, applog, testing_aids};
+use face::Face;
+use layout::{Facts, Feedback, Key, Layout, Page};
+
+/// How often the decks plugged in are looked for.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// The keys are brought up to date at most this often.
+const REFRESH: Duration = Duration::from_millis(16);
+/// The most faces drawn in one go, so the window never waits long for a deck just plugged in.
+const DRAW_AT_ONCE: usize = 8;
+/// How soon the rest are drawn.
+const AGAIN: Duration = Duration::from_millis(16);
+/// How soon a face waiting for its picture's file to be read is tried again, and how many times
+/// before it is drawn without the picture (a file that isn't there is never read).
+const PICTURE_AGAIN: Duration = Duration::from_millis(200);
+const PICTURE_TRIES: u32 = 25;
+/// Who the log and the history say did it.
+const FROM: &str = "Stream Deck";
+
+const USAGE: &str = "deck list | deck page next|previous|NUMBER|NAME | deck set PAGE KEY LABEL… | deck clear [PAGE KEY] | deck brightness PERCENT";
+
+/// What the decks' threads tell the main thread.
+pub(crate) enum Event {
+    /// The decks plugged in are now these.
+    Plugged(Vec<sp_streamdeck::Found>),
+    /// A key went down or came up; `read` is when its report was read.
+    Key { deck: u32, key: usize, down: bool, read: Instant },
+    /// A deck stopped answering (unplugged).
+    Gone { deck: u32 },
+}
+
+/// Where a deck's pictures go: the deck, or for a made-up one a folder.
+enum Link {
+    Usb(sp_streamdeck::Deck),
+    Folder(PathBuf),
+}
+
+impl Link {
+    fn set_key(&mut self, key: usize, jpeg: &[u8]) -> std::io::Result<()> {
+        match self {
+            Link::Usb(deck) => deck.set_key(key, jpeg),
+            Link::Folder(folder) => std::fs::write(folder.join(format!("key-{key:02}.jpg")), jpeg),
+        }
+    }
+
+    fn set_brightness(&mut self, percent: u8) -> std::io::Result<()> {
+        match self {
+            Link::Usb(deck) => deck.set_brightness(percent),
+            Link::Folder(folder) => std::fs::write(folder.join("brightness"), percent.to_string()),
+        }
+    }
+}
+
+/// A face just drawn, still on the GPU.
+struct Drawn {
+    texture: wgpu::Texture,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+/// What a deck's painter thread is asked.
+enum Paint {
+    /// Show this face on this key; `drawn` when the thread hasn't been given the face before.
+    Key {
+        key: usize,
+        face: u64,
+        drawn: Option<Drawn>,
+    },
+    Brightness(u8),
+}
+
+/// A deck plugged in.
+struct Plugged {
+    id: u32,
+    path: PathBuf,
+    name: String,
+    serial: String,
+    model: &'static sp_streamdeck::Model,
+    /// The page it shows, from 0.
+    page: usize,
+    /// The face each key was last sent.
+    shown: Vec<Option<u64>>,
+    /// The faces its painter thread has the picture of.
+    sent: HashSet<u64>,
+    brightness: Option<u8>,
+    to_painter: Sender<Paint>,
+}
+
+/// The decks plugged in, and what their keys show and do.
+#[derive(Default)]
+pub(crate) struct StreamDecks {
+    started: bool,
+    layout: Layout,
+    decks: Vec<Plugged>,
+    /// Device files that couldn't be opened, said once each.
+    refused: Vec<PathBuf>,
+    next_id: u32,
+    /// Set to have the thread that looks for decks say what it finds at its next look, changed
+    /// or not: a deck that stopped answering may be there still, or again.
+    look_again: Arc<AtomicBool>,
+    brought_up_to_date: Option<Instant>,
+    /// The faces whose picture's file wasn't read yet when they were to be drawn, and how many
+    /// times that has been so.
+    waiting: HashMap<u64, u32>,
+    /// The last key pressed (from 1), how long after its report was read the main thread took it
+    /// up, and how long its commands then took.
+    last_press: Option<(usize, Duration, Duration)>,
+}
+
+fn layout_file() -> Option<PathBuf> {
+    crate::bible_store::data_dir().map(|folder| folder.join("deck.json"))
+}
+
+/// The layout as last saved. A file that is there and can't be read is kept beside itself, so
+/// the next save doesn't go over what a person wrote, and the pages are the built ones.
+fn load(path: &Path) -> Layout {
+    let Ok(text) = std::fs::read_to_string(path) else { return Layout::default() };
+    match serde_json::from_str(&text) {
+        Ok(layout) => layout,
+        Err(error) => {
+            let aside = path.with_file_name("deck (could not be read).json");
+            let kept = std::fs::rename(path, &aside).is_ok();
+            applog::problem(
+                "streamdeck",
+                &format!("deck.json could not be read ({error}); {}", if kept { "kept aside" } else { "left there" }),
+            );
+            Layout::default()
+        }
+    }
+}
+
+/// Whether the main thread is told what was found: when the decks plugged in changed, or when it
+/// asked (`again`: a deck it held stopped answering). A deck pulled out and put back between two
+/// looks is found the same as before, at the same device file, and only the asking has it opened
+/// again.
+fn tells(before: &[sp_streamdeck::Found], found: &[sp_streamdeck::Found], again: bool) -> bool {
+    again || before != found
+}
+
+/// Looks for decks until the app ends, telling the main thread when those plugged in change, or
+/// when it asked to be told again.
+fn watch(proxy: EventLoopProxy<AppEvent>, again: Arc<AtomicBool>) {
+    let mut before = Vec::new();
+    loop {
+        let found = sp_streamdeck::find();
+        if tells(&before, &found, again.swap(false, Ordering::AcqRel)) {
+            if proxy.send_event(AppEvent::StreamDeck(Event::Plugged(found.clone()))).is_err() {
+                return;
+            }
+            before = found;
+        }
+        std::thread::sleep(LOOK_EVERY);
+    }
+}
+
+/// Waits for a deck's keys until it is gone.
+fn read(mut deck: sp_streamdeck::Deck, id: u32, proxy: EventLoopProxy<AppEvent>) {
+    let mut before = Vec::new();
+    loop {
+        let event = match deck.read_keys() {
+            Ok(Some(now)) => {
+                let read = Instant::now();
+                let changed = sp_streamdeck::changes(&before, &now);
+                before = now;
+                let mut sent = true;
+                for change in changed {
+                    let key = Event::Key { deck: id, key: change.key, down: change.down, read };
+                    sent &= proxy.send_event(AppEvent::StreamDeck(key)).is_ok();
+                }
+                if sent {
+                    continue;
+                }
+                return;
+            }
+            Ok(None) => continue,
+            Err(_) => Event::Gone { deck: id },
+        };
+        let _ = proxy.send_event(AppEvent::StreamDeck(event));
+        return;
+    }
+}
+
+/// A made-up deck's keys: a file `press` in its folder, holding a key's number from 1, is that
+/// key pressed and let go.
+fn read_pretend(folder: PathBuf, id: u32, proxy: EventLoopProxy<AppEvent>) {
+    let press = folder.join("press");
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        let Ok(text) = std::fs::read_to_string(&press) else { continue };
+        let _ = std::fs::remove_file(&press);
+        let Some(key) = text.trim().parse::<usize>().ok().and_then(|key| key.checked_sub(1)) else { continue };
+        let read = Instant::now();
+        for down in [true, false] {
+            if proxy.send_event(AppEvent::StreamDeck(Event::Key { deck: id, key, down, read })).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Sends a deck what it is asked to show until the deck is gone or the app lets it go. A face
+/// comes drawn once; its JPEG is kept, so showing it again is only the writing.
+fn paint(mut link: Link, model: &'static sp_streamdeck::Model, asked: Receiver<Paint>, gone: impl Fn()) {
+    let mut pictures: HashMap<u64, Vec<u8>> = HashMap::new();
+    for paint in asked {
+        let written = match paint {
+            Paint::Brightness(percent) => link.set_brightness(percent),
+            Paint::Key { key, face, drawn } => {
+                if let Some(Drawn { texture, device, queue }) = drawn {
+                    let jpeg =
+                        sp_render::read_pixels_gently(&device, &queue, &texture, Duration::from_secs(2)).ok().and_then(
+                            |rgba| face::key_jpeg(rgba, texture.width(), texture.height(), model.key_size, model.flip),
+                        );
+                    match jpeg {
+                        Some(jpeg) => {
+                            pictures.insert(face, jpeg);
+                        }
+                        None => {
+                            applog::problem("streamdeck", &format!("key {}: its picture couldn't be made", key + 1))
+                        }
+                    }
+                }
+                pictures.get(&face).map_or(Ok(()), |jpeg| link.set_key(key, jpeg))
+            }
+        };
+        if written.is_err() {
+            gone();
+            return;
+        }
+    }
+}
+
+impl Plugged {
+    fn new(
+        id: u32,
+        found: &sp_streamdeck::Found,
+        model: &'static sp_streamdeck::Model,
+        to_painter: Sender<Paint>,
+    ) -> Plugged {
+        Plugged {
+            id,
+            path: found.path.clone(),
+            name: found.name.clone(),
+            serial: found.serial.clone(),
+            model,
+            page: 0,
+            shown: vec![None; model.keys],
+            sent: HashSet::new(),
+            brightness: None,
+            to_painter,
+        }
+    }
+}
+
+impl StreamDecks {
+    /// The pages a deck with this many keys shows: the church's own, or those built from the show.
+    fn pages(&self, facts: &Facts, columns: usize, rows: usize) -> Cow<'_, [Page]> {
+        if self.layout.automatic {
+            Cow::Owned(layout::from_show(facts, columns, rows))
+        } else {
+            Cow::Borrowed(&self.layout.pages)
+        }
+    }
+
+    /// The keys in a row and the rows the pages are built for when they become the church's own:
+    /// the first deck plugged in, or an XL.
+    fn grid(&self) -> (usize, usize) {
+        self.decks.first().map_or((8, 4), |deck| (deck.model.columns, deck.model.rows))
+    }
+
+    /// Whether a key is lit by the playlist's item on screen, which is worked out only then.
+    fn wants_item(&self) -> bool {
+        let lit_by_item = |key: &Key| matches!(key.feedback, Feedback::Item { .. });
+        !self.layout.automatic && self.layout.pages.iter().any(|page| page.keys.iter().any(lit_by_item))
+    }
+
+    /// What a press of this key runs now, with the role it runs with.
+    fn pressed(&self, deck: u32, key: usize, facts: &Facts) -> Option<Vec<Vec<String>>> {
+        let deck = self.decks.iter().find(|plugged| plugged.id == deck)?;
+        let pages = self.pages(facts, deck.model.columns, deck.model.rows);
+        let key = pages.get(deck.page)?.key(key)?;
+        let on = facts.on(&key.feedback) && !key.when_on.is_empty();
+        Some(if on { key.when_on.clone() } else { key.action.clone() })
+    }
+
+    /// `deck …`, from `sp` (`by_key` none) or from a key of a deck, which may only turn its own
+    /// deck's page. Says with the reply whether the layout changed and is to be saved.
+    fn command(&mut self, by_key: Option<u32>, args: &[String], facts: &Facts) -> Result<(Reply, bool), String> {
+        let word = args.get(1).map(|word| word.to_lowercase());
+        let rest = args.get(2..).unwrap_or_default();
+        if by_key.is_some() && word.as_deref() != Some("page") {
+            return Err("A key may turn the deck's page; the deck's other commands are sp's.".to_owned());
+        }
+        match word.as_deref() {
+            None | Some("list") => Ok((self.list(facts), false)),
+            Some("page") => self.turn_page(by_key, rest, facts).map(|reply| (reply, false)),
+            Some("set") => self.set(rest, facts).map(|reply| (reply, true)),
+            Some("clear") => self.clear(rest, facts).map(|reply| (reply, true)),
+            Some("brightness") => self.set_brightness(rest).map(|reply| (reply, true)),
+            Some(_) => Err(USAGE.to_owned()),
+        }
+    }
+
+    /// `deck list`: the decks plugged in, and every page's keys.
+    fn list(&self, facts: &Facts) -> Reply {
+        let (columns, rows) = self.grid();
+        let pages = self.pages(facts, columns, rows);
+        let mut lines: Vec<String> = match self.decks.as_slice() {
+            [] => vec!["No Stream Deck is plugged in.".to_owned()],
+            decks => decks
+                .iter()
+                .map(|deck| {
+                    let count = self.pages(facts, deck.model.columns, deck.model.rows).len();
+                    format!("{} ({}): page {} of {count}", deck.model.name, deck.serial, deck.page + 1)
+                })
+                .collect(),
+        };
+        lines.push(format!(
+            "{} Brightness {}. Keys act with the {} role.",
+            if self.layout.automatic { "The keys are built from the show." } else { "The keys are this church's own." },
+            self.layout.brightness,
+            self.layout.role.word()
+        ));
+        let said =
+            |commands: &[Vec<String>]| commands.iter().map(|words| words.join(" ")).collect::<Vec<_>>().join("; ");
+        for (at, page) in pages.iter().enumerate() {
+            lines.push(match page.name.as_str() {
+                "" => format!("Page {}", at + 1),
+                name => format!("Page {} ({name})", at + 1),
+            });
+            let mut keys: Vec<&Key> = page.keys.iter().collect();
+            keys.sort_by_key(|key| key.at);
+            for key in keys {
+                let mut line = format!("{:>5}. {}: {}", key.at + 1, key.label, said(&key.action));
+                if !key.when_on.is_empty() {
+                    line.push_str(&format!("; while on: {}", said(&key.when_on)));
+                }
+                if !key.feedback.is_none() {
+                    line.push_str(&format!(" ({})", key.feedback.words()));
+                }
+                lines.push(line);
+            }
+        }
+        if let Some((key, waited, took)) = self.last_press {
+            lines.push(format!(
+                "Last press: key {key}, taken up {} µs after it was read; its commands took {} µs.",
+                waited.as_micros(),
+                took.as_micros()
+            ));
+        }
+        let decks: Vec<serde_json::Value> = self
+            .decks
+            .iter()
+            .map(|deck| {
+                serde_json::json!({
+                    "name": deck.name, "model": deck.model.name, "serial": deck.serial,
+                    "keys": deck.model.keys, "columns": deck.model.columns, "rows": deck.model.rows,
+                    "page": deck.page + 1,
+                })
+            })
+            .collect();
+        let data = serde_json::json!({
+            "decks": decks,
+            "automatic": self.layout.automatic,
+            "brightness": self.layout.brightness,
+            "role": self.layout.role.word(),
+            "pages": &*pages,
+            "last_press": self.last_press.map(|(key, waited, took)| serde_json::json!({
+                "key": key, "taken_up_microseconds": waited.as_micros() as u64, "commands_microseconds": took.as_micros() as u64,
+            })),
+        });
+        Reply::with(lines.join("\n"), data)
+    }
+
+    /// `deck page next|previous|NUMBER|NAME`: every deck's page, or from a key that deck's.
+    fn turn_page(&mut self, only: Option<u32>, words: &[String], facts: &Facts) -> Result<Reply, String> {
+        let wanted = words.join(" ");
+        if wanted.is_empty() {
+            return Err("deck page next|previous|NUMBER|NAME".to_owned());
+        }
+        if self.decks.is_empty() {
+            return Err("No Stream Deck is plugged in.".to_owned());
+        }
+        let mut turned = Vec::new();
+        for at in 0..self.decks.len() {
+            let deck = &self.decks[at];
+            if only.is_some_and(|only| only != deck.id) {
+                continue;
+            }
+            let pages = self.pages(facts, deck.model.columns, deck.model.rows);
+            let count = pages.len().max(1);
+            let page = match wanted.to_lowercase().as_str() {
+                "next" => (deck.page + 1) % count,
+                "previous" | "prev" | "back" => (deck.page + count - 1) % count,
+                other => match other.parse::<usize>() {
+                    Ok(number) if (1..=count).contains(&number) => number - 1,
+                    Ok(_) => {
+                        return Err(format!(
+                            "There {} {count}.",
+                            if count == 1 { "is one page:" } else { "are pages 1 to" }
+                        ));
+                    }
+                    Err(_) => pages
+                        .iter()
+                        .position(|page| page.name.eq_ignore_ascii_case(other))
+                        .ok_or_else(|| format!("No page called \u{201c}{wanted}\u{201d}."))?,
+                },
+            };
+            drop(pages);
+            self.decks[at].page = page;
+            turned.push(page + 1);
+        }
+        match turned.first() {
+            Some(page) => Ok(Reply::with(format!("Page {page}."), serde_json::json!({"page": page}))),
+            None => Err("That deck is gone.".to_owned()),
+        }
+    }
+
+    /// The page and key `deck set` and `deck clear` name (both from 1) among `pages` pages, each
+    /// from 0.
+    fn place(&self, words: &[String], pages: usize) -> Result<(usize, usize), String> {
+        let number = |at: usize| words.get(at).and_then(|word| word.parse::<usize>().ok()).filter(|n| *n > 0);
+        let (Some(page), Some(key)) = (number(0), number(1)) else {
+            return Err(format!("Give the page and the key, each as a number from 1. {USAGE}"));
+        };
+        if page > pages {
+            return Err(format!("There is no page {page}: the last is page {}.", pages.max(1)));
+        }
+        let (columns, rows) = self.grid();
+        if key > columns * rows {
+            return Err(format!("The deck has keys 1 to {}.", columns * rows));
+        }
+        Ok((page - 1, key - 1))
+    }
+
+    /// `deck set PAGE KEY LABEL… [--color …] [--picture …] [--on …] [--do …] [--when-on …]`.
+    fn set(&mut self, words: &[String], facts: &Facts) -> Result<Reply, String> {
+        // Worked out beside the layout, which changes only once every word has been understood.
+        let (columns, rows) = self.grid();
+        let mut pages = self.pages(facts, columns, rows).into_owned();
+        // A page one past the last is a new page.
+        let (page, at) = self.place(words, pages.len() + 1)?;
+        let key = layout::key_from_words(at, &words[2..])?;
+        if page == pages.len() {
+            pages.push(Page::default());
+        }
+        let keys = &mut pages[page].keys;
+        keys.retain(|have| have.at != key.at);
+        let label = if key.label.is_empty() { "set" } else { key.label.as_str() };
+        let said = format!("Page {}, key {}: {label}.", page + 1, at + 1);
+        keys.push(key);
+        keys.sort_by_key(|key| key.at);
+        self.layout.pages = pages;
+        self.layout.automatic = false;
+        Ok(Reply::done(said))
+    }
+
+    /// `deck clear`: the pages built from the show again. `deck clear PAGE KEY`: that key empty.
+    fn clear(&mut self, words: &[String], facts: &Facts) -> Result<Reply, String> {
+        if words.is_empty() {
+            self.layout.automatic = true;
+            self.layout.pages.clear();
+            return Ok(Reply::done("The keys are built from the show again."));
+        }
+        let (columns, rows) = self.grid();
+        let mut pages = self.pages(facts, columns, rows).into_owned();
+        let (page, key) = self.place(words, pages.len())?;
+        pages[page].keys.retain(|have| have.at != key);
+        self.layout.pages = pages;
+        self.layout.automatic = false;
+        Ok(Reply::done(format!("Page {}, key {} is empty.", page + 1, key + 1)))
+    }
+
+    /// `deck brightness PERCENT`.
+    fn set_brightness(&mut self, words: &[String]) -> Result<Reply, String> {
+        let percent = words
+            .first()
+            .and_then(|word| word.trim_end_matches('%').parse::<u8>().ok())
+            .filter(|percent| *percent <= 100)
+            .ok_or("deck brightness PERCENT, from 0 to 100")?;
+        self.layout.brightness = percent;
+        Ok(Reply::done(format!("Brightness {percent}.")))
+    }
+}
+
+impl App {
+    /// What of the show the keys are built from and lit by, now.
+    fn streamdeck_facts(&self) -> Facts {
+        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return Facts::default() };
+        Facts {
+            props: state.props.iter().map(|prop| prop.name.clone()).collect(),
+            props_on: state.props_live.iter().map(|(prop, _)| prop.name.clone()).collect(),
+            macros: state.macros.iter().map(|m| (m.name.clone(), layout::color_words(m.color))).collect(),
+            item: if self.streamdeck.wants_item() {
+                self.showing().and_then(|showing| showing.item).map(|at| at + 1)
+            } else {
+                None
+            },
+        }
+    }
+
+    /// `deck list|page|set|clear|brightness`: the words after `deck` are `args[1..]`, as every
+    /// command's are. From a key (`by_key`, its deck) only `page` is carried out.
+    pub(crate) fn deck_command(&mut self, by_key: Option<u32>, args: &[String]) -> Result<Reply, String> {
+        self.start_streamdeck();
+        let facts = self.streamdeck_facts();
+        let (reply, changed) = self.streamdeck.command(by_key, args, &facts)?;
+        if changed {
+            self.save_streamdeck();
+        }
+        // Shown on the keys now, not at the next refresh.
+        self.streamdeck.brought_up_to_date = None;
+        Ok(reply)
+    }
+
+    /// Hands `deck.json` to the library's writer, which writes it whole: under another name,
+    /// flushed, then renamed into place.
+    fn save_streamdeck(&mut self) {
+        let Some(path) = layout_file() else { return };
+        let bytes = serde_json::to_vec_pretty(&self.streamdeck.layout).unwrap_or_default();
+        self.writer.then(move || {
+            let written = (|| {
+                if let Some(folder) = path.parent() {
+                    std::fs::create_dir_all(folder)?;
+                }
+                let temporary = path.with_file_name(format!(".deck.json.{}.part", std::process::id()));
+                crate::whole_file::replace(&path, &temporary, &bytes)
+            })();
+            written.map_err(|error: std::io::Error| {
+                tf(
+                    "streamdeck.not_saved",
+                    "The Stream Deck's keys could not be saved: {error}",
+                    &[("error", &crate::notices::write_problem(&error))],
+                )
+            })
+        });
+    }
+
+    /// Reads `deck.json` and starts looking for decks, once.
+    fn start_streamdeck(&mut self) {
+        if std::mem::replace(&mut self.streamdeck.started, true) {
+            return;
+        }
+        if let Some(path) = layout_file() {
+            self.streamdeck.layout = load(&path);
+        }
+        let Some(proxy) = self.waker.clone() else { return };
+        if let Some(folder) = testing_aids::var_os("SOFTPRESENTER_PRETEND_STREAMDECK").map(PathBuf::from) {
+            self.plug_pretend_streamdeck(folder, proxy);
+            return;
+        }
+        // A test copy and a quiet run leave the church's real deck alone unless told otherwise.
+        let quiet = std::env::var_os("SOFTPRESENTER_QUIET").is_some_and(|set| !set.is_empty());
+        let test = testing_aids::test_copy() || quiet;
+        if !cfg!(target_os = "linux") || (test && !testing_aids::set("SOFTPRESENTER_STREAMDECK_ALLOW")) {
+            return;
+        }
+        let again = Arc::clone(&self.streamdeck.look_again);
+        let started =
+            std::thread::Builder::new().name("streamdeck-watch".to_owned()).spawn(move || watch(proxy, again));
+        if let Err(error) = started {
+            applog::problem("streamdeck", &format!("Could not start looking for Stream Decks: {error}"));
+        }
+    }
+
+    /// A made-up XL for a test copy: its key pictures are written into `folder`, and a file
+    /// `press` put there presses a key.
+    fn plug_pretend_streamdeck(&mut self, folder: PathBuf, proxy: EventLoopProxy<AppEvent>) {
+        let Some(model) = sp_streamdeck::model(0x008f) else { return };
+        if std::fs::create_dir_all(&folder).is_err() {
+            return;
+        }
+        let found = sp_streamdeck::Found {
+            path: folder.clone(),
+            product: 0x008f,
+            name: "A made-up Stream Deck XL".to_owned(),
+            serial: "PRETEND".to_owned(),
+        };
+        let id = self.streamdeck.next_id;
+        self.streamdeck.next_id += 1;
+        let (to_painter, asked) = channel();
+        let keys = folder.clone();
+        let started = std::thread::Builder::new()
+            .name("streamdeck-paint".to_owned())
+            .spawn(move || paint(Link::Folder(folder), model, asked, || {}))
+            .and_then(|_| {
+                std::thread::Builder::new()
+                    .name("streamdeck-keys".to_owned())
+                    .spawn(move || read_pretend(keys, id, proxy))
+            });
+        if started.is_ok() {
+            self.streamdeck.decks.push(Plugged::new(id, &found, model, to_painter));
+        }
+    }
+
+    /// Something a deck's thread told the main thread.
+    pub(crate) fn streamdeck_event(&mut self, el: &ActiveEventLoop, event: Event) {
+        match event {
+            Event::Plugged(found) => self.streamdeck_plugged(&found),
+            Event::Gone { deck } => {
+                let before = self.streamdeck.decks.len();
+                self.streamdeck.decks.retain(|plugged| plugged.id != deck);
+                if self.streamdeck.decks.len() != before {
+                    applog::event("streamdeck", "a deck stopped answering: let go");
+                    // If it is there still, or again (pulled out and put straight back), the
+                    // next look opens it anew.
+                    self.streamdeck.look_again.store(true, Ordering::Release);
+                }
+            }
+            Event::Key { deck, key, down: true, read } => self.streamdeck_press(el, deck, key, read),
+            Event::Key { down: false, .. } => {}
+        }
+    }
+
+    /// Lets go of the decks taken away and opens those newly plugged in.
+    fn streamdeck_plugged(&mut self, found: &[sp_streamdeck::Found]) {
+        let there = |path: &Path| found.iter().any(|one| one.path == path);
+        self.streamdeck.decks.retain(|deck| {
+            let stays = there(&deck.path);
+            if !stays {
+                applog::event("streamdeck", &format!("{} ({}) was unplugged", deck.model.name, deck.serial));
+            }
+            stays
+        });
+        self.streamdeck.refused.retain(|path| there(path));
+        let Some(proxy) = self.waker.clone() else { return };
+        for one in found {
+            let known = |path: &PathBuf| *path == one.path;
+            if self.streamdeck.decks.iter().any(|deck| known(&deck.path)) || self.streamdeck.refused.iter().any(known) {
+                continue;
+            }
+            let id = self.streamdeck.next_id;
+            let opened = sp_streamdeck::Deck::open(one).and_then(|deck| Ok((deck.another()?, deck)));
+            let started = opened.and_then(|(reader, deck)| {
+                let model = deck.model;
+                let (to_painter, asked) = channel();
+                let (keys, gone) = (proxy.clone(), proxy.clone());
+                std::thread::Builder::new().name("streamdeck-paint".to_owned()).spawn(move || {
+                    paint(Link::Usb(deck), model, asked, move || {
+                        let _ = gone.send_event(AppEvent::StreamDeck(Event::Gone { deck: id }));
+                    })
+                })?;
+                std::thread::Builder::new().name("streamdeck-keys".to_owned()).spawn(move || read(reader, id, keys))?;
+                Ok(Plugged::new(id, one, model, to_painter))
+            });
+            match started {
+                Ok(plugged) => {
+                    self.streamdeck.next_id += 1;
+                    applog::event(
+                        "streamdeck",
+                        &format!("{} ({}) plugged in: {} keys", plugged.model.name, plugged.serial, plugged.model.keys),
+                    );
+                    self.streamdeck.decks.push(plugged);
+                }
+                Err(error) => {
+                    let hint = match error.kind() {
+                        std::io::ErrorKind::PermissionDenied => {
+                            " (this user may not open it: install packaging/linux/udev/70-softpresenter-streamdeck.rules)"
+                        }
+                        _ => "",
+                    };
+                    applog::problem(
+                        "streamdeck",
+                        &format!("{} at {} was not opened: {error}{hint}", one.name, one.path.display()),
+                    );
+                    self.streamdeck.refused.push(one.path.clone());
+                }
+            }
+        }
+        self.streamdeck.brought_up_to_date = None;
+    }
+
+    /// A key went down: its commands are carried out now, in order, through the handler `sp`
+    /// uses, with the deck's role deciding what is refused.
+    fn streamdeck_press(&mut self, el: &ActiveEventLoop, deck: u32, key: usize, read: Instant) {
+        let waited = read.elapsed();
+        let began = Instant::now();
+        let facts = self.streamdeck_facts();
+        let Some(commands) = self.streamdeck.pressed(deck, key, &facts) else { return };
+        let role = self.streamdeck.layout.role;
+        for args in &commands {
+            if args.first().is_some_and(|word| word.eq_ignore_ascii_case("deck")) {
+                if let Err(why) = self.deck_command(Some(deck), args) {
+                    applog::problem("streamdeck", &format!("key {}: {why}", key + 1));
+                }
+                continue;
+            }
+            let ndi_on_screen = self.live_ndi_item().is_some();
+            let refused = policy::refusal(role, args).or_else(|| policy::refusal_on_screen(role, args, ndi_on_screen));
+            if let Some(refused) = refused {
+                applog::problem("streamdeck", &format!("key {}: {refused}", key + 1));
+                continue;
+            }
+            // As for a page: files and folders on the computer stay closed while it runs.
+            self.remote_call = true;
+            self.run_control(el, args, Some(FROM), By::Page(FROM.to_owned()), false, move |reply| {
+                if !reply.ok {
+                    applog::problem("streamdeck", &format!("key {}: {}", key + 1, reply.text));
+                }
+            });
+            self.remote_call = false;
+        }
+        let took = began.elapsed();
+        self.streamdeck.last_press = Some((key + 1, waited, took));
+        applog::event(
+            "streamdeck",
+            &format!(
+                "key {}: taken up {} µs after it was read; its commands took {} µs",
+                key + 1,
+                waited.as_micros(),
+                took.as_micros()
+            ),
+        );
+        self.streamdeck.brought_up_to_date = None;
+    }
+
+    /// Draws a face with the app's painter, as a thumbnail is drawn. `None` when it can't be
+    /// drawn yet (the window isn't up, or the face's picture is still being read); a face that
+    /// has waited [`PICTURE_TRIES`] times for its picture is drawn without it.
+    fn draw_streamdeck_face(&mut self, face: &Face) -> Option<Drawn> {
+        let number = face.number();
+        let gave_up = self.streamdeck.waiting.get(&number).is_some_and(|tries| *tries >= PICTURE_TRIES);
+        let without;
+        let face = if gave_up && face.picture.is_some() {
+            without = Face { picture: None, ..face.clone() };
+            &without
+        } else {
+            face
+        };
+        static THEME: std::sync::OnceLock<sp_model::Theme> = std::sync::OnceLock::new();
+        let theme = THEME.get_or_init(sp_model::Theme::builtin);
+        let running = self.running.as_mut()?;
+        let slide = face::slide(face);
+        let layers = sp_render::Layers {
+            media_fit: sp_model::ImageFit::Fill,
+            media: None,
+            slide: Some(&slide),
+            overlay: None,
+            time: 0.0,
+            backdrop: None,
+            backdrop_picture: None,
+            mask: [0.0; 4],
+            ndi_media: None,
+            announcement: None,
+        };
+        let texture = match running.thumbs.draw_alone(&running.gpu, &layers, theme) {
+            Ok(texture) => texture?,
+            Err(_still_reading) => {
+                *self.streamdeck.waiting.entry(number).or_default() += 1;
+                return None;
+            }
+        };
+        self.streamdeck.waiting.remove(&number);
+        Some(Drawn { texture, device: running.gpu.device.clone(), queue: running.gpu.queue.clone() })
+    }
+
+    /// Brings the decks' keys up to date with the show: each key whose face changed is sent its
+    /// new one, at most once every [`REFRESH`]. Says when to look again, if it must without
+    /// anything happening first.
+    pub(crate) fn tick_streamdeck(&mut self) -> Option<Instant> {
+        self.start_streamdeck();
+        if self.streamdeck.decks.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        if let Some(due) = self.streamdeck.brought_up_to_date.map(|last| last + REFRESH)
+            && now < due
+        {
+            return Some(due);
+        }
+        self.streamdeck.brought_up_to_date = Some(now);
+        let facts = self.streamdeck_facts();
+        let mut decks = std::mem::take(&mut self.streamdeck.decks);
+        let (mut more, mut for_pictures) = (false, false);
+        let mut drew = 0;
+        for deck in &mut decks {
+            let brightness = self.streamdeck.layout.brightness;
+            if deck.brightness != Some(brightness) && deck.to_painter.send(Paint::Brightness(brightness)).is_ok() {
+                deck.brightness = Some(brightness);
+            }
+            let pages = self.streamdeck.pages(&facts, deck.model.columns, deck.model.rows).into_owned();
+            deck.page = deck.page.min(pages.len().saturating_sub(1));
+            let page = pages.get(deck.page);
+            for key in 0..deck.model.keys {
+                let face = match page.and_then(|page| page.key(key)) {
+                    Some(key) => Face::of(key, facts.on(&key.feedback)),
+                    None => Face::empty(),
+                };
+                let number = face.number();
+                if deck.shown[key] == Some(number) {
+                    continue;
+                }
+                let drawn = if deck.sent.contains(&number) {
+                    None
+                } else if drew >= DRAW_AT_ONCE {
+                    more = true;
+                    continue;
+                } else if let Some(drawn) = self.draw_streamdeck_face(&face) {
+                    drew += 1;
+                    Some(drawn)
+                } else {
+                    for_pictures = true;
+                    continue;
+                };
+                if deck.to_painter.send(Paint::Key { key, face: number, drawn }).is_ok() {
+                    deck.sent.insert(number);
+                    deck.shown[key] = Some(number);
+                }
+            }
+        }
+        self.streamdeck.decks = decks;
+        match (more, for_pictures) {
+            (true, _) => Some(now + AGAIN),
+            (false, true) => Some(now + PICTURE_AGAIN),
+            (false, false) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{Language, with_language};
+
+    fn words(text: &str) -> Vec<String> {
+        text.split(' ').map(str::to_owned).collect()
+    }
+
+    fn facts() -> Facts {
+        Facts {
+            props: vec!["Logo".to_owned(), "Live".to_owned()],
+            props_on: Vec::new(),
+            macros: vec![("Welcome".to_owned(), "#aa5500".to_owned())],
+            item: None,
+        }
+    }
+
+    /// Decks with a made-up XL plugged in, and what its painter thread would be asked.
+    fn with_an_xl() -> (StreamDecks, Receiver<Paint>) {
+        let model = sp_streamdeck::model(0x008f).expect("the XL");
+        let found = sp_streamdeck::Found {
+            path: PathBuf::from("/dev/hidraw0"),
+            product: 0x008f,
+            name: "Elgato Stream Deck XL".to_owned(),
+            serial: "A1".to_owned(),
+        };
+        let (to_painter, asked) = channel();
+        let mut decks = StreamDecks::default();
+        decks.decks.push(Plugged::new(7, &found, model, to_painter));
+        (decks, asked)
+    }
+
+    #[test]
+    fn a_press_runs_the_keys_commands_and_the_other_ones_while_it_is_on() {
+        with_language(Language::English, || {
+            let (decks, _asked) = with_an_xl();
+            let mut facts = facts();
+            assert_eq!(decks.pressed(7, 1, &facts), Some(vec![words("next")]));
+            assert_eq!(decks.pressed(7, 2, &facts), Some(vec![words("clear all")]));
+            assert_eq!(decks.pressed(7, 3, &facts), Some(vec![words("prop show Logo")]));
+            facts.props_on.push("Logo".to_owned());
+            assert_eq!(decks.pressed(7, 3, &facts), Some(vec![words("prop hide Logo")]), "on: the press takes it off");
+            assert_eq!(decks.pressed(7, 4, &facts), Some(vec![words("prop show Live")]));
+            assert_eq!(decks.pressed(7, 5, &facts), Some(vec![words("macro run Welcome")]));
+            assert_eq!(decks.pressed(7, 20, &facts), None, "an empty key does nothing");
+            assert_eq!(decks.pressed(8, 1, &facts), None, "nor a deck that is gone");
+        });
+    }
+
+    #[test]
+    fn a_key_runs_the_show_only_unless_the_file_says_otherwise() {
+        let layout = Layout::default();
+        assert_eq!(layout.role, policy::Role::Buttons);
+        let refused = |text: &str| policy::refusal(layout.role, &words(text)).is_some();
+        // What the built keys send is open to the Buttons role.
+        for open in ["next", "previous", "clear all", "prop show Logo", "prop hide Logo", "macro run Welcome"] {
+            assert!(!refused(open), "{open}");
+        }
+        // What keeps or deletes something is not, whatever a key in deck.json says.
+        for closed in ["song delete 1", "screen delete 1", "undo", "remote off", "settings set language de"] {
+            assert!(refused(closed), "{closed}");
+        }
+    }
+
+    #[test]
+    fn deck_set_makes_the_pages_the_churchs_own_and_deck_clear_gives_the_built_ones_back() {
+        with_language(Language::English, || {
+            let (mut decks, _asked) = with_an_xl();
+            let facts = facts();
+            let run = |decks: &mut StreamDecks, text: &str| decks.command(None, &words(text), &facts);
+            let (listed, save) = run(&mut decks, "deck list").expect("a list");
+            assert!(!save);
+            assert!(listed.text.contains("Stream Deck XL (A1): page 1 of 1"), "{}", listed.text);
+            assert!(
+                listed.text.contains("built from the show") && listed.text.contains("buttons role"),
+                "{}",
+                listed.text
+            );
+            assert!(listed.text.contains(
+                "    4. Logo: prop show Logo; while on: prop hide Logo (on while the prop Logo is on screen)"
+            ));
+            assert_eq!(listed.data["pages"][0]["keys"][1]["action"][0][0], "next");
+
+            let (said, save) = run(
+                &mut decks,
+                "deck set 1 9 Lower third --color #112233 --do prop show Logo --when-on prop hide Logo",
+            )
+            .expect("set");
+            assert!(save);
+            assert_eq!(said.text, "Page 1, key 9: Lower third.");
+            assert!(!decks.layout.automatic);
+            let page = &decks.layout.pages[0];
+            assert_eq!(page.keys.len(), 7, "the six built keys are kept, and the new one added");
+            assert_eq!(
+                page.key(8).map(|key| (key.label.as_str(), key.color.as_str())),
+                Some(("Lower third", "#112233"))
+            );
+            // Setting a key again replaces it; a page one past the last is a new page.
+            run(&mut decks, "deck set 1 9 Other --do next").expect("set");
+            assert_eq!(decks.layout.pages[0].keys.len(), 7);
+            assert_eq!(decks.layout.pages[0].key(8).map(|key| key.label.as_str()), Some("Other"));
+            run(&mut decks, "deck set 2 1 Second --do next").expect("a new page");
+            assert_eq!(decks.layout.pages.len(), 2);
+            // The church's own pages no longer follow the show.
+            let mut more = facts.clone();
+            more.props.push("New".to_owned());
+            assert_eq!(decks.pages(&more, 8, 4).len(), 2);
+            assert!(decks.pages(&more, 8, 4)[0].keys.iter().all(|key| key.label != "New"));
+
+            run(&mut decks, "deck clear 1 9").expect("a key cleared");
+            assert_eq!(decks.layout.pages[0].key(8), None);
+            // What can't be done changes nothing, and says why.
+            let before = decks.layout.clone();
+            for wrong in [
+                "deck set 4 1 X --do next",
+                "deck set 1 33 X --do next",
+                "deck set 1 x",
+                "deck clear 3 1",
+                "deck clear 1",
+                "deck nonsense",
+            ] {
+                assert!(run(&mut decks, wrong).is_err(), "{wrong}");
+            }
+            assert_eq!(decks.layout, before);
+
+            let (said, save) = run(&mut decks, "deck clear").expect("cleared");
+            assert!(save && said.text.contains("built from the show"));
+            assert_eq!(decks.layout, Layout::default());
+            assert!(decks.pages(&more, 8, 4)[0].keys.iter().any(|key| key.label == "New"), "a new prop gets its key");
+            // A mistake in `deck set` leaves the built pages built.
+            assert!(run(&mut decks, "deck set 1 1 X --color nonsense").is_err());
+            assert!(decks.layout.automatic);
+            assert!(run(&mut decks, "deck clear 9 9").is_err());
+            assert!(decks.layout.automatic);
+        });
+    }
+
+    #[test]
+    fn pages_turn_round_and_a_key_turns_only_its_own_decks() {
+        with_language(Language::English, || {
+            let (mut decks, _asked) = with_an_xl();
+            let mut facts = facts();
+            facts.props = (1..=40).map(|n| format!("Prop {n}")).collect();
+            let count = decks.pages(&facts, 8, 4).len();
+            assert_eq!(count, 2);
+            let turn = |decks: &mut StreamDecks, by: Option<u32>, text: &str| {
+                decks.command(by, &words(text), &facts).map(|(reply, save)| (reply.text, save))
+            };
+            assert_eq!(turn(&mut decks, None, "deck page next"), Ok(("Page 2.".to_owned(), false)));
+            assert_eq!(
+                turn(&mut decks, None, "deck page next"),
+                Ok(("Page 1.".to_owned(), false)),
+                "round to the first"
+            );
+            assert_eq!(turn(&mut decks, Some(7), "deck page previous"), Ok(("Page 2.".to_owned(), false)));
+            assert_eq!(turn(&mut decks, None, "deck page 1"), Ok(("Page 1.".to_owned(), false)));
+            assert!(turn(&mut decks, None, "deck page 3").is_err());
+            assert!(turn(&mut decks, None, "deck page Stream").is_err());
+            assert!(turn(&mut decks, None, "deck page").is_err());
+            assert!(turn(&mut decks, Some(9), "deck page next").is_err(), "a deck that is gone");
+            assert_eq!(decks.decks[0].page, 0);
+            // From a key, nothing of the deck's commands but the page.
+            for closed in ["deck set 1 1 X --do next", "deck clear", "deck brightness 10", "deck list", "deck"] {
+                assert!(turn(&mut decks, Some(7), closed).is_err(), "{closed}");
+            }
+            assert!(decks.layout.automatic);
+            // The built page keys send exactly that.
+            let page_key = decks.pressed(7, 31, &facts).expect("the page key");
+            assert_eq!(page_key, [words("deck page next")]);
+            // With no deck there is no page to turn.
+            assert!(StreamDecks::default().command(None, &words("deck page next"), &facts).is_err());
+        });
+    }
+
+    #[test]
+    fn a_deck_that_stopped_answering_is_looked_for_again() {
+        let xl = sp_streamdeck::Found {
+            path: PathBuf::from("/dev/hidraw0"),
+            product: 0x008f,
+            name: "Elgato Stream Deck XL".to_owned(),
+            serial: "A1".to_owned(),
+        };
+        let one = std::slice::from_ref(&xl);
+        assert!(tells(&[], one, false), "plugged in");
+        assert!(tells(one, &[], false), "taken away");
+        assert!(!tells(one, one, false), "nothing changed: the main thread is left alone");
+        assert!(!tells(&[], &[], false));
+        // Pulled out and put back between two looks: found as before, and told because it was asked.
+        assert!(tells(one, one, true));
+        // The asking is one look's: the flag is taken as it is read.
+        let again = AtomicBool::new(true);
+        assert!(tells(one, one, again.swap(false, Ordering::AcqRel)));
+        assert!(!tells(one, one, again.swap(false, Ordering::AcqRel)));
+    }
+
+    #[test]
+    fn brightness_is_a_percentage() {
+        let (mut decks, _asked) = with_an_xl();
+        let facts = facts();
+        assert_eq!(decks.layout.brightness, layout::USUAL_BRIGHTNESS);
+        let (said, save) = decks.command(None, &words("deck brightness 35"), &facts).expect("set");
+        assert_eq!((said.text.as_str(), save, decks.layout.brightness), ("Brightness 35.", true, 35));
+        assert!(decks.command(None, &words("deck brightness 40%"), &facts).is_ok());
+        for wrong in ["deck brightness", "deck brightness 101", "deck brightness bright"] {
+            assert!(decks.command(None, &words(wrong), &facts).is_err(), "{wrong}");
+        }
+        assert_eq!(decks.layout.brightness, 40);
+    }
+
+    #[test]
+    fn the_painter_keeps_a_face_it_was_sent_and_stops_when_the_deck_is_gone() {
+        let folder = std::env::temp_dir().join(format!("sp-streamdeck-paint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let model = sp_streamdeck::model(0x008f).expect("the XL");
+        let mut link = Link::Folder(folder.clone());
+        link.set_key(3, b"picture").expect("written");
+        link.set_brightness(55).expect("written");
+        assert_eq!(std::fs::read(folder.join("key-03.jpg")).expect("the key's file"), b"picture");
+        assert_eq!(std::fs::read_to_string(folder.join("brightness")).expect("its file"), "55");
+        // A face never sent is not written; once the folder is gone the painter says so and ends.
+        let (to_painter, asked) = channel();
+        to_painter.send(Paint::Key { key: 0, face: 1, drawn: None }).expect("asked");
+        to_painter.send(Paint::Brightness(10)).expect("asked");
+        std::fs::remove_dir_all(&folder).expect("removed");
+        to_painter.send(Paint::Brightness(20)).expect("asked");
+        let gone = std::sync::atomic::AtomicBool::new(false);
+        paint(link, model, asked, || gone.store(true, std::sync::atomic::Ordering::Release));
+        assert!(gone.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_is_kept_aside() {
+        let folder = std::env::temp_dir().join(format!("sp-streamdeck-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let path = folder.join("deck.json");
+        assert_eq!(load(&path), Layout::default(), "no file: the built pages");
+        std::fs::write(&path, r#"{"automatic": false, "brightness": 20, "pages": [{"name": "One"}]}"#)
+            .expect("written");
+        let read = load(&path);
+        assert_eq!((read.automatic, read.brightness, read.pages.len()), (false, 20, 1));
+        std::fs::write(&path, "{ not json").expect("written");
+        assert_eq!(load(&path), Layout::default());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_to_string(folder.join("deck (could not be read).json")).expect("kept"), "{ not json");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

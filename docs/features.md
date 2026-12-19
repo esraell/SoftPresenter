@@ -4142,6 +4142,24 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   close their pages at once, and a device not seen for 180 days is forgotten. A web page on a
   slide can never go on to plain http on this computer (only a test's stand-in opened there
   can). `sp remote` does the same from the command line.
+- **A Stream Deck plugged into the computer (Linux).** A Stream Deck XL plugged into the
+  computer's USB is found within two seconds and shows SoftPresenter's own keys, with no other
+  program and no network between; one taken away is let go, and looked for again. (The second
+  Stream Deck, the MK.2, the Neo and the keys of a Stream Deck + are in the table of models
+  from their published numbers; only an XL has been tried.) The
+  keys are built from the show: Previous, Next and Clear first on every page, then a key for
+  each prop, which puts it on, takes it off, and is lit (brighter, with a white bar) while the
+  prop is on the screens, then a key for each macro in the macro's colour; when they don't fit,
+  each page's last two keys turn the page. A press is carried out at once, as `sp`'s commands
+  are, and may do what a device paired to run the show may (the Buttons role); only a key whose
+  face changed is sent to the deck. The keys can be made the church's own in `deck.json` in the
+  data folder (pages of keys, each with its words, colour, picture, the commands a press runs,
+  other commands while it is "on", and what makes it "on": a prop on the screens or the
+  playlist's item on screen; `"role": "control"` there lets keys do what a page with editing
+  may). The first-generation decks (the first Stream Deck, the Mini) are not spoken to. An
+  account that isn't root needs the udev rule in `packaging/linux/udev/`. A test copy and a
+  quiet run open no real deck. Not yet: the `deck` commands from `sp`, a page editor in the
+  window, a key lit by a live value, and the Neo's and the +'s other controls.
 
 ## AI assistants (MCP)
 

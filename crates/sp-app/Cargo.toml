@@ -18,6 +18,8 @@ sp-ndi.workspace = true
 sp-capture.workspace = true
 sp-decklink.workspace = true
 sp-bible.workspace = true
+# A Stream Deck plugged into this computer (src/streamdeck): found and spoken to on Linux.
+sp-streamdeck.workspace = true
 # Videos, and pictures in the system's own formats (HEIC, TIFF...).
 sp-video.workspace = true
 # Joining the console a command was typed in, and the screen area the taskbar leaves (Windows).

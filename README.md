@@ -380,6 +380,7 @@ The code is a Rust workspace:
     crates/sp-capture  cameras and capture cards (AVFoundation on the Mac, Media Foundation on
                        Windows)
     crates/sp-wayland  files dragged onto the window on a Linux Wayland desktop
+    crates/sp-streamdeck  a Stream Deck plugged into the computer, through Linux's HID device files
     crates/sp-app      the app and its windows
     crates/sp-mirror   softpresenter-mirror, a separate program that receives an iPhone, iPad or
                        Mac screen (unofficial; docs/licences/screen-mirroring.md)

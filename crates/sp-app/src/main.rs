@@ -126,6 +126,7 @@ mod songbooks;
 mod stage;
 mod stage_editor;
 mod stall;
+mod streamdeck;
 mod studio;
 mod surface_setup;
 mod sweep;
@@ -1009,6 +1010,9 @@ enum AppEvent {
     Moved(String),
     /// The DeckLink devices found changed (one plugged in or taken away, the driver found).
     DeckLink,
+    /// A Stream Deck was plugged in or taken away, or one of its keys went down or came up (see
+    /// `streamdeck`).
+    StreamDeck(streamdeck::Event),
     /// Canva Sync's thread has something to tell (see `canva`).
     Canva,
     /// A VoxLive worker has queued a reply.
@@ -1070,6 +1074,7 @@ impl AppEvent {
             AppEvent::Tidied(_) => "Tidied",
             AppEvent::Moved(_) => "Moved",
             AppEvent::DeckLink => "DeckLink",
+            AppEvent::StreamDeck(_) => "StreamDeck",
             AppEvent::Canva => "Canva",
             AppEvent::VoxLive => "VoxLive",
             AppEvent::CatalogDone => "CatalogDone",
@@ -3867,6 +3872,8 @@ struct App {
     remote: remote::Remote,
     /// Whether Remote Control, left on, has been switched on again since the app opened.
     remote_started: bool,
+    /// The Stream Decks plugged into this computer, and what their keys show and do.
+    streamdeck: streamdeck::StreamDecks,
     /// How many pages were connected when Settings and the status line were last told.
     remote_pages_seen: usize,
     /// True while a command from a remote page is carried out: the handlers that would open a
@@ -17351,6 +17358,11 @@ impl App {
                 self.remote_event(el, asked);
                 return;
             }
+            AppEvent::StreamDeck(told) => {
+                let _stall = stall::inside(stall::Doing::Command);
+                self.streamdeck_event(el, told);
+                return;
+            }
             AppEvent::LivePreview => String::new(),
             AppEvent::NdiNetwork => return,
             AppEvent::DeckDone => {
@@ -18127,6 +18139,8 @@ impl App {
         let remote_at = self.tick_remote();
         // A screens-only copy's waiting screen, kept in line with Remote Control and the network.
         let room_at = self.sync_room_screen();
+        // A Stream Deck plugged into this computer: the keys whose face changed are sent it.
+        let streamdeck_at = self.tick_streamdeck();
         // AirPlay: what Settings asked, what the receiving program said, and a still
         // screen's picture kept from fading.
         let mirror_at = self.tick_mirror();
@@ -18176,6 +18190,7 @@ impl App {
             (rooms_at, "room attaches"),
             (remote_at, "Remote Control"),
             (room_at, "the room's waiting screen"),
+            (streamdeck_at, "a Stream Deck's keys"),
             (mirror_at, "phone screens"),
             (looked_at, "the displays"),
             (close_at, "the screens' close buttons"),
@@ -18985,6 +19000,7 @@ fn main() -> ExitCode {
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,
         remote_started: false,
+        streamdeck: streamdeck::StreamDecks::default(),
         remote_pages_seen: 0,
         remote_call: false,
         mcp_call: false,
