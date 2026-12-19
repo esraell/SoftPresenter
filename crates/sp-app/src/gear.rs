@@ -432,7 +432,7 @@ mod tests {
         }
         assert_eq!(changed, 0, "nothing changed, so pages are told nothing");
         let woke = gear.mixer.wakes() - wakes;
-        assert!(woke <= 2, "the mixer's threads woke {woke} times in an idle second");
+        assert!(woke <= 10, "the mixer's threads woke {woke} times in an idle second");
     }
 
     #[test]

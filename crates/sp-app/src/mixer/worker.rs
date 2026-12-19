@@ -423,6 +423,9 @@ impl Session<'_> {
         if self.stream.set_nodelay(true).is_err() || self.stream.set_write_timeout(Some(WRITE_WAIT)).is_err() {
             return Ended::As(Status::Lost);
         }
+        // Anything handed over before this connection is never sent on it. Dropped before the
+        // reading thread starts, so this connection's first bytes, or its closing, are kept.
+        drop_waiting(self.wires);
         let Ok((reader, done)) = self.read_on_its_own() else { return Ended::As(Status::Lost) };
         let ended = self.talk();
         // The reading thread ends: told, and woken by the connection's end where the system
@@ -512,8 +515,6 @@ impl Session<'_> {
     /// Reads every mute and level, sending nothing but gets, one at a time; then sends what it is
     /// handed until the connection ends.
     fn talk(&mut self) -> Ended {
-        // Anything handed over before this connection is never sent on it.
-        drop_waiting(self.wires);
         self.say(Heard::Status { status: Status::Reading, epoch: self.epoch });
         let asked = self.mixer.everything();
         let mut answered = 0;
