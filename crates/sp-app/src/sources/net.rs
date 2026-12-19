@@ -155,6 +155,11 @@ impl Url {
     /// redirect from somewhere else may not send a source to.
     pub fn is_local(&self) -> bool {
         let host = self.host.as_str();
+        // What a web page box and a picture a value names count as local, too: a shared address
+        // (100.64.0.0/10, as Tailscale's), a local address behind NAT64, a `.lan` or `.internal` name.
+        if sp_video::web::is_local_host(host) {
+            return true;
+        }
         if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || !host.contains('.') {
             // A name without a dot is a name on the local network.
             return host.parse::<std::net::Ipv6Addr>().map_or(true, |ip| local_ip(ip.into()));
@@ -435,6 +440,34 @@ mod tests {
         // A source on the church's own network may be sent on within it.
         assert!(redirect_allowed(&url("http://192.168.1.5/a"), &url("http://192.168.1.6/b")));
         assert!(!url("https://8.8.8.8/").is_local() && !url("https://example.org/").is_local());
+    }
+
+    /// A redirect from outside never reaches what the pictures values name count as local
+    /// either: a shared address (Tailscale's 100.64.0.0/10), a local address behind NAT64, or a
+    /// `.lan`, `.internal` or `.home.arpa` name.
+    #[test]
+    fn a_redirect_from_outside_never_reaches_a_shared_or_nat64_address_or_a_home_name() {
+        let url = |text: &str| Url::parse(text).expect("an address");
+        let public = url("https://example.org/x");
+        for local in [
+            "http://100.100.100.100/",
+            "http://100.64.0.1:8080/",
+            "http://100.127.255.254/",
+            "http://[64:ff9b::7f00:1]/",
+            "http://[64:ff9b::c0a8:101]/",
+            "http://[64:ff9b::127.0.0.1]/",
+            "http://nas.lan/",
+            "http://printer.internal/",
+            "http://router.home.arpa/",
+            "http://localhost./",
+        ] {
+            assert!(url(local).is_local(), "{local}");
+            assert!(!redirect_allowed(&public, &url(local)), "{local}");
+        }
+        for outside in ["https://100.128.0.1/", "https://100.63.255.255/", "https://[64:ff9b::808:808]/"] {
+            assert!(!url(outside).is_local(), "{outside}");
+            assert!(redirect_allowed(&public, &url(outside)), "{outside}");
+        }
     }
 
     #[test]
