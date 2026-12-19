@@ -511,6 +511,23 @@ const SOURCE_CHANGE: &[Param] = &[
     SOURCE_OPTIONS[7],
     SOURCE_OPTIONS[8],
 ];
+/// An output, by its id (`osc-1`, `files-1`, `webhook-1`): the id names its kind.
+const OUTPUT: Param = Param::Words { key: "output", most: 1 };
+const PAUSED: Param = Param::Optional(&Param::Flag { word: "--paused" });
+/// The parts of the state an output sends, or `all`; the events it sends, or `all`.
+const OUTPUT_KEYS: Param = Param::Optional(&Param::Words { key: "--keys", most: 1 });
+const OUTPUT_EVENTS: Param = Param::Optional(&Param::Words { key: "--events", most: 1 });
+/// `output add osc`: where it sends (`HOST:PORT`), and how.
+const OUTPUT_OSC: &[Param] = &[
+    Param::Words { key: "address", most: 1 },
+    OUTPUT_KEYS,
+    Param::Optional(&Param::Number { key: "--rate", min: 1.0, max: f64::MAX, unit: Unit::Count }),
+    OUTPUT_EVENTS,
+    PAUSED,
+];
+/// `output add webhook`: the address it posts to, which may hold a key (`shown_args` keeps it
+/// out of the log), and the events.
+const OUTPUT_WEBHOOK: &[Param] = &[Param::Words { key: "url", most: 1 }, OUTPUT_EVENTS, PAUSED];
 /// `deck set`: the key, its words, and its options, each before its value.
 const DECK_SET: &[Param] = &[
     DECK_PAGE,
@@ -1127,6 +1144,70 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("What an address would give as a source; nothing changes.")
         .ex(&["source test feed fetch https://example.org/total.json"]),
+    // Outputs: where what is on screen is sent as it changes. Listing them (never where they
+    // send) is open to every page; a page signed in with the password sets up OSC and webhooks;
+    // a files output names a folder on the computer, and is the computer's alone (refused by
+    // its kind, or its id's kind). `shown_args` keeps only the verb and the kind or id in the
+    // log: an address can hold a key.
+    row("outputs", Values, &["outputs"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("Where what is on screen is sent as it changes, and how each output is doing.")
+        .ex(&["outputs"]),
+    row("output.list", Values, &["output", "list"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("The same.")
+        .ex(&["output list"]),
+    row("output.add-osc", Values, &["output", "add", "osc"], Prepare, NotButtons)
+        .params(OUTPUT_OSC)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A new output sending what is on screen over OSC.")
+        .ex(&["output add osc 192.168.1.20:8000 --keys song,slide --rate 10"]),
+    row("output.add-files", Values, &["output", "add", "files"], Prepare, Computer)
+        .params(&[Param::File { key: "folder", exists: true }, PAUSED])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A new output writing what is on screen to text files in a folder.")
+        .ex(&["output add files /Volumes/Graphics/now"]),
+    row("output.add-webhook", Values, &["output", "add", "webhook"], Prepare, NotButtons)
+        .params(OUTPUT_WEBHOOK)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A new output posting events to a web address; its secret is shown once.")
+        .ex(&["output add webhook https://hooks.example.org/now --events slide.changed"]),
+    row("output.set", Values, &["output", "set"], Edit, NotButtons)
+        .params(&[OUTPUT, Param::Words { key: "settings", most: usize::MAX }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("An output's settings.")
+        .ex(&["output set osc-1 rate=5"]),
+    row("output.remove", Values, &["output", "remove"], Remove, NotButtons)
+        .params(&[OUTPUT])
+        .undo(Irreversible)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Remove an output.")
+        .ex(&["output remove webhook-1"]),
+    row("output.pause", Values, &["output", "pause"], Configure, NotButtons)
+        .params(&[OUTPUT])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Pause an output; it sends nothing until it is resumed.")
+        .ex(&["output pause osc-1"]),
+    row("output.resume", Values, &["output", "resume"], Configure, NotButtons)
+        .params(&[OUTPUT])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Send through a paused output again.")
+        .ex(&["output resume osc-1"]),
+    // Changes nothing kept, but sends a sample past the computer.
+    row("output.test", Values, &["output", "test"], Setup, NotButtons)
+        .params(&[OUTPUT])
+        .touches(&[])
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Send one sample through an output now and say what happened.")
+        .ex(&["output test webhook-1"]),
     row("message.new", Messages, &["message", "new"], Prepare, NotButtons)
         .params(&[MESSAGE, Param::Optional(&TEXT)])
         .says("A new message.")
@@ -2551,6 +2632,12 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Optional(&Param::Flag { word: "--editing" })])
         .says("A one-time code, for two minutes, a program types in to run the show.")
         .ex(&["remote pair", "remote pair --editing"]),
+    // A program that only reads: an overlay, a dashboard (`Role::Read`).
+    row("remote.pair-read", Remote, &["remote", "pair"], Configure, Computer)
+        .params(&[Param::Flag { word: "--read" }])
+        .since(UNRELEASED)
+        .says("A one-time code, for two minutes, for a program that only reads.")
+        .ex(&["remote pair --read"]),
     // At a SoftPresenter Room box: who may drive its screens.
     row("remote.pair-main", Remote, &["remote", "pair"], Configure, Computer)
         .params(&[Param::Flag { word: "--main" }])

@@ -341,6 +341,29 @@ pub const SECTIONS: &[Section] = &[
             )
             .at(63),
             line(
+                "outputs | output list",
+                &["outputs", "output.list"],
+                &["where what is on screen is sent as it changes: OSC, a folder of", "text files, webhooks"],
+            ),
+            line(
+                "output add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused]",
+                &["output.add-osc"],
+                &[],
+            ),
+            line("output add files FOLDER [--paused]", &["output.add-files"], &["(at the computer only)"]).at(40),
+            line(
+                "output add webhook URL [--events NAME,…|all] [--paused]",
+                &["output.add-webhook"],
+                &["(its secret is shown once)"],
+            )
+            .at(61),
+            line(
+                "output set ID key=value… | output remove ID | output pause|resume ID",
+                &["output.set", "output.remove", "output.pause", "output.resume"],
+                &[],
+            ),
+            line("output test ID", &["output.test"], &["sends one sample now and says what happened"]),
+            line(
                 "message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…",
                 &["message.new", "message.set"],
                 &[],
@@ -1372,6 +1395,11 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
+                "remote pair --read",
+                &["remote.pair-read"],
+                &["the same, for a program that only reads (an overlay, a dashboard)"],
+            ),
+            line(
                 "remote pair --main",
                 &["remote.pair-main"],
                 &[
@@ -1624,9 +1652,10 @@ mod tests {
             }
         }
         // 213 command lines at dev.39, 46 the studio work added, 11 for the switcher's actions and
-        // `mixer link`, and the window's show moves made commands since, less the one that gives
-        // the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 274, "the help's command lines");
+        // `mixer link`, and the window's show moves made commands since, 6 for the outputs and 1 for
+        // pairing to read, less the one that gives the general names (`presentation …`), which
+        // names words, not a shape of its own.
+        assert_eq!(commands, 281, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }
