@@ -632,14 +632,24 @@ impl Device {
     /// Sets controls, all or none: for the picture of `request`, or with none for the device
     /// as it stands (what holds for a whole stream).
     pub(crate) fn set_controls(&self, request: Option<&Request>, settings: &[(u32, Setting<'_>)]) -> io::Result<()> {
+        // (Copies of the bytes, the kernel's to write: it puts each structure back as it took
+        // it, with what it does not allow cleared.)
+        let mut copies: Vec<Vec<u8>> = settings
+            .iter()
+            .map(|(_, setting)| match setting {
+                Setting::Number(_) => Vec::new(),
+                Setting::Bytes(bytes) => bytes.to_vec(),
+            })
+            .collect();
         let mut controls: Vec<ExtControl> = settings
             .iter()
-            .map(|(id, setting)| match setting {
+            .zip(&mut copies)
+            .map(|((id, setting), copy)| match setting {
                 Setting::Number(value) => {
                     ExtControl { id: *id, size: 0, reserved2: 0, value: u64::from(*value as u32) }
                 }
-                Setting::Bytes(bytes) => {
-                    ExtControl { id: *id, size: bytes.len() as u32, reserved2: 0, value: bytes.as_ptr() as u64 }
+                Setting::Bytes(_) => {
+                    ExtControl { id: *id, size: copy.len() as u32, reserved2: 0, value: copy.as_mut_ptr() as u64 }
                 }
             })
             .collect();
@@ -659,9 +669,12 @@ impl Device {
         };
         // SAFETY: `set` is a `v4l2_ext_controls` whose `controls` points at `count` of the
         // kernel's `v4l2_ext_control`, alive for the call. Each of those is a number, or
-        // points at `size` bytes of `settings`, borrowed for the call; the kernel reads them
-        // (a 64-bit pointer fills the union) and, setting, writes nothing through them.
-        unsafe { vidioc_s_ext_ctrls(self.fd(), &mut set) }.map_err(said)?;
+        // points at `size` bytes of `copies`, which are this call's own, alive past it and
+        // not otherwise touched during it; the kernel reads them (a 64-bit pointer fills the
+        // union) and may write them back, within `size`.
+        let set_so = unsafe { vidioc_s_ext_ctrls(self.fd(), &mut set) };
+        drop(copies);
+        set_so.map_err(said)?;
         Ok(())
     }
 

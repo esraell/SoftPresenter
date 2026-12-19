@@ -117,6 +117,32 @@ fn tile_sizes(count: u8, said: Option<&[u8]>, across: u32) -> Read<Vec<u8>> {
     Ok(sizes.into_iter().map(|size| (size - 1) as u8).collect())
 }
 
+/// Where the coding tree block at `address` (counted row by row across the picture) comes
+/// in the order a picture's blocks are decoded: tile by tile, and row by row within each
+/// (H.265 section 6.5.1). Without tiles the two orders are one.
+pub(crate) fn decoded_place(set: &PictureSet, sequence: &Sequence, address: u32) -> Read<u32> {
+    let Some(tiles) = &set.tiles else { return Ok(address) };
+    let (across, down) = sequence.tree_blocks();
+    let said = tiles.sizes.as_ref();
+    let widths = tile_sizes(tiles.columns, said.map(|(widths, _)| &widths[..]), across)?;
+    let heights = tile_sizes(tiles.rows, said.map(|(_, heights)| &heights[..]), down)?;
+    // Where the column (or row) holding `at` starts, and its size.
+    let span = |sizes: &[u8], at: u32| -> (u32, u32) {
+        let mut from = 0;
+        for size in sizes {
+            let size = u32::from(*size) + 1;
+            if at < from + size {
+                return (from, size);
+            }
+            from += size;
+        }
+        (from, 1)
+    };
+    let (x, y) = (address % across, address / across);
+    let ((left, width), (top, height)) = (span(&widths, x), span(&heights, y));
+    Ok(top * across + left * height + (y - top) * width + (x - left))
+}
+
 /// `v4l2_ctrl_hevc_pps`, for a picture of `sequence`.
 pub(crate) fn picture_set(set: &PictureSet, sequence: &Sequence) -> Read<Vec<u8>> {
     let mut out = Out::default();
@@ -292,6 +318,31 @@ mod tests {
     const PICTURE_SET_BYTES: usize = 64;
     const DECODE_BYTES: usize = 328;
     const SCALING_BYTES: usize = 1000;
+
+    #[test]
+    fn a_blocks_place_among_tiles_is_counted_tile_by_tile() {
+        // 1920 x 1088 in blocks of 64: 30 across, 17 down.
+        let sequence = Sequence::read(&sequence_unit(|unit| {
+            unit.ue(0);
+        }))
+        .unwrap();
+        assert_eq!(sequence.tree_blocks(), (30, 17));
+        let set = PictureSet::read(&picture_set_unit()).unwrap();
+        assert_eq!(decoded_place(&set, &sequence, 77).unwrap(), 77, "no tiles: as counted");
+        // Two columns (15 wide each), three rows (5, 6 and 6 high).
+        let tiles = Tiles { columns: 2, rows: 3, sizes: None, filter_across: true };
+        let set = PictureSet { tiles: Some(tiles), ..set };
+        let place = |x: u32, y: u32| decoded_place(&set, &sequence, y * 30 + x).unwrap();
+        assert_eq!((place(0, 0), place(14, 0), place(0, 1), place(14, 4)), (0, 14, 15, 74));
+        // The second tile follows the whole first, though its first block is the 16th counted.
+        assert_eq!((place(15, 0), place(29, 4)), (75, 149));
+        assert_eq!((place(0, 5), place(15, 5), place(29, 16)), (150, 240, 509));
+        // Said sizes: a first column of 4, a first row of 2.
+        let tiles = Tiles { columns: 2, rows: 2, sizes: Some((vec![3], vec![1])), filter_across: true };
+        let set = PictureSet { tiles: Some(tiles), ..set };
+        let place = |x: u32, y: u32| decoded_place(&set, &sequence, y * 30 + x).unwrap();
+        assert_eq!((place(3, 1), place(4, 0), place(29, 1), place(0, 2), place(4, 2)), (7, 8, 59, 60, 120));
+    }
 
     fn sequence_read() -> Sequence {
         Sequence::read(&sequence_unit(|unit| {

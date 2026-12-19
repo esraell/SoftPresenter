@@ -557,6 +557,11 @@ impl Sequence {
         if !(4..=6).contains(&tree) || transform > 5 || transform > tree || min_transform_block > min_coding_block {
             return Err("its block sizes are not ones the standard allows".to_owned());
         }
+        // (The decoder's driver takes the sizes as they are said: a picture is whole coding
+        // blocks.)
+        if (coded.0 | coded.1) & ((1 << (u32::from(min_coding_block) + 3)) - 1) != 0 {
+            return Err("its pictures are not whole coding blocks".to_owned());
+        }
         let most_depth = tree - (u32::from(min_transform_block) + 2);
         let transform_depth_inter = bits.ue_to(most_depth, "the transform depth")? as u8;
         let transform_depth_intra = bits.ue_to(most_depth, "the transform depth")? as u8;
@@ -571,6 +576,13 @@ impl Sequence {
             let (luma_depth, chroma_depth) = (bits.bits(4)? as u8, bits.bits(4)? as u8);
             let min_block = bits.ue_to(2, "the smallest raw block")? as u8;
             let block_span = bits.ue_to(2, "the largest raw block")? as u8;
+            // (Not refused: raw blocks said to be smaller than the smallest coding block, which
+            // streams made to test decoders say, and which then never come.)
+            let largest = u32::from(min_block) + 3 + u32::from(block_span);
+            let bits_a_sample = depth + 8;
+            if luma_depth + 1 > bits_a_sample || chroma_depth + 1 > bits_a_sample || largest > tree.min(5) {
+                return Err("its raw blocks are not ones the standard allows".to_owned());
+            }
             Some(Pcm { luma_depth, chroma_depth, min_block, block_span, loop_filter_disabled: bits.flag()? })
         } else {
             None
@@ -735,16 +747,9 @@ impl PictureSet {
         let lists_modification = bits.flag()?;
         let merge_level = bits.ue_to(4, "the merge level")? as u8;
         let slice_extension = bits.flag()?;
-        // Extensions: the range and screen content ones change what slices say (colour
-        // quantiser lists, palettes), parts of other profiles that this does not read. The
-        // others (more layers, depth, and those not yet made) say nothing of the base layer's
-        // slices, and a decoder passes over them.
-        if bits.flag()? {
-            let (range, _layers, _depth, screen) = (bits.flag()?, bits.flag()?, bits.flag()?, bits.flag()?);
-            if range || screen {
-                return Err("its picture parameter set has an extension of another profile".to_owned());
-            }
-        }
+        // (Extensions follow, which a decoder of Main and Main 10 passes over, as the standard
+        // has it: a stream of those profiles may set their flags and means nothing by them,
+        // and the profiles they belong to are refused by their sequence parameter set.)
         Ok(PictureSet {
             id,
             sequence,
@@ -853,7 +858,7 @@ pub(crate) struct LongTerm {
 
 pub(crate) const SLICE_B: u8 = 0;
 pub(crate) const SLICE_P: u8 = 1;
-#[cfg(test)]
+
 pub(crate) const SLICE_I: u8 = 2;
 
 /// A slice segment's header. One that depends on the slice before it has that slice's values

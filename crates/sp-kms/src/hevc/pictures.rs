@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use super::controls::{self, Decode, Kept, SliceIn};
-use super::{MOST_HELD, PictureSet, Read, Sequence, Slice, nal, nal_header, nal_units};
+use super::{MOST_HELD, PictureSet, Read, SLICE_I, Sequence, Slice, nal, nal_header, nal_units};
 
 /// How a held picture is referred to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +129,8 @@ impl Stream {
                 continue;
             }
             match kind {
+                // (No more are gathered than a picture may have: one too many says so below.)
+                kind if nal::is_slice(kind) && slices.len() > MOST_SLICES => {}
                 nal::SPS => {
                     let sequence = Sequence::read(unit).map_err(|e| format!("its sequence parameter set: {e}"))?;
                     let id = usize::from(sequence.id);
@@ -181,6 +183,7 @@ impl Stream {
             return Err(format!("a picture of {} slices, over {MOST_SLICES}", slices.len()));
         }
         let mut headers: Vec<Slice> = Vec::with_capacity(slices.len());
+        let mut place_before = None;
         for (at, unit) in slices.iter().enumerate() {
             if nal_header(unit).map(|header| header.0) != Some(kind) {
                 return Err("a picture's slices are of two kinds".to_owned());
@@ -190,6 +193,13 @@ impl Stream {
             if header.first != (at == 0) || header.picture_set != set.id {
                 return Err("an access unit holds more than one picture".to_owned());
             }
+            // (In the order blocks are decoded, which among tiles is not the order they are
+            // counted in.)
+            let place = controls::decoded_place(&set, &sequence, header.address)?;
+            if place_before.is_some_and(|before| place <= before) {
+                return Err("a picture's slices are not in their order".to_owned());
+            }
+            place_before = Some(place);
             headers.push(header);
         }
         let top = &headers[0];
@@ -265,7 +275,7 @@ impl Stream {
 
         // Room for it among the held pictures, and the pictures whose turn has come (C.5.2.2).
         let (reorders, holds) = (usize::from(sequence.reorders), usize::from(sequence.holds) + 1);
-        let latest = (sequence.latency != 0).then(|| u32::from(sequence.reorders) + sequence.latency - 1);
+        let latest = (sequence.latency != 0).then(|| sequence.latency.saturating_add(u32::from(sequence.reorders)) - 1);
         if starts && !self.held.is_empty() {
             if !(kind == nal::CRA || top.no_output_of_prior) {
                 while self.bump(out) {}
@@ -305,6 +315,13 @@ impl Stream {
             stamp.and_then(|stamp| kept.iter().position(|kept| kept.time == stamp * 1000)).unwrap_or(0) as u8
         };
         let places = |stamps: &[Option<u64>]| stamps.iter().map(place).collect::<Vec<u8>>();
+        // A picture predicted from others with none kept at all (a stream cut, or one that
+        // says so on purpose) is not decoded: the decoder would be told of references and
+        // given none, which a Raspberry Pi's driver does not check for. The pictures after it
+        // that need it go the same way, up to the next one a stream can start at.
+        if kept.is_empty() && headers.iter().any(|header| header.kind != SLICE_I) {
+            return Ok(None);
+        }
         let (before, after, long) = (places(&before), places(&after), places(&long));
         self.stamps += 1;
         let stamp = self.stamps;
@@ -429,7 +446,7 @@ fn lists(header: &Slice, before: &[u8], after: &[u8], long: &[u8]) -> [[u8; 16];
 #[cfg(test)]
 mod tests {
     use super::super::tests::{Writer, picture_set_unit, sequence_unit};
-    use super::super::{SLICE_B, SLICE_I, SLICE_P};
+    use super::super::{SLICE_B, SLICE_P};
     use super::*;
 
     /// A sequence of one reference set a slice can name (the picture before, and the one
@@ -501,6 +518,9 @@ mod tests {
         }
         // How many pictures are kept, and how many of them each kind of reference names.
         assert!(picture.decode[8..12].iter().all(|count| *count <= 16));
+        // (A picture predicted from others is given at least one.)
+        let predicted = picture.slices.chunks(280).any(|slice| slice[14] != 2);
+        assert!(!predicted || picture.decode[8] >= 1, "references named and none given");
         assert!(picture.decode[12..60].iter().all(|place| *place < 16));
         let (coded, shown) = (picture.facts.coded, picture.facts.shown);
         assert!(coded.0 <= 8192 && coded.1 <= 8192 && shown.0 <= coded.0 && shown.1 <= coded.1);
@@ -662,12 +682,19 @@ mod tests {
         first.extend(unit_of(nal::IDR_W_RADL, SLICE_I, 0, |_| ()));
         stream.unit(&first, &mut out).unwrap().unwrap();
         // Predicted from pictures 3 and 5 before it, which never came.
-        let lost = stream.unit(&unit_of(1, SLICE_P, 6, set_of(&[3, 5], &[])), &mut out).unwrap().unwrap();
-        assert_eq!((lost.decode[8], lost.decode[9]), (0, 2), "none kept, two named");
-        assert_eq!(lost.slices[40], 0);
-        // A unit that can't be read is refused with its reason, and the stream goes on.
+        // With nothing kept to predict it from, it is not decoded; nor is the next, made
+        // from it.
+        assert!(stream.unit(&unit_of(1, SLICE_P, 6, set_of(&[3, 5], &[])), &mut out).unwrap().is_none());
+        assert!(stream.unit(&unit_of(1, SLICE_P, 7, set_of(&[1], &[])), &mut out).unwrap().is_none());
+        // A unit that can't be read is refused with its reason, and the stream goes on at the
+        // next picture it can start at.
         assert!(stream.unit(&[0, 0, 1, 2, 1, 0xff], &mut out).is_err());
-        assert!(stream.unit(&unit_of(1, SLICE_P, 7, set_of(&[1], &[])), &mut out).unwrap().is_some());
+        assert!(stream.unit(&unit_of(nal::IDR_W_RADL, SLICE_I, 0, |_| ()), &mut out).unwrap().is_some());
+        // One of two references missing: the picture is decoded, from the one there is.
+        stream.unit(&unit_of(1, SLICE_P, 1, set_of(&[1], &[])), &mut out).unwrap().unwrap();
+        let lost = stream.unit(&unit_of(1, SLICE_P, 4, set_of(&[2, 3], &[])), &mut out).unwrap().unwrap();
+        assert_eq!((lost.decode[8], lost.decode[9]), (1, 2), "one kept, two named");
+        assert_eq!(lost.slices[40], 0);
     }
 
     #[test]
