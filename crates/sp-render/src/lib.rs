@@ -43,7 +43,7 @@ pub use scene::{
     layout_objects, object_frame, plain_black, scrolls, set_ndi_tag_words, set_web_stand_in, shade_empty_boxes,
     show_placeholders, take_end_mark_left_out, transition, under_of, with_screen_pictures,
 };
-pub use see_through::{Solid, SolidPass, see_through_transition};
+pub use see_through::{Solid, SolidPass, see_through_transition, see_through_weights};
 pub use vello;
 pub use waiting::{
     WAITING_MODULES, Waiting, WaitingCode, WaitingCorner, WaitingCornerLaid, WaitingGrid, WaitingLaid, WaitingPart,

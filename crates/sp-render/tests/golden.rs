@@ -4138,6 +4138,57 @@ fn the_processor_paints_a_see_through_picture_as_the_gpu_does() {
     }
 }
 
+/// A step of a see-through screen's fade, painted from its two slides, is the sum
+/// `see_through_weights` gives of the two pictures painted on clear: what a display's two
+/// planes show of them at those shares, with nothing painted. Colours and alpha, for every
+/// kind of fade (a rounding or two apart: the painter mixes in whole bytes). The painter's
+/// bytes are multiplied by their alpha here, as the pixels a plane is given are.
+#[test]
+fn a_see_through_fades_step_is_the_weighted_sum_of_its_two_pictures() {
+    use sp_model::TransitionKind;
+    let (w, h) = (640, 360);
+    let mut fonts = Fonts::bundled_only();
+    let mut theme = outlined_shadowed_theme();
+    theme.background = None;
+    let build = |fonts: &mut Fonts, slide: &Slide| {
+        let layers = sp_render::Layers { slide: Some(slide), ..Default::default() };
+        sp_render::build_layer_parts(fonts, &layers, &theme, w, h).over
+    };
+    let from = build(&mut fonts, &two_language_words());
+    let to = build(&mut fonts, &slide("Another verse", Some("Другой куплет")));
+    let mut painter = sp_render::ProcessorPainter::new();
+    let mut on_clear = |scene: &sp_render::vello::Scene| {
+        let mut pixels = painter.paint(scene, w, h, true, &[]).expect("painted").to_vec();
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            let alpha = f32::from(pixel[3]) / 255.0;
+            for value in &mut pixel[..3] {
+                *value = (f32::from(*value) * alpha).round() as u8;
+            }
+        }
+        pixels
+    };
+    let old = on_clear(&from);
+    let new = on_clear(&to);
+    assert!(old.chunks(4).any(|p| p[3] == 255) && new.chunks(4).any(|p| p[3] == 255) && old != new);
+    for kind in TransitionKind::ALL {
+        for amount in [0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+            let weights = sp_render::see_through_weights(kind, amount);
+            assert_eq!(weights.plus, [0.0; 3], "{kind:?}: nothing is added");
+            let mixed = sp_render::see_through_transition(kind, &from, &to, amount, w, h);
+            let painted = on_clear(&mixed);
+            let worst = painted
+                .iter()
+                .zip(old.iter().zip(&new))
+                .map(|(painted, (old, new))| {
+                    let sum = f32::from(*old) * weights.from + f32::from(*new) * weights.to;
+                    (f32::from(*painted) - sum).abs()
+                })
+                .fold(0.0, f32::max);
+            assert!(worst <= 3.0, "{kind:?} at {amount}: a value {worst} from the sum of the two pictures");
+        }
+    }
+}
+
 /// Every kind of transition part way through, drawn from its two slides (as a fade whose sides
 /// are not kept in textures is): opacity layers, cuts to moving shapes, pictures moved and scaled.
 #[test]

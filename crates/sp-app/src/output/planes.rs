@@ -65,6 +65,9 @@ pub(super) struct OnPlanes {
     solid: Option<wgpu::Texture>,
     /// Why pictures were painted and not shown by the planes as they are, each said in the log once.
     said: Vec<&'static str>,
+    /// How a see-through screen's fades are shown, and why, each said in the log once
+    /// (`Output::say_fade_road`).
+    fade_said: Vec<&'static str>,
     /// The screen's last picture was a video's on the lower plane, with the slide over it.
     video_on_plane: bool,
     /// How many pictures in a row were, for the log.
@@ -262,6 +265,7 @@ impl Output {
                 in_texture: false,
                 solid: None,
                 said: Vec::new(),
+                fade_said: Vec::new(),
                 direct: false,
                 video_on_plane: false,
                 video_pictures: 0,
@@ -426,14 +430,75 @@ impl Output {
     /// the screen follows by its mirrors. Any other see-through screen's fade is drawn whole
     /// at each step, as before.
     pub(super) fn fades_clear_on_planes(&self, index: usize) -> bool {
-        let Some(target) = self.targets.get(index) else { return false };
-        let Onto::Planes(planes) = &target.onto else { return false };
-        let has_keys =
+        self.clear_fade_road(index) == Some(Ok(()))
+    }
+
+    /// `fades_clear_on_planes`, with why not; `None` for a screen in a window.
+    fn clear_fade_road(&self, index: usize) -> Option<Result<(), &'static str>> {
+        let target = self.targets.get(index)?;
+        let Onto::Planes(planes) = &target.onto else { return None };
+        let key_from_picture =
             (0..self.targets.len()).any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
-        self.see_through(target.id) == Some(crate::screens::Alpha::Premultiplied)
-            && !has_keys
-            && self.painter.paints_on_processor()
-            && planes.screen.blends(sp_kms::plan::Alphas { from: 0, to: 0 })
+        Some(super::fades_clear(super::ClearRoad {
+            see_through: self.see_through(target.id),
+            key_from_picture,
+            on_processor: self.painter.paints_on_processor(),
+            planes_blend: planes.screen.blends(sp_kms::plan::Alphas { from: 0, to: 0 }),
+        }))
+    }
+
+    /// Whether the steps of a fade under way on the screen at `index` are shown by its planes'
+    /// alphas (`super::StepRoad::Planes`): the planes fade two see-through pictures so
+    /// (`fades_clear_on_planes`), and the fade keeps both its sides as pixels of the display's
+    /// size, painted on clear (`Output::cache_sides`: a see-through screen's fade keeps no
+    /// other kind). Asked at each step: a side the processor's painter left to the GPU has no
+    /// pixels, and what shows a key may change while a fade runs.
+    pub(super) fn steps_clear_on_planes(&self, index: usize, fade: &super::Fade) -> bool {
+        let Some((from, to)) = &fade.cache else { return false };
+        let target = &self.targets[index];
+        let size = (target.config.width, target.config.height);
+        self.fades_clear_on_planes(index)
+            && from.size() == size
+            && to.size() == size
+            && self.painter.side_pixels(from).is_some()
+            && self.painter.side_pixels(to).is_some()
+    }
+
+    /// Says in the log, once for each road and reason, how the fades of a see-through screen on
+    /// a display's planes are shown: by the planes' alphas, or painted whole at each step and
+    /// why. Nothing for a solid screen or one in a window.
+    pub(super) fn say_fade_road(&mut self, index: usize, road: super::StepRoad, sides_kept: bool) {
+        const KEYED: &str = "its fades are shown by the display's planes: the two pictures, kept, each on a plane of \
+                             its own, and only the planes' alphas change at each refresh; its key's planes show \
+                             their mirrors at the same alphas, in the same commits";
+        const ALONE: &str = "its fades are shown by the display's planes: the two pictures, kept, each on a plane of \
+                             its own, and only the planes' alphas change at each refresh";
+        const NOT_KEPT: &str = "the fade's two pictures were not kept as pixels (a video plays or a picture moves, \
+                                the fade's pictures are not kept, or the painter left one to the GPU)";
+        let said = match (road, self.clear_fade_road(index)) {
+            (super::StepRoad::Kept, _) | (_, None) => return,
+            (super::StepRoad::Planes, _) => match &self.targets[index].onto {
+                Onto::Planes(planes) if planes.screen.pair().is_some() => (KEYED, None),
+                _ => (ALONE, None),
+            },
+            (super::StepRoad::Painted, Some(Err(why))) => (why, Some(why)),
+            (super::StepRoad::Painted, Some(Ok(()))) if sides_kept => return,
+            (super::StepRoad::Painted, Some(Ok(()))) => (NOT_KEPT, Some(NOT_KEPT)),
+        };
+        let target = &mut self.targets[index];
+        let Onto::Planes(planes) = &mut target.onto else { return };
+        let (key, why) = said;
+        if planes.fade_said.contains(&key) {
+            return;
+        }
+        planes.fade_said.push(key);
+        let words = match why {
+            None => key.to_owned(),
+            Some(why) => format!(
+                "each step of its fades is painted whole, not shown by the display's planes' alphas, because {why}"
+            ),
+        };
+        crate::applog::event("output", &format!("\"{}\": {words}", target.name));
     }
 
     /// Says in the log, once for each reason, why a screen's picture did not go onto the

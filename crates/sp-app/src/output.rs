@@ -2352,6 +2352,16 @@ impl Fade {
         self.blend(look, amount).map(|(from, to, weights)| Draw::Blend(from, to, weights))
     }
 
+    /// A step of a see-through screen's fade whose two sides are kept painted on clear
+    /// (`Output::cache_sides`, for a screen on a display's planes): the two pictures and their
+    /// shares, which the planes show by their alphas with nothing painted (`StepRoad::Planes`).
+    /// Every kind of fade is one here, as `sp_render::see_through_transition` draws them all.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn clear_step(&self, look: sp_model::Transition, amount: f32) -> Option<Draw<'_>> {
+        let (from, to) = self.cache.as_ref()?;
+        Some(Draw::Blend(from, to, sp_render::see_through_weights(look.kind, amount)))
+    }
+
     /// The end of a fade between two slides kept over a playing video: the new slide alone over
     /// the video, whatever kind the fade was.
     fn over_ended(&self) -> Option<Draw<'_>> {
@@ -2399,8 +2409,8 @@ struct Behind {
 #[derive(Clone, Copy)]
 struct FadeDrawn {
     since: Instant,
-    /// When the drawing the fade began in was taken up (the operator's key, as the screens'
-    /// thread heard of it).
+    /// When the drawing the fade began in was asked for (the operator's key, as the screens'
+    /// thread heard of it: `Output::drawing_asked`).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     asked: Instant,
     /// On a display's planes: how long after `asked` the fade's first step was on the display,
@@ -2409,6 +2419,8 @@ struct FadeDrawn {
     steps: u32,
     cached: bool,
     over: bool,
+    /// A see-through screen's steps were its display's planes' alphas (`StepRoad::Planes`).
+    alphas: bool,
     sent: u32,
     /// On displays' planes: how many of videos' pictures the planes had shown, and how many
     /// had been passed over, when the fade began (`Output::plane_counts`).
@@ -2433,19 +2445,92 @@ fn fade_plane_words(began: Option<(u64, u64)>, ended: Option<(u64, u64)>) -> Str
 /// planes; nothing where no such display said.
 fn first_step_words(first_shown: Option<Duration>) -> String {
     first_shown.map_or_else(String::new, |after| {
-        format!(
-            "; its first step was on the display {:.0} ms after the drawing it began in was taken up",
-            after.as_secs_f64() * 1000.0
-        )
+        format!("; its first step was on the display {:.0} ms after it was asked for", after.as_secs_f64() * 1000.0)
     })
 }
 
+/// How a step of a screen's fade is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepRoad {
+    /// From what the fade keeps, where its kind is a plain sum of its two pictures
+    /// (`Fade::plain`); painted from the two slides where it keeps nothing or is no such sum.
+    Kept,
+    /// A see-through screen on a display's planes: its two pictures, kept painted on clear,
+    /// each on a plane of its own, and only the planes' alphas changed (`Fade::clear_step`).
+    Planes,
+    /// A see-through screen anywhere else: the true cross-fade of its two slides, painted
+    /// whole at every step (`sp_render::see_through_transition`).
+    Painted,
+}
+
+/// What decides how a step of a screen's fade is shown (`step_road`).
+#[derive(Clone, Copy)]
+struct StepFacts {
+    /// The screen is see-through.
+    see_through: bool,
+    /// It is on a display's planes, which fade two see-through pictures by their alphas
+    /// (`fades_clear`), and the fade keeps its two sides as the pixels they show
+    /// (`Output::steps_clear_on_planes`).
+    clear_on_planes: bool,
+}
+
+/// A see-through screen's fade is the planes' alphas wherever the planes can show it so. Until
+/// now every step of a see-through screen's fade was painted whole, also where its two sides
+/// were kept painted for the planes: 135 ms a step on a Raspberry Pi 5 at 1080p, so a dissolve
+/// of 0.4 s showed 4 pictures, the first of them 160 ms after the key.
+fn step_road(facts: StepFacts) -> StepRoad {
+    match (facts.see_through, facts.clear_on_planes) {
+        (false, _) => StepRoad::Kept,
+        (true, true) => StepRoad::Planes,
+        (true, false) => StepRoad::Painted,
+    }
+}
+
+/// What decides whether a screen on a display's planes fades two see-through pictures by the
+/// planes' alphas (`fades_clear`).
+#[derive(Clone, Copy)]
+struct ClearRoad {
+    /// How the screen's colours are sent, for a see-through one.
+    see_through: Option<crate::screens::Alpha>,
+    /// Another screen shows this one's key from this screen's own picture: a key in a window
+    /// or on a display opened by itself. (A key opened beside its fill as one pair,
+    /// `sp_kms::Screen::open_pair`, is no such screen: its planes are set in the fill's commits.)
+    key_from_picture: bool,
+    /// The slides are painted on the processor, so a picture's pixels are there to be shown.
+    on_processor: bool,
+    /// The display has a second plane, and the lower one's alpha can be set.
+    planes_blend: bool,
+}
+
+/// Whether such a screen's fade is two kept pictures and the planes' alphas, or why not, in
+/// the log's words.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn fades_clear(road: ClearRoad) -> Result<(), &'static str> {
+    match road.see_through {
+        None => return Err("the screen is not see-through"),
+        Some(crate::screens::Alpha::Straight) => {
+            return Err("its colours are sent straight (a plane shows them multiplied by their alpha)");
+        }
+        Some(crate::screens::Alpha::Premultiplied) => {}
+    }
+    if road.key_from_picture {
+        Err("another screen shows its key on a display of its own, made from this screen's picture")
+    } else if !road.on_processor {
+        Err("slides are painted on the GPU on this computer")
+    } else if !road.planes_blend {
+        Err("the display has no second plane, or the lower one's alpha can't be set")
+    } else {
+        Ok(())
+    }
+}
+
 /// How a fade was drawn, for the log line it ends with.
-fn fade_road_words(cached: bool, over: bool) -> &'static str {
-    match (over, cached) {
-        (true, _) => "from textures of the two slides, over the video's pictures",
-        (false, true) => "from textures of the two slides",
-        (false, false) => "from the slides",
+fn fade_road_words(cached: bool, over: bool, alphas: bool) -> &'static str {
+    match (over, cached, alphas) {
+        (true, ..) => "from textures of the two slides, over the video's pictures",
+        (false, true, true) => "the two slides' pictures on two of the display's planes, by the planes' alphas",
+        (false, true, false) => "from textures of the two slides",
+        (false, false, _) => "from the slides",
     }
 }
 
@@ -3228,6 +3313,10 @@ struct Output {
     /// Where the pass under way spends its time, written to the log when it is held up (see
     /// `output/held.rs`).
     held: Held,
+    /// When the drawing under way, or the last one made, was first asked for: before any wait
+    /// for its pictures to be painted on the slide painter's thread (`Owed::since`). A fade's
+    /// line in the log counts from it.
+    drawing_asked: Instant,
     /// Windows' timer, raised while the thread's waits are short (see `fine_timer_for`), and
     /// whether the log has said so. Does nothing on other systems.
     fine_timer: sp_winapi::FineTimer,
@@ -4134,6 +4223,7 @@ impl Output {
             video_pictures: 0,
             ticked_second: 0,
             held: Held::new(Instant::now()),
+            drawing_asked: Instant::now(),
             fine_timer: sp_winapi::FineTimer::new(),
             fine_timer_said: false,
             adapter: None,
@@ -6583,6 +6673,7 @@ impl Output {
             return;
         };
         let whole = which == Which::All;
+        self.drawing_asked = since;
         let before = std::mem::replace(&mut self.drawing_picture_changes, picture_changes);
         let ahead_before = self.painter.worker_paints().0;
         self.draw_now(new_picture, which);
@@ -8250,6 +8341,19 @@ impl Output {
         }
     }
 
+    /// How a step of the fade under way on the screen at `index` is shown (`step_road`).
+    fn step_road_of(&self, index: usize, fade: &Fade) -> StepRoad {
+        let see_through = self.see_through(self.targets[index].id).is_some();
+        #[cfg(target_os = "linux")]
+        let clear_on_planes = see_through && self.steps_clear_on_planes(index, fade);
+        #[cfg(not(target_os = "linux"))]
+        let clear_on_planes = {
+            let _ = fade;
+            false
+        };
+        step_road(StepFacts { see_through, clear_on_planes })
+    }
+
     fn fade_step(&mut self) {
         let Some((started, look)) = self.fading else { return };
         self.panic_aid(PanicPlace::Fade);
@@ -8261,17 +8365,21 @@ impl Output {
             || self.ndi_fades.iter().any(|fading| fading.fade.over.is_some());
         let mut drawn = self.fade_drawn.filter(|drawn| drawn.since == started).unwrap_or_else(|| FadeDrawn {
             since: started,
-            asked: self.held.began(),
+            asked: self.drawing_asked,
             first_shown: None,
             steps: 0,
             cached: false,
             over: false,
+            alphas: false,
             sent: 0,
             planes: self.fade_plane_counts(),
         });
         drawn.steps += 1;
         drawn.cached |= cached;
         drawn.over |= over;
+        drawn.alphas |= (self.targets.iter().enumerate()).any(|(index, target)| {
+            target.fade.as_ref().is_some_and(|fade| self.step_road_of(index, fade) == StepRoad::Planes)
+        });
         self.fade_drawn = Some(drawn);
         // A video playing behind the new slide keeps moving through the fade: each new picture
         // of it builds the picture being faded to again.
@@ -8342,15 +8450,17 @@ impl Output {
                 // window at every verse. A last picture that could not be shown never was: the
                 // window keeps the one the fade started from, for the next fade to start from.
                 // (The textures of a cached fade go with it.)
-                let id = self.targets[index].id;
                 //
                 // Two slides kept over a playing video end the same way: the new one's texture
                 // over the video's picture, and that texture is then the slide kept over the
                 // video (`steady_scene`), which used to be drawn into one a second time.
-                let whole = if self.see_through(id).is_some() {
-                    None
-                } else {
-                    fade.over_ended().or_else(|| fade.plain(look, 1.0))
+                //
+                // A see-through screen's on a display's planes is the new picture's pixels,
+                // which a plane shows already.
+                let whole = match self.step_road_of(index, &fade) {
+                    StepRoad::Painted => None,
+                    StepRoad::Planes => fade.clear_step(look, 1.0),
+                    StepRoad::Kept => fade.over_ended().or_else(|| fade.plain(look, 1.0)),
                 };
                 let painted = match whole {
                     Some(whole) => self.present_draw(index, whole),
@@ -8365,12 +8475,21 @@ impl Output {
             } else {
                 let (id, w, h) =
                     (self.targets[index].id, self.targets[index].config.width, self.targets[index].config.height);
-                // On a see-through screen, a true cross-fade (see `see_through_transition`).
+                // On a see-through screen, a true cross-fade (see `see_through_transition`):
+                // painted, or, on a display's planes, its two kept pictures at the planes'
+                // alphas (`step_road`).
                 // A cached fade that is a plain sum of its two pictures is one pass over their
                 // textures; any other is drawn by the renderer (from the textures if cached).
                 // Two slides kept over a playing video are one pass over theirs, on the video's
                 // newest picture.
-                let plain = if self.see_through(id).is_some() { None } else { fade.plain(look, amount) };
+                let road = self.step_road_of(index, &fade);
+                #[cfg(target_os = "linux")]
+                self.say_fade_road(index, road, fade.cache.is_some());
+                let plain = match road {
+                    StepRoad::Painted => None,
+                    StepRoad::Planes => fade.clear_step(look, amount),
+                    StepRoad::Kept => fade.plain(look, amount),
+                };
                 let painted = if let Some(plain) = plain {
                     let painted = self.present_draw(index, plain);
                     // A step that cannot be drawn from the pictures kept (they are not what the
@@ -8461,7 +8580,7 @@ impl Output {
                         look.kind.name(),
                         drawn.steps,
                         drawn.steps as f32 / seconds,
-                        fade_road_words(drawn.cached, drawn.over)
+                        fade_road_words(drawn.cached, drawn.over, drawn.alphas)
                     ),
                 );
             }
@@ -9190,6 +9309,88 @@ mod scaled_down_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stream's screen sent premultiplied, on a box's first display, with its key on the
+    /// second, the two opened as one pair: the key has no window and no display of its own
+    /// (its planes are set in the fill's commits), the slides are painted on the processor,
+    /// and the display's planes fade two pictures by their alphas.
+    fn keyed_pair() -> ClearRoad {
+        ClearRoad {
+            see_through: Some(crate::screens::Alpha::Premultiplied),
+            key_from_picture: false,
+            on_processor: true,
+            planes_blend: true,
+        }
+    }
+
+    /// The defect: every step of such a screen's dissolve was painted whole on the processor
+    /// (135 ms a step on a Raspberry Pi 5, 4 pictures in 0.4 s), though its two sides were kept
+    /// painted for the planes. Each step is now the two kept pictures at the planes' alphas.
+    #[test]
+    fn a_keyed_see_through_screens_dissolve_is_stepped_by_the_planes_alphas() {
+        assert_eq!(fades_clear(keyed_pair()), Ok(()));
+        let step = |clear: Result<(), &str>, sides_kept: bool| {
+            step_road(StepFacts { see_through: true, clear_on_planes: clear.is_ok() && sides_kept })
+        };
+        assert_eq!(step(fades_clear(keyed_pair()), true), StepRoad::Planes);
+        // With its sides not kept (a video plays), it is painted, as it was.
+        assert_eq!(step(fades_clear(keyed_pair()), false), StepRoad::Painted);
+        // A solid screen's fade goes on from what it keeps, whatever its planes do.
+        assert_eq!(step_road(StepFacts { see_through: false, clear_on_planes: false }), StepRoad::Kept);
+        assert_eq!(step_road(StepFacts { see_through: false, clear_on_planes: true }), StepRoad::Kept);
+    }
+
+    /// Where the planes can't show a see-through screen's fade, each step is painted, and the
+    /// log is given the reason.
+    #[test]
+    fn a_see_through_fade_the_planes_cannot_show_is_painted_and_says_why() {
+        let painted = |road: ClearRoad| {
+            let why = fades_clear(road).expect_err("not on the planes");
+            assert_eq!(step_road(StepFacts { see_through: true, clear_on_planes: false }), StepRoad::Painted);
+            why
+        };
+        let straight = ClearRoad { see_through: Some(crate::screens::Alpha::Straight), ..keyed_pair() };
+        assert!(painted(straight).contains("sent straight"));
+        // A key in a window, or on a display opened by itself, is made from the fill's picture.
+        assert!(painted(ClearRoad { key_from_picture: true, ..keyed_pair() }).contains("its key"));
+        assert!(painted(ClearRoad { on_processor: false, ..keyed_pair() }).contains("on the GPU"));
+        assert!(painted(ClearRoad { planes_blend: false, ..keyed_pair() }).contains("no second plane"));
+        assert!(fades_clear(ClearRoad { see_through: None, ..keyed_pair() }).is_err());
+    }
+
+    /// Every kind of fade on a see-through screen is a sum of its two pictures that two planes
+    /// over black show exactly: the upper at the new picture's share, the lower at the old
+    /// one's of what the upper leaves. From its first step to its last, and never brighter
+    /// than the two.
+    #[test]
+    fn every_step_of_a_see_through_fade_is_two_plane_alphas() {
+        let solid = f32::from(sp_kms::plan::SOLID);
+        for kind in sp_model::TransitionKind::ALL {
+            for step in 0..=40 {
+                let amount = step as f32 / 40.0;
+                let weights = sp_render::see_through_weights(kind, amount);
+                let alphas = sp_kms::plan::alphas(weights.from, weights.to, weights.plus)
+                    .unwrap_or_else(|| panic!("{kind:?} at {amount}: {weights:?} is not two planes' alphas"));
+                let (upper, lower) = (f32::from(alphas.to) / solid, f32::from(alphas.from) / solid);
+                assert!((upper - weights.to).abs() < 1e-4, "{kind:?} at {amount}: the new picture's share");
+                assert!(((1.0 - upper) * lower - weights.from).abs() < 1e-4, "{kind:?} at {amount}: the old one's");
+                assert!(weights.from + weights.to <= 1.0 + 1e-6, "{kind:?} at {amount}: no brighter than the two");
+            }
+            if kind != sp_model::TransitionKind::Cut {
+                let start = sp_render::see_through_weights(kind, 0.0);
+                assert_eq!((start.from, start.to), (1.0, 0.0), "{kind:?} starts on the old picture");
+            }
+            let end = sp_render::see_through_weights(kind, 1.0);
+            assert_eq!((end.from, end.to), (0.0, 1.0), "{kind:?} ends on the new picture");
+        }
+    }
+
+    #[test]
+    fn a_fades_log_line_says_when_its_first_step_was_on_the_display() {
+        assert_eq!(first_step_words(None), "");
+        let words = first_step_words(Some(Duration::from_micros(38_400)));
+        assert_eq!(words, "; its first step was on the display 38 ms after it was asked for");
+    }
 
     #[test]
     fn a_fade_step_that_can_never_be_drawn_is_told_from_one_that_was_late() {
@@ -11732,10 +11933,12 @@ mod tests {
     /// stay as they were, and those over a video begin with them.
     #[test]
     fn a_fades_log_line_says_how_it_was_drawn() {
-        assert_eq!(fade_road_words(false, false), "from the slides");
-        assert_eq!(fade_road_words(true, false), "from textures of the two slides");
-        assert_eq!(fade_road_words(false, true), "from textures of the two slides, over the video's pictures");
-        assert!(fade_road_words(true, true).starts_with(fade_road_words(true, false)));
+        assert_eq!(fade_road_words(false, false, false), "from the slides");
+        assert_eq!(fade_road_words(true, false, false), "from textures of the two slides");
+        assert_eq!(fade_road_words(false, true, false), "from textures of the two slides, over the video's pictures");
+        assert!(fade_road_words(true, true, false).starts_with(fade_road_words(true, false, false)));
+        // A see-through screen on a display's planes: nothing is painted for a step.
+        assert!(fade_road_words(true, false, true).ends_with("by the planes' alphas"));
     }
 
     #[test]
