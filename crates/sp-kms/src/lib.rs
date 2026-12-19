@@ -21,9 +21,14 @@ pub mod plan;
 #[cfg(target_os = "linux")]
 mod linux;
 
-/// A Raspberry Pi 4's own H.264 decoder, through V4L2: the only `unsafe` code of the crate is
-/// its ioctls and the mapping of its buffers, in `v4l2` (AGENTS.md lists it). Each block says
-/// why it is sound.
+/// H.265 as a decoder that is told everything about each picture needs it read (a Raspberry
+/// Pi's HEVC decoder): plain functions, tested on every system, used on Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod hevc;
+
+/// A Raspberry Pi's own video decoders (a Pi 4's for H.264, a Pi 5's and 4's for HEVC), through
+/// V4L2: the only `unsafe` code of the crate is their ioctls and the mapping of their buffers,
+/// in `v4l2` (AGENTS.md lists it). Each block says why it is sound.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod v4l2;
@@ -32,7 +37,17 @@ mod v4l2;
 mod chip;
 
 #[cfg(target_os = "linux")]
+mod hevc_chip;
+
+/// Pictures laid out in columns, as a Raspberry Pi's HEVC decoder writes them, made plain.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod columns;
+
+#[cfg(target_os = "linux")]
 pub use chip::{ChipDecoder, ChipPicture, Layout, chip_decoder_answers, chip_decoder_path, chip_decoder_state};
+pub use columns::Columns;
+#[cfg(target_os = "linux")]
+pub use hevc_chip::{HevcDecoder, hevc_decoder_path};
 #[cfg(target_os = "linux")]
 pub use linux::{
     Card, Display, Encoding, PairFacts, Pixels, Reached, Room, Screen, Video, VideoBuffer, VideoTap, Watch,

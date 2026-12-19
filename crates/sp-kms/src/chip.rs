@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use drm::buffer::{DrmFourcc, DrmModifier, PlanarBuffer};
 use drm::control::{Device as _, FbCmd2Flags, framebuffer};
 
+use crate::columns::Columns;
 use crate::linux::{Card, VideoBuffer};
 use crate::v4l2::{self, Buffer, Device, Format, Queue};
 
@@ -168,7 +169,7 @@ pub(crate) fn is_since_again(times: &mut std::collections::VecDeque<i64>, micros
 }
 
 /// Numbers the program's decoders.
-static DECODERS: AtomicU64 = AtomicU64::new(1);
+pub(crate) static DECODERS: AtomicU64 = AtomicU64::new(1);
 
 /// Whether the decoder owes an answer: it holds access units to decode, has room for their
 /// pictures (two buffers at least, once its pictures are set up; before that it owes word of
@@ -233,6 +234,10 @@ pub struct Layout {
     pub pitch: u32,
     /// Where the colour pairs start.
     pub chroma_at: usize,
+    /// The picture is laid out in columns (a Raspberry Pi's HEVC decoder's), so: `pitch` and
+    /// `chroma_at` are then what the display is told of it, not where a reader finds its
+    /// lines ([`ChipPicture::unpack`]).
+    pub columns: Option<Columns>,
 }
 
 /// Whether the decoder's CAPTURE format is one a display plane and the app's readers take as
@@ -256,7 +261,7 @@ pub(crate) fn layout_of(format: Format, visible: Option<(u32, u32)>) -> Result<L
     if (format.sizeimage as usize) < needed {
         return Err(format!("the decoder's buffers hold {} bytes, not {needed}", format.sizeimage));
     }
-    Ok(Layout { size, pitch: format.bytesperline, chroma_at })
+    Ok(Layout { size, pitch: format.bytesperline, chroma_at, columns: None })
 }
 
 /// The decoder once it has said how its pictures are laid out, and made its buffers.
@@ -300,10 +305,10 @@ pub struct ChipDecoder {
 /// ([`ChipPicture::video_buffer`]). Let go, it goes back to the decoder once no display shows
 /// it.
 pub struct ChipPicture {
-    buffer: Option<Buffer>,
-    returned: Arc<Mutex<Vec<Buffer>>>,
-    card: Card,
-    slot: usize,
+    pub(crate) buffer: Option<Buffer>,
+    pub(crate) returned: Arc<Mutex<Vec<Buffer>>>,
+    pub(crate) card: Card,
+    pub(crate) slot: usize,
     /// The time of the access unit it was decoded from.
     pub micros: i64,
     pub layout: Layout,
@@ -323,6 +328,14 @@ impl ChipPicture {
     /// Its number among the card's decoder buffers.
     pub fn slot(&self) -> usize {
         self.slot
+    }
+
+    /// For a picture laid out in columns (`layout.columns`): the picture as plain NV12 in
+    /// `into`, eight bits a value, its lines of brightness and then its lines of colour pairs,
+    /// each as long as the picture is wide. False, with `into` as it was, for a picture that
+    /// is plain already ([`ChipPicture::bytes`]), or one cut short.
+    pub fn unpack(&self, into: &mut Vec<u8>) -> bool {
+        self.layout.columns.is_some_and(|columns| columns.unpack(self.bytes(), self.layout.size, into))
     }
 }
 
@@ -753,19 +766,50 @@ impl ChipSlots {
 impl Card {
     /// Takes a decoder's buffer (`fd`) as a framebuffer laid out as `layout` says, in a free
     /// slot: its number.
-    fn chip_import(&self, fd: std::os::fd::BorrowedFd<'_>, layout: Layout, decoder: u64) -> io::Result<usize> {
+    pub(crate) fn chip_import(
+        &self,
+        fd: std::os::fd::BorrowedFd<'_>,
+        layout: Layout,
+        decoder: u64,
+    ) -> io::Result<usize> {
         let node = &self.0.node;
         let mut slots = self.0.chip.lock().unwrap_or_else(PoisonError::into_inner);
         let shown = &self.0.chip_shown;
         let free = (0..slots.slots.len())
             .find(|&at| slots.slots[at].made.is_none() && !slots.slots[at].owned && !shown.is(at))
             .ok_or_else(|| other("the display has no room for more decoded pictures".to_owned()))?;
+        if self.0.beside {
+            slots.slots[free] = ChipSlot { made: None, decoder, owned: true, held: false };
+            return Ok(free);
+        }
         let handle = node.prime_fd_to_buffer(fd)?;
         let chroma_at = u32::try_from(layout.chroma_at).map_err(|e| other(e.to_string()))?;
-        let fb = node.add_planar_framebuffer(
-            &Decoded { handle, size: layout.size, pitch: layout.pitch, chroma_at },
-            FbCmd2Flags::empty(),
-        );
+        let fb = match layout.columns {
+            None => node.add_planar_framebuffer(
+                &Decoded { handle, size: layout.size, pitch: layout.pitch, chroma_at },
+                FbCmd2Flags::empty(),
+            ),
+            // (By the kernel's own call: the format of ten bits in columns is not among those
+            // the binding names.)
+            Some(columns) => {
+                let (raw, modifier) = (u32::from(handle), columns.modifier());
+                drm_ffi::mode::add_fb2(
+                    node.as_fd(),
+                    layout.size.0,
+                    layout.size.1,
+                    columns.format(),
+                    &[raw, raw, 0, 0],
+                    &[layout.pitch, layout.pitch, 0, 0],
+                    &[0, chroma_at, 0, 0],
+                    &[modifier, modifier, 0, 0],
+                    FbCmd2Flags::MODIFIERS.bits(),
+                )
+                .and_then(|made| {
+                    drm::control::from_u32(made.fb_id)
+                        .ok_or_else(|| other("the display gave no framebuffer".to_owned()))
+                })
+            }
+        };
         let fb = match fb {
             Ok(fb) => fb,
             Err(e) => {
@@ -787,7 +831,7 @@ impl Card {
     }
 
     /// A picture in a slot is held.
-    fn chip_hold(&self, slot: usize) {
+    pub(crate) fn chip_hold(&self, slot: usize) {
         if let Some(slot) = self.0.chip.lock().unwrap_or_else(PoisonError::into_inner).slots.get_mut(slot) {
             slot.held = true;
         }
@@ -802,7 +846,7 @@ impl Card {
     }
 
     /// The decoder that had a slot is gone.
-    fn chip_let_go_of(&self, slot: usize) {
+    pub(crate) fn chip_let_go_of(&self, slot: usize) {
         if let Some(slot) = self.0.chip.lock().unwrap_or_else(PoisonError::into_inner).slots.get_mut(slot) {
             slot.owned = false;
         }
@@ -851,7 +895,7 @@ mod tests {
     #[test]
     fn a_1080_line_picture_decoded_1088_tall_is_shown_1080_with_its_colours_after_1088() {
         let layout = layout_of(format(1920, 1088, 1920), Some((1920, 1080))).expect("taken");
-        assert_eq!(layout, Layout { size: (1920, 1080), pitch: 1920, chroma_at: 1920 * 1088 });
+        assert_eq!(layout, Layout { size: (1920, 1080), pitch: 1920, chroma_at: 1920 * 1088, columns: None });
         // With no word of the part shown, the whole is.
         assert_eq!(layout_of(format(1280, 720, 1280), None).map(|layout| layout.size), Ok((1280, 720)));
     }

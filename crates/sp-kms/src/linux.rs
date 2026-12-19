@@ -74,6 +74,9 @@ pub(crate) struct Shared {
     /// screens show.
     pub(crate) chip: Mutex<ChipSlots>,
     pub(crate) chip_shown: Arc<plan::Shown>,
+    /// The card was opened beside whoever has the say over its displays ([`Card::open_beside`]):
+    /// nothing is asked of it for a decoder's pictures.
+    pub(crate) beside: bool,
     /// Its closing, when the last copy of the card is let go, ends the thread that hears the
     /// card's flips.
     _ends_hearing: io::PipeWriter,
@@ -135,6 +138,18 @@ impl Card {
     /// displays (on a Pi the GPU is one card and the display controller another). An error
     /// when there is none, or another program (a window system) has the say.
     pub fn open() -> io::Result<Card> {
+        Card::open_as(true)
+    }
+
+    /// The same card without the say over its displays, which another program may have: for a
+    /// check that decodes pictures and shows nothing (`examples/chip_hevc`). A decoder's
+    /// pictures are given numbers on it as on any card, but no framebuffer is made of them,
+    /// and no [`Screen`] can be opened on it.
+    pub fn open_beside() -> io::Result<Card> {
+        Card::open_as(false)
+    }
+
+    fn open_as(with_say: bool) -> io::Result<Card> {
         let mut why = other("no graphics card with a display connector was found in /dev/dri".to_owned());
         for n in 0..8 {
             let path = format!("/dev/dri/card{n}");
@@ -146,7 +161,7 @@ impl Card {
                 .and_then(|()| node.resource_handles());
             match ready {
                 Ok(resources) if resources.connectors().is_empty() => {}
-                Ok(_) => match node.acquire_master_lock() {
+                Ok(_) => match if with_say { node.acquire_master_lock() } else { Ok(()) } {
                     Ok(()) => {
                         let (taken, stages, clock) = (Mutex::default(), Mutex::default(), Mutex::default());
                         let formats = Mutex::default();
@@ -155,7 +170,17 @@ impl Card {
                         // (The same open device, to wait on without keeping the card.)
                         let waited_on = node.0.try_clone()?;
                         let (ends, _ends_hearing) = io::pipe()?;
-                        let shared = Shared { node, taken, stages, clock, formats, chip, chip_shown, _ends_hearing };
+                        let shared = Shared {
+                            node,
+                            taken,
+                            stages,
+                            clock,
+                            formats,
+                            chip,
+                            chip_shown,
+                            beside: !with_say,
+                            _ends_hearing,
+                        };
                         let card = Card(Arc::new(shared));
                         let weak = Arc::downgrade(&card.0);
                         std::thread::Builder::new()
