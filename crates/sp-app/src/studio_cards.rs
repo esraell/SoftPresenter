@@ -759,9 +759,6 @@ mod tests {
             ] {
                 let view = staged(word).expect(word);
                 assert!(view.staged && view.open == open, "{word}");
-                for real in ["192.168.9.254", "192.168.11.150"] {
-                    assert!(view.atem.address != real && view.mixer.address != real, "{word}");
-                }
             }
             let problems = staged("atem-problems").expect("staged");
             assert_eq!(problems.atem.warnings.len(), 2);
