@@ -125,7 +125,6 @@ impl Inbox {
     }
 
     /// Asks for everything to be sent again.
-    #[allow(dead_code, reason = "asked by output test, for a files output")]
     pub fn again(&self) {
         self.pending().again = true;
         self.ready.notify_all();

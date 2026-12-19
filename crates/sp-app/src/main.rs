@@ -3882,6 +3882,9 @@ struct App {
     /// Set while `source test` runs, with the words after `test`, for `run_control` to hold its
     /// reply until the test's thread is done.
     source_test_due: Option<Vec<String>>,
+    /// Set while `output test` runs (the output's id, and who asked), for `run_control` to hold
+    /// its reply until the test's thread is done.
+    output_test_due: Option<(String, outputs::Asked)>,
     /// Where what is on screen is sent as it changes (OSC, a folder of files, webhooks), once the
     /// app is running (see `outputs`).
     outputs: Option<outputs::Outputs>,
@@ -7776,13 +7779,14 @@ impl App {
         let capture = self.capture_reply_due.take();
         let attaching = self.room_attach_due.take();
         let test = self.source_test_due.take();
+        let output_test = self.output_test_due.take();
         if let Some(attaching) = attaching {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_room_attach(attaching, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
-        } else if audio.is_some() || capture.is_some() || test.is_some() {
+        } else if audio.is_some() || capture.is_some() || test.is_some() || output_test.is_some() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             let send = move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
@@ -7795,6 +7799,8 @@ impl App {
             } else if let (Some(words), Some(feed)) = (test, self.live_feed.as_mut()) {
                 // Its reply waits for the network while the window goes on.
                 feed.hold_test(&words, send);
+            } else if let (Some(due), Some(outputs)) = (output_test, self.outputs.as_mut()) {
+                outputs.hold_test(due, send);
             } else {
                 send(control::Reply::failed("The app isn't ready."));
             }
@@ -19175,6 +19181,7 @@ fn main() -> ExitCode {
         rooms: room::link::Rooms::default(),
         live_feed: None,
         source_test_due: None,
+        output_test_due: None,
         outputs: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),

@@ -305,6 +305,35 @@ impl Sender {
     }
 }
 
+/// `output test` of an OSC output: one `/softpresenter/test "SoftPresenter"` message now, from a
+/// socket of its own, listening a moment for the refusal a computer sends back when nothing
+/// listens on the port (OSC itself never answers).
+pub fn test(config: &OutputConfig) -> Result<String, Trouble> {
+    let (host, port) = config::osc_target(&config.target).map_err(|_| Trouble::NotLocal)?;
+    let addr = Target::new(host, port).addr()?;
+    let any: SocketAddr = if addr.is_ipv4() { ([0, 0, 0, 0], 0).into() } else { ([0u16; 8], 0).into() };
+    let socket = UdpSocket::bind(any).map_err(|e| trouble_of_io(&e))?;
+    socket.connect(addr).map_err(|e| trouble_of_io(&e))?;
+    socket
+        .send(&message(&format!("{ROOT}/test"), &[Arg::Str("SoftPresenter".into())]))
+        .map_err(|e| trouble_of_io(&e))?;
+    socket.set_read_timeout(Some(Duration::from_millis(300))).map_err(|e| trouble_of_io(&e))?;
+    let id = config.id.as_str();
+    match socket.recv(&mut [0u8; 1500]) {
+        Ok(_) => Ok(crate::i18n::tf(
+            "outputs.test.osc_answered",
+            "Sent {id} a test message (/softpresenter/test), and something answered.",
+            &[("id", id)],
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => Err(Trouble::Refused),
+        Err(_) => Ok(crate::i18n::tf(
+            "outputs.test.osc_sent",
+            "Sent {id} a test message (/softpresenter/test). OSC gets no answer back, so look in the program that it came.",
+            &[("id", id)],
+        )),
+    }
+}
+
 /// An OSC output's thread: until its mailbox is stopped.
 pub fn run(ctx: Ctx) {
     let Ok((host, port)) = config::osc_target(&ctx.config.target) else {
@@ -635,6 +664,27 @@ mod tests {
         inbox.stop();
         thread.join().expect("the thread ends at the stop");
         assert!(status.counts().sent >= 5 && status.counts().trouble.is_none());
+    }
+
+    #[test]
+    fn a_test_message_reaches_a_listener_and_a_closed_port_is_told() {
+        let listener = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        listener.set_read_timeout(Some(Duration::from_secs(5))).expect("a timeout");
+        let port = listener.local_addr().expect("its address").port();
+        let config = OutputConfig::new("osc-1".into(), Kind::Osc, format!("127.0.0.1:{port}"));
+        let said = test(&config).expect("sent");
+        assert!(said.contains("osc-1") && !said.contains("127.0.0.1"), "{said}");
+        let mut buffer = [0u8; 256];
+        let size = listener.recv(&mut buffer).expect("the test message");
+        assert_eq!(decode::message(&buffer[..size]), ("/softpresenter/test".into(), vec!["SoftPresenter".into()]));
+        drop(listener);
+        // The port is closed now: this computer says so (on the systems that tell a sender).
+        match test(&config) {
+            Err(trouble) => assert_eq!(trouble, Trouble::Refused),
+            Ok(said) => assert!(said.contains("no answer"), "{said}"),
+        }
+        let outside = OutputConfig::new("osc-2".into(), Kind::Osc, "8.8.8.8:9000".into());
+        assert!(test(&outside).is_err(), "never sent outside the network");
     }
 
     #[test]

@@ -33,7 +33,7 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use super::commands::SECRET_SERVICE;
-use super::config;
+use super::config::{self, OutputConfig};
 use super::reach::{self, Refusal};
 use super::run::{Ctx, Trouble, now_ms};
 
@@ -177,6 +177,43 @@ fn run_id() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// How long `output test` waits for a webhook's answer.
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `output test` of a webhook: one signed `output.test` event now, tried once, saying what it
+/// answered and how long it took (never what it sent back). `by` is who asked, as events have it.
+pub fn test(config: &OutputConfig, secrets: &crate::secrets::Store, by: &str) -> Result<String, Trouble> {
+    test_with(config, secrets, by, reach::is_local)
+}
+
+fn test_with(
+    config: &OutputConfig,
+    secrets: &crate::secrets::Store,
+    by: &str,
+    is_local: fn(IpAddr) -> bool,
+) -> Result<String, Trouble> {
+    let url = config::webhook_url(&config.target).map_err(|_| Trouble::NotLocal)?.text();
+    let secret = secrets.get(SECRET_SERVICE, &config.id).ok().flatten().ok_or(Trouble::Secret)?;
+    let at = now_ms();
+    let event = json!({"type": "event", "seq": "test", "at": at, "event": "output.test",
+        "data": {"output": config.id}, "by": {"kind": by}});
+    let started = std::time::Instant::now();
+    let mut request = agent(TEST_TIMEOUT, is_local)
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("X-SoftPresenter-Event", "output.test");
+    let body = body(&run_id(), &event);
+    request = request.header("X-SoftPresenter-Signature", signature(&secret, at / 1000, &body));
+    let response = request.send(&body[..]).map_err(|error| trouble_of(&error).0)?;
+    let status = response.status().as_u16();
+    answer(status).map_err(|(trouble, _)| trouble)?;
+    Ok(crate::i18n::tf(
+        "outputs.test.webhook_done",
+        "{id} answered {status} in {ms} ms.",
+        &[("id", &config.id), ("status", &status.to_string()), ("ms", &started.elapsed().as_millis().to_string())],
+    ))
+}
+
 /// A webhook's thread: until its mailbox is stopped.
 pub fn run(ctx: Ctx) {
     run_with(ctx, &RETRIES, reach::is_local);
@@ -236,7 +273,7 @@ fn run_with(ctx: Ctx, retries: &[Duration], is_local: fn(IpAddr) -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::outputs::config::{Kind, OutputConfig};
+    use crate::outputs::config::Kind;
     use crate::outputs::run::{Inbox, Status};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -381,6 +418,28 @@ mod tests {
         assert_eq!((counts.sent, counts.dropped, counts.trouble), (2, 1, Some(Trouble::Redirect)));
         inbox.stop();
         thread.join().expect("stops");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_test_says_what_the_webhook_answered() {
+        let (port, got) = listener(vec![204, 500]);
+        let folder = std::env::temp_dir().join(format!("sp-outputs-webhook-test-{}-{}", std::process::id(), run_id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let secrets = crate::secrets::Store::TestCopy(folder.clone());
+        let config = OutputConfig::new("webhook-1".into(), Kind::Webhook, format!("http://127.0.0.1:{port}/hook"));
+        assert_eq!(test(&config, &secrets, "computer"), Err(Trouble::Secret), "no secret kept");
+        secrets.set(SECRET_SERVICE, "webhook-1", "spwh_test").expect("kept");
+        let said = test(&config, &secrets, "computer").expect("answered");
+        assert!(said.starts_with("webhook-1 answered 204 in "), "{said}");
+        let request = got.recv_timeout(Duration::from_secs(5)).expect("the request");
+        assert_eq!(request.header("x-softpresenter-event"), Some("output.test"));
+        let sent: Value = serde_json::from_slice(&request.body).expect("JSON");
+        assert_eq!((sent["event"].as_str(), sent["data"]["output"].as_str()), (Some("output.test"), Some("webhook-1")));
+        assert_eq!(sent["by"]["kind"], "computer");
+        assert_eq!(test(&config, &secrets, "page"), Err(Trouble::Status(500)), "tried once");
+        let refused = test_with(&config, &secrets, "computer", |_| false);
+        assert_eq!(refused, Err(Trouble::NotLocal));
         let _ = std::fs::remove_dir_all(folder);
     }
 

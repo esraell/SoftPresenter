@@ -183,6 +183,16 @@ fn write_changed(
     Ok(count)
 }
 
+/// `output test` of a files output: the folder is made if it isn't there, and a file is written
+/// in it and taken away again, leaving its files as they are.
+pub fn test(folder: &Path) -> Result<(), Trouble> {
+    let probe = format!(".softpresenter-test-{}.tmp", std::process::id());
+    std::fs::create_dir_all(folder)
+        .and_then(|()| write_whole(folder, &probe, "SoftPresenter"))
+        .and_then(|()| std::fs::remove_file(folder.join(&probe)))
+        .map_err(|_| Trouble::Folder)
+}
+
 /// A files output's thread: until its mailbox is stopped.
 pub fn run(ctx: Ctx) {
     let folder = PathBuf::from(&ctx.config.target);
@@ -304,6 +314,19 @@ mod tests {
         assert_eq!(files["words.txt"], "");
         assert_eq!(files["next.txt"], "O Lord my God");
         assert!(files.values().all(|text| !text.starts_with('\u{feff}')));
+    }
+
+    #[test]
+    fn a_test_writes_in_the_folder_and_leaves_nothing_behind() {
+        let folder = std::env::temp_dir().join(format!("sp-outputs-files-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        test(&folder).expect("written");
+        assert_eq!(std::fs::read_dir(&folder).expect("made").count(), 0);
+        std::fs::remove_dir_all(&folder).expect("cleaned up");
+        let file = std::env::temp_dir().join(format!("sp-outputs-files-test-{}.txt", std::process::id()));
+        std::fs::write(&file, "a file, not a folder").expect("a file");
+        assert_eq!(test(&file), Err(Trouble::Folder));
+        std::fs::remove_file(&file).expect("cleaned up");
     }
 
     #[test]

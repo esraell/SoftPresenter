@@ -1696,6 +1696,7 @@ Layers and controls
   output add files FOLDER [--paused]    (at the computer only)
   output add webhook URL [--events NAME,…|all] [--paused]    (its secret is shown once)
   output set ID key=value… | output remove ID | output pause|resume ID
+  output test ID               sends one sample now and says what happened
   message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
@@ -2317,6 +2318,7 @@ impl crate::App {
         self.audio_reply_due = None;
         self.capture_reply_due = None;
         self.source_test_due = None;
+        self.output_test_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let (args, order_rev) = playlist_order_words(args);
         if let Some(rev) = order_rev {

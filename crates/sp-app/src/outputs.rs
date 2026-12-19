@@ -29,6 +29,7 @@ mod run;
 mod webhook;
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use serde_json::Value;
@@ -185,6 +186,22 @@ pub struct Outputs {
     secrets: crate::secrets::Store,
     /// Stopped for the quit: nothing starts again.
     stopped: bool,
+    /// Set by `output test ID` (the id, and who asked), for the app to hold its reply.
+    test_due: Option<(String, Asked)>,
+    /// The tests running, at most one for each output.
+    held: Vec<HeldTest>,
+    tests_made: u64,
+    test_replies: (Sender<TestReply>, Receiver<TestReply>),
+}
+
+/// A test's number, and its reply.
+type TestReply = (u64, Reply);
+
+/// A test running: its number, the output's id, and what sends its reply on the app's thread.
+struct HeldTest {
+    number: u64,
+    id: String,
+    send: Box<dyn FnOnce(Reply)>,
 }
 
 /// How an output is doing, as its list shows it.
@@ -214,6 +231,10 @@ impl Outputs {
             hub,
             secrets: crate::secrets::Store::for_app(),
             stopped: false,
+            test_due: None,
+            held: Vec::new(),
+            tests_made: 0,
+            test_replies: std::sync::mpsc::channel(),
         };
         if loaded.left_out {
             outputs.save();
@@ -233,6 +254,67 @@ impl Outputs {
         self.stopped = true;
         self.sync();
         self.saver.wait();
+        for held in std::mem::take(&mut self.held) {
+            (held.send)(Reply::failed(crate::i18n::t(
+                "outputs.test_quit",
+                "The test was stopped: SoftPresenter is quitting.",
+            )));
+        }
+    }
+
+    /// The test `output test` asked for, if the last command was one.
+    pub fn take_test_due(&mut self) -> Option<(String, Asked)> {
+        self.test_due.take()
+    }
+
+    /// `output test ID` on a thread of its own: `send` gets its reply on the app's thread once it
+    /// is done (`take_test_replies`). A running files output also writes all its files again.
+    pub fn hold_test(&mut self, (id, asked): (String, Asked), send: impl FnOnce(Reply) + 'static) {
+        let Some(config) = self.configs.iter().find(|config| config.id == id).cloned() else {
+            send(Reply::failed(crate::i18n::tf(
+                "outputs.not_found",
+                "There's no output {id}. See: sp output list",
+                &[("id", &id)],
+            )));
+            return;
+        };
+        if self.held.iter().any(|held| held.id == id) {
+            send(Reply::failed(crate::i18n::tf(
+                "outputs.test_running",
+                "{id} is being tested already; its reply comes when that test is done.",
+                &[("id", &id)],
+            )));
+            return;
+        }
+        if let Some(runner) = self.runners.iter().find(|runner| runner.config.id == id) {
+            runner.inbox.again();
+        }
+        self.tests_made += 1;
+        let number = self.tests_made;
+        self.held.push(HeldTest { number, id: id.clone(), send: Box::new(send) });
+        let (replies, hub, secrets) = (self.test_replies.0.clone(), self.hub.clone(), self.secrets.clone());
+        let by = if asked == Asked::Computer { "computer" } else { "page" };
+        let started = std::thread::Builder::new().name(format!("output test {id}")).spawn(move || {
+            let reply = test(&config, &secrets, by);
+            crate::applog::event(
+                "outputs",
+                &format!("{}: tested, {}", config.id, if reply.ok { "ok" } else { "not ok" }),
+            );
+            let _ = replies.send((number, reply));
+            (hub.wake)();
+        });
+        if started.is_err() {
+            let _ = self.test_replies.0.send((number, Reply::failed("The test couldn't be started.")));
+        }
+    }
+
+    /// Sends the replies of the tests that finished.
+    pub fn take_test_replies(&mut self) {
+        while let Ok((number, reply)) = self.test_replies.1.try_recv() {
+            if let Some(at) = self.held.iter().position(|held| held.number == number) {
+                (self.held.remove(at).send)(reply);
+            }
+        }
     }
 
     /// Carries out one `output` command: `words` are the words after `output`.
@@ -302,6 +384,33 @@ impl Outputs {
     }
 }
 
+/// One test of `config`, as its reply.
+fn test(config: &OutputConfig, secrets: &crate::secrets::Store, by: &str) -> Reply {
+    let id = config.id.as_str();
+    let result = match config.kind {
+        Kind::Osc => osc::test(config),
+        Kind::Files => files::test(std::path::Path::new(&config.target)).map(|()| {
+            crate::i18n::tf(
+                "outputs.test.files_done",
+                "{id} can write in its folder; if it is running, its files are written again now.",
+                &[("id", id)],
+            )
+        }),
+        Kind::Webhook => webhook::test(config, secrets, by),
+    };
+    match result {
+        Ok(text) => Reply::with(text, serde_json::json!({"id": id, "ok": true})),
+        Err(trouble) => Reply {
+            data: serde_json::json!({"id": id, "ok": false, "trouble": trouble.code()}),
+            ..Reply::failed(crate::i18n::tf(
+                "outputs.test.failed",
+                "The test of {id} didn't go through: {why}.",
+                &[("id", id), ("why", &trouble.words())],
+            ))
+        },
+    }
+}
+
 impl Drop for Outputs {
     /// The threads end with the outputs (a test's, say); at quit, [`Outputs::stop`] has stopped
     /// them already.
@@ -333,12 +442,15 @@ impl crate::App {
             Asked::Computer
         };
         let outputs = self.outputs.as_mut().ok_or("The app isn't ready.")?;
-        Ok(outputs.command(words, asked))
+        let reply = outputs.command(words, asked);
+        self.output_test_due = outputs.take_test_due();
+        Ok(reply)
     }
 
     /// Takes in what the outputs' threads said: each notice goes in the window's list.
     pub(crate) fn take_outputs(&mut self) {
         let Some(outputs) = self.outputs.as_mut() else { return };
+        outputs.take_test_replies();
         let notices = outputs.take_notices();
         if let Some(running) = self.running.as_mut() {
             for notice in notices {

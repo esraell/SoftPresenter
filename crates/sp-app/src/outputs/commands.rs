@@ -7,6 +7,7 @@
 //! output add webhook URL [--events NAME,…|all] [--paused]
 //! output set ID key=value…        target= keys= rate= events= | folder= | url= events= secret=new
 //! output remove ID | output pause ID | output resume ID
+//! output test ID                  one sample now, and what happened
 //! ```
 //!
 //! The kind is always the word after `add`, and an id always names its kind (`config::kind_of_id`),
@@ -24,7 +25,7 @@ use crate::i18n::{t, tf};
 /// How the commands are written, for a reply that says so.
 const USAGE: &str = "output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] \
                      [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | \
-                     set ID key=value… | remove ID | pause ID | resume ID";
+                     set ID key=value… | remove ID | pause ID | resume ID | test ID";
 
 /// What a refusal to an assistant says (as `App::only_at_the_computer` does).
 const NOT_FOR_ASSISTANTS: &str = "That is done at the computer, never by an AI assistant.";
@@ -55,6 +56,12 @@ pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Resu
             }
             outputs.changed();
             Ok(Reply::with(tf("outputs.removed", "Removed {id}.", &[("id", &removed.id)]), json!({"id": removed.id})))
+        }
+        "test" => {
+            // Its reply waits for the network: held by the app until `Outputs::hold_test` is done.
+            let at = one_output(outputs, rest, asked)?;
+            outputs.test_due = Some((outputs.configs[at].id.clone(), asked));
+            Ok(Reply::done(String::new()))
         }
         "pause" | "resume" => {
             let at = one_output(outputs, rest, asked)?;
@@ -391,13 +398,19 @@ mod tests {
             "remove files-1".to_owned(),
             "pause files-1".to_owned(),
             "resume files-1".to_owned(),
+            "test files-1".to_owned(),
         ] {
             let reply = run_line(&mut outputs, &line, Asked::Page);
             assert!(!reply.ok && reply.text == at_computer, "{line}: {}", reply.text);
         }
         assert!(run_line(&mut outputs, "add osc 192.168.1.30:9000", Asked::Page).ok, "the admin's page may");
         assert!(run_line(&mut outputs, "pause webhook-1", Asked::Page).ok);
-        for line in ["add osc 192.168.1.30:9000", "pause osc-1", "remove webhook-1", "set osc-1 rate=5"] {
+        // A test is held for the app to send its reply when it is done.
+        assert!(run_line(&mut outputs, "test osc-1", Asked::Page).ok);
+        assert_eq!(outputs.take_test_due(), Some(("osc-1".to_owned(), Asked::Page)));
+        assert!(!run_line(&mut outputs, "test osc-9", Asked::Computer).ok);
+        assert_eq!(outputs.take_test_due(), None);
+        for line in ["add osc 192.168.1.30:9000", "pause osc-1", "remove webhook-1", "set osc-1 rate=5", "test osc-1"] {
             let reply = run_line(&mut outputs, line, Asked::Assistant);
             assert!(!reply.ok && reply.text == NOT_FOR_ASSISTANTS, "{line}");
         }

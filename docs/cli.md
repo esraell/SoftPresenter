@@ -653,6 +653,7 @@ Home Assistant or a church's own system.
 | `output set ID key=value…` | Changes its settings, all of them or none (below) |
 | `output remove ID` | Removes it (a webhook's secret is forgotten with it) |
 | `output pause ID`, `output resume ID` | A paused output sends nothing |
+| `output test ID` | Sends one sample now and says what happened (below) |
 
 An output's id is its kind and a number (`osc-1`, `files-1`, `webhook-2`), given when it is
 added. The settings `output set` takes:
@@ -726,6 +727,14 @@ checked as each request connects, on the addresses it connects to: an `http` web
 be on the local network, and no webhook is sent to the address clouds answer their machines'
 questions on (`169.254.169.254` and the like), nor to an unspecified, multicast or broadcast
 address. No proxy is used.
+
+**`output test ID`** works on a paused output too, and its reply waits until the test is done.
+An OSC output is sent `/softpresenter/test "SoftPresenter"`; OSC never answers, so the reply says
+it was sent, or that nothing listens on that port when this computer is told so. A webhook is
+sent one signed `output.test` event, tried once, and the reply says what it answered and in how
+many milliseconds (never what it sent back). A files output's folder is made if it isn't there
+and a file is written in it and taken away again; a running files output also writes all its
+files again. The reply never says where the output sends.
 
 At most 16 outputs. They are kept in `outputs.json` in the data folder, which only the
 computer's user may read; a webhook's secret is never in it, but in the system's own store of

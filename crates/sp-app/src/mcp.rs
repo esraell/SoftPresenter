@@ -138,6 +138,11 @@ impl crate::App {
                     Some(_) => Reply::failed("That is done at the computer, never by an AI assistant."),
                     None => answer,
                 };
+                // Nor `output test` (refused before it is due; never held here either way).
+                let answer = match self.output_test_due.take() {
+                    Some(_) => Reply::failed("That is done at the computer, never by an AI assistant."),
+                    None => answer,
+                };
                 let audio = self.audio_reply_due.take();
                 let capture = self.capture_reply_due.take();
                 if audio.is_some() || capture.is_some() {
