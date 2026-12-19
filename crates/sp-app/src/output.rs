@@ -2597,6 +2597,23 @@ fn step_road(facts: StepFacts) -> StepRoad {
     }
 }
 
+/// How long the screens wait for the frame that follows an overlay with another message, prop
+/// or copyright line. The window sends such an overlay and then the frame that shows it
+/// (`App::refresh_output`), which takes it some milliseconds to put together (5 to 10 on a
+/// Raspberry Pi 5). A screens' thread that was woken by the overlay alone drew it at once, as
+/// any change that is no new picture is drawn, and the frame that came after asked for a fade
+/// from that picture to itself: the message cut in. It did so whenever the thread was idle
+/// enough to wake between the two, most often with a video on a display's plane, which leaves
+/// it little to do. With the two taken together the message fades in as the frame asks.
+const SHOW_FOLLOWS: Duration = Duration::from_millis(100);
+
+/// Whether an overlay the screens are told is one the window sends a frame after
+/// (`SHOW_FOLLOWS`): its message, its props or its copyright line are others. (Timers, the
+/// stage message and the clock change with no frame.)
+fn overlay_brings_show(was: &Overlay, now: &Overlay) -> bool {
+    was.message != now.message || was.props != now.props || was.copyright != now.copyright
+}
+
 /// What decides whether a video is shown under a screen's slide as far as the screen being
 /// see-through goes (`under_clear`).
 #[derive(Clone, Copy)]
@@ -4618,6 +4635,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         let mut input_picture = false;
         // Whether a picture asked for ahead is finished (see `OutputMsg::Painted`).
         let mut painted_came = false;
+        // Until when the frame is waited for that follows an overlay with another message, prop
+        // or copyright line (see `SHOW_FOLLOWS`); none once it has come.
+        let (mut show_came, mut show_by) = (false, None::<Instant>);
         while let Some(msg) = next {
             // The live preview's textures made again at another size (the operator's window
             // draws at another scale) ask for the preview alone, as another screen to look at
@@ -4645,7 +4665,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
             match msg {
-                OutputMsg::Show(frame) => new_picture |= output.told_show(frame),
+                OutputMsg::Show(frame) => {
+                    (show_came, show_by) = (true, None);
+                    new_picture |= output.told_show(frame);
+                }
                 OutputMsg::AddSurface { id, name, adapter, surface, format, w, h } => {
                     let setting_up = Instant::now();
                     output.adapter = Some(adapter);
@@ -4701,6 +4724,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                     props_cleared |= overlay.clears_props_from(&output.overlay);
                     overlay.live_values = output.overlay.live_values.clone();
+                    if !show_came && show_by.is_none() && overlay_brings_show(&output.overlay, &overlay) {
+                        show_by = Some(Instant::now() + SHOW_FOLLOWS);
+                    }
                     output.overlay = overlay;
                 }
                 OutputMsg::Looks(looks) => output.looks = looks,
@@ -4815,6 +4841,11 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 }
             }
             next = rx.try_recv().ok();
+            if next.is_none()
+                && let Some(left) = show_by.and_then(|by| by.checked_duration_since(Instant::now()))
+            {
+                next = rx.recv_timeout(left).ok();
+            }
         }
         // (Screens, their looks or the outputs may have changed whether the announcement's
         // video stands in for the one behind.)
@@ -9739,6 +9770,25 @@ mod tests {
             step_road(StepFacts { see_through: false, clear_on_planes: true, over_video: false }),
             StepRoad::Kept
         );
+    }
+
+    /// The defect: a message shown over a playing video cut in where the settings ask for a
+    /// dissolve, when the screens' thread woke for the overlay before the frame that follows
+    /// it had come. The frame is waited for after an overlay that brings one, and only then.
+    #[test]
+    fn the_frame_is_waited_for_after_an_overlay_with_another_message() {
+        let none = Overlay::default();
+        let shown = Overlay { message: Some(("Amazing Grace".to_owned(), Default::default())), ..Overlay::default() };
+        assert!(overlay_brings_show(&none, &shown));
+        assert!(overlay_brings_show(&shown, &none));
+        assert!(overlay_brings_show(&none, &Overlay { copyright: Some("Public domain".to_owned()), ..none.clone() }));
+        // The window sends no frame after these: nothing is waited for.
+        assert!(!overlay_brings_show(&shown, &shown.clone()));
+        assert!(!overlay_brings_show(&shown, &Overlay { clock_12: true, ..shown.clone() }));
+        assert!(!overlay_brings_show(
+            &none,
+            &Overlay { stage_message: Some("Two minutes".to_owned()), ..none.clone() }
+        ));
     }
 
     /// The defect: a video on a see-through screen was always painted into the slide, from
