@@ -456,8 +456,10 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // room's code is on its screen for anyone to scan, so a room phone gets none of the desk.
         ("mixer", _) => Some(1),
         // Live values: what a lower third, a fundraiser's total or a prayer list shows goes on air.
-        // The room's code is on its screen for anyone to scan, so a room phone may list the values
-        // and sources but set none of them; a device paired to run the show and the admin may.
+        // The room's code is on its screen for anyone to scan, so a room phone gets no shape of
+        // `value`, not even `value list` (the owner's decision): it reads the values and the
+        // sources through `values` and `sources` alone. A device paired to run the show and the
+        // admin may set them.
         ("value", _) => Some(1),
         // A Stream Deck plugged into the box is set up by the admin: none of it for a room phone.
         ("deck", _) => Some(1),
@@ -1102,6 +1104,20 @@ mod tests {
                 assert_eq!(refusal(role, &words(line)).as_deref(), Some(AtComputer::LiveValues.words()), "{line}");
             }
             assert!(refusal(role, &words("value future")).is_some());
+        }
+    }
+
+    /// A room phone reads the live values through `values`, and the sources, but no shape of
+    /// `value`, `value list` among them (the owner's decision): the room's code is on its screen
+    /// for anyone to scan.
+    #[test]
+    fn a_room_phone_reads_the_values_through_values_alone() {
+        for line in ["values", "sources", "source", "source list"] {
+            assert_eq!(refusal(Role::Room, &words(line)), None, "{line}");
+        }
+        for line in ["value list", "VALUE LIST", "value set Offering 20", "value next needs", "value clear Offering"] {
+            assert!(refusal(Role::Room, &words(line)).is_some(), "{line}");
+            assert_eq!(refusal(Role::Buttons, &words(line)), None, "{line} for a paired device");
         }
     }
 
