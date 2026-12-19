@@ -659,6 +659,7 @@ mod tests {
         assert!(said(&["settings", "set", "continuous=on"]).contains("Settings"));
         assert!(said(&["settings", "set", "end_mark=on"]).contains("Settings"));
         assert!(said(&["remote", "password"]).contains("Remote Control"));
+        assert!(said(&["remote", "pair", "--read"]).contains("Remote Control"));
         assert!(said(&["update", "check"]).contains("newer version"));
         assert!(said(&["update"]).contains("newer version"));
         assert!(said(&["timelychurch", "connect"]).contains("Connections"));

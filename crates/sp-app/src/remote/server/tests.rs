@@ -248,6 +248,17 @@ impl Test {
         request.headers_mut().insert("Cookie", format!("{COOKIE}={token}").parse().expect("header"));
         tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
     }
+
+    /// A program's connection: its token as `Authorization: Bearer`, and no `Origin`.
+    async fn bearer_socket(
+        &self,
+        authorization: &str,
+    ) -> Result<WebSocketStream<TlsStream<TcpStream>>, tungstenite::Error> {
+        let stream = self.tls().await.map_err(tungstenite::Error::Io)?;
+        let mut request = format!("wss://{}/api/ws", self.host()).into_client_request()?;
+        request.headers_mut().insert("Authorization", authorization.parse().expect("header"));
+        tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
+    }
 }
 
 struct Answer {
@@ -1383,6 +1394,67 @@ impl Test {
     fn paired(&self) -> Vec<auth::Device> {
         self.shared.store.lock().unwrap().saved.paired.clone()
     }
+}
+
+#[test]
+fn a_program_paired_to_read_connects_with_its_bearer_token_and_only_reads() {
+    let test = start_test("pair-read");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let answer = test.pair(&code, "Overlay on test");
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let said = said(&answer);
+    assert_eq!(said["device"]["role"], "read");
+    let token = said["token"].as_str().expect("a token").to_owned();
+    // Kept in its own list, as Read, its token only as a hash; the paired list is left alone.
+    let read = test.shared.store.lock().unwrap().saved.read.clone();
+    assert_eq!(read.len(), 1);
+    assert_eq!((read[0].role, read[0].token.as_str()), (Role::Read, auth::token_hash(&token).as_str()));
+    assert!(test.paired().is_empty());
+    let page = test.token();
+    test.runtime.block_on(async {
+        // No Origin: its token comes as a bearer token, which no other site's page can send.
+        let mut program = test.bearer_socket(&format!("Bearer {token}")).await.expect("connected");
+        program.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut program).await;
+        assert_eq!(snapshot["you"]["role"], "read");
+        // What reads reaches the app; anything else, and expect, is refused in its words.
+        let status = serde_json::json!({"type": "command", "id": 1, "args": ["status"]});
+        program.send(tungstenite::Message::text(status.to_string())).await.expect("sent");
+        assert_eq!(next_json(&mut program).await["reply"]["ok"], true);
+        for (id, args) in [(2, vec!["next"]), (3, vec!["clear", "all"]), (4, vec!["notices", "seen"])] {
+            let command = serde_json::json!({"type": "command", "id": id, "args": args});
+            program.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+            let refused = next_json(&mut program).await;
+            assert_eq!((refused["id"].as_i64(), refused["reply"]["ok"].as_bool()), (Some(id), Some(false)), "{args:?}");
+        }
+        let expect =
+            serde_json::json!({"type": "command", "id": 5, "args": ["status"], "expect": {"version": 1, "parts": []}});
+        program.send(tungstenite::Message::text(expect.to_string())).await.expect("sent");
+        assert_eq!(next_json(&mut program).await["reply"]["ok"], false);
+        // The scheme's case doesn't matter; a token that isn't one, or a second header, lets nobody in,
+        // and a request with the header is never let in by a cookie beside it.
+        assert!(test.bearer_socket(&format!("bearer {token}")).await.is_ok());
+        for authorization in [
+            format!("Basic {token}"),
+            "Bearer".to_owned(),
+            format!("Bearer {token}x"),
+            format!("Bearer {token} {token}"),
+        ] {
+            assert!(test.bearer_socket(&authorization).await.is_err(), "{authorization}");
+        }
+        let stream = test.tls().await.expect("connected");
+        let mut request = format!("wss://{}/api/ws", test.host()).into_client_request().expect("request");
+        request.headers_mut().insert("Origin", test.origin().parse().unwrap());
+        request.headers_mut().insert("Cookie", format!("{COOKIE}={page}").parse().unwrap());
+        request.headers_mut().insert("Authorization", "Bearer nobody".parse().unwrap());
+        assert!(tokio_tungstenite::client_async(request, stream).await.is_err(), "the cookie isn't read beside it");
+        // A page's cookie still needs this page's Origin.
+        assert!(test.socket(&page, None).await.is_err());
+    });
+    assert_eq!(test.fake.commands.lock().unwrap().clone(), vec![vec!["status".to_owned()]]);
+    // Forgotten with every other device when the password changes.
+    test.shared.store.lock().unwrap().set_password(auth::hash_password("another long password").unwrap()).unwrap();
+    assert!(test.shared.store.lock().unwrap().saved.read.is_empty());
 }
 
 #[test]

@@ -2004,6 +2004,7 @@ Remote Control (a web page on the church's network that runs the show)
                                Pages connected in sp remote (its device stays remembered)
   remote pair [--editing]      a one-time code, for two minutes, a program types in to run the
                                show without the password (--editing: and edit, as a page may)
+  remote pair --read           the same, for a program that only reads (an overlay, a dashboard)
   remote pair --main           at a SoftPresenter Room box: a one-time code and the key check
                                for a main computer to type in sp room attach
   remote pair off              close the pairing open

@@ -803,10 +803,10 @@ impl Remote {
     }
 
     /// Every device remembered: the pages signed in with the password, the programs paired (each
-    /// with its role), then the room phone.
+    /// with its role), the room phone, then the programs paired to read.
     pub fn devices(&self) -> Vec<auth::Device> {
         self.saved()
-            .map(|saved| saved.devices.into_iter().chain(saved.paired).chain(saved.room).collect())
+            .map(|saved| saved.devices.into_iter().chain(saved.paired).chain(saved.room).chain(saved.read).collect())
             .unwrap_or_default()
     }
 
@@ -1098,6 +1098,8 @@ impl Remote {
             }
             [] => Role::Buttons,
             ["--editing"] => Role::Control,
+            // A program that only reads: an overlay, a dashboard, a confidence screen.
+            ["--read"] => Role::Read,
             // Attaching this box to a main desk: only here, at the box (`sp`), never from a page.
             ["--main"] => Role::Main,
             _ => return Err(PAIR_USAGE.to_owned()),
@@ -1338,7 +1340,7 @@ fn bridge_through(waker: Option<crate::host::LoopWaker>) -> Bridge {
 }
 
 /// The words `sp remote pair` takes.
-const PAIR_USAGE: &str = "remote pair [--editing | --main] | remote pair off";
+const PAIR_USAGE: &str = "remote pair [--editing | --read | --main] | remote pair off";
 
 /// The words `sp remote listen` takes.
 const LISTEN_USAGE: &str = "remote listen this-computer | remote listen network";
@@ -1388,6 +1390,7 @@ fn role_sentence(role: Role) -> &'static str {
             "It runs the show and edits, but can't change settings, delete what is kept or quit the app.",
         ),
         Role::Main => t("remote.pair.main", "It drives this room's screens, and nothing else."),
+        Role::Read => t("remote.pair.read", "It only reads what is on the screens; it can't change anything."),
     }
 }
 
@@ -1600,7 +1603,8 @@ fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) 
         .map(|device| (device, false))
         .chain(saved.paired.iter().map(|device| (device, true)))
         .chain(saved.room.iter().map(|device| (device, false)))
-        .chain(saved.main.iter().map(|device| (device, true)));
+        .chain(saved.main.iter().map(|device| (device, true)))
+        .chain(saved.read.iter().map(|device| (device, true)));
     every
         .map(|(device, paired)| {
             let listed =
@@ -1608,6 +1612,7 @@ fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) 
             let line = match (paired, device.role) {
                 (_, Role::Room) => format!("{listed} {}", t("remote.device.room", "(room phone)")),
                 (_, Role::Main) => format!("{listed} {}", t("remote.device.main", "(main computer)")),
+                (_, Role::Read) => format!("{listed} {}", t("remote.device.reads_only", "(only reads)")),
                 (false, _) => listed,
                 (true, Role::Buttons) => format!("{listed} {}", t("remote.device.runs_the_show", "(runs the show)")),
                 (true, Role::Control) => format!("{listed} {}", t("remote.device.may_edit", "(may edit)")),
@@ -1642,7 +1647,7 @@ impl crate::App {
     }
 
     /// `remote [status] | on | off | port N | listen this-computer|network | password | forget
-    /// ID|all | disconnect N | pair [--editing] | pair off`: Remote Control from the command line
+    /// ID|all | disconnect N | pair [--editing | --read] | pair off`: Remote Control from the command line
     /// (never from a remote page: see `policy`). The password comes on the standard input (`sp`
     /// reads it, unshown at a terminal), never as an argument typed, and the log leaves it out;
     /// so does a pairing's code, said only in the reply to `pair`.
@@ -1714,7 +1719,7 @@ impl crate::App {
             "name" => return self.remote_name(&args[2..]),
             _ => {
                 return Err("remote [status] | on | off | port N | listen this-computer|network | password | forget \
-                            ID|all | disconnect N | pair [--editing] | pair off | room open|status|release | name \
+                            ID|all | disconnect N | pair [--editing | --read] | pair off | room open|status|release | name \
                             [status] | name csr NAME | name install FILE | name release"
                     .to_owned());
             }
@@ -2459,6 +2464,9 @@ mod tests {
         assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Control));
         // The words are read as sp writes them: any case.
         assert_eq!(trial.pair(&["--EDITING"]).expect("opened").data["role"], "control");
+        let read = trial.pair(&["--read"]).expect("opened");
+        assert_eq!(read.data["role"], "read");
+        assert!(read.text.contains("It only reads what is on the screens"), "{}", read.text);
 
         // Closed: its code lets nobody in.
         let closed = trial.pair(&["off"]).expect("closed");
@@ -2468,7 +2476,7 @@ mod tests {
         for words in [&["on"][..], &["--editing", "off"], &["off", "now"], &["--json"]] {
             assert_eq!(
                 trial.pair(words).expect_err("not a pair command"),
-                "remote pair [--editing | --main] | remote pair off"
+                "remote pair [--editing | --read | --main] | remote pair off"
             );
         }
         assert_eq!(trial.remote.pairing_left(), None, "nothing opened by those");

@@ -1177,6 +1177,10 @@ struct Gate {
     device: Option<(String, String, Role)>,
     /// The main desk, by id and name, when the request carried its token.
     main: Option<(String, String)>,
+    /// The request carried `Authorization` (a program's `Bearer` token), not a cookie. Another
+    /// site's page can't send that header here (nothing answers the browser's preflight for
+    /// it), so such a request needs no `Origin`.
+    bearer: bool,
 }
 
 /// Checks a request's `Host` against the address its connection came in on, and reads its
@@ -1213,7 +1217,13 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         _ => host,
     };
     let ip = conn.peer.ip();
-    let device = cookie(parts).and_then(|token| {
+    // A program's token comes in `Authorization: Bearer …`, a page's in its cookie. A request
+    // with that header is read by it alone, never by a cookie besides.
+    let (token, bearer) = match bearer_token(parts) {
+        Some(token) => (token, true),
+        None => (cookie(parts), false),
+    };
+    let device = token.and_then(|token| {
         let store = shared.store.lock().ok()?;
         store.device_of(&token).map(|d| (d.id.clone(), d.name.clone(), d.role))
     });
@@ -1228,7 +1238,7 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         Some((id, name, Role::Main)) => (None, Some((id, name))),
         other => (other, None),
     };
-    Ok(Gate { host, ip, device, main })
+    Ok(Gate { host, ip, device, main, bearer })
 }
 
 /// Whether an address is on a local network: this computer, the private ranges (10/8,
@@ -1284,6 +1294,22 @@ fn origin_allowed(parts: &Parts, host: &str) -> bool {
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|origin| origin.eq_ignore_ascii_case(&format!("https://{host}")))
+}
+
+/// The token a program sends as `Authorization: Bearer TOKEN`: `None` without that header,
+/// `Some(None)` with one that isn't a single bearer token of a token's length.
+fn bearer_token(parts: &Parts) -> Option<Option<String>> {
+    let mut all = parts.headers.get_all(header::AUTHORIZATION).iter();
+    let value = all.next()?;
+    if all.next().is_some() {
+        return Some(None);
+    }
+    Some(value.to_str().ok().and_then(|value| {
+        let (scheme, token) = value.trim().split_once(' ')?;
+        let token = token.trim();
+        (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() && token.len() <= 128 && !token.contains(' '))
+            .then(|| token.to_owned())
+    }))
 }
 
 /// The device token in a request's cookies.
@@ -2454,7 +2480,9 @@ async fn socket(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let Some((device, name, role)) = gate.device else {
         return plain(StatusCode::UNAUTHORIZED, &host, "Sign in first.");
     };
-    if !origin_allowed(&parts, &host) {
+    // A page's cookie goes with any request its browser makes, so its Origin must be this page;
+    // a program's bearer token is sent only by that program.
+    if !gate.bearer && !origin_allowed(&parts, &host) {
         return plain(StatusCode::FORBIDDEN, &host, "Not from this page.");
     }
     if let Some(full) = full(&shared, &device) {
@@ -3057,6 +3085,12 @@ async fn take_message(
                     return Some(refused(shared.said(|| {
                         t("remote.refused.buttons_expect", "A device paired to run the show can't use expect.")
                     })));
+                }
+                // Nothing it may send changes anything, so it has nothing to expect.
+                Some(_) if caller.role == Role::Read => {
+                    return Some(refused(
+                        shared.said(|| t("remote.refused.read_expect", "A device paired to read can't use expect.")),
+                    ));
                 }
                 Some(value) => {
                     let Some(expect) = parse_expect(value) else {

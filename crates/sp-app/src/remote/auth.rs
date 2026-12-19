@@ -87,6 +87,19 @@ pub struct Saved {
     /// empty.
     #[serde(default, deserialize_with = "main_devices", skip_serializing_if = "Vec::is_empty")]
     pub main: Vec<Device>,
+    /// The programs paired to read (`sp remote pair --read`): overlays, dashboards, confidence
+    /// screens. Read every one, whatever the file says ([`read_devices`]). Kept apart, as the
+    /// room phone is, so that a SoftPresenter from before the Read role passes over them (and
+    /// drops them when it writes the file) instead of failing to read the file at all. Left out
+    /// of the file while empty.
+    #[serde(default, deserialize_with = "read_devices", skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<Device>,
+}
+
+/// The programs paired to read as the file keeps them: Read every one, whatever role the file
+/// gives (a file put together by hand can't make one more).
+fn read_devices<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Device>, D::Error> {
+    kept_with_role(deserializer, Role::Read)
 }
 
 /// The main desks as the file keeps them: Main every one, whatever role the file gives, and at
@@ -223,6 +236,8 @@ enum List {
     Room,
     /// The main desk, in place of the one before.
     Main,
+    /// A program paired to read.
+    Read,
 }
 
 /// The settings and devices, kept in a folder only this user may enter.
@@ -263,20 +278,31 @@ impl Store {
             self.saved.paired.retain(|device| !device.unused(now));
             self.saved.room.retain(|device| !device.unused(now));
             self.saved.main.retain(|device| !device.unused(now));
+            self.saved.read.retain(|device| !device.unused(now));
             let _ = self.save();
         }
         gone
     }
 
-    /// Every device remembered: the pages signed in with the password, the programs paired, then
-    /// the room phone.
+    /// Every device remembered: the pages signed in with the password, the programs paired, the
+    /// room phone, the main desk, then the programs paired to read.
     fn every_device(&self) -> impl Iterator<Item = &Device> {
-        self.saved.devices.iter().chain(&self.saved.paired).chain(&self.saved.room).chain(&self.saved.main)
+        self.saved
+            .devices
+            .iter()
+            .chain(&self.saved.paired)
+            .chain(&self.saved.room)
+            .chain(&self.saved.main)
+            .chain(&self.saved.read)
     }
 
-    /// How many devices are remembered, in the three lists together.
+    /// How many devices are remembered, in every list together.
     fn count(&self) -> usize {
-        self.saved.devices.len() + self.saved.paired.len() + self.saved.room.len() + self.saved.main.len()
+        self.saved.devices.len()
+            + self.saved.paired.len()
+            + self.saved.room.len()
+            + self.saved.main.len()
+            + self.saved.read.len()
     }
 
     /// Whether a device is still remembered, by its id, and not unused for so long that it is to
@@ -340,7 +366,8 @@ impl Store {
             .iter_mut()
             .chain(&mut self.saved.paired)
             .chain(&mut self.saved.room)
-            .chain(&mut self.saved.main);
+            .chain(&mut self.saved.main)
+            .chain(&mut self.saved.read);
         if let Some(device) = every.find(|d| d.id == id) {
             device.last_seen = now_seconds();
             device.ip = ip.to_string();
@@ -375,7 +402,11 @@ impl Store {
         if pass.wiped != self.wiped {
             return Err(NotPaired::Wiped);
         }
-        let list = if pass.role == Role::Main { List::Main } else { List::Paired(pass.role) };
+        let list = match pass.role {
+            Role::Main => List::Main,
+            Role::Read => List::Read,
+            role => List::Paired(role),
+        };
         self.keep(&program_name(name), list, ip).map_err(NotPaired::Failed)
     }
 
@@ -437,6 +468,7 @@ impl Store {
             List::Paired(role) => role,
             List::Room => Role::Room,
             List::Main => Role::Main,
+            List::Read => Role::Read,
         };
         let device = Device {
             id: id.clone(),
@@ -452,6 +484,7 @@ impl Store {
             List::Paired(_) => self.saved.paired.push(device),
             List::Room => self.saved.room.push(device),
             List::Main => self.saved.main.push(device),
+            List::Read => self.saved.read.push(device),
         }
         if let Err(error) = self.save() {
             // Its token is never handed out, so a device kept only here could never come in;
@@ -460,6 +493,7 @@ impl Store {
             self.saved.paired.retain(|device| device.id != id);
             self.saved.room.retain(|device| device.id != id);
             self.saved.main.retain(|device| device.id != id);
+            self.saved.read.retain(|device| device.id != id);
             put_back(&mut self.saved, before);
             return Err(error);
         }
@@ -473,6 +507,7 @@ impl Store {
         self.saved.paired.retain(|device| device.id != id);
         self.saved.room.retain(|device| device.id != id);
         self.saved.main.retain(|device| device.id != id);
+        self.saved.read.retain(|device| device.id != id);
         let gone = self.count() != before;
         if gone {
             let _ = self.save();
@@ -488,6 +523,7 @@ impl Store {
         self.saved.paired.clear();
         self.saved.room.clear();
         self.saved.main.clear();
+        self.saved.read.clear();
         let _ = self.save();
     }
 
@@ -512,6 +548,7 @@ impl Store {
         self.saved.paired.clear();
         self.saved.room.clear();
         self.saved.main.clear();
+        self.saved.read.clear();
         self.save()
     }
 }
@@ -1896,6 +1933,50 @@ mod tests {
         store.forget_room();
         let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
         assert!(!written.contains("\"room\""), "{written}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_program_paired_to_read_is_kept_apart_as_read_and_an_older_build_drops_it() {
+        let folder = folder("read-file");
+        let ip: IpAddr = "192.168.1.53".parse().unwrap();
+        let mut store = Store::open(&folder);
+        let hash = hash_password("a long password").expect("hashed");
+        store.set_password(hash.clone()).expect("set");
+        let (page, _) = store.remember("Safari on an iPad", ip, &hash).expect("remembered");
+        let (token, id) = store.remember_paired("Overlay", pass(&store, Role::Read), ip).expect("paired");
+        assert_eq!(store.saved.read.len(), 1);
+        assert!(store.saved.paired.is_empty());
+        assert_eq!(store.device_of(&token).map(|d| (d.id.as_str(), d.role)), Some((id.as_str(), Role::Read)));
+        // Kept in the file, and read back as it was.
+        assert_eq!(Store::open(&folder).device_of(&token).map(|d| d.role), Some(Role::Read));
+        // A file put together by hand, giving it Control: it is Read still.
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(folder.join("settings.json")).expect("written")).expect("JSON");
+        value["read"][0]["role"] = "control".into();
+        std::fs::write(folder.join("settings.json"), value.to_string()).expect("written");
+        assert_eq!(Store::open(&folder).device_of(&token).map(|d| d.role), Some(Role::Read));
+        // A build from before the Read role reads the file and lets in only the page.
+        #[derive(Deserialize)]
+        struct Before {
+            password: Option<String>,
+            devices: Vec<Device>,
+            #[serde(default, deserialize_with = "paired_devices")]
+            paired: Vec<Device>,
+        }
+        let before: Before = serde_json::from_value(value).expect("an older build reads it");
+        assert_eq!(before.password.as_deref(), Some(hash.as_str()));
+        assert!(before.paired.is_empty());
+        assert_eq!(before.devices.iter().map(|d| d.token.as_str()).collect::<Vec<_>>(), [token_hash(&page).as_str()]);
+        // Forgotten by id, and with every device; no `read` in the file once there is none.
+        let mut store = Store::open(&folder);
+        assert!(store.forget(&id));
+        assert!(store.device_of(&token).is_none());
+        let (again, _) = store.remember_paired("Overlay", pass(&store, Role::Read), ip).expect("paired");
+        store.forget_all();
+        assert!(store.device_of(&again).is_none());
+        let written = std::fs::read_to_string(folder.join("settings.json")).expect("written");
+        assert!(!written.contains("\"read\""), "{written}");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

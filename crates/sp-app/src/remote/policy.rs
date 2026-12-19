@@ -48,6 +48,10 @@ pub enum Role {
     /// own link, `/api/room`, and nothing else. Refused every command, and let in nowhere else
     /// (the server takes its token on `/api/room` only).
     Main,
+    /// A program that only reads (`sp remote pair --read`): an overlay, a dashboard, a
+    /// confidence screen. It reads the state, the events and the pictures, and sends only the
+    /// commands that read, of those Control may send ([`READ_OPEN`]).
+    Read,
 }
 
 impl Role {
@@ -57,9 +61,44 @@ impl Role {
             Role::Buttons => "buttons",
             Role::Room => "room",
             Role::Main => "main",
+            Role::Read => "read",
         }
     }
 }
+
+/// The first words of the commands a program paired to read may send, each only in the shapes
+/// that change nothing (`control::only_reads`), and only those Control may send: what is on
+/// screen (`status`), the lists, a song's slides (`slides`, `slide … --json`), the values and
+/// `help`. Nothing here asks the internet, starts a job or reads the computer's folders.
+pub const READ_OPEN: &[&str] = &[
+    "help",
+    "status",
+    "songs",
+    "slides",
+    "slide",
+    "playlists",
+    "playlist",
+    "libraries",
+    "library",
+    "media",
+    "media-playlist",
+    "themes",
+    "screens",
+    "timers",
+    "values",
+    "value",
+    "sources",
+    "source",
+    "messages",
+    "props",
+    "macros",
+    "groups",
+    "bibles",
+    "bible",
+    "version",
+    "audio",
+    "notices",
+];
 
 /// The first words of the commands open to Control. Every command `control.rs` knows is either
 /// here or in [`CLOSED`].
@@ -400,6 +439,8 @@ pub fn refusal(role: Role, args: &[String]) -> Option<String> {
         // may), then what stays with the admin, in Room's words.
         Role::Room => control_refusal(&args)
             .or_else(|| room_refuses(&args).map(|words| room_refused(&args[..words.min(args.len())].join(" ")))),
+        // Never more than Control, and then only what reads.
+        Role::Read => control_refusal(&args).or_else(|| read_refusal(&args)),
         // A main desk sends states on its own link, never a command.
         Role::Main => Some(
             t(
@@ -418,6 +459,22 @@ pub fn refusal_on_screen(role: Role, args: &[String], ndi_on_screen: bool) -> Op
     let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
     let mutes = word(0) == "video" && word(1) == "mute";
     (role == Role::Buttons && ndi_on_screen && mutes).then(|| buttons_refused(&args[..2].join(" ")))
+}
+
+/// Of what Control lets by, what a program paired to read may not send: anything but a command
+/// on [`READ_OPEN`] in a shape that only reads. Named by its first word.
+fn read_refusal(args: &[String]) -> Option<String> {
+    let first = args.first().map(|word| word.to_lowercase()).unwrap_or_default();
+    // `songs` lists them; its `report` and `find` are for the people who prepare.
+    let narrower = first != "songs" || args.len() == 1;
+    let reads = READ_OPEN.contains(&first.as_str()) && narrower && crate::control::only_reads(args);
+    (!reads).then(|| {
+        tf(
+            "remote.refused.read",
+            "A device paired to read can't use {command}: it only reads.",
+            &[("command", &quoted(args.first().map_or("", String::as_str)))],
+        )
+    })
 }
 
 /// What a room phone is told when a command is refused it, named by its words.
@@ -1424,6 +1481,7 @@ mod tests {
         "bible John 3:16",
         "bible text John 3:16",
         "bible search grace",
+        "bible search grace",
         "bible history",
         "song info Amazing",
         "song text Amazing",
@@ -1889,6 +1947,7 @@ mod tests {
         "bible John 3:16 --show",
         "bible text John 3:16",
         "bible search grace",
+        "bible search grace",
         "bible history",
         "continuous on",
         "view bible",
@@ -2034,6 +2093,9 @@ mod tests {
         "remote listen network",
         "remote forget all",
         "remote pair",
+        "remote pair --editing",
+        "remote pair --read",
+        "remote pair --main",
         "remote room open",
         "remote room release",
         "voxlive connect KEY",
@@ -2223,6 +2285,144 @@ mod tests {
         assert!(by_control > 100 && by_buttons > 80, "only {by_control} and {by_buttons} lines");
     }
 
+    /// What a program paired to read may send: each a shape that only reads.
+    const READ_READS: &[&str] = &[
+        "help",
+        "status",
+        "songs",
+        "slides",
+        "slides Amazing",
+        "slides item 2",
+        "slides item 3",
+        "slide Grace 2",
+        "slide Grace 2 --json",
+        "slide 3 1",
+        "slide item 2 1",
+        "slide item 3 2",
+        "playlists",
+        "playlist",
+        "playlist 2",
+        "playlist list",
+        "playlist Sunday",
+        "libraries",
+        "library list",
+        "media",
+        "media-playlist",
+        "media-playlist items Walk-in",
+        "themes",
+        "screens",
+        "timers",
+        "values",
+        "value list",
+        "sources",
+        "source",
+        "source list",
+        "messages",
+        "props",
+        "macros",
+        "groups",
+        "bibles",
+        "bible text John 3:16",
+        "bible search grace",
+        "version",
+        "version list",
+        "audio",
+        "audio playlists",
+        "notices",
+    ];
+
+    /// What it may not: everything that changes the show or anything kept, and the reads that
+    /// ask the internet, start a job or look through the computer.
+    const READ_REFUSED: &[&str] = &[
+        "next",
+        "previous",
+        "clear",
+        "clear all",
+        "go 3",
+        "audience off",
+        "message show Welcome",
+        "prop show Logo",
+        "timer start Sermon",
+        "value set score 3",
+        "value next lyrics",
+        "value current lyrics 2",
+        "media show 1",
+        "media-playlist play Walk-in",
+        "playlist add Amazing Grace to Sunday",
+        "library 2",
+        "slide text Amazing Grace 1 Hello",
+        "notices seen",
+        "notices clear",
+        "audio play",
+        "bible John 3:16",
+        "version on Youth",
+        "macro run Start",
+        "undo",
+        "song new Hymn",
+        "search grace",
+        "songs report",
+        "songs find",
+        "job 1",
+        "displays",
+        "decklink",
+        "catalog search grace",
+        "songbooks",
+        "voxlive",
+        "canva",
+        "mixer",
+        "deck",
+        "remote off",
+        "remote pair --read",
+        "menu Quit",
+    ];
+
+    fn read(line: &str) -> Option<String> {
+        refusal(Role::Read, &words(line))
+    }
+
+    #[test]
+    fn a_program_paired_to_read_sends_only_what_reads() {
+        for line in READ_READS {
+            assert!(crate::control::only_reads(&words(line)), "{line} only reads");
+            assert_eq!(read(line), None, "{line} is open to Read");
+        }
+        for line in READ_REFUSED {
+            assert!(read(line).is_some(), "{line} is refused to Read");
+        }
+        for word in READ_OPEN {
+            assert!(OPEN.contains(word), "{word} is open to Read but not to Control");
+        }
+    }
+
+    /// Read sends no more than Control, and of every command line the tests here know, exactly
+    /// those in [`READ_READS`]: a shape opened to Read by a change elsewhere fails here first.
+    #[test]
+    fn read_is_never_more_than_control_and_only_what_is_listed() {
+        let lists = [
+            RUNNING_THE_SHOW,
+            FILES_KEYS_THE_MENU_AND_WAITS,
+            BUTTONS_RUN,
+            BUTTONS_KEEP,
+            ROOM_RUN,
+            ROOM_ADMIN,
+            ROOM_ADMIN_NO_PAGE_MAY,
+            READ_READS,
+            READ_REFUSED,
+        ];
+        let mut unlisted = Vec::new();
+        for line in lists.into_iter().flatten() {
+            if let Some(control) = refusal(Role::Control, &words(line)) {
+                assert_eq!(read(line), Some(control), "{line} is refused to Control, so to Read in its words");
+            }
+            match read(line) {
+                None if !READ_READS.contains(line) => unlisted.push(*line),
+                Some(_) => assert!(!READ_READS.contains(line), "{line} is in READ_READS but refused to Read"),
+                None => {}
+            }
+        }
+        assert!(unlisted.is_empty(), "open to Read but not in READ_READS: {unlisted:?}");
+    }
+
     /// Every command open to Control has a decision for Room in [`ROOM_DECISIONS`], and Room's own
     /// list refuses what that says and nothing else: a new command, or a shape of one, is looked at
     /// for Room before a room phone can use it, or loses it.
@@ -2284,9 +2484,13 @@ mod tests {
     #[test]
     fn a_role_is_kept_by_its_word() {
         assert_eq!(Role::default(), Role::Control);
-        for (role, word) in
-            [(Role::Control, "control"), (Role::Buttons, "buttons"), (Role::Room, "room"), (Role::Main, "main")]
-        {
+        for (role, word) in [
+            (Role::Control, "control"),
+            (Role::Buttons, "buttons"),
+            (Role::Room, "room"),
+            (Role::Main, "main"),
+            (Role::Read, "read"),
+        ] {
             assert_eq!(role.word(), word);
             assert_eq!(serde_json::to_string(&role).unwrap(), format!("\"{word}\""));
             assert_eq!(serde_json::from_str::<Role>(&format!("\"{word}\"")).unwrap(), role);

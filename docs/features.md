@@ -4061,7 +4061,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The program is
   remembered as a device of its own, which runs the show: none of the commands it may send
   makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the
-  steps the operator gave it (a Canva sync, say); `sp remote pair --editing` lets it edit too.
+  steps the operator gave it (a Canva sync, say); `sp remote pair --editing` lets it edit too,
+  and `sp remote pair --read` pairs one that only reads (an overlay, a dashboard, a confidence
+  screen): it reads the state, the events and the pictures, and may send only the commands
+  that read. A paired program sends its token as `Authorization: Bearer`, with no `Origin`.
   The code works once; five wrong codes close the pairing, as do `sp remote pair off`,
   switching Remote Control off, a change of where it listens, a new password and Forget All.
   `sp remote` lists a paired program with what it may do, and it is forgotten as any device is.

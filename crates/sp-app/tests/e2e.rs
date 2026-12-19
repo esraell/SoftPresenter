@@ -9165,7 +9165,7 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     let closing = copy.ok(&["remote", "pair"]);
     assert_eq!(copy.ok(&["remote", "pair", "off"]).text, "Pairing is closed.");
     assert_eq!(pair(closing.data["code"].as_str().expect("the code"), "Too late").status, 409);
-    copy.refused(&["remote", "pair", "now"], "remote pair [--editing | --main] | remote pair off");
+    copy.refused(&["remote", "pair", "now"], "remote pair [--editing | --read | --main] | remote pair off");
 
     // Switched off and on again: the pairing open before is gone.
     let before = copy.ok(&["remote", "pair"]);
