@@ -167,7 +167,7 @@ impl Pictures for crate::pictures::remote::RemotePictures {
 /// object's file. Nothing on disk has it: a picture object takes it only while the picture is
 /// in the snapshot ([`Snapshot::picture`]).
 pub fn picture_key(picture: &PictureRef) -> String {
-    format!("live-value:{}", picture.as_str())
+    sp_render::value_key(picture.as_str())
 }
 
 /// What a path leads to in a snapshot: data, or the words a stale value shows instead.
@@ -280,6 +280,12 @@ impl Snapshot {
             Now::Data(data) => Got::Data(current_of(data.get(&path.parts)?)?),
         };
         Some((showing, got))
+    }
+
+    /// The names every picture shown now is put in place under ([`picture_key`]): what the
+    /// screens' pictures keep of the values' pictures (`sp_render::keep_value_pictures`).
+    pub fn picture_keys(&self) -> std::collections::HashSet<String> {
+        self.values.iter().flat_map(|showing| &showing.pictures).map(|shown| picture_key(&shown.picture)).collect()
     }
 
     /// The picture a path names, decoded, with the name it is shown under ([`picture_key`]):
@@ -1354,6 +1360,11 @@ pub mod tests {
         let shown = show(&mut store);
         assert_eq!(name(&shown), "Bob");
         assert_eq!(face(&shown).as_deref(), Some("live-value:https://example.org/bob.jpg"));
+        // What the screens' pictures keep: Bob's, no longer Ann's.
+        assert_eq!(
+            shown.picture_keys(),
+            std::collections::HashSet::from(["live-value:https://example.org/bob.jpg".to_owned()])
+        );
 
         // A photo that can't be had: the new person shows without one, never with Bob's.
         pictures.came("https://example.org/cy.jpg", false);

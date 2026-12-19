@@ -16112,6 +16112,8 @@ impl App {
             self.remote.stir();
         }
         if let Some(shown) = refresh.shown {
+            // The screens' pictures let go of the values' pictures no value shows any longer.
+            sp_render::keep_value_pictures(&shown.picture_keys());
             if let Some(output) = &running.output {
                 output.send(OutputMsg::LiveValues(shown));
             }
