@@ -933,8 +933,9 @@ pictures and the live preview, and sends only the commands that read:
 - `help` and `status`;
 - the lists: `songs`, `playlists`, `playlist [NAME]`, `libraries`, `library list`, `media`,
   `media-playlist [items NAME]`, `themes`, `screens`, `timers`, `values`, `value list`,
-  `sources`, `source [list]`, `messages`, `props`, `macros`, `groups`, `bibles`,
-  `version [list]`, `audio [playlists]` and `notices`;
+  `sources`, `source [list]`, `outputs`, `output [list]` (each output's id, kind and state,
+  never where it sends), `messages`, `props`, `macros`, `groups`, `bibles`, `version [list]`,
+  `audio [playlists]` and `notices`;
 - a song's slides: `slides …`, `slide SONG N [--json]`, `slide item N SLIDE`;
 - `bible text …` and `bible search …`.
 

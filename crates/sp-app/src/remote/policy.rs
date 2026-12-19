@@ -68,7 +68,8 @@ impl Role {
 
 /// The first words of the commands a program paired to read may send, each only in the shapes
 /// that change nothing (`control::only_reads`), and only those Control may send: what is on
-/// screen (`status`), the lists, a song's slides (`slides`, `slide … --json`), the values and
+/// screen (`status`), the lists, a song's slides (`slides`, `slide … --json`), the values, the
+/// outputs (`outputs`, `output list`: each one's id, kind and state, never where it sends) and
 /// `help`. Nothing here asks the internet, starts a job or reads the computer's folders.
 pub const READ_OPEN: &[&str] = &[
     "help",
@@ -89,6 +90,8 @@ pub const READ_OPEN: &[&str] = &[
     "value",
     "sources",
     "source",
+    "outputs",
+    "output",
     "messages",
     "props",
     "macros",
@@ -2434,6 +2437,10 @@ mod tests {
         "sources",
         "source",
         "source list",
+        "outputs",
+        "output",
+        "output list",
+        "OUTPUT LIST",
         "messages",
         "props",
         "macros",
@@ -2491,6 +2498,18 @@ mod tests {
         "remote off",
         "remote pair --read",
         "menu Quit",
+        // The outputs are listed, never set up, changed, tried, paused or taken away.
+        "output add osc 192.168.1.20:8000",
+        "output add webhook https://hooks.example.org/sp",
+        "output add files /srv/stream",
+        "output set osc-1 rate=5",
+        "output remove osc-1",
+        "output delete webhook-1",
+        "output pause osc-1",
+        "output resume osc-1",
+        "output test webhook-1",
+        "output list osc-1",
+        "outputs list",
     ];
 
     fn read(line: &str) -> Option<String> {
