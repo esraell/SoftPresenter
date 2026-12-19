@@ -32,7 +32,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use sp_render::wgpu;
-use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use crate::host::{Host, LoopWaker};
 
 use crate::control::Reply;
 use crate::i18n::tf;
@@ -178,7 +178,7 @@ fn tells(before: &[sp_streamdeck::Found], found: &[sp_streamdeck::Found], again:
 
 /// Looks for decks until the app ends, telling the main thread when those plugged in change, or
 /// when it asked to be told again.
-fn watch(proxy: EventLoopProxy<AppEvent>, again: Arc<AtomicBool>) {
+fn watch(proxy: LoopWaker, again: Arc<AtomicBool>) {
     let mut before = Vec::new();
     loop {
         let found = sp_streamdeck::find();
@@ -193,7 +193,7 @@ fn watch(proxy: EventLoopProxy<AppEvent>, again: Arc<AtomicBool>) {
 }
 
 /// Waits for a deck's keys until it is gone.
-fn read(mut deck: sp_streamdeck::Deck, id: u32, proxy: EventLoopProxy<AppEvent>) {
+fn read(mut deck: sp_streamdeck::Deck, id: u32, proxy: LoopWaker) {
     let mut before = Vec::new();
     loop {
         let event = match deck.read_keys() {
@@ -221,7 +221,7 @@ fn read(mut deck: sp_streamdeck::Deck, id: u32, proxy: EventLoopProxy<AppEvent>)
 
 /// A made-up deck's keys: a file `press` in its folder, holding a key's number from 1, is that
 /// key pressed and let go.
-fn read_pretend(folder: PathBuf, id: u32, proxy: EventLoopProxy<AppEvent>) {
+fn read_pretend(folder: PathBuf, id: u32, proxy: LoopWaker) {
     let press = folder.join("press");
     loop {
         std::thread::sleep(Duration::from_millis(20));
@@ -604,7 +604,7 @@ impl App {
 
     /// A made-up XL for a test copy: its key pictures are written into `folder`, and a file
     /// `press` put there presses a key.
-    fn plug_pretend_streamdeck(&mut self, folder: PathBuf, proxy: EventLoopProxy<AppEvent>) {
+    fn plug_pretend_streamdeck(&mut self, folder: PathBuf, proxy: LoopWaker) {
         let Some(model) = sp_streamdeck::model(0x008f) else { return };
         if std::fs::create_dir_all(&folder).is_err() {
             return;
@@ -633,7 +633,7 @@ impl App {
     }
 
     /// Something a deck's thread told the main thread.
-    pub(crate) fn streamdeck_event(&mut self, el: &ActiveEventLoop, event: Event) {
+    pub(crate) fn streamdeck_event(&mut self, el: &dyn Host, event: Event) {
         match event {
             Event::Plugged(found) => self.streamdeck_plugged(&found),
             Event::Gone { deck } => {
@@ -711,7 +711,7 @@ impl App {
 
     /// A key went down: its commands are carried out now, in order, through the handler `sp`
     /// uses, with the deck's role deciding what is refused.
-    fn streamdeck_press(&mut self, el: &ActiveEventLoop, deck: u32, key: usize, read: Instant) {
+    fn streamdeck_press(&mut self, el: &dyn Host, deck: u32, key: usize, read: Instant) {
         let waited = read.elapsed();
         let began = Instant::now();
         let facts = self.streamdeck_facts();
@@ -781,6 +781,7 @@ impl App {
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,
+            waiting: None,
         };
         let texture = match running.thumbs.draw_alone(&running.gpu, &layers, theme) {
             Ok(texture) => texture?,
