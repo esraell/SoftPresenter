@@ -418,7 +418,12 @@ impl<A: App> Server<A> {
         // A retry carrying an answer is part of the call already counted.
         // Every call counts, an answer's too, so questions can't be made without end.
         if !self.within_limit() {
-            return Some(Ok(Answer::failed("Too many requests from the assistant; wait a minute.").result()));
+            let refused = Answer::refused(
+                crate::commands::codes::Code::RateLimited,
+                "Too many requests from the assistant; wait a minute.",
+                json!({"retry_after_ms": 60_000}),
+            );
+            return Some(Ok(refused.result()));
         }
         let answer = match tool.need {
             Need::Reads | Need::Prepares => tools::run(tool, &arguments, &self.app).result(),
