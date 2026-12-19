@@ -8646,6 +8646,57 @@ fn page_ask_binds_device_and_song() {
     copy.quit().assert_clean(&run);
 }
 
+/// Only a page signed in with the password sets up an OSC output, through the server's check and
+/// the app's own, and never one to this computer, by a loopback address or by this computer's own
+/// address on the network; a program paired with editing allowed (Control too) only lists them.
+#[test]
+fn only_a_page_signed_in_with_the_password_sets_up_an_output_and_never_to_this_computer() {
+    let name = "only_a_page_signed_in_with_the_password_sets_up_an_output_and_never_to_this_computer";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[]);
+    let (page, mut signed_in, _, _) = page_for_confirmation_test(&copy);
+    let pairing = copy.ok(&["remote", "pair", "--editing"]);
+    let program = page.pair(pairing.data["code"].as_str().expect("pairing code"), "Companion on studio-pc");
+    let mut paired = page.socket_with_bearer(&program);
+    page.send(&mut paired, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut paired, "snapshot")["you"]["role"], "control");
+    // Paused: nothing is ever sent to the address.
+    let added = page.command(&mut signed_in, 1, &["output", "add", "osc", "192.168.250.20:9000", "--paused"]);
+    assert_eq!(added["ok"], true, "{added}");
+    for (id, args) in [
+        (2, vec!["output", "add", "osc", "192.168.250.21:9000", "--paused"]),
+        (3, vec!["output", "pause", "osc-1"]),
+        (4, vec!["output", "remove", "osc-1"]),
+    ] {
+        let refused = page.command(&mut paired, id, &args);
+        assert_eq!(refused["ok"], false, "{args:?}: {refused}");
+        assert!(refused["text"].as_str().is_some_and(|text| text.contains("signed in with the password")), "{refused}");
+    }
+    let listed = page.command(&mut paired, 5, &["output", "list"]);
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert!(!listed.to_string().contains("192.168.250"), "a device's list never says where: {listed}");
+    // This computer, as written, or by its own address on the network (looked up before the app
+    // sees the command), never from a page.
+    let own = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|socket| socket.connect("192.0.2.1:9").and_then(|()| socket.local_addr()))
+        .ok()
+        .map(|address| address.ip())
+        .filter(|ip| matches!(ip, std::net::IpAddr::V4(v4) if v4.is_private()));
+    let mut here = vec!["127.0.0.1:9000".to_owned()];
+    here.extend(own.map(|ip| format!("{ip}:9000")));
+    for (n, target) in here.iter().enumerate() {
+        let refused = page.command(&mut signed_in, 10 + n as u64, &["output", "add", "osc", target, "--paused"]);
+        assert_eq!(refused["ok"], false, "{target}: {refused}");
+        assert!(refused["text"].as_str().is_some_and(|text| text.contains("this computer")), "{refused}");
+    }
+    // The computer's list: one output, which a page set up.
+    let outputs = copy.ok(&["output", "list"]);
+    let list = outputs.data.as_array().expect("a list");
+    assert_eq!(list.len(), 1, "{}", outputs.data);
+    assert_eq!((list[0]["id"].as_str(), list[0]["from_page"].as_bool()), (Some("osc-1"), Some(true)));
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn page_history_keeps_computer_steps() {
     let Some(run) = Run::new("page_history_keeps_computer_steps") else { return };
@@ -11812,6 +11863,12 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
     copy.ok(&["go", "Alpha", "2"]);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(read("song.txt").as_deref(), Some(""), "paused, the files output writes nothing");
+    // Running when the app quits, an output is fed again from the start of the next run.
+    copy.ok(&["output", "resume", "files-1"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    copy.ok(&["go", "Alpha", "1"]);
+    files_say("the slide, after a restart", &|| read("song.txt").as_deref() == Some("Alpha"));
     copy.quit().assert_clean(&run);
 }
 
@@ -11863,12 +11920,6 @@ fn a_slide_starts_a_finished_timer_from_the_top_and_lets_a_stopped_or_running_on
 }
 
 /// A slide that goes on by itself (Go to Next, as a walk-in loop comes round) leaves a countdown
-    // Running when the app quits, an output is fed again from the start of the next run.
-    copy.ok(&["output", "resume", "files-1"]);
-    copy.quit().assert_clean(&run);
-    let copy = run.start(&[]);
-    copy.ok(&["go", "Alpha", "1"]);
-    files_say("the slide, after a restart", &|| read("song.txt").as_deref() == Some("Alpha"));
 /// it starts that has reached zero at zero; put on by the operator, the same slide starts it
 /// again from the top.
 #[test]
