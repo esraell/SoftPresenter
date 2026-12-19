@@ -966,8 +966,10 @@ fn idle_wakes_measured_on_linux() {
     let switches = || -> u64 {
         let mut total = 0;
         for task in std::fs::read_dir("/proc/self/task").expect("tasks").flatten() {
+            // Only the worker and its reader: a thread not named takes its maker's name (here
+            // the test's, which starts with "mixer" too), as the pretend desk's do.
             let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
-            if !comm.starts_with("mixer") {
+            if !matches!(comm.trim(), "mixer" | "mixer-read") {
                 continue;
             }
             let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
