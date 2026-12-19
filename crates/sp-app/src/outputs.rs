@@ -22,6 +22,7 @@
 
 mod commands;
 pub(crate) mod config;
+mod files;
 mod osc;
 mod reach;
 mod run;
@@ -139,7 +140,8 @@ impl Runner {
     fn start(config: &OutputConfig, hub: &Arc<Hub>) -> Option<Runner> {
         let run: fn(Ctx) = match config.kind {
             Kind::Osc => osc::run,
-            Kind::Files | Kind::Webhook => return None,
+            Kind::Files => files::run,
+            Kind::Webhook => return None,
         };
         let inbox = Arc::new(Inbox::new(config));
         if let Some(now) = hub.latest.lock().unwrap_or_else(PoisonError::into_inner).clone() {

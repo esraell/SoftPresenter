@@ -699,6 +699,18 @@ isn't a letter, a digit or one of `-._~` is written `%XX` (`Offering total` beco
 bytes. An OSC output's name is looked up again every 30 seconds, and each address it gives must
 be on the local network.
 
+**What a files output writes.** `song.txt`, `slide.txt` (the slide's number), `group.txt`,
+`words.txt` (empty while the words are hidden), `next.txt` (the next slide's words, or the next
+song's name when there are none), `message.txt`, `timer-NAME.txt` for each timer (its time as
+the window shows it: what is left of a countdown, else the time counted), `value-NAME.txt` for
+each live value, and `now.json`, the whole set. Each is UTF-8 without a byte-order mark, with LF
+line ends. A file is written only when what it holds changes (a running timer's once a second),
+to a new file beside it that is then renamed over it, so a program reading it never sees half of
+one. A name in a file name keeps its letters, digits, `-` and `_` (anything else becomes `-`, so
+`Offering total` is `value-Offering-total.txt`), at most 60 characters; two that come out the
+same get `-2`, `-3`. A timer or value that goes away leaves its file empty: nothing in the folder
+is deleted, and nothing is written outside it.
+
 At most 16 outputs. They are kept in `outputs.json` in the data folder, which only the
 computer's user may read; a webhook's secret is never in it, but in the system's own store of
 secrets (the Keychain on a Mac, Credential Manager on Windows, the Secret Service on Linux, which
