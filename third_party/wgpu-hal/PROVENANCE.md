@@ -90,9 +90,10 @@ the changes add none.
 - **`src/gles/device.rs`, a testing aid:** `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or
   `<ms>:<times>`, either with `@<thread>`) has every compute pipeline of the painters made
   through OpenGL (or only the first that many; only those made on the thread named, with one;
-  never the crate's own, labelled `(wgpu internal)`) take that many milliseconds longer, the
-  adapter's one context held all the while, as a driver slow to compile a shader does, and says
-  each hold on the standard error. It is honoured only in a test copy of SoftPresenter (one
+  never the crate's own, labelled `(wgpu internal)`, unless `WGPU_DISCARD_HAL_LABELS` takes the
+  labels away) take that many milliseconds longer, the adapter's one context held all the
+  while, as a driver slow to compile a shader does, and says each hold on the standard error,
+  as it does a value not of that form. It is honoured only in a test copy of SoftPresenter (one
   with `SOFTPRESENTER_DATA` set), read once, and does nothing otherwise. SoftPresenter's
   end-to-end tests of a slow OpenGL driver use it (`crates/sp-app/tests/e2e.rs`). It goes with
   this copy.

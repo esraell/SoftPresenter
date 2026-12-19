@@ -1678,13 +1678,31 @@ fn a_gpu_that_refuses_a_shader_ends_the_start_at_once_saying_which() {
     assert!(!log.contains("panicked"), "nothing panicked{}", run.context());
 }
 
+/// What a start that couldn't make the home window's surface says (`App::start`) when the
+/// graphics library started no backend at all, so that none was there to make it: wgpu-core
+/// 30.0.2's `CreateSurfaceError::FailedToCreateSurfaceForAnyBackend` (`src/instance.rs`), whose
+/// words end with the map of each backend's error, empty when there was none to ask. A backend
+/// that started and then refused the surface (our OpenGL layer broken, say) names itself in the
+/// map, and fails the test.
+#[cfg(windows)]
+const NO_BACKEND_FOR_THE_SURFACE: &str =
+    "Could not draw to the home window: Failed to create surface for any enabled backend: {}";
+
+/// Whether an OpenGL test that can't use OpenGL fails instead of skipping: the tests' own switch
+/// `SOFTPRESENTER_E2E_REQUIRE_GL=1` (`0`, `off`, `no`, `false` or empty: skip), which runs on our
+/// own Windows PCs set, where OpenGL works and a skip would hide a fault. Never read by the app.
+#[cfg(windows)]
+fn opengl_required() -> bool {
+    std::env::var("SOFTPRESENTER_E2E_REQUIRE_GL")
+        .is_ok_and(|asked| !matches!(asked.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "no" | "false"))
+}
+
 /// A copy started through OpenGL (`WGPU_BACKEND=gl`) with these switches, once it answers and
 /// its log says it draws through OpenGL. `None`, said, on a PC where OpenGL can't be used
-/// (GitHub's runners have no OpenGL driver): only the start's own words for that skip, "No
-/// graphics device could be used" (`App::start`), or "Could not draw to the home window" (the
-/// graphics library's OpenGL layer couldn't start, so the window's surface couldn't be made) from
-/// a start whose log never named an OpenGL device. A copy that ends before it answers for any
-/// other reason fails.
+/// (GitHub's runners have no OpenGL driver), and only by the start's own words for that: "No
+/// graphics device could be used" (`App::start`), or the home window's surface not made because
+/// no backend had started (`NO_BACKEND_FOR_THE_SURFACE`). A copy that ends before it answers for
+/// any other reason fails, and so does every one with `SOFTPRESENTER_E2E_REQUIRE_GL` set.
 #[cfg(windows)]
 fn copy_through_opengl<'a>(run: &'a Run, name: &str, switches: &[(&str, &str)]) -> Option<Copy<'a>> {
     let began = Instant::now();
@@ -1695,13 +1713,13 @@ fn copy_through_opengl<'a>(run: &'a Run, name: &str, switches: &[(&str, &str)]) 
         if let Ok(Some(status)) = copy.child.try_wait() {
             copy.exit = Some(status);
             let log = run.log();
-            let drew = log.lines().any(|line| line.contains("[gpu] ") && line.contains("(Gl, "));
-            let no_opengl = |line: &&str| {
-                line.contains("No graphics device could be used")
-                    || (!drew && line.contains("Could not draw to the home window"))
-            };
-            if let Some(why) = log.lines().find(no_opengl) {
-                say_skipped(name, &format!("OpenGL can't be used on this PC: {}", why.trim()));
+            let no_device = |line: &&str| line.contains("No graphics device could be used");
+            let no_backend = |line: &&str| line.trim_end().ends_with(NO_BACKEND_FOR_THE_SURFACE);
+            if let Some(why) = log.lines().find(|line| no_device(line) || no_backend(line)) {
+                let why = why.trim();
+                let context = run.context();
+                assert!(!opengl_required(), "OpenGL is required (SOFTPRESENTER_E2E_REQUIRE_GL): {why}{context}");
+                say_skipped(name, &format!("OpenGL can't be used on this PC: {why}"));
                 return None;
             }
             panic!("the copy stopped before it answered ({status}){}", run.context());
@@ -1778,11 +1796,12 @@ fn a_slow_opengl_driver_holds_up_the_start_without_ending_it() {
 }
 
 /// The other way round: the window's thread makes its painters while the screens' thread waits,
-/// before it draws anything, though its passes come meanwhile (a screen's window said to be
-/// uncovered every half second, testing aid: SOFTPRESENTER_UNCOVER_EVERY; each pass asks the
-/// device to look at what is done, which takes the context). The first compute pipeline the
-/// window's thread makes takes 7 s, the context held: the screens' thread must wait for the
-/// window's painters, not for the context, which would end it after 6 s.
+/// before it draws anything, though messages that would each start a pass queue up for it
+/// meanwhile (a screen's window said to be uncovered every half second, testing aid:
+/// SOFTPRESENTER_UNCOVER_EVERY; each pass asks the device to look at what is done, which takes
+/// the context). The first compute pipeline the window's thread makes takes 7 s, the context
+/// held: the screens' thread must wait for the window's painters, not for the context, which
+/// would end it after 6 s.
 #[cfg(windows)]
 #[test]
 fn a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen() {

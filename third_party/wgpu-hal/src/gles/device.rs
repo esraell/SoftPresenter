@@ -616,8 +616,10 @@ impl super::Device {
 /// longer, the adapter's one context held all the while, as on a computer whose driver is slow
 /// to compile a shader (an Intel HD Graphics 5500 on Windows 10 was): every other thread that
 /// wants the context waits meanwhile. The graphics library's own pipelines, made as the device
-/// is, are left alone. Each hold is said on the standard error once it is over, with the thread
-/// and the pipeline's label. Read once.
+/// is, are left alone: they are known by their labels, which wgpu's `WGPU_DISCARD_HAL_LABELS`
+/// keeps from this layer, so with it set they are held too. Each hold is said on the standard
+/// error once it is over, with the thread and the pipeline's label. A value not of that form
+/// (an empty thread's name too) is said there as well, and holds nothing. Read once.
 #[cfg(native)]
 fn slow_pipeline_aid(label: Option<&str>) {
     use core::sync::atomic::AtomicUsize;
@@ -629,17 +631,11 @@ fn slow_pipeline_aid(label: Option<&str>) {
         times: usize,
         thread: Option<String>,
     }
-    static ASKED: OnceLock<Option<Asked>> = OnceLock::new();
-    static HELD: AtomicUsize = AtomicUsize::new(0);
-    let asked = ASKED.get_or_init(|| {
-        let test_copy = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
-        if !test_copy {
-            return None;
-        }
-        let value = std::env::var("SOFTPRESENTER_SLOW_GL_PIPELINES").ok()?;
+    fn read(value: &str) -> Option<Asked> {
         let (value, thread) = match value.split_once('@') {
+            Some((_, thread)) if thread.trim().is_empty() => return None,
             Some((value, thread)) => (value, Some(thread.trim().to_owned())),
-            None => (value.as_str(), None),
+            None => (value, None),
         };
         let (ms, times) = value.trim().split_once(':').unwrap_or((value.trim(), ""));
         let times = if times.trim().is_empty() {
@@ -652,6 +648,24 @@ fn slow_pipeline_aid(label: Option<&str>) {
             times,
             thread,
         })
+    }
+    static ASKED: OnceLock<Option<Asked>> = OnceLock::new();
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    let asked = ASKED.get_or_init(|| {
+        let test_copy = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
+        if !test_copy {
+            return None;
+        }
+        let value = std::env::var("SOFTPRESENTER_SLOW_GL_PIPELINES").ok()?;
+        let asked = read(&value);
+        if asked.is_none() {
+            let _ = writeln!(
+                std::io::stderr(),
+                "SoftPresenter testing aid: SOFTPRESENTER_SLOW_GL_PIPELINES={value:?} is not \
+                 <ms>[:<times>][@<thread>]: no pipeline is held"
+            );
+        }
+        asked
     });
     let Some(asked) = asked else {
         return;
