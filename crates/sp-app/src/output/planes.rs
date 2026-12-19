@@ -279,10 +279,6 @@ impl Output {
         crate::applog::event("output", &format!("\"{name}\" is shown on its display's planes, {width} x {height}"));
         // A fade's sides are shown from their pixels here, and seldom drawn from their textures.
         self.painter.send_sides_late(true);
-        // Until a video's pictures have reached this display, they are put out for a sound
-        // that starts with one of its refreshes.
-        let lead = sp_kms::plan::Lead::first(screen.period().as_secs_f64());
-        sp_video::set_shown_after(false, Duration::from_secs_f64(lead));
         // A screen has one display: a new one takes the old one's place.
         self.targets.retain(|target| target.id != id);
         self.targets.push(Target {
@@ -1183,6 +1179,10 @@ impl Output {
             return;
         }
         let Some(frames) = self.frame.video.clone() else { return };
+        // (Painted: its sound waits for no display to show it by itself.)
+        if let Some(feed) = frames.feed() {
+            sp_video::shown_painted(feed);
+        }
         frames.lend_again();
         let Output { painter, device, queue, video_texture, video_room, held, .. } = self;
         let copying = Instant::now();
@@ -1194,10 +1194,6 @@ impl Output {
         held.since(Part::VideoCopy, For::Nothing, copying);
         if let Some(Some(picture)) = shown {
             self.video_picture = Some(picture);
-            // (Painted: its sound waits for no display to show it by itself.)
-            if let Some(feed) = frames.feed() {
-                sp_video::shown_painted(feed);
-            }
         }
     }
 

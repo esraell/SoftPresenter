@@ -43,7 +43,7 @@ pub use ffmpeg::set_ffmpeg_sha256_reader;
 pub use ffmpeg::{SoundInfo, SoundProblem, SoundReader, decode_sound, sound_info, wait_for_players_let_go};
 
 mod room;
-pub use room::{Lender, LentRoom, PictureSink, lend_planes_from, put_pictures_out_through};
+pub use room::{Lender, LentRoom, PictureSink, Refreshes, lend_planes_from, put_pictures_out_through};
 
 mod chip;
 pub use chip::{ChipDecoder, ChipDecoders, ChipPicture, decode_on_chip_with};

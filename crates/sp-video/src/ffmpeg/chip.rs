@@ -328,8 +328,11 @@ impl Pictures {
             if !run.sound_drives {
                 run.clock.start();
             }
-            let mut wait = picture_wait(run.heard_after, run.clock.handed_behind(), crate::live::shown_after(false));
+            let mut wait;
             loop {
+                // (As it stands now: the sound, as it starts, says how far the clock is past
+                // the sound handed over, and for which refreshes the pictures are put out.)
+                wait = picture_wait(run.heard_after, run.clock.handed_behind(), crate::live::shown_after(false));
                 if run.stop.load(Ordering::Relaxed) {
                     return End::Stopped;
                 }
@@ -347,11 +350,6 @@ impl Pictures {
                 }
                 std::thread::sleep(Duration::from_secs_f64(rest));
                 second.for_time += Duration::from_secs_f64(rest);
-                if now.is_none() {
-                    // (The sound has not started: when it does, it says how far the clock is
-                    // past the sound handed over.)
-                    wait = picture_wait(run.heard_after, run.clock.handed_behind(), crate::live::shown_after(false));
-                }
             }
             if tracing() && shown.is_multiple_of(run.fps.round().max(1.0) as u64) {
                 trace_picture(due, &run.clock, wait, run.heard_after);

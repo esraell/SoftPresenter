@@ -1638,12 +1638,15 @@ impl SoundSource {
         // This frame is the `silent`th: the card takes it that long after the first, and it is
         // heard `heard_block` after that.
         let taken = from + (self.silent - 1) as f64 / f64::from(self.sound.rate);
-        let left = refreshes.map_or(0, |(refresh, period)| {
-            let refresh = match refresh.checked_duration_since(self.made) {
+        let left = refreshes.map_or(0, |refreshes| {
+            // (The pictures are put out for these refreshes from the second on.)
+            crate::live::set_shown_after(false, refreshes.lead);
+            let refresh = match refreshes.last.checked_duration_since(self.made) {
                 Some(after) => after.as_secs_f64(),
-                None => -self.made.duration_since(refresh).as_secs_f64(),
+                None => -self.made.duration_since(refreshes.last).as_secs_f64(),
             };
-            silence_to_refresh(taken + heard_block.as_secs_f64(), refresh, period.as_secs_f64(), self.sound.rate)
+            let period = refreshes.period.as_secs_f64();
+            silence_to_refresh(taken + heard_block.as_secs_f64(), refresh, period, self.sound.rate)
         });
         if tracing() {
             let waited = now.duration_since(since).as_secs_f64() * 1000.0;
@@ -1655,7 +1658,7 @@ impl SoundSource {
             };
             let frames = self.silent;
             trace(match refreshes {
-                Some((refresh, period)) => format!(
+                Some(crate::Refreshes { last: refresh, period, .. }) => format!(
                     "sync sound of video {} starts with a refresh: {left} frames of silence more, after {frames} \
                      and {waited:.1} ms of waiting ({why}; a refresh is {:.3} ms, the last was {:.1} ms ago)",
                     self.feed,
@@ -3191,19 +3194,17 @@ impl Direct {
                         if stop_v.load(Ordering::Relaxed) {
                             return;
                         }
+                        // (As it stands now: the sound, as it starts, says how far the clock
+                        // is past the sound handed over, and for which refreshes the pictures
+                        // are put out.)
+                        wait = picture_wait(heard_after, clock_v.handed_behind(), crate::live::shown_after(false));
                         match clock_v.elapsed() {
                             _ if due <= 0.0 => break,
                             Some(now) if now + 0.002 >= due + wait => break,
                             // Paused: nothing is due; look again a little later.
                             Some(_) if clock_v.paused() => std::thread::sleep(Duration::from_millis(30)),
                             Some(now) => std::thread::sleep(Duration::from_secs_f64((due + wait - now).min(0.01))),
-                            None => {
-                                // (The sound has not started: when it does, it says how far the
-                                // clock is past the sound handed over.)
-                                std::thread::sleep(Duration::from_millis(5));
-                                wait =
-                                    picture_wait(heard_after, clock_v.handed_behind(), crate::live::shown_after(false));
-                            }
+                            None => std::thread::sleep(Duration::from_millis(5)),
                         }
                     }
                     if tracing() && shown.is_multiple_of(fps.round().max(1.0) as u64) {

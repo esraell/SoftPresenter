@@ -83,12 +83,25 @@ pub trait PictureSink: Send + Sync {
     fn put_out(&self, feed: u64, room: usize, size: (u32, u32), due: std::time::Instant) -> bool;
 
     /// Whether a display has a picture of the video `feed` on it that it shows by itself;
-    /// and, with that, when the display's last refresh was and how long one lasts, where that
-    /// is known closely enough to say when its next ones come. For the video's sound, which
-    /// starts with a refresh ([`crate::Frames`]'s player). It must not wait.
-    fn shown(&self, _feed: u64) -> Option<Option<(std::time::Instant, std::time::Duration)>> {
+    /// and, with that, its refreshes, where they are known closely enough to say when the
+    /// next ones come. For the video's sound, which starts with a refresh ([`crate::Frames`]'s
+    /// player). It must not wait.
+    fn shown(&self, _feed: u64) -> Option<Option<Refreshes>> {
         None
     }
+}
+
+/// A display's refreshes, for a video it shows by itself ([`PictureSink::shown`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Refreshes {
+    /// When the last one was.
+    pub last: std::time::Instant,
+    /// How long one lasts.
+    pub period: std::time::Duration,
+    /// How long before the refresh that shows it each of the video's pictures is put out,
+    /// until the display has said how long their way to it takes
+    /// ([`crate::set_shown_after`]).
+    pub lead: std::time::Duration,
 }
 
 static SINK: OnceLock<Arc<dyn PictureSink>> = OnceLock::new();

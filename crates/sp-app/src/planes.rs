@@ -195,8 +195,12 @@ impl sp_video::PictureSink for ToDisplays {
         taken
     }
 
-    fn shown(&self, feed: u64) -> Option<Option<(Instant, std::time::Duration)>> {
-        TAPS.lock().unwrap_or_else(PoisonError::into_inner).iter().find_map(|tap| tap.shown(feed))
+    fn shown(&self, feed: u64) -> Option<Option<sp_video::Refreshes>> {
+        let shown = TAPS.lock().unwrap_or_else(PoisonError::into_inner).iter().find_map(|tap| tap.shown(feed))?;
+        Some(shown.map(|(last, period)| {
+            let lead = std::time::Duration::from_secs_f64(sp_kms::plan::Lead::first(period.as_secs_f64()));
+            sp_video::Refreshes { last, period, lead }
+        }))
     }
 }
 
