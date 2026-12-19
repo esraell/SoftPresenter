@@ -763,6 +763,91 @@ fn a_page_gets_a_snapshot_then_the_changes_and_catches_up_after_reconnecting() {
 }
 
 #[test]
+fn a_page_asks_for_parts_and_events_and_catches_up_on_the_events_it_missed() {
+    let test = start_test("events");
+    let token = test.token();
+    let engine = test.shared.engine.clone();
+    let publish = |parts: &[(&str, &str)]| engine.publish(parts.iter().map(|(name, json)| (*name, (*json).to_owned())));
+    let say = |event: &str, n: u64| engine.emit(event, serde_json::json!({"n": n}), &crate::showstate::Who::Clock);
+    publish(&[("live", r#"{"slide":1}"#), ("timers", "[]"), ("now", r#"{"slide":1}"#)]);
+    say("slide.changed", 0);
+    let (epoch, version, seq) = test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        // A page that asks for nothing is sent every part and no events (as the app's own page).
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut page).await;
+        assert_eq!(snapshot["api"], 1);
+        assert_eq!(snapshot["seq"], 1, "the last event before it");
+        assert_eq!(snapshot["parts"].as_object().map(|parts| parts.len()), Some(3));
+        say("slide.changed", 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), next_text(&mut page)).await.is_err(),
+            "no events unasked"
+        );
+        // It asks for one part and the slide events: a snapshot of that part, then the events.
+        let subscribe = serde_json::json!({"type": "subscribe", "parts": ["now"], "events": ["slide.*"]});
+        page.send(tungstenite::Message::text(subscribe.to_string())).await.expect("sent");
+        let snapshot = next_json(&mut page).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
+        assert_eq!(snapshot["seq"], 2);
+        say("timer.zero", 2);
+        say("slide.changed", 3);
+        let event = next_json(&mut page).await;
+        assert_eq!(
+            (event["type"].as_str(), event["event"].as_str(), event["seq"].as_u64()),
+            (Some("event"), Some("slide.changed"), Some(4))
+        );
+        assert_eq!(event["by"]["kind"], "clock");
+        assert_eq!(event["data"]["n"], 3);
+        // A part it didn't ask for changes: nothing is sent; one it asked for: only that one.
+        publish(&[("live", r#"{"slide":2}"#), ("timers", "[]"), ("now", r#"{"slide":1}"#)]);
+        assert!(tokio::time::timeout(Duration::from_millis(300), next_text(&mut page)).await.is_err());
+        publish(&[("live", r#"{"slide":2}"#), ("timers", "[]"), ("now", r#"{"slide":2}"#)]);
+        let change = next_json(&mut page).await;
+        assert_eq!(change["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
+        // Asking for what can't be read is refused, and what it asked for before stays.
+        let bad = serde_json::json!({"type": "subscribe", "events": ["Slide changed"]});
+        page.send(tungstenite::Message::text(bad.to_string())).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["type"], "error");
+        (snapshot["epoch"].as_str().unwrap().to_owned(), change["version"].as_u64().unwrap(), 4)
+    });
+    // Away, it misses two slide events and a timer's; back, saying its seq, it is sent the parts
+    // that changed and the events it asked for, in order.
+    publish(&[("live", r#"{"slide":3}"#), ("timers", "[]"), ("now", r#"{"slide":3}"#)]);
+    say("slide.changed", 5);
+    say("timer.zero", 6);
+    say("item.changed", 7);
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let hello = serde_json::json!({"type": "hello", "parts": ["now"], "events": ["slide.*", "item.changed"],
+            "resume": {"epoch": epoch, "version": version, "seq": seq}});
+        page.send(tungstenite::Message::text(hello.to_string())).await.expect("sent");
+        let change = next_json(&mut page).await;
+        assert_eq!(change["type"], "change");
+        assert_eq!(change["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
+        let missed: Vec<(String, u64)> = [next_json(&mut page).await, next_json(&mut page).await]
+            .iter()
+            .map(|event| (event["event"].as_str().unwrap().to_owned(), event["seq"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(missed, [("slide.changed".to_owned(), 5), ("item.changed".to_owned(), 7)]);
+    });
+    // Coming back after more events than are kept: a snapshot, from the seq it has to go on from.
+    for n in 0..=crate::showstate::KEPT_EVENTS as u64 {
+        say("value.changed", n);
+    }
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let hello = serde_json::json!({"type": "hello", "events": ["*"],
+            "resume": {"epoch": epoch, "version": version, "seq": 7}});
+        page.send(tungstenite::Message::text(hello.to_string())).await.expect("sent");
+        let snapshot = next_json(&mut page).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["seq"].as_u64(), Some(8 + crate::showstate::KEPT_EVENTS as u64));
+    });
+}
+
+#[test]
 fn commands_come_back_as_the_same_reply_sp_gets_and_closed_ones_never_reach_the_app() {
     let test = start_test("commands");
     let token = test.token();

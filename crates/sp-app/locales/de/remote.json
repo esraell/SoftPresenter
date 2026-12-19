@@ -102,6 +102,7 @@
   "remote.error.signed_out": "Dieses Gerät wurde abgemeldet.",
   "remote.error.no_id": "Ein Befehl braucht eine id: eine Zahl oder ein kurzes Wort.",
   "remote.error.unknown": "Unbekannte Nachricht: Sende hello, command oder preview.",
+  "remote.error.subscribe": "Teile sind eine Liste von bis zu 32 Teilnamen, Ereignisse eine Liste von bis zu 32 Ereignisnamen oder Familien wie slide.*.",
   "remote.refused.too_many": "Zu viele Befehle auf einmal; bitte langsamer.",
   "remote.refused.args": "Die args eines Befehls sind eine Liste von Wörtern.",
   "remote.refused.expect": "Das Feld expect eines Befehls braucht eine Version und eine Liste mit bis zu 16 Namen von Teilen mit je höchstens 32 Byte.",

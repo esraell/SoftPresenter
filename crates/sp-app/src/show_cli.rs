@@ -432,12 +432,17 @@ impl crate::App {
                 if text.trim().is_empty() {
                     Err("stage message TEXT | stage message clear".to_owned())
                 } else if text.trim().eq_ignore_ascii_case("clear") {
-                    self.with_state(|state| state.stage_message_live = false);
+                    self.with_state(|state| {
+                        if std::mem::take(&mut state.stage_message_live) {
+                            crate::showstate::stage_message(None);
+                        }
+                    });
                     self.sync_overlay();
                     Ok(Reply::done("The stage message is off."))
                 } else {
                     let text = text.replace("\\n", "\n");
                     self.with_state(|state| {
+                        crate::showstate::stage_message(Some(&text));
                         state.stage_message = text.clone();
                         state.stage_message_live = true;
                     });

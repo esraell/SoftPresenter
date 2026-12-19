@@ -971,6 +971,7 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
         *draft = None;
         let words = words.trim().to_owned();
         if stage {
+            crate::showstate::stage_message(Some(&words));
             state.stage_message = words;
             state.stage_message_live = true;
         } else {
@@ -979,6 +980,7 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
             message.text = words;
             message.look = crate::messages::Look::BottomBand;
             message.dismiss_after = None;
+            crate::showstate::overlay("message", true, message.id, &message.name);
             state.message_live = Some((message.clone(), Instant::now()));
             state.messages_changed = true;
         }
@@ -986,9 +988,11 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
     }
     if can_take_off && clicked_by_pointer(&off) {
         if stage {
-            state.stage_message_live = false;
-        } else {
-            state.message_live = None;
+            if std::mem::take(&mut state.stage_message_live) {
+                crate::showstate::stage_message(None);
+            }
+        } else if let Some((message, _)) = state.message_live.take() {
+            crate::showstate::overlay("message", false, message.id, &message.name);
         }
         ui.ctx().request_repaint();
     }

@@ -515,12 +515,14 @@ pub fn reads_any(words: &str, changed: &HashSet<String>) -> bool {
 }
 
 /// What the app's thread does next for the values: tell the pages (`status`), send the screens a
-/// new snapshot (`shown`), and when to look again (`wake`).
+/// new snapshot (`shown`), and when to look again (`wake`). `changed`: the values (by their names)
+/// whose fields show something else in the new snapshot.
 #[derive(Debug, Default)]
 pub struct Refresh {
     pub status: bool,
     pub shown: Option<Shown>,
     pub wake: Option<Instant>,
+    pub changed: Vec<String>,
 }
 
 /// The values, what they hold, and the clocks that pace the screens and the saves.
@@ -768,6 +770,14 @@ impl LiveValues {
                     self.wants_pictures = wants_pictures;
                     refresh.status = true;
                     if *self.shown != snapshot {
+                        let keys = self.shown.changes(&snapshot);
+                        refresh.changed = self
+                            .entries
+                            .iter()
+                            .map(|entry| &entry.definition.name)
+                            .filter(|name| keys.contains(&name_key(name)))
+                            .cloned()
+                            .collect();
                         self.shown = Arc::new(snapshot);
                         refresh.shown = Some(self.shown.clone());
                     }

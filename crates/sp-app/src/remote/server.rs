@@ -2607,23 +2607,34 @@ pub fn reply_message(id: &serde_json::Value, reply: &Reply) -> String {
     )
 }
 
-fn snapshot_message(hub: &Hub, caller: &Caller, room: &str) -> String {
+/// The whole state as the page asked for it (`wanted`: the parts it subscribed to, all with
+/// none), with `seq`: the last event before it.
+fn snapshot_message(hub: &Hub, caller: &Caller, room: &str, wanted: Option<&[String]>, seq: u64) -> String {
     // `room`: the room's name as its TV shows it, for a room phone's page to say whose screens
     // it runs.
     let you =
         serde_json::json!({"client": caller.client, "device": caller.name, "role": caller.role.word(), "room": room});
     format!(
-        "{{\"type\":\"snapshot\",\"epoch\":{},\"version\":{},\"now\":{},\"you\":{},\"parts\":{}}}",
+        "{{\"type\":\"snapshot\",\"api\":{},\"epoch\":{},\"version\":{},\"seq\":{seq},\"now\":{},\"you\":{},\"parts\":{}}}",
+        crate::showstate::API,
         serde_json::to_string(hub.epoch()).unwrap_or_default(),
         hub.version(),
         now_ms(),
         you,
-        hub::parts_object(&hub.all())
+        hub::parts_object(&only_wanted(hub.all(), wanted))
     )
 }
 
 fn change_message(version: u64, parts: &[(String, Arc<str>)]) -> String {
     format!("{{\"type\":\"change\",\"version\":{version},\"now\":{},\"parts\":{}}}", now_ms(), hub::parts_object(parts))
+}
+
+/// The parts a page subscribed to, of these (all of them when it didn't say).
+fn only_wanted(parts: Vec<(String, Arc<str>)>, wanted: Option<&[String]>) -> Vec<(String, Arc<str>)> {
+    match wanted {
+        None => parts,
+        Some(wanted) => parts.into_iter().filter(|(name, _)| wanted.iter().any(|want| want == name)).collect(),
+    }
 }
 
 fn error_message(text: &str) -> String {
@@ -2660,6 +2671,13 @@ impl ExpectLimit {
 struct PageState {
     epoch: String,
     version: Option<u64>,
+    /// The parts it subscribed to (`None`: all of them) and the events (none until it asks).
+    parts: Option<Vec<String>>,
+    events: crate::showstate::Patterns,
+    /// The last event it has been sent, or that came before its snapshot.
+    seq: u64,
+    /// Events after `seq` are to be sent now (it resumed, or subscribed).
+    events_due: bool,
     bucket: Bucket,
     expects: ExpectLimit,
     waiting: Arc<Semaphore>,
@@ -2684,9 +2702,14 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
     let mut frames = shared.preview_frame.subscribe();
     let mut closing = shared.closing.subscribe();
     let (replies_tx, mut replies) = mpsc::channel::<String>(32);
+    let mut seqs = shared.engine.seqs();
     let mut state = PageState {
         epoch: String::new(),
         version: None,
+        parts: None,
+        events: crate::showstate::Patterns::default(),
+        seq: shared.engine.seq(),
+        events_due: false,
         bucket: Bucket::new(COMMANDS_A_SECOND, COMMANDS_A_SECOND * 2.0),
         expects: ExpectLimit::default(),
         waiting: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
@@ -2734,6 +2757,9 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                         if !watched && registered.watching {
                             frames.mark_changed();
                         }
+                        if std::mem::take(&mut state.events_due) {
+                            seqs.mark_changed();
+                        }
                     }
                     Message::Binary(_) => {
                         // Counted as any message is; past the limit, not even answered.
@@ -2761,13 +2787,17 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     break;
                 }
                 let room = shared.room_name();
+                let seq = shared.engine.seq();
                 let out = {
                     let hub = shared.engine.hub();
                     let had = state.version.unwrap_or(0);
-                    let out = match hub.since(&state.epoch, had) {
+                    let out = match hub.since(&state.epoch, had).map(|parts| only_wanted(parts, state.parts.as_deref())) {
                         Some(parts) if parts.is_empty() => None,
                         Some(parts) => Some(change_message(hub.version(), &parts)),
-                        None => Some(snapshot_message(&hub, &caller, &room)),
+                        None => {
+                            state.seq = seq;
+                            Some(snapshot_message(&hub, &caller, &room, state.parts.as_deref(), seq))
+                        }
                     };
                     state.version = Some(hub.version());
                     state.epoch = hub.epoch().to_owned();
@@ -2776,6 +2806,43 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                 if let Some(out) = out
                     && !say(&mut socket, Message::text(out)).await
                 {
+                    break;
+                }
+            }
+            changed = seqs.changed(), if state.version.is_some() => {
+                if changed.is_err() {
+                    break;
+                }
+                // Events it hasn't asked for move it on all the same.
+                if state.events.is_empty() {
+                    state.seq = shared.engine.seq();
+                    continue;
+                }
+                let out = match shared.engine.events_since(state.seq) {
+                    Some(events) => {
+                        state.seq = events.last().map_or(state.seq, |event| event.seq);
+                        events.into_iter().filter(|event| state.events.matches(&event.name)).map(|event| event.json.to_string()).collect()
+                    }
+                    // More came than are kept since it was last sent one: it starts again from
+                    // a snapshot.
+                    None => {
+                        let room = shared.room_name();
+                        let seq = shared.engine.seq();
+                        let hub = shared.engine.hub();
+                        state.seq = seq;
+                        state.version = Some(hub.version());
+                        state.epoch = hub.epoch().to_owned();
+                        vec![snapshot_message(&hub, &caller, &room, state.parts.as_deref(), seq)]
+                    }
+                };
+                let mut gone = false;
+                for out in out {
+                    if !say(&mut socket, Message::text(out)).await {
+                        gone = true;
+                        break;
+                    }
+                }
+                if gone {
                     break;
                 }
             }
@@ -2811,6 +2878,28 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         }
     }
     let _ = started;
+}
+
+/// Takes the parts and events a page asks for (in its hello or a subscribe), leaving what it
+/// doesn't name as it was; what to answer when it can't be read.
+fn take_subscription(shared: &Shared, state: &mut PageState, message: &serde_json::Value) -> Option<String> {
+    let parts = message.get("parts").map(crate::showstate::read_parts);
+    let events = message.get("events").map(crate::showstate::Patterns::read);
+    if matches!(parts, Some(None)) || matches!(events, Some(None)) {
+        return Some(error_message(shared.said(|| {
+            t(
+                "remote.error.subscribe",
+                "Parts are a list of up to 32 part names, and events a list of up to 32 event names or families such as slide.*.",
+            )
+        })));
+    }
+    if let Some(Some(parts)) = parts {
+        state.parts = Some(parts);
+    }
+    if let Some(Some(events)) = events {
+        state.events = events;
+    }
+    None
 }
 
 fn parse_expect(value: &serde_json::Value) -> Option<Expect> {
@@ -2866,19 +2955,41 @@ async fn take_message(
             if let Some(on) = message.get("preview").and_then(serde_json::Value::as_bool) {
                 registered.watch(on);
             }
+            // What it wants may come with its hello, so a resume can send the events it missed.
+            if let Some(refused) = take_subscription(shared, state, &message) {
+                return Some(refused);
+            }
             // The app publishes the state as it is now, so the first snapshot is fresh; a hello
             // after that is answered from what was published (it is never more than a moment old).
             if state.version.is_none() {
                 let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
             }
-            let resume = message
-                .get("resume")
-                .and_then(|resume| Some((resume.get("epoch")?.as_str()?.to_owned(), resume.get("version")?.as_u64()?)));
+            let resume = message.get("resume").and_then(|resume| {
+                let seq = resume.get("seq").and_then(serde_json::Value::as_u64);
+                Some((resume.get("epoch")?.as_str()?.to_owned(), resume.get("version")?.as_u64()?, seq))
+            });
             let room = shared.room_name();
+            let seq = shared.engine.seq();
             let hub = shared.engine.hub();
-            let out = match resume.and_then(|(epoch, version)| hub.since(&epoch, version)) {
-                Some(parts) => change_message(hub.version(), &parts),
-                None => snapshot_message(&hub, caller, &room),
+            // Its parts since the version it had; and the events since the seq it had, when it
+            // says one, if they are all still kept (else it starts again from a snapshot).
+            let since = resume.and_then(|(epoch, version, had)| {
+                let parts = hub.since(&epoch, version)?;
+                match had {
+                    Some(had) => shared.engine.events_since(had).map(|_| (parts, had)),
+                    None => Some((parts, seq)),
+                }
+            });
+            let out = match since {
+                Some((parts, had)) => {
+                    state.seq = had;
+                    state.events_due = had < seq;
+                    change_message(hub.version(), &only_wanted(parts, state.parts.as_deref()))
+                }
+                None => {
+                    state.seq = seq;
+                    snapshot_message(&hub, caller, &room, state.parts.as_deref(), seq)
+                }
             };
             state.version = Some(hub.version());
             state.epoch = hub.epoch().to_owned();
@@ -2887,6 +2998,21 @@ async fn take_message(
         Some("preview") => {
             registered.watch(message.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false));
             None
+        }
+        Some("subscribe") => {
+            if let Some(refused) = take_subscription(shared, state, &message) {
+                return Some(refused);
+            }
+            // After its hello, it is sent the state again as it now asks for it, and the events
+            // from now on.
+            state.version?;
+            let room = shared.room_name();
+            let seq = shared.engine.seq();
+            let hub = shared.engine.hub();
+            state.seq = seq;
+            state.version = Some(hub.version());
+            state.epoch = hub.epoch().to_owned();
+            Some(snapshot_message(&hub, caller, &room, state.parts.as_deref(), seq))
         }
         Some("command") => {
             let id = message.get("id").cloned().unwrap_or(serde_json::Value::Null);

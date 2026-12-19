@@ -799,6 +799,13 @@ impl crate::App {
     /// Tells the screens what the layer shows, and the window what plays there.
     fn send_announcement(&mut self, what: Announce, shown: &Announcement, title: String) {
         if let Some(running) = self.running.as_mut() {
+            // Said as a step: the clock's, once the same announcement goes on by itself.
+            let data = serde_json::json!({"title": title});
+            if running.home_state.announcement_live.as_ref().is_some_and(|(was, _)| *was == what) {
+                crate::showstate::emit_by("announcements.step", data, &crate::showstate::Who::Clock);
+            } else {
+                crate::showstate::emit("announcements.step", data);
+            }
             if let Some(output) = &running.output {
                 output.send(OutputMsg::Announcement(Some(shown.clone())));
             }

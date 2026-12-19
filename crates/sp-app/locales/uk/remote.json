@@ -102,6 +102,7 @@
   "remote.error.signed_out": "Вхід для цього пристрою скасовано.",
   "remote.error.no_id": "Команді потрібен id: число або коротке слово.",
   "remote.error.unknown": "Невідоме повідомлення: надсилайте hello, command або preview.",
+  "remote.error.subscribe": "Частини — це список до 32 назв частин, а події — список до 32 назв подій або сімейств, наприклад slide.*.",
   "remote.refused.too_many": "Забагато команд одразу; повільніше.",
   "remote.refused.args": "args команди — це список слів.",
   "remote.refused.expect": "В expect команди вкажіть версію й список із щонайбільше 16 назв частин, до 32 байтів кожна.",

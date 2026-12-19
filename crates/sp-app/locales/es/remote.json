@@ -102,6 +102,7 @@
   "remote.error.signed_out": "Se ha cerrado la sesión de este dispositivo.",
   "remote.error.no_id": "Un comando necesita un id: un número o una palabra corta.",
   "remote.error.unknown": "Mensaje desconocido: envía hello, command o preview.",
+  "remote.error.subscribe": "Las partes son una lista de hasta 32 nombres de partes, y los eventos una lista de hasta 32 nombres de eventos o familias como slide.*.",
   "remote.refused.too_many": "Demasiados comandos a la vez; ve más despacio.",
   "remote.refused.args": "Los args de un comando son una lista de palabras.",
   "remote.refused.expect": "El expect de un comando necesita una versión y una lista de hasta 16 nombres de partes de 32 bytes como máximo cada uno.",

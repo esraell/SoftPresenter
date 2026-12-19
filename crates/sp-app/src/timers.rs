@@ -66,9 +66,11 @@ impl Timer {
         self.run.banked + self.run.started.map_or(Duration::ZERO, |started| now.saturating_duration_since(started))
     }
 
+    /// Starts it (said to readers as `timer.started`, whoever started it).
     pub fn start(&mut self, now: Instant) {
         if self.run.started.is_none() {
             self.run.started = Some(now);
+            self.say("timer.started");
         }
     }
 
@@ -77,13 +79,22 @@ impl Timer {
             self.run.banked = self.counted(now);
             self.run.started = None;
             self.hold_wall_time(seconds_into_day);
+            self.say("timer.stopped");
         }
     }
 
-    /// Back to the start, stopped.
+    /// Back to the start, stopped (said as `timer.reset` when it had counted anything).
     pub fn reset(&mut self, seconds_into_day: u32) {
+        let counted = self.running() || !self.run.banked.is_zero();
         self.run = Run::default();
         self.hold_wall_time(seconds_into_day);
+        if counted {
+            self.say("timer.reset");
+        }
+    }
+
+    fn say(&self, event: &str) {
+        crate::showstate::emit(event, serde_json::json!({"id": self.id.to_string(), "name": self.name}));
     }
 
     fn hold_wall_time(&mut self, seconds_into_day: u32) {

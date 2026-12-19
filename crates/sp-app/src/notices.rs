@@ -569,6 +569,7 @@ impl Notices {
         // A warning counts with trouble there, as it did when it was said as trouble.
         crate::reports::stats::notice(matches!(kind, Kind::Trouble | Kind::Warning));
         self.next += 1;
+        crate::showstate::emit("notice.added", serde_json::json!({"id": self.next, "kind": kind, "text": text}));
         self.list.insert(
             0,
             Notice { id: self.next, kind, text, time, seen: false, actions, names: Vec::new(), about, secure: false },

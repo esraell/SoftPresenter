@@ -2663,7 +2663,7 @@ impl crate::App {
     /// one of them: the one it was put on screen from, else the open one, else the first
     /// ([`crate::home::HomeState::item_on_screen`]). Nothing when no item was opened or put on
     /// screen (a song put on screen from the library).
-    fn live_item(&self) -> Option<(String, usize)> {
+    pub(crate) fn live_item(&self) -> Option<(String, usize)> {
         use crate::service::Item;
         let live = self.show.live()?.presentation;
         let state = &self.running.as_ref()?.home_state;

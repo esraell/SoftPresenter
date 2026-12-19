@@ -711,6 +711,13 @@ impl crate::App {
     /// [`Cadence::next`]). Draws a few slides pages asked for, too, after the state: a slide can
     /// take a while to draw, and what happened shouldn't wait for it.
     pub(crate) fn tick_remote_state(&mut self, force: bool) -> Option<Instant> {
+        // The timers' moments (`timer.zero`, `timer.overrun`) are said as they come; the loop is
+        // woken for the next only while something reads them.
+        let timers_at = self.running.as_ref().and_then(|running| {
+            let now = Instant::now();
+            self.timer_watch.look(&running.home_state.timers, now, crate::timers::seconds_into_day())
+        });
+        let timers_at = timers_at.filter(|_| self.show_state.subscribers() > 0);
         let state_at = self.publish_state(if force { Pass::Connected } else { Pass::Loop });
         // Slides waiting to be drawn: a few each time round, so the window never waits long.
         for _ in 0..super::DRAW_AT_ONCE {
@@ -726,7 +733,7 @@ impl crate::App {
             }
         }
         let thumbs_at = (!self.remote.thumbs_waiting.is_empty()).then(|| Instant::now() + Duration::from_millis(5));
-        [state_at, thumbs_at].into_iter().flatten().min()
+        [state_at, thumbs_at, timers_at].into_iter().flatten().min()
     }
 
     /// Right after a command that may have changed something (from `sp`, a page, an AI
