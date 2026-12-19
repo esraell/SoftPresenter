@@ -1784,6 +1784,8 @@ Layers and controls
                                program, unmute these channels and mute those
   mixer follow INPUT off | mixer follow clear    take a camera's row away | all of them
   mixer name STRIP [NAME]      a strip's name, as buttons and pages show it
+  mixer link | mixer link STRIP [off]    the stereo-linked pairs, set to match the desk
+                               (it can't be asked): mixer link 7 for ch7+8, out1 for out1+2
   atem | atem status           the video switcher (a Blackmagic ATEM): what is on program and
                                preview, its keyers, and whether it streams and records
   atem connect ADDRESS         connect to it, now and at each start; it is only read unless a
@@ -1793,6 +1795,17 @@ Layers and controls
   atem check                   whether its video standard and keyer suit our fill and key
   atem allow SWITCH…|all | atem forbid SWITCH…|all     which kinds of action may be sent
   atem keyer [N] fill INPUT key INPUT [straight]        where our fill and key go
+  atem cut | atem auto [me N]  preview to program, at once | with the transition; each
+                               action is sent only while its kind is allowed
+  atem program|preview INPUT [me N]    an input on program | on preview, by number or name
+  atem dsk [N] on|off|auto     a downstream keyer on or off air | with its transition
+  atem dsk [N] tie on|off      whether the keyer goes with the next transition
+  atem dsk [N] fill|key INPUT  where the keyer's fill | key comes from
+  atem dsk [N] premultiplied on|off    whether the keyer's key is premultiplied
+  atem usk [N] on|off [me N]   an upstream keyer on or off air
+  atem macro run NAME|NUMBER | atem macro stop    run one of its macros | stop it
+  atem label INPUT NAME [short ABCD]    an input's name on the switcher, and its short one
+  atem stream start|stop | atem record start|stop    start or stop streaming | recording
   deck | deck list             the Stream Decks plugged into this computer (those left alone
                                too), and every page's keys with what each does
   deck page next|previous|NUMBER|NAME    turn the decks' page

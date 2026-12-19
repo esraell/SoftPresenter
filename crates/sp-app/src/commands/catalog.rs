@@ -457,6 +457,12 @@ const CAMERA: Param = Param::Number { key: "input", min: 1.0, max: f64::MAX, uni
 /// Kinds of action (`cut`, `auto`, `program`, `preview`, `dsk-on-air`, `usk`, `macro`, `stream`,
 /// `record`, …), or `all`.
 const ATEM_SWITCHES: Param = Param::Words { key: "switches", most: usize::MAX };
+/// A mix effect other than the first, after the word `me`.
+const ATEM_ME: Param = Param::Optional(&Param::Number { key: "me", min: 1.0, max: f64::MAX, unit: Unit::Place });
+/// A switcher's input, by its number or its name.
+const ATEM_INPUT: Param = Param::Words { key: "input", most: usize::MAX };
+/// One of a switcher's keyers, the first unless said.
+const ATEM_KEYER: Param = Param::Optional(&Param::Number { key: "keyer", min: 1.0, max: f64::MAX, unit: Unit::Place });
 const DECK_PAGE: Param = Param::Number { key: "page", min: 1.0, max: f64::MAX, unit: Unit::Place };
 const DECK_KEY: Param = Param::Number { key: "key", min: 1.0, max: f64::MAX, unit: Unit::Place };
 
@@ -1481,6 +1487,17 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("A strip's name, as buttons and pages show it; none without one.")
         .ex(&["mixer name 1 Pastor", "mixer name 1"]),
+    // Which inputs (or outputs) are a stereo pair, set to match the desk, which can't be asked.
+    row("mixer.link", Settings, &["mixer", "link"], Read, Admin)
+        .since(UNRELEASED)
+        .says("The stereo-linked pairs, as set to match the desk.")
+        .ex(&["mixer link"]),
+    row("mixer.link-set", Settings, &["mixer", "link"], Configure, Admin)
+        .params(&[STRIP, Param::Optional(&Param::Flag { word: "off" })])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Link a strip and the next as a stereo pair, or unlink them, to match the desk.")
+        .ex(&["mixer link 7", "mixer link out1", "mixer link 7 off"]),
     // The video switcher: connected, and told what it may be sent, at the computer; pages are
     // sent what it is doing in their `atem` part (`CLOSED`).
     row("atem", Settings, &["atem"], Read, Admin)
@@ -1537,6 +1554,96 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Which of the switcher's inputs take SoftPresenter's fill and key.")
         .ex(&["atem keyer fill 7 key 8", "atem keyer 2 fill 7 key 8 straight"]),
+    // The switcher's own actions, each sent only while its kind is allowed (`atem allow`). What
+    // goes on air is a show move; an input's name and where a keyer's pictures come from are
+    // kept by the switcher.
+    row("atem.cut", Settings, &["atem", "cut"], Live, Admin)
+        .params(&[ATEM_ME])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Take preview to program at once.")
+        .ex(&["atem cut", "atem cut me 2"]),
+    row("atem.auto", Settings, &["atem", "auto"], Live, Admin)
+        .params(&[ATEM_ME])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Take preview to program with the switcher's transition.")
+        .ex(&["atem auto"]),
+    row("atem.program", Settings, &["atem", "program"], Live, Admin)
+        .params(&[ATEM_INPUT, ATEM_ME])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Put an input on program, by its number or name.")
+        .ex(&["atem program 2", "atem program 2 me 2"]),
+    row("atem.preview", Settings, &["atem", "preview"], Live, Admin)
+        .params(&[ATEM_INPUT, ATEM_ME])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Put an input on preview, by its number or name.")
+        .ex(&["atem preview 3"]),
+    row("atem.dsk", Settings, &["atem", "dsk"], Live, Admin)
+        .params(&[ATEM_KEYER, Param::Choice { key: "on", values: &["on", "off", "auto"] }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A downstream keyer on or off air at once, or with its transition.")
+        .ex(&["atem dsk on", "atem dsk 2 off", "atem dsk auto"]),
+    row("atem.dsk-tie", Settings, &["atem", "dsk"], Live, Admin)
+        .params(&[ATEM_KEYER, Param::Flag { word: "tie" }, ON_OFF])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Whether a downstream keyer goes on and off with the next transition.")
+        .ex(&["atem dsk tie on", "atem dsk 2 tie off"]),
+    row("atem.dsk-sources", Settings, &["atem", "dsk"], Configure, Admin)
+        .params(&[ATEM_KEYER, Param::Choice { key: "which", values: &["fill", "key"] }, ATEM_INPUT])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Where a downstream keyer's fill or key comes from.")
+        .ex(&["atem dsk fill 7", "atem dsk 2 key 8"]),
+    row("atem.dsk-premultiplied", Settings, &["atem", "dsk"], Configure, Admin)
+        .params(&[ATEM_KEYER, Param::Flag { word: "premultiplied" }, ON_OFF])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Whether a downstream keyer's key is premultiplied.")
+        .ex(&["atem dsk premultiplied on"]),
+    row("atem.usk", Settings, &["atem", "usk"], Live, Admin)
+        .params(&[ATEM_KEYER, ON_OFF, ATEM_ME])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("An upstream keyer on or off air.")
+        .ex(&["atem usk on", "atem usk 2 off me 2"]),
+    row("atem.macro-run", Settings, &["atem", "macro", "run"], Live, Admin)
+        .params(&[Param::Words { key: "macro", most: usize::MAX }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Run one of the switcher's macros, by its name or number.")
+        .ex(&["atem macro run 3", "atem macro run Intro"]),
+    row("atem.macro-stop", Settings, &["atem", "macro", "stop"], Live, Admin)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Stop the switcher's macro that is running.")
+        .ex(&["atem macro stop"]),
+    row("atem.label", Settings, &["atem", "label"], Configure, Admin)
+        .params(&[
+            Param::Words { key: "input", most: 1 },
+            Param::Words { key: "name", most: usize::MAX },
+            Param::Optional(&Param::Words { key: "short", most: 1 }),
+        ])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("An input's name on the switcher, and its short name.")
+        .ex(&["atem label 1 Pulpit", "atem label 1 Pulpit short PULP"]),
+    row("atem.stream", Settings, &["atem", "stream"], Live, Admin)
+        .params(&[Param::Choice { key: "do", values: &["start", "stop"] }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Start or stop the switcher's stream.")
+        .ex(&["atem stream start", "atem stream stop"]),
+    row("atem.record", Settings, &["atem", "record"], Live, Admin)
+        .params(&[Param::Choice { key: "do", values: &["start", "stop"] }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Start or stop the switcher's recording.")
+        .ex(&["atem record start", "atem record stop"]),
     // A Stream Deck plugged into this computer. Its keys as they stand and its page are open to
     // a device paired to run the show; setting a key needs editing allowed; a key's picture is a
     // file on the computer; which decks are used is chosen at the computer. Room phones get

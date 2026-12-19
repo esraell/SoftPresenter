@@ -221,6 +221,7 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
             "automation",
             "follow",
             "name",
+            "link",
         ],
     ),
     ("value", &["add", "edit", "remove"]),

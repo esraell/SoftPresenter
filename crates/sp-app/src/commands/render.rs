@@ -540,6 +540,15 @@ pub const SECTIONS: &[Section] = &[
             .at(49),
             line("mixer name STRIP [NAME]", &["mixer.name"], &["a strip's name, as buttons and pages show it"]),
             line(
+                "mixer link | mixer link STRIP [off]",
+                &["mixer.link", "mixer.link-set"],
+                &[
+                    "the stereo-linked pairs, set to match the desk",
+                    "(it can't be asked): mixer link 7 for ch7+8, out1 for out1+2",
+                ],
+            )
+            .at(41),
+            line(
                 "atem | atem status",
                 &["atem"],
                 &[
@@ -563,6 +572,52 @@ pub const SECTIONS: &[Section] = &[
             .at(55),
             line("atem keyer [N] fill INPUT key INPUT [straight]", &["atem.keyer"], &["where our fill and key go"])
                 .at(56),
+            line(
+                "atem cut | atem auto [me N]",
+                &["atem.cut", "atem.auto"],
+                &[
+                    "preview to program, at once | with the transition; each",
+                    "action is sent only while its kind is allowed",
+                ],
+            ),
+            line(
+                "atem program|preview INPUT [me N]",
+                &["atem.program", "atem.preview"],
+                &["an input on program | on preview, by number or name"],
+            )
+            .at(39),
+            line(
+                "atem dsk [N] on|off|auto",
+                &["atem.dsk"],
+                &["a downstream keyer on or off air | with its transition"],
+            ),
+            line("atem dsk [N] tie on|off", &["atem.dsk-tie"], &["whether the keyer goes with the next transition"]),
+            line("atem dsk [N] fill|key INPUT", &["atem.dsk-sources"], &["where the keyer's fill | key comes from"]),
+            line(
+                "atem dsk [N] premultiplied on|off",
+                &["atem.dsk-premultiplied"],
+                &["whether the keyer's key is premultiplied"],
+            )
+            .at(39),
+            line("atem usk [N] on|off [me N]", &["atem.usk"], &["an upstream keyer on or off air"]),
+            line(
+                "atem macro run NAME|NUMBER | atem macro stop",
+                &["atem.macro-run", "atem.macro-stop"],
+                &["run one of its macros | stop it"],
+            )
+            .at(50),
+            line(
+                "atem label INPUT NAME [short ABCD]",
+                &["atem.label"],
+                &["an input's name on the switcher, and its short one"],
+            )
+            .at(40),
+            line(
+                "atem stream start|stop | atem record start|stop",
+                &["atem.stream", "atem.record"],
+                &["start or stop streaming | recording"],
+            )
+            .at(53),
             line(
                 "deck | deck list",
                 &["deck"],
@@ -1517,9 +1572,10 @@ mod tests {
                 }
             }
         }
-        // 213 command lines at dev.39 and 46 the studio work added, less the one that gives the
-        // general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 258, "the help's command lines");
+        // 213 command lines at dev.39, 46 the studio work added and 11 for the switcher's actions
+        // and `mixer link`, less the one that gives the general names (`presentation …`), which
+        // names words, not a shape of its own.
+        assert_eq!(commands, 269, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

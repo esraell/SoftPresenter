@@ -1673,6 +1673,22 @@ for a test on a real desk.
 | `atem disconnect` | Disconnects and forgets the address |
 | `atem check` | Whether its video standard and its keyer suit SoftPresenter's fill and key |
 | `atem allow SWITCH…\|all`, `atem forbid SWITCH…\|all` | Which kinds of action may be sent to it. None, as it comes |
+| `atem keyer [N] fill INPUT key INPUT [straight]` | Which of its inputs take SoftPresenter's fill and key, and which keyer (`atem check` reads it back) |
+| `atem cut`, `atem auto` | Preview to program, at once or with the switcher's transition (switches `cut`, `auto`) |
+| `atem program INPUT`, `atem preview INPUT` | An input on program or preview, by its number or its name (`program`, `preview`) |
+| `atem dsk [N] on\|off\|auto` | A downstream keyer on or off air at once, or with its transition (`dsk-on-air`, `dsk-auto`) |
+| `atem dsk [N] tie on\|off` | Whether the keyer goes on and off with the next transition (`dsk-tie`) |
+| `atem dsk [N] fill\|key INPUT`, `atem dsk [N] premultiplied on\|off` | Where its fill or key comes from; whether its key is premultiplied (`dsk-sources`, `dsk-premultiplied`) |
+| `atem usk [N] on\|off` | An upstream keyer on or off air (`usk`) |
+| `atem macro run NAME\|NUMBER`, `atem macro stop` | Runs one of its macros, or stops the one running (`macro`) |
+| `atem label INPUT NAME [short ABCD]` | An input's name on the switcher, and its four-letter short name (`label`) |
+| `atem stream start\|stop`, `atem record start\|stop` | Starts or stops its stream or its recording (`stream`, `record`) |
+
+An action is sent only while its switch (in brackets) is allowed with `atem allow`, and is
+refused with the reason when the switcher isn't connected or hasn't the input, keyer or macro
+named. `cut`, `auto`, `program`, `preview` and `usk` may end with `me N` for a mix effect other
+than the first; a keyer's `N` is the first unless given. The reply says what was sent
+(`Sent to the ATEM: …`), without waiting for the switcher.
 
 The follow rule, for two cameras and three mics:
 
