@@ -518,3 +518,29 @@ fn a_test_in_the_background_answers_on_its_own_thread() {
     assert!(!reply.ok && reply.data["error"] == "unreached", "{reply:?}");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// A source in the settings file that couldn't be added is left out when the sources start, the
+/// file is kept beside itself, and the sources that run are saved in its place.
+#[test]
+fn a_source_left_out_of_the_file_is_kept_aside_and_the_rest_saved() {
+    let folder = temp_folder("left-out");
+    let path = super::config::path_in(&folder);
+    std::fs::write(
+        &path,
+        br#"{"sources": [
+            {"name": "good", "kind": "fetch", "url": "https://example.org/", "paused": true},
+            {"name": "half", "kind": "file", "url": "relative/score.json"}
+        ]}"#,
+    )
+    .expect("written");
+    let (sink, _seen) = recorder();
+    let sources = super::Sources::start(folder.clone(), sink);
+    assert_eq!(sources.list().len(), 1);
+    sources.wait_saved();
+    let saved = std::fs::read_to_string(&path).expect("saved");
+    assert!(saved.contains("\"good\"") && !saved.contains("half"), "{saved}");
+    let kept = std::fs::read_to_string(folder.join("sources (could not be read).json")).expect("kept");
+    assert!(kept.contains("\"half\""), "{kept}");
+    drop(sources);
+    let _ = std::fs::remove_dir_all(&folder);
+}

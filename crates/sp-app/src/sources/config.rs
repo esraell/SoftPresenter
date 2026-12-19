@@ -369,36 +369,63 @@ pub fn path_in(folder: &Path) -> PathBuf {
     folder.join(FILE_NAME)
 }
 
+/// What [`load`] found.
+#[derive(Debug, Default, PartialEq)]
+pub struct Loaded {
+    /// The sources that can be run.
+    pub sources: Vec<SourceConfig>,
+    /// Some in the file were left out: the file was kept beside itself, and `sources` are to be
+    /// saved in its place.
+    pub left_out: bool,
+}
+
 /// The sources saved in `folder`. None saved is none. A file that can't be read is kept beside
 /// itself (`sources (could not be read).json`) and the app starts with none, so what was in it
-/// is never saved over; one that names a source more than once, or more than [`MOST_SOURCES`],
-/// keeps the first of each name, up to that many.
-pub fn load(folder: &Path) -> Vec<SourceConfig> {
+/// is never saved over. Each source is checked as one added is ([`SourceConfig::check`]): one
+/// that can't be used (a header with a line break in it, a file given by half its path, a value's
+/// name that isn't one), a second of one name, or one past [`MOST_SOURCES`] is left out, and the
+/// file is kept beside itself the same way, so it is never saved over either. The log says only
+/// how many: a name in the file may be an address typed in the wrong place.
+pub fn load(folder: &Path) -> Loaded {
     let path = path_in(folder);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
         Err(e) => {
             crate::applog::event("sources", &format!("{FILE_NAME} couldn't be read: {}", e.kind()));
-            return Vec::new();
+            return Loaded::default();
         }
     };
     keep_private(&path);
     match serde_json::from_slice::<Saved>(&bytes) {
         Ok(saved) => {
-            let mut kept: Vec<SourceConfig> = Vec::new();
+            let listed = saved.sources.len();
+            let mut sources: Vec<SourceConfig> = Vec::new();
             for source in saved.sources {
-                if kept.len() < MOST_SOURCES && !kept.iter().any(|other| other.name.eq_ignore_ascii_case(&source.name))
+                if sources.len() < MOST_SOURCES
+                    && source.check().is_ok()
+                    && !sources.iter().any(|other| other.name.eq_ignore_ascii_case(&source.name))
                 {
-                    kept.push(source);
+                    sources.push(source);
                 }
             }
-            kept
+            let left_out = sources.len() < listed;
+            if left_out {
+                let why = format!(
+                    "{FILE_NAME} has {} of its {listed} sources that can't be used, or one too many; they were left out.",
+                    listed - sources.len()
+                );
+                if crate::whole_file::set_aside(&path, Some(&bytes), &why).is_err() {
+                    // Not kept: the file stays as it is until the next change saves over it.
+                    return Loaded { sources, left_out: false };
+                }
+            }
+            Loaded { sources, left_out }
         }
         Err(e) => {
             let why = format!("{FILE_NAME} couldn't be read as settings (line {}, column {}).", e.line(), e.column());
             let _ = crate::whole_file::set_aside(&path, Some(&bytes), &why);
-            Vec::new()
+            Loaded::default()
         }
     }
 }
@@ -544,12 +571,12 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("sp-sources-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
-        assert!(load(&folder).is_empty(), "nothing saved is none");
+        assert_eq!(load(&folder), Loaded::default(), "nothing saved is none");
         let mut source = fetch("https://example.org/");
         source.headers.push(Header::parse("Authorization: Bearer abc", false).expect("a header"));
         write(&folder, &to_bytes(std::slice::from_ref(&source))).expect("written");
         write(&folder, &to_bytes(std::slice::from_ref(&source))).expect("written again");
-        assert_eq!(load(&folder), vec![source]);
+        assert_eq!(load(&folder), Loaded { sources: vec![source], left_out: false });
         let names: Vec<String> = std::fs::read_dir(&folder)
             .expect("the folder")
             .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
@@ -575,9 +602,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         std::fs::write(path_in(&folder), b"{ not json").expect("written");
-        assert!(load(&folder).is_empty());
+        assert_eq!(load(&folder), Loaded::default());
         assert!(!path_in(&folder).exists(), "moved aside");
         assert_eq!(std::fs::read_dir(&folder).expect("the folder").count(), 1, "kept beside it");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A settings file written by hand (or copied in) is checked as a source added is: a header
+    /// that would start one of its own, a file given by half its path, a second of one name are
+    /// left out, and the file is kept beside itself as it was.
+    #[test]
+    fn a_source_in_the_file_that_couldnt_be_added_is_left_out_and_kept_aside() {
+        let folder = std::env::temp_dir().join(format!("sp-sources-unchecked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let text = r#"{"version": 1, "sources": [
+            {"name": "good", "kind": "fetch", "url": "https://example.org/total.json"},
+            {"name": "smuggled", "kind": "fetch", "url": "https://example.org/",
+             "headers": [{"name": "X-Event", "value": "fund\r\nHost: elsewhere.example"}]},
+            {"name": "half", "kind": "file", "url": "relative/score.json"},
+            {"name": "GOOD", "kind": "fetch", "url": "https://example.org/other.json"}
+        ]}"#;
+        std::fs::write(path_in(&folder), text).expect("written");
+        let loaded = load(&folder);
+        assert_eq!(loaded.sources, vec![SourceConfig::new("good", Kind::Fetch, "https://example.org/total.json")]);
+        assert!(loaded.left_out);
+        let kept = folder.join("sources (could not be read).json");
+        assert_eq!(std::fs::read_to_string(&kept).expect("kept beside it"), text, "kept as it was");
+        assert!(!path_in(&folder).exists(), "what runs is saved in its place by the engine");
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

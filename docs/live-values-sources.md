@@ -135,7 +135,11 @@ A paused source keeps its values and fetches nothing until resumed.
 - At most **32** sources.
 - Sources are kept in the data folder as `sources.json`, which only its user may read (mode 600
   on a Mac and on Linux), written whole so a power cut never leaves half of it. One that can't
-  be read is kept beside itself and the app starts with none.
+  be read is kept beside itself and the app starts with none. Each source in it is checked as
+  one added is: one that couldn't be added (a header with a line break in it, a file given by
+  half its path), a second of one name, or one past 32 is left out, the file is kept beside
+  itself as it was, and the sources that run are saved in its place. A copy kept beside it is
+  for its user alone, too.
 - **Secrets are never shown:** headers named like a key (`Authorization`, `X-Api-Key`, anything
   with `token`, `key`, `secret`, `auth`, `pass`, `signature`, `session` or `cookie` in its name),
   headers added with `--secret-header`, the subscribe message, and anything in an address that

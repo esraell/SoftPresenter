@@ -38,7 +38,7 @@ impl Sources {
         clock: Arc<dyn Clock>,
         limits: Limits,
     ) -> Sources {
-        let configs = config::load(&folder);
+        let loaded = config::load(&folder);
         let sources = Sources {
             sink: Arc::new(Tracker { out: sink, clock: clock.clone(), states: Mutex::new(HashMap::new()) }),
             clock,
@@ -48,9 +48,13 @@ impl Sources {
         };
         {
             let mut inner = sources.lock();
-            for config in configs {
+            for config in loaded.sources {
                 sources.launch(&mut inner, &config);
                 inner.configs.push(config);
+            }
+            // What was left out is kept beside the file: the sources running take its place.
+            if loaded.left_out {
+                sources.save(&inner);
             }
         }
         sources
