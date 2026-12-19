@@ -5784,8 +5784,19 @@ impl crate::App {
         let typed = rest(args, 1);
         let action = crate::menubar::chosen(&typed)
             .ok_or_else(|| format!("No menu item called \u{201c}{typed}\u{201d}. sp menu lists them."))?;
-        self.menu_action(el, action);
-        Ok(Reply::done(format!("Chose {} from the menu.", crate::menubar::id_of(action))))
+        let id = crate::menubar::id_of(action);
+        if !self.menu_action(el, action) {
+            // Nothing for it to act on: a program is told so, not that it was done.
+            return Ok(Reply::refused(
+                Code::NothingDone,
+                crate::i18n::tf(
+                    "control.menu.nothing_done",
+                    "Chose {id} from the menu, but there was nothing for it to act on: nothing changed.",
+                    &[("id", &id)],
+                ),
+            ));
+        }
+        Ok(Reply::done(format!("Chose {id} from the menu.")))
     }
 
     /// `front`: the operator's window asked to come to the front, restored first if it was

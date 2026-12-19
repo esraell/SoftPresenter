@@ -18,5 +18,6 @@
   "control.undo.items_back": "До списку «{name}» повернуто: {what}.",
   "control.undo.items_out_again": "Зі списку «{name}» знову вилучено: {what}.",
   "control.undo.deleted_back": "Повернуто «{name}» ({kind}).",
-  "control.undo.deleted_again": "Знову видалено «{name}» ({kind})."
+  "control.undo.deleted_again": "Знову видалено «{name}» ({kind}).",
+  "control.menu.nothing_done": "У меню вибрано {id}, але застосувати це не було до чого: нічого не змінилося."
 }

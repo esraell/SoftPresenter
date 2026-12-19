@@ -59,7 +59,6 @@ const SOCKET_PATH_MOST: usize = 100;
 // ---------------------------------------------------------------------------------------------
 // The rules each pinning test names
 
-const MENU_WITH_NO_EDITOR: &str = "§1.21 `sp menu ITEM` with no editor open";
 const STALE_STYLE_KEYS: &str = "§1.21 the help is stale: `slide style keys`";
 const STALE_SETTINGS_HELP: &str = "§1.21 the help is stale: `settings set`";
 const CCLI_LICENCE: &str = "§1.21 CCLI licence";
@@ -472,20 +471,19 @@ fn a_copy_whose_song_changed_outside(run: &Run) -> Copy<'_> {
 // ---------------------------------------------------------------------------------------------
 // Pinning tests: the replies agents meet today
 
-/// `sp menu Bold` with no editor open: the window does nothing, and the command says it chose the
-/// item, ok, with the slide as it was.
+/// `sp menu Bold` with no editor open: the window does nothing, and the command says so, with the
+/// code `nothing_done` (exit 5), the slide as it was.
 #[test]
-fn today_a_menu_item_with_nothing_to_act_on_is_said_to_be_chosen() {
-    let Some(run) = Run::new("today_a_menu_item_with_nothing_to_act_on_is_said_to_be_chosen") else { return };
-    let why = pinned(MENU_WITH_NO_EDITOR);
+fn a_menu_item_with_nothing_to_act_on_answers_nothing_done() {
+    let Some(run) = Run::new("a_menu_item_with_nothing_to_act_on_answers_nothing_done") else { return };
     let copy = run.start();
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
     let before = copy.ok(&["slide", "River", "1"]).data().clone();
     let chosen = copy.sp(&["menu", "Bold"]);
-    assert!(chosen.ok() && chosen.exit == Some(0), "{why}: {chosen:?}");
-    assert_eq!(chosen.text(), "Chose Bold from the menu.", "{why}");
+    assert!(!chosen.ok() && chosen.exit == Some(5), "§4.1: nothing was done: {chosen:?}");
+    assert_eq!(chosen.reply["code"], "nothing_done", "§4.1: {chosen:?}");
     let after = copy.ok(&["slide", "River", "1"]).data().clone();
-    assert_eq!(after, before, "{why}: nothing changed");
+    assert_eq!(after, before, "nothing changed");
     copy.quit();
 }
 

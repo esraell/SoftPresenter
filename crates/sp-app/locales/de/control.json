@@ -18,5 +18,6 @@
   "control.undo.items_back": "Wieder in „{name}“ aufgenommen: {what}.",
   "control.undo.items_out_again": "Wieder aus „{name}“ entfernt: {what}.",
   "control.undo.deleted_back": "„{name}“ ({kind}) wurde wiederhergestellt.",
-  "control.undo.deleted_again": "„{name}“ ({kind}) wurde erneut gelöscht."
+  "control.undo.deleted_again": "„{name}“ ({kind}) wurde erneut gelöscht.",
+  "control.menu.nothing_done": "{id} wurde im Menü gewählt, aber es gab nichts, worauf es wirken konnte: Nichts hat sich geändert."
 }

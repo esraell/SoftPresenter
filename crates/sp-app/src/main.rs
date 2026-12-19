@@ -16083,31 +16083,35 @@ impl App {
         }
     }
 
-    /// Carries out a choice from the menu bar.
-    fn menu_action(&mut self, el: &dyn Host, action: menubar::Action) {
+    /// Carries out a choice from the menu bar. False when it had nothing to act on (an editor's
+    /// item with no editor open), so nothing happened.
+    fn menu_action(&mut self, el: &dyn Host, action: menubar::Action) -> bool {
         use menubar::Action as A;
         reports::stats::feature_of(&action);
         if action == A::Quit {
-            return self.quit(el);
+            self.quit(el);
+            return true;
         }
         if action == A::Import {
-            return self.choose_files_to_import();
+            self.choose_files_to_import();
+            return true;
         }
         if action == A::ImportLibraryFolder {
-            return self.choose_library_folder_to_import();
+            self.choose_library_folder_to_import();
+            return true;
         }
         if action == A::SongReport {
             if let Some(running) = self.running.as_mut() {
                 running.home_state.song_report_sheet = Some(home::SongReportSheet::default());
                 running.home_window.request_redraw();
             }
-            return;
+            return true;
         }
         if action == A::ExportSongs {
             let picked = self.running.as_ref().map(|r| r.home_state.picked_songs.clone()).unwrap_or_default();
             let songs = if picked.is_empty() { vec![self.show.selected()] } else { picked };
             self.export_from_window(&songs, None);
-            return;
+            return true;
         }
         if action == A::CheckForUpdates {
             // Settings › About shows that it is checking, and then the answer.
@@ -16115,14 +16119,15 @@ impl App {
                 running.home_state.open_settings_at(home::Pane::About);
                 running.home_window.request_redraw();
             }
-            return self.check_for_updates(None);
+            self.check_for_updates(None);
+            return true;
         }
         if action == A::ReloadSongs {
             let said = self.reload_all().summary();
             if let Some(running) = self.running.as_mut() {
                 running.home_state.notices.info(said);
             }
-            return;
+            return true;
         }
         // In the Service view and on the Bible page (which has no undo of its own), with nothing
         // being typed, Undo and Redo step through the changes made to songs.
@@ -16131,10 +16136,11 @@ impl App {
             !state.preferences_open && state.edit_kind().is_none() && !r.egui_ctx.text_edit_focused()
         });
         if in_show && matches!(action, A::Undo | A::Redo) {
-            return self.undo_show(action == A::Redo);
+            self.undo_show(action == A::Redo);
+            return true;
         }
         let Some(running) = self.running.as_mut() else {
-            return;
+            return false;
         };
         let state = &mut running.home_state;
         let mut commands = Vec::new();
@@ -16359,6 +16365,39 @@ impl App {
             // Updates opens there).
             A::WhatsNew => crate::whats_new::open_over_about(state),
         }
+        // Whether it had anything to act on: an editor's item with no editor there (or Settings
+        // over it), the picture with nowhere to go, or the live song with none on screen did
+        // nothing. (An item handed to the views as its key press can't tell, and counts as done.)
+        let acted = match action {
+            A::DeselectAll
+            | A::Bold
+            | A::Italic
+            | A::Underline
+            | A::Bigger
+            | A::Smaller
+            | A::AlignLeft
+            | A::AlignCenter
+            | A::AlignRight
+            | A::Justify
+            | A::UpperCase
+            | A::LowerCase
+            | A::Capitalize
+            | A::CopyStyle
+            | A::PasteStyle
+            | A::BringForward
+            | A::BringToFront
+            | A::SendBackward
+            | A::SendToBack
+            | A::Lock
+            | A::UnlockAll
+            | A::InsertText
+            | A::AlignObjects(_)
+            | A::Flip(_)
+            | A::InsertShape(_) => editor_there,
+            A::InsertPicture => state.picture_request,
+            A::ShowLiveSong => !commands.is_empty(),
+            _ => true,
+        };
         running.home_window.request_redraw();
         if !commands.is_empty() {
             self.apply(commands);
@@ -16366,6 +16405,7 @@ impl App {
         if let Some(forward) = step {
             self.step_keys(forward);
         }
+        acted
     }
 
     /// A key that runs the show, from the home window or a screen's: a letter's slide goes up; an
