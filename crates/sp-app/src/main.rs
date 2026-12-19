@@ -17788,15 +17788,54 @@ fn app_window(attrs: winit::window::WindowAttributes) -> winit::window::WindowAt
 /// A wait for the one OpenGL context the threads that draw share on Windows, longer than a
 /// second (told by the graphics library's OpenGL layer, `third_party/wgpu-hal`, after it): the
 /// layer gives up after 6 s and ends the program, so the log, and a report, show how near this
-/// computer came. The log has the wait as it was, as an event; the problem, which a report
-/// carries, says only the thread and a range (over 1, 3 or 5 s), so that the same wait again is
-/// counted as the same problem, not kept again (`reports::stats::problem_in`), and a burst of
-/// them doesn't push the report's other problems out.
+/// computer came. Every wait is an event in the log, with its time and where the context was
+/// asked for. The problem, which a report carries, says only the thread and a range (over 1, 3
+/// or 5 s), and is said at most once a minute for each thread and range
+/// ([`LongWaitsSaid`]): a report keeps each problem line only once, so waits that alternate
+/// between threads or ranges can't fill its list and push its other problems out.
+///
+/// Told on the thread that waited, with the context held by then. The screens' thread hands its
+/// lines to the log's own thread (`applog::never_wait_on_this_thread`); any other thread, the
+/// window's among them, writes them to the file at once, as it always does, and holds the
+/// context meanwhile, which is only ever after a wait of over a second.
 #[cfg(windows)]
 fn long_context_wait(waited: Duration, thread: Option<&str>, asked_at: &'static std::panic::Location<'static>) {
+    static SAID: std::sync::Mutex<LongWaitsSaid> = std::sync::Mutex::new(LongWaitsSaid::new());
     let (problem, exactly) = long_context_wait_words(waited, thread, asked_at.file(), asked_at.line());
     applog::event("gpu", &exactly);
-    applog::problem("gpu", &problem);
+    if SAID.lock().is_ok_and(|mut said| said.is_news(&problem, Instant::now())) {
+        applog::problem("gpu", &problem);
+    }
+}
+
+/// The problems said of long waits for the OpenGL context, each with when (`long_context_wait`):
+/// one line for each thread and range, so a handful at most.
+#[cfg(any(windows, test))]
+struct LongWaitsSaid(Vec<(String, Instant)>);
+
+#[cfg(any(windows, test))]
+impl LongWaitsSaid {
+    const AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+    const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Whether this problem is to be said now: not said yet, or not in the last minute. Noted as
+    /// said if so.
+    fn is_news(&mut self, problem: &str, now: Instant) -> bool {
+        match self.0.iter_mut().find(|(said, _)| said == problem) {
+            Some((_, at)) if now.saturating_duration_since(*at) < Self::AGAIN_AFTER => false,
+            Some((_, at)) => {
+                *at = now;
+                true
+            }
+            None => {
+                self.0.push((problem.to_owned(), now));
+                true
+            }
+        }
+    }
 }
 
 /// The words for [`long_context_wait`]: the problem's (without quotation marks, a slash or a
@@ -18700,6 +18739,42 @@ mod tests {
     /// (`reports::scrub::problem_line`), the same for waits in the same range on the same thread
     /// (so a report counts them as one), for the threads that draw and wherever the graphics
     /// library was built; the log's event has the time and the place.
+    /// A problem of a long wait for the OpenGL context is said once a minute at most for each
+    /// thread and range, however the waits alternate.
+    #[test]
+    fn a_long_wait_for_the_opengl_context_is_a_problem_once_a_minute_for_each_thread_and_range() {
+        use super::{LongWaitsSaid, long_context_wait_words};
+        use std::time::{Duration, Instant};
+
+        let words = |ms, thread| long_context_wait_words(Duration::from_millis(ms), Some(thread), "device.rs", 698).0;
+        let (main_1, main_3, output_1) = (words(1500, "main"), words(3200, "main"), words(1500, "output"));
+        let mut said = LongWaitsSaid::new();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut told = Vec::new();
+        // Alternating between threads and ranges, every second for two minutes.
+        for s in 0..120 {
+            let problem = [&main_1, &output_1, &main_3][s as usize % 3];
+            if said.is_news(problem, at(s)) {
+                told.push((s, problem.clone()));
+            }
+        }
+        let expected = vec![
+            (0, main_1.clone()),
+            (1, output_1.clone()),
+            (2, main_3.clone()),
+            (60, main_1.clone()),
+            (61, output_1.clone()),
+            (62, main_3.clone()),
+        ];
+        assert_eq!(told, expected);
+        // The same words from another place are the same problem: only the event says where.
+        let elsewhere = long_context_wait_words(Duration::from_millis(1900), Some("main"), "queue.rs", 1910).0;
+        assert_eq!(elsewhere, main_1);
+        assert!(!said.is_news(&elsewhere, at(119)));
+        assert!(said.is_news(&elsewhere, at(120)));
+    }
+
     #[test]
     fn a_long_wait_for_the_opengl_context_is_said_in_words_a_report_keeps() {
         use super::long_context_wait_words;

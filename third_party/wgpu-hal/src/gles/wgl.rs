@@ -63,8 +63,11 @@ pub type LongContextWait = fn(Duration, Option<&str>, &'static core::panic::Loca
 static LONG_CONTEXT_WAITS: std::sync::OnceLock<LongContextWait> = std::sync::OnceLock::new();
 
 /// SoftPresenter: has `told` called after every wait for an adapter's context longer than a
-/// second, on the thread that waited, with the context held by then: it must be quick and must
-/// not draw. Only the first call counts; a wait of a second or less is told nothing.
+/// second, on the thread that waited, with the context held by then: it must not draw, and
+/// every other thread that wants the context waits for it. SoftPresenter's writes the wait in
+/// its log, on most threads straight to the file (`long_context_wait` in `sp-app`), which holds
+/// the context a little longer but only ever after a wait of over a second. Only the first call
+/// counts; a wait of a second or less is told nothing.
 pub fn tell_long_context_waits(told: LongContextWait) {
     let _ = LONG_CONTEXT_WAITS.set(told);
 }

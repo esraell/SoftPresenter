@@ -83,9 +83,10 @@ the changes add none.
   than a second is told to the function SoftPresenter hands `tell_long_context_waits` (exported
   from `gles` on Windows), with its length, the waiting thread's name and where the context was
   asked for (`#[track_caller]`, as the panic's place is), so a computer's log shows how near it
-  came to the 6 s. SoftPresenter writes it in the log as it is, and as a problem with only
-  the thread and a range, over 1, 3 or 5 s (`long_context_wait` in
-  `crates/sp-app/src/main.rs`). Nothing is told before it is asked, and a wait of a second or
+  came to the 6 s. SoftPresenter writes each wait in the log as it is, and as a problem with
+  only the thread and a range, over 1, 3 or 5 s, at most once a minute for each
+  (`long_context_wait` in `crates/sp-app/src/main.rs`). The function is called with the
+  context held, so the waiting thread's log line holds it a little longer. Nothing is told before it is asked, and a wait of a second or
   less costs nothing more than the published crate's.
 - **`src/gles/device.rs`, a testing aid:** `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or
   `<ms>:<times>`, either with `@<thread>`) has every compute pipeline of the painters made

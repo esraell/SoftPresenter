@@ -1826,7 +1826,7 @@ fn a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen() {
 /// on both threads: each thread waits for the other's holds, longer than a second but under the
 /// 6 s a thread waits before it is taken for a deadlock, and each wait over a second is in the
 /// log with the thread's name: as an event with its time and place, and as a problem with only
-/// a range, for a report.
+/// a range, for a report, said once for each thread and range in a run this short.
 #[cfg(windows)]
 #[test]
 fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() {
@@ -1847,8 +1847,20 @@ fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() 
     }
     let range = |line: &&str| line.contains("[gpu] The thread ") && line.contains(" waited over ");
     let gives_up = |line: &&str| line.contains(" s for the OpenGL context; the graphics library gives up at 6 s");
-    let problems = quitted.log.lines().filter(range).filter(gives_up).count();
-    assert_eq!(problems, waits.len(), "each wait is a problem too: {waits:#?}");
+    fn said(line: &str) -> Option<&str> {
+        line.split_once("[gpu] ").map(|(_, said)| said)
+    }
+    let problems: Vec<&str> = quitted.log.lines().filter(range).filter(gives_up).filter_map(said).collect();
+    // Each thread and range once (`LongWaitsSaid`, once a minute), and each thread that waited.
+    let mut once = problems.clone();
+    once.sort_unstable();
+    once.dedup();
+    assert_eq!(once.len(), problems.len(), "each thread and range is said once: {problems:#?}");
+    for wait in &waits {
+        let thread = wait.split("The thread ").nth(1).and_then(|rest| rest.split(" waited ").next());
+        let over = format!("The thread {} waited over ", thread.unwrap_or_default());
+        assert!(problems.iter().any(|problem| problem.starts_with(&over)), "{over:?} is said: {problems:#?}");
+    }
     say(&format!("{name}: {}", waits.join(" | ")));
     quitted.assert_clean(&run);
 }
