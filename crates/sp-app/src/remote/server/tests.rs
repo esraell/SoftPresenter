@@ -2959,3 +2959,6 @@ fn a_stream_whose_reader_takes_nothing_is_let_go_and_gives_its_place_back() {
         drop(never_taken);
     });
 }
+
+/// The overlay pages over Remote Control: who is given them, and how a browser source pairs.
+mod overlays;

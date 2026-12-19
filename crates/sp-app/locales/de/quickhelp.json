@@ -234,5 +234,9 @@
   "quickhelp.backdrop.cancel": "Dieses Fenster schließen und das Grundbild lassen, wie es ist.",
   "quickhelp.backdrop.computer": "Eine Bilddatei auf diesem Computer wählen. Sie wird das Grundbild, ohne in die Medien zu kommen.",
   "quickhelp.about.agree": "Die neue Version installieren, wenn SoftPresenter beendet wird. Bis dahin ändert sich nichts.",
-  "quickhelp.about.disagree": "Diese Version behalten: Die neue wird beim Beenden nicht installiert."
+  "quickhelp.about.disagree": "Diese Version behalten: Die neue wird beim Beenden nicht installiert.",
+  "quickhelp.remote.overlays.local": "Die Overlay-Seiten nur diesem Computer anbieten.",
+  "quickhelp.remote.overlays.pair.close": "Die Kopplung schließen: Der Code gilt dann nicht mehr.",
+  "quickhelp.remote.overlays.pair": "Einen Code zeigen, der in einer Browserquelle auf einem anderen Computer eingegeben wird.",
+  "quickhelp.remote.overlays.copy": "Die Adresse kopieren, um sie in einem Browser zu öffnen."
 }

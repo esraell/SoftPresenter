@@ -1,0 +1,598 @@
+//! The overlay pages' own listener, end to end on this computer's loopback address (real TCP,
+//! real HTTP), with a stand-in for the app behind it; and what the pages are made of.
+
+use std::sync::atomic::AtomicBool;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use super::*;
+use crate::control::Reply;
+use crate::showstate::hub::Expect;
+
+/// The app's part, played: it publishes when asked, and counts what it is asked.
+#[derive(Default)]
+struct Fake {
+    refreshed: AtomicUsize,
+    /// A command, or a slide to draw, was asked for: the listener must never.
+    asked_more: AtomicBool,
+}
+
+struct FakeBackend(Arc<Fake>);
+
+impl Backend for FakeBackend {
+    fn command(
+        &self,
+        _caller: super::super::Caller,
+        _args: Vec<String>,
+        _expect: Option<Expect>,
+        _ask: Option<String>,
+    ) -> oneshot::Receiver<Reply> {
+        self.0.asked_more.store(true, Ordering::Release);
+        oneshot::channel().1
+    }
+
+    fn thumb(
+        &self,
+        _slide: sp_model::Uuid,
+        _version: Option<sp_model::Uuid>,
+        _look: String,
+    ) -> oneshot::Receiver<super::super::Thumbed> {
+        self.0.asked_more.store(true, Ordering::Release);
+        oneshot::channel().1
+    }
+
+    fn refresh(&self) -> oneshot::Receiver<()> {
+        self.0.refreshed.fetch_add(1, Ordering::AcqRel);
+        let (reply, answer) = oneshot::channel();
+        let _ = reply.send(());
+        answer
+    }
+
+    fn pages_changed(&self) {}
+
+    fn screens_in_use(&self) -> oneshot::Receiver<bool> {
+        self.0.asked_more.store(true, Ordering::Release);
+        oneshot::channel().1
+    }
+
+    fn log(&self, _line: &str) {}
+}
+
+struct Test {
+    local: Option<Local>,
+    engine: Arc<Engine>,
+    fake: Arc<Fake>,
+    port: u16,
+    folder: PathBuf,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        if let Some(thread) = self.local.take().and_then(Local::stop) {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn start_test(name: &str) -> Test {
+    let folder = std::env::temp_dir().join(format!("sp-overlays-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let fake = Arc::new(Fake::default());
+    let engine = Engine::new();
+    let local =
+        Local::start(0, engine.clone(), Box::new(FakeBackend(fake.clone())), Some(folder.clone())).expect("listening");
+    let port = local.local.port();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    Test { local: Some(local), engine, fake, port, folder, runtime }
+}
+
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(have, _)| have == name).map(|(_, value)| value.as_str())
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+impl Test {
+    fn host(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    /// One request, written as given, on a connection of its own; the answer, read to its end.
+    fn raw(&self, request: &str) -> Answer {
+        self.runtime.block_on(async {
+            let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await.expect("connected");
+            stream.write_all(request.as_bytes()).await.expect("sent");
+            let mut bytes = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut bytes)).await;
+            let split = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(bytes.len());
+            let head = String::from_utf8_lossy(&bytes[..split]).into_owned();
+            let mut lines = head.lines();
+            let status =
+                lines.next().and_then(|line| line.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let headers = lines
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+                .collect();
+            Answer { status, headers, body: bytes.get(split + 4..).unwrap_or_default().to_vec() }
+        })
+    }
+
+    fn ask(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> Answer {
+        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: 0\r\n");
+        if !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("host")) {
+            request.push_str(&format!("Host: {}\r\n", self.host()));
+        }
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        self.raw(&request)
+    }
+
+    fn get(&self, path: &str) -> Answer {
+        self.ask("GET", path, &[])
+    }
+
+    fn publish(&self, now: serde_json::Value, other: u64) {
+        self.engine.publish([("now", now.to_string()), ("live", format!("{{\"n\":{other}}}"))]);
+    }
+}
+
+/// The listener's stream, read as a page reads it.
+struct Events {
+    stream: TcpStream,
+    got: String,
+    at: usize,
+}
+
+impl Events {
+    async fn open(test: &Test, path: &str) -> Events {
+        let mut stream = TcpStream::connect(("127.0.0.1", test.port)).await.expect("connected");
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", test.host());
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        Events { stream, got: String::new(), at: 0 }
+    }
+
+    async fn more(&mut self, within: Duration) -> bool {
+        let mut buffer = [0u8; 16 * 1024];
+        match tokio::time::timeout(within, self.stream.read(&mut buffer)).await {
+            Ok(Ok(read)) if read > 0 => {
+                self.got.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    async fn head(&mut self) -> String {
+        loop {
+            if let Some(end) = self.got.find("\r\n\r\n") {
+                self.at = end + 4;
+                return self.got[..end].to_owned();
+            }
+            assert!(self.more(Duration::from_secs(5)).await, "no head: {}", self.got);
+        }
+    }
+
+    /// The next event's type and JSON, if one comes `within`.
+    async fn next(&mut self, within: Duration) -> Option<(String, serde_json::Value)> {
+        loop {
+            if let Some(start) = self.got[self.at..].find("event: ").map(|start| self.at + start)
+                && let Some(end) = self.got[start..].find("\n\n")
+            {
+                let block = self.got[start..start + end].to_owned();
+                self.at = start + end + 2;
+                let kind = block.lines().find_map(|line| line.strip_prefix("event: ")).unwrap_or_default().to_owned();
+                let data: String = block.lines().filter_map(|line| line.strip_prefix("data: ")).collect();
+                return Some((kind, serde_json::from_str(&data).expect("JSON")));
+            }
+            if !self.more(within).await {
+                return None;
+            }
+        }
+    }
+}
+
+fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !ok() {
+        assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_listener_is_on_this_computer_only_and_answers_only_at_its_own_names() {
+    let test = start_test("host");
+    let local = test.local.as_ref().expect("running").local;
+    assert_eq!(local.ip(), std::net::IpAddr::from(Ipv4Addr::LOCALHOST), "never any other address");
+    let port = test.port;
+    for host in [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("LOCALHOST:{port}")] {
+        assert_eq!(test.ask("GET", "/overlay/words", &[("Host", &host)]).status, 200, "{host}");
+    }
+    // A name pointed here from elsewhere (DNS rebinding), another port, no port, IPv6, none.
+    for host in [
+        "evil.example".to_owned(),
+        format!("evil.example:{port}"),
+        "127.0.0.1".to_owned(),
+        "localhost".to_owned(),
+        format!("127.0.0.1:{}", port.wrapping_add(1)),
+        format!("127.0.0.1.evil.example:{port}"),
+        format!("[::1]:{port}"),
+        format!("192.168.1.20:{port}"),
+        String::new(),
+    ] {
+        let answer = test.ask("GET", "/overlay/words", &[("Host", &host)]);
+        assert_eq!(answer.status, 421, "{host:?}");
+        assert!(!answer.text().contains("overlay.js"), "{host:?}");
+    }
+    // Two Hosts, none at all, or another place in the request's first line.
+    let two = format!(
+        "GET /overlay/words HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: evil.example\r\nConnection: close\r\n\r\n"
+    );
+    assert_eq!(test.raw(&two).status, 421);
+    assert_ne!(test.raw("GET /overlay/words HTTP/1.1\r\nConnection: close\r\n\r\n").status, 200);
+    let first_line = format!(
+        "GET http://evil.example/overlay/words HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    assert_eq!(test.raw(&first_line).status, 421);
+    // The stream is refused the same way.
+    assert_eq!(test.ask("GET", "/overlay/events", &[("Host", "evil.example")]).status, 421);
+}
+
+#[test]
+fn the_listener_serves_the_overlay_pages_and_refuses_everything_else() {
+    let test = start_test("only-overlays");
+    for (path, kind) in [
+        ("/overlay", "text/html; charset=utf-8"),
+        ("/overlay/", "text/html; charset=utf-8"),
+        ("/overlay/words?pos=top", "text/html; charset=utf-8"),
+        ("/overlay/timer/Sermon", "text/html; charset=utf-8"),
+        ("/overlay/value/Building%20fund?style=bar&goal=50000", "text/html; charset=utf-8"),
+        ("/overlay/all?show=words,song", "text/html; charset=utf-8"),
+        ("/overlay/overlay.css", "text/css; charset=utf-8"),
+        ("/overlay/overlay.js", "text/javascript; charset=utf-8"),
+        ("/overlay/index.js", "text/javascript; charset=utf-8"),
+        ("/overlay/fonts/SoftPresenterSans-Bold.woff2", "font/woff2"),
+    ] {
+        let answer = test.get(path);
+        assert_eq!((answer.status, answer.header("content-type")), (200, Some(kind)), "{path}");
+        // Readable by no other site, never in a frame, never sniffed.
+        assert!(answer.headers.iter().all(|(name, _)| !name.starts_with("access-control-")), "{path}");
+        assert_eq!(answer.header("cross-origin-resource-policy"), Some("same-origin"), "{path}");
+        assert_eq!(answer.header("x-content-type-options"), Some("nosniff"), "{path}");
+        assert_eq!(answer.header("x-frame-options"), Some("DENY"), "{path}");
+        let policy = answer.header("content-security-policy").expect("a policy");
+        assert!(policy.contains("default-src 'none'") && policy.contains("connect-src 'self';"), "{policy}");
+        assert!(answer.header("set-cookie").is_none());
+    }
+    // The list gives the addresses at the name it was asked by.
+    let list = test.get("/overlay/").text();
+    assert!(list.contains(&format!("value=\"http://127.0.0.1:{}/overlay/words\"", test.port)), "{list}");
+    // Nothing of Remote Control is here: no page, no sign-in, no pairing, no state, no command.
+    for path in [
+        "/",
+        "/login",
+        "/app.js",
+        "/style.css",
+        "/fonts/InterVariable.woff2",
+        "/api/v1/now",
+        "/api/v1/state",
+        "/api/v1/events",
+        "/api/v1/events?parts=now",
+        "/api/ws",
+        "/api/pair",
+        "/api/overlay/pair",
+        "/api/login",
+        "/api/room",
+        "/join",
+        "/thumb/00000000-0000-0000-0000-000000000001/usual/x.jpg",
+        "/overlay/pair",
+        "/overlay/nope",
+        "/overlay/../app.js",
+        "/overlay/fonts/..%2F..%2Fapp.js",
+        "/overlay/words/more",
+        "/overlayx",
+    ] {
+        let answer = test.get(path);
+        assert_eq!(answer.status, 404, "{path}");
+        assert_eq!(answer.header("content-type"), Some("text/plain; charset=utf-8"), "{path}");
+    }
+    // Only read.
+    for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
+        for path in ["/overlay/words", "/overlay/events", "/api/pair"] {
+            let answer = test.ask(method, path, &[("Origin", &format!("http://{}", test.host()))]);
+            assert_eq!((answer.status, answer.header("allow")), (405, Some("GET, HEAD")), "{method} {path}");
+            assert!(answer.headers.iter().all(|(name, _)| !name.starts_with("access-control-")), "{method} {path}");
+        }
+    }
+    assert_eq!(test.ask("HEAD", "/overlay/words", &[]).status, 200);
+    // A page of another site in a browser on this computer: refused by what the browser says of it.
+    let own = format!("http://{}", test.host());
+    for headers in [
+        vec![("Origin", "https://evil.example")],
+        vec![("Origin", "null")],
+        vec![("Origin", "https://127.0.0.1")],
+        vec![("Sec-Fetch-Site", "cross-site")],
+        vec![("Sec-Fetch-Site", "same-site")],
+        vec![("Origin", own.as_str()), ("Sec-Fetch-Site", "cross-site")],
+    ] {
+        for path in ["/overlay/words", "/overlay/events", "/overlay/overlay.js", "/overlay/logo"] {
+            assert_eq!(test.ask("GET", path, &headers).status, 403, "{path} {headers:?}");
+        }
+    }
+    let same = [("Origin", own.as_str()), ("Sec-Fetch-Site", "same-origin")];
+    assert_eq!(test.ask("GET", "/overlay/words", &same).status, 200);
+    assert_eq!(test.ask("GET", "/overlay/words", &[("Sec-Fetch-Site", "none")]).status, 200);
+    // A cookie or a token changes nothing: nobody is signed in here, and nothing more is given.
+    let signed = [("Cookie", "__Host-sp_device=abc"), ("Authorization", "Bearer abc")];
+    assert_eq!(test.ask("GET", "/api/v1/now", &signed).status, 404);
+    assert!(!test.fake.asked_more.load(Ordering::Acquire), "the app was asked for nothing but to publish");
+}
+
+#[test]
+fn the_listeners_stream_gives_what_the_pages_draw_and_nothing_more() {
+    let test = start_test("stream");
+    let now = |words: &str, stage: &str| {
+        serde_json::json!({
+            "song": "Amazing Grace", "song_id": "0c0c", "item_uid": "1d1d", "words": words, "lines": [words],
+            "stage_message": stage, "stage_on": true, "audio": "walk-in.mp3", "audience_on": true,
+            "timers": {"t1": {"name": "Sermon", "started_at": null, "counted_ms": 0, "total_ms": 60000}},
+            "values": {"Building fund": "$32,480"}, "value_numbers": {"Building fund": 32480},
+        })
+    };
+    test.publish(now("Through many dangers", "Wrap up"), 1);
+    test.runtime.block_on(async {
+        // Whatever the query asks, it is the `now` part alone, and never an event.
+        let mut events = Events::open(&test, "/overlay/events?parts=live,playlist&events=*").await;
+        let head = events.head().await.to_lowercase();
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        for line in
+            ["content-type: text/event-stream", "cross-origin-resource-policy: same-origin", "cache-control: no-store"]
+        {
+            assert!(head.contains(line), "{head}");
+        }
+        assert!(!head.contains("access-control-") && !head.contains("set-cookie"), "{head}");
+        let (kind, first) = events.next(Duration::from_secs(5)).await.expect("the first");
+        assert_eq!(kind, "snapshot");
+        assert_eq!(first["parts"].as_object().expect("parts").keys().collect::<Vec<_>>(), ["now"]);
+        assert!(first["now"].as_u64().is_some(), "the computer's clock, for the timers: {first}");
+        let said = first["parts"]["now"].as_object().expect("now");
+        assert_eq!(said["words"], "Through many dangers");
+        assert_eq!(said["values"]["Building fund"], "$32,480");
+        assert_eq!(said["timers"]["t1"]["name"], "Sermon");
+        // What the screens don't show stays here: the stage's message, the ids, the sound.
+        for key in ["stage_message", "stage_on", "song_id", "item_uid", "audio"] {
+            assert!(!said.contains_key(key), "{key} was sent");
+        }
+        assert!(first.get("you").is_none() && first.get("epoch").is_none(), "{first}");
+        assert_eq!(test.local.as_ref().expect("running").streams(), 1);
+        assert_eq!(test.engine.subscribers(), 1, "the app publishes while a page reads");
+        assert!(test.fake.refreshed.load(Ordering::Acquire) >= 1, "asked to publish as the page connected");
+        // A change in what the pages draw comes; one in anything else doesn't.
+        test.publish(now("I have already come", "Wrap up"), 2);
+        let (kind, second) = events.next(Duration::from_secs(5)).await.expect("the change");
+        assert_eq!(
+            (kind.as_str(), second["parts"]["now"]["words"].as_str()),
+            ("snapshot", Some("I have already come"))
+        );
+        test.publish(now("I have already come", "Two minutes"), 3);
+        test.engine.emit("slide.changed", serde_json::json!({"n": 1}), &crate::showstate::Who::Clock);
+        assert!(events.next(Duration::from_millis(600)).await.is_none(), "{}", &events.got[events.at..]);
+        assert!(!events.got.contains("Two minutes") && !events.got.contains("slide.changed"));
+        // Switched off, the stream ends and nothing reads on.
+        drop(events);
+    });
+    wait_until("the page gone", || test.engine.subscribers() == 0);
+    assert_eq!(test.local.as_ref().expect("running").streams(), 0);
+    assert!(!test.fake.asked_more.load(Ordering::Acquire));
+}
+
+#[test]
+fn switching_the_listener_off_ends_its_streams_and_lets_the_port_go() {
+    let mut test = start_test("off");
+    test.publish(serde_json::json!({"words": "A"}), 1);
+    let port = test.port;
+    let local = test.local.take();
+    let ended = test.runtime.block_on(async {
+        let mut events = Events::open(&test, "/overlay/events").await;
+        events.head().await;
+        assert!(events.next(Duration::from_secs(5)).await.is_some());
+        if let Some(thread) = local.and_then(Local::stop) {
+            let _ = thread.join();
+        }
+        // Nothing more comes, and the connection closes.
+        events.next(Duration::from_secs(5)).await.is_none()
+    });
+    assert!(ended);
+    assert_eq!(test.engine.subscribers(), 0);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "nothing listens");
+}
+
+#[test]
+fn the_listener_holds_a_bounded_number_of_streams() {
+    let test = start_test("many");
+    test.publish(serde_json::json!({"words": "A"}), 1);
+    test.runtime.block_on(async {
+        let mut open = Vec::new();
+        for _ in 0..MOST_LOCAL_STREAMS {
+            let mut events = Events::open(&test, "/overlay/events").await;
+            assert!(events.head().await.to_lowercase().starts_with("http/1.1 200"));
+            open.push(events);
+        }
+        let mut one_more = Events::open(&test, "/overlay/events").await;
+        assert!(one_more.head().await.to_lowercase().starts_with("http/1.1 503"));
+    });
+}
+
+#[test]
+fn a_port_below_1024_or_in_use_is_refused_in_words() {
+    let test = start_test("port");
+    let start = |port| Local::start(port, Engine::new(), Box::new(FakeBackend(Arc::default())), None);
+    let low = start(80).err().expect("refused");
+    assert!(low.contains("1024"), "{low}");
+    let taken = start(test.port).err().expect("refused");
+    assert!(taken.contains(&test.port.to_string()) && taken.contains("in use"), "{taken}");
+}
+
+#[test]
+fn an_address_names_a_fixed_file_or_a_page_and_nothing_else() {
+    assert_eq!(asked("/overlay"), Some(Asked::Index));
+    assert_eq!(asked("/overlay/"), Some(Asked::Index));
+    for page in PAGES {
+        assert_eq!(asked(&format!("/overlay/{page}")), Some(Asked::Page), "{page}");
+    }
+    assert_eq!(asked("/overlay/timer/Sermon"), Some(Asked::Page));
+    assert_eq!(asked("/overlay/value/Building%20fund"), Some(Asked::Page));
+    assert_eq!(asked("/overlay/events"), Some(Asked::Events));
+    assert_eq!(asked("/overlay/logo"), Some(Asked::Logo));
+    assert!(matches!(asked("/overlay/overlay.js"), Some(Asked::File("text/javascript; charset=utf-8", _))));
+    assert!(matches!(asked("/overlay/fonts/OFL.txt"), Some(Asked::File("text/plain; charset=utf-8", _))));
+    let long = format!("/overlay/timer/{}", "a".repeat(LONGEST_NAME + 1));
+    for path in [
+        "/",
+        "/overlayx",
+        "/overlay/words/x",
+        "/overlay/song/x",
+        "/overlay/timer/",
+        "/overlay/timer/a/b",
+        "/overlay/fonts/",
+        "/overlay/fonts/app.js",
+        "/overlay/fonts/SoftPresenterSans-BoldItalic.woff2",
+        "/overlay/../app.js",
+        "/overlay//words",
+        "/overlay/Words",
+        long.as_str(),
+    ] {
+        assert_eq!(asked(path), None, "{path}");
+    }
+}
+
+#[test]
+fn the_pages_script_and_style_keep_to_the_pages_policy() {
+    // No markup made from words, no script or style in the page itself, nothing from elsewhere.
+    for script in [OVERLAY_JS, PAIR_JS, INDEX_JS] {
+        for banned in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+            "http://",
+            "https://",
+        ] {
+            assert!(!script.contains(banned), "{banned}");
+        }
+    }
+    assert!(!OVERLAY_CSS.contains("http://") && !OVERLAY_CSS.contains("https://") && !OVERLAY_CSS.contains("@import"));
+    for language in Language::ALL {
+        for page in [page_html(language), pair_html(language), index_html(language, "http://127.0.0.1:4317", None)] {
+            assert!(page.contains(&format!("<html lang=\"{}\"", language.code())), "{page}");
+            assert!(!page.contains("<style") && !page.contains(" style=") && !page.contains("onclick"), "{page}");
+            assert_eq!(page.matches("<script").count(), 1, "{page}");
+            assert!(page.contains("<script src=\"/overlay/"), "{page}");
+        }
+    }
+    // The overlay page is transparent by its own style sheet.
+    assert!(OVERLAY_CSS.contains("background: transparent"));
+}
+
+#[test]
+fn the_list_names_the_timers_and_values_there_are_with_their_names_made_safe() {
+    let now = serde_json::json!({
+        "timers": {"a": {"name": "Sermon & notes"}, "b": {"name": "<script>alert(1)</script>"}},
+        "values": {"Building fund": "$1", "\"quoted\"": "x"},
+    })
+    .to_string();
+    let list = index_html(Language::English, "http://127.0.0.1:4317", Some(&now));
+    assert!(list.contains("value=\"http://127.0.0.1:4317/overlay/timer/Sermon%20%26%20notes\""), "{list}");
+    assert!(list.contains("value=\"http://127.0.0.1:4317/overlay/value/Building%20fund\""), "{list}");
+    assert!(list.contains("Timer: Sermon &amp; notes"), "{list}");
+    assert!(!list.contains("<script>alert") && list.contains("%3Cscript%3Ealert%281%29%3C%2Fscript%3E"), "{list}");
+    assert!(list.contains("/overlay/value/%22quoted%22") && !list.contains("value/\"quoted\""), "{list}");
+    // With none set up, how one is named.
+    let none = index_html(Language::English, "http://127.0.0.1:4317", None);
+    assert!(none.contains("/overlay/timer/NAME") && none.contains("/overlay/value/NAME"));
+}
+
+#[test]
+fn only_what_the_pages_draw_is_kept_of_the_now_part() {
+    let kept =
+        overlay_now(r#"{"words":"A","stage_message":"B","song_id":"C","values":{"x":"1"},"new_key":1}"#).expect("kept");
+    let kept: serde_json::Value = serde_json::from_str(&kept).expect("JSON");
+    assert_eq!(kept, serde_json::json!({"words": "A", "values": {"x": "1"}}));
+    for broken in ["", "[]", "\"words\"", "{"] {
+        assert_eq!(overlay_now(broken), None, "{broken}");
+    }
+}
+
+#[test]
+fn a_corner_mark_is_a_picture_by_its_first_bytes() {
+    assert_eq!(picture_kind(b"\x89PNG\r\n\x1a\n0000"), Some("image/png"));
+    assert_eq!(picture_kind(b"\xff\xd8\xff\xe0JFIF"), Some("image/jpeg"));
+    assert_eq!(picture_kind(b"RIFF0000WEBPVP8 "), Some("image/webp"));
+    for other in [&b"<svg xmlns='http://www.w3.org/2000/svg'>"[..], b"<html>", b"GIF89a", b"RIFF0000WAVE", b""] {
+        assert_eq!(picture_kind(other), None);
+    }
+    let test = start_test("logo");
+    assert_eq!(test.get("/overlay/logo").status, 404);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(&[7u8; 64]);
+    std::fs::write(test.folder.join(LOGO_FILE), &png).expect("written");
+    let answer = test.get("/overlay/logo");
+    assert_eq!((answer.status, answer.header("content-type")), (200, Some("image/png")));
+    assert_eq!(answer.body, png);
+    std::fs::write(test.folder.join(LOGO_FILE), b"<html><script>alert(1)</script>").expect("written");
+    assert_eq!(test.get("/overlay/logo").status, 404);
+}
+
+/// For looking at the pages: the listener at `SOFTPRESENTER_OVERLAY_PICTURES=PORT,SECONDS`, with
+/// a service's state behind it, held open that long for a browser to draw them. Run by name
+/// (`-- --ignored the_pages_held_open_for_pictures`); without the variable it does nothing.
+#[test]
+#[ignore = "holds the listener open for a browser; run by name with SOFTPRESENTER_OVERLAY_PICTURES"]
+fn the_pages_held_open_for_pictures() {
+    let Some(asked) = std::env::var("SOFTPRESENTER_OVERLAY_PICTURES").ok() else { return };
+    let (port, seconds) = asked.split_once(',').expect("PORT,SECONDS");
+    let (port, seconds): (u16, u64) = (port.parse().expect("a port"), seconds.parse().expect("seconds"));
+    let engine = Engine::new();
+    let folder = std::env::var_os("SOFTPRESENTER_OVERLAY_LOGO_FOLDER").map(PathBuf::from);
+    let local = Local::start(port, engine.clone(), Box::new(FakeBackend(Arc::default())), folder).expect("listening");
+    let started = crate::remote::server::now_ms();
+    let now = serde_json::json!({
+        "song": "Amazing Grace",
+        "song_credits": "John Newton \u{b7} Public domain",
+        "words": "Amazing grace, how sweet the sound\nThat saved a wretch like me",
+        "lines": ["Amazing grace, how sweet the sound", "That saved a wretch like me"],
+        "group": "Verse 1", "next_kind": "slide", "next_group": "Verse 2",
+        "next_words": "I once was lost, but now am found / Was blind, but now I see",
+        "message": "Parents", "message_text": "Parents of child 214, please come to the nursery",
+        "audience_on": true,
+        "timers": {
+            "t1": {"name": "Sermon", "started_at": started - 1_112_000, "counted_ms": 0, "total_ms": 1_800_000,
+                   "kind": {"type": "countdown", "seconds": 1800}, "overrun": false},
+            "t2": {"name": "Service", "started_at": started - 754_000, "counted_ms": 0, "total_ms": null,
+                   "kind": {"type": "elapsed", "start": 0, "end": null}, "overrun": false},
+        },
+        "values": {"Building fund": "$32,480", "Prayer": "For the Okafor family, as Daniel recovers from surgery"},
+        "value_numbers": {"Building fund": 32480},
+    });
+    engine.publish([("now", now.to_string())]);
+    std::thread::sleep(Duration::from_secs(seconds));
+    drop(local);
+}

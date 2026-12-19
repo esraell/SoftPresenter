@@ -142,7 +142,7 @@ fn from_this_page(parts: &Parts, host: &str) -> bool {
 
 /// Asks the app to publish the state as it is now, unless something reads it already (it
 /// publishes as the state changes then) or it was asked a moment ago.
-async fn fresh(shared: &Shared) {
+pub(super) async fn fresh(shared: &Shared) {
     if shared.engine.subscribers() > 0 {
         return;
     }
@@ -356,7 +356,7 @@ pub(super) async fn events(State(shared): State<Arc<Shared>>, request: Request) 
     finish(stream_response(Body::new(EventBody { taken, streaming })), &host)
 }
 
-fn stream_response(body: Body) -> Response<Body> {
+pub(super) fn stream_response(body: Body) -> Response<Body> {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
@@ -364,6 +364,13 @@ fn stream_response(body: Body) -> Response<Body> {
         .header(header::CONNECTION, "close")
         .body(body)
         .unwrap_or_default()
+}
+
+/// The body of a stream whose messages come through `taken`, on a connection kept by
+/// `streaming` for as long as its reader takes them (the overlay pages' own stream).
+pub(super) fn stream_body(taken: mpsc::Receiver<Bytes>, streaming: Arc<Streaming>) -> Body {
+    streaming.start();
+    Body::new(EventBody { taken, streaming })
 }
 
 /// An event stream's body: the messages its [`Stream`] puts in, as the connection takes them.

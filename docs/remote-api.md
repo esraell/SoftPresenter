@@ -29,6 +29,8 @@ pair it to read, then ask `GET /api/v1/now`, or follow `GET /api/v1/events` as S
   [heartbeats](#heartbeats), [close codes](#close-codes)
 - [Reading the show from a program](#reading-the-show-from-a-program): [the Read role](#the-read-role),
   [the state over HTTP](#the-state-over-http), [Server-Sent Events](#server-sent-events)
+- [Overlay pages](#overlay-pages): [the pages](#the-pages-and-their-choices),
+  [on this computer](#on-this-computer-the-listener), [from another computer](#from-another-computer-pairing-a-browser-source)
 - [The state, part by part](#the-state-part-by-part) · [built-in names](#built-in-names) ·
   [the app's language](#the-apps-language) · [times](#times)
 - [The page's own state: open item, picks, cue](#the-pages-own-state-open-item-picks-cue)
@@ -572,6 +574,10 @@ put it in with `textContent`, never `innerHTML`.
 | `GET /api/v1/state`, `/api/v1/state/{part}`, `/api/v1/now` | yes | The state, one part, the `now` part ([below](#the-state-over-http)) |
 | `GET /api/v1/events` | yes | The changes and the events as Server-Sent Events ([below](#server-sent-events)) |
 | `GET /thumb/{slide}/{version}/{look}.jpg` | yes | A slide's picture ([below](#slide-pictures)) |
+| `GET /overlay/`, `/overlay/{words,song,next,message,bug,all}`, `/overlay/timer/{name}`, `/overlay/value/{name}` | yes (else `401` with the page to pair) | The overlay pages and their list ([below](#overlay-pages)) |
+| `GET /overlay/overlay.css`, `/overlay/overlay.js`, `/overlay/pair.js`, `/overlay/index.js`, `/overlay/fonts/…` | no | The overlay pages' files; these names only |
+| `GET /overlay/logo` | yes | The corner mark chosen at the computer (`404` with none) |
+| `POST /api/overlay/pair` | no | A browser source pairs with a code opened to read, and is given the cookie ([below](#from-another-computer-pairing-a-browser-source)) |
 
 The page's files are in `crates/sp-app/src/remote/page/` (`index.html`, `app.js`, `style.css`,
 `fonts/`, and the sign-in page `login.html` with `login.js`), compiled in and served from a fixed
@@ -1002,6 +1008,109 @@ The key's fingerprint, made into the form curl pins (`sp remote pair` prints the
   with its cookie. No other site's page can read the stream, or any `/api/v1/` answer: none
   carries an `Access-Control-*` header.
 
+## Overlay pages
+
+Web pages SoftPresenter serves for a streaming program's browser source: what is on screen,
+drawn over a transparent background at any size (1920 × 1080 is one hundredth of the width to
+the `rem`). They read the [`now` part](#the-state-part-by-part) as Server-Sent Events from the
+address they came from, fade as it changes, and show nothing while they can't reach the app:
+never an error. The pages are built into the app (`crates/sp-app/src/remote/overlay/`), with the
+app's own bundled faces; nothing comes from anywhere else.
+
+### The pages and their choices
+
+| Address | What |
+|---|---|
+| `/overlay/` | The list of pages, each with its address to copy, in the app's language |
+| `/overlay/words` | The slide's lines as a lower third (`style=full`: the whole picture, no plate) |
+| `/overlay/song` | The song's title and its credits (`hold=8`: it leaves after 8 seconds; `credits=0`) |
+| `/overlay/next` | What Next would show (`label=`: its heading, `0` for none) |
+| `/overlay/timer/NAME` | A timer by its name: its figures, and a line that fills as it runs (`bar=0`, `label=`) |
+| `/overlay/value/NAME` | A live value by its name: a number, a bar toward `goal=`, or a line of words (`style=number`, `bar` or `text`; `label=`) |
+| `/overlay/message` | The message on the screens, its `{Clock}` and `{Timer: NAME}` filled in |
+| `/overlay/bug` | A corner mark: the picture chosen with `sp remote overlays logo FILE`, or `text=LIVE` |
+| `/overlay/all?show=words,song,timer:NAME` | Several layers in one page, for one browser source |
+
+Every page takes, after a `?`: `pos` (`top-left`, `top`, `top-right`, `left`, `center`, `right`,
+`bottom-left`, `bottom`, `bottom-right`), `size` (percent, 30 to 300), `color`, `bg` and `accent`
+(hex, 3, 4, 6 or 8 figures, no `#` needed), `font` (`sans`, `inter`, `mono`: the bundled faces),
+`fade` (milliseconds, 0 to 5000), `margin` (the safe margin in percent, 0 to 20; 5 unless said),
+`plate=0`, `upper=1`, `align`, `opacity`. In `/overlay/all` a choice for one layer is written
+with its name before it (`song.pos=top-left`). `sample=1` shows sample words and reads nothing,
+and `backdrop=1` puts a picture behind, both for lining a page up. A choice that can't be read is
+passed over: it becomes a class or a custom property only after it is checked, and every word
+the pages show is put in as text, never as markup.
+
+Several sources in one program share one stream: the pages of one address in one browser elect
+one of them to read (a lock and a channel of the browser's own) and it tells the rest, so a
+scene of many overlays holds one connection (`own=1` makes a page read by itself). A stream
+that is lost keeps the last picture for 4 seconds, then the page shows nothing, and tries again
+every 6 seconds.
+
+`now` carries for them, beside what it had: `song_credits`, `message_text`, `value_numbers`,
+and each timer's `kind`, `overrun`, `held_seconds` and `local_offset_seconds`.
+
+### On this computer: the listener
+
+For a streaming program on the same computer, whose browser won't take the certificate made
+here: **Settings › Phone remote › Overlays › On this computer**, or `sp remote overlays on`
+([cli.md](cli.md#remote-control)). Off until then, and independent of Remote Control: it needs
+no password, and works while Remote Control is off.
+
+- It listens for **plain HTTP on 127.0.0.1 only**, at port 4317 unless changed
+  (`sp remote overlays port N`, 1024 up; kept in `remote/overlays.json`). It is never bound to
+  any other address, so no other device can connect. The address to open is
+  `http://127.0.0.1:4317/overlay/` (the figures: `localhost` may be looked up as `::1`, where
+  it doesn't listen).
+- It answers `GET` and `HEAD` for the overlay pages, their files, the corner mark and
+  **`GET /overlay/events`**, and nothing else: no command, no sign-in, no pairing, no
+  `/api/…`, no WebSocket, no slide picture. Any other path is `404`, any other method `405`.
+- `/overlay/events` is a stream of `snapshot` events, each
+  `{"type":"snapshot","api":1,"now":<ms>,"parts":{"now":{…}}}`, sent when what the pages draw
+  changes, with a `: beat` every 15 seconds. It carries **only the keys of `now` the pages
+  draw**: not `stage_message`, `stage_on`, the ids, or the sound. Whatever its query says, it
+  gives no other part and no events. At most 16 streams and 48 connections at once.
+- **`Host` must be `127.0.0.1:PORT` or `localhost:PORT`**, said once, else `421`: a page
+  elsewhere that got its name pointed at this computer (DNS rebinding) reads nothing. A request
+  with another page's `Origin`, or a `Sec-Fetch-Site` other than `same-origin` or `none`, is
+  `403`. No answer carries an `Access-Control-*` header, and each says
+  `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff` and a policy
+  that lets a page load and connect to nothing but this listener.
+- **What it doesn't keep out:** any program running on this computer, under any account, can
+  read what the pages show (the words on screen, the timers, the live values). That is what it
+  is for; it is why it is off until switched on, and why it gives nothing the screens don't show.
+
+### From another computer: pairing a browser source
+
+Over HTTPS, the overlay pages are Remote Control's (`https://church-mac.local:4316/overlay/`),
+for a device remembered, and read `/api/v1/events?parts=now` with the browser's cookie. A
+browser source has no way to send an `Authorization` header, and an address that carried a key
+would be saved in scene files, shown in the streaming program's window and sent to anyone the
+scene is shared with. So no address carries a secret: the browser source is **paired once, in
+its own window**.
+
+1. At the computer: **Settings › Phone remote › Overlays › Pair an Overlay**, or
+   `sp remote overlays pair`. It opens a pairing to read (as `sp remote pair --read`) and shows
+   its six figures.
+2. In the streaming program, the browser source is given an overlay's address. Not yet
+   remembered, it is answered `401` with a small page asking for the code (the card leaves by
+   itself after three minutes, so it is never left on air). The code is typed there, in the
+   program's window for interacting with the source.
+3. The page sends `POST /api/overlay/pair` `{"code": "…"}`. It is `POST /api/pair` with three
+   differences: the `Origin` must be there and this server's; **only a pairing opened to read is
+   taken** (for any other the answer is `409`, and that pairing stays open, unspent and not
+   counted wrong); and the token comes back **only as the cookie** a page carries
+   (`__Host-sp_device`, `Secure; HttpOnly; SameSite=Strict`), never in the body.
+4. The page loads again as the overlay. The browser keeps the cookie; the device is listed
+   under Devices remembered as one that only reads, and Forget, Forget All or a new password
+   lets it in no more (its stream ends, and the page shows nothing).
+
+The browser source's browser must accept the certificate, as any browser must
+([how a new device trusts it](#how-a-new-device-trusts-it)): one that refuses a certificate
+nobody vouches for shows nothing at all, and no key in an address would change that. A
+streaming program on the same computer uses [the listener](#on-this-computer-the-listener)
+instead.
+
 ## The state, part by part
 
 Each part is what the app already keeps, mostly the same JSON `sp` gives for the matching
@@ -1244,7 +1353,7 @@ words and numbers. It is made from the other parts as they are published, so it 
 other than they do, and like them it never ticks: a time running says when it started
 (milliseconds since 1970) and what it had counted before.
 
-    {"now": {"song": "Amazing Grace", "song_id": "…", "item": 3, "item_uid": "…",
+    {"now": {"song": "Amazing Grace", "song_id": "…", "song_credits": "John Newton", "item": 3, "item_uid": "…",
              "slide": 2, "slides": 6, "group": "Verse 1", "label": null,
              "words": "Through many dangers, toils and snares", "lines": ["Through many dangers,\ntoils and snares"],
              "words_hidden": false,
@@ -1252,24 +1361,30 @@ other than they do, and like them it never ticks: a time running says when it st
              "next_words": "…",
              "media": null, "media_started_at": null, "media_duration_ms": null,
              "audio": null, "audio_started_at": null,
-             "message": null, "props": [], "stage_message": null,
+             "message": null, "message_text": null, "props": [], "stage_message": null,
              "audience_on": true, "stage_on": true,
-             "timers": {"…": {"name": "Sermon", "started_at": 1795370000123, "counted_ms": 0, "total_ms": 1800000}},
-             "values": {"speaker": "Pastor Lee"}}}
+             "timers": {"…": {"name": "Sermon", "started_at": 1795370000123, "counted_ms": 0, "total_ms": 1800000,
+                              "kind": {"type": "countdown", "seconds": 1800}, "overrun": false,
+                              "held_seconds": null, "local_offset_seconds": null}},
+             "values": {"speaker": "Pastor Lee", "offering": "$1,250"}, "value_numbers": {"offering": 1250}}}
 
-- `song`, `song_id`, `slide`, `slides`: as `live` says them. `item` is the item's number in the
+- `song`, `song_id`, `slide`, `slides`: as `live` says them. `song_credits`: who wrote the song and
+  who holds it, as one line ("John Newton · © 1779 A Publisher"), `null` when nothing is known. `item` is the item's number in the
   playlist in front, `item_uid` the item's own id there, while it is the one on screen.
 - `group` and `label`: the slide's group and its label. `words`: the words as the screens show
   them; `lines`: each text box's words, its lines kept; `words_hidden`: the words are hidden.
 - `next_kind` is what Next would do: `slide`, `item`, `playlist_end` or `continuous_off`
   (`null` for nothing). `next_song`, `next_slide`, `next_group` and `next_words` say what it
   would show, as far as it is known.
-- `media`, `message` and `props` as `live` has them; `media_started_at` and `media_duration_ms`
+- `media`, `message` and `props` as `live` has them; `message_text`, the message's own words
+  with its tokens as written (`{Clock}`, `{Timer: NAME}`); `media_started_at` and `media_duration_ms`
   for a video; `audio` (the track) and `audio_started_at`; `stage_message`, the stage's message
   while it is up.
 - `audience_on`, `stage_on`: whether those screens show anything.
 - `timers`, by id: `name`, `started_at` (`null` while stopped), `counted_ms` before that, and
-  `total_ms` for one with an end. `values`, by name: the words the screens show for it.
+  `total_ms` for one with an end, and its `kind`, `overrun`, `held_seconds` and
+  `local_offset_seconds` as the `timers` part has them. `values`, by name: the words the screens
+  show for it; `value_numbers`, by name: the number itself, for a value that is one.
 
 ## Built-in names
 
@@ -1480,6 +1595,10 @@ nothing).
 | Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket (when the token is the cookie) and every POST; on `/api/v1/` a cookie request with another's `Origin` or a cross-site `Sec-Fetch-Site` is refused; no answer carries `Access-Control-*`, so none can be read from another site; sign-in needs JSON |
 | A bearer token taken from a program | It is the program's: Forget, Forget All or a new password revokes it. It is kept only as SHA-256, compared in constant time, and never logged |
 | DNS rebinding | `Host` must be the address the connection came in on |
+| A secret in a browser source's address (saved in scene files, shown in the program's window, shared with a scene) | None is ever in one: a browser source is paired once with a code and keeps a cookie ([overlay pages](#from-another-computer-pairing-a-browser-source)) |
+| A browser source's page given more than reading | `POST /api/overlay/pair` takes only a pairing opened to read, checked before the code is tried and again after; the cookie is a Read device, listed and forgotten at the computer |
+| Another site's page, in a browser on this computer, reading the overlay listener | `Host` must be `127.0.0.1:PORT` or `localhost:PORT` (`421`); another `Origin` or a cross-site `Sec-Fetch-Site` is `403`; no `Access-Control-*`; `GET` and `HEAD` only; it serves only the overlay pages and the keys of `now` they draw |
+| Another program or account on this computer reading the overlay listener | Not kept out: it is off until switched on at the computer, and says only what the screens show |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
 | Reading or writing the computer's files through the page | No path from a request is ever served; commands that name files or folders are refused for pages by their words, and again where each would open a file, whatever words got there (a title or name is then all words; the disk is never looked at for a page); pictures are found by id |
 | Reaching the computer's own web services | Pages can't put web pages on slides; and no web page on a slide (a page's, or a song pack's) can redirect, post or frame its way to plain http on this computer, only one opened at such an address itself (a test's) |

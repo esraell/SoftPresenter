@@ -234,5 +234,9 @@
   "quickhelp.backdrop.cancel": "Закрити це вікно й лишити заставку як є.",
   "quickhelp.backdrop.computer": "Вибрати файл зображення на цьому комп’ютері. Він стане заставкою, не потрапляючи до медіа.",
   "quickhelp.about.agree": "Встановити нову версію, коли SoftPresenter закриється. Доти нічого не змінюється.",
-  "quickhelp.about.disagree": "Залишити цю версію: нова не встановиться під час виходу."
+  "quickhelp.about.disagree": "Залишити цю версію: нова не встановиться під час виходу.",
+  "quickhelp.remote.overlays.local": "Віддавати сторінки оверлеїв лише цьому комп’ютеру.",
+  "quickhelp.remote.overlays.pair.close": "Закрити підключення: код перестане діяти.",
+  "quickhelp.remote.overlays.pair": "Показати код, який вводять у джерелі «Браузер» на іншому комп’ютері.",
+  "quickhelp.remote.overlays.copy": "Скопіювати адресу, щоб відкрити її в браузері."
 }
