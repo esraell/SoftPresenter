@@ -4,8 +4,9 @@
 //!
 //! - **Never**, for any output: an unspecified address (`0.0.0.0/8`, `::`), a multicast or the
 //!   broadcast address, and the addresses clouds answer their own machines' questions on
-//!   (`169.254.169.254`, `169.254.170.2`, `fd00:ec2::254`), however written (an IPv4 address
-//!   inside an IPv6 one, mapped or behind NAT64, is judged as the IPv4 address).
+//!   (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`), however written (an IPv4 address
+//!   inside an IPv6 one, mapped, behind NAT64 or in the old `::a.b.c.d` form, is judged as the IPv4
+//!   address).
 //! - **Local only** (OSC, and a webhook by `http`): every address the name resolves to is this
 //!   computer or its local network ([`sp_video::web_proxy::is_local_address`]: loopback, the
 //!   private ranges, link-local, the shared range `100.64.0.0/10`, unique local IPv6, this
@@ -33,7 +34,8 @@ fn canonical(ip: IpAddr) -> IpAddr {
                 return IpAddr::V4(v4);
             }
             let s = v6.segments();
-            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+            // Behind NAT64, or the old "IPv4-compatible" form `::a.b.c.d` (not `::` or `::1`).
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || (s[..6] == [0; 6] && s[6] != 0) {
                 let [a, b] = s[6].to_be_bytes();
                 let [c, d] = s[7].to_be_bytes();
                 return IpAddr::V4(Ipv4Addr::new(a, b, c, d));
@@ -46,7 +48,12 @@ fn canonical(ip: IpAddr) -> IpAddr {
 
 /// Whether `ip` is one no output ever sends to.
 pub fn never(ip: IpAddr) -> bool {
-    const METADATA_V4: [Ipv4Addr; 2] = [Ipv4Addr::new(169, 254, 169, 254), Ipv4Addr::new(169, 254, 170, 2)];
+    const METADATA_V4: [Ipv4Addr; 3] = [
+        Ipv4Addr::new(169, 254, 169, 254),
+        Ipv4Addr::new(169, 254, 170, 2),
+        // Inside the shared range counted as local, so named here.
+        Ipv4Addr::new(100, 100, 100, 200),
+    ];
     const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254);
     match canonical(ip) {
         IpAddr::V4(v4) => v4.octets()[0] == 0 || v4.is_multicast() || v4.is_broadcast() || METADATA_V4.contains(&v4),
@@ -121,6 +128,8 @@ mod tests {
             "64:ff9b::a9fe:a9fe",
             "::ffff:0.0.0.0",
             "::ffff:224.0.0.251",
+            "::a9fe:a9fe",
+            "100.100.100.200",
         ] {
             assert!(never(ip(text)), "{text}");
             for local_only in [false, true] {

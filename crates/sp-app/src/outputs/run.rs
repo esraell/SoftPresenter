@@ -304,7 +304,13 @@ pub struct Status {
     counts: Mutex<Counts>,
     /// A full line was said, and isn't again until the line empties.
     told_dropping: AtomicBool,
+    /// When its trouble was last said in the window.
+    told_at: Mutex<Option<Instant>>,
 }
+
+/// The least time between two of an output's trouble notices: one that keeps failing and
+/// working again doesn't fill the window's list.
+const NOTICE_GAP: Duration = Duration::from_secs(60);
 
 impl Status {
     pub fn counts(&self) -> Counts {
@@ -337,17 +343,24 @@ impl Ctx {
     /// It couldn't send: said in the window once until it sends again.
     pub fn trouble(&self, trouble: Trouble) {
         let mut counts = self.status.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        let first = counts.trouble.is_none();
-        counts.trouble = Some(trouble);
+        let before = counts.trouble.replace(trouble);
         drop(counts);
-        if first {
+        let first = before.is_none();
+        let mut told_at = self.status.told_at.lock().unwrap_or_else(PoisonError::into_inner);
+        let say = first && told_at.is_none_or(|at| at.elapsed() >= NOTICE_GAP);
+        if say {
+            *told_at = Some(Instant::now());
+        }
+        drop(told_at);
+        if say {
             self.hub.say(tf(
                 "outputs.trouble",
                 "The output {id} couldn't send: {why}.",
                 &[("id", &self.config.id), ("why", &trouble.words())],
             ));
-        } else {
-            crate::applog::event("outputs", &format!("{} still can't send: {}", self.config.id, trouble.code()));
+        } else if before != Some(trouble) {
+            // Logged when the trouble changes, not at each try.
+            crate::applog::event("outputs", &format!("{} can't send: {}", self.config.id, trouble.code()));
         }
     }
 

@@ -338,6 +338,19 @@ impl Outputs {
         self.sync();
     }
 
+    /// Stops `id`'s thread, for [`sync`](Self::sync) to start it again: for what changed outside
+    /// its settings (a webhook's new secret).
+    fn restart(&mut self, id: &str) {
+        let hub = &self.hub;
+        self.runners.retain(|runner| {
+            let keep = runner.config.id != id;
+            if !keep {
+                runner.stop(hub);
+            }
+            keep
+        });
+    }
+
     /// Each output not paused has a thread started with its settings as they are now, and nothing
     /// else has one (none at all once stopped).
     fn sync(&mut self) {

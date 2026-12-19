@@ -272,6 +272,10 @@ fn set(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, S
     let secret = if new_secret { Some(keep_new_secret(outputs, &output.id)?) } else { None };
     let id = output.id.clone();
     outputs.configs[at] = output;
+    if secret.is_some() {
+        // Its thread keeps the secret it read: started again, it signs with the new one.
+        outputs.restart(&id);
+    }
     outputs.changed();
     Ok(match secret {
         Some(secret) => Reply::with(
@@ -381,6 +385,22 @@ mod tests {
         assert_eq!(outputs.secrets.get(SECRET_SERVICE, "webhook-1").expect("read").as_deref(), Some(new.as_str()));
         assert!(run_line(&mut outputs, "remove webhook-1", Asked::Computer).ok);
         assert_eq!(outputs.secrets.get(SECRET_SERVICE, "webhook-1").expect("read"), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The webhook's thread keeps the secret it read: a new one starts it again, so the old
+    /// secret stops signing at once.
+    #[test]
+    fn a_new_secret_starts_the_webhook_again() {
+        let (mut outputs, folder) = outputs("restart");
+        assert!(run_line(&mut outputs, "add webhook https://hooks.example.org/sp", Asked::Computer).ok);
+        let before = outputs.runners[0].inbox.clone();
+        assert!(run_line(&mut outputs, "set webhook-1 events=slide.*", Asked::Computer).ok);
+        let changed = outputs.runners[0].inbox.clone();
+        assert!(!std::sync::Arc::ptr_eq(&before, &changed), "changed settings start it again");
+        assert!(run_line(&mut outputs, "set webhook-1 secret=new", Asked::Computer).ok);
+        assert!(changed.wait(None).is_none(), "the old thread was stopped");
+        assert!(!std::sync::Arc::ptr_eq(&changed, &outputs.runners[0].inbox), "a new one runs");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
