@@ -74,25 +74,28 @@ the changes add none.
   only later. wgpu's issue 5299 is the same panic; wgpu's trunk still waited 1 second here on
   18 December 2026. The 6 s are a margin, not a bound (a compile, or a drawing handed in, holds
   the context as long as the driver takes), so SoftPresenter also makes its painters one after
-  the other where it draws through OpenGL (`one_painter_at_a_time` in
-  `crates/sp-app/src/output.rs`).
+  the other where it draws through OpenGL: the screens' first, then the window's, before the
+  screens draw anything, each thread waiting up to 60 s for the other's
+  (`one_painter_at_a_time` in `crates/sp-app/src/output.rs`).
 - **`src/gles/wgl.rs` and `src/gles/mod.rs`, long waits told:** the lock both
   `AdapterContext::lock` and `lock_with_dc` take is one function (`locked`), which first only
   tries the lock and reads the clock only when another thread holds the context. A wait longer
   than a second is told to the function SoftPresenter hands `tell_long_context_waits` (exported
   from `gles` on Windows), with its length, the waiting thread's name and where the context was
   asked for (`#[track_caller]`, as the panic's place is), so a computer's log shows how near it
-  came to the 6 s. SoftPresenter writes it as a problem (`long_context_wait` in
+  came to the 6 s. SoftPresenter writes it in the log as it is, and as a problem with only
+  the thread and a range, over 1, 3 or 5 s (`long_context_wait` in
   `crates/sp-app/src/main.rs`). Nothing is told before it is asked, and a wait of a second or
   less costs nothing more than the published crate's.
 - **`src/gles/device.rs`, a testing aid:** `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or
   `<ms>:<times>`, either with `@<thread>`) has every compute pipeline of the painters made
   through OpenGL (or only the first that many; only those made on the thread named, with one;
-  never the crate's own, labelled `(wgpu internal)`) take that many milliseconds longer, the adapter's one context held all the while, as a driver
-  slow to compile a shader does, and says each hold on the standard error. It is honoured only
-  in a test copy of SoftPresenter (one with `SOFTPRESENTER_DATA` set), read once, and does
-  nothing otherwise. SoftPresenter's end-to-end test
-  `a_slow_opengl_driver_holds_up_the_start_without_ending_it` uses it. It goes with this copy.
+  never the crate's own, labelled `(wgpu internal)`) take that many milliseconds longer, the
+  adapter's one context held all the while, as a driver slow to compile a shader does, and says
+  each hold on the standard error. It is honoured only in a test copy of SoftPresenter (one
+  with `SOFTPRESENTER_DATA` set), read once, and does nothing otherwise. SoftPresenter's
+  end-to-end tests of a slow OpenGL driver use it (`crates/sp-app/tests/e2e.rs`). It goes with
+  this copy.
 
 ## Checked
 

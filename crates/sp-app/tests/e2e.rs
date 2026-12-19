@@ -1679,9 +1679,12 @@ fn a_gpu_that_refuses_a_shader_ends_the_start_at_once_saying_which() {
 }
 
 /// A copy started through OpenGL (`WGPU_BACKEND=gl`) with these switches, once it answers and
-/// its log says it draws through OpenGL. `None`, said, on a PC where no graphics device could be
-/// made (GitHub's runners have no OpenGL driver): only the start's own words for that
-/// (`App::start`) skip; a copy that ends before it answers for any other reason fails.
+/// its log says it draws through OpenGL. `None`, said, on a PC where OpenGL can't be used
+/// (GitHub's runners have no OpenGL driver): only the start's own words for that skip, "No
+/// graphics device could be used" (`App::start`), or "Could not draw to the home window" (the
+/// graphics library's OpenGL layer couldn't start, so the window's surface couldn't be made) from
+/// a start whose log never named an OpenGL device. A copy that ends before it answers for any
+/// other reason fails.
 #[cfg(windows)]
 fn copy_through_opengl<'a>(run: &'a Run, name: &str, switches: &[(&str, &str)]) -> Option<Copy<'a>> {
     let began = Instant::now();
@@ -1692,8 +1695,13 @@ fn copy_through_opengl<'a>(run: &'a Run, name: &str, switches: &[(&str, &str)]) 
         if let Ok(Some(status)) = copy.child.try_wait() {
             copy.exit = Some(status);
             let log = run.log();
-            if let Some(why) = log.lines().find(|line| line.contains("No graphics device could be used")) {
-                say_skipped(name, &format!("no OpenGL device could be made on this PC: {}", why.trim()));
+            let drew = log.lines().any(|line| line.contains("[gpu] ") && line.contains("(Gl, "));
+            let no_opengl = |line: &&str| {
+                line.contains("No graphics device could be used")
+                    || (!drew && line.contains("Could not draw to the home window"))
+            };
+            if let Some(why) = log.lines().find(no_opengl) {
+                say_skipped(name, &format!("OpenGL can't be used on this PC: {}", why.trim()));
                 return None;
             }
             panic!("the copy stopped before it answered ({status}){}", run.context());
@@ -1721,10 +1729,11 @@ fn context_holds<'a>(stderr: &'a str, ms: &str) -> Vec<&'a str> {
     stderr.lines().filter(|line| line.contains(&held)).collect()
 }
 
-/// The log's lines for a wait of more than a second for the OpenGL context (`long_context_wait`).
+/// The log's events for a wait of more than a second for the OpenGL context, each with its time
+/// and place (`long_context_wait`).
 #[cfg(windows)]
 fn long_context_waits(log: &str) -> Vec<&str> {
-    log.lines().filter(|line| line.contains("for the OpenGL context (asked for in")).collect()
+    log.lines().filter(|line| line.contains("for the OpenGL context, asked for in")).collect()
 }
 
 /// How long the log says one thread waited for the other's painters, from the hand-off's line
@@ -1797,7 +1806,8 @@ fn a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen() {
 /// SOFTPRESENTER_PAINTERS_TOGETHER), the first six compute pipelines of the painters 1.5 s each,
 /// on both threads: each thread waits for the other's holds, longer than a second but under the
 /// 6 s a thread waits before it is taken for a deadlock, and each wait over a second is in the
-/// log with the thread's name.
+/// log with the thread's name: as an event with its time and place, and as a problem with only
+/// a range, for a report.
 #[cfg(windows)]
 #[test]
 fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() {
@@ -1813,8 +1823,13 @@ fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() 
     let waits = long_context_waits(&quitted.log);
     assert!(!waits.is_empty(), "a wait of more than a second is in the log{}", run.context());
     for wait in &waits {
-        assert!(wait.contains("[gpu] The thread ") && wait.contains(" s for the OpenGL context"), "{wait}");
+        let told = wait.contains("[gpu] The thread ") && wait.contains(" s for the OpenGL context, asked for in ");
+        assert!(told, "{wait}");
     }
+    let range = |line: &&str| line.contains("[gpu] The thread ") && line.contains(" waited over ");
+    let gives_up = |line: &&str| line.contains(" s for the OpenGL context; the graphics library gives up at 6 s");
+    let problems = quitted.log.lines().filter(range).filter(gives_up).count();
+    assert_eq!(problems, waits.len(), "each wait is a problem too: {waits:#?}");
     say(&format!("{name}: {}", waits.join(" | ")));
     quitted.assert_clean(&run);
 }

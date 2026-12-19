@@ -17788,24 +17788,30 @@ fn app_window(attrs: winit::window::WindowAttributes) -> winit::window::WindowAt
 /// A wait for the one OpenGL context the threads that draw share on Windows, longer than a
 /// second (told by the graphics library's OpenGL layer, `third_party/wgpu-hal`, after it): the
 /// layer gives up after 6 s and ends the program, so the log, and a report, show how near this
-/// computer came. Said as a problem, without quotation marks or a file's name, for a report to
-/// carry it.
+/// computer came. The log has the wait as it was, as an event; the problem, which a report
+/// carries, says only the thread and a range (over 1, 3 or 5 s), so that the same wait again is
+/// counted as the same problem, not kept again (`reports::stats::problem_in`), and a burst of
+/// them doesn't push the report's other problems out.
 #[cfg(windows)]
 fn long_context_wait(waited: Duration, thread: Option<&str>, asked_at: &'static std::panic::Location<'static>) {
-    applog::problem("gpu", &long_context_wait_words(waited, thread, asked_at.file(), asked_at.line()));
+    let (problem, exactly) = long_context_wait_words(waited, thread, asked_at.file(), asked_at.line());
+    applog::event("gpu", &exactly);
+    applog::problem("gpu", &problem);
 }
 
-/// The words for [`long_context_wait`]: the file the context was asked for in is named without
-/// its folders or its ending.
+/// The words for [`long_context_wait`]: the problem's (without quotation marks, a slash or a
+/// file's name, for a report to carry it), and the event's, with the time and where the context
+/// was asked for (the file named without its folders or its ending).
 #[cfg(any(windows, test))]
-fn long_context_wait_words(waited: Duration, thread: Option<&str>, file: &str, line: u32) -> String {
+fn long_context_wait_words(waited: Duration, thread: Option<&str>, file: &str, line: u32) -> (String, String) {
+    let who = thread.unwrap_or("without a name");
+    let over = [5, 3].into_iter().find(|over| waited > Duration::from_secs(*over)).unwrap_or(1);
     let file = file.rsplit(['/', '\\']).next().unwrap_or_default();
     let file = file.strip_suffix(".rs").unwrap_or(file);
-    format!(
-        "The thread {} waited {:.1} s for the OpenGL context (asked for in {file} at line {line}); the graphics \
-         library gives up at 6 s",
-        thread.unwrap_or("without a name"),
-        waited.as_secs_f64(),
+    let seconds = waited.as_secs_f64();
+    (
+        format!("The thread {who} waited over {over} s for the OpenGL context; the graphics library gives up at 6 s"),
+        format!("The thread {who} waited {seconds:.2} s for the OpenGL context, asked for in {file} at line {line}"),
     )
 }
 
@@ -18691,8 +18697,9 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 #[cfg(test)]
 mod tests {
     /// A wait for the OpenGL context over a second is a `[gpu]` problem a report keeps as it is
-    /// (`reports::scrub::problem_line`), for the threads that draw and wherever the graphics
-    /// library was built.
+    /// (`reports::scrub::problem_line`), the same for waits in the same range on the same thread
+    /// (so a report counts them as one), for the threads that draw and wherever the graphics
+    /// library was built; the log's event has the time and the place.
     #[test]
     fn a_long_wait_for_the_opengl_context_is_said_in_words_a_report_keeps() {
         use super::long_context_wait_words;
@@ -18700,21 +18707,25 @@ mod tests {
 
         let scrubber = crate::log_scrub::Scrubber::new(Some(r"C:\Users\Ana"), Some("Ana"));
         let asked = [
-            (Some("main"), r"third_party\wgpu-hal\src\gles\device.rs", "device"),
-            (Some("output"), "third_party/wgpu-hal/src/gles/queue.rs", "queue"),
-            (None, "wgl.rs", "wgl"),
+            (Some("main"), r"third_party\wgpu-hal\src\gles\device.rs", "device", 1534, "1.53", 1),
+            (Some("main"), "third_party/wgpu-hal/src/gles/device.rs", "device", 2990, "2.99", 1),
+            (Some("output"), "third_party/wgpu-hal/src/gles/queue.rs", "queue", 3200, "3.20", 3),
+            (None, "wgl.rs", "wgl", 5900, "5.90", 5),
         ];
-        for (thread, file, named) in asked {
-            let words = long_context_wait_words(Duration::from_millis(1534), thread, file, 698);
+        for (thread, file, named, ms, seconds, over) in asked {
+            let (problem, exactly) = long_context_wait_words(Duration::from_millis(ms), thread, file, 698);
             let who = thread.unwrap_or("without a name");
             assert_eq!(
-                words,
+                problem,
                 format!(
-                    "The thread {who} waited 1.5 s for the OpenGL context (asked for in {named} at line 698); the \
-                     graphics library gives up at 6 s"
+                    "The thread {who} waited over {over} s for the OpenGL context; the graphics library gives up at 6 s"
                 )
             );
-            let line = format!("[gpu] {words}");
+            assert_eq!(
+                exactly,
+                format!("The thread {who} waited {seconds} s for the OpenGL context, asked for in {named} at line 698")
+            );
+            let line = format!("[gpu] {problem}");
             assert_eq!(crate::reports::scrub::problem_line(&line, &scrubber), Some(line.clone()), "kept: {line}");
         }
     }
