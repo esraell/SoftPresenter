@@ -30,6 +30,17 @@ pub trait LentRoom: Send {
     /// lent, before it is written. Only a lender that [`Lender::takes_three_planes`] is told
     /// of three.
     fn holds_three_planes(&mut self, _three: bool) {}
+    /// For a room whose bytes are not the picture's planes as they are read (a decoder's
+    /// picture packed its own way, [`crate::ChipPicture::packed`]): the picture as plain
+    /// NV12 in `into`, its lines of brightness and then its lines of colour pairs, each as
+    /// long as the picture is wide. False where that can't be done.
+    fn unpack(&self, _into: &mut Vec<u8>) -> bool {
+        false
+    }
+    /// For such a room: one pixel of the picture, as its brightness and its colour pair.
+    fn pixel(&self, _x: u32, _y: u32) -> Option<[u8; 3]> {
+        None
+    }
 }
 
 /// Lends memory for pictures that come as planes, and takes it back.
@@ -198,6 +209,16 @@ impl Room {
     /// Whether this is a decoder's picture, which is never read into.
     pub(crate) fn is_decoded(&self) -> bool {
         self.decoded
+    }
+
+    /// [`LentRoom::unpack`], for a decoder's packed picture.
+    pub(crate) fn unpack(&self, into: &mut Vec<u8>) -> bool {
+        self.lent.as_ref().is_some_and(|(room, _)| room.unpack(into))
+    }
+
+    /// [`LentRoom::pixel`], for a decoder's packed picture.
+    pub(crate) fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        self.lent.as_ref().and_then(|(room, _)| room.pixel(x, y))
     }
 
     /// Which of the lender's rooms this is, if it is lent.

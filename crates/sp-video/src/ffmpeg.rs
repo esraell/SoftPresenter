@@ -61,10 +61,11 @@ const HARDWARE: Option<&str> = if cfg!(target_os = "macos") {
 #[cfg(target_os = "linux")]
 const DRM: &str = "drm";
 
-/// A Raspberry Pi 4's own H.264 decoder, in the app ([`crate::chip`]): chosen on Linux only
-/// (`chip_decoder`).
+/// A Raspberry Pi's own decoders, in the app ([`crate::chip`]): a Pi 4's for H.264 and a
+/// Pi 5's and 4's for HEVC, chosen on Linux only (`chip_decoder`, `hevc_chip_decoder`).
 mod chip;
-use chip::CHIP;
+use crate::chip::Own;
+use chip::{CHIP, CHIP_HEVC};
 
 #[cfg(target_os = "linux")]
 static DRM_FAILED: AtomicBool = AtomicBool::new(false);
@@ -135,6 +136,49 @@ fn chip_decoder(
         && info.planar_420
         && !info.interlaced;
     (planes && info.codec == Codec::H264 && info.colours.is_some() && fits && available()).then_some(CHIP)
+}
+
+/// The computer's own HEVC decoder for a video, in the app, where a display shows its pictures
+/// from its own memory (`planes`) and the app has such a decoder (`available`): an HEVC video
+/// of 8-bit 4:2:0 pictures, not interlaced, of even sizes up to 4096 x 2304 (what a Raspberry
+/// Pi's decoder is made for). Its pictures go from the decoder to the display's plane with
+/// nothing copied, where FFmpeg's use of the same decoder ([`drm_decoder`]) copies each one
+/// out and writes it down a pipe. Pictures of ten bits stay with FFmpeg: the app's readers of
+/// a picture's pixels take eight. `SOFTPRESENTER_VIDEO_HWACCEL=off` keeps it on the processor.
+#[cfg(target_os = "linux")]
+fn hevc_chip_decoder(
+    info: &Info,
+    planes: bool,
+    override_value: Option<&str>,
+    available: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    if override_value.is_some_and(|value| value.trim().eq_ignore_ascii_case("off")) {
+        return None;
+    }
+    let fits = info.width <= 4096
+        && info.height <= 2304
+        && info.width >= 64
+        && info.height >= 64
+        && info.width.is_multiple_of(2)
+        && info.height.is_multiple_of(2)
+        && info.planar_420
+        && !info.interlaced;
+    (planes && info.codec == Codec::Hevc && info.colours.is_some() && fits && available()).then_some(CHIP_HEVC)
+}
+
+/// The size of the pictures a run gives, for the log: the video's own from the computer's own
+/// decoder (the display fits them), else the size FFmpeg was asked to fit them into.
+fn pictures_size(own: Option<Own>, video: (u32, u32), asked: (u32, u32)) -> (u32, u32) {
+    if own.is_some() { video } else { asked }
+}
+
+/// The decoder a video goes on with when the computer's own (`decoder`) could not decode it:
+/// FFmpeg's use of the HEVC decoder for a video the app's own use of it did not take (it reads
+/// more kinds of stream), where there is one and the decoder still answers (`answers`); else
+/// none, FFmpeg's own on the processor.
+#[cfg(target_os = "linux")]
+fn after_own_decoder(decoder: &str, answers: bool, drm: impl FnOnce() -> bool) -> Option<&'static str> {
+    (decoder == CHIP_HEVC && answers && !DRM_FAILED.load(Ordering::Relaxed) && drm()).then_some(DRM)
 }
 
 /// A DRM start can be retried when FFmpeg stopped or the first-picture wait ran out. Claim the
@@ -2453,6 +2497,9 @@ enum PlaneLayout {
     /// NV12 as a decoder lays it out: the colour pairs not right after the shown lines of
     /// brightness but at this place (after the lines it decoded: 1088 for a 1080-line video).
     Nv12At(usize),
+    /// A decoder's picture packed its own way, in a room a display shows
+    /// ([`crate::ChipPicture::packed`]): lent as [`crate::Packed`], never read here.
+    Packed,
 }
 
 impl PlaneLayout {
@@ -2478,7 +2525,7 @@ impl PlaneLayout {
 
     fn pixel_format(self) -> &'static str {
         match self {
-            Self::Nv12 | Self::Nv12At(_) => "nv12",
+            Self::Nv12 | Self::Nv12At(_) | Self::Packed => "nv12",
             Self::Yuv420p | Self::Yuv420pFramed => "yuv420p",
         }
     }
@@ -2489,6 +2536,9 @@ impl PlaneLayout {
     }
 
     fn read(self, width: u32, height: u32, bytes: &[u8], colours: Colours) -> Option<Planes<'_>> {
+        if self == Self::Packed {
+            return None;
+        }
         let luma_len = width as usize * height as usize;
         if let Self::Nv12At(at) = self {
             let colour_len = Planes::bytes(width, height) - luma_len;
@@ -2503,7 +2553,7 @@ impl PlaneLayout {
         }
         let (luma, colour) = bytes.split_at(luma_len);
         let chroma = match self {
-            Self::Nv12 | Self::Nv12At(_) => Chroma::Interleaved(colour),
+            Self::Nv12 | Self::Nv12At(_) | Self::Packed => Chroma::Interleaved(colour),
             Self::Yuv420p | Self::Yuv420pFramed => {
                 let (cb, cr) = colour.split_at(colour.len() / 2);
                 Chroma::Separate { cb, cr }
@@ -2936,6 +2986,13 @@ impl Frames {
         let (width, height) = (decoded.width, decoded.height);
         let made = match decoded.planes {
             None => show(Lending::Rows(&crate::Lent::rgba(width, height, &decoded.bytes))),
+            Some((PlaneLayout::Packed, colours)) => {
+                let room = decoded.bytes.lent()?;
+                let unpack = |into: &mut Vec<u8>| decoded.bytes.unpack(into);
+                let pixel = |x, y| decoded.bytes.pixel(x, y);
+                let packed = crate::Packed { width, height, colours, room, unpack: &unpack, pixel: &pixel };
+                show(Lending::Packed(&packed))
+            }
             Some((layout, colours)) => {
                 let planes = layout.read(width, height, &decoded.bytes, colours)?;
                 show(Lending::Planes(&Planes { room: decoded.bytes.lent(), ..planes }))
@@ -3096,8 +3153,9 @@ struct Run {
     /// With `hardware_failed`, on a run the computer's own H.264 decoder was asked for: it had
     /// no place for the video.
     chip_refused: Arc<AtomicBool>,
-    /// The run's pictures come from the computer's own H.264 decoder.
+    /// The run's pictures come from one of the computer's own decoders, and which.
     on_own_decoder: bool,
+    own: Option<Own>,
     /// What FFmpeg said of the chip decoder's device (see [`DeviceWords`]).
     device: Arc<Mutex<DeviceWords>>,
     /// Present on runs that use the Direct3D 11 scaler.
@@ -3147,7 +3205,7 @@ impl Drop for Run {
         // A run whose decoder (the computer's own) has stopped answering is not waited for:
         // its thread may be held in the kernel for many seconds, opening or closing the
         // decoder, and ends by itself after that. The video goes on without it meanwhile.
-        if self.on_own_decoder && crate::chip::stopped().is_some() {
+        if self.own.is_some_and(|own| crate::chip::stopped(own).is_some()) {
             self.threads.clear();
         }
         for thread in self.threads.drain(..) {
@@ -3270,7 +3328,7 @@ impl Direct {
         self.leave_declined_chip();
         self.run = None;
         // (A decoder of the computer's own left by the run before is for a run on it only.)
-        if self.hardware != Some(CHIP)
+        if chip::own(self.hardware).is_none()
             && let Ok(mut kept) = self.kept_decoder.lock()
         {
             *kept = None;
@@ -3350,7 +3408,8 @@ impl Direct {
             ran_out: ran_out.clone(),
             hardware_failed: hardware_failed.clone(),
             chip_refused: chip_refused.clone(),
-            on_own_decoder: self.hardware == Some(CHIP),
+            on_own_decoder: chip::own(self.hardware).is_some(),
+            own: chip::own(self.hardware),
             device: device_words.clone(),
             scale_start: scale_start.clone(),
             #[cfg(target_os = "linux")]
@@ -3372,9 +3431,9 @@ impl Direct {
         let fps = self.info.fps;
         let light = self.light;
         // The computer's own decoder takes only the video's access units, untouched.
-        let decoded_here = planes.map(|(_, colours)| colours).filter(|_| self.hardware == Some(CHIP));
+        let decoded_here = planes.map(|(_, colours)| colours).zip(chip::own(self.hardware));
         let mut pictures = match decoded_here {
-            Some(_) => chip::command(&ffmpeg, &self.path, from, goes_round, limit),
+            Some((_, own)) => chip::command(&ffmpeg, &self.path, from, goes_round, limit, own),
             None => Pictures { size: self.size, planes, on_chip, light }.command(
                 &ffmpeg,
                 &self.path,
@@ -3400,7 +3459,7 @@ impl Direct {
         let mut then = None;
         if joins {
             let mut round = match decoded_here {
-                Some(_) => chip::command(&ffmpeg, &self.path, start_point, true, None),
+                Some((_, own)) => chip::command(&ffmpeg, &self.path, start_point, true, None, own),
                 None => Pictures { size: self.size, planes, on_chip, light }.command(
                     &ffmpeg,
                     &self.path,
@@ -3471,7 +3530,7 @@ impl Direct {
         // The run's first picture is out: its sound may start (see `sound_may_start`).
         let (picture_out, began) = (Arc::new(AtomicBool::new(false)), Instant::now());
         let picture_out_v = picture_out.clone();
-        if let Some(colours) = decoded_here {
+        if let Some((colours, own)) = decoded_here {
             let run_of = chip::ChipRun {
                 hardware_failed,
                 refused: chip_refused,
@@ -3491,6 +3550,7 @@ impl Direct {
                 looping,
                 fps,
                 colours,
+                own,
                 kept: self.kept_decoder.clone(),
             };
             chip::spawn(out, then, run_of, &mut run.threads);
@@ -4145,14 +4205,15 @@ impl Direct {
         let decoding = match self.hardware {
             #[cfg(target_os = "linux")]
             Some(DRM) => "DRM hardware decoding requested for HEVC".to_owned(),
-            Some(CHIP) => format!(
-                "decoding on the computer's own H.264 decoder ({CHIP}) into the display's memory, FFmpeg only \
-                 taking the video out of its file"
+            Some(decoder @ (CHIP | CHIP_HEVC)) => format!(
+                "decoding on the computer's own {} decoder ({decoder}) into the display's memory, FFmpeg only \
+                 taking the video out of its file",
+                chip::own(Some(decoder)).map_or("", Own::words)
             ),
             Some(decoder) => format!("decoding asked of the graphics chip ({decoder}) where the codec allows"),
             None => "decoding on the processor".to_owned(),
         };
-        let (w, h) = self.size;
+        let (w, h) = pictures_size(chip::own(self.hardware), (self.info.width, self.info.height), self.size);
         let pictures = match self.planes {
             Some(Colours { matrix, full_range }) => {
                 let range = if full_range { "full" } else { "limited" };
@@ -4175,7 +4236,7 @@ impl Direct {
     fn decoding(&self) -> Option<String> {
         let decoder = self.hardware?;
         let fallback = self.run.as_ref().and_then(|run| run.fallback.lock().ok().and_then(|said| said.clone()));
-        if decoder == CHIP {
+        if chip::own(Some(decoder)).is_some() {
             // The opening line says how; nothing falls back part way.
             return None;
         }
@@ -4243,7 +4304,7 @@ impl Direct {
         // A run on the computer's own H.264 decoder also when that decoder has stopped answering
         // (`ChipDecoders::stopped`, which never waits): the run's thread may be held in the
         // kernel, and the video does not wait for it.
-        let stopped = self.run.as_ref().filter(|run| run.on_own_decoder).and_then(|_| crate::chip::stopped());
+        let stopped = self.run.as_ref().and_then(|run| run.own).and_then(crate::chip::stopped);
         if let Some(run) =
             self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed) || stopped.is_some())
         {
@@ -4252,6 +4313,17 @@ impl Direct {
             let from = if run.clock.elapsed().is_some() { self.position() } else { run.from };
             let refused = run.chip_refused.load(Ordering::Relaxed);
             let decoder = self.hardware.take().unwrap_or_default();
+            // An HEVC video the app's own use of the computer's decoder did not take goes on
+            // with FFmpeg's use of it where it can, not on the processor at once.
+            #[cfg(target_os = "linux")]
+            {
+                self.hardware = after_own_decoder(decoder, stopped.is_none(), drm_available);
+            }
+            let name = chip::own(Some(decoder)).map_or("", Own::words);
+            let instead = match self.hardware {
+                Some(_) => "FFmpeg decodes it with the same chip, copying each picture".to_owned(),
+                None => "FFmpeg decodes it on the processor".to_owned(),
+            };
             // A decoder of Linux's that FFmpeg could make no device for: why (see
             // `DEVICE_FAILED`). That says nothing of videos of this kind.
             let no_device = linux_decoder::DECODERS
@@ -4274,20 +4346,18 @@ impl Direct {
             };
             self.note = Some(if let Some(why) = &stopped {
                 format!(
-                    "The computer's own H.264 decoder ({decoder}) stopped answering ({why}); FFmpeg decodes {} on \
+                    "The computer's own {name} decoder ({decoder}) stopped answering ({why}); FFmpeg decodes {} on \
                      the processor instead, and every video after it, until the computer is restarted",
                     shown_name(&self.path)
                 )
             } else if refused {
                 format!(
-                    "The computer's own H.264 decoder ({decoder}) decodes as many videos as it can already; FFmpeg \
-                     decodes {} on the processor instead",
+                    "The computer's own {name} decoder ({decoder}) has no place for one more video ({}); {instead}",
                     shown_name(&self.path)
                 )
-            } else if decoder == CHIP {
+            } else if chip::own(Some(decoder)).is_some() {
                 format!(
-                    "The computer's own H.264 decoder ({decoder}) couldn't decode {}; FFmpeg decodes it on the \
-                     processor instead",
+                    "The computer's own {name} decoder ({decoder}) couldn't decode {} in the app; {instead}",
                     shown_name(&self.path)
                 )
             } else {
@@ -4432,7 +4502,7 @@ struct Told {
 struct Seen {
     from: f64,
     course: Course,
-    /// Its pictures come from the computer's own H.264 decoder.
+    /// Its pictures come from one of the computer's own decoders.
     on_own_decoder: bool,
     clock: Arc<Clock>,
     ended: Arc<AtomicBool>,
@@ -4508,12 +4578,13 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
             let override_value = std::env::var("SOFTPRESENTER_VIDEO_HWACCEL").ok();
             let override_value = override_value.as_deref().map(str::trim).filter(|value| !value.is_empty());
             let lent = planes && crate::room::planes_lent() && !rgba_forced();
+            let answers = |own| crate::chip::decoders(own).is_some() && crate::chip::stopped(own).is_none();
+            // (The app's own use of the HEVC decoder first, straight onto the planes; FFmpeg's
+            // use of it, which copies each picture, for the HEVC that one doesn't take.)
             let own = || {
-                drm_decoder(info.codec, override_value, drm_available).or_else(|| {
-                    chip_decoder(&info, lent, override_value, || {
-                        crate::chip::decoders().is_some() && crate::chip::stopped().is_none()
-                    })
-                })
+                hevc_chip_decoder(&info, lent, override_value, || answers(Own::Hevc))
+                    .or_else(|| drm_decoder(info.codec, override_value, drm_available))
+                    .or_else(|| chip_decoder(&info, lent, override_value, || answers(Own::H264)))
             };
             let named = override_value.is_some_and(|value| !value.eq_ignore_ascii_case("off"));
             if named { hardware } else { own().or(hardware) }
@@ -5447,6 +5518,35 @@ mod tests {
         assert_eq!(chip_decoder(&hd, true, None, || false), None, "no decoder");
         assert_eq!(chip_decoder(&hd, true, Some(" OFF "), || panic!("off asks nothing")), None);
         assert_eq!(chip_decoder(&video("h264", 1280, 720, "yuv420p", "unknown"), true, None, || true), Some(CHIP));
+        // The HEVC decoder: 8-bit 4:2:0 up to 2160p, of any even size, onto planes only.
+        let hevc = video("hevc", 3840, 2160, "yuv420p", "progressive");
+        assert_eq!(hevc_chip_decoder(&hevc, true, None, || true), Some(CHIP_HEVC));
+        assert_eq!(
+            hevc_chip_decoder(&video("hevc", 1366, 768, "yuv420p", "unknown"), true, None, || true),
+            Some(CHIP_HEVC)
+        );
+        assert_eq!(hevc_chip_decoder(&hevc, false, None, || panic!("not onto planes: nothing asked")), None);
+        assert_eq!(hevc_chip_decoder(&hevc, true, None, || false), None, "no decoder");
+        assert_eq!(hevc_chip_decoder(&hevc, true, Some("off"), || panic!("off asks nothing")), None);
+        for (why, info) in [
+            ("ten bits", video("hevc", 1920, 1080, "yuv420p10le", "progressive")),
+            ("4:2:2", video("hevc", 1920, 1080, "yuv422p", "progressive")),
+            ("larger than the decoder takes", video("hevc", 7680, 4320, "yuv420p", "progressive")),
+            ("an odd width", video("hevc", 853, 480, "yuv420p", "progressive")),
+            ("interlaced", video("hevc", 1920, 1080, "yuv420p", "tt")),
+            ("H.264", video("h264", 1920, 1080, "yuv420p", "progressive")),
+        ] {
+            assert_eq!(hevc_chip_decoder(&info, true, None, || true), None, "{why}");
+        }
+        // What a video goes on with after the computer's own decoder: FFmpeg's use of the
+        // HEVC one while it answers and FFmpeg has it, else the processor.
+        // The own decoder's pictures are the video's size, FFmpeg's the size asked of it.
+        assert_eq!(pictures_size(Some(Own::Hevc), (3840, 2160), (1920, 1080)), (3840, 2160));
+        assert_eq!(pictures_size(None, (3840, 2160), (1920, 1080)), (1920, 1080));
+        assert_eq!(after_own_decoder(CHIP_HEVC, true, || true), Some(DRM));
+        assert_eq!(after_own_decoder(CHIP_HEVC, false, || panic!("stopped: nothing asked")), None);
+        assert_eq!(after_own_decoder(CHIP_HEVC, true, || false), None);
+        assert_eq!(after_own_decoder(CHIP, true, || panic!("H.264: nothing asked")), None);
         for (why, info) in [
             ("High 10", video("h264", 1920, 1080, "yuv420p10le", "progressive")),
             ("4:2:2", video("h264", 1920, 1080, "yuv422p", "progressive")),

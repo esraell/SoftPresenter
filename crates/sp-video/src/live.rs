@@ -322,7 +322,7 @@ mod tests {
     fn lent_luma(frames: &LiveFrames) -> Option<Vec<u8>> {
         frames.next_with(|lending| match lending {
             Lending::Planes(planes) => planes.luma.to_vec(),
-            Lending::Rows(_) => Vec::new(),
+            Lending::Rows(_) | Lending::Packed(_) => Vec::new(),
         })
     }
 
@@ -366,7 +366,7 @@ mod tests {
                 let Chroma::Interleaved(chroma) = planes.chroma else { panic!("NV12's colour pairs") };
                 (planes.width, planes.height, planes.chroma_row(), chroma.to_vec(), planes.room)
             }
-            Lending::Rows(_) => panic!("planes"),
+            Lending::Rows(_) | Lending::Packed(_) => panic!("planes"),
         });
         assert_eq!(seen, Some((3, 3, 4, vec![10, 11, 12, 13, 14, 15, 16, 17], None)));
     }

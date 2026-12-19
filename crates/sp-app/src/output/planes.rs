@@ -15,7 +15,8 @@
 //! How a video's pictures are read is chosen as the video starts (`say_video_road`): into the
 //! display's memory when a screen would show it from there with what the screens show then,
 //! and as the ready pixels the painter draws from when none would (the video would not be all
-//! that is seen behind the slide, or every screen is see-through or keyed). What changes while
+//! that is seen behind the slide, or every screen that shows it is one whose key is made
+//! from its painted picture or whose colours are sent straight). What changes while
 //! it plays changes only how its pictures are shown: planes that must be painted after all
 //! are turned into colours here, which costs more than ready pixels do.
 //!
@@ -40,6 +41,16 @@
 //! planes show the mirrors of the fill's (white at each pixel's alpha) at the same alphas, so
 //! a dissolve is two numbers a refresh for both outputs, and the key is the fill's alpha at
 //! every step. A solid screen's key is white all over.
+//!
+//! Such a screen leaves the media behind the words out, so the one video under its slide is an
+//! announcement's that stands in for it (`Output::told_show`). That video goes onto the lower
+//! plane as it does on a solid screen, with the slide painted on clear over it, and nothing
+//! is drawn beside a video fitted inside the screen. The key's lower plane shows white where
+//! the video is, at the video plane's alpha, in the same commit (`sp_kms`): the key is the
+//! slide's alpha over a solid video. A dissolve in which the video comes or goes starts from
+//! or ends at a whole picture that is not solid all over, so the video's plane is faded under
+//! the mix of the two (`sp_kms::plan::video_comes`, `video_goes`), and the key's mirror of
+//! that mix is made from the two pictures (`sp_kms::plan::mirror_mix_rows`).
 //!
 //! A commit is not made before the one before it has reached the display, which is what paces
 //! a fade's steps to the display, as a window's next picture does.
@@ -803,9 +814,14 @@ impl Output {
                 let pixels = left.pixels;
                 self.cache_with(For::Window(id), |painter, device, queue| painter.cache_pixels(device, queue, &pixels))?
             }
-            None => self.cache_with(For::Window(id), |painter, device, queue| {
-                painter.cache_whole(device, queue, &from, w, h)
-            })?,
+            // (A see-through screen's keeps how solid each pixel is: `over_on_planes`.)
+            None => {
+                let clear = self.see_through(id).is_some();
+                self.cache_with(For::Window(id), |painter, device, queue| match clear {
+                    true => painter.cache_whole_clear(device, queue, &from, w, h),
+                    false => painter.cache_whole(device, queue, &from, w, h),
+                })?
+            }
         };
         Some(OverVideo { from, to, kept_below })
     }
@@ -863,6 +879,11 @@ impl Output {
                 self.left.push(LeftWhole { id: target.id, size, pixels: slide, on_plane: true });
                 continue;
             }
+            // (Put together whole, a picture is solid all over, which a see-through screen's is
+            // not beside a video fitted inside it: its dissolve to the next video is painted.)
+            if self.see_through(target.id).is_some() {
+                continue;
+            }
             screens.push((target.id, size, plane_fit(fit), slide));
         }
         if !self.left.is_empty() {
@@ -873,27 +894,31 @@ impl Output {
         }
         // (The video's newest picture, whether or not it was taken before.)
         frames.lend_again();
+        // (A picture packed the decoder's way is made plain first: this reads its pixels.)
+        let mut plain = Vec::new();
         let left = frames.next_with(|lending| {
-            let sp_video::Lending::Planes(planes) = lending else { return Vec::new() };
-            let video = (planes.width, planes.height);
-            let picture = Nv12 {
-                luma: planes.luma,
-                chroma: planes.chroma,
-                size: video,
-                chroma_row: planes.chroma_row(),
-                colours: planes.colours,
-            };
-            let whole = |(id, size, fit, slide): (Uuid, (u32, u32), sp_kms::plan::Fit, sp_render::Pixels)| {
-                let (w, h) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
-                let placed = sp_kms::plan::place(video, fit, slide_area(size))?;
-                let pixels = sp_render::Pixels::filled(w, h, |into| {
-                    compose_whole(&picture, placed, slide.bytes(), size, into);
-                });
-                Some(LeftWhole { id, size, pixels, on_plane: false })
-            };
-            screens.into_iter().filter_map(whole).collect()
+            lending.read(&mut plain, |lending| {
+                let sp_video::Lending::Planes(planes) = lending else { return Vec::new() };
+                let video = (planes.width, planes.height);
+                let picture = Nv12 {
+                    luma: planes.luma,
+                    chroma: planes.chroma,
+                    size: video,
+                    chroma_row: planes.chroma_row(),
+                    colours: planes.colours,
+                };
+                let whole = |(id, size, fit, slide): (Uuid, (u32, u32), sp_kms::plan::Fit, sp_render::Pixels)| {
+                    let (w, h) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
+                    let placed = sp_kms::plan::place(video, fit, slide_area(size))?;
+                    let pixels = sp_render::Pixels::filled(w, h, |into| {
+                        compose_whole(&picture, placed, slide.bytes(), size, into);
+                    });
+                    Some(LeftWhole { id, size, pixels, on_plane: false })
+                };
+                screens.into_iter().filter_map(whole).collect()
+            })
         });
-        let left = left.unwrap_or_default();
+        let left = left.flatten().unwrap_or_default();
         self.held.since(Part::VideoCopy, For::Nothing, keeping);
         if !left.is_empty() {
             crate::applog::event("output", &left_kept_words(left.len(), keeping.elapsed()));
@@ -1060,8 +1085,12 @@ impl Output {
         }
         let target = &self.targets[index];
         let (id, w, h) = (target.id, target.config.width, target.config.height);
-        let made =
-            self.cache_with(For::Window(id), |painter, device, queue| painter.cache_whole(device, queue, to, w, h));
+        // (A see-through screen's new picture keeps how solid each pixel is: `leave_on_planes`.)
+        let clear = self.see_through(id).is_some();
+        let made = self.cache_with(For::Window(id), |painter, device, queue| match clear {
+            true => painter.cache_whole_clear(device, queue, to, w, h),
+            false => painter.cache_whole(device, queue, to, w, h),
+        });
         match (made, kept) {
             (Some(to), Some(kept)) if self.painter.side_pixels(&to).is_some() => (None, Some((kept.side, to))),
             (_, kept) => (kept, None),
@@ -1087,7 +1116,7 @@ impl Output {
             && still
             && self.fade_cache
             && !self.round.slow
-            && self.see_through(id).is_none()
+            && self.see_through(id) != Some(crate::screens::Alpha::Straight)
             && sp_render::blend_weights(self.look.kind, 0.5).is_some()
     }
 
@@ -1210,9 +1239,13 @@ impl Output {
             let look = self.look_of(id);
             let has_keys = (0..self.targets.len())
                 .any(|key| key != index && self.window_fill(self.targets[key].id) == Some(index));
+            // (A see-through screen on a display shows the layer's video from its plane too,
+            // where a plane shows its colours as they are sent: multiplied by their alpha. A key
+            // set in its commits, `sp_kms::Screen::open_pair`, is white where the video is.)
+            let straight = self.see_through(id) == Some(crate::screens::Alpha::Straight);
             StandInScreen {
                 on_planes: matches!(target.onto, Onto::Planes(_)),
-                plain: !has_keys && !self.is_stage(id) && self.key_of(id).is_none() && self.see_through(id).is_none(),
+                plain: !has_keys && !self.is_stage(id) && self.key_of(id).is_none() && !straight,
                 shows_media: look.media,
                 shows_layer: shows(&look),
             }
@@ -1510,7 +1543,16 @@ impl Output {
         if from.size() != size || to.size() != size {
             return Err("the two slides over the video are not the display's size");
         }
-        let Some((mix, video_alpha)) = sp_kms::plan::over_video(weights.from, weights.to, weights.plus) else {
+        // A see-through screen's dissolve in which the video comes starts from a whole picture
+        // that is not solid all over: the video's plane is faded in under the mix
+        // (`sp_kms::plan::video_comes`). Anywhere else the video is under both sides, or the
+        // picture it starts from is solid (`video_comes_on_plane`).
+        let comes_on_clear = self.see_through(id).is_some() && kept_below.is_none() && !from.is_split();
+        let mixed = match comes_on_clear {
+            true => sp_kms::plan::video_comes(weights.from, weights.to, weights.plus),
+            false => sp_kms::plan::over_video(weights.from, weights.to, weights.plus),
+        };
+        let Some((mix, video_alpha)) = mixed else {
             return Err("this kind of fade is not a mix of its two slides");
         };
         let alpha = live_alpha(self.frame.video.as_ref());
@@ -1582,7 +1624,13 @@ impl Output {
         if from.size() != (w, h) || to.size() != (w, h) {
             return Err("the fade's two pictures are not the display's size");
         }
-        let Some((mix, video_alpha)) = sp_kms::plan::over_video(weights.from, weights.to, weights.plus) else {
+        // (A see-through screen's new picture is not solid all over: the video's plane is faded
+        // out under the mix, `sp_kms::plan::video_goes`.)
+        let mixed = match self.see_through(id).is_some() {
+            true => sp_kms::plan::video_goes(weights.from, weights.to, weights.plus),
+            false => sp_kms::plan::over_video(weights.from, weights.to, weights.plus),
+        };
+        let Some((mix, video_alpha)) = mixed else {
             return Err("this kind of fade is not a mix of its two slides");
         };
         let ended = weights == sp_render::Weights { from: 0.0, to: 1.0, plus: [0.0; 3] };
@@ -1818,24 +1866,33 @@ impl VideoRoom {
         texture: Option<&sp_render::MovingPicture>,
         small: Option<(u32, u32)>,
     ) -> Option<sp_render::Picture> {
-        let sp_video::Lending::Planes(planes) = lending else {
-            (self.room, self.stale) = (None, false);
-            self.hold(None);
-            return None;
-        };
         // (In two planes or in three: a picture is read into a room only in a layout the display
-        // shows, `sp_video::Lender::takes_three_planes`.)
-        self.room = planes.room.map(|room| (room, (planes.width, planes.height), planes.colours));
+        // shows, `sp_video::Lender::takes_three_planes`. Or packed a decoder's own way, which
+        // the display shows too.)
+        let (room, video, colours) = match lending {
+            sp_video::Lending::Planes(planes) => (planes.room, (planes.width, planes.height), planes.colours),
+            sp_video::Lending::Packed(packed) => (Some(packed.room), (packed.width, packed.height), packed.colours),
+            sp_video::Lending::Rows(_) => {
+                (self.room, self.stale) = (None, false);
+                self.hold(None);
+                return None;
+            }
+        };
+        self.room = room.map(|room| (room, video, colours));
         self.hold(self.room.map(|(room, ..)| room));
         self.stale = false;
         self.room?;
         if let Some(size) = small.filter(|_| self.small_at.is_none_or(|at| at.elapsed() >= STILL_EVERY)) {
             self.small.resize(size.0 as usize * size.1 as usize * 4, 0);
-            sample_small(planes, size, &mut self.small);
+            match lending {
+                sp_video::Lending::Planes(planes) => sample_small(planes, size, &mut self.small),
+                sp_video::Lending::Packed(packed) => sample_small_packed(packed, size, &mut self.small),
+                sp_video::Lending::Rows(_) => {}
+            }
             (self.small_size, self.small_at, self.small_new) = (size, Some(Instant::now()), true);
         }
         let kept = texture
-            .filter(|kept| stays && kept.fits(planes.width, planes.height, sp_render::PixelOrder::Rgba))
+            .filter(|kept| stays && kept.fits(video.0, video.1, sp_render::PixelOrder::Rgba))
             .map(sp_render::MovingPicture::picture)?;
         self.stale = true;
         Some(kept)
@@ -1872,6 +1929,15 @@ impl VideoRoom {
         video_texture: &mut Option<sp_render::MovingPicture>,
         making: &mut Duration,
     ) -> Option<sp_render::Picture> {
+        // A picture packed a decoder's own way is made plain first, whoever paints.
+        if let sp_video::Lending::Packed(packed) = &lending {
+            let mut plain = std::mem::take(&mut self.plain);
+            let shown = packed.planes(&mut plain, |planes| {
+                into_texture(sp_video::Lending::Planes(planes), painter, device, queue, video_texture, making)
+            });
+            self.plain = plain;
+            return shown.flatten();
+        }
         if let sp_video::Lending::Planes(planes) = &lending
             && planes.room.is_some()
             && painter.paints_on_processor()
@@ -1934,6 +2000,27 @@ fn sample_small(planes: &sp_video::Planes<'_>, size: (u32, u32), into: &mut [u8]
             let (cb, cr) =
                 if separate { (chroma[x / 2], second[x / 2]) } else { (chroma[x / 2 * 2], chroma[x / 2 * 2 + 1]) };
             let [red, green, blue] = whole.rgb(luma[x], whole.of_colour(cb, cr));
+            *pixel = [red, green, blue, 255];
+        }
+    }
+}
+
+/// [`sample_small`] for a picture packed a decoder's own way, read a pixel at a time where it
+/// lies (made plain whole, a 2160p picture is 12 MB copied for a still of a few thousand
+/// pixels).
+fn sample_small_packed(packed: &sp_video::Packed<'_>, size: (u32, u32), into: &mut [u8]) {
+    let (w, h) = (packed.width as usize, packed.height as usize);
+    let (small_w, small_h) = (size.0 as usize, size.1 as usize);
+    if small_w == 0 || small_h == 0 {
+        return;
+    }
+    let whole = super::yuv_colours(packed.colours).whole();
+    for (row, pixels) in into.chunks_exact_mut(small_w * 4).take(small_h).enumerate() {
+        let y = (row * 2 + 1) * h / (small_h * 2);
+        for (column, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = (column * 2 + 1) * w / (small_w * 2);
+            let Some([luma, cb, cr]) = packed.pixel(x as u32, y as u32) else { continue };
+            let [red, green, blue] = whole.rgb(luma, whole.of_colour(cb, cr));
             *pixel = [red, green, blue, 255];
         }
     }
@@ -2140,7 +2227,10 @@ struct ComesRoad {
 struct StandInScreen {
     /// Shown through a display's planes, not a window.
     on_planes: bool,
-    /// An ordinary audience screen: not a stage screen, a key or the fill of one, or see-through.
+    /// An audience screen that shows the layer's video from a plane: not a stage screen, a
+    /// key, the fill of a key on a display of its own, or see-through with colours sent
+    /// straight. (A see-through screen sent multiplied by its alpha is one, with or without a
+    /// key that leaves beside it in the same commits.)
     plain: bool,
     /// Its look shows the media behind the slide.
     shows_media: bool,

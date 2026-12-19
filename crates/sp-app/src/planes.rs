@@ -147,7 +147,8 @@ pub(crate) fn relending() -> bool {
 
 /// Whether a video fitted so, starting now, is to be read into the card's memory: there is
 /// such memory, and a screen would show the video from it. A video no screen would show so
-/// (it would lie over a picture or a colour, or the screens are see-through or keyed) is
+/// (it would lie over a picture or a colour, or the screens are sent straight or keyed from
+/// their painted pictures) is
 /// better asked of FFmpeg as ready pixels, which the painter draws from as they are.
 pub(crate) fn video_onto_planes(fit: sp_model::ImageFit) -> bool {
     let fitted = usize::from(matches!(fit, sp_model::ImageFit::Fit));
@@ -242,6 +243,7 @@ impl sp_video::ChipDecoder for Decoder {
             width: layout.size.0,
             height: layout.size.1,
             chroma_at: layout.chroma_at,
+            packed: false,
         }))
     }
     fn ended(&self) -> bool {
@@ -274,6 +276,61 @@ impl sp_video::LentRoom for DecodedRoom {
     }
     fn number(&self) -> usize {
         DECODED + self.0.slot()
+    }
+    fn unpack(&self, into: &mut Vec<u8>) -> bool {
+        self.0.unpack(into)
+    }
+    fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        self.0.pixel(x, y)
+    }
+}
+
+/// The computer's own HEVC decoder (a Raspberry Pi 5's and 4's), as [`Decoders`] is its H.264
+/// one: each picture is decoded into a buffer the display shows as it is, packed the decoder's
+/// way (`sp_video::decode_hevc_on_chip_with`).
+struct HevcDecoders(sp_kms::Card);
+
+impl sp_video::ChipDecoders for HevcDecoders {
+    fn open(&self) -> std::io::Result<Box<dyn sp_video::ChipDecoder>> {
+        Ok(Box::new(HevcDecoder(sp_kms::HevcDecoder::open(&self.0)?)))
+    }
+    fn stopped(&self) -> Option<String> {
+        sp_kms::hevc_decoder_stopped()
+    }
+}
+
+struct HevcDecoder(sp_kms::HevcDecoder);
+
+impl sp_video::ChipDecoder for HevcDecoder {
+    fn feed(&mut self, unit: &[u8], micros: i64) -> std::io::Result<bool> {
+        self.0.feed(unit, micros)
+    }
+    fn finish(&mut self) -> std::io::Result<()> {
+        self.0.finish()
+    }
+    fn wait(&mut self, most: std::time::Duration) -> std::io::Result<()> {
+        self.0.wait(most)
+    }
+    fn picture(&mut self) -> std::io::Result<Option<sp_video::ChipPicture>> {
+        let Some(picture) = self.0.picture()? else { return Ok(None) };
+        let (micros, layout) = (picture.micros, picture.layout);
+        Ok(Some(sp_video::ChipPicture {
+            room: Box::new(DecodedRoom(picture)),
+            micros,
+            width: layout.size.0,
+            height: layout.size.1,
+            chroma_at: layout.chroma_at,
+            packed: layout.columns.is_some(),
+        }))
+    }
+    fn ended(&self) -> bool {
+        self.0.ended()
+    }
+    fn queued(&self) -> Option<(usize, usize)> {
+        Some(self.0.queued())
+    }
+    fn again(&mut self) -> std::io::Result<()> {
+        self.0.again().map(|_| ())
     }
 }
 
@@ -529,6 +586,20 @@ impl Planes {
                         "screens",
                         &format!(
                             "H.264 videos are decoded by the computer's own decoder ({}) straight into the \
+                             display's memory where they can be",
+                            path.display()
+                        ),
+                    );
+                });
+            }
+            if let Some((path, _)) = sp_kms::hevc_decoder_path() {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    sp_video::decode_hevc_on_chip_with(Arc::new(HevcDecoders(rooms.card.clone())));
+                    applog::event(
+                        "screens",
+                        &format!(
+                            "HEVC videos are decoded by the computer's own decoder ({}) straight into the \
                              display's memory where they can be",
                             path.display()
                         ),
