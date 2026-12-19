@@ -17,7 +17,7 @@ use super::server::{Drawn, Rgba, Thumbed};
 use crate::i18n::Language;
 use crate::service::Services;
 
-/// The state is published at most this often while pages are connected.
+/// The state is published at most this often while anything reads it.
 pub const PUBLISH_EVERY: Duration = Duration::from_millis(50);
 /// The parts that change seldom (the library, the playlists, the media bin, the theme
 /// versions) at most this often.
@@ -711,7 +711,7 @@ impl crate::App {
     /// [`Cadence::next`]). Draws a few slides pages asked for, too, after the state: a slide can
     /// take a while to draw, and what happened shouldn't wait for it.
     pub(crate) fn tick_remote_state(&mut self, force: bool) -> Option<Instant> {
-        let state_at = self.publish_remote_state(if force { Pass::Connected } else { Pass::Loop });
+        let state_at = self.publish_state(if force { Pass::Connected } else { Pass::Loop });
         // Slides waiting to be drawn: a few each time round, so the window never waits long.
         for _ in 0..super::DRAW_AT_ONCE {
             let Some(request) = self.remote.thumbs_waiting.pop_front() else { break };
@@ -733,23 +733,27 @@ impl crate::App {
     /// assistant): its change goes to the pages now, not once the windows it asked to be drawn
     /// have been ([`Pass::Command`]).
     pub(crate) fn publish_remote_after_command(&mut self) {
-        self.publish_remote_state(Pass::Command);
+        self.publish_state(Pass::Command);
     }
 
-    /// Publishes the state for pages on this `pass`, if any are connected and [`Cadence::next`]
-    /// says so; says when to look again.
-    fn publish_remote_state(&mut self, pass: Pass) -> Option<Instant> {
+    /// Publishes the show's state (`crate::showstate`) on this `pass`, if anything reads it (a
+    /// page connected, an output) and [`Cadence::next`] says so; says when to look again. It runs
+    /// whether Remote Control is on or not: an output may read it with Remote Control off.
+    fn publish_state(&mut self, pass: Pass) -> Option<Instant> {
         let now = Instant::now();
-        let shared = self.remote.shared().cloned()?;
-        // What the server says (the sign-in page, refusals) follows the app's language, signed
-        // in or not.
         let language = crate::i18n::current();
-        shared.set_language(language);
-        // The room's name, which the join page shows to anyone and a room phone's page is told.
-        if let Some(running) = self.running.as_ref() {
-            shared.set_room_name(&running.home_state.room_name);
+        let shared = self.remote.shared().cloned();
+        if let Some(shared) = &shared {
+            // What the server says (the sign-in page, refusals) follows the app's language,
+            // signed in or not.
+            shared.set_language(language);
+            // The room's name, which the join page shows to anyone and a room phone's page is told.
+            if let Some(running) = self.running.as_ref() {
+                shared.set_room_name(&running.home_state.room_name);
+            }
         }
-        if shared.page_count() == 0 && pass != Pass::Connected {
+        let engine = self.show_state.clone();
+        if engine.subscribers() == 0 && pass != Pass::Connected {
             return None;
         }
         let language_changed = self.remote.published_language != Some(language);
@@ -764,7 +768,7 @@ impl crate::App {
         };
         self.refresh_playlist_song_titles();
         let parts = self.remote_parts(slow);
-        shared.publish(parts);
+        engine.publish(parts);
         self.remote.published = Some(now);
         self.remote.published_language = Some(language);
         if pass.settles() {
@@ -773,7 +777,7 @@ impl crate::App {
         if slow {
             self.remote.published_slow = Some(now);
             // The versions a picture may be asked for in (any other is drawn as usual).
-            if let Some(state) = self.running.as_ref().map(|r| &r.home_state) {
+            if let (Some(shared), Some(state)) = (&shared, self.running.as_ref().map(|r| &r.home_state)) {
                 shared.set_versions(state.versions.iter().map(|version| version.id));
             }
         }
@@ -860,7 +864,7 @@ mod tests {
 
     #[test]
     fn parked_remote_thumbnails_rejoin_the_queue_after_their_last_picture() {
-        let mut remote = super::super::Remote::default();
+        let mut remote = super::super::Remote::open(crate::showstate::Engine::new());
         let request = || {
             let (reply, receive) = tokio::sync::oneshot::channel();
             let slide = Uuid::new_v4();
@@ -1103,7 +1107,7 @@ mod tests {
         let mut ahead: std::collections::VecDeque<(Duration, Came)> =
             came.iter().map(|(ms, came)| (Duration::from_millis(*ms), *came)).collect();
         let mut asked: Option<Duration> = None;
-        // The state looked at on a pass, as `App::publish_remote_state` does: when to look again.
+        // The state looked at on a pass, as `App::publish_state` does: when to look again.
         let mut look = |cadence: &mut Cadence, at: Duration, pass: Pass| {
             let now = start + at;
             match cadence.next(now, pass, false) {

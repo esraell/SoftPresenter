@@ -5,8 +5,8 @@
 //! - `auth`: the password (argon2id), the devices remembered, the guard against guessing.
 //! - `cert`: the certificate made on this computer, and its fingerprint.
 //! - `policy`: which of `sp`'s commands a page may send.
-//! - `hub`: the state pages are sent, in versioned parts.
-//! - `state`: what the app publishes into the hub, and the pictures it draws for pages.
+//! - `state`: what the app publishes into the show's state (`crate::showstate`, whose versioned
+//!   parts pages are sent), and the pictures it draws for pages.
 //! - `pane`: Settings › Remote Control.
 //! - `announce`: announcing itself on the network while it listens there, for programs to list.
 //!
@@ -19,7 +19,7 @@ pub mod announce;
 mod asks;
 pub mod auth;
 pub mod cert;
-pub mod hub;
+pub use crate::showstate::hub;
 pub mod name;
 pub mod pane;
 pub mod policy;
@@ -208,6 +208,9 @@ impl Default for Clock {
 /// server while it runs, and what is waiting for the main thread.
 pub struct Remote {
     store: Option<Arc<Mutex<auth::Store>>>,
+    /// The show's state for this run of the app, which the server reads (`crate::showstate`):
+    /// the same across every switch on and off.
+    engine: Arc<crate::showstate::Engine>,
     /// A quiet test copy, which listens on this computer only whatever is chosen
     /// ([`bind_address`]). Where it listens is decided each time it is switched on, from this
     /// and what is kept then.
@@ -294,23 +297,19 @@ pub const DRAW_AT_ONCE: usize = 3;
 /// The most slides waiting to be drawn; past that a page is told the app is busy.
 pub const MOST_WAITING_THUMBS: usize = 64;
 
-impl Default for Remote {
-    fn default() -> Remote {
-        Remote::open()
-    }
-}
-
 impl Remote {
-    /// Reads Remote Control's settings; nothing listens yet.
-    pub fn open() -> Remote {
-        Remote::with_store(folder().map(|folder| Arc::new(Mutex::new(auth::Store::open(&folder)))))
+    /// Reads Remote Control's settings; nothing listens yet. Its server reads the show's state
+    /// from `engine`.
+    pub fn open(engine: Arc<crate::showstate::Engine>) -> Remote {
+        Remote::with_store(folder().map(|folder| Arc::new(Mutex::new(auth::Store::open(&folder)))), engine)
     }
 
     /// Remote Control with these settings and devices (none without a data folder); nothing
     /// listens yet.
-    fn with_store(store: Option<Arc<Mutex<auth::Store>>>) -> Remote {
+    fn with_store(store: Option<Arc<Mutex<auth::Store>>>, engine: Arc<crate::showstate::Engine>) -> Remote {
         Remote {
             store,
+            engine,
             quiet: quiet(),
             here_only: false,
             announcer: None,
@@ -562,7 +561,7 @@ impl Remote {
                 );
             }
         }
-        let shared = server::Shared::new(store, Box::new(bridge()))?;
+        let shared = server::Shared::new(store, Box::new(bridge()), self.engine.clone());
         // The room's code drawn before a restart works on.
         if let Some(room) = self.room_kept.take() {
             shared.keep_room(room);
@@ -2334,7 +2333,7 @@ mod tests {
             let mut store = auth::Store::open(&folder);
             store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");
             store.saved.port = 0;
-            let mut remote = Remote::with_store(Some(Arc::new(Mutex::new(store))));
+            let mut remote = Remote::with_store(Some(Arc::new(Mutex::new(store))), crate::showstate::Engine::new());
             remote.quiet = true;
             Trial { remote, folder }
         }
@@ -2725,7 +2724,10 @@ mod tests {
         if let Some(stopping) = trial.remote.stopping.take() {
             let _ = stopping.join();
         }
-        trial.remote = Remote::with_store(Some(Arc::new(Mutex::new(auth::Store::open(&trial.folder)))));
+        trial.remote = Remote::with_store(
+            Some(Arc::new(Mutex::new(auth::Store::open(&trial.folder)))),
+            crate::showstate::Engine::new(),
+        );
         trial.remote.quiet = false;
         trial.on_here();
         here(&trial, "the app opened again");

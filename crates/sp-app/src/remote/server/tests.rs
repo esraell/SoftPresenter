@@ -141,7 +141,8 @@ fn start_test_with(name: &str, password: bool) -> Test {
     }
     let cert = crate::remote::cert::make(&folder, &crate::remote::cert::Names::now(None), false).expect("certificate");
     let fake = Arc::new(Fake::default());
-    let shared = Shared::new(Arc::new(Mutex::new(store)), Box::new(FakeBackend(fake.clone()))).expect("shared");
+    let engine = crate::showstate::Engine::new();
+    let shared = Shared::new(Arc::new(Mutex::new(store)), Box::new(FakeBackend(fake.clone())), engine);
     let config = Config { bind: IpAddr::from([127, 0, 0, 1]), port: 0, cert: cert.clone() };
     let running = start(config, shared.clone()).expect("listening");
     let port = running.local.port();
@@ -715,8 +716,9 @@ fn a_slide_picture_is_drawn_once_and_kept_with_its_look() {
 fn a_page_gets_a_snapshot_then_the_changes_and_catches_up_after_reconnecting() {
     let test = start_test("state");
     let token = test.token();
-    let publish =
-        |parts: &[(&str, &str)]| test.shared.publish(parts.iter().map(|(name, json)| (*name, (*json).to_owned())));
+    let publish = |parts: &[(&str, &str)]| {
+        test.shared.engine.publish(parts.iter().map(|(name, json)| (*name, (*json).to_owned())))
+    };
     publish(&[("live", r#"{"slide":1}"#), ("timers", "[]"), ("playlist", r#"{"name":"Sunday"}"#)]);
     let (epoch, had) = test.runtime.block_on(async {
         let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
@@ -1083,7 +1085,7 @@ fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothin
         // Forgotten without its pages being told (as if the sign-out had missed this one): the
         // next change isn't sent; the page is closed, signed out.
         test.shared.store.lock().unwrap().forget(&id);
-        test.shared.publish([("live", "{\"slide\":9}".to_owned())]);
+        test.shared.engine.publish([("live", "{\"slide\":9}".to_owned())]);
         assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
     });
 }

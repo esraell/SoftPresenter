@@ -122,6 +122,7 @@ mod service;
 mod service_cli;
 mod setup;
 mod show_cli;
+mod showstate;
 mod slide_cli;
 mod song_ids;
 mod song_report;
@@ -3886,6 +3887,9 @@ struct App {
     keep_awake: keep_awake::KeepAwake,
     /// Remote Control: the web page other devices run the show from, while switched on.
     remote: remote::Remote,
+    /// The show's state for readers outside the window (pages, programs, outputs): published
+    /// while any reads it (`showstate`).
+    show_state: Arc<showstate::Engine>,
     /// Whether Remote Control, left on, has been switched on again since the app opened.
     remote_started: bool,
     /// The Stream Decks plugged into this computer, and what their keys show and do.
@@ -19030,7 +19034,9 @@ fn main() -> ExitCode {
     let (pack_tx, pack_rx) = std::sync::mpsc::channel();
     let (bible_tx, bible_rx) = std::sync::mpsc::channel();
     start_steps::mark("files noted");
-    let remote = remote::Remote::open();
+    // The show's state for readers outside the window, one for the run (`showstate`).
+    let show_state = showstate::Engine::new();
+    let remote = remote::Remote::open(show_state.clone());
     start_steps::mark("remote control read");
     // Commands from `softpresenter ctl` come in on the control socket. Without it (a copy on
     // another data folder named the same socket, say) the app runs as usual. It is set up on a thread of its own, so the window never
@@ -19153,6 +19159,7 @@ fn main() -> ExitCode {
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,
+        show_state,
         remote_started: false,
         streamdeck: streamdeck::StreamDecks::default(),
         remote_pages_seen: 0,
