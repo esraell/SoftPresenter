@@ -354,8 +354,10 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
   change no content, and the same key flips them back.
 - **Live values:** `values` and `value list` read them. `value set`, `value set-many` and
-  `value clear` change what a value the operator has set up holds; `value next`, `value prev`
-  and `value current` choose a list's item. Making, changing and removing live values is done
+  `value clear` change what a value the operator has set up holds, a picture's web address
+  (`http` or `https`) among it; `value next`, `value prev` and `value current` choose a list's
+  item. A picture is fetched the same whoever set it: never from this computer or its local
+  network, in 10 seconds and 10 MB at most. Making, changing and removing live values is done
   at the computer.
 - **Refused**, with "A device paired to run the show can't use “WORDS”; pair it again with
   editing allowed." (in the app's language): everything else, such as `screen …`, `undo`,
