@@ -113,6 +113,7 @@
   "quickhelp.ndi.page": "Abrir la página de descarga de NDI en el navegador.",
   "quickhelp.ndi.stop_waiting": "Dejar de esperar al instalador de NDI y cerrar esta ventana.",
   "quickhelp.ndi.keep_screens": "Dejar las pantallas como están. No se instala nada.",
+  "quickhelp.ndi.clear_install": "Despejar las pantallas e instalar el NDI descargado.",
   "quickhelp.new.presentation": "Elegir un archivo de presentación o un PDF para crear diapositivas.",
   "quickhelp.new.pictures": "Elegir imágenes: juntas forman una sola presentación.",
   "quickhelp.new.cancel": "Cerrar esta ventana sin crear nada.",

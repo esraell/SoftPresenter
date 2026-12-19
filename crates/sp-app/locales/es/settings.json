@@ -501,6 +501,7 @@
   "settings.updates.not_in": "La actualización a {version} no se instaló. No se cambió nada.",
   "settings.updates.clear_first": "Primero despeja las pantallas y luego pulsa otra vez Actualizar y reiniciar.",
   "settings.updates.not_started": "No se pudo iniciar la actualización. No se cambió nada.",
+  "settings.updates.not_started_cleared": "Se despejaron las pantallas, pero no se pudo iniciar la actualización.",
   "settings.updates.daily": "Buscar una vez al día",
   "settings.updates.daily.about": "SoftPresenter busca una versión más reciente por sí mismo, nunca mientras haya algo en las pantallas. Solo envía su número de versión."
 }

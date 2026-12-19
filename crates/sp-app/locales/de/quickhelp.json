@@ -113,6 +113,7 @@
   "quickhelp.ndi.page": "Die Downloadseite von NDI in deinem Browser öffnen.",
   "quickhelp.ndi.stop_waiting": "Nicht mehr auf das Installationsprogramm von NDI warten und dieses Fenster schließen.",
   "quickhelp.ndi.keep_screens": "Die Bildschirme so lassen, wie sie sind. Nichts wird installiert.",
+  "quickhelp.ndi.clear_install": "Die Bildschirme leeren und das heruntergeladene NDI installieren.",
   "quickhelp.new.presentation": "Eine Präsentationsdatei oder ein PDF wählen, aus dem Folien werden.",
   "quickhelp.new.pictures": "Bilder wählen: Zusammen werden sie eine Präsentation.",
   "quickhelp.new.cancel": "Dieses Fenster schließen, ohne etwas zu erstellen.",

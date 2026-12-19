@@ -559,7 +559,7 @@ impl Fetch {
 // What the Updates row shows
 
 /// What the row's key does.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Act {
     /// Check now (Check Now, Try Again): what the Mac's Check for Updates… does.
     Check,
@@ -877,6 +877,16 @@ impl Build {
 /// How long the row asks before it lets the question go by itself, untouched.
 const ASK_FOR: Duration = Duration::from_secs(30);
 
+/// What the Updates row's keys left for the window's loop to do ([`App::updates_tick`]), which
+/// puts the version in with what is on the screens just then, never with what the row saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restart {
+    /// Update and Restart, pressed with nothing on screen as the row last looked.
+    Pressed,
+    /// Clear and Restart: once the window's Clear All is done.
+    Cleared,
+}
+
 /// What the Updates row shows for where Check for Updates stands: checking; else what an
 /// updater is fetching; else what the last check found; else that none has been made.
 pub fn view(status: &Status, form: &crate::clock::TimeForm, build: Build) -> View {
@@ -1168,8 +1178,9 @@ pub fn set_hook(hook: Hook) {
 }
 
 /// An updater that fetches versions answers the row's own keys: it sets what Update and Restart
-/// does (`install`: asked on the window's thread, it must not block; only ever with nothing on
-/// the screens as the window last looked, [`on_screen_now`]), and by setting it promises to look
+/// does (`install`: asked on the window's thread, it must not block; never from the key's press,
+/// only from the window's loop, in a pass that has just found nothing on the screens and kept
+/// that for [`on_screen_now`]), and by setting it promises to look
 /// at [`cancel_asked`] between the pieces of a download. Without this the row shows neither
 /// Cancel nor Update and Restart. The first set stays. The second, whether to wait, is no longer
 /// asked: what is on screen is the window's one answer for every updater ([`on_screen_now`]),
@@ -1579,21 +1590,25 @@ fn draw_row_of(
     } else {
         state.updates_bar = None;
     }
+    // Each key takes a press only on its own ([`crate::studio::press_taken`]): Update and
+    // Restart's second click never answers the question its first one asked, nor Cancel's
+    // presses Don't Update.
     let mut pressed = None;
     if let Some(quiet) = shown.quiet.as_ref() {
         let under =
             Rect::from_min_size(pos2(key_place.min.x, key_place.max.y + UNDER_KEY_GAP), vec2(key_wide, UNDER_KEY_LINE));
-        if parts::key(ui, under, ui.scope_id().with("updates quiet key"), quiet.words, quiet.enabled)
-            .hint(hint_of(&quiet.act))
-            .clicked()
-        {
+        let id = ui.scope_id().with("updates quiet key");
+        let clicked = parts::key(ui, under, id, quiet.words, quiet.enabled).hint(hint_of(&quiet.act)).clicked();
+        if crate::studio::press_taken(ui, id, (quiet.words, &quiet.act), clicked) {
             pressed = Some(quiet.act.clone());
         }
     }
     if let Some(key) = shown.key {
         let look = if key.amber { Flat::Amber } else { Flat::Plain };
         let id = ui.scope_id().with("updates key");
-        if flat_button(ui, key_place, id, key.words, key_font, look, key.enabled).hint(hint_of(&key.act)).clicked() {
+        let clicked =
+            flat_button(ui, key_place, id, key.words, key_font, look, key.enabled).hint(hint_of(&key.act)).clicked();
+        if crate::studio::press_taken(ui, id, (key.words, &key.act), clicked) {
             pressed = Some(key.act);
         }
     }
@@ -1614,19 +1629,15 @@ fn draw_row_of(
                 ));
             }
         }
-        // With something on screen, it asks first; with nothing, the version goes in.
+        // With something on screen, it asks first; with nothing, the window's loop puts the
+        // version in at its next pass, if the screens are still clear then ([`restart_now`]).
         Act::Install if !build.up.is_empty() => state.updates_asked = Some(Instant::now()),
-        Act::Install => {
-            if let Some(install) = CHECKS.install.get() {
-                install();
-            }
-        }
-        // The yes: the window's own Clear All, and the restart once the screens are clear
-        // ([`restart_after_clear`]).
+        Act::Install => state.restart_asked = Some(Restart::Pressed),
+        // The yes: the window's own Clear All, and the restart once it is done.
         Act::ClearAndInstall => {
             state.updates_asked = None;
             state.clear_all_asked = true;
-            state.restart_after_clear = true;
+            state.restart_asked = Some(Restart::Cleared);
         }
         Act::KeepScreens => state.updates_asked = None,
         Act::Cancel => CHECKS.ask_cancel(),
@@ -1635,21 +1646,55 @@ fn draw_row_of(
     place
 }
 
-/// After Clear and Restart's Clear All (`up`: what is on the screens since): true when the
-/// version is to go in now, which is only with nothing on screen. Something put on screen in
-/// between stops it, and the operator is told; nothing waits to restart later.
-fn restart_after_clear(state: &mut crate::home::HomeState, up: crate::on_screen::OnScreen) -> bool {
-    if !std::mem::take(&mut state.restart_after_clear) {
-        return false;
+/// Each pass of the window's loop, with what is on the screens just then (`up`): the row's
+/// question lasts [`ASK_FOR`], and never past the screens clearing (Settings open or not, so a
+/// Settings opened again never shows an old one); and a restart the row's keys asked for
+/// ([`Restart`]) is made now, by `install` (the updater's), only with nothing on screen, once
+/// any Clear All asked for with it is done. Something put on screen after Update and Restart
+/// was pressed makes the row ask; after Clear and Restart's Clear All, nothing restarts, and
+/// the operator is told. Nothing waits to restart later. The restart made, if any.
+fn restart_now(
+    state: &mut crate::home::HomeState,
+    up: crate::on_screen::OnScreen,
+    install: Option<Install>,
+) -> Option<Restart> {
+    state.updates_asked = state.updates_asked.filter(|at| !up.is_empty() && at.elapsed() < ASK_FOR);
+    if state.clear_all_asked {
+        return None;
     }
+    let restart = state.restart_asked.take()?;
     if up.is_empty() {
-        return true;
+        if let Some(install) = install {
+            crate::applog::event("update", "Update and Restart: the screens are clear, so the version goes in");
+            install();
+        }
+        return Some(restart);
     }
-    crate::applog::event("update", "Clear and Restart: something went on screen again, so nothing restarted");
-    state
-        .notices
-        .trouble(t("settings.updates.clear_first", "Clear the screens first, then press Update and Restart again."));
-    false
+    match restart {
+        Restart::Pressed => state.updates_asked = Some(Instant::now()),
+        Restart::Cleared => {
+            crate::applog::event("update", "Clear and Restart: something went on screen again, so nothing restarted");
+            state.notices.trouble(t(
+                "settings.updates.clear_first",
+                "Clear the screens first, then press Update and Restart again.",
+            ));
+        }
+    }
+    None
+}
+
+/// Keeps what is on the screens for every reader (`seen`); when it changed, `redraw` draws the
+/// windows that say it again.
+fn keep_on_screen(seen: &Seen, up: crate::on_screen::OnScreen, redraw: impl FnOnce()) {
+    if seen.keep(up) {
+        redraw();
+    }
+}
+
+/// What the notices say when the screens were cleared for Clear and Restart and the version
+/// didn't go in all the same.
+fn not_started_cleared() -> &'static str {
+    t("settings.updates.not_started_cleared", "The screens were cleared, but the update couldn\u{2019}t be started.")
 }
 
 /// What a key of the row does, in Quick Help.
@@ -1800,18 +1845,13 @@ impl crate::App {
     /// The notices say how the last update went, once the window is open.
     pub(crate) fn updates_tick(&mut self, el: &winit::event_loop::ActiveEventLoop) {
         let up = self.on_screen();
-        if ON_SCREEN.keep(up) {
-            self.redraw_for_updates();
-        }
+        keep_on_screen(&ON_SCREEN, up, || self.redraw_for_updates());
         let live = !up.is_empty();
-        // Clear and Restart: its Clear All is done; the version goes in now if nothing went on
-        // screen since (the public updater's below, in this same pass).
-        if self.running.as_mut().is_some_and(|running| restart_after_clear(&mut running.home_state, up))
-            && let Some(install) = CHECKS.install.get()
-        {
-            crate::applog::event("update", "Clear and Restart: the screens are clear, so the version goes in");
-            install();
-        }
+        // Update and Restart, or Clear and Restart with its Clear All done: the version goes in
+        // now if the screens are clear (the public updater's below, in this same pass).
+        let updater = CHECKS.install.get().copied();
+        let restart = self.running.as_mut().and_then(|running| restart_now(&mut running.home_state, up, updater));
+        let cleared = restart == Some(Restart::Cleared);
         if self.running.is_some()
             && let Some(outcome) = self.update_outcome.take()
             && let Some(running) = self.running.as_mut()
@@ -1830,8 +1870,13 @@ impl crate::App {
                 ));
             }
         }
-        if fetch::take_restart() {
-            let started = if live {
+        // The public updater's restart; after Clear and Restart, never a silent one: the screens
+        // were cleared for it, so the notices say when it doesn't come.
+        let asked = fetch::take_restart();
+        if asked || (cleared && fetch::on()) {
+            let started = if !asked {
+                Ok(false)
+            } else if live {
                 Err(t("settings.updates.clear_first", "Clear the screens first, then press Update and Restart again.")
                     .to_owned())
             } else {
@@ -1841,14 +1886,20 @@ impl crate::App {
                         .to_owned()
                 })
             };
-            match started {
-                Ok(true) => self.quit(el),
-                Ok(false) => {}
-                Err(words) => {
-                    if let Some(running) = self.running.as_mut() {
-                        running.home_state.notices.trouble(words);
-                    }
+            let words = match started {
+                Ok(true) => {
+                    self.quit(el);
+                    None
                 }
+                Ok(false) if cleared => Some(not_started_cleared().to_owned()),
+                Ok(false) => None,
+                Err(_) if cleared => Some(not_started_cleared().to_owned()),
+                Err(words) => Some(words),
+            };
+            if let Some(words) = words
+                && let Some(running) = self.running.as_mut()
+            {
+                running.home_state.notices.trouble(words);
             }
         }
         let daily_on = self.running.as_ref().is_some_and(|running| running.home_state.updates_daily);
@@ -3139,20 +3190,20 @@ mod tests {
             // Pressed: it asks, in the row, and nothing is cleared or restarted yet.
             press_in_row(&mut state, &agreed, ASKS_LIVE, "Update and Restart");
             assert!(state.updates_asked.is_some(), "it asks");
-            assert!(!state.clear_all_asked && !state.restart_after_clear);
+            assert!(!state.clear_all_asked && state.restart_asked.is_none());
             assert!(row_says(&mut state, &agreed, ASKS_LIVE, "Clear the screens and restart?"));
             assert!(row_says(&mut state, &agreed, ASKS_LIVE, "Clear and Restart"));
             assert!(row_says(&mut state, &agreed, ASKS_LIVE, "A picture is on screen."));
             // Cancel leaves everything as it was.
             press_in_row(&mut state, &agreed, ASKS_LIVE, "Cancel");
             assert_eq!(state.updates_asked, None);
-            assert!(!state.clear_all_asked && !state.restart_after_clear, "the screens are left as they are");
+            assert!(!state.clear_all_asked && state.restart_asked.is_none(), "the screens are left as they are");
             assert!(row_says(&mut state, &agreed, ASKS_LIVE, "Update and Restart"));
             // Asked again, and the yes: the window's Clear All, and the restart after it.
             press_in_row(&mut state, &agreed, ASKS_LIVE, "Update and Restart");
             press_in_row(&mut state, &agreed, ASKS_LIVE, "Clear and Restart");
             assert_eq!(state.updates_asked, None);
-            assert!(state.clear_all_asked && state.restart_after_clear);
+            assert!(state.clear_all_asked && state.restart_asked == Some(Restart::Cleared));
             // A development build's row asks the same way.
             let ready = fetching(Fetch::Ready { version: "0.9.1".to_owned() });
             let mut state = crate::home::HomeState::default();
@@ -3180,23 +3231,214 @@ mod tests {
         });
     }
 
+    /// Counts the version going in, for one test each (an updater's `install`).
+    static INSTALLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn installed() {
+        INSTALLED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    static PUT_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn put_in() {
+        PUT_IN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A song on screen with a picture behind it, as the window has it: the show, the window's
+    /// state, and what is on screen by [`crate::on_screen::of`].
+    fn song_and_picture_up() -> (sp_engine::Show, crate::home::HomeState) {
+        use sp_engine::{Command, Show, SlideRef};
+        let song = sp_model::parse_song_text("Hill Road", "[Verse 1]\nMorning light on the hill\n");
+        let mut show = Show::new(vec![std::sync::Arc::new(song)]);
+        show.add_media(sp_model::MediaItem::new("Blue".to_owned(), "Blue.png".into()));
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        show.apply(Command::ShowMedia(0));
+        (show, crate::home::HomeState::default())
+    }
+
+    fn what_is_up(show: &sp_engine::Show, state: &crate::home::HomeState) -> OnScreen {
+        crate::on_screen::of(show, |_| "song", Some(state), false, false)
+    }
+
     #[test]
-    fn after_its_clear_all_the_version_goes_in_only_if_the_screens_are_clear() {
+    fn the_yes_clears_the_screens_then_the_version_goes_in_once_and_never_after_something_goes_up_again() {
+        use sp_engine::{Command, SlideRef};
         crate::i18n::with_language(crate::i18n::Language::English, || {
-            let mut state = crate::home::HomeState::default();
-            // Not asked: nothing.
-            assert!(!restart_after_clear(&mut state, OnScreen::NOTHING));
-            // Cleared: it goes in, once.
-            state.restart_after_clear = true;
-            assert!(restart_after_clear(&mut state, OnScreen::NOTHING));
-            assert!(!restart_after_clear(&mut state, OnScreen::NOTHING), "once");
-            // Something went on screen in between: nothing restarts, now or when it clears, and
-            // the operator is told.
+            let agreed = fetching(Fetch::Agreed { version: "0.9.1".to_owned() });
+            let (mut show, mut state) = song_and_picture_up();
+            let build = Build { up: what_is_up(&show, &state), ..ASKS };
+            press_in_row(&mut state, &agreed, build, "Update and Restart");
+            press_in_row(&mut state, &agreed, build, "Clear and Restart");
+            // Before its Clear All is done, the loop's pass puts nothing in, and keeps the restart.
+            let now = what_is_up(&show, &state);
+            assert_eq!(restart_now(&mut state, now, Some(installed)), None);
+            assert_eq!(state.restart_asked, Some(Restart::Cleared));
+            // The window's Clear All, as it does it once the drawing is over.
+            assert!(crate::on_screen::clear_asked(&mut state), "the window does its Clear All");
+            assert!(!crate::on_screen::clear_asked(&mut state), "once");
+            let _ = crate::clear_overlays(&mut state, &Command::ClearAll);
+            show.apply(Command::ClearAll);
+            // Then the loop's pass, with what is on screen just then: the version goes in, once.
+            assert!(what_is_up(&show, &state).is_empty());
+            let now = what_is_up(&show, &state);
+            assert_eq!(restart_now(&mut state, now, Some(installed)), Some(Restart::Cleared));
+            assert_eq!(INSTALLED.load(std::sync::atomic::Ordering::SeqCst), 1);
+            let now = what_is_up(&show, &state);
+            assert_eq!(restart_now(&mut state, now, Some(installed)), None, "once");
+            assert_eq!(INSTALLED.load(std::sync::atomic::Ordering::SeqCst), 1);
+            // Something put on screen between the Clear All and the loop's pass: nothing goes in,
+            // now or when the screens clear later, and the operator is told.
+            let (mut show, mut state) = song_and_picture_up();
+            let build = Build { up: what_is_up(&show, &state), ..ASKS };
+            press_in_row(&mut state, &agreed, build, "Update and Restart");
+            press_in_row(&mut state, &agreed, build, "Clear and Restart");
+            assert!(crate::on_screen::clear_asked(&mut state));
+            let _ = crate::clear_overlays(&mut state, &Command::ClearAll);
+            show.apply(Command::ClearAll);
+            show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
             let said = state.notices.mark();
-            state.restart_after_clear = true;
-            assert!(!restart_after_clear(&mut state, PICTURE));
+            let now = what_is_up(&show, &state);
+            assert_eq!(restart_now(&mut state, now, Some(installed)), None);
             assert_ne!(state.notices.mark(), said, "the notices say so");
-            assert!(!restart_after_clear(&mut state, OnScreen::NOTHING), "nothing waits to restart later");
+            show.apply(Command::ClearAll);
+            let now = what_is_up(&show, &state);
+            assert_eq!(restart_now(&mut state, now, Some(installed)), None, "nothing waits");
+            assert_eq!(INSTALLED.load(std::sync::atomic::Ordering::SeqCst), 1);
+        });
+    }
+
+    #[test]
+    fn update_and_restart_puts_the_version_in_only_from_the_loop_with_the_screens_clear_just_then() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            // A development build's row (its own updater), with nothing on screen: the press
+            // itself puts nothing in.
+            let ready = fetching(Fetch::Ready { version: "0.9.1".to_owned() });
+            let mut state = crate::home::HomeState::default();
+            press_in_row(&mut state, &ready, FETCHES, "Update and Restart");
+            assert_eq!(state.restart_asked, Some(Restart::Pressed));
+            assert_eq!(state.updates_asked, None, "nothing was up as the row looked");
+            assert_eq!(PUT_IN.load(std::sync::atomic::Ordering::SeqCst), 0, "not from the press");
+            // Something went up between the row's look and the loop's pass: nothing goes in, and
+            // the row asks, as it would have.
+            assert_eq!(restart_now(&mut state, PICTURE, Some(put_in)), None);
+            assert_eq!(PUT_IN.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert!(state.updates_asked.is_some(), "the row asks");
+            assert!(row_says(&mut state, &ready, LIVE, "Clear and Restart"));
+            // Pressed again with the screens clear: the loop's pass puts it in, once.
+            let mut state = crate::home::HomeState::default();
+            press_in_row(&mut state, &ready, FETCHES, "Update and Restart");
+            assert_eq!(restart_now(&mut state, OnScreen::NOTHING, Some(put_in)), Some(Restart::Pressed));
+            assert_eq!(restart_now(&mut state, OnScreen::NOTHING, Some(put_in)), None);
+            assert_eq!(PUT_IN.load(std::sync::atomic::Ordering::SeqCst), 1);
+        });
+    }
+
+    #[test]
+    fn the_question_goes_after_a_while_or_with_the_screens_clearing_with_settings_closed_too() {
+        // The loop's pass, Settings drawn or not.
+        let mut state = crate::home::HomeState { updates_asked: Some(Instant::now()), ..Default::default() };
+        assert_eq!(restart_now(&mut state, PICTURE, None), None);
+        assert!(state.updates_asked.is_some(), "still asking");
+        assert_eq!(restart_now(&mut state, OnScreen::NOTHING, None), None);
+        assert_eq!(state.updates_asked, None, "the screens cleared");
+        state.updates_asked = Instant::now().checked_sub(ASK_FOR + Duration::from_secs(1));
+        assert_eq!(restart_now(&mut state, PICTURE, None), None);
+        assert_eq!(state.updates_asked, None, "untouched a while");
+    }
+
+    #[test]
+    fn a_change_in_what_is_on_screen_draws_the_windows_again() {
+        let seen = Seen::new();
+        let drawn = std::cell::Cell::new(0);
+        keep_on_screen(&seen, OnScreen::NOTHING, || drawn.set(drawn.get() + 1));
+        assert_eq!(drawn.get(), 0, "no change");
+        keep_on_screen(&seen, PICTURE, || drawn.set(drawn.get() + 1));
+        assert_eq!(drawn.get(), 1, "a picture went up");
+        keep_on_screen(&seen, PICTURE, || drawn.set(drawn.get() + 1));
+        assert_eq!(drawn.get(), 1);
+        keep_on_screen(&seen, OnScreen::NOTHING, || drawn.set(drawn.get() + 1));
+        assert_eq!(drawn.get(), 2, "the screens cleared");
+        assert!(seen.get().is_empty());
+    }
+
+    /// The row, drawn in one context at `time` with `events`; the middle of `words` in it.
+    fn row_at(
+        ctx: &egui::Context,
+        state: &mut crate::home::HomeState,
+        status: &Status,
+        build: Build,
+        time: f64,
+        events: Vec<egui::Event>,
+        words: &str,
+    ) -> Option<egui::Pos2> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 800.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            draw_row(ui, state, status, build);
+        });
+        let found = crate::studio::tests::place_of(&output, words);
+        output.drop_without_applying_deltas();
+        found
+    }
+
+    /// A click at `at` beginning at `time`, through the toolkit's own input: the pointer comes
+    /// there, then a press and a release, each a frame of its own.
+    fn click_row_at(
+        ctx: &egui::Context,
+        state: &mut crate::home::HomeState,
+        status: &Status,
+        build: Build,
+        at: egui::Pos2,
+        time: f64,
+    ) {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        row_at(ctx, state, status, build, time, vec![egui::Event::PointerMoved(at)], "");
+        row_at(ctx, state, status, build, time + 0.01, vec![press(true)], "");
+        row_at(ctx, state, status, build, time + 0.02, vec![press(false)], "");
+    }
+
+    #[test]
+    fn a_double_click_on_update_and_restart_never_answers_its_question() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let agreed = fetching(Fetch::Agreed { version: "0.9.1".to_owned() });
+            let ctx = crate::studio::tests::styled();
+            let mut state = crate::home::HomeState::default();
+            let at = row_at(&ctx, &mut state, &agreed, ASKS_LIVE, 0.0, Vec::new(), "Update and Restart")
+                .expect("the key is drawn");
+            // The first click asks; the second of a double-click lands on Clear and Restart and
+            // does nothing, nor does one a little slower, past the toolkit's double-click.
+            click_row_at(&ctx, &mut state, &agreed, ASKS_LIVE, at, 1.0);
+            assert!(state.updates_asked.is_some(), "it asks");
+            click_row_at(&ctx, &mut state, &agreed, ASKS_LIVE, at, 1.1);
+            click_row_at(&ctx, &mut state, &agreed, ASKS_LIVE, at, 1.45);
+            assert!(!state.clear_all_asked && state.restart_asked.is_none(), "nothing cleared, nothing restarted");
+            assert!(state.updates_asked.is_some(), "still asking");
+            // A click of its own, later, answers.
+            click_row_at(&ctx, &mut state, &agreed, ASKS_LIVE, at, 3.0);
+            assert!(state.clear_all_asked && state.restart_asked == Some(Restart::Cleared));
+            // Cancel, double-clicked, in a development build's row: the second click lands on
+            // Check Now under it, and checks nothing.
+            let ready = fetching(Fetch::Ready { version: "0.9.1".to_owned() });
+            let ctx = crate::studio::tests::styled();
+            let mut state = crate::home::HomeState::default();
+            let at = row_at(&ctx, &mut state, &ready, LIVE, 0.0, Vec::new(), "Update and Restart")
+                .expect("the key is drawn");
+            click_row_at(&ctx, &mut state, &ready, LIVE, at, 1.0);
+            let cancel = row_at(&ctx, &mut state, &ready, LIVE, 2.0, Vec::new(), "Cancel").expect("Cancel under it");
+            click_row_at(&ctx, &mut state, &ready, LIVE, cancel, 3.0);
+            assert_eq!(state.updates_asked, None, "Cancel");
+            assert!(row_at(&ctx, &mut state, &ready, LIVE, 3.05, Vec::new(), "Check Now").is_some());
+            click_row_at(&ctx, &mut state, &ready, LIVE, cancel, 3.1);
+            assert_eq!(state.menu_asked, None, "Check Now wasn't pressed");
+            // On its own, later, it is.
+            click_row_at(&ctx, &mut state, &ready, LIVE, cancel, 5.0);
+            assert_eq!(state.menu_asked, Some(crate::menubar::Action::CheckForUpdates));
         });
     }
 

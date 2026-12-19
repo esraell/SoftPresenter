@@ -3003,20 +3003,25 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     would cut NDI, a stream or the phone remote. What counts as on screen is the one answer the
     updaters go by too: a slide (a song, a Bible verse, live captions), a picture, a video, an
     announcement, a prop, a message, the stage message or a web page on the screens; not the
-    Backdrop, the stage layout itself or a screen switched off. While anything is, the card's
-    keys that would open the installer (Install NDI, Install Update, Try Again, Install) stay
-    live, and the line under says why and what is up ("NDI's installer resets this computer's
-    network settings. A song and a picture are on screen."). Pressed, the row asks: "Clear the
-    screens and install NDI?" with an amber Clear and Install and a quiet Cancel under it (beside
-    it where the key is under the words). Clear and Install does the window's Clear All, and the
-    key's doing follows only once the screens are clear; if something went on screen again in
-    between, nothing opens and the card says "Something went on screen again, so NDI's installer
-    didn't open." The question goes away by itself when the screens clear, or after 30 seconds
-    untouched. The Install NDI window's Download and Try Again are still greyed while anything is
-    on screen, with "Something is on screen". An update whose download ends with nothing on
-    screen all the while goes straight on to NDI's installer; if anything came on screen
-    meanwhile it waits ("The NDI update is downloaded.") for the operator's Install, and nothing
-    ever opens by itself (the screens may clear only between two songs). The installer's signature is checked again right before
+    Backdrop, the stage layout itself or a screen switched off. The keys that only open the
+    Install NDI window or start a download (Install NDI, Install Update, Try Again, and the
+    window's Download and Try Again) are never greyed and never clear anything: a download
+    changes nothing on the computer. An update whose download ends with nothing on screen all
+    the while goes straight on to NDI's installer; if anything came on screen meanwhile it waits
+    ("The NDI update is downloaded.", and in the window "NDI is downloaded.") for the operator's
+    Install, and nothing ever opens by itself (the screens may clear only between two songs).
+    That Install, the one key that opens the installer at once, stays live while anything is on
+    screen, and the line under says why and what is up ("NDI's installer resets this computer's
+    network settings. A song and a picture are on screen."). Pressed, it asks: in the card's row
+    "Clear the screens and install NDI?" with an amber Clear and Install and a quiet Cancel under
+    it (beside it where the key is under the words); in the window the same question, with
+    Cancel and Clear and Install at its foot (Enter never answers it). Clear and Install does the
+    window's Clear All, and the installer opens in the same pass, once the screens are clear; if
+    something went on screen again in between, nothing opens and the notices say "Something went
+    on screen again, so NDI's installer didn't open." (or, if it can't follow for another reason,
+    "The screens were cleared, but NDI's installer didn't open."). The question goes away by
+    itself when the screens clear, or after 30 seconds untouched. A double-click never answers
+    it: a key that has just changed what it says takes no press for a moment. The installer's signature is checked again right before
     it runs, the file held against any change until it has started.
   - **Updates.** NDI publishes no list of versions, so Check for Updates (and, at most once a
     day, opening the card; never in the background) asks NDI's server only what it says of
@@ -4300,9 +4305,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     restart?" over what is up, with an amber Clear and Restart and a quiet Cancel under it.
     Clear and Restart does the window's Clear All, and the new version goes in once the screens
     are clear; if something went on screen in between, nothing restarts and a notice says "Clear
-    the screens first, then press Update and Restart again." Cancel leaves the screens as they
-    are. The question goes away by itself when the screens clear, or after 30 seconds untouched.
-    A development build's Update and Restart does the same. The app's own Quit then puts it in once the app
+    the screens first, then press Update and Restart again." If the version can't be started
+    after that, the notice says "The screens were cleared, but the update couldn't be started."
+    Cancel leaves the screens as they are. The question goes away by itself when the screens
+    clear, or after 30 seconds untouched, Settings open or not. A double-click never answers it:
+    a key that has just changed what it says takes no press for a moment. Update and Restart,
+    pressed, never puts the version in from the press itself: the window's loop does, in its
+    next pass, and only if the screens are clear just then (if something went up in between, the
+    row asks). A development build's Update and Restart does the same. The app's own Quit then puts it in once the app
     has gone, unless something was on the screens as the quit began (a restart in the middle of a
     service brings no new version; a log-off or shut-down never does either); Update and Restart puts it in and starts the new
     version, if the screens are still clear. A helper does it after the app has quit (on a Mac a

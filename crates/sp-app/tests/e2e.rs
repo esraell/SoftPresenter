@@ -4414,6 +4414,37 @@ fn sp_update_names_what_is_on_screen_and_clear_all_leaves_nothing() {
     copy.quit().assert_clean(&run);
 }
 
+/// `sp update` names a Bible verse on screen by its kind, and after Clear All, nothing.
+#[test]
+fn sp_update_names_a_verse_on_screen() {
+    let Some(run) = Run::new("sp_update_names_a_verse_on_screen") else { return };
+    let copy = run.start(&[]);
+    let on_screen = || copy.ok(&["update"]).data["on_screen"].clone();
+    copy.ok(&["bible", "rows", "KJV"]);
+    copy.ok(&["bible", "John 3:16", "--show"]);
+    assert_eq!(on_screen(), serde_json::json!(["verse"]), "{}", copy.status());
+    copy.ok(&["clear"]);
+    assert_eq!(on_screen(), serde_json::json!([]));
+    copy.quit().assert_clean(&run);
+}
+
+/// `sp update` names a video on screen by its kind (not a picture), and after Clear All,
+/// nothing. Skipped where FFmpeg can't make the video.
+#[test]
+fn sp_update_names_a_video_on_screen() {
+    let name = "sp_update_names_a_video_on_screen";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Clip.mkv", 4) else { return };
+    let copy = run.start(&[]);
+    let on_screen = || copy.ok(&["update"]).data["on_screen"].clone();
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "show", "Clip"]);
+    assert_eq!(on_screen(), serde_json::json!(["video"]), "{}", copy.status());
+    copy.ok(&["clear"]);
+    assert_eq!(on_screen(), serde_json::json!([]));
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp settings set end_mark=on|off` switches the end of a song's mark as Settings › Slides
 /// does: off until asked for, said by `sp settings`, kept between runs; and with a song's last
 /// slide up, switching it off and on again leaves the slide up and the copy quits cleanly.

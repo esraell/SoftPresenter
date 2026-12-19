@@ -603,9 +603,10 @@ pub struct HomeState {
     /// The window's Clear All, asked by a key that clears the screens before it restarts or
     /// installs (Clear and Restart, Clear and Install): done as the window's own Clear All is.
     pub clear_all_asked: bool,
-    /// Clear and Restart was pressed: once its Clear All is done, the version goes in, if
-    /// nothing went on screen in between (`updates::restart_after_clear`).
-    pub restart_after_clear: bool,
+    /// Update and Restart, or Clear and Restart, was pressed: the window's loop puts the version
+    /// in at its next pass (after the Clear All), if the screens are clear then
+    /// (`updates::restart_now`).
+    pub restart_asked: Option<crate::updates::Restart>,
     /// The running timer the top bar was clicked to, while several run (`studio::top_bar_timer`):
     /// it stays shown while it runs. None: the bar picks (one on screen, then the least time left).
     pub top_timer: Option<sp_model::Uuid>,
@@ -2562,7 +2563,7 @@ impl Default for HomeState {
             updates_bar: None,
             updates_asked: None,
             clear_all_asked: false,
-            restart_after_clear: false,
+            restart_asked: None,
             media_playlists: Vec::new(),
             media_playlist_shown: None,
             media_playlists_changed: false,

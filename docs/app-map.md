@@ -134,9 +134,13 @@ what Update and Restart does with `updates::set_install`, and stops when the row
 for NDI's installer: `App::on_screen` (`on_screen.rs`), worked out each time the window's loop
 comes round and kept for any thread as `updates::on_screen_now`; `sp update` names it
 (`on_screen`). With anything up, Update and Restart and NDI's card keys ask first, in their row,
-and their yes is the window's Clear All (`HomeState::clear_all_asked`, done in `draw_home`), the
-restart or the installer following only if the screens are clear by then
-(`updates::restart_after_clear`, `ndi_download::row::after_clear`).
+and their yes is the window's Clear All (`HomeState::clear_all_asked`, done in `draw_home` by
+`on_screen::clear_asked`), the restart or the installer following only if the screens are clear
+by then: `updates::restart_now` in `App::updates_tick` (which also makes a plain Update and
+Restart's restart, never the key's press itself), and `NdiDownload::after_clear` in
+`App::sync_screens`, both with what is on screen just then. NDI's card asks only for Install
+(a download waiting); the keys that open the window or download never ask. Keys that ask and
+then answer in the same place take a press only on its own (`studio::press_taken`).
 
 **File › Song Report…** opens the date range sheet and then the system's save window for a CSV.
 On Windows and Linux the same sheet opens from Choose Dates… in **Settings › Slides › Song Report**.

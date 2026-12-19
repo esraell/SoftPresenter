@@ -13051,8 +13051,17 @@ impl App {
         // NDI downloaded or removed in the app (Linux): looked for again at once, and the
         // screens that found no NDI are started again (below).
         // (On Windows NDI's installer waits while anything is on screen: it is told each frame,
-        // what is on screen being the one answer the updaters have too.)
+        // what is on screen being the one answer the updaters have too. After Clear and
+        // Install's Clear All, done in this same pass, the installer opens now if the screens
+        // are clear; if it can't, the notices say so: the screens were cleared for it.)
         running.home_state.ndi_download.set_on_screen(up);
+        let wake = {
+            let ctx = running.egui_ctx.clone();
+            move || ctx.request_repaint()
+        };
+        if let Some(words) = running.home_state.ndi_download.after_clear(wake) {
+            running.home_state.notices.trouble(words);
+        }
         running.home_state.ndi_download.poll();
         if running.home_state.ndi_download.take_changed() {
             running.ndi_checked = None;
@@ -14247,7 +14256,7 @@ impl App {
             commands.extend(home_ui(ui, show, home_state, theme, &mut thumb, preview, canvas));
             // A key that clears the screens before it restarts or installs (Clear and Restart,
             // Clear and Install): the window's own Clear All.
-            if std::mem::take(&mut home_state.clear_all_asked) | home_state.ndi_download.take_clear_asked() {
+            if on_screen::clear_asked(home_state) {
                 commands.push(Command::ClearAll);
             }
         });

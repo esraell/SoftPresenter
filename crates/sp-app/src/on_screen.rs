@@ -251,16 +251,33 @@ pub fn of(
         .with_if(Up::WebPage, web)
 }
 
+/// Whether a web page is on the screens, from the pages the screens have (`pages`: each by its
+/// key, and whether it is going out) and the window's state, whose stage layout's own pages
+/// don't count ([`web_page`]). Cheap while no page is going out: the stage layout's pages are
+/// only looked at while one is.
+pub fn web_pages<'a>(
+    pages: impl Iterator<Item = (&'a str, bool)> + Clone,
+    state: Option<&crate::home::HomeState>,
+) -> bool {
+    pages.clone().any(|(_, live)| live) && {
+        let stage = state.map(stage_pages).unwrap_or_default();
+        web_page(pages, &stage)
+    }
+}
+
+/// True once after a key that clears the screens before it restarts or installs (Clear and
+/// Restart, Clear and Install) was pressed: the window does its own Clear All.
+pub fn clear_asked(state: &mut crate::home::HomeState) -> bool {
+    std::mem::take(&mut state.clear_all_asked) | state.ndi_download.take_clear_asked()
+}
+
 impl crate::App {
     /// What is on the screens now, by kind: this module's one answer. Cheap enough for every
     /// pass of the window's loop: a few looks, and the stage layout's pages only while a page
     /// is on the screens.
     pub(crate) fn on_screen(&self) -> OnScreen {
         let state = self.running.as_ref().map(|running| &running.home_state);
-        let web = self.web_pages.iter().any(|web| web.live) && {
-            let stage = state.map(stage_pages).unwrap_or_default();
-            web_page(self.web_pages.iter().map(|web| (web.key.as_str(), web.live)), &stage)
-        };
+        let web = web_pages(self.web_pages.iter().map(|web| (web.key.as_str(), web.live)), state);
         of(&self.show, |at| self.kind_of(at), state, self.announcing.is_some(), web)
     }
 }
@@ -401,6 +418,44 @@ mod tests {
         assert!(crate::clear_overlays(&mut state, &Command::ClearAll));
         show.apply(Command::ClearAll);
         assert!(of(&show, |_| "song", Some(&state), false, false).is_empty());
+    }
+
+    #[test]
+    fn from_the_screens_pages_only_one_going_out_counts_never_one_ahead_nor_the_stage_layouts_own() {
+        use crate::screens::{Output, Screen};
+        let show = sp_engine::Show::new(Vec::new());
+        let mut state = crate::home::HomeState::default();
+        // An audience screen and a stage screen going out; the stage layout has a page of its
+        // own, which the stage screen shows whatever is on the audience's.
+        let mut layout = crate::stage::new_layout("Stage".to_owned());
+        layout.objects.push(sp_model::Object::web("https://example.com/stage-clock".to_owned()));
+        state.stage_layouts = vec![layout];
+        state.screens =
+            vec![Screen::new("Main".to_owned(), Output::Window), Screen::stage("Stage".to_owned(), Output::Window)];
+        // A prop with a page, loaded ahead for the operator, not shown.
+        let mut prop = crate::props::Prop::new("Notices".to_owned());
+        prop.slide.objects.push(sp_model::Object::web("https://example.com/notices".to_owned()));
+        state.props.push(prop.clone());
+        // The pages the screens have, as the window asks for them (`App::sync_web_pages`), and
+        // what that says is on screen, as `App::on_screen` reads them.
+        let wanted = |state: &crate::home::HomeState| crate::web_pages_wanted(&show, None, 0, Some(state), None).0;
+        let up = |wanted: &[crate::WantedWeb], state: &crate::home::HomeState| {
+            web_pages(wanted.iter().map(|(key, .., live)| (key.as_str(), *live)), Some(state))
+        };
+        let pages = wanted(&state);
+        let live = |url: &str| pages.iter().find(|(_, at, ..)| at == url).map(|(.., live)| *live);
+        assert_eq!(live("https://example.com/stage-clock"), Some(true), "{pages:?}");
+        assert_eq!(live("https://example.com/notices"), Some(false), "{pages:?}");
+        assert!(!up(&pages, &state), "the stage layout's own page, and one ahead, aren't on screen");
+        // The prop shown: its page goes out to the audience screen, and is on screen.
+        state.props_live.push((prop, std::time::Instant::now()));
+        let pages = wanted(&state);
+        assert!(up(&pages, &state), "{pages:?}");
+        // And Clear All takes it off, as it takes the prop; the stage's page stays.
+        assert!(crate::clear_overlays(&mut state, &sp_engine::Command::ClearAll));
+        let pages = wanted(&state);
+        assert!(pages.iter().any(|(.., live)| *live), "the stage's page goes on");
+        assert!(!up(&pages, &state));
     }
 
     #[test]

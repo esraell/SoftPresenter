@@ -113,6 +113,7 @@
   "quickhelp.ndi.page": "Відкрити сторінку завантаження NDI у браузері.",
   "quickhelp.ndi.stop_waiting": "Перестати чекати на інсталятор NDI і закрити це вікно.",
   "quickhelp.ndi.keep_screens": "Залишити екрани як є. Нічого не встановиться.",
+  "quickhelp.ndi.clear_install": "Очистити екрани й встановити завантажений NDI.",
   "quickhelp.new.presentation": "Вибрати файл презентації або PDF, з якого вийдуть слайди.",
   "quickhelp.new.pictures": "Вибрати зображення: разом вони стануть однією презентацією.",
   "quickhelp.new.cancel": "Закрити це вікно, нічого не створюючи.",

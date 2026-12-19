@@ -488,6 +488,7 @@
   "settings.updates.not_in": "Das Update auf {version} wurde nicht installiert. Es wurde nichts geändert.",
   "settings.updates.clear_first": "Leere zuerst die Bildschirme und drücke dann noch einmal Aktualisieren und neu starten.",
   "settings.updates.not_started": "Das Update konnte nicht gestartet werden. Es wurde nichts geändert.",
+  "settings.updates.not_started_cleared": "Die Bildschirme wurden geleert, aber das Update konnte nicht gestartet werden.",
   "settings.updates.daily": "Einmal am Tag suchen",
   "settings.updates.daily.about": "SoftPresenter sucht selbst nach einer neueren Version, nie während etwas auf den Bildschirmen ist. Es sendet nur seine Versionsnummer."
 }

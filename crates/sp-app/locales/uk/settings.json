@@ -489,6 +489,7 @@
   "settings.updates.not_in": "Оновлення до {version} не встановилося. Нічого не змінено.",
   "settings.updates.clear_first": "Спершу очистьте екрани, потім знову натисніть «Оновити й перезапустити».",
   "settings.updates.not_started": "Не вдалося почати оновлення. Нічого не змінено.",
+  "settings.updates.not_started_cleared": "Екрани очищено, але оновлення не вдалося почати.",
   "settings.updates.daily": "Перевіряти раз на день",
   "settings.updates.daily.about": "SoftPresenter сам шукає нову версію, але ніколи, поки щось іде на екранах. Він надсилає лише номер своєї версії."
 }
