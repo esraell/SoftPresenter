@@ -1,7 +1,7 @@
 use parley::{Alignment, AlignmentOptions, FontWeight, Layout, LineHeight, PositionedLayoutItem, StyleProperty};
 use sp_model::{
-    Align, BoxStyle, ImageFit, Object, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, Shadow, Shape, Slide,
-    SlideRect, TextSpan, Theme, VAlign,
+    Align, BoxStyle, ImageFit, ImageMask, Object, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, Shadow, Shape,
+    Slide, SlideRect, TextSpan, Theme, VAlign,
 };
 use vello::kurbo::{Affine, BezPath, CircleSegment, Ellipse, Join, Rect, RoundedRect, Shape as _, Stroke};
 use vello::peniko::{Color, Fill, Mix};
@@ -992,13 +992,22 @@ fn draw_objects(
         }
         // The object's outline: its shape, or the box a text object sits in.
         let (x, y, w, h) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.w), f64::from(rect.h));
-        let bounds = Rect::new(x, y, x + w, y + h);
-        let radius = match &object.kind {
-            ObjectKind::Shape { shape: Shape::Rectangle, .. } => Some(0.0),
-            ObjectKind::Shape { shape: Shape::RoundedRect, corner } => Some(rounded_radius(w, h, *corner)),
-            ObjectKind::Shape { .. } => None,
-            ObjectKind::Screen { corner, .. } => Some(f64::from(corner.max(0.0)).min(w.min(h) / 2.0)),
-            _ => Some(0.0),
+        // A picture cut to a circle has the circle's square as its outline's bounds, so its
+        // shadow, fill and outline go round with it.
+        let (bounds, radius) = match &object.kind {
+            ObjectKind::Shape { shape: Shape::Rectangle, .. } => (Rect::new(x, y, x + w, y + h), Some(0.0)),
+            ObjectKind::Shape { shape: Shape::RoundedRect, corner } => {
+                (Rect::new(x, y, x + w, y + h), Some(rounded_radius(w, h, *corner)))
+            }
+            ObjectKind::Shape { .. } => (Rect::new(x, y, x + w, y + h), None),
+            ObjectKind::Screen { corner, .. } => {
+                (Rect::new(x, y, x + w, y + h), Some(f64::from(corner.max(0.0)).min(w.min(h) / 2.0)))
+            }
+            ObjectKind::Image { mask, corner, .. } => {
+                let (bounds, radius) = picture_outline(*mask, *corner, rect);
+                (bounds, Some(radius))
+            }
+            _ => (Rect::new(x, y, x + w, y + h), Some(0.0)),
         };
         let outline = match &object.kind {
             ObjectKind::Shape { shape, corner } => shape_path(*shape, *corner, rect),
@@ -1645,7 +1654,10 @@ fn draw_picture(scene: &mut Scene, placed: Affine, file: &str, fit: ImageFit, re
         cross.line_to((x + w, y + h));
         cross.move_to((x + w, y));
         cross.line_to((x, y + h));
+        // Inside the outline, so a picture cut to a circle is a grey circle with its cross.
+        scene.push_clip_layer(Fill::NonZero, placed, outline);
         scene.stroke(&Stroke::new(4.0), placed, Color::from_rgba8(150, 150, 156, 255), None, &cross);
+        scene.pop_layer();
         return;
     };
     paint_picture(scene, placed, &picture, fit, rect, outline);
@@ -1690,6 +1702,24 @@ fn fitted_container(fonts: &mut Fonts, text: &str, spans: &[TextSpan], style: &B
         + top
         + bottom;
     SlideRect { y: rect.y + (rect.h - height) / 2.0, h: height.max(1.0), ..rect }
+}
+
+/// The outline a picture is cut to, as the bounds of a rounded rectangle and its corners'
+/// radius, in slide units: its whole place; a circle as wide as the place's shorter side, in
+/// its middle (a square with corners of half its side); or its place with rounded corners. The
+/// renderer clips to it with soft (anti-aliased) edges, and what is outside stays clear, so a
+/// see-through screen's key follows the circle too.
+fn picture_outline(mask: ImageMask, corner: Option<f32>, rect: SlideRect) -> (Rect, f64) {
+    let (x, y, w, h) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.w), f64::from(rect.h));
+    match mask {
+        ImageMask::None => (Rect::new(x, y, x + w, y + h), 0.0),
+        ImageMask::Circle => {
+            let side = w.min(h).max(0.0);
+            let (left, top) = (x + (w - side) / 2.0, y + (h - side) / 2.0);
+            (Rect::new(left, top, left + side, top + side), side / 2.0)
+        }
+        ImageMask::Rounded => (Rect::new(x, y, x + w, y + h), rounded_radius(w, h, corner)),
+    }
 }
 
 fn rounded_radius(w: f64, h: f64, corner: Option<f32>) -> f64 {
@@ -2647,6 +2677,53 @@ mod tests {
         }
     }
     use sp_model::Role;
+
+    /// A picture cut to a circle is cut to the circle as wide as its place's shorter side, in
+    /// its middle, whatever the place's shape; one cut to rounded corners keeps its place, with
+    /// a rounded rectangle's corner; one cut to nothing is its whole place.
+    #[test]
+    fn a_picture_is_cut_to_a_circle_in_the_middle_of_its_place_or_rounded_or_not_at_all() {
+        use vello::kurbo::{Point, Shape as _};
+        let wide = SlideRect { x: 100.0, y: 200.0, w: 400.0, h: 200.0 };
+        let (bounds, radius) = picture_outline(ImageMask::Circle, None, wide);
+        assert_eq!(bounds, Rect::new(200.0, 200.0, 400.0, 400.0));
+        assert_eq!(radius, 100.0);
+        let circle = box_path(bounds, radius);
+        assert!(circle.contains(Point::new(300.0, 300.0)), "the middle shows");
+        assert!(circle.contains(Point::new(300.0, 205.0)), "near the top of the circle shows");
+        assert!(!circle.contains(Point::new(205.0, 205.0)), "its square's corner is cut away");
+        assert!(!circle.contains(Point::new(150.0, 300.0)), "beside the circle is cut away");
+        // Tall: the same circle, across the place's width.
+        let tall = SlideRect { x: 0.0, y: 0.0, w: 100.0, h: 300.0 };
+        assert_eq!(picture_outline(ImageMask::Circle, None, tall), (Rect::new(0.0, 100.0, 100.0, 200.0), 50.0));
+        // Rounded: the usual corner unless one is set, a share of the shorter side.
+        assert_eq!(picture_outline(ImageMask::Rounded, None, wide), (Rect::new(100.0, 200.0, 500.0, 400.0), 24.0));
+        assert_eq!(picture_outline(ImageMask::Rounded, Some(0.5), wide).1, 100.0);
+        let rounded = box_path(picture_outline(ImageMask::Rounded, Some(0.25), wide).0, 50.0);
+        assert!(!rounded.contains(Point::new(102.0, 202.0)) && rounded.contains(Point::new(160.0, 202.0)));
+        assert_eq!(picture_outline(ImageMask::None, Some(0.3), wide), (Rect::new(100.0, 200.0, 500.0, 400.0), 0.0));
+    }
+
+    /// The mask reaches the drawing: a picture cut to a circle is clipped (and filled) along
+    /// the circle's curves; one cut to nothing along its place's straight sides.
+    #[test]
+    fn a_picture_cut_to_a_circle_is_drawn_along_the_circle() {
+        use vello::low_level::vello_encoding::PathSegmentType;
+        let curves = |mask: ImageMask| {
+            let mut object = Object::image("circle-mask-test.png".to_owned(), "Face".to_owned(), 1, 1);
+            object.frame = Some(SlideRect { x: 760.0, y: 340.0, w: 400.0, h: 400.0 });
+            object.kind.set_image_mask(mask, None);
+            let slide = Slide::new(vec![object]);
+            let built = build_scene(&mut Fonts::bundled_only(), Some(&slide), &Theme::builtin(), 192, 108);
+            let encoding = built.scene.encoding();
+            assert!(encoding.n_clips >= 1, "{mask:?} is clipped to its outline");
+            let tags = encoding.path_tags.iter().filter(|tag| tag.is_path_segment());
+            tags.filter(|tag| tag.path_segment_type() == PathSegmentType::CUBIC_TO).count()
+        };
+        let (whole, circle) = (curves(ImageMask::None), curves(ImageMask::Circle));
+        assert_eq!(whole, 0, "a picture's place is straight lines");
+        assert!(circle >= 8, "the circle's fill and clip are curves: {circle}");
+    }
 
     #[test]
     fn shadow_alpha_steps_use_the_available_layers() {

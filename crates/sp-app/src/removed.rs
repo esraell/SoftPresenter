@@ -18,6 +18,7 @@ fn kind_shown(kind: &'static str) -> &'static str {
         "library" => t("notices.undo.kind.library", "library"),
         "audio playlist" => t("notices.undo.kind.audio_playlist", "audio playlist"),
         "timer" => t("notices.undo.kind.timer", "timer"),
+        "live value" => t("notices.undo.kind.live_value", "live value"),
         "message" => t("notices.undo.kind.message", "message"),
         "prop" => t("notices.undo.kind.prop", "prop"),
         "macro" => t("notices.undo.kind.macro", "macro"),
@@ -61,6 +62,10 @@ pub enum Removed {
     Timer {
         at: usize,
         timer: crate::timers::Timer,
+    },
+    LiveValue {
+        at: usize,
+        entry: crate::live_values::Entry,
     },
     Message {
         at: usize,
@@ -149,6 +154,7 @@ impl Removed {
     pub fn at_computer(&self) -> Option<crate::remote::policy::AtComputer> {
         use crate::remote::policy::AtComputer;
         match self {
+            Self::LiveValue { .. } => Some(AtComputer::LiveValues),
             Self::Backdrop { .. } => Some(AtComputer::Backdrop),
             Self::Samples(_) => Some(AtComputer::Samples),
             Self::Import(_) => Some(AtComputer::ImportSongs),
@@ -165,6 +171,7 @@ impl Removed {
             Removed::Library { library, .. } => ("library", &library.name),
             Removed::AudioPlaylist { playlist, .. } => ("audio playlist", &playlist.name),
             Removed::Timer { timer, .. } => ("timer", &timer.name),
+            Removed::LiveValue { entry, .. } => ("live value", &entry.definition.name),
             Removed::Message { message, .. } => ("message", &message.name),
             Removed::Prop { prop, .. } => ("prop", &prop.name),
             Removed::PropDesign { name, .. } => ("prop", name),
@@ -388,6 +395,22 @@ impl Removed {
                 };
                 state.timers_changed |= done;
                 done
+            }
+            Removed::LiveValue { at, entry } => {
+                let store = &mut state.live_values;
+                let id = entry.definition.id;
+                if back {
+                    if store.find(&entry.definition.name).is_some()
+                        || store.entries.iter().any(|have| have.definition.id == id)
+                    {
+                        return false;
+                    }
+                    put_back(&mut store.entries, *at, entry);
+                } else if take_again(&mut store.entries, |have| have.definition.id == id).is_none() {
+                    return false;
+                }
+                store.changed();
+                true
             }
             Removed::Message { at, message } => {
                 let done = if back {

@@ -43,6 +43,7 @@ pub enum What {
     Audio,
     Macros,
     Timers,
+    LiveValues,
     Playlists,
     Libraries,
     Messages,
@@ -64,6 +65,7 @@ impl What {
             What::MediaList => tf("media.not_saved", "Could not save the media list: {error}", &error),
             What::Audio => tf("tools.audio.not_saved", "Could not save the audio list: {error}", &error),
             What::Macros => tf("tools.macros.not_saved", "Could not save the macros: {error}", &error),
+            What::LiveValues => tf("live_values.not_saved", "Could not save the live values: {error}", &error),
             What::Timers => tf("tools.timers.not_saved", "Could not save the timers: {error}", &error),
             What::Playlists => tf("notices.save.services", "Could not save the playlists: {error}", &error),
             What::Libraries => tf("notices.save.libraries", "Could not save the libraries: {error}", &error),
@@ -107,6 +109,9 @@ impl Unread {
             }
             What::Macros => {
                 t("notices.unread.macros", "SoftPresenter couldn't read its macros, so it started with none.")
+            }
+            What::LiveValues => {
+                t("live_values.unread", "SoftPresenter couldn't read its live values, so it started with none.")
             }
             What::Timers => {
                 t("notices.unread.timers", "SoftPresenter couldn't read its timers, so it started with none.")
@@ -278,7 +283,9 @@ const KEPT_MOST: u32 = 999;
 /// (`screens (could not be read).json`, then `screens (could not be read 2).json`…), so what the
 /// app uses instead is never saved over it, and logs why (`why`, a sentence). The file is renamed;
 /// where it can't be (Windows won't rename a file another program has open), the `bytes` read
-/// from it are written there instead. Returns the copy kept, or why none could be.
+/// from it are written there instead, to a file only its user may read (mode 600 on a Mac and on
+/// Linux: a settings file can hold keys, as `sources.json`'s headers do). Returns the copy kept,
+/// or why none could be.
 pub fn set_aside(path: &Path, bytes: Option<&[u8]>, why: &str) -> Result<PathBuf, String> {
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let ending = path.extension().map_or_else(|| "json".to_owned(), |e| e.to_string_lossy().into_owned());
@@ -298,7 +305,7 @@ pub fn set_aside(path: &Path, bytes: Option<&[u8]>, why: &str) -> Result<PathBuf
         return Err(tf("notices.reason.kept_most", "{n} copies of it are kept already", &[("n", &n)]));
     };
     let kept = std::fs::rename(path, &aside).or_else(|renaming| match bytes {
-        Some(bytes) => write_new(&aside, bytes).map_err(|_| renaming),
+        Some(bytes) => write_new_private(&aside, bytes).map_err(|_| renaming),
         None => Err(renaming),
     });
     match kept {
@@ -319,7 +326,20 @@ pub fn set_aside(path: &Path, bytes: Option<&[u8]>, why: &str) -> Result<PathBuf
 /// Writes `bytes` to a new file at `path`, flushed to the disk, never over a file there (one that
 /// came meanwhile). A copy that can't be finished is taken away.
 pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    write_new_with(path, bytes, std::fs::OpenOptions::new())
+}
+
+/// [`write_new`], to a file only its user may read (made so, never changed after).
+fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix has a mode to set"))]
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    write_new_with(path, bytes, options)
+}
+
+fn write_new_with(path: &Path, bytes: &[u8], mut options: std::fs::OpenOptions) -> std::io::Result<()> {
+    let mut file = options.write(true).create_new(true).open(path)?;
     let written = std::io::Write::write_all(&mut file, bytes).and_then(|()| flush(&file));
     if written.is_err() {
         drop(file);
@@ -570,6 +590,20 @@ pub mod tests {
         // Nothing to move: said, and nothing is made.
         assert!(set_aside(&path, None, "gone.").is_err());
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 3);
+    }
+
+    /// Where the file can't be moved, the copy written in its place may hold what it held (a
+    /// source's keys): only its user may read it.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_written_where_the_file_cant_be_moved_is_for_its_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("private-copy");
+        // Nothing at the path to move: the bytes read from it are written instead.
+        let path = dir.0.join("sources.json");
+        let kept = set_aside(&path, Some(b"{\"key\": \"s3cret\"}"), "sources.json is damaged.").unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"{\"key\": \"s3cret\"}");
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

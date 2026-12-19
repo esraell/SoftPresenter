@@ -103,7 +103,12 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
     let count = args.len();
     let shape = match (word(0), count) {
         // Reading.
-        ("status" | "screens" | "songs" | "playlists" | "media" | "messages" | "bibles", 1) => Some(Kind::Reads),
+        ("status" | "screens" | "songs" | "playlists" | "media" | "messages" | "bibles" | "values" | "sources", 1) => {
+            Some(Kind::Reads)
+        }
+        ("value", 2) if word(1) == "list" => Some(Kind::Reads),
+        // How the sources are doing; setting one up is the computer's alone.
+        ("source", 2) if word(1) == "list" => Some(Kind::Reads),
         ("playlists", 2) if word(1) == "--rev" => Some(Kind::Reads),
         ("songs", _) if word(1) == "report" && crate::song_report::valid_options(&args[2..]) => Some(Kind::Reads),
         ("job", 2) if number(1) => Some(Kind::Reads),
@@ -155,6 +160,9 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         {
             Some(Kind::Live)
         }
+        // What a value, or a part of one, holds (`fundraiser.raised`): what the screens show.
+        ("value", 3) if word(1) == "clear" && sp_model::values::parse_path(word(2)).is_ok() => Some(Kind::Live),
+        ("value", 4..) if word(1) == "set" && sp_model::values::parse_path(word(2)).is_ok() => Some(Kind::Live),
         ("message", 3) if word(1) == "show" && name(2) => Some(Kind::Live),
         ("message", 4) if word(1) == "show" && word(2) == "--text" && name(3) => Some(Kind::Live),
         _ => None,
@@ -328,6 +336,54 @@ mod tests {
         // Making things needs neither.
         let make = words(&["playlist", "new", "Sunday"]);
         assert_eq!(decide(reading, &make, &not_asked()), Ok(Kind::Prepares));
+    }
+
+    #[test]
+    fn assistant_live_values_need_screens_and_yes_to_change() {
+        let reading = Switches { allowed: true, screens: false };
+        for args in [&["values"][..], &["value", "list"]] {
+            assert_eq!(decide(reading, &words(args), &not_asked()), Ok(Kind::Reads));
+        }
+        let changes: [&[&str]; 4] = [
+            &["value", "set", "Offering", "20"],
+            &["value", "clear", "Offering"],
+            &["value", "set", "needs.current.text", "Healing", "for", "Sam"],
+            &["value", "clear", "testimonial.photo"],
+        ];
+        for args in changes {
+            assert_eq!(decide(on(), &words(args), &yes()), Ok(Kind::Live));
+            assert_eq!(decide(reading, &words(args), &yes()), Err(SCREENS_OFF.to_owned()));
+            assert_eq!(decide(on(), &words(args), &not_asked()), Err(NO_YES.to_owned()));
+        }
+        for sub in ["add", "edit", "remove"] {
+            assert!(decide(on(), &words(&["value", sub, "Offering"]), &yes()).is_err());
+        }
+        // Only the commands its tools send: not a bad path, nor many at once.
+        for args in [&["value", "set", "a.b.c.d.e", "1"][..], &["value", "set-many", "{}"], &["value", "next", "x"]] {
+            assert!(decide(on(), &words(args), &yes()).is_err(), "{args:?}");
+        }
+    }
+
+    /// An assistant reads how the sources are doing, and never sets one up or tries one: a
+    /// source reads any address or file it is given.
+    #[test]
+    fn assistant_reads_sources_and_never_sets_one_up() {
+        let reading = Switches { allowed: true, screens: false };
+        for args in [&["sources"][..], &["source", "list"]] {
+            assert_eq!(decide(reading, &words(args), &not_asked()), Ok(Kind::Reads));
+        }
+        for args in [
+            &["source", "add", "feed", "file", "/etc/passwd"][..],
+            &["source", "edit", "feed", "--every", "1"],
+            &["source", "remove", "feed"],
+            &["source", "pause", "feed"],
+            &["source", "resume", "feed"],
+            &["source", "test", "feed"],
+            &["source"],
+            &["sources", "list"],
+        ] {
+            assert!(decide(on(), &words(args), &yes()).is_err(), "{args:?}");
+        }
     }
 
     #[test]
@@ -676,6 +732,10 @@ mod tests {
             "playlists",
             "media",
             "messages",
+            "value",
+            "values",
+            "source",
+            "sources",
             "bibles",
             "job",
             "search",

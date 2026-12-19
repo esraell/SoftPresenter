@@ -11211,6 +11211,125 @@ fn a_slide_starts_its_timer_and_runs_its_macro_when_it_goes_on_screen() {
     copy.quit().assert_clean(&run);
 }
 
+/// Live values: a fundraiser's record and a list of needs set together by one JSON document, read
+/// back in `status --json`; a bad document changes nothing; the list moves; and the values are
+/// kept through a quit.
+#[test]
+fn live_values_set_many_at_once_show_in_status_and_are_kept() {
+    let Some(run) = Run::new("live_values_set_many_at_once_show_in_status_and_are_kept") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["value", "add", "fundraiser", "kind=record", "prefix=$"]);
+    copy.ok(&["value", "add", "needs", "kind=list"]);
+    copy.ok(&["value", "add", "speaker"]);
+    let document = r#"{"fundraiser": {"raised": 15200, "goal": 50000}, "needs": [{"text": "Healing for Sam"}, {"text": "A job for Lee"}], "speaker": "Ann"}"#;
+    let set = copy.ok(&["value", "set-many", document]);
+    assert_eq!(set.data["changed"], serde_json::json!(["fundraiser", "needs", "speaker"]), "{}", set.text);
+    let value = |status: &Value, name: &str| {
+        status["values"].as_array().and_then(|values| values.iter().find(|v| v["name"] == name).cloned())
+    };
+    let status = copy.status();
+    let fundraiser = value(&status, "fundraiser").expect("fundraiser in status");
+    assert_eq!(fundraiser["value"], serde_json::json!({"raised": 15200.0, "goal": 50000.0}), "{status}");
+    let needs = value(&status, "needs").expect("needs in status");
+    assert_eq!((needs["current"].as_u64(), needs["count"].as_u64()), (Some(1), Some(2)), "{needs}");
+    assert_eq!(needs["value"]["text"], "Healing for Sam", "a list gives its current item: {needs}");
+    assert_eq!(value(&status, "speaker").expect("speaker")["shown"], "Ann");
+    // One bad part: nothing changes.
+    copy.refused(&["value", "set-many", r#"{"speaker": "Lee", "zebra": 1}"#], "zebra");
+    copy.refused(&["value", "set", "needs.9.text", "x"], "no such part");
+    assert_eq!(value(&copy.status(), "speaker").expect("speaker")["shown"], "Ann", "all or none");
+    // The list moves by button, and by number.
+    assert_eq!(copy.ok(&["value", "next", "needs"]).data["current"], 2);
+    assert_eq!(copy.ok(&["value", "next", "needs"]).data["current"], 1, "round from the end");
+    copy.ok(&["value", "current", "needs", "2"]);
+    copy.ok(&["value", "set", "fundraiser.raised", "15250.5"]);
+    let status = copy.status();
+    assert_eq!(value(&status, "needs").expect("needs")["value"]["text"], "A job for Lee");
+    assert_eq!(value(&status, "fundraiser").expect("fundraiser")["value"]["raised"], 15250.5);
+    // What a value is set to stays out of the log.
+    assert!(!run.log().contains("Healing for Sam"), "set-many's words are not logged");
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    let needs = value(&copy.status(), "needs").expect("needs kept");
+    assert_eq!(needs["value"]["text"], "A job for Lee", "kept with its current item: {needs}");
+    copy.quit().assert_clean(&run);
+}
+
+/// Live values from a source: the fundraiser example's `file` source (docs/examples/fundraiser)
+/// sets the values from its feed, `status --json` shows them, the source's state (with no path
+/// in it) and the lower third's words and photo as the screens show them. Added before the
+/// values it sets, its values wait, and are set once the values are made. A change to the file
+/// follows; a testimonial shows once its photo is there or can't be had (then without one); and
+/// the source's file is never logged.
+#[test]
+fn a_file_source_feeds_live_values_and_the_lower_third_shows_them() {
+    let Some(run) = Run::new("a_file_source_feeds_live_values_and_the_lower_third_shows_them") else { return };
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/fundraiser");
+    let feed = run.file("feed.json");
+    std::fs::copy(example.join("feed.json"), &feed).expect("the feed");
+    let copy = run.start(&[]);
+    std::fs::create_dir_all(run.data.join("Images")).expect("the Images folder");
+    std::fs::copy(example.join("photos").join("ann.png"), run.data.join("Images").join("ann.png"))
+        .expect("Ann's photo");
+    let feed_path = feed.to_string_lossy().into_owned();
+    let maps = ["--map", "fundraiser=fundraiser", "--map", "testimonial=testimonial", "--map", "needs=needs"];
+    let mut add = vec!["source", "add", "feed", "file", feed_path.as_str()];
+    add.extend(maps);
+    copy.ok(&add);
+    let within = Duration::from_secs(20);
+    copy.wait_for("the source's values to wait for their values", within, |status| {
+        status["sources"][0]["set_error"].is_string()
+    });
+    // The file doesn't change: only the values being made sets what the source read.
+    copy.ok(&["value", "add", "fundraiser", "kind=record", "prefix=$"]);
+    copy.ok(&["value", "add", "testimonial", "kind=record", "pictures=photo"]);
+    copy.ok(&["value", "add", "needs", "kind=list", "every=8"]);
+    copy.ok(&["song", "import", &example.join("Fundraiser.sppres").to_string_lossy()]);
+    copy.ok(&["go", "Fundraiser", "1"]);
+    let shows = |status: &Value, words: &str| {
+        status["live"]["shown_words"].as_array().is_some_and(|shown| shown.iter().any(|said| said == words))
+    };
+    let pictures = |status: &Value| status["live"]["shown_pictures"].clone();
+    let status = copy.wait_for("the feed's values on the lower third", within, |status| {
+        shows(status, "$15,200 raised of $50,000") && shows(status, "Ann")
+    });
+    assert_eq!(pictures(&status), serde_json::json!(["ann.png"]), "Ann's photo with her words: {status}");
+    assert_eq!(status["sources"][0]["set_error"], Value::Null, "{status}");
+    assert!(shows(&status, "30% of the way there"), "{status}");
+    assert!(shows(&status, "The food bank kept my family going this winter."), "{status}");
+    let value = |status: &Value, name: &str| {
+        status["values"].as_array().and_then(|values| values.iter().find(|v| v["name"] == name).cloned())
+    };
+    assert_eq!(value(&status, "fundraiser").expect("fundraiser")["value"]["raised"], 15200.0, "{status}");
+    let source = &status["sources"][0];
+    assert_eq!((source["name"].as_str(), source["kind"].as_str()), (Some("feed"), Some("file")), "{status}");
+    assert_eq!(source["phase"], "live", "{status}");
+    assert!(!status["sources"].to_string().contains("feed.json"), "no path in the source's state: {status}");
+    // The file changes: the screens follow. A testimonial whose photo isn't there shows without it.
+    let changed = r#"{"fundraiser": {"raised": 20000, "goal": 50000, "percent": 40},
+        "testimonial": {"name": "Ben", "photo": "ben.png", "body": "I found friends here."},
+        "needs": [{"text": "A new job for Lee"}]}"#;
+    std::fs::write(run.file("feed.tmp"), changed).expect("the changed feed");
+    std::fs::rename(run.file("feed.tmp"), &feed).expect("the changed feed in place");
+    let status = copy.wait_for("the changed feed on the lower third", within, |status| {
+        shows(status, "$20,000 raised of $50,000") && shows(status, "Ben")
+    });
+    assert_eq!(pictures(&status), serde_json::json!([]), "Ben's photo isn't there: no photo, not Ann's: {status}");
+    copy.ok(&["go", "Fundraiser", "2"]);
+    copy.wait_for("the prayer need", within, |status| shows(status, "A new job for Lee"));
+    // A document that can't be read keeps the values, and the source says why.
+    std::fs::write(&feed, "{ not json").expect("a broken feed");
+    let status =
+        copy.wait_for("the source's trouble", within, |status| status["sources"][0]["error"] == "unreadable_json");
+    assert!(shows(&status, "A new job for Lee"), "kept: {status}");
+    let listed = copy.ok(&["sources"]);
+    assert!(listed.text.contains("feed"), "{}", listed.text);
+    copy.ok(&["source", "remove", "feed"]);
+    assert!(copy.status()["sources"].as_array().is_some_and(Vec::is_empty));
+    assert!(!run.log().contains(&feed_path), "the source's file stays out of the log");
+    copy.quit().assert_clean(&run);
+}
+
 /// A slide's own Start starts its timer when the slide goes on screen as the timer's Start does,
 /// except that one that has finished begins again from the top: a countdown that has reached
 /// zero begins again; a timer stopped by hand goes on from where it stopped (as a song's Start

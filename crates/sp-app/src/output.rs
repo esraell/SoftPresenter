@@ -1,7 +1,7 @@
 //! The output thread. It owns the output's surface and its own painter, draws only when told
 //! what to show, and never waits on the home window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -24,6 +24,10 @@ use sp_render::{
     Fonts, Layers, MovingPicture, Painter, Picture, Solid, SolidPass, build_layers, read_pixels,
     see_through_transition, target_texture, vello, wgpu,
 };
+
+// Window presents also follow the display's own pace. Use a frame interval when the
+// only destination is offscreen (preview, NDI or DeckLink).
+const LIVE_VALUE_FRAME: Duration = Duration::from_nanos(16_666_667);
 
 /// How often a playing video is looked at for a new picture: more often than any video's
 /// frame rate.
@@ -275,10 +279,11 @@ fn words_look() -> sp_model::Transition {
 pub(crate) fn filled_announcement(
     shown: Announcement,
     timers: &[crate::timers::Timer],
+    live_values: Option<&crate::live_values::Snapshot>,
     stage_message: Option<&str>,
     clock: crate::clock::Reading,
 ) -> Announcement {
-    let values = crate::links::Values { timers, stage_message, clock, ..crate::links::Values::default() };
+    let values = crate::links::Values { timers, live_values, stage_message, clock, ..crate::links::Values::default() };
     let has_layout_links = crate::links::layout_links(&shown.slide, &shown.theme);
     match crate::links::fill(&shown.slide, &values) {
         std::borrow::Cow::Borrowed(_) if !has_layout_links => shown,
@@ -290,6 +295,24 @@ pub(crate) fn filled_announcement(
             Announcement { slide: Arc::new(filled), ..shown }
         }
     }
+}
+
+/// Testing aid: `SOFTPRESENTER_TRACE_LIVE` also says on the standard error when a change of the
+/// live values came to the screens' thread and when the drawing that shows it was handed to the
+/// screens (on a display's planes: its commit made, shown at the display's next refresh).
+fn trace_values() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SOFTPRESENTER_TRACE_LIVE").is_some())
+}
+
+/// Whether a box of the slide's theme layout (not one of the slide's own) shows one of the live
+/// values that changed.
+fn layout_reads_values(slide: &Slide, theme: &Theme, next: Option<&Slide>, changed: &HashSet<String>) -> bool {
+    theme.template_for(slide).is_some_and(|template| {
+        template.objects.iter().any(|object| {
+            crate::links::value_changes(object, next, changed) && !slide.objects.iter().any(|own| own.id == object.id)
+        })
+    })
 }
 
 /// True when linked text on the slide (`slide`, with `next` after it), a prop or the
@@ -378,6 +401,7 @@ pub struct Overlay {
     pub message: Option<(String, crate::messages::Look)>,
     pub stage_message: Option<String>,
     pub timers: Vec<crate::timers::Timer>,
+    pub live_values: crate::live_values::Shown,
     pub clock_12: bool,
     /// The props on screen, in the order they were put on.
     pub props: Vec<Slide>,
@@ -446,6 +470,8 @@ impl Backdrop {
 
 pub enum OutputMsg {
     Show(Frame),
+    /// The latest displayed text of all live values.
+    LiveValues(crate::live_values::Shown),
     /// A window to draw a screen in. The thread takes ownership of its surface. The screen's
     /// name is for the log.
     AddSurface {
@@ -1037,7 +1063,7 @@ impl NdiChange {
 
 /// Which screens a drawing draws: all of them, or only those something changes by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Which {
+enum Which<'a> {
     /// Every screen: anything may have changed.
     All,
     /// Those whose picture moves: a playing video's new picture, or a step of a fade.
@@ -1046,9 +1072,11 @@ enum Which {
     MovingAndStage,
     /// The stage screens alone, for the time on them.
     Stage,
+    /// Just the screens showing a live value whose words changed.
+    Values { screens: &'a HashSet<Uuid>, audience: bool, stage: bool },
 }
 
-impl Which {
+impl Which<'_> {
     /// Whether the drawing draws a screen; `moving` says its picture moves, `stage` that it is
     /// a stage screen.
     fn takes(self, moving: bool, stage: bool) -> bool {
@@ -1057,15 +1085,72 @@ impl Which {
             Which::Moving => moving,
             Which::MovingAndStage => moving || stage,
             Which::Stage => stage,
+            Which::Values { .. } => false,
+        }
+    }
+
+    fn takes_screen(self, id: Uuid, moving: bool, stage: bool) -> bool {
+        match self {
+            Which::Values { screens, .. } => screens.contains(&id),
+            _ => self.takes(moving, stage),
         }
     }
 }
 
-impl Which {
+/// A drawing as [`Owed`] keeps it: [`Which`], with the screens of a drawing for live values
+/// its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OwedWhich {
+    Of(Which<'static>),
+    Values { screens: HashSet<Uuid>, audience: bool, stage: bool },
+}
+
+impl OwedWhich {
+    fn of(which: Which<'_>) -> OwedWhich {
+        match which {
+            Which::All => OwedWhich::Of(Which::All),
+            Which::Moving => OwedWhich::Of(Which::Moving),
+            Which::MovingAndStage => OwedWhich::Of(Which::MovingAndStage),
+            Which::Stage => OwedWhich::Of(Which::Stage),
+            Which::Values { screens, audience, stage } => {
+                OwedWhich::Values { screens: screens.clone(), audience, stage }
+            }
+        }
+    }
+
+    fn which(&self) -> Which<'_> {
+        match self {
+            OwedWhich::Of(which) => *which,
+            OwedWhich::Values { screens, audience, stage } => {
+                Which::Values { screens, audience: *audience, stage: *stage }
+            }
+        }
+    }
+
+    /// The drawing that draws what this one and `other` do: two for live values draw the
+    /// screens of both; one for live values with any other draws every screen.
+    fn with(self, other: OwedWhich) -> OwedWhich {
+        match (self, other) {
+            (OwedWhich::Of(one), OwedWhich::Of(other)) => OwedWhich::Of(one.with(other)),
+            (
+                OwedWhich::Values { mut screens, audience, stage },
+                OwedWhich::Values { screens: more, audience: and_audience, stage: and_stage },
+            ) => {
+                screens.extend(more);
+                OwedWhich::Values { screens, audience: audience || and_audience, stage: stage || and_stage }
+            }
+            _ => OwedWhich::Of(Which::All),
+        }
+    }
+}
+
+impl Which<'static> {
     /// The drawing that draws what this one and `other` do.
-    fn with(self, other: Which) -> Which {
+    fn with(self, other: Which<'static>) -> Which<'static> {
         match (self, other) {
             (Which::All, _) | (_, Which::All) => Which::All,
+            // (Those for live values are joined as `OwedWhich`.)
+            (Which::Values { .. }, _) | (_, Which::Values { .. }) => Which::All,
             (one, other) if one == other => one,
             _ => Which::MovingAndStage,
         }
@@ -1074,10 +1159,10 @@ impl Which {
 
 /// A drawing of the screens put off until the pictures it paints are finished, where slides
 /// are painted on the processor on a thread of their own (`Output::due_now`).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Owed {
     new_picture: bool,
-    which: Which,
+    which: OwedWhich,
     /// What `Output::drawing_picture_changes` was when it was asked for.
     picture_changes: bool,
     /// When the first drawing it stands for was asked for.
@@ -1101,7 +1186,7 @@ struct Wanted {
 /// build, nothing scrolling); `second` that a second has begun with something on the screens
 /// showing the time; `audience` that an audience screen shows it (a message or linked text with
 /// the time or a timer), not only the stage screens.
-fn video_drawing(steady: bool, second: bool, audience: bool) -> Which {
+fn video_drawing(steady: bool, second: bool, audience: bool) -> Which<'static> {
     match (steady, second) {
         (false, _) => Which::All,
         (true, false) => Which::Moving,
@@ -1114,7 +1199,7 @@ fn video_drawing(steady: bool, second: bool, audience: bool) -> Which {
 /// every screen does; one for a video's new picture when the screen the preview looks at shows
 /// the video (`shows_video`); and one that draws the stage screens for the time on them when
 /// the preview looks at a stage screen (`stage`), which shows the time as they do.
-fn preview_follows(which: Which, shows_video: bool, stage: bool) -> bool {
+fn preview_follows(which: Which<'_>, shows_video: bool, stage: bool) -> bool {
     which == Which::All || which.takes(shows_video, stage)
 }
 
@@ -1874,7 +1959,16 @@ fn frame_bare(frame: &Frame) -> bool {
 
 /// The rest of [`nothing_on`]: no announcement, message, prop or copyright line.
 fn over_bare(announcement: Option<&Announcement>, overlay: &Overlay) -> bool {
-    let Overlay { message, props, copyright, stage_message: _, test_pattern: _, timers: _, clock_12: _ } = overlay;
+    let Overlay {
+        message,
+        props,
+        copyright,
+        stage_message: _,
+        test_pattern: _,
+        timers: _,
+        live_values: _,
+        clock_12: _,
+    } = overlay;
     announcement.is_none() && message.is_none() && props.is_empty() && copyright.is_none()
 }
 
@@ -3090,6 +3184,7 @@ struct Output {
     ndi_pending: Vec<NdiReadback>,
     ndi_buffers: Vec<wgpu::Buffer>,
     ndi_dirty: Option<NdiChange>,
+    ndi_live_values_owed: HashSet<Uuid>,
     /// True while `ndi_dirty` is a drawing put off (not one asked for again after a picture was
     /// lost): another put off before it is drawn passes it over, which the sources count.
     ndi_put_off: bool,
@@ -3162,6 +3257,10 @@ struct Output {
     slide_on: Instant,
     step_at: Instant,
     overlay: Overlay,
+    next_live_values: Option<crate::live_values::Shown>,
+    live_values_after: Option<Instant>,
+    /// Testing aid (`trace_values`): when a change of the live values not yet drawn came.
+    values_came: Option<Instant>,
     /// The playing video's latest picture, and the texture on the GPU its pixels are sent
     /// into: one for each video, so the picture a fade starts from keeps the old video's.
     video_picture: Option<Picture>,
@@ -4042,6 +4141,7 @@ impl Output {
             ndi_pending: Vec::new(),
             ndi_buffers: Vec::new(),
             ndi_dirty: None,
+            ndi_live_values_owed: HashSet::new(),
             ndi_put_off: false,
             ndi_drawn_for: Vec::new(),
             ndi_shown: Vec::new(),
@@ -4081,6 +4181,9 @@ impl Output {
             slide_on: Instant::now(),
             step_at: Instant::now(),
             overlay: Overlay { clock_12: true, ..Overlay::default() },
+            next_live_values: None,
+            live_values_after: None,
+            values_came: None,
             video_picture: None,
             video_texture: None,
             capture_pictures: HashMap::new(),
@@ -4183,8 +4286,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         };
         // A picture the GPU was too slow with a moment ago is drawn again when its time comes,
         // whatever else the thread is waiting for.
-        if waiting.is_none() {
-            output.draw_again_if_due();
+        if waiting.is_none() && !output.draw_again_if_due() && output.draw_live_value_changes() {
+            continue;
         }
         // While a fade is under way, look for messages without waiting, so it keeps moving;
         // otherwise sleep until there is one.
@@ -4243,11 +4346,12 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             };
             // No longer than until a picture the GPU was too slow with is due again.
             let wait = output.draw_again_in().map_or(wait, |due| wait.min(due));
+            let values_first = output.live_values_in().is_some_and(|due| due < wait);
             match output.idle_for(wait, rx) {
                 Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Timeout) => {
                     // Woken for that picture: it redraws every screen, the time included.
-                    if output.draw_again_if_due() {
+                    if values_first || output.draw_again_if_due() {
                         continue;
                     }
                     // A new picture of the video redraws what shows it, and the time on the
@@ -4379,6 +4483,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         | OutputMsg::PictureRead
                         | OutputMsg::InputPicture
                         | OutputMsg::VideoOpening(_)
+                        | OutputMsg::LiveValues(_)
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
             match msg {
@@ -4431,11 +4536,13 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.held.since(Part::Setup, For::Window(id), letting_go);
                 }
                 OutputMsg::Announcement(announcement) => new_picture |= output.told_announcement(announcement),
+                OutputMsg::LiveValues(shown) => output.next_live_values = Some(shown),
                 OutputMsg::Overlay(mut overlay) => {
                     if output.taken_off.leave_off_overlay(&mut overlay) {
                         crate::applog::event("output", LEFT_OFF);
                     }
                     props_cleared |= overlay.clears_props_from(&output.overlay);
+                    overlay.live_values = output.overlay.live_values.clone();
                     output.overlay = overlay;
                 }
                 OutputMsg::Looks(looks) => output.looks = looks,
@@ -4620,6 +4727,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         // so is one that was passed over, now that its next picture has come.
         if close_changed || window_came {
             output.show_windows_again();
+        }
+        if nothing_else {
+            output.draw_live_value_changes();
         }
     }
 }
@@ -4986,6 +5096,7 @@ impl Output {
     /// next; a wait that went on well past `most` is noted for the minute, and so is how late
     /// each wait ended that no message ended.
     fn idle_for(&mut self, most: Duration, rx: &Receiver<OutputMsg>) -> Result<OutputMsg, RecvTimeoutError> {
+        let most = self.live_values_in().map_or(most, |due| most.min(due));
         self.end_pass();
         self.fine_timer_for(Some(most));
         let asked = Instant::now();
@@ -5235,6 +5346,7 @@ impl Output {
             fresh.overlay = std::mem::take(&mut self.overlay);
             fresh.announcement = self.announcement.take();
         }
+        fresh.next_live_values = self.next_live_values.take();
         fresh.looks = std::mem::take(&mut self.looks);
         // The Backdrop stays under what stays; taken off with everything else, the screens are
         // black, in case its picture was what they stopped on (it is back at the next start,
@@ -5446,6 +5558,7 @@ impl Output {
         self.ndi_pending.clear();
         self.ndi_buffers.clear();
         self.ndi_dirty = None;
+        self.ndi_live_values_owed.clear();
         self.ndi_put_off = false;
         self.ndi_lost = Lost::default();
         self.ndi_lost_trouble = crate::applog::Lasting::default();
@@ -5476,6 +5589,7 @@ impl Output {
         let theme = screen_theme(&self.themes, id, &frame.theme);
         let values = crate::links::Values {
             timers: &self.overlay.timers,
+            live_values: Some(&self.overlay.live_values),
             clock: crate::clock::Reading::now(self.overlay.clock_12),
             title: frame.about.title.as_deref(),
             group: frame.about.group.as_deref(),
@@ -5517,7 +5631,9 @@ impl Output {
             .announcement
             .as_ref()
             .and_then(|shown| shown.for_screen_using(&look, &mut self.voxlive_free.borrow_mut()))
-            .map(|shown| filled_announcement(shown, &self.overlay.timers, values.stage_message, values.clock));
+            .map(|shown| {
+                filled_announcement(shown, values.timers, values.live_values, values.stage_message, values.clock)
+            });
         (media.filter(|_| look.media), slide, over, theme, announcement)
     }
 
@@ -5996,7 +6112,7 @@ impl Output {
     /// the two slides' textures blended, or the fade drawn from the slides, as a window's is.
     /// `windows` are the windows a step of the fade has just painted: one that shows the very
     /// picture at NDI's size has it copied back from its own texture, with nothing painted again.
-    fn send_ndi_of(&mut self, frame: &Frame, changed: NdiChange, which: Which, windows: &[usize]) {
+    fn send_ndi_of(&mut self, frame: &Frame, changed: NdiChange, which: Which<'_>, windows: &[usize]) {
         if !self.ndi.is_empty() || !self.decklink.is_empty() {
             self.panic_aid(PanicPlace::Ndi);
         }
@@ -6021,7 +6137,9 @@ impl Output {
                 && self.ndi_dirty.is_none()
                 && self.ndi_after_fade.is_none(),
         );
-        let which = if settled { which } else { Which::All };
+        let value_only =
+            matches!(which, Which::Values { .. }) && self.ndi_state == Shown::default() && !self.ndi_lost.owed();
+        let which = if settled || value_only { which } else { Which::All };
         // A whole drawing is the one owed after a fade, now or once the picture on its way
         // back is here.
         if which == Which::All {
@@ -6034,7 +6152,10 @@ impl Output {
         // one it had is out of date. (Said for every such picture; the source acts on it once.)
         let mut forget = ndi_out_of_date(&seen, changed);
         if which != Which::All {
-            forget.retain(|id| which.takes(self.drawing_motion().ndi_moves(*id), self.is_stage(*id)));
+            forget.retain(|id| {
+                let of = if matches!(which, Which::Values { .. }) { self.ndi_fill(*id).unwrap_or(*id) } else { *id };
+                which.takes_screen(of, self.drawing_motion().ndi_moves(*id), self.is_stage(*id))
+            });
         }
         // A picture still on its way back from the GPU does not go to a source nobody is
         // watching any more, which would throw it away. It was newer than the one the source
@@ -6051,6 +6172,7 @@ impl Output {
             // Nobody is watching (or no source could start): no picture is owed, so none is
             // undrawn, whatever went wrong while someone watched.
             self.ndi_dirty = None;
+            self.ndi_live_values_owed.clear();
             self.ndi_put_off = false;
             self.ndi_drawn_for.clear();
             self.ndi_shown.clear();
@@ -6073,17 +6195,33 @@ impl Output {
             return;
         }
         self.ndi_dirty = None;
+        if which == Which::All {
+            self.ndi_live_values_owed.clear();
+        }
         self.ndi_put_off = false;
         self.ndi_lost.painting();
         // A picture no longer drawn is not one for the next to fade in over.
         if which == Which::All {
             self.ndi_shown.retain(|(of, _)| groups.iter().any(|group| group.of == *of));
         }
-        self.ndi_drawn_for =
-            seen.iter().filter(|source| source.wanted).map(|source| (source.id, source.arrivals)).collect();
+        let drawn = seen.iter().filter(|source| source.wanted).map(|source| (source.id, source.arrivals));
+        if let Which::Values { screens, .. } = which {
+            let selected: HashSet<_> = seen
+                .iter()
+                .filter(|source| screens.contains(&source.key_of.unwrap_or(source.id)))
+                .map(|source| source.id)
+                .collect();
+            self.ndi_drawn_for.retain(|(id, _)| !selected.contains(id));
+            self.ndi_drawn_for.extend(drawn.filter(|(id, _)| selected.contains(id)));
+        } else {
+            self.ndi_drawn_for = drawn.collect();
+        }
         let (w, h) = NDI_SIZE;
         let mut all_painted = true;
-        let mut groups = groups.into_iter().enumerate();
+        let mut groups = groups.into_iter().enumerate().filter(|(_, group)| match which {
+            Which::Values { screens, .. } => screens.contains(&group.of),
+            _ => true,
+        });
         while let Some((place, group)) = groups.next() {
             // Not asked for after a picture the GPU was too slow with: it waits for the next
             // try, and so do the pictures after it, which their sources count as not drawn.
@@ -6096,8 +6234,7 @@ impl Output {
                 }
                 break;
             }
-            // Its picture is the one its sources are sending.
-            if !which.takes(self.drawing_motion().ndi_moves(group.of), self.is_stage(group.of)) {
+            if !which.takes_screen(group.of, self.drawing_motion().ndi_moves(group.of), self.is_stage(group.of)) {
                 continue;
             }
             // A fade that is only beginning (the windows are still to be drawn, and its clock
@@ -6460,11 +6597,16 @@ impl Output {
                 crate::applog::event("output", &format!("NDI pictures are read back again, after {more} more lost"));
             }
         }
-        if self.ndi_pending.is_empty()
-            && let Some(changed) = self.ndi_dirty
-        {
-            let frame = self.frame.clone();
-            self.send_ndi(&frame, changed);
+        if self.ndi_pending.is_empty() {
+            if let Some(changed) = self.ndi_dirty {
+                let frame = self.frame.clone();
+                self.send_ndi(&frame, changed);
+            } else if !self.ndi_live_values_owed.is_empty() {
+                let owed = std::mem::take(&mut self.ndi_live_values_owed);
+                let frame = self.frame.clone();
+                let which = Which::Values { screens: &owed, audience: false, stage: false };
+                self.send_ndi_of(&frame, NdiChange::Any, which, &[]);
+            }
         }
     }
 
@@ -6554,16 +6696,17 @@ impl Output {
     }
 
     /// Draws the screens: all of them, or just those `which` takes.
-    fn draw_with(&mut self, new_picture: bool, which: Which) {
+    fn draw_with(&mut self, new_picture: bool, which: Which<'_>) {
         let started = Instant::now();
         #[cfg(target_os = "linux")]
         self.copy_for_waiting_output();
         // Where slides are painted on a thread of their own, the drawing waits for them there,
         // not here: it is made when they are finished (`draw_owed`).
-        let Some(Owed { new_picture, which, picture_changes, since }) = self.due_now(new_picture, which) else {
+        let Some(Owed { new_picture, which: owed, picture_changes, since }) = self.due_now(new_picture, which) else {
             self.timing.add(started.elapsed());
             return;
         };
+        let which = owed.which();
         let whole = which == Which::All;
         let before = std::mem::replace(&mut self.drawing_picture_changes, picture_changes);
         let ahead_before = self.painter.worker_paints().0;
@@ -6607,8 +6750,15 @@ impl Output {
     /// Makes the drawing that was put off until its pictures were painted, if one was and they
     /// are finished now (or it has waited long enough).
     fn draw_owed(&mut self) {
-        if self.owed.is_some() {
-            self.draw_with(false, Which::Moving);
+        match self.owed.as_ref().map(|owed| &owed.which) {
+            None => {}
+            // One for live values is made as it was asked for: joined with any other drawing, it
+            // would be one of every screen.
+            Some(values @ OwedWhich::Values { .. }) => {
+                let values = values.clone();
+                self.draw_with(false, values.which());
+            }
+            Some(OwedWhich::Of(_)) => self.draw_with(false, Which::Moving),
         }
     }
 
@@ -6626,15 +6776,16 @@ impl Output {
     /// the screens moves by itself at every refresh (a build, scrolling words, a screen being
     /// identified), whose picture is another each time it is built; one that has waited
     /// `OWED_MOST`. What is not painted ahead is painted here, as it would be anyway.
-    fn due_now(&mut self, new_picture: bool, which: Which) -> Option<Owed> {
+    fn due_now(&mut self, new_picture: bool, which: Which<'_>) -> Option<Owed> {
         let now = Instant::now();
+        let which = OwedWhich::of(which);
         let mut owed = Owed { new_picture, which, picture_changes: self.drawing_picture_changes, since: now };
         if !self.painter.paints_on_worker() {
             return Some(owed);
         }
         if let Some(before) = self.owed.take() {
             owed.new_picture |= before.new_picture;
-            owed.which = before.which.with(which);
+            owed.which = before.which.with(owed.which);
             owed.picture_changes |= before.picture_changes;
             owed.since = before.since;
         }
@@ -6648,7 +6799,7 @@ impl Output {
         }
         let before = std::mem::replace(&mut self.drawing_picture_changes, owed.picture_changes);
         let frame = self.frame.clone();
-        let wanted = self.pictures_of(&frame, owed.new_picture, owed.which);
+        let wanted = self.pictures_of(&frame, owed.new_picture, owed.which.which());
         self.drawing_picture_changes = before;
         let asking = Instant::now();
         // Every one is asked for, so that they are painted one after another without this
@@ -6692,7 +6843,7 @@ impl Output {
     /// operator's preview, what `draw_now` and `draw_live_preview` go on to paint. What is left
     /// out is painted as it is drawn: the steps of a fade that is not a blend of two kept
     /// pictures, and the preview's pictures of a playing video.
-    fn pictures_of(&mut self, frame: &Frame, new_picture: bool, which: Which) -> Vec<Wanted> {
+    fn pictures_of(&mut self, frame: &Frame, new_picture: bool, which: Which<'_>) -> Vec<Wanted> {
         let mut wanted = Vec::new();
         let amount = self.fading.map(|(started, look)| fade_amount(started, look.duration()));
         // Whether a window fades, which has the preview fade with it.
@@ -6705,8 +6856,9 @@ impl Output {
             if self.window_fill(id).is_some() {
                 continue;
             }
-            if !which.takes(self.drawing_motion().shows_video(id), self.is_stage(id))
-                && self.targets[index].up_to_date()
+            // (A drawing for live values paints only the screens that show them, as `draw_now`.)
+            if !which.takes_screen(id, self.drawing_motion().shows_video(id), self.is_stage(id))
+                && (matches!(which, Which::Values { .. }) || self.targets[index].up_to_date())
             {
                 continue;
             }
@@ -7114,7 +7266,13 @@ impl Output {
             && (target.fade.is_some() || target.shown.is_some())
     }
 
-    fn draw_now(&mut self, new_picture: bool, which: Which) {
+    fn draw_now(&mut self, new_picture: bool, which: Which<'_>) {
+        if which == Which::All {
+            // An ordinary frame can carry the latest value text without a second drawing.
+            if let Some(changed) = self.take_live_value_changes() {
+                self.trace_values_came(&changed);
+            }
+        }
         if self.cuts_only {
             self.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
         }
@@ -7150,7 +7308,17 @@ impl Output {
         // window is about to fade is the one that fade starts from (`screen_pictures`), which
         // the fade's steps then take through the mix, as they do a stage screen's window.
         let ndi_fading = which == Which::All && self.begin_ndi_fades(&frame, new_picture, amount);
-        self.send_ndi_of(&frame, NdiChange::Any, which, &[]);
+        if let Which::Values { screens, .. } = which {
+            if !screens.is_empty() {
+                if self.ndi_waiting() {
+                    self.ndi_live_values_owed.extend(screens.iter().copied());
+                } else {
+                    self.send_ndi_of(&frame, NdiChange::Any, which, &[]);
+                }
+            }
+        } else {
+            self.send_ndi_of(&frame, NdiChange::Any, which, &[]);
+        }
         self.capture(&frame);
         let mut fading = false;
         // The stage screens are drawn after the others, with the fade's clock started: a stage
@@ -7175,8 +7343,8 @@ impl Output {
                 (target.shown, target.fade) = (None, None);
                 continue;
             }
-            if !which.takes(self.drawing_motion().shows_video(id), self.is_stage(id))
-                && self.targets[index].up_to_date()
+            if !which.takes_screen(id, self.drawing_motion().shows_video(id), self.is_stage(id))
+                && (matches!(which, Which::Values { .. }) || self.targets[index].up_to_date())
             {
                 continue;
             }
@@ -7279,16 +7447,23 @@ impl Output {
         // The preview follows, fading if the screens do.
         // (With the audience screens off no screen shows the video, and the preview still does.)
         let off_plays = !frame.enabled && self.plays_video();
-        let audience =
-            preview_follows(which, self.drawing_motion().shows_video(self.preview_audience()) || off_plays, false);
-        let stage = self
-            .preview_screen
-            .filter(|id| self.is_stage(*id))
-            .is_some_and(|id| preview_follows(which, self.drawing_motion().shows_video(id) || off_plays, true));
+        let value_frame = matches!(which, Which::Values { .. });
+        let (audience, stage) = if let Which::Values { audience, stage, .. } = which {
+            (audience, stage)
+        } else {
+            let audience =
+                preview_follows(which, self.drawing_motion().shows_video(self.preview_audience()) || off_plays, false);
+            let stage = self
+                .preview_screen
+                .filter(|id| self.is_stage(*id))
+                .is_some_and(|id| preview_follows(which, self.drawing_motion().shows_video(id) || off_plays, true));
+            (audience, stage)
+        };
         if audience || stage {
             // (A drawing that draws the stage screens for the time is for the time here too.)
             let for_time = which != Which::Moving;
-            self.draw_live_preview(&frame, PreviewAsk { new_picture, audience, stage, for_time }, which == Which::All);
+            let ask = PreviewAsk { new_picture: new_picture || value_frame, audience, stage, for_time };
+            self.draw_live_preview(&frame, ask, which == Which::All || value_frame);
         }
         // The slides kept before this drawing that no fade took are let go.
         self.steady_before.clear();
@@ -7302,6 +7477,10 @@ impl Output {
             self.left.clear();
         }
         self.end_round();
+        if let Some(came) = self.values_came.take() {
+            let (took, now) = (came.elapsed().as_secs_f64() * 1000.0, crate::live_values::now_ms());
+            eprintln!("trace live values: handed to the screens {took:.1} ms after they came, at {now} ms");
+        }
     }
 
     /// Paints one picture of the drawing under way, on clear for a see-through screen (else on
@@ -7835,6 +8014,112 @@ impl Output {
                 }
             }
         }
+    }
+
+    /// A regular drawing can carry a value update. During a fade we keep its cached
+    /// pictures until the fade ends, then show the latest value.
+    fn live_values_in(&self) -> Option<Duration> {
+        (self.next_live_values.is_some() && self.fading.is_none())
+            .then(|| self.live_values_after.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now())))
+    }
+
+    fn take_live_value_changes(&mut self) -> Option<HashSet<String>> {
+        if self.live_values_in() != Some(Duration::ZERO) {
+            return None;
+        }
+        let next = self.next_live_values.take()?;
+        let previous = std::mem::replace(&mut self.overlay.live_values, next);
+        let changed = previous.changes(&self.overlay.live_values);
+        if changed.is_empty() {
+            return None;
+        }
+        self.live_values_after = Some(Instant::now() + LIVE_VALUE_FRAME);
+        Some(changed)
+    }
+
+    /// Testing aid (`trace_values`): a change of the live values that a screen shows came, and
+    /// is to be drawn.
+    fn trace_values_came(&mut self, changed: &HashSet<String>) {
+        if trace_values() {
+            self.values_came.get_or_insert_with(Instant::now);
+            let now = crate::live_values::now_ms();
+            eprintln!("trace live values: {} changed came to the screens at {now} ms", changed.len());
+        }
+    }
+
+    fn draw_live_value_changes(&mut self) -> bool {
+        let Some(changed) = self.take_live_value_changes() else { return false };
+        let frame = &self.frame;
+        let preview_screen = self.preview_audience();
+        let screens: HashSet<_> = self
+            .targets
+            .iter()
+            .map(|target| target.id)
+            .chain(self.ndi.iter().map(|(id, _)| *id))
+            .chain(self.decklink.iter().map(|(id, _)| *id))
+            .filter(|id| self.screen_reads_values(*id, frame, &changed))
+            .collect();
+        let (audience, stage) = if self.preview_targets.len() >= 2 {
+            let preview = Frame { enabled: true, ..frame.clone() };
+            let audience = self.screen_reads_values(preview_screen, &preview, &changed);
+            let stage = self
+                .preview_screen
+                .filter(|id| self.is_stage(*id))
+                .is_some_and(|id| self.screen_reads_values(id, &preview, &changed));
+            (audience, stage)
+        } else {
+            (false, false)
+        };
+        if screens.is_empty() && !audience && !stage {
+            return false;
+        }
+        self.trace_values_came(&changed);
+        self.steady.retain(|steady| !(screens.contains(&steady.id) || (audience && steady.id == preview_screen)));
+        self.draw_with(false, Which::Values { screens: &screens, audience, stage });
+        true
+    }
+
+    fn screen_reads_values(&self, id: Uuid, frame: &Frame, changed: &HashSet<String>) -> bool {
+        if self.dark.contains(&id) || self.key_of(id).is_some() {
+            return false;
+        }
+        if let Some((_, layout)) = self.stage.iter().find(|(have, _)| *have == id) {
+            return self.stage_on
+                && layout.templates.first().is_some_and(|layout| {
+                    crate::stage::value_changes(layout, frame.slide.as_deref(), frame.next.as_deref(), changed)
+                        || crate::stage::sources(layout)
+                            .into_iter()
+                            .any(|source| !self.is_stage(source) && self.screen_reads_values(source, frame, changed))
+                });
+        }
+        if !frame.enabled || self.overlay.test_pattern.is_some() {
+            return false;
+        }
+        let look = self.look_of(id);
+        let next = frame.next.as_deref();
+        let reads = |object: &sp_model::Object| crate::links::value_changes(object, next, changed);
+        if look.props && self.overlay.props.iter().any(|prop| prop.objects.iter().any(reads)) {
+            return true;
+        }
+        if slide_shown(&look, frame)
+            && let Some(slide) = frame.slide.as_deref()
+        {
+            let theme = screen_theme(&self.themes, id, &frame.theme);
+            let version = frame.version.and_then(|id| theme.slide_in_version(slide, id));
+            let slide = version.as_ref().unwrap_or(slide);
+            if layout_reads_values(slide, &theme, next, changed)
+                || (!frame.words_hidden
+                    && slide.objects.iter().any(reads)
+                    && slide.built(&theme, self.build_clock()).0.objects.iter().any(reads))
+            {
+                return true;
+            }
+        }
+        self.announcement.as_ref().is_some_and(|shown| {
+            shown.shows_on(&look)
+                && (shown.slide.objects.iter().any(|object| crate::links::value_changes(object, None, changed))
+                    || layout_reads_values(&shown.slide, &shown.theme, None, changed))
+        })
     }
 
     /// True when something on the screens changes by itself each second: the time on a stage
@@ -8463,7 +8748,7 @@ impl Output {
     /// X that couldn't be shown is to be tried again.
     fn look_again_in(&self, rested: bool) -> Option<Duration> {
         let for_memory = (!rested).then_some(GPU_LOOK_AGAIN);
-        [for_memory, self.draw_again_in(), self.close_again_in()].into_iter().flatten().min()
+        [for_memory, self.draw_again_in(), self.close_again_in(), self.live_values_in()].into_iter().flatten().min()
     }
 
     /// How long until a window's X that couldn't be shown is tried again, if one is to be.
@@ -8474,7 +8759,7 @@ impl Output {
     /// How long until a picture the GPU was too slow with, NDI pictures lost on their way back
     /// from it, or the NDI pictures owed after a fade are due to be drawn, if any are.
     fn draw_again_in(&self) -> Option<Duration> {
-        let owed = self.owed.map(|owed| owed.since + OWED_MOST);
+        let owed = self.owed.as_ref().map(|owed| owed.since + OWED_MOST);
         let at =
             [self.round.again_at, self.ndi_lost.again_at, self.ndi_after_fade, owed].into_iter().flatten().min()?;
         Some(at.saturating_duration_since(Instant::now()))
@@ -8485,7 +8770,7 @@ impl Output {
     /// and a drawing of the whole picture would cut the fade short.
     fn draw_again_if_due(&mut self) -> bool {
         // A drawing put off for its pictures to be painted has waited long enough.
-        if self.owed.is_some_and(|owed| owed.since.elapsed() >= OWED_MOST) {
+        if self.owed.as_ref().is_some_and(|owed| owed.since.elapsed() >= OWED_MOST) {
             self.draw_owed();
             return true;
         }
@@ -9509,6 +9794,54 @@ mod tests {
     }
 
     #[test]
+    fn value_changes_select_their_boxes() {
+        let before = crate::live_values::tests::showing("Giving", "100");
+        let after = crate::live_values::tests::showing("Giving", "120");
+        let changed = before.changes(&after);
+        assert_eq!(changed, HashSet::from([sp_model::values::name_key("giving")]));
+        assert!(after.changes(&after).is_empty());
+        let mut theme = Theme::builtin();
+        let mut label = sp_model::Object::text(sp_model::Role::primary(), "Given: {giving}");
+        label.link = Some(sp_model::TextLink::Fields);
+        let own_slide = Slide::new(vec![label.clone()]);
+        theme.templates[0].objects.push(label.clone());
+        let slide = Slide { template: Some(theme.templates[0].id), ..Slide::new(Vec::new()) };
+        assert!(layout_reads_values(&slide, &theme, None, &changed));
+        assert!(!layout_reads_values(&Slide { template: slide.template, ..own_slide }, &theme, None, &changed));
+        assert!(!layout_reads_values(&slide, &theme, None, &HashSet::from(["OTHER".to_owned()])));
+        let screen = Uuid::new_v4();
+        let affected = HashSet::from([screen]);
+        let draw = Which::Values { screens: &affected, audience: true, stage: false };
+        assert!(draw.takes_screen(screen, false, false));
+        assert!(!draw.takes_screen(Uuid::new_v4(), true, true));
+    }
+
+    #[test]
+    fn a_drawing_for_live_values_put_off_keeps_its_screens() {
+        let (one, two) = (Uuid::new_v4(), Uuid::new_v4());
+        let first = HashSet::from([one]);
+        let values = Which::Values { screens: &first, audience: true, stage: false };
+        // Kept as it was asked for, its screens its own.
+        let kept = OwedWhich::of(values);
+        assert_eq!(kept.which(), values);
+        assert_eq!(OwedWhich::of(Which::Moving).which(), Which::Moving);
+        // Two put off one after the other draw the screens of both.
+        let second = HashSet::from([two]);
+        let both = kept.clone().with(OwedWhich::of(Which::Values { screens: &second, audience: false, stage: true }));
+        let all = HashSet::from([one, two]);
+        assert_eq!(both.which(), Which::Values { screens: &all, audience: true, stage: true });
+        // With any other drawing, every screen is drawn: none is left out.
+        for other in [Which::All, Which::Moving, Which::MovingAndStage, Which::Stage] {
+            assert_eq!(kept.clone().with(OwedWhich::of(other)).which(), Which::All, "{other:?}");
+            assert_eq!(OwedWhich::of(other).with(kept.clone()).which(), Which::All, "{other:?}");
+        }
+        // Others join as before.
+        let joined = OwedWhich::of(Which::Moving).with(OwedWhich::of(Which::Stage));
+        assert_eq!(joined.which(), Which::MovingAndStage);
+        assert_eq!(OwedWhich::of(Which::Stage).with(OwedWhich::of(Which::Stage)).which(), Which::Stage);
+    }
+
+    #[test]
     fn a_box_showing_the_next_slide_ticks_where_that_slide_shows_a_timer() {
         let timer = crate::timers::Timer::new("Sermon".to_owned());
         let shows_timer = sp_model::TextLink::Timer { id: Some(timer.id), format: sp_model::TimerFormat::Automatic };
@@ -9551,14 +9884,14 @@ mod tests {
             video: None,
             on_slide_screens: true,
         };
-        let filled = filled_announcement(shown.clone(), &[timer], None, Default::default());
+        let filled = filled_announcement(shown.clone(), &[timer], None, None, Default::default());
         let words: Vec<&str> = filled.slide.objects.iter().filter_map(sp_model::Object::as_text).collect();
         assert_eq!(words[..2], ["Welcome", "25:00"]);
         assert_eq!(words[2].matches(':').count(), 1, "the time of day: {words:?}");
         assert_eq!(words[3], "", "not the song on screen's title");
         assert!(Arc::ptr_eq(&filled.theme, &shown.theme));
         // A timer deleted shows nothing, as on a slide.
-        let filled = filled_announcement(shown, &[], None, Default::default());
+        let filled = filled_announcement(shown, &[], None, None, Default::default());
         assert_eq!(filled.slide.objects[1].as_text(), Some(""));
         // One with nothing linked is handed back as it is.
         let plain = Announcement {
@@ -9567,7 +9900,10 @@ mod tests {
             video: None,
             on_slide_screens: true,
         };
-        assert!(Arc::ptr_eq(&filled_announcement(plain.clone(), &[], None, Default::default()).slide, &plain.slide));
+        assert!(Arc::ptr_eq(
+            &filled_announcement(plain.clone(), &[], None, None, Default::default()).slide,
+            &plain.slide
+        ));
     }
 
     #[test]
@@ -9604,7 +9940,7 @@ mod tests {
                     video: None,
                     on_slide_screens: true,
                 };
-                let shown = filled_announcement(shown, &[], None, clock);
+                let shown = filled_announcement(shown, &[], None, None, clock);
                 assert_eq!(shown.slide.objects[0].as_text(), Some(expected), "announcement");
 
                 let mut theme = theme.clone();
@@ -11066,6 +11402,7 @@ mod tests {
             message: Some(("Welcome".to_owned(), crate::messages::Look::Centre)),
             stage_message: Some("Two minutes".to_owned()),
             timers: vec![timer.clone()],
+            live_values: crate::live_values::tests::showing("score", "45"),
             props: vec![(*slide_saying("Prop")).clone()],
             copyright: Some("Words: someone".to_owned()),
             test_pattern: None,
@@ -11076,6 +11413,7 @@ mod tests {
         assert!(emptied.message.is_none() && emptied.props.is_empty() && emptied.copyright.is_none());
         assert_eq!(emptied.stage_message.as_deref(), Some("Two minutes"), "the stage keeps its note");
         assert_eq!(emptied.timers, vec![timer], "and its countdown");
+        assert_eq!(emptied.live_values, over.live_values, "the stage keeps its live values");
         // With those still there, nothing a take-off could remove is on screen: a fault that
         // comes again is counted towards the hold, not taken off for ever.
         let bad = slide_saying("Bad");

@@ -555,6 +555,8 @@ impl OverlayWire {
             props: self.props,
             copyright: self.copyright,
             test_pattern: self.test_pattern,
+            // The box's own live values: the screens keep theirs through an overlay.
+            live_values: Default::default(),
         }
     }
 }
@@ -671,6 +673,7 @@ pub(crate) mod tests {
             props: vec![song_slide("Evening service")],
             copyright: Some("© Test song".to_owned()),
             test_pattern: Some(TestPattern::Grid),
+            live_values: Default::default(),
         };
 
         let mut out = ThemeDocs::default();

@@ -133,6 +133,11 @@ impl crate::App {
                 self.keep_removed();
                 self.history.by = crate::By::Computer;
                 let changed = answer.ok && kind != policy::Kind::Reads;
+                // `source test` is the computer's alone (`policy`): never held for an assistant.
+                let answer = match self.source_test_due.take() {
+                    Some(_) => Reply::failed("That is done at the computer, never by an AI assistant."),
+                    None => answer,
+                };
                 let audio = self.audio_reply_due.take();
                 let capture = self.capture_reply_due.take();
                 if audio.is_some() || capture.is_some() {

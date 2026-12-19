@@ -1,4 +1,4 @@
-//! The state remote pages are sent: named parts (what is on screen, the playlists, the timers…),
+//! The state remote pages are sent: named parts (what is on screen, the playlists, the timers, the live values…),
 //! each a piece of JSON, with a version number that goes up by one whenever any part changes.
 //!
 //! A page is sent the whole state when it connects (a snapshot), then each change as the parts

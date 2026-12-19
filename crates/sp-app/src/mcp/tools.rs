@@ -213,6 +213,15 @@ pub const TOOLS: &[Tool] = &[
         schema: nothing,
     },
     Tool {
+        name: "list_live_values",
+        title: "List live values",
+        description: "The live values in SoftPresenter, their displayed text, when they were set and whether they are stale.",
+        need: Need::Reads,
+        screens: false,
+        idempotent: true,
+        schema: nothing,
+    },
+    Tool {
         name: "create_song",
         title: "Make a song from lyrics",
         description: "Makes a new song in the library from its words: its sections in order (Verse 1, Chorus, Bridge…), each made of slides of a few lines, and, for a song shown in two languages, each slide's translation line for line. Only words you were given: never lyrics from memory. Changes nothing on the screens.",
@@ -446,6 +455,37 @@ pub const TOOLS: &[Tool] = &[
                     "text": {"type": "string", "description": "Words to show, at most 200 characters: kept as SoftPresenter's quick message, in place of its words. Give this or message."}
                 }),
                 &[],
+            )
+        },
+    },
+    Tool {
+        name: "set_live_value",
+        title: "Set a live value",
+        description: "Sets an existing live value, or one part of it, such as fundraiser.raised or needs.current.text. Only when the person asks for it now. SoftPresenter asks them first.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: true,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "The value's name, or a path to a part of it: a field's name, an item's number from 1, or current, after dots."},
+                    "value": {"type": "string", "description": "Text, a number such as 1520 or -3.5, or a picture's web address: at most 500 characters and 10 lines."}
+                }),
+                &["name", "value"],
+            )
+        },
+    },
+    Tool {
+        name: "clear_live_value",
+        title: "Clear a live value",
+        description: "Empties an existing live value, or takes one part of it away, such as needs.2. Only when the person asks for it now. SoftPresenter asks them first.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: true,
+        schema: || {
+            object(
+                json!({"name": {"type": "string", "description": "The value's name, or a path to a part of it."}}),
+                &["name"],
             )
         },
     },
@@ -695,6 +735,10 @@ pub fn run(tool: &Tool, args: &Args, app: &dyn App) -> Answer {
             Ok(Answer::with(reply.text, json!({"pictures_and_videos": reply.data})))
         }),
         "list_messages" => only(args, tool, &[]).and_then(|()| list_messages(app, tool.name)),
+        "list_live_values" => only(args, tool, &[]).and_then(|()| {
+            let reply = ask(app, tool.name, words(&["values"]))?;
+            Ok(Answer::with(reply.text, json!({"values": reply.data})))
+        }),
         "create_song" => only(args, tool, &["title", "sections"]).and_then(|()| create_song(args, app, tool.name)),
         "create_playlist" => only(args, tool, &["name"])
             .and_then(|()| word(args, "name", 120))
@@ -1434,6 +1478,42 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
                 commands: vec![vec!["clear".into(), layer]],
             })
         }
+        "set_live_value" | "clear_live_value" => {
+            use crate::i18n::{t, tf};
+            let set = tool.name == "set_live_value";
+            only(args, tool, if set { &["name", "value"] } else { &["name"] })?;
+            let name = args
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| sp_model::values::parse_path(name).is_ok())
+                .ok_or_else(|| {
+                    t(
+                        "live_values.bad_path",
+                        "Give a live value's name, or a part of it such as fundraiser.raised or needs.current.text.",
+                    )
+                    .to_owned()
+                })?;
+            let quoted = quoted_name(name, 170);
+            let mut command = words(&["value", if set { "set" } else { "clear" }, name]);
+            let question = if set {
+                let value = args.get("value").and_then(Value::as_str).ok_or_else(|| {
+                    t("live_values.give_value", "Give what the live value is set to as text.").to_owned()
+                })?;
+                // All of it is in the question, so the person sees what they say yes to.
+                if !crate::live_values::valid_text(value) {
+                    return Err(crate::live_values::bad_text().to_owned());
+                }
+                command.push(value.to_owned());
+                tf(
+                    "live_values.ask_set",
+                    "Set the live value {name} to {value}?",
+                    &[("name", &quoted), ("value", &quoted_name(&value.replace('\n', " / "), 530))],
+                )
+            } else {
+                tf("live_values.ask_clear", "Clear the live value {name}?", &[("name", &quoted)])
+            };
+            Ok(Plan { question, binding: json!(command).to_string(), commands: vec![command] })
+        }
         "show_message" => {
             only(args, tool, &["message", "text"])?;
             match (optional_word(args, "message", 120)?, args.get("text")) {
@@ -1655,6 +1735,33 @@ mod tests {
             json!([{"name": "Verse 1", "slides": [{"lines": [""]}]}]),
         ] {
             assert!(song_text(&bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The assistant sets a live value only with all of it in the question it asks.
+    #[test]
+    fn a_live_value_is_set_only_with_all_of_it_in_the_question() {
+        struct Unreached;
+        impl App for Unreached {
+            fn send(&self, _: &[String], _: &McpCall) -> Result<Reply, String> {
+                panic!("planning asks the app nothing")
+            }
+        }
+        let tool = find("set_live_value").unwrap();
+        let args = |name: &str, value: &str| {
+            let mut map = Map::new();
+            map.insert("name".to_owned(), json!(name));
+            map.insert("value".to_owned(), json!(value));
+            map
+        };
+        let longest = "a".repeat(500);
+        let planned = plan(tool, &args("needs.current.text", &longest), &Unreached).unwrap();
+        assert!(planned.question.contains(&longest) && !planned.question.contains('\u{2026}'), "{}", planned.question);
+        assert_eq!(planned.commands, vec![words(&["value", "set", "needs.current.text", &longest])]);
+        let lines = "line\n".repeat(9) + "line";
+        assert!(plan(tool, &args("speaker", &lines), &Unreached).unwrap().question.contains("line / line"));
+        for (name, value) in [("speaker", "a".repeat(501)), ("speaker", "x\n".repeat(11)), ("a.b.c.d.e", "1".into())] {
+            assert!(plan(tool, &args(name, &value), &Unreached).is_err(), "{name}");
         }
     }
 
