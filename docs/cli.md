@@ -637,6 +637,64 @@ of the log, and its file or address out of `status`.
 couldn't be set (a value not made with `value add`, say). A file named by its path alone is
 found from the terminal's folder.
 
+## Outputs
+
+An output sends what is on screen to another program as it changes: OSC to a lighting desk,
+a sound desk or show control; a folder of text files for a streaming program's "text from file"
+source or a scoreboard program; or a webhook, a signed JSON request for each event, to Node-RED,
+Home Assistant or a church's own system.
+
+| Command | Does |
+|---|---|
+| `outputs`, `output list` | Each output: its id, kind, where it sends and how it is doing |
+| `output add osc HOST:PORT [--keys KEY,…\|all] [--rate N] [--events NAME,…\|all\|none] [--paused]` | Sends OSC to a program on the local network |
+| `output add files FOLDER [--paused]` | Writes text files in a folder on this computer (made if it isn't there) |
+| `output add webhook URL [--events NAME,…\|all] [--paused]` | Sends each event as a signed POST. Its secret is shown once, in the reply |
+| `output set ID key=value…` | Changes its settings, all of them or none (below) |
+| `output remove ID` | Removes it (a webhook's secret is forgotten with it) |
+| `output pause ID`, `output resume ID` | A paused output sends nothing |
+
+An output's id is its kind and a number (`osc-1`, `files-1`, `webhook-2`), given when it is
+added. The settings `output set` takes:
+
+- OSC: `target=HOST:PORT`, `keys=KEY,…|all`, `rate=N`, `events=NAME,…|all|none`;
+- files: `folder=FOLDER`;
+- webhooks: `url=URL`, `events=NAME,…|all`, and `secret=new`, which makes a new secret in place of
+  the old one and shows it once.
+
+`--keys` names the parts of what is on screen an OSC output sends (all of them unless it is
+given): `song`, `song_id`, `item`, `item_uid`, `slide`, `slides`, `group`, `label`, `words`,
+`lines`, `words_hidden`, `next_kind`, `next_song`, `next_slide`, `next_group`, `next_words`,
+`media`, `media_started_at`, `media_duration_ms`, `audio`, `audio_started_at`, `message`, `props`,
+`stage_message`, `audience_on`, `stage_on`, `timers` and `values`. `--events` names the events
+sent, by name (`slide.changed`) or by the start of one (`timer.*`); all of them unless it is given.
+`--rate` is how many times a second an OSC output sends the timers while one runs: 1 to 30, 10
+unless it is given.
+
+**Where they may send.** OSC goes to the local network only: an address in the private ranges
+(10.x, 172.16–31.x, 192.168.x), link-local (169.254.x), the shared range some networks and VPNs
+use (100.64–127.x), this computer, or a name with no dot or ending `.local`, `.lan`, `.internal`
+or `.home.arpa`. A webhook's address is `https` anywhere, or `http` to the local network only, so
+song words and notices never cross the internet unencrypted. A user name and password can't be
+put in a webhook's address.
+
+**Who sets them up.** A files output names a folder on this computer, so it is added, changed,
+paused and removed at the computer only. OSC and webhooks are set up at the computer or from a
+[remote page](#remote-control) signed in with the password (or a program paired with editing
+allowed). A device paired only to run the show, a room phone and an AI assistant may list the
+outputs, and nothing more; their list has each output's id, kind and state, never where it
+sends. An output's address, folder and settings are left out of the log: only the command, and
+the kind or id, are written there.
+
+At most 16 outputs. They are kept in `outputs.json` in the data folder, which only the
+computer's user may read; a webhook's secret is never in it, but in the system's own store of
+secrets (the Keychain on a Mac, Credential Manager on Windows, the Secret Service on Linux, which
+must be running there to add a webhook). `output list --json` gives each output's `id`, `kind`,
+`target` (a webhook's address with what looks like a key hidden), `paused`, `state`
+(`paused`, `waiting`, `sending` or `trouble`), `state_text`, `trouble` (a code), `sent`,
+`dropped` and `last_sent_at` (milliseconds since 1970), and an OSC output's `keys` and `rate`
+and an OSC output's or webhook's `events`.
+
 ## Audio
 
 | Command | Does |

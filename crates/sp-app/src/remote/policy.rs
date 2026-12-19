@@ -84,6 +84,7 @@ pub const OPEN: &[&str] = &[
     "timers",
     "values",
     "sources",
+    "outputs",
     "messages",
     "props",
     "macros",
@@ -106,6 +107,7 @@ pub const OPEN: &[&str] = &[
     "timer",
     "value",
     "source",
+    "output",
     "macro",
     "announce",
     "bible",
@@ -164,6 +166,11 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     // address or file it is given) is done at the computer.
     ("sources", &[""]),
     ("source", &["", "list"]),
+    // Where what is on screen is sent as it changes. A page signed in with the password (the
+    // admin) sets up OSC and webhooks; a files output names a folder on the computer, and is
+    // refused by its words below (the kind is the word after `add`, and an id names its kind).
+    ("outputs", &[""]),
+    ("output", &["", "list", "add", "set", "remove", "delete", "pause", "resume", "test"]),
     // A Stream Deck plugged into the computer: its pages and keys, and how bright they are. A
     // key's picture names a file on the computer (refused by its words below), and which decks
     // SoftPresenter uses or leaves to another program is chosen at the computer.
@@ -353,6 +360,9 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("values", &[""]),
     ("sources", &[""]),
     ("source", &["", "list"]),
+    // The outputs, listed; setting one up is the admin's or the computer's.
+    ("outputs", &[""]),
+    ("output", &["", "list"]),
     ("macro", &["run"]),
     ("announce", &["*"]),
     ("bible", &["REFERENCE", "text", "search", "history"]),
@@ -460,6 +470,8 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         ("value", _) => Some(1),
         // A Stream Deck plugged into the box is set up by the admin: none of it for a room phone.
         ("deck", _) => Some(1),
+        // The outputs send song words and notices off the box: set up by the admin, listed by all.
+        ("output", "add" | "set" | "remove" | "delete" | "pause" | "resume" | "test") => Some(2),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
@@ -570,6 +582,7 @@ pub enum AtComputer {
     TidyLibrary,
     FindSongs,
     DeckPicture,
+    OutputFiles,
 }
 
 impl AtComputer {
@@ -659,6 +672,10 @@ impl AtComputer {
                 "remote.at_computer.find_songs",
                 "Looking for songs on the computer is done at the computer, not from the remote page.",
             ),
+            AtComputer::OutputFiles => t(
+                "outputs.at_computer_files",
+                "A files output names a folder on the computer: it is set up there, not from the remote page.",
+            ),
         }
     }
 }
@@ -717,6 +734,29 @@ fn control_refusal(args: &[String]) -> Option<String> {
         ("menu", _) if args.len() > 1 => at_computer(AtComputer::MenuBar),
         // Files and folders on the computer: reading them in, following them.
         ("audio", "add") => at_computer(AtComputer::AudioTracks),
+        // A files output names a folder on the computer: added, changed, tried, paused and removed
+        // at the computer only. The kind is always the word after `add` (only `osc` and `webhook`
+        // are open), and an id always names its kind (`files-1`), as the handler reads them.
+        ("output", "add") => match crate::outputs::Kind::from_word(&word(2)) {
+            Some(crate::outputs::Kind::Osc | crate::outputs::Kind::Webhook) => None,
+            Some(crate::outputs::Kind::Files) => at_computer(AtComputer::OutputFiles),
+            None => Some(tf(
+                "remote.refused.command",
+                "The remote page can't use the command {command}.",
+                &[("command", &quoted(&args[..args.len().min(3)].join(" ")))],
+            )),
+        },
+        ("output", "set" | "remove" | "delete" | "pause" | "resume" | "test") => {
+            match crate::outputs::kind_of_id(&word(2)) {
+                Some(crate::outputs::Kind::Osc | crate::outputs::Kind::Webhook) => None,
+                Some(crate::outputs::Kind::Files) => at_computer(AtComputer::OutputFiles),
+                None => Some(tf(
+                    "remote.refused.command",
+                    "The remote page can't use the command {command}.",
+                    &[("command", &quoted(&args[..args.len().min(3)].join(" ")))],
+                )),
+            }
+        }
         // A key's picture is a file on the computer, wherever in the words it is named.
         ("deck", "set") if args.iter().any(|w| w.eq_ignore_ascii_case("--picture")) => {
             at_computer(AtComputer::DeckPicture)
@@ -1129,6 +1169,76 @@ mod tests {
             assert!(refusal(role, &words("sources add feed file /etc/passwd")).is_some());
             assert!(refusal(role, &words("source future")).is_some());
         }
+    }
+
+    /// The admin's page (Control) sets up OSC and webhooks; a files output, which names a folder
+    /// on the computer, is the computer's alone, however its words are written. A device paired
+    /// to run the show and a room phone list them and nothing more.
+    #[test]
+    fn the_admin_sets_up_osc_and_webhooks_and_a_files_output_stays_at_the_computer() {
+        for line in [
+            "outputs",
+            "output",
+            "output list",
+            "output add osc 192.168.1.20:8000 --rate 10",
+            "OUTPUT ADD WEBHOOK https://hooks.example.org/x",
+            "output set osc-1 rate=5",
+            "output set webhook-2 secret=new",
+            "output remove webhook-1",
+            "output delete osc-3",
+            "output pause OSC-1",
+            "output resume webhook-1",
+            "output test webhook-1",
+        ] {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+        }
+        for line in [
+            "output add files /Users/Shared/stream",
+            "output add FILES /etc",
+            "output set files-1 folder=/etc",
+            "output remove files-1",
+            "output delete FILES-2",
+            "output pause files-1",
+            "output resume files-1",
+            "output test files-1",
+        ] {
+            assert_eq!(
+                refusal(Role::Control, &words(line)).as_deref(),
+                Some(AtComputer::OutputFiles.words()),
+                "{line}"
+            );
+        }
+        // Any other word where the kind or the id goes is refused, never let through.
+        for line in [
+            "output add file /etc",
+            "output add folder /etc",
+            "output add --paused files /etc",
+            "output add",
+            "output set /etc folder=/x",
+            "output set",
+            "output remove osc",
+            "output frobnicate osc-1",
+            "outputs list",
+        ] {
+            assert!(refusal(Role::Control, &words(line)).is_some(), "{line}");
+        }
+        for role in [Role::Buttons, Role::Room] {
+            for line in ["outputs", "output", "output list"] {
+                assert_eq!(refusal(role, &words(line)), None, "{line} for {role:?}");
+            }
+            for line in [
+                "output add osc 192.168.1.20:8000",
+                "output add webhook https://hooks.example.org/x",
+                "output set osc-1 rate=5",
+                "output remove webhook-1",
+                "output pause osc-1",
+                "output resume osc-1",
+                "output test webhook-1",
+            ] {
+                assert!(refusal(role, &words(line)).is_some(), "{line} for {role:?}");
+            }
+        }
+        assert!(refusal(Role::Main, &words("output list")).is_some());
     }
 
     /// The library's songs can be listed from a page; looking through the computer's folders
@@ -2133,6 +2243,9 @@ mod tests {
         ("value", &["*"]),
         ("sources", &[]),
         ("source", &[]),
+        // The outputs: listed only; set up by the admin.
+        ("outputs", &[]),
+        ("output", &["add", "set", "remove", "delete", "pause", "resume", "test"]),
     ];
 
     #[test]

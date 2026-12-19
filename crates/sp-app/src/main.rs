@@ -93,6 +93,7 @@ mod no_graphics;
 mod notices;
 mod one_copy;
 mod output;
+mod outputs;
 mod outside;
 mod pack;
 mod pictures;
@@ -1053,6 +1054,8 @@ enum AppEvent {
     /// A live value source sent values, a picture a value names came, or a `source test`
     /// finished (see `live_feed`).
     LiveData,
+    /// An output had something to tell the window (see `outputs`).
+    Outputs,
     /// A file window or question the app showed was answered (see `dialogs`).
     Dialog(dialogs::Answered),
     /// Files were dropped on the window: sent with the first, so it comes once the system has
@@ -1097,6 +1100,7 @@ impl AppEvent {
             AppEvent::NdiFetch => "NdiFetch",
             AppEvent::DisplaysChanged => "DisplaysChanged",
             AppEvent::LiveData => "LiveData",
+            AppEvent::Outputs => "Outputs",
             AppEvent::Dialog(_) => "Dialog",
             AppEvent::FilesDropped => "FilesDropped",
             #[cfg(target_os = "linux")]
@@ -3878,6 +3882,9 @@ struct App {
     /// Set while `source test` runs, with the words after `test`, for `run_control` to hold its
     /// reply until the test's thread is done.
     source_test_due: Option<Vec<String>>,
+    /// Where what is on screen is sent as it changes (OSC, a folder of files, webhooks), once the
+    /// app is running (see `outputs`).
+    outputs: Option<outputs::Outputs>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -16687,6 +16694,10 @@ impl App {
         if let Some(feed) = self.live_feed.as_mut() {
             feed.stop();
         }
+        // Nor go out: the outputs stop, their settings saved.
+        if let Some(outputs) = self.outputs.as_mut() {
+            outputs.stop();
+        }
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
         self.updates_at_quit_begin();
@@ -17227,6 +17238,16 @@ impl App {
                     running.home_state.live_values.set_pictures(feed.pictures.clone());
                     self.live_feed = Some(feed);
                 }
+                // The outputs start with what was saved; they send once the show-state engine
+                // feeds them.
+                if let (Some(folder), Some(waker)) = (bible_store::data_dir(), self.waker.clone()) {
+                    let waker = std::sync::Mutex::new(waker);
+                    self.outputs = Some(outputs::Outputs::start(folder, move || {
+                        if let Ok(waker) = waker.lock() {
+                            let _ = waker.send_event(AppEvent::Outputs);
+                        }
+                    }));
+                }
                 let (messages, unread) = messages::load();
                 self.unread.extend(unread);
                 running.home_state.messages = messages;
@@ -17598,6 +17619,10 @@ impl App {
             }
             AppEvent::LiveData => {
                 self.take_live_data();
+                return;
+            }
+            AppEvent::Outputs => {
+                self.take_outputs();
                 return;
             }
             // Taken in when the loop next waits (`tick_canva`).
@@ -19150,6 +19175,7 @@ fn main() -> ExitCode {
         rooms: room::link::Rooms::default(),
         live_feed: None,
         source_test_due: None,
+        outputs: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,

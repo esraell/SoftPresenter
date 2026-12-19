@@ -109,6 +109,10 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         ("value", 2) if word(1) == "list" => Some(Kind::Reads),
         // How the sources are doing; setting one up is the computer's alone.
         ("source", 2) if word(1) == "list" => Some(Kind::Reads),
+        // How the outputs are doing (never where they send); setting one up, changing, trying,
+        // pausing or removing one is the computer's or the admin's, never an assistant's.
+        ("output" | "outputs", 1) => Some(Kind::Reads),
+        ("output", 2) if word(1) == "list" => Some(Kind::Reads),
         ("playlists", 2) if word(1) == "--rev" => Some(Kind::Reads),
         ("songs", _) if word(1) == "report" && crate::song_report::valid_options(&args[2..]) => Some(Kind::Reads),
         ("job", 2) if number(1) => Some(Kind::Reads),
@@ -382,6 +386,30 @@ mod tests {
             &["source", "test", "feed"],
             &["source"],
             &["sources", "list"],
+        ] {
+            assert!(decide(on(), &words(args), &yes()).is_err(), "{args:?}");
+        }
+    }
+
+    /// An assistant lists the outputs, and never sets one up, changes, tries, pauses or removes
+    /// one: they send song words and notices off the computer.
+    #[test]
+    fn assistant_lists_outputs_and_never_sets_one_up() {
+        let reading = Switches { allowed: true, screens: false };
+        for args in [&["outputs"][..], &["output"], &["output", "list"]] {
+            assert_eq!(decide(reading, &words(args), &not_asked()), Ok(Kind::Reads), "{args:?}");
+        }
+        for args in [
+            &["output", "add", "osc", "192.168.1.20:8000"][..],
+            &["output", "add", "webhook", "https://hooks.example.org/x"],
+            &["output", "add", "files", "/etc"],
+            &["output", "set", "osc-1", "rate=5"],
+            &["output", "remove", "webhook-1"],
+            &["output", "pause", "osc-1"],
+            &["output", "resume", "osc-1"],
+            &["output", "test", "webhook-1"],
+            &["outputs", "list"],
+            &["output", "list", "--json"],
         ] {
             assert!(decide(on(), &words(args), &yes()).is_err(), "{args:?}");
         }
@@ -737,6 +765,8 @@ mod tests {
             "values",
             "source",
             "sources",
+            "output",
+            "outputs",
             "bibles",
             "job",
             "search",

@@ -1,0 +1,415 @@
+//! The `output` commands, each answering with the [`Reply`] every other command gives:
+//!
+//! ```text
+//! output list
+//! output add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused]
+//! output add files FOLDER [--paused]
+//! output add webhook URL [--events NAME,…|all] [--paused]
+//! output set ID key=value…        target= keys= rate= events= | folder= | url= events= secret=new
+//! output remove ID | output pause ID | output resume ID
+//! ```
+//!
+//! The kind is always the word after `add`, and an id always names its kind (`config::kind_of_id`),
+//! so the policy that reads the same words decides by them. Here, behind it: an assistant only
+//! lists; a page never adds or touches a files output; a page's and an assistant's list never says
+//! where an output sends.
+
+use serde_json::{Value, json};
+
+use super::config::{self, Kind, OutputConfig};
+use super::{Asked, Outputs};
+use crate::control::Reply;
+use crate::i18n::{t, tf};
+
+/// How the commands are written, for a reply that says so.
+const USAGE: &str = "output list | add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] \
+                     [--paused] | add files FOLDER [--paused] | add webhook URL [--events NAME,…|all] [--paused] | \
+                     set ID key=value… | remove ID | pause ID | resume ID";
+
+/// What a refusal to an assistant says (as `App::only_at_the_computer` does).
+const NOT_FOR_ASSISTANTS: &str = "That is done at the computer, never by an AI assistant.";
+
+/// Where a webhook's secret is kept in the system's store, under the output's id.
+pub(super) const SECRET_SERVICE: &str = "SoftPresenter webhook";
+
+pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, String> {
+    let verb = words.first().map(|word| word.to_ascii_lowercase()).unwrap_or_default();
+    let rest = words.get(1..).unwrap_or_default();
+    if asked == Asked::Assistant && !matches!(verb.as_str(), "" | "list") {
+        return Err(NOT_FOR_ASSISTANTS.to_owned());
+    }
+    match verb.as_str() {
+        "" | "list" if rest.is_empty() => Ok(list(outputs, asked)),
+        "add" => add(outputs, rest, asked),
+        "set" => set(outputs, rest, asked),
+        "remove" | "delete" => {
+            let at = one_output(outputs, rest, asked)?;
+            let removed = outputs.configs.remove(at);
+            if removed.kind == Kind::Webhook
+                && let Err(problem) = outputs.secrets.delete(SECRET_SERVICE, &removed.id)
+            {
+                crate::applog::event(
+                    "outputs",
+                    &format!("{}: its secret couldn't be forgotten: {problem}", removed.id),
+                );
+            }
+            outputs.changed();
+            Ok(Reply::with(tf("outputs.removed", "Removed {id}.", &[("id", &removed.id)]), json!({"id": removed.id})))
+        }
+        "pause" | "resume" => {
+            let at = one_output(outputs, rest, asked)?;
+            let paused = verb == "pause";
+            outputs.configs[at].paused = paused;
+            outputs.changed();
+            let id = outputs.configs[at].id.clone();
+            let text = if paused {
+                tf("outputs.paused", "Paused {id}: it sends nothing until it is resumed.", &[("id", &id)])
+            } else {
+                tf("outputs.resumed", "{id} sends again.", &[("id", &id)])
+            };
+            Ok(Reply::with(text, json!({"id": id, "paused": paused})))
+        }
+        _ => Err(usage()),
+    }
+}
+
+fn usage() -> String {
+    tf("outputs.usage", "Write it as: {usage}", &[("usage", USAGE)])
+}
+
+/// A files output names a folder on the computer: never set up or changed from a page.
+fn refuse_files_to_page(kind: Kind, asked: Asked) -> Result<(), String> {
+    if kind == Kind::Files && asked == Asked::Page {
+        return Err(crate::remote::policy::AtComputer::OutputFiles.words().to_owned());
+    }
+    Ok(())
+}
+
+/// The output named by the one word in `words`, by its id, as `config::normal_id` writes it.
+fn one_output(outputs: &Outputs, words: &[String], asked: Asked) -> Result<usize, String> {
+    let [word] = words else { return Err(usage()) };
+    let at = find(outputs, word)?;
+    refuse_files_to_page(outputs.configs[at].kind, asked)?;
+    Ok(at)
+}
+
+fn find(outputs: &Outputs, word: &str) -> Result<usize, String> {
+    let id = config::normal_id(word);
+    outputs
+        .configs
+        .iter()
+        .position(|output| output.id == id)
+        .ok_or_else(|| tf("outputs.not_found", "There's no output {id}. See: sp output list", &[("id", &id)]))
+}
+
+/// Each output, as the computer sees it, or (for a page or an assistant) without where it sends
+/// or what it sends.
+fn list(outputs: &Outputs, asked: Asked) -> Reply {
+    if outputs.configs.is_empty() {
+        return Reply::with(t("outputs.none", "No outputs."), json!([]));
+    }
+    let outside = asked != Asked::Computer;
+    let mut lines = Vec::new();
+    let mut listed = Vec::new();
+    for output in &outputs.configs {
+        let state = outputs.state(output);
+        let line = if outside {
+            tf(
+                "outputs.list.line_short",
+                "{id}: {kind}, {state}",
+                &[("id", &output.id), ("kind", output.kind.name()), ("state", &state.words)],
+            )
+        } else {
+            tf(
+                "outputs.list.line",
+                "{id}: {kind} to {target}, {state}",
+                &[
+                    ("id", &output.id),
+                    ("kind", output.kind.name()),
+                    ("target", &output.shown_target()),
+                    ("state", &state.words),
+                ],
+            )
+        };
+        lines.push(line);
+        let mut entry = json!({
+            "id": output.id,
+            "kind": output.kind.word(),
+            "paused": output.paused,
+            "state": state.code,
+            "trouble": state.trouble,
+        });
+        if !outside {
+            entry["target"] = json!(output.shown_target());
+            entry["state_text"] = json!(state.words);
+            entry["sent"] = json!(state.sent);
+            entry["dropped"] = json!(state.dropped);
+            entry["last_sent_at"] = json!(state.last_sent_at);
+            if output.kind == Kind::Osc {
+                entry["keys"] = if output.keys.is_empty() { json!("all") } else { json!(output.keys) };
+                entry["rate"] = json!(output.rate());
+            }
+            if output.kind != Kind::Files {
+                entry["events"] = match &output.events {
+                    None => json!("all"),
+                    Some(events) if events.is_empty() => json!("none"),
+                    Some(events) => json!(events),
+                };
+            }
+        }
+        listed.push(entry);
+    }
+    Reply::with(lines.join("\n"), Value::Array(listed))
+}
+
+/// The options after `add KIND TARGET`.
+fn take_options(output: &mut OutputConfig, words: &[String]) -> Result<(), String> {
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let lower = word.to_ascii_lowercase();
+        let mut value = || words.next().map(String::as_str).ok_or_else(usage);
+        match (lower.as_str(), output.kind) {
+            ("--paused", _) => output.paused = true,
+            ("--keys", Kind::Osc) => output.keys = config::parse_keys(value()?)?,
+            ("--rate", Kind::Osc) => output.rate = Some(config::parse_rate(value()?)?),
+            ("--events", Kind::Osc | Kind::Webhook) => output.events = config::parse_events(value()?, output.kind)?,
+            _ => return Err(usage()),
+        }
+    }
+    Ok(())
+}
+
+fn add(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, String> {
+    let [kind, target, options @ ..] = words else { return Err(usage()) };
+    let kind = Kind::from_word(kind).ok_or_else(usage)?;
+    refuse_files_to_page(kind, asked)?;
+    if outputs.configs.len() >= config::MOST_OUTPUTS {
+        let most = config::MOST_OUTPUTS.to_string();
+        return Err(tf("outputs.too_many", "There can be at most {most} outputs.", &[("most", &most)]));
+    }
+    let target = normal_target(kind, target)?;
+    let mut output = OutputConfig::new(config::free_id(kind, &outputs.configs), kind, target);
+    take_options(&mut output, options)?;
+    output.check()?;
+    let secret = if kind == Kind::Webhook { Some(keep_new_secret(outputs, &output.id)?) } else { None };
+    let id = output.id.clone();
+    let shown = output.shown_target();
+    outputs.configs.push(output);
+    outputs.changed();
+    let mut data = json!({"id": id, "kind": kind.word(), "target": shown});
+    let text = match &secret {
+        Some(secret) => {
+            data["secret"] = json!(secret);
+            tf(
+                "outputs.added_webhook",
+                "Added {id}: webhook to {target}. Its secret signs each request and is shown only now: {secret}",
+                &[("id", &id), ("target", &shown), ("secret", secret)],
+            )
+        }
+        None => tf(
+            "outputs.added",
+            "Added {id}: {kind} to {target}.",
+            &[("id", &id), ("kind", kind.name()), ("target", &shown)],
+        ),
+    };
+    Ok(Reply::with(text, data))
+}
+
+/// A target as kept: an OSC address as `host:port`, a webhook's address written out again.
+fn normal_target(kind: Kind, text: &str) -> Result<String, String> {
+    Ok(match kind {
+        Kind::Osc => {
+            let (host, port) = config::osc_target(text)?;
+            config::osc_target_text(&host, port)
+        }
+        Kind::Files => config::folder(text)?.to_string_lossy().into_owned(),
+        Kind::Webhook => config::webhook_url(text)?.text(),
+    })
+}
+
+/// A new secret for a webhook, kept in the system's store under its id before it is shown.
+fn keep_new_secret(outputs: &Outputs, id: &str) -> Result<String, String> {
+    use aws_lc_rs::rand::SecureRandom;
+    let mut bytes = [0u8; 32];
+    aws_lc_rs::rand::SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| t("outputs.no_random", "A secret couldn't be made. Try again.").to_owned())?;
+    let secret = format!("spwh_{}", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    outputs.secrets.set(SECRET_SERVICE, id, &secret)?;
+    Ok(secret)
+}
+
+/// `set ID key=value…`: the settings of the output's kind, all of them or none.
+fn set(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, String> {
+    let [word, settings @ ..] = words else { return Err(usage()) };
+    if settings.is_empty() {
+        return Err(usage());
+    }
+    let at = one_output(outputs, std::slice::from_ref(word), asked)?;
+    let mut output = outputs.configs[at].clone();
+    let mut new_secret = false;
+    for setting in settings {
+        let (key, value) = setting.split_once('=').ok_or_else(|| settings_problem(&output))?;
+        match (key.trim().to_ascii_lowercase().as_str(), output.kind) {
+            ("target", Kind::Osc) | ("folder", Kind::Files) | ("url", Kind::Webhook) => {
+                output.target = normal_target(output.kind, value)?;
+            }
+            ("keys", Kind::Osc) => output.keys = config::parse_keys(value)?,
+            ("rate", Kind::Osc) => output.rate = Some(config::parse_rate(value)?),
+            ("events", Kind::Osc | Kind::Webhook) => output.events = config::parse_events(value, output.kind)?,
+            ("secret", Kind::Webhook) if value.trim().eq_ignore_ascii_case("new") => new_secret = true,
+            _ => return Err(settings_problem(&output)),
+        }
+    }
+    output.check()?;
+    let secret = if new_secret { Some(keep_new_secret(outputs, &output.id)?) } else { None };
+    let id = output.id.clone();
+    outputs.configs[at] = output;
+    outputs.changed();
+    Ok(match secret {
+        Some(secret) => Reply::with(
+            tf(
+                "outputs.new_secret",
+                "Changed {id}. Its new secret is shown only now: {secret}",
+                &[("id", &id), ("secret", &secret)],
+            ),
+            json!({"id": id, "secret": secret}),
+        ),
+        None => Reply::with(tf("outputs.changed", "Changed {id}.", &[("id", &id)]), json!({"id": id})),
+    })
+}
+
+fn settings_problem(output: &OutputConfig) -> String {
+    let keys = match output.kind {
+        Kind::Osc => "target=HOST:PORT keys=KEY,…|all rate=N events=NAME,…|all|none",
+        Kind::Files => "folder=FOLDER",
+        Kind::Webhook => "url=URL events=NAME,…|all secret=new",
+    };
+    tf("outputs.set_problem", "{id} takes: {keys}", &[("id", &output.id), ("keys", keys)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Outputs in a folder of their own, their secrets in a test store there.
+    fn outputs(name: &str) -> (Outputs, std::path::PathBuf) {
+        let folder = std::env::temp_dir().join(format!("sp-outputs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let mut outputs = Outputs::start(folder.clone(), || {});
+        outputs.secrets = crate::secrets::Store::TestCopy(folder.clone());
+        (outputs, folder)
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn run_line(outputs: &mut Outputs, line: &str, asked: Asked) -> Reply {
+        outputs.command(&words(line), asked)
+    }
+
+    fn files_folder() -> &'static str {
+        if cfg!(windows) { "C:\\Stream" } else { "/srv/stream" }
+    }
+
+    #[test]
+    fn outputs_are_added_listed_changed_paused_and_removed() {
+        let (mut outputs, folder) = outputs("commands");
+        let added =
+            run_line(&mut outputs, "add osc 192.168.1.20:8000 --keys song,words --rate 20", Asked::Computer);
+        assert!(added.ok, "{}", added.text);
+        assert_eq!(added.data["id"], "osc-1");
+        let added = run_line(&mut outputs, &format!("add files {}", files_folder()), Asked::Computer);
+        assert!(added.ok, "{}", added.text);
+        assert_eq!(added.data["id"], "files-1");
+        let listed = run_line(&mut outputs, "list", Asked::Computer);
+        assert!(listed.text.contains("osc-1") && listed.text.contains("192.168.1.20:8000"), "{}", listed.text);
+        assert_eq!(listed.data[0]["keys"], json!(["song", "words"]));
+        assert_eq!(listed.data[0]["rate"], 20);
+        let changed = run_line(&mut outputs, "set osc-1 rate=5 keys=all", Asked::Computer);
+        assert!(changed.ok, "{}", changed.text);
+        assert_eq!(outputs.configs[0].rate, Some(5));
+        assert!(outputs.configs[0].keys.is_empty());
+        assert!(!run_line(&mut outputs, "set osc-1 folder=/tmp", Asked::Computer).ok, "a setting of another kind");
+        assert!(!run_line(&mut outputs, "set osc-1 rate=99", Asked::Computer).ok);
+        assert_eq!(outputs.configs[0].rate, Some(5), "all or nothing");
+        assert!(run_line(&mut outputs, "pause OSC-1", Asked::Computer).ok);
+        assert!(outputs.configs[0].paused);
+        assert!(run_line(&mut outputs, "resume osc-1", Asked::Computer).ok);
+        assert!(!outputs.configs[0].paused);
+        assert!(run_line(&mut outputs, "remove osc-1", Asked::Computer).ok);
+        assert!(!run_line(&mut outputs, "remove osc-1", Asked::Computer).ok, "gone");
+        assert!(!run_line(&mut outputs, "add osc 8.8.8.8:53", Asked::Computer).ok, "outside the network");
+        assert!(!run_line(&mut outputs, "add folder /srv/x", Asked::Computer).ok, "no other word for a kind");
+        assert!(!run_line(&mut outputs, "add osc 10.0.0.2:9 --frobnicate", Asked::Computer).ok);
+        outputs.stop();
+        let loaded = config::load(&folder);
+        assert_eq!(loaded.outputs.len(), 1, "saved");
+        assert_eq!(loaded.outputs[0].id, "files-1");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_webhooks_secret_is_shown_once_and_kept_in_the_store() {
+        let (mut outputs, folder) = outputs("secret");
+        let added =
+            run_line(&mut outputs, "add webhook https://hooks.example.org/sp --events slide.*", Asked::Computer);
+        assert!(added.ok, "{}", added.text);
+        let secret = added.data["secret"].as_str().expect("the secret").to_owned();
+        assert!(secret.starts_with("spwh_") && secret.len() == 69, "{secret}");
+        assert!(added.text.contains(&secret));
+        let kept = outputs.secrets.get(SECRET_SERVICE, "webhook-1").expect("read");
+        assert_eq!(kept.as_deref(), Some(secret.as_str()));
+        // Never in the settings file, never in a list.
+        outputs.stop();
+        let file = std::fs::read_to_string(config::path_in(&folder)).expect("saved");
+        assert!(!file.contains(&secret));
+        let listed = run_line(&mut outputs, "list", Asked::Computer);
+        assert!(!listed.text.contains(&secret) && !listed.data.to_string().contains(&secret));
+        // A new one in its place, then forgotten with the output.
+        let renewed = run_line(&mut outputs, "set webhook-1 secret=new", Asked::Computer);
+        let new = renewed.data["secret"].as_str().expect("a new secret").to_owned();
+        assert_ne!(new, secret);
+        assert_eq!(outputs.secrets.get(SECRET_SERVICE, "webhook-1").expect("read").as_deref(), Some(new.as_str()));
+        assert!(run_line(&mut outputs, "remove webhook-1", Asked::Computer).ok);
+        assert_eq!(outputs.secrets.get(SECRET_SERVICE, "webhook-1").expect("read"), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Behind the policy: a page never adds or touches a files output, and sees no targets; an
+    /// assistant only lists.
+    #[test]
+    fn pages_and_assistants_are_refused_here_too() {
+        let (mut outputs, folder) = outputs("asked");
+        assert!(run_line(&mut outputs, &format!("add files {}", files_folder()), Asked::Computer).ok);
+        assert!(run_line(&mut outputs, "add webhook https://hooks.example.org/token123", Asked::Computer).ok);
+        let at_computer = crate::remote::policy::AtComputer::OutputFiles.words();
+        for line in [
+            format!("add files {}", files_folder()),
+            "set files-1 folder=/etc".to_owned(),
+            "remove files-1".to_owned(),
+            "pause files-1".to_owned(),
+            "resume files-1".to_owned(),
+        ] {
+            let reply = run_line(&mut outputs, &line, Asked::Page);
+            assert!(!reply.ok && reply.text == at_computer, "{line}: {}", reply.text);
+        }
+        assert!(run_line(&mut outputs, "add osc 192.168.1.30:9000", Asked::Page).ok, "the admin's page may");
+        assert!(run_line(&mut outputs, "pause webhook-1", Asked::Page).ok);
+        for line in ["add osc 192.168.1.30:9000", "pause osc-1", "remove webhook-1", "set osc-1 rate=5"] {
+            let reply = run_line(&mut outputs, line, Asked::Assistant);
+            assert!(!reply.ok && reply.text == NOT_FOR_ASSISTANTS, "{line}");
+        }
+        for asked in [Asked::Page, Asked::Assistant] {
+            let listed = run_line(&mut outputs, "list", asked);
+            assert!(listed.ok);
+            let shown = format!("{} {}", listed.text, listed.data);
+            assert!(!shown.contains("stream") && !shown.contains("Stream"), "{shown}");
+            assert!(!shown.contains("hooks.example.org") && !shown.contains("192.168.1.30"), "{shown}");
+            assert!(listed.data[0].get("target").is_none());
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
