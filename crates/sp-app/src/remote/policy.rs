@@ -444,6 +444,10 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // The sound desk: its mutes go to a device paired to run the show and to the admin. The
         // room's code is on its screen for anyone to scan, so a room phone gets none of the desk.
         ("mixer", _) => Some(1),
+        // Live values: what a lower third, a fundraiser's total or a prayer list shows goes on air.
+        // The room's code is on its screen for anyone to scan, so a room phone may list the values
+        // and sources but set none of them; a device paired to run the show and the admin may.
+        ("value", _) => Some(1),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
@@ -1799,6 +1803,10 @@ mod tests {
         // Running the show.
         "next",
         "next --aim 3 --rev r",
+        // Live values and sources, listed.
+        "values",
+        "sources",
+        "source list",
         "previous",
         "back",
         "first",
@@ -2049,6 +2057,12 @@ mod tests {
         ("catalog", &[]),
         ("songbooks", &[]),
         ("songbook", &[]),
+        // Live values: listed only; setting, clearing and turning them goes to a paired device
+        // and the admin (every source command but the list is refused to every page).
+        ("values", &[]),
+        ("value", &["*"]),
+        ("sources", &[]),
+        ("source", &[]),
     ];
 
     #[test]

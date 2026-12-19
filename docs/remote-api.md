@@ -479,6 +479,10 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     (`library tidy`, `songbook remove` and `catalog remove` are refused to every page);
   - **the sound desk:** every `mixer` command, its mutes too. The room's code is on its screen,
     so the mutes go only to a device paired to run the show and to a sign-in with the password;
+  - **live values:** every `value` command (`value set`, `set-many`, `clear`, `next`, `prev`,
+    `current`). What they hold goes on air, and the room's code is on its screen, so they go only
+    to a device paired to run the show and to a sign-in with the password. `values`, `sources`
+    and `source list` stay open;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
