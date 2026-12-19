@@ -1187,6 +1187,28 @@ fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothin
 }
 
 #[test]
+fn a_device_forgotten_without_being_told_is_sent_no_events_on_its_socket_or_stream() {
+    let test = start_test("forgotten-events");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let token = test.paired_token(&code, "Overlay");
+    let id = test.shared.store.lock().unwrap().device_of(&token).expect("remembered").id.clone();
+    let bearer = format!("Bearer {token}");
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello","events":["*"]}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["type"], "snapshot");
+        let mut events = Events::open(&test, "/api/v1/events?events=*", &[("Authorization", &bearer)]).await;
+        assert_eq!(events.next().await.expect("a snapshot").0, "snapshot");
+        // Forgotten without its pages being told: the next event isn't sent, and both end.
+        test.shared.store.lock().unwrap().forget(&id);
+        test.shared.engine.emit("timer.zero", serde_json::json!({"name": "Walk-in"}), &crate::showstate::Who::Clock);
+        assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
+        let (kind, _, closed) = events.next().await.expect("why it ends");
+        assert_eq!((kind.as_str(), closed["code"].as_u64()), ("closed", Some(u64::from(close::SIGNED_OUT))));
+    });
+}
+
+#[test]
 fn every_message_counts_against_a_pages_limit_even_ones_that_make_no_sense() {
     let test = start_test("flood");
     let token = test.token();

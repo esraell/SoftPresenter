@@ -449,6 +449,11 @@ impl Stream {
                     if changed.is_err() {
                         break;
                     }
+                    // Events are checked as changes are: a device forgotten is sent none.
+                    if !self.asked.events.is_empty() && !shared.remembered(&self.caller.device) {
+                        self.last_word(close::SIGNED_OUT, "Signed out.");
+                        break;
+                    }
                     self.events()
                 }
                 _ = beat.tick() => {

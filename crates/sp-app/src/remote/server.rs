@@ -2868,6 +2868,11 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     state.seq = shared.engine.seq();
                     continue;
                 }
+                // Events are checked as changes are: a device forgotten is sent none.
+                if !shared.remembered(&caller.device) {
+                    close_with(&mut socket, close::SIGNED_OUT, "Signed out.").await;
+                    break;
+                }
                 let out = match shared.engine.events_since(state.seq) {
                     Some(events) => {
                         state.seq = events.last().map_or(state.seq, |event| event.seq);
