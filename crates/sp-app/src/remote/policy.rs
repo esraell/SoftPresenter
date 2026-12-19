@@ -250,8 +250,9 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
 /// something, and are refused by their words in `buttons_refusal`. Every word in [`OPEN`] is
 /// here or in [`BUTTONS_CLOSED`].
 pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
-    // The sound desk's mutes, on or off (a Stream Deck's or Companion's keys): nothing is kept.
-    ("mixer", &["mute", "unmute", "status"]),
+    // The sound desk as it stands (the command alone, or `status`), and its mutes, on or off (a
+    // Stream Deck's or Companion's keys): nothing is kept.
+    ("mixer", &["", "mute", "unmute", "status"]),
     // A Stream Deck's keys as they stand, and its page turned: nothing is kept. Setting a key,
     // emptying one and the brightness are kept, and need editing allowed.
     ("deck", &["", "list", "page"]),
@@ -1274,7 +1275,14 @@ mod tests {
     /// are at the computer for every role.
     #[test]
     fn a_paired_device_mutes_and_unmutes_and_nothing_else_of_the_desk() {
-        let open = ["mixer status", "mixer mute 1", "mixer unmute 1", "mixer mute 1 2 3 4 5 6", "mixer UNMUTE ch1 st1"];
+        let open = [
+            "mixer",
+            "mixer status",
+            "mixer mute 1",
+            "mixer unmute 1",
+            "mixer mute 1 2 3 4 5 6",
+            "mixer UNMUTE ch1 st1",
+        ];
         for line in open {
             for role in [Role::Buttons, Role::Control] {
                 assert_eq!(refusal(role, &words(line)), None, "{line} for {role:?}");
@@ -1283,8 +1291,6 @@ mod tests {
             let told = refusal(Role::Room, &words(line)).unwrap_or_default();
             assert!(told.contains("joined to the room") && told.contains("mixer"), "{line} for Room: {told}");
         }
-        assert!(refusal(Role::Room, &words("mixer")).is_some());
-        assert_eq!(refusal(Role::Control, &words("mixer")), None);
         let closed = [
             "mixer connect 192.168.1.20",
             "mixer connect",

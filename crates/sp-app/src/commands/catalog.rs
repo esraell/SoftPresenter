@@ -2480,8 +2480,6 @@ const TIMELYCHURCH_CHOICE: &str = "closed with the whole of `timelychurch` (CLOS
 const ONE_WORD_SONG_NEW: &str = "control_refusal refuses a `song new` with more than a title, as it could end in a file; \
      --words and --blank name none (and an assistant may send --words)";
 const SP_ITSELF: &str = "answered by `sp` itself, without the app, so the app's lists don't know it";
-const MIXER_ALONE: &str = "only reads, as `mixer status` does, but Buttons' words for `mixer` leave out the command \
-     alone (`mute`, `unmute` and `status` only), so a device paired to run the show is refused `mixer`";
 const SOURCE_TEST_LOGGED: &str = "changes nothing (its help says so), but reads whatever address the source has or is \
      given, so only_reads logs it; the table has no access for a read that reaches out, which the log must keep once \
      only_reads is made from `access`";
@@ -2520,7 +2518,6 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ("bible.rows", "remote_buttons", READ_NOT_BUTTONS),
     ("bible.view", "remote_buttons", READ_NOT_BUTTONS),
     ("library", "remote_buttons", READ_BY_NUMBER),
-    ("mixer", "remote_buttons", MIXER_ALONE),
     ("media-playlist.items", "remote_buttons", READ_NOT_BUTTONS),
     ("playlist", "remote_buttons", READ_BY_NUMBER),
     ("slide", "remote_buttons", READ_BY_NUMBER),

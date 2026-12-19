@@ -346,7 +346,7 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   with the media item. With an NDI item on screen, `video mute on|off` is refused too, its sound
   being kept with the item; this one is told apart by what is on screen, so the app refuses it
   (`policy::refusal_on_screen`), not the server.
-- **The sound desk's mutes:** `mixer mute N…`, `mixer unmute N…` and `mixer status`
+- **The sound desk's mutes:** `mixer mute N…`, `mixer unmute N…`, and `mixer` or `mixer status`
   ([the `mixer` part](#the-state-part-by-part) says how they stand). A channel is its number on
   the desk (`1`), and one command takes several: `["mixer", "mute", "1", "2", "3"]` is sent to
   the desk together or not at all. Only channels (inputs, the stereo, USB and Bluetooth returns,
