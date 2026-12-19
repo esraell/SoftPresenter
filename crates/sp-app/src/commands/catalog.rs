@@ -272,7 +272,7 @@ pub enum Part {
     Revs,
 }
 
-/// The parts of the window's inventory (`2026-12-18-full-control.md` §1).
+/// The parts of the window's inventory, as the full-control plan counts them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Area {
     Show,

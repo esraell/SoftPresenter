@@ -1,8 +1,8 @@
 //! The window map: every action the window can take, by the enum that carries it, routed to the
 //! catalog's command that does it ([`Route::Command`]), to the command it lacks
 //! ([`Route::Missing`]), or to nothing, because it belongs to the window alone
-//! ([`Route::WindowOnly`]). Plan step N2 of `2026-12-18-full-control.md` (§6), seeded from its
-//! inventory (§1) and checked against the code.
+//! ([`Route::WindowOnly`]). Seeded from the full-control plan's inventory of the window and checked
+//! against the code.
 //!
 //! Each map is one `match` with an arm for each variant and no wildcard arm, so a new key, menu
 //! item, page or request fails to compile until it is mapped here: the guard against the window

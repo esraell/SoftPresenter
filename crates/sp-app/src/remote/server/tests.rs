@@ -2553,7 +2553,7 @@ mod room_link {
     }
 }
 
-// API audit, 18 Dec 2026 (softpresenter-dev/docs/2026-12-18-api-audit.md). The finding's number
+// API audit, 18 Dec 2026. The finding's number
 // is in each test's name. One still ignored is the contract its fix should meet: run it with
 // `--ignored` to see the finding, and un-ignore it with its fix.
 
