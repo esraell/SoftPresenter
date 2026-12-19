@@ -86,8 +86,9 @@ the changes add none.
   `crates/sp-app/src/main.rs`). Nothing is told before it is asked, and a wait of a second or
   less costs nothing more than the published crate's.
 - **`src/gles/device.rs`, a testing aid:** `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or
-  `<ms>:<times>`) has every compute pipeline made through OpenGL (or only the first that many)
-  take that many milliseconds longer, the adapter's one context held all the while, as a driver
+  `<ms>:<times>`, either with `@<thread>`) has every compute pipeline of the painters made
+  through OpenGL (or only the first that many; only those made on the thread named, with one;
+  never the crate's own, labelled `(wgpu internal)`) take that many milliseconds longer, the adapter's one context held all the while, as a driver
   slow to compile a shader does, and says each hold on the standard error. It is honoured only
   in a test copy of SoftPresenter (one with `SOFTPRESENTER_DATA` set), read once, and does
   nothing otherwise. SoftPresenter's end-to-end test

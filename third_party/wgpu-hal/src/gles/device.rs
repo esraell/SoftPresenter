@@ -609,20 +609,27 @@ impl super::Device {
     }
 }
 
-/// SoftPresenter: Testing aid: `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or `<ms>:<times>`), in a
-/// test copy of SoftPresenter (one whose `SOFTPRESENTER_DATA` is set), has every compute
-/// pipeline made through OpenGL (or only the first that many, whichever thread makes them) take
-/// that many milliseconds longer, the adapter's one context held all the while, as on a
-/// computer whose driver is slow to compile a shader (an Intel HD Graphics 5500 on Windows 10
-/// was): every other thread that wants the context waits meanwhile. Each hold is said on the
-/// standard error once it is over, with the thread and the pipeline's label. Read once.
+/// SoftPresenter: Testing aid: `SOFTPRESENTER_SLOW_GL_PIPELINES=<ms>` (or `<ms>:<times>`, and
+/// either with `@<thread>`), in a test copy of SoftPresenter (one whose `SOFTPRESENTER_DATA` is
+/// set), has every compute pipeline of the painters made through OpenGL (or only the first that
+/// many; only those made on the thread of that name, with one) take that many milliseconds
+/// longer, the adapter's one context held all the while, as on a computer whose driver is slow
+/// to compile a shader (an Intel HD Graphics 5500 on Windows 10 was): every other thread that
+/// wants the context waits meanwhile. The graphics library's own pipelines, made as the device
+/// is, are left alone. Each hold is said on the standard error once it is over, with the thread
+/// and the pipeline's label. Read once.
 #[cfg(native)]
 fn slow_pipeline_aid(label: Option<&str>) {
     use core::sync::atomic::AtomicUsize;
     use std::io::Write as _;
     use std::sync::OnceLock;
 
-    static ASKED: OnceLock<Option<(u64, usize)>> = OnceLock::new();
+    struct Asked {
+        ms: u64,
+        times: usize,
+        thread: Option<String>,
+    }
+    static ASKED: OnceLock<Option<Asked>> = OnceLock::new();
     static HELD: AtomicUsize = AtomicUsize::new(0);
     let asked = ASKED.get_or_init(|| {
         let test_copy = std::env::var_os("SOFTPRESENTER_DATA").is_some_and(|data| !data.is_empty());
@@ -630,31 +637,52 @@ fn slow_pipeline_aid(label: Option<&str>) {
             return None;
         }
         let value = std::env::var("SOFTPRESENTER_SLOW_GL_PIPELINES").ok()?;
+        let (value, thread) = match value.split_once('@') {
+            Some((value, thread)) => (value, Some(thread.trim().to_owned())),
+            None => (value.as_str(), None),
+        };
         let (ms, times) = value.trim().split_once(':').unwrap_or((value.trim(), ""));
         let times = if times.trim().is_empty() {
             usize::MAX
         } else {
             times.trim().parse().ok()?
         };
-        Some((ms.trim().parse().ok()?, times))
+        Some(Asked {
+            ms: ms.trim().parse().ok()?,
+            times,
+            thread,
+        })
     });
-    let Some((ms, times)) = *asked else {
+    let Some(asked) = asked else {
         return;
     };
-    let number = HELD.fetch_add(1, Ordering::Relaxed);
-    if number >= times {
+    if label.is_some_and(|label| label.starts_with("(wgpu internal)")) {
         return;
     }
-    std::thread::sleep(core::time::Duration::from_millis(ms));
-    let thread = std::thread::current();
+    let current = std::thread::current();
+    if let Some(thread) = &asked.thread {
+        if current.name() != Some(thread.as_str()) {
+            return;
+        }
+    }
+    let number = HELD.fetch_add(1, Ordering::Relaxed);
+    if number >= asked.times {
+        return;
+    }
+    std::thread::sleep(core::time::Duration::from_millis(asked.ms));
     let _ = writeln!(
         std::io::stderr(),
-        "SoftPresenter testing aid: the OpenGL context was held {ms} ms longer on the thread {:?} for the \
+        "SoftPresenter testing aid: the OpenGL context was held {} ms longer on the thread {:?} for the \
          compute pipeline {:?} ({} of {})",
-        thread.name().unwrap_or("unnamed"),
+        asked.ms,
+        current.name().unwrap_or("unnamed"),
         label.unwrap_or("unnamed"),
         number + 1,
-        if times == usize::MAX { "all".to_owned() } else { times.to_string() },
+        if asked.times == usize::MAX {
+            "all".to_owned()
+        } else {
+            asked.times.to_string()
+        },
     );
 }
 

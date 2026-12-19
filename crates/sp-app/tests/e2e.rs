@@ -1733,23 +1733,21 @@ fn long_context_waits(log: &str) -> Vec<&str> {
 /// shares between them, and while one compiled a shader the other waited more than a second for
 /// the context, was told that meant a deadlock, and the start crashed. Now on OpenGL the
 /// screens' painter is made first, alone, and the window's thread waits for it. Here the first
-/// three compute pipelines take 7 s each, the context held (testing aid:
-/// SOFTPRESENTER_SLOW_GL_PIPELINES): the graphics library's own two as the device is made, then
-/// the screens' painter's first, longer than the 6 s a thread waits for the context before it is
-/// taken for a deadlock. The start must only take longer, with no thread kept waiting.
+/// compute pipeline the screens' thread makes takes 7 s, the context held (testing aid:
+/// SOFTPRESENTER_SLOW_GL_PIPELINES), longer than the 6 s a thread waits for the context before
+/// it is taken for a deadlock. The start must only take longer, with no thread kept waiting.
 #[cfg(windows)]
 #[test]
 fn a_slow_opengl_driver_holds_up_the_start_without_ending_it() {
     let name = "a_slow_opengl_driver_holds_up_the_start_without_ending_it";
     let Some(run) = Run::new(name) else { return };
-    let Some(copy) = copy_through_opengl(&run, name, &[("SOFTPRESENTER_SLOW_GL_PIPELINES", "7000:3")]) else {
+    let Some(copy) = copy_through_opengl(&run, name, &[("SOFTPRESENTER_SLOW_GL_PIPELINES", "7000:1@output")]) else {
         return;
     };
     let quitted = copy.quit();
     let held = context_holds(&quitted.stderr, "7000");
-    assert_eq!(held.len(), 3, "the context was held three times: {held:#?}{}", run.context());
     let screens = held.iter().filter(|line| line.contains("thread \"output\"")).count();
-    assert_eq!(screens, 1, "one hold was the screens' painter's: {held:#?}");
+    assert_eq!((held.len(), screens), (1, 1), "the context was held once, by the screens: {held:#?}{}", run.context());
     // The window's thread waited for the screens' painter, not for the context.
     let handed = quitted.log.lines().find(|line| line.contains("the screens' painter was made first, alone"));
     let waited: f64 = handed
@@ -1764,10 +1762,10 @@ fn a_slow_opengl_driver_holds_up_the_start_without_ending_it() {
 }
 
 /// The same driver with the two painters made at the same moment, as before (testing aid:
-/// SOFTPRESENTER_PAINTERS_TOGETHER), the first six compute pipelines 1.5 s each (the graphics
-/// library's own two, then four of the painters', on both threads): each thread waits for the
-/// other's holds, longer than a second but under the 6 s a thread waits before it is taken for
-/// a deadlock, and each wait over a second is in the log with the thread's name.
+/// SOFTPRESENTER_PAINTERS_TOGETHER), the first six compute pipelines of the painters 1.5 s each,
+/// on both threads: each thread waits for the other's holds, longer than a second but under the
+/// 6 s a thread waits before it is taken for a deadlock, and each wait over a second is in the
+/// log with the thread's name.
 #[cfg(windows)]
 #[test]
 fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() {
