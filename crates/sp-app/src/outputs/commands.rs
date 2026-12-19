@@ -11,9 +11,9 @@
 //! ```
 //!
 //! The kind is always the word after `add`, and an id always names its kind (`config::kind_of_id`),
-//! so the policy that reads the same words decides by them. Here, behind it: an assistant only
-//! lists; a page never adds or touches a files output; a page's and an assistant's list never says
-//! where an output sends.
+//! so the policy that reads the same words decides by them. Here, behind it: an assistant, a
+//! device paired and a Stream Deck's key only list; a page (signed in with the password) never
+//! adds or touches a files output; only the computer's list says where an output sends.
 
 use serde_json::{Value, json};
 
@@ -38,6 +38,13 @@ pub(super) fn run(outputs: &mut Outputs, words: &[String], asked: Asked) -> Resu
     let rest = words.get(1..).unwrap_or_default();
     if asked == Asked::Assistant && !matches!(verb.as_str(), "" | "list") {
         return Err(NOT_FOR_ASSISTANTS.to_owned());
+    }
+    if asked == Asked::Device && !matches!(verb.as_str(), "" | "list") {
+        return Err(t(
+            "outputs.admin_only",
+            "Outputs are set up at the computer, or from a page signed in with the password.",
+        )
+        .to_owned());
     }
     match verb.as_str() {
         "" | "list" if rest.is_empty() => Ok(list(outputs, asked)),
@@ -512,8 +519,14 @@ mod tests {
         for line in ["add osc 192.168.1.30:9000", "pause osc-1", "remove webhook-1", "set osc-1 rate=5", "test osc-1"] {
             let reply = run_line(&mut outputs, line, Asked::Assistant);
             assert!(!reply.ok && reply.text == NOT_FOR_ASSISTANTS, "{line}");
+            // A device paired, or a Stream Deck's key, whatever role let it by: never the admin.
+            let reply = crate::i18n::with_language(crate::i18n::Language::English, || {
+                run_line(&mut outputs, line, Asked::Device)
+            });
+            assert!(!reply.ok && reply.text.contains("signed in with the password"), "{line}: {}", reply.text);
         }
-        for asked in [Asked::Page, Asked::Assistant] {
+        assert_eq!(outputs.take_test_due(), None, "no test held for a device");
+        for asked in [Asked::Page, Asked::Device, Asked::Assistant] {
             let listed = run_line(&mut outputs, "list", asked);
             assert!(listed.ok);
             let shown = format!("{} {}", listed.text, listed.data);

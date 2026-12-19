@@ -38,6 +38,7 @@
   "outputs.test_quit": "Der Test wurde abgebrochen: SoftPresenter wird beendet.",
   "outputs.test_running": "{id} wird schon getestet; die Antwort kommt, wenn dieser Test fertig ist.",
   "outputs.this_computer_page": "Über die Fernsteuerung kann eine Ausgabe nicht an diesen Computer selbst senden: Richte das am Computer ein.",
+  "outputs.admin_only": "Ausgaben werden am Computer eingerichtet oder über eine mit dem Passwort angemeldete Seite.",
   "outputs.too_many": "Es kann höchstens {most} Ausgaben geben.",
   "outputs.trouble": "Die Ausgabe {id} konnte nicht senden: {why}.",
   "outputs.trouble.folder": "in den Ordner konnte nicht geschrieben werden",

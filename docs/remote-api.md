@@ -366,8 +366,11 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   they need Control; a key's picture (`--picture`, a file on the computer) and which decks are
   used or left alone (`deck on`, `deck off`) are done at the computer, for every role.
 - **Outputs:** `outputs` and `output list` read them (each output's id, kind and state, never
-  where it sends). Adding, changing, pausing and removing one needs Control (OSC and webhooks),
-  or the computer (a files output, for every role).
+  where it sends). Adding, changing, testing, pausing and removing one (OSC and webhooks) needs a
+  page signed in with the password: Control alone isn't enough, so a program paired with editing
+  allowed, and a key of a Stream Deck at the computer in a Control layout, are refused ("A paired
+  device or a Stream Deck key can't use “output add”: outputs are set up at the computer, or
+  from a page signed in with the password."). A files output is the computer's, for every role.
 - **The window's own show-running switches**, open by name though they are remembered:
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
@@ -782,9 +785,9 @@ Refused before they reach the app, with words saying so (read as the app would r
   files output (its id starts `files-`), which name a folder on the computer. A page signed in
   with the password sets up OSC and webhooks (`output add osc|webhook …`), though not to an
   address written as this computer (`localhost`, a loopback address), which is set up at the
-  computer; a device paired to run
-  the show, a room phone and an AI assistant only list them (`outputs`, `output list`), and their
-  list never says where an output sends;
+  computer; every device paired (whatever its role) and a Stream
+  Deck's key, a room phone and an AI assistant only list them (`outputs`, `output list`), and
+  their list never says where an output sends;
 - **AirPlay**: `mirror …`, and the answer to "may this device show its screen?"
   (`notices answer N mirror:allow|mirror:deny`): a device is let onto the screens at the computer;
 - **the app's language**: `settings set language=…`;

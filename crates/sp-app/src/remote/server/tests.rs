@@ -978,8 +978,14 @@ fn a_disconnected_page_stops_counting_before_its_socket_closes() {
     let test = start_test("disconnect");
     let token = test.token();
     let device = test.shared.store.lock().unwrap().device_of(&token).expect("remembered").id.clone();
-    let caller =
-        Caller { client: 1, device, name: "Page".to_owned(), ip: IpAddr::from([127, 0, 0, 1]), role: Role::Control };
+    let caller = Caller {
+        client: 1,
+        device,
+        name: "Page".to_owned(),
+        ip: IpAddr::from([127, 0, 0, 1]),
+        role: Role::Control,
+        via: policy::Via::Password,
+    };
     let kick = Arc::new(Kick::default());
     // Hold the registration here so the socket's asynchronous cleanup cannot win the race.
     let registered = register(&test.shared, &caller, kick.clone()).expect("registered");
@@ -1171,6 +1177,7 @@ fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothin
         name: "x".to_owned(),
         ip: IpAddr::from([127, 0, 0, 1]),
         role: Role::Control,
+        via: policy::Via::Paired,
     };
     assert!(register(&test.shared, &caller, Arc::new(Kick::default())).is_none());
     assert_eq!(test.shared.page_count(), 0, "and not left listed");
@@ -1416,6 +1423,44 @@ impl Test {
     fn paired(&self) -> Vec<auth::Device> {
         self.shared.store.lock().unwrap().saved.paired.clone()
     }
+}
+
+/// The admin's commands (setting up an OSC output or a webhook) get past the server only from a
+/// page signed in with the password: a program paired with editing allowed (Control too) is
+/// refused them in words, whether its token comes in a cookie or as a bearer token; each may
+/// list the outputs.
+#[test]
+fn only_a_page_signed_in_with_the_password_sets_up_an_output() {
+    let test = start_test("admin-outputs");
+    let page = test.token();
+    let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
+    let program = test.paired_token(&code, "Companion on studio-pc");
+    {
+        let store = test.shared.store.lock().unwrap();
+        let (page, program) = (store.device_of(&page).expect("page"), store.device_of(&program).expect("program"));
+        assert_eq!((page.role, store.via(&page.id)), (Role::Control, policy::Via::Password));
+        assert_eq!((program.role, store.via(&program.id)), (Role::Control, policy::Via::Paired));
+    }
+    test.runtime.block_on(async {
+        let add = ["output", "add", "osc", "192.168.1.20:8000"];
+        let mut signed_in = test.socket(&page, Some(&test.origin())).await.expect("connected");
+        assert_eq!(test.command(&mut signed_in, 1, &add).await["ok"], true);
+        let by_cookie = test.socket(&program, Some(&test.origin())).await.expect("connected");
+        let by_bearer = test.bearer_socket(&format!("Bearer {program}")).await.expect("connected");
+        for (n, mut socket) in [by_cookie, by_bearer].into_iter().enumerate() {
+            let id = 10 * (n as u64 + 1);
+            let refused = test.command(&mut socket, id, &add).await;
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(
+                refused["text"].as_str().is_some_and(|text| text.contains("signed in with the password")),
+                "{refused}"
+            );
+            assert_eq!(test.command(&mut socket, id + 1, &["output", "list"]).await["ok"], true);
+        }
+    });
+    let added =
+        test.fake.commands.lock().unwrap().iter().filter(|args| args.get(1).is_some_and(|w| w == "add")).count();
+    assert_eq!(added, 1, "only the signed-in page's add reached the app");
 }
 
 #[test]
@@ -2938,8 +2983,14 @@ fn a_stream_whose_reader_takes_nothing_is_let_go_and_gives_its_place_back() {
     let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
     test.paired_token(&code, "Overlay");
     let device = test.shared.store.lock().unwrap().saved.read[0].clone();
-    let caller =
-        Caller { client: 9, device: device.id, name: device.name, ip: IpAddr::from([127, 0, 0, 1]), role: Role::Read };
+    let caller = Caller {
+        client: 9,
+        device: device.id,
+        name: device.name,
+        ip: IpAddr::from([127, 0, 0, 1]),
+        role: Role::Read,
+        via: policy::Via::Paired,
+    };
     let engine = test.shared.engine.clone();
     test.runtime.block_on(async {
         let kick = Arc::new(Kick::default());

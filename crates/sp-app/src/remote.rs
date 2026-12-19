@@ -1956,7 +1956,7 @@ impl crate::App {
                 let main_drives = caller.role == Role::Room
                     && crate::room::follow::opens_the_gate(&args)
                     && self.room_main_in_control();
-                match policy::refusal(caller.role, &args)
+                match policy::refusal_by(caller.role, caller.via, &args)
                     .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
                     .or_else(|| main_drives.then(|| crate::room::follow::main_in_control().to_owned()))
                 {
@@ -1993,7 +1993,7 @@ impl crate::App {
                             }
                             // A window-only command has had its --yes removed. Check the final
                             // shape, including the rule that reload must name one song.
-                            if let Some(refused) = policy::refusal(caller.role, &args) {
+                            if let Some(refused) = policy::refusal_by(caller.role, caller.via, &args) {
                                 let _ = reply.send(Reply::failed(refused));
                                 return;
                             }
@@ -2002,11 +2002,15 @@ impl crate::App {
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
+                        // The admin's commands are a password sign-in's alone, here too
+                        // (`outputs::Asked`).
+                        self.remote_admin = caller.via == policy::Via::Password;
                         self.acting_device = Some(caller.device.clone());
                         self.run_control(el, &args, Some(&from), crate::By::Page(caller.name), true, move |answer| {
                             let _ = reply.send(reply_for_page(answer));
                         });
                         self.remote_call = false;
+                        self.remote_admin = false;
                     }
                 }
             }

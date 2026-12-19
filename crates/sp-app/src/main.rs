@@ -3943,6 +3943,9 @@ struct App {
     /// True while a command from a remote page is carried out: the handlers that would open a
     /// file or folder on the computer refuse then (`only_at_the_computer`), whatever the policy let by.
     remote_call: bool,
+    /// While a remote page's command is carried out: the page signed in with the password (the
+    /// admin), not a device paired (`policy::Via`).
+    remote_admin: bool,
     /// The same while an AI assistant's command (`sp mcp`) is carried out (`mcp::policy`).
     mcp_call: bool,
     /// The jobs an AI assistant started (a Bible download), so the log says how each ended.
@@ -19282,6 +19285,7 @@ fn main() -> ExitCode {
         streamdeck: streamdeck::StreamDecks::default(),
         remote_pages_seen: 0,
         remote_call: false,
+        remote_admin: false,
         mcp_call: false,
         mcp_jobs: mcp::Jobs::default(),
         _control: control,

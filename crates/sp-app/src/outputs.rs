@@ -15,10 +15,11 @@
 //!
 //! **Who sets them up** (`commands.rs`, the remote page's `policy` and the assistant's
 //! `mcp::policy`): a files output names a folder on this computer, so it is set up at the computer
-//! only; OSC and webhooks at the computer or from a page signed in with the password (the Control
-//! role); never from a device paired only to run the show, a room phone or an AI assistant, which
-//! may list them. Pages and assistants are shown each output's id, kind and state, never where it
-//! sends.
+//! only; OSC and webhooks at the computer or from a page signed in with the password (the admin:
+//! `policy::admin_refusal`); never from a device paired, whatever its role (a program paired with
+//! editing allowed is Control too), a Stream Deck's key, a room phone or an AI assistant, which
+//! may list them. Pages, devices and assistants are shown each output's id, kind and state, never
+//! where it sends.
 
 mod commands;
 pub(crate) mod config;
@@ -142,12 +143,14 @@ fn feed_from(mut listener: crate::showstate::Listener, feed: &dyn Feed, stop: &A
     }
 }
 
-/// Who asked for a command: the person at the computer (or a script), a remote page or a Stream
-/// Deck key in a role the policy let it by in, or an AI assistant.
+/// Who asked for a command: the person at the computer (or a script), a page signed in with the
+/// password (the admin), a device paired or a Stream Deck's key (which only list, whatever role
+/// the policy let them by in), or an AI assistant (which only lists too).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
     Computer,
     Page,
+    Device,
     Assistant,
 }
 
@@ -541,8 +544,10 @@ impl crate::App {
         }
         let asked = if self.mcp_call {
             Asked::Assistant
-        } else if self.remote_call {
+        } else if self.remote_call && self.remote_admin {
             Asked::Page
+        } else if self.remote_call {
+            Asked::Device
         } else {
             Asked::Computer
         };
