@@ -195,6 +195,35 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line(
+                "video VERB … --layer media|announcements",
+                &[
+                    "video.status",
+                    "video.play",
+                    "video.pause",
+                    "video.restart",
+                    "video.seek",
+                    "video.loop",
+                    "video.mute",
+                    "video.end",
+                    "video.starts-at",
+                    "video.ends-at",
+                ],
+                &[
+                    "the Announcements layer's video, or the",
+                    "media layer's (as without it), for each VERB above: status,",
+                    "play, pause, restart, seek, loop, mute, end, starts-at, ends-at",
+                ],
+            )
+            .at(46),
+            line(
+                "video level [0-100]",
+                &["video.level", "video.level-set"],
+                &[
+                    "every video's level, on either layer: read, or set (as VOLUME",
+                    "under the preview and Settings › Sound set it)",
+                ],
+            ),
+            line(
                 "media next|previous",
                 &["media.next", "media.previous"],
                 &["the next or previous picture or video behind the words"],
@@ -1597,7 +1626,7 @@ mod tests {
         // 213 command lines at dev.39, 46 the studio work added, 11 for the switcher's actions and
         // `mixer link`, and the window's show moves made commands since, less the one that gives
         // the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 272, "the help's command lines");
+        assert_eq!(commands, 274, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

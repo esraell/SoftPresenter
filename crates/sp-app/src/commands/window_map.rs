@@ -352,8 +352,8 @@ routes! {
 }
 
 routes! {
-    /// The video controls. The same requests drive the Announcements layer's video, which no
-    /// command reaches (M29); these are the media layer's.
+    /// The video controls. The same requests drive the Announcements layer's video, which the
+    /// same commands reach with `--layer announcements` (`RowVideo`); the level is every video's.
     of_video, video_arm, VIDEO_ARMS: VideoRequest {
         // part: `video play` and `video pause` say which; the key toggles.
         VideoRequest::TogglePause => Media, Command("video.pause");
@@ -365,8 +365,7 @@ routes! {
         VideoRequest::MarkEnd => Media, Command("video.ends-at");
         // part: `reset` takes one point at a time (`video ends-at reset` too).
         VideoRequest::ResetPoints => Media, Command("video.starts-at");
-        VideoRequest::Volume(_) => Media,
-            Missing("`video volume 0-100`: every video's level; `video status` reads it (M27, S13)");
+        VideoRequest::Volume(_) => Media, Command("video.level-set");
         VideoRequest::Muted(_) => Media, Command("video.mute");
         VideoRequest::Seek(_) => Media, Command("video.seek");
         // part: one jump, where the window follows the drag.

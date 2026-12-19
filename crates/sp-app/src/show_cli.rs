@@ -8,6 +8,7 @@ use sp_engine::{Command, SlideRef};
 use crate::control::{Reply, find};
 use crate::home::VideoRequest;
 use crate::key_table::KeyAction;
+use crate::studio::RowVideo;
 
 /// Whether a name typed on the command line means this name: the same letters whatever their
 /// case, in every alphabet (`припев` is `Припев`), ignoring spaces round either.
@@ -20,6 +21,40 @@ fn on_off(word: Option<&String>) -> Result<bool, String> {
         Some("on" | "yes") => Ok(true),
         Some("off" | "no") => Ok(false),
         _ => Err("Say on or off.".to_owned()),
+    }
+}
+
+/// A `video` command's words without `--layer media|announcements`, which comes after what the
+/// video is to do, and the layer it names (`None` when it names none: the media layer's video).
+fn video_layer(args: &[String]) -> Result<(Vec<String>, Option<RowVideo>), String> {
+    let Some(at) = args.iter().position(|word| word.eq_ignore_ascii_case("--layer")) else {
+        return Ok((args.to_vec(), None));
+    };
+    let layer = match args.get(at + 1).map(|word| word.to_lowercase()).as_deref() {
+        Some("media") => RowVideo::Media,
+        Some("announcements" | "announcement") => RowVideo::Announcement,
+        _ => return Err("Which layer's video: --layer media or --layer announcements?".to_owned()),
+    };
+    if at < 2 {
+        return Err("--layer comes after what the video is to do: video play --layer announcements".to_owned());
+    }
+    let mut rest = args.to_vec();
+    rest.drain(at..at + 2);
+    if rest.iter().any(|word| word.eq_ignore_ascii_case("--layer")) {
+        return Err("Name one layer.".to_owned());
+    }
+    Ok((rest, Some(layer)))
+}
+
+/// What `sp` says a video on the Announcements layer will do at its end, once an end action has
+/// been chosen: kept with the item, and there NEXT stops, as STOP does (`RowVideo::then`), so the
+/// show behind the layer isn't moved by it.
+fn announcement_end_said(end: sp_model::VideoEnd) -> String {
+    let kept = format!("At the end: {}, kept with the item.", end.code());
+    if RowVideo::Announcement.then(end) == end {
+        kept
+    } else {
+        format!("{kept} On the Announcements layer it stops, as stop does.")
     }
 }
 
@@ -228,20 +263,38 @@ impl crate::App {
     /// Query or control the video behind the words.
     pub(crate) fn ctl_video(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "video status | play | pause | restart | seek SECONDS | loop on|off | mute on|off \
-            | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset";
-        if args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("mute"))
+            | end stop|clear|loop|next | starts-at|ends-at here|SECONDS|reset   [--layer media|announcements] \
+            | video level [0-100]";
+        // Which layer's video, as the preview block's row has the keys of either: the media
+        // layer's unless `--layer announcements` says otherwise. The level is every video's.
+        let (args, layer) = video_layer(args)?;
+        let args = &args[..];
+        if args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("level")) {
+            if layer.is_some() {
+                return Err(
+                    "The level is every video's, on either layer: video level [0-100], without --layer.".to_owned()
+                );
+            }
+            return self.ctl_video_level(args);
+        }
+        let layer = layer.unwrap_or(RowVideo::Media);
+        if layer == RowVideo::Media
+            && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("mute"))
             && let Some(id) = self.live_ndi_item().map(|item| item.id)
         {
             let muted = on_off(args.get(2))?;
             self.mute_ndi_media(id, muted);
             return Ok(Reply::done(format!("The NDI item's sound is {}.", if muted { "off" } else { "on" })));
         }
-        let live = self.running.as_ref().and_then(|r| r.home_state.video_live.as_ref());
-        let playing = self.video.as_ref().map(|(_, player)| player.playing());
-        let Some(playing) = playing else { return Err("No video is playing behind the words.".to_owned()) };
+        let none = match layer {
+            RowVideo::Media => "No video is playing behind the words.",
+            RowVideo::Announcement => "No video is playing on the Announcements layer.",
+        };
+        let (live, player) = self.layer_video(layer);
+        let Some(playing) = player.map(sp_video::Player::playing) else { return Err(none.to_owned()) };
         let (request, said) = match args.get(1).map(|w| w.to_lowercase()).as_deref() {
             Some("status") => {
-                let live = live.ok_or("No video is playing behind the words.")?;
+                let live = live.ok_or(none)?;
                 let level = self.running.as_ref().map_or(100, |r| r.home_state.video_level);
                 let mut data = live.points_json(level);
                 data["position"] = serde_json::json!(live.position);
@@ -263,10 +316,10 @@ impl crate::App {
                 (VideoRequest::EndAction(end), String::new())
             }
             Some(point @ ("starts-at" | "ends-at")) => {
-                let live = live.ok_or("No video is playing behind the words.")?;
+                let live = live.ok_or(none)?;
                 let at = match args.get(2).map(String::as_str) {
                     Some("reset") => None,
-                    Some("here") => self.video.as_ref().map(|(_, player)| player.position()),
+                    Some("here") => player.map(sp_video::Player::position),
                     Some(seconds) => {
                         Some(seconds.parse::<f64>().ok().filter(|seconds| seconds.is_finite()).ok_or(usage)?)
                     }
@@ -300,7 +353,7 @@ impl crate::App {
             Some("restart") => (VideoRequest::Restart, "The video starts again.".to_owned()),
             Some("seek") => {
                 let to: f64 = args.get(2).and_then(|w| w.parse().ok()).filter(|s: &f64| *s >= 0.0).ok_or(usage)?;
-                let length = self.video.as_ref().and_then(|(_, player)| player.duration());
+                let length = player.and_then(sp_video::Player::duration);
                 match length {
                     None => {
                         return Err(
@@ -311,11 +364,7 @@ impl crate::App {
                     Some(length) if to > length => return Err(format!("The video is {length:.0} seconds long.")),
                     Some(_) => {}
                 }
-                let to = self
-                    .running
-                    .as_ref()
-                    .and_then(|r| r.home_state.video_live.as_ref())
-                    .map_or(to, |live| live.clamp(to));
+                let to = live.map_or(to, |live| live.clamp(to));
                 let shown = format!("{to:.1}");
                 let shown = shown.trim_end_matches(".0");
                 (VideoRequest::Seek(to), format!("The video is at {shown} seconds."))
@@ -330,11 +379,61 @@ impl crate::App {
             }
             _ => return Err(usage.to_owned()),
         };
-        self.with_state(|state| state.video_request = Some(request));
-        self.handle_video();
+        // Asked as the row's keys ask it, and carried out at once.
+        self.with_state(|state| layer.ask(state, request));
+        match layer {
+            RowVideo::Media => self.handle_video(),
+            RowVideo::Announcement => self.handle_announcement_video(),
+        }
         // An end action (`end`, `loop`) is kept with the item: the reply says what will happen.
-        let said = if let VideoRequest::EndAction(end) = request { self.video_end_said(end) } else { said };
+        let said = match (request, layer) {
+            (VideoRequest::EndAction(end), RowVideo::Media) => self.video_end_said(end),
+            (VideoRequest::EndAction(end), RowVideo::Announcement) => announcement_end_said(end),
+            _ => said,
+        };
         Ok(Reply::done(said))
+    }
+
+    /// The video a layer shows, as its handler finds it: what the window keeps of it, and its
+    /// player. On the Announcements layer, the video of the item announced now
+    /// (`handle_announcement_video`).
+    fn layer_video(&self, layer: RowVideo) -> (Option<&crate::home::VideoLive>, Option<&sp_video::Player>) {
+        let state = self.running.as_ref().map(|r| &r.home_state);
+        match layer {
+            RowVideo::Media => {
+                (state.and_then(|s| s.video_live.as_ref()), self.video.as_ref().map(|(_, player)| player))
+            }
+            RowVideo::Announcement => {
+                let on = self.announcing.as_ref();
+                let item = on.and_then(|on| on.item);
+                let live = state
+                    .and_then(|s| s.announcement_media.as_ref())
+                    .filter(|shown| Some(shown.item) == item)
+                    .and_then(|shown| shown.video.as_ref());
+                (live, on.and_then(|on| on.video.as_ref()))
+            }
+        }
+    }
+
+    /// `video level [0-100]`: every video's level, on either layer, as VOLUME under the preview
+    /// and Settings › Sound set it: read, or set (`HomeState::set_video_level`) and given to every
+    /// video playing at once (a muted one stays silent), kept with the settings.
+    fn ctl_video_level(&mut self, args: &[String]) -> Result<Reply, String> {
+        let usage = "video level [0-100]";
+        match args {
+            [_, _] => {
+                let level = self.video_level();
+                Ok(Reply::with(format!("Every video's level: {level}."), serde_json::json!({ "level": level })))
+            }
+            [_, _, typed] => {
+                let level =
+                    typed.trim_end_matches('%').parse::<u8>().ok().filter(|level| *level <= 100).ok_or(usage)?;
+                self.with_state(|state| state.set_video_level(level));
+                self.handle_video_level();
+                Ok(Reply::with(format!("Every video's level is {level}."), serde_json::json!({ "level": level })))
+            }
+            _ => Err(usage.to_owned()),
+        }
     }
 
     /// `words hide|show`: the window's Hide the Words and Show Again, carried out as their keys
@@ -886,7 +985,7 @@ impl crate::App {
 
 #[cfg(test)]
 mod tests {
-    use super::same_name;
+    use super::{RowVideo, announcement_end_said, same_name, video_layer};
 
     #[test]
     fn names_match_in_any_case_in_any_alphabet() {
@@ -896,5 +995,44 @@ mod tests {
         assert!(same_name("Strophe Ä", "strophe ä"));
         assert!(!same_name("Припев", "Куплет"));
         assert!(!same_name("Припев 1", "Припев"));
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// `--layer` names the layer after what the video is to do, and comes out of the words the
+    /// rest is read from; none is the media layer's.
+    #[test]
+    fn a_video_commands_layer_comes_after_what_it_does() {
+        assert_eq!(video_layer(&words("video play")), Ok((words("video play"), None)));
+        assert_eq!(
+            video_layer(&words("video pause --layer announcements")),
+            Ok((words("video pause"), Some(RowVideo::Announcement)))
+        );
+        assert_eq!(
+            video_layer(&words("video seek 30 --LAYER Media")),
+            Ok((words("video seek 30"), Some(RowVideo::Media)))
+        );
+        assert_eq!(
+            video_layer(&words("video seek --layer announcement 30")),
+            Ok((words("video seek 30"), Some(RowVideo::Announcement)))
+        );
+        for line in [
+            "video --layer announcements play",
+            "video play --layer",
+            "video play --layer stage",
+            "video play --layer media --layer announcements",
+        ] {
+            assert!(video_layer(&words(line)).is_err(), "{line}");
+        }
+    }
+
+    /// On the Announcements layer NEXT stops, as STOP does, and the reply says so.
+    #[test]
+    fn an_announcement_videos_end_is_said_as_it_will_be() {
+        use sp_model::VideoEnd;
+        assert_eq!(announcement_end_said(VideoEnd::Loop), "At the end: loop, kept with the item.");
+        assert!(announcement_end_said(VideoEnd::Next).ends_with("it stops, as stop does."));
     }
 }

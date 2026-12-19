@@ -343,10 +343,13 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   whatever they are), `announce`, the media and audio players and the video's controls, `group`,
   `hotkey`, the test patterns, a theme version used or put off).
 - **The video's controls, but not what is kept with its item:** `video play`, `pause`,
-  `restart`, `seek` and `mute` (a video's sound is its own while it plays and is never saved).
+  `restart`, `seek` and `mute` (a video's sound is its own while it plays and is never saved),
+  each also with `--layer announcements` for the Announcements layer's video, and every video's
+  level (`video level`, `video level N`, a show-running switch as the audio's volume is).
   `video loop on|off` is refused, as `video end` and `media set … loop=` are: it sets the end kept
   with the media item. With an NDI item on screen, `video mute on|off` is refused too, its sound
-  being kept with the item; this one is told apart by what is on screen, so the app refuses it
+  being kept with the item (not with `--layer announcements`, whose video is never the NDI item);
+  this one is told apart by what is on screen, so the app refuses it
   (`policy::refusal_on_screen`), not the server.
 - **The sound desk's mutes:** `mixer mute N…`, `mixer unmute N…`, and `mixer` or `mixer status`
   ([the `mixer` part](#the-state-part-by-part) says how they stand). A channel is its number on
@@ -501,6 +504,10 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     to a device paired to run the show and to a sign-in with the password. `values`, `sources`
     and `source list` stay open;
   - **a Stream Deck plugged into the box:** every `deck` command, which the admin sets up;
+  - **the window's own show moves:** `words hide|show`, `pick` (reading it too), `show-picked`,
+    `video level` and any `video … --layer`. They became commands after room phones were given
+    what they have, and room phones are kept narrow; `video play`, `pause`, `restart`, `seek` and
+    `mute` on the media layer stay open;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the

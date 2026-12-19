@@ -7086,15 +7086,16 @@ fn video_fold_room(state: &HomeState) -> f32 {
     }
 }
 
-/// Which layer's video the preview block's row has the keys of.
+/// Which layer's video the preview block's row has the keys of (and `sp video … --layer`
+/// names).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowVideo {
+pub(crate) enum RowVideo {
     Media,
     Announcement,
 }
 
 impl RowVideo {
-    fn ask(self, state: &mut HomeState, request: crate::home::VideoRequest) {
+    pub(crate) fn ask(self, state: &mut HomeState, request: crate::home::VideoRequest) {
         match (self, request) {
             // One level for all video, whichever layer's video it was moved on.
             (_, crate::home::VideoRequest::Volume(level)) => state.set_video_level(level),
@@ -7105,7 +7106,7 @@ impl RowVideo {
 
     /// What a video on this layer does at its end, set to `chosen`: on the Announcements layer
     /// NEXT stops, as STOP does, so the show behind the layer isn't moved by it.
-    fn then(self, chosen: sp_model::VideoEnd) -> sp_model::VideoEnd {
+    pub(crate) fn then(self, chosen: sp_model::VideoEnd) -> sp_model::VideoEnd {
         match (self, chosen) {
             (Self::Announcement, sp_model::VideoEnd::Next) => sp_model::VideoEnd::Stop,
             _ => chosen,

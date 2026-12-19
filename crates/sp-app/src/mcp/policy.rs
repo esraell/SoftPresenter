@@ -156,6 +156,8 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         ("words", 2) if matches!(word(1), "hide" | "show") => Some(Kind::Live),
         ("pick", 2) if number(1) || matches!(word(1), "next" | "previous") => Some(Kind::Live),
         ("show-picked", 1) => Some(Kind::Live),
+        // The video playing, on either layer, and every video's level (`video_shape`).
+        ("video", _) => video_shape(args),
         ("go", 2) if name(1) => Some(Kind::Live),
         ("go", 3) if name(1) && number(2) => Some(Kind::Live),
         ("playlist", 5) if word(1) == "go" && name(2) && word(3) == "in" && name(4) => Some(Kind::Live),
@@ -174,6 +176,35 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         _ => None,
     };
     shape.ok_or_else(|| refusal(args))
+}
+
+/// A `video` command an assistant may send, by its exact shape, and what it is: what the video
+/// is doing read, played, paused, started again, moved to a time or muted, as the preview
+/// block's row does, on the media layer or with `--layer media|announcements` at the end; or
+/// every video's level read, or set from 0 to 100. Nothing kept with a video's item (its end, its
+/// loop, its start and end points) is an assistant's.
+fn video_shape(args: &[String]) -> Option<Kind> {
+    let (words, layer) = match args {
+        [rest @ .., flag, layer] if flag == "--layer" => (rest, Some(layer.as_str())),
+        all => (all, None),
+    };
+    if layer.is_some_and(|layer| !matches!(layer, "media" | "announcements")) {
+        return None;
+    }
+    let word = |at: usize| words.get(at).map(String::as_str).unwrap_or_default();
+    let seconds =
+        |w: &str| !w.is_empty() && w.parse::<f64>().is_ok_and(|seconds| seconds.is_finite() && seconds >= 0.0);
+    let level =
+        |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()) && w.parse::<u8>().is_ok_and(|l| l <= 100);
+    match (word(1), words.len(), layer) {
+        ("status", 2, _) => Some(Kind::Reads),
+        ("play" | "pause" | "restart", 2, _) => Some(Kind::Live),
+        ("seek", 3, _) if seconds(word(2)) => Some(Kind::Live),
+        ("mute", 3, _) if matches!(word(2), "on" | "off") => Some(Kind::Live),
+        ("level", 2, None) => Some(Kind::Reads),
+        ("level", 3, None) if level(word(2)) => Some(Kind::Live),
+        _ => None,
+    }
 }
 
 /// The only settings an assistant can propose. The app also checks the current output.
@@ -555,6 +586,15 @@ mod tests {
             (&["pick", "next"], Kind::Live),
             (&["pick", "previous"], Kind::Live),
             (&["show-picked"], Kind::Live),
+            (&["video", "status"], Kind::Reads),
+            (&["video", "status", "--layer", "announcements"], Kind::Reads),
+            (&["video", "play"], Kind::Live),
+            (&["video", "pause", "--layer", "announcements"], Kind::Live),
+            (&["video", "restart", "--layer", "media"], Kind::Live),
+            (&["video", "seek", "12.5", "--layer", "announcements"], Kind::Live),
+            (&["video", "mute", "on"], Kind::Live),
+            (&["video", "level"], Kind::Reads),
+            (&["video", "level", "80"], Kind::Live),
         ];
         for (shape, kind) in cases {
             assert_eq!(kind_of(&words(shape)), Ok(*kind), "{shape:?}");
@@ -665,6 +705,21 @@ mod tests {
             &["pick", "3", "4"],
             &["pick", "-3"],
             &["show-picked", "now"],
+            // What is kept with a video's item, a layer that isn't one, a level out of range, and
+            // a layer named where the level is every video's.
+            &["video", "loop", "on"],
+            &["video", "end", "next"],
+            &["video", "starts-at", "here"],
+            &["video", "play", "--layer"],
+            &["video", "play", "--layer", "stage"],
+            &["video", "--layer", "announcements", "play"],
+            &["video", "seek", "-4"],
+            &["video", "seek", "NaN"],
+            &["video", "seek", "inf"],
+            &["video", "mute", "yes"],
+            &["video", "level", "101"],
+            &["video", "level", "+5"],
+            &["video", "level", "80", "--layer", "announcements"],
         ] {
             assert!(kind_of(&words(shape)).is_err(), "{shape:?} should be refused");
         }
@@ -772,6 +827,7 @@ mod tests {
             "words",
             "pick",
             "show-picked",
+            "video",
         ];
         for word in known {
             if listed.contains(&word.as_str()) {

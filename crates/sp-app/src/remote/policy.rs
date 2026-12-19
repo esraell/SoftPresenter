@@ -375,8 +375,9 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("continuous", &["on", "off"]),
     // `video loop` sets the end kept with the item, as `video end` and `media set … loop=` do;
     // a video's sound is its own while it plays and kept nowhere (an NDI item's is kept with the
-    // item: `refusal_on_screen`).
-    ("video", &["play", "pause", "restart", "seek", "mute"]),
+    // item: `refusal_on_screen`). Every video's level is a show-running switch, as the audio's
+    // volume is, though remembered.
+    ("video", &["play", "pause", "restart", "seek", "mute", "level"]),
     ("test", &["bars", "colorbars", "colourbars", "grid", "white", "off"]),
     ("bibles", &[""]),
     ("settings", &[""]),
@@ -427,7 +428,11 @@ pub fn refusal(role: Role, args: &[String]) -> Option<String> {
 /// show it so), so a device paired to run the show may not send it then. `None` when it may.
 pub fn refusal_on_screen(role: Role, args: &[String], ndi_on_screen: bool) -> Option<String> {
     let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
-    let mutes = word(0) == "video" && word(1) == "mute";
+    // The Announcements layer's video (`--layer announcements`) is never the NDI item.
+    let announcements = args
+        .windows(2)
+        .any(|pair| pair[0].eq_ignore_ascii_case("--layer") && pair[1].to_lowercase().starts_with("announcement"));
+    let mutes = word(0) == "video" && word(1) == "mute" && !announcements;
     (role == Role::Buttons && ndi_on_screen && mutes).then(|| buttons_refused(&args[..2].join(" ")))
 }
 
@@ -477,6 +482,8 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // The room's code is on its screen for anyone to scan, and room phones are kept narrow,
         // so they get none of these.
         ("words" | "pick" | "show-picked", _) => Some(1),
+        ("video", "level") => Some(2),
+        ("video", _) => args.iter().position(|w| w.eq_ignore_ascii_case("--layer")).map(|at| at + 1),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
@@ -1312,16 +1319,33 @@ mod tests {
             "pick next",
             "pick previous",
             "show-picked",
+            "video level",
+            "video level 80",
+            "video play --layer announcements",
+            "video pause --layer announcements",
+            "video restart --layer media",
+            "video seek 30 --layer announcements",
+            "video mute on --layer announcements",
         ];
         for line in moves {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
             assert_eq!(refusal(Role::Buttons, &words(line)), None, "{line} for a paired device");
             assert!(refusal(Role::Room, &words(line)).is_some(), "{line} is open to a room phone");
         }
-        for line in ["words frobnicate", "words", "pick slide", "show-picked now"] {
+        // What a room phone has of the video stays as it was; a video's end, kept with its item,
+        // stays the admin's on either layer.
+        for line in ["video play", "video pause", "video seek 30", "video mute on"] {
+            assert_eq!(refusal(Role::Room, &words(line)), None, "{line}");
+        }
+        for line in
+            ["words frobnicate", "words", "pick slide", "show-picked now", "video loop on --layer announcements"]
+        {
             assert!(refusal(Role::Buttons, &words(line)).is_some(), "{line} for a paired device");
         }
         assert!(refusal(Role::Control, &words("words frobnicate")).is_some());
+        // An NDI item's sound is kept with it, but the Announcements layer's video is never it.
+        assert!(refusal_on_screen(Role::Buttons, &words("video mute on"), true).is_some());
+        assert_eq!(refusal_on_screen(Role::Buttons, &words("video mute on --layer announcements"), true), None);
     }
 
     /// The sound desk and the video switcher: a paired device (a Stream Deck or Companion, in
@@ -2175,7 +2199,8 @@ mod tests {
         ("group", &[]),
         ("hotkey", &[]),
         ("continuous", &[]),
-        ("video", &[]),
+        // Every video's level, and (by `--layer`, in its own test) the Announcements layer's video.
+        ("video", &["level"]),
         ("test", &[]),
         ("bibles", &[]),
         ("screen", &["*"]),

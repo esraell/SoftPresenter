@@ -75,6 +75,9 @@ fn nothing() -> Value {
     json!({"type": "object", "properties": {}, "additionalProperties": false})
 }
 
+/// What `control_video` may ask of a video.
+const VIDEO_ACTIONS: &[&str] = &["play", "pause", "restart", "seek", "mute", "unmute"];
+
 const SONG: &str = "The song (or any other presentation in the library: slides made from pictures or a file): its id (from search_songs or read_playlist; best), or its title (in full or in part; a name that fits several songs is refused, never guessed).";
 
 pub const TOOLS: &[Tool] = &[
@@ -498,6 +501,38 @@ pub const TOOLS: &[Tool] = &[
         screens: true,
         idempotent: false,
         schema: nothing,
+    },
+    Tool {
+        name: "control_video",
+        title: "Play, pause or mute the video",
+        description: "Plays, pauses, restarts, moves to a time in, mutes or unmutes the video playing behind the words (the media layer), or the Announcements layer's video, as the keys under SoftPresenter's preview do. Nothing kept with the video changes. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: false,
+        schema: || {
+            object(
+                json!({
+                    "action": {"type": "string", "enum": VIDEO_ACTIONS, "description": "What the video is to do."},
+                    "seconds": {"type": "number", "minimum": 0, "description": "For seek: the time to go to, in seconds from the video's start."},
+                    "layer": {"type": "string", "enum": ["media", "announcements"], "description": "Whose video: media (behind the words; unless told) or announcements."}
+                }),
+                &["action"],
+            )
+        },
+    },
+    Tool {
+        name: "set_video_level",
+        title: "Set every video's level",
+        description: "Sets how loud every video plays, on either layer, from 0 to 100, as VOLUME under SoftPresenter's preview does (a muted video stays silent); get_status gives it in video. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: true,
+        schema: || {
+            object(
+                json!({"level": {"type": "integer", "minimum": 0, "maximum": 100, "description": "The level, from 0 (silent) to 100."}}),
+                &["level"],
+            )
+        },
     },
     Tool {
         name: "set_live_value",
@@ -1615,6 +1650,78 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
             };
             Ok(Plan { question, binding: format!("enter|{picked}"), commands: vec![words(&["show-picked"])] })
         }
+        "control_video" => {
+            only(args, tool, &["action", "seconds", "layer"])?;
+            let action = word(args, "action", 20)?.to_lowercase();
+            if !VIDEO_ACTIONS.contains(&action.as_str()) {
+                return Err(format!("action is one of {}.", VIDEO_ACTIONS.join(", ")));
+            }
+            let layer = optional_word(args, "layer", 20)?.unwrap_or_else(|| "media".to_owned()).to_lowercase();
+            let whose = match layer.as_str() {
+                "media" => "the video behind the words",
+                "announcements" => "the Announcements layer's video",
+                _ => return Err("layer is media or announcements.".to_owned()),
+            };
+            let seconds = match (action.as_str(), args.get("seconds")) {
+                ("seek", Some(value)) => {
+                    match value.as_f64().filter(|seconds| seconds.is_finite() && *seconds >= 0.0) {
+                        Some(seconds) => Some(seconds),
+                        None => return Err("seconds is a number of seconds, 0 or more.".to_owned()),
+                    }
+                }
+                ("seek", None) => return Err("Give seconds: the time to go to.".to_owned()),
+                (_, Some(_)) => return Err("seconds goes with seek only.".to_owned()),
+                (_, None) => None,
+            };
+            // It is playing on that layer, as the app finds it, and named as the status names it.
+            ask(app, tool.name, words(&["video", "status", "--layer", &layer]))?;
+            let status = ask(app, tool.name, words(&["status"]))?;
+            let name = status
+                .data
+                .get(if layer == "media" { "media" } else { "announcements" })
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mut command = words(&["video"]);
+            let what = match (action.as_str(), seconds) {
+                ("seek", Some(seconds)) => {
+                    command.extend(["seek".to_owned(), seconds.to_string()]);
+                    format!("Move {whose} to {seconds} seconds")
+                }
+                ("mute", _) => {
+                    command.extend(words(&["mute", "on"]));
+                    format!("Mute {whose}")
+                }
+                ("unmute", _) => {
+                    command.extend(words(&["mute", "off"]));
+                    format!("Turn on the sound of {whose}")
+                }
+                (verb, _) => {
+                    command.push(verb.to_owned());
+                    match verb {
+                        "play" => format!("Play {whose}"),
+                        "pause" => format!("Pause {whose}"),
+                        _ => format!("Start {whose} again from its start"),
+                    }
+                }
+            };
+            command.extend(["--layer".to_owned(), layer.clone()]);
+            Ok(Plan {
+                question: format!("{what} now ({})?", quoted_name(name, 80)),
+                binding: format!("video|{}|{name}", command.join(" ")),
+                commands: vec![command],
+            })
+        }
+        "set_video_level" => {
+            only(args, tool, &["level"])?;
+            let level = optional_number(args, "level", 0, 100)?.ok_or("Give level, from 0 to 100.")?;
+            let now = ask(app, tool.name, words(&["video", "level"]))?;
+            let was = now.data.get("level").and_then(Value::as_u64).unwrap_or_default();
+            Ok(Plan {
+                question: format!("Set every video's level to {level} now (it is {was})?"),
+                binding: format!("level|{level}|{was}"),
+                commands: vec![vec!["video".into(), "level".into(), level.to_string()]],
+            })
+        }
         "clear_screens" => {
             only(args, tool, &["layer"])?;
             let layer = optional_word(args, "layer", 20)?.unwrap_or_else(|| "slide".to_owned()).to_lowercase();
@@ -2022,6 +2129,44 @@ mod tests {
             show.question
         );
         assert_eq!(show.commands, vec![words(&["show-picked"])]);
+    }
+
+    /// The video's keys name the layer and what it plays; the level says what it is now.
+    #[test]
+    fn the_videos_keys_and_level_name_what_they_change() {
+        let app = Answers(vec![
+            ("video status --layer announcements", json!({"playing": true})),
+            ("video status --layer media", json!({"playing": true})),
+            (LIVE, json!({"media": "Waves.mp4", "announcements": "Welcome Loop.mp4"})),
+            ("video level", json!({"level": 100})),
+        ]);
+        let pause = planned("control_video", json!({"action": "pause", "layer": "announcements"}), &app).unwrap();
+        assert!(
+            pause.question.contains("Announcements") && pause.question.contains("Welcome Loop.mp4"),
+            "{}",
+            pause.question
+        );
+        assert_eq!(pause.commands, vec![words(&["video", "pause", "--layer", "announcements"])]);
+        let seek = planned("control_video", json!({"action": "seek", "seconds": 12.5}), &app).unwrap();
+        assert!(seek.question.contains("12.5") && seek.question.contains("Waves.mp4"), "{}", seek.question);
+        assert_eq!(seek.commands, vec![words(&["video", "seek", "12.5", "--layer", "media"])]);
+        let mute = planned("control_video", json!({"action": "mute"}), &app).unwrap();
+        assert_eq!(mute.commands, vec![words(&["video", "mute", "on", "--layer", "media"])]);
+        for bad in [
+            json!({"action": "loop"}),
+            json!({"action": "seek"}),
+            json!({"action": "seek", "seconds": -1}),
+            json!({"action": "play", "seconds": 3}),
+            json!({"action": "play", "layer": "stage"}),
+            json!({"action": "play", "speed": 2}),
+        ] {
+            assert!(planned("control_video", bad.clone(), &app).is_err(), "{bad}");
+        }
+        let level = planned("set_video_level", json!({"level": 80}), &app).unwrap();
+        assert!(level.question.contains("to 80") && level.question.contains("it is 100"), "{}", level.question);
+        assert_eq!(level.commands, vec![words(&["video", "level", "80"])]);
+        assert!(planned("set_video_level", json!({"level": 101}), &app).is_err());
+        assert!(planned("control_video", json!({"action": "play"}), &Answers(vec![])).is_err(), "nothing playing");
     }
 
     #[test]

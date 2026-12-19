@@ -1200,7 +1200,11 @@ pub fn only_reads(args: &[String]) -> bool {
         "media-playlist" => alone || word(1) == "items",
         "version" => alone || (args.len() == 2 && word(1) == "list"),
         "audio" => alone || (args.len() == 2 && word(1) == "playlists"),
-        "video" => args.len() == 2 && word(1) == "status",
+        // `video status [--layer media|announcements]`, and `video level` alone: every video's.
+        "video" => matches!(
+            (args.len(), word(1).as_str(), word(2).as_str()),
+            (2, "status" | "level", _) | (4, "status", "--layer")
+        ),
         // The slide picked, alone.
         "pick" => alone,
         "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
@@ -1258,8 +1262,9 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         // `songs` lists (`ctl_songs`); `songs find` looks for songs (a job the window shows), and
         // `songs report` saves one.
         "songs" => matches!(word(1).as_str(), "find" | "report"),
-        // The slide picked, read; the window shows it as it is.
-        "pick" => !only_reads(args),
+        // What the video is doing and every video's level, and the slide picked, read; the
+        // window shows them as they are.
+        "video" | "pick" => !only_reads(args),
         _ => true,
     }
 }
@@ -1681,6 +1686,11 @@ Running the show
   continuous on|off            after a song's last slide, go on to the playlist's next item
   video status | video play|pause|restart | video seek SECONDS | video loop on|off | video mute on|off
   video end stop|clear|loop|next | video starts-at|ends-at here|SECONDS|reset
+  video VERB … --layer media|announcements    the Announcements layer's video, or the
+                               media layer's (as without it), for each VERB above: status,
+                               play, pause, restart, seek, loop, mute, end, starts-at, ends-at
+  video level [0-100]          every video's level, on either layer: read, or set (as VOLUME
+                               under the preview and Settings › Sound set it)
   media next|previous          the next or previous picture or video behind the words
   media set ITEM scaling=fit|fill|stretch loop=on|off
   stage message TEXT | stage message clear      words for the stage screens only
@@ -6041,6 +6051,10 @@ mod tests {
             ("PICK", false),
             ("pick 3", true),
             ("pick next", true),
+            ("video status --layer announcements", false),
+            ("video level", false),
+            ("video level 80", true),
+            ("video play --layer announcements", true),
             ("a-command-not-made-yet", true),
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");

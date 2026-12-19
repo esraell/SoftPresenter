@@ -2276,6 +2276,20 @@ fn saved_video_points_bound_playback_and_apply_the_end_action() {
     // isn't moved, and the video stays on its last picture (it plays from 4 to 6 seconds).
     copy.ok(&["playlist", "go", "Over", "2"]);
     copy.ok(&["announce", "media", "Trim"]);
+    // The keys under the preview for that layer's video, from `sp` with `--layer announcements`;
+    // without it, they are the media layer's, which plays nothing now.
+    let layer = copy.ok(&["video", "status", "--layer", "announcements"]);
+    assert_eq!(layer.data["end_action"], "next", "{layer:?}");
+    copy.refused(&["video", "status"], "No video is playing behind the words");
+    copy.ok(&["video", "pause", "--layer", "announcements"]);
+    let began = Instant::now();
+    while copy.ok(&["video", "status", "--layer", "announcements"]).data["playing"] != false {
+        assert!(began.elapsed() < Duration::from_secs(10), "the layer's video didn't pause{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let said = copy.ok(&["video", "end", "next", "--layer", "announcements"]).text;
+    assert!(said.ends_with("On the Announcements layer it stops, as stop does."), "{said}");
+    copy.ok(&["video", "play", "--layer", "announcements"]);
     std::thread::sleep(Duration::from_secs(6));
     copy.assert_live("Over", 2);
     assert!(!copy.status()["announcements"].is_null(), "it stays on the layer{}", run.context());
@@ -4256,6 +4270,14 @@ fn the_windows_show_moves_run_from_the_command_line() {
     copy.refused(&["pick", "2"], "on screen already");
     copy.refused(&["pick", "9"], "there is no slide 9");
     copy.refused(&["pick", "next"], "Nothing is picked");
+
+    // Every video's level: read, set, kept; the Announcements layer's video when it plays none.
+    copy.ok(&["video", "level", "40"]);
+    assert_eq!(copy.ok(&["video", "level"]).data["level"], 40);
+    copy.refused(&["video", "level", "101"], "video level");
+    copy.refused(&["video", "level", "40", "--layer", "announcements"], "every video's");
+    copy.refused(&["video", "play", "--layer", "announcements"], "No video is playing on the Announcements layer");
+    copy.refused(&["video", "play"], "No video is playing behind the words");
 
     copy.quit().assert_clean(&run);
 }

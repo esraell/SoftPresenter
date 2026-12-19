@@ -398,6 +398,9 @@ const ITEM_NUMBER: Param = Param::Number { key: "item", min: 1.0, max: f64::MAX,
 const PLACE: Param = Param::Number { key: "to", min: 1.0, max: f64::MAX, unit: Unit::Place };
 const SLIDE: Param = Param::Number { key: "slide", min: 1.0, max: f64::MAX, unit: Unit::Place };
 const OPT_SLIDE: Param = Param::Optional(&SLIDE);
+/// Which layer's video, after what it is to do: the media layer's unless it names the
+/// Announcements layer's.
+const VIDEO_LAYER: Param = Param::Optional(&Param::Choice { key: "--layer", values: &["media", "announcements"] });
 /// A slide's number, or `all`.
 const SLIDES: Param = Param::Name { key: "slide", of: Kind::Slide };
 const OBJECT: Param = Param::Name { key: "object", of: Kind::Object };
@@ -776,39 +779,60 @@ pub const CATALOG: &[Spec] = &[
         .params(&[ON_OFF])
         .says("After a song's last slide, go on to the playlist's next item, or not.")
         .ex(&["continuous on"]),
+    // The media layer's video, or with `--layer announcements` the Announcements layer's, as
+    // the preview block's row has the keys of either.
     row("video.status", Media, &["video", "status"], Read, Everyone)
+        .params(&[VIDEO_LAYER])
         .says("The video playing: where it is, how long it is, its sound.")
-        .ex(&["video status"]),
-    row("video.play", Media, &["video", "play"], Live, Everyone).says("Play the video.").ex(&["video play"]),
-    row("video.pause", Media, &["video", "pause"], Live, Everyone).says("Pause the video.").ex(&["video pause"]),
+        .ex(&["video status", "video status --layer announcements"]),
+    row("video.play", Media, &["video", "play"], Live, Everyone)
+        .params(&[VIDEO_LAYER])
+        .says("Play the video.")
+        .ex(&["video play", "video play --layer announcements"]),
+    row("video.pause", Media, &["video", "pause"], Live, Everyone)
+        .params(&[VIDEO_LAYER])
+        .says("Pause the video.")
+        .ex(&["video pause", "video pause --layer announcements"]),
     row("video.restart", Media, &["video", "restart"], Live, Everyone)
+        .params(&[VIDEO_LAYER])
         .says("Play the video from its start.")
-        .ex(&["video restart"]),
+        .ex(&["video restart", "video restart --layer media"]),
     row("video.seek", Media, &["video", "seek"], Live, Everyone)
-        .params(&[SECONDS])
+        .params(&[SECONDS, VIDEO_LAYER])
         .says("Go to a time in the video.")
-        .ex(&["video seek 30"]),
+        .ex(&["video seek 30", "video seek 30 --layer announcements"]),
     // Kept with the item, as `video end` is.
     row("video.loop", Media, &["video", "loop"], Edit, NotButtons)
-        .params(&[ON_OFF])
+        .params(&[ON_OFF, VIDEO_LAYER])
         .says("Loop the video, or not.")
         .ex(&["video loop on"]),
     row("video.mute", Media, &["video", "mute"], Live, Everyone)
-        .params(&[ON_OFF])
+        .params(&[ON_OFF, VIDEO_LAYER])
         .says("Mute the video's sound, or not.")
-        .ex(&["video mute on"]),
+        .ex(&["video mute on", "video mute off --layer announcements"]),
     row("video.end", Media, &["video", "end"], Edit, NotButtons)
-        .params(&[Param::Choice { key: "end", values: &["stop", "clear", "loop", "next"] }])
+        .params(&[Param::Choice { key: "end", values: &["stop", "clear", "loop", "next"] }, VIDEO_LAYER])
         .says("What the video does at its end.")
-        .ex(&["video end next"]),
+        .ex(&["video end next", "video end loop --layer announcements"]),
     row("video.starts-at", Media, &["video", "starts-at"], Edit, NotButtons)
-        .params(&[Param::Words { key: "at", most: 1 }])
+        .params(&[Param::Words { key: "at", most: 1 }, VIDEO_LAYER])
         .says("Where the video starts: here, a time, or its own start.")
         .ex(&["video starts-at 5"]),
     row("video.ends-at", Media, &["video", "ends-at"], Edit, NotButtons)
-        .params(&[Param::Words { key: "at", most: 1 }])
+        .params(&[Param::Words { key: "at", most: 1 }, VIDEO_LAYER])
         .says("Where the video ends: here, a time, or its own end.")
         .ex(&["video ends-at here"]),
+    // Every video's level, on either layer, as VOLUME under the preview and Settings › Sound set
+    // it (kept with the settings, as the audio's volume is).
+    row("video.level", Media, &["video", "level"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("Every video's level, from 0 to 100.")
+        .ex(&["video level"]),
+    row("video.level-set", Media, &["video", "level"], Live, Everyone)
+        .params(&[PERCENT])
+        .since(UNRELEASED)
+        .says("Every video's level, on either layer, from 0 to 100.")
+        .ex(&["video level 80"]),
     row("media.next", Media, &["media", "next"], Live, Everyone)
         .says("The next picture or video behind the words.")
         .ex(&["media next"]),
@@ -2737,7 +2761,6 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ("timelychurch.services", "redraws_after", READ_REDRAWN),
     ("update", "redraws_after", READ_REDRAWN),
     ("version.list", "redraws_after", READ_REDRAWN),
-    ("video.status", "redraws_after", READ_REDRAWN),
     ("voxlive", "redraws_after", READ_REDRAWN),
     ("voxlive.look", "redraws_after", READ_REDRAWN),
     ("voxlive.screens", "redraws_after", READ_REDRAWN),
@@ -2970,6 +2993,42 @@ mod tests {
             }
         }
         assert!(checked > 40, "{checked} examples");
+    }
+
+    /// The window's own show moves made commands (the words hidden and shown again, the slide
+    /// picked for Enter and Enter, every video's level, any video on the Announcements layer) go
+    /// to a device paired to run the show and to no room phone (`room_refuses`), for when the
+    /// policies are made from the table.
+    #[test]
+    fn room_phones_get_none_of_the_windows_show_moves() {
+        let moves = [
+            "words.hide",
+            "words.show",
+            "pick",
+            "pick.slide",
+            "pick.step",
+            "show-picked",
+            "video.level",
+            "video.level-set",
+        ];
+        let mut checked = 0;
+        for spec in CATALOG {
+            let layered = spec.words[0] == "video";
+            for example in spec.examples {
+                if !moves.contains(&spec.id) && !(layered && example.contains("--layer")) {
+                    continue;
+                }
+                let args = received(spec, example);
+                let room = crate::remote::policy::refusal(Role::Room, &args);
+                assert!(room.is_some(), "{}: “{example}” is open to a room phone", spec.id);
+                let drift = KNOWN_DRIFT.iter().any(|(id, check, _)| *id == spec.id && *check == "remote_buttons");
+                if spec.reach == Everyone && !drift {
+                    assert_eq!(crate::remote::policy::refusal(Role::Buttons, &args), None, "{}: “{example}”", spec.id);
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 16, "{checked} examples");
     }
 
     #[test]
