@@ -3,9 +3,11 @@
 //! trying again without sending anything again, and the guards. Never a real desk, except the
 //! one ignored probe at the end, which only runs when given an address and only sends gets.
 
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use super::fake::{self, Fake, Mode};
+use super::worker::{BytesWaiting, HEARD_MOST, Input, Told};
 use super::{
     Action, By, Connection, Fader, Heard, Origin, Param, Refused, Row, Said, Status, Strip, Timing, Value, command,
 };
@@ -416,6 +418,130 @@ fn the_desks_change_during_a_read_back_wins() {
     assert!(always(&mut mixer, &mut seen, Duration::from_millis(900), |_| true));
     assert_eq!(mixer.state.muted(ch(9)), Some(false), "the engineer's change");
     assert!(!mixer.said.iter().any(|said| matches!(said, Said::NotTaken(_))), "{:?}", mixer.said);
+}
+
+/// What the worker found waits for the window in the order it was said; past `HEARD_MOST`, what
+/// newer news makes old is let go, so it never passes that, the newest of each value wins, and
+/// nothing is lost to something older.
+#[test]
+fn what_waits_for_the_window_never_passes_its_most_and_the_newest_wins() {
+    let said_by = |n: u8, on: bool, by: By| Heard::Value {
+        param: Param::Mute(ch(n)),
+        raw: u16::from(on),
+        value: Value::Mute(on),
+        by,
+    };
+    let mute = |n: u8, on: bool| said_by(n, on, By::Desk);
+    // Below the most: everything, as it was said.
+    let told = Told::default();
+    let said = vec![Heard::Status { status: Status::Connecting, epoch: 0 }, mute(1, true), mute(1, false)];
+    for heard in said.clone() {
+        told.say(heard);
+    }
+    assert_eq!(told.take(), said);
+    assert_eq!(told.take(), vec![], "taken once");
+
+    // A flood.
+    told.say(Heard::Status { status: Status::Reading, epoch: 1 });
+    told.say(mute(9, true));
+    told.say(Heard::Snapshot(super::State::default()));
+    told.say(Heard::Status { status: Status::Connected, epoch: 1 });
+    // The engineer mutes ch10, then our own step on it is said back: both stay (the guard that
+    // lets the desk win needs the first), ours last.
+    told.say(said_by(10, true, By::Desk));
+    told.say(said_by(10, false, By::Us));
+    let mut newest = [None; 9];
+    let mut dropped = 0;
+    for round in 0..3 * HEARD_MOST {
+        let (n, on) = ((round % 8) as u8 + 1, round % 3 == 0);
+        told.say(mute(n, on));
+        newest[usize::from(n)] = Some(on);
+        if round % 100 == 0 {
+            told.say(Heard::Dropped(1));
+            told.say(Heard::NotTaken(Param::Mute(ch(1))));
+            dropped += 1;
+        }
+        assert!(told.count() < HEARD_MOST, "{} wait after {round} values", told.count());
+    }
+    let heard = told.take();
+    for n in 1..=8u8 {
+        let values: Vec<&Heard> = heard
+            .iter()
+            .filter(|heard| matches!(heard, Heard::Value { param, .. } if *param == Param::Mute(ch(n))))
+            .collect();
+        let on = newest[usize::from(n)].expect("said");
+        assert_eq!(values.last(), Some(&&mute(n, on)), "ch{n}'s newest value");
+    }
+    let ch10: Vec<&Heard> = heard
+        .iter()
+        .filter(|heard| matches!(heard, Heard::Value { param, .. } if *param == Param::Mute(ch(10))))
+        .collect();
+    assert_eq!(ch10, vec![&said_by(10, true, By::Desk), &said_by(10, false, By::Us)]);
+    assert!(heard.contains(&Heard::Snapshot(super::State::default())), "the snapshot stays");
+    assert!(!heard.contains(&mute(9, true)), "a value said before the snapshot, which holds it, goes");
+    let statuses: Vec<&Heard> = heard.iter().filter(|heard| matches!(heard, Heard::Status { .. })).collect();
+    assert_eq!(statuses.last(), Some(&&Heard::Status { status: Status::Connected, epoch: 1 }), "the newest");
+    let counted: usize = heard.iter().map(|heard| if let Heard::Dropped(count) = heard { *count } else { 0 }).sum();
+    assert_eq!(counted, dropped, "steps dropped are counted together, none lost");
+    assert!(heard.len() < HEARD_MOST);
+}
+
+/// A desk that floods the connection never piles up what waits: its bytes wait for the worker up
+/// to the most allowed (the network holds the desk back meanwhile, and nothing it sent is lost),
+/// what the worker found waits for the window up to `HEARD_MOST`, and its newest values win.
+#[test]
+fn a_desk_that_floods_the_connection_never_piles_up_and_its_newest_values_win() {
+    let fake = Fake::start(Mode::Answer);
+    let mut mixer = mixer();
+    let most = 4096;
+    mixer.set_bytes_most(most);
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    let mut seen = Vec::new();
+    assert!(until(&mut mixer, &mut seen, Connection::holds));
+    // Three times the most, twelve bytes each: ch1–ch8 muted and unmuted in turn, the window not
+    // reading meanwhile. Then the last change of each: odd channels muted, even ones not.
+    for round in 0..3 * HEARD_MOST {
+        fake.change(0x00, (round % 8) as u8, 0x00, u8::from(round % 3 == 0));
+    }
+    for n in 1..=8u8 {
+        fake.change(0x00, n - 1, 0x00, n % 2);
+    }
+    // The window not reading for a while: what waits stays within its bounds.
+    let end = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < end {
+        let (heard, bytes) = mixer.waiting();
+        assert!(heard < HEARD_MOST, "{heard} wait for the window");
+        assert!(bytes < most + 4096, "{bytes} bytes wait for the worker");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Then read: the desk's newest value of each.
+    let newest = |mixer: &Connection| (1..=8u8).all(|n| mixer.state.muted(ch(n)) == Some(n % 2 == 1));
+    assert!(until(&mut mixer, &mut seen, newest), "{:?}", mixer.state.mutes);
+    assert!(mixer.holds(), "still connected: {:?}", mixer.status);
+}
+
+/// The thread reading the desk waits while the most of its bytes wait for the worker, until the
+/// worker takes some, or the connection ends.
+#[test]
+fn the_desks_bytes_wait_for_the_worker_only_up_to_their_most() {
+    let waiting = BytesWaiting::default();
+    let ended = AtomicBool::new(false);
+    waiting.read(4096);
+    assert!(waiting.room(8192, &ended), "room");
+    waiting.read(4096);
+    let worker = waiting.clone();
+    let asked = Instant::now();
+    let taker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        worker.took(&Input::Bytes { epoch: 1, bytes: vec![0; 4096] });
+    });
+    assert!(waiting.room(8192, &ended), "room once the worker took some");
+    assert!(asked.elapsed() >= Duration::from_millis(25), "waited for it");
+    let _ = taker.join();
+    assert_eq!(waiting.now(), 4096);
+    waiting.read(4096);
+    ended.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(!waiting.room(8192, &ended), "the connection ended: no more waiting");
 }
 
 /// Left alone with a desk connected, the worker sleeps: it wakes for a step, for what the desk

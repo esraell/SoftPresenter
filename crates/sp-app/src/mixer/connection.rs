@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use serde_json::{Map, Value as Json, json};
 
 use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
-use super::worker::{self, By, Heard, Input, Job, Status, Target, Timing, Wires};
+use super::worker::{self, By, BytesWaiting, Heard, Input, Job, Status, Target, Timing, Told, Wires};
 use super::{Action, Bus, Fader, Mixer, Param, State, Strip, Value, follow};
 
 /// Something to say in the window's notices.
@@ -32,7 +32,10 @@ pub enum Said {
 /// The worker and its channels.
 struct Worker {
     jobs: Sender<Input>,
-    heard: Receiver<Heard>,
+    heard: Told,
+    /// How many bytes the desk sent wait for the worker (for the tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    bytes: BytesWaiting,
     stop: Arc<AtomicBool>,
     /// How many times its threads have woken.
     wakes: Arc<AtomicU64>,
@@ -71,6 +74,9 @@ pub struct Connection {
     /// Makes the steps' bytes; the worker has its own, which reads.
     encoder: Box<dyn Mixer>,
     timing: Timing,
+    /// The most of the desk's bytes that may wait for the worker (`worker::BYTES_WAITING_MOST`;
+    /// tests make it small).
+    bytes_most: usize,
     worker: Option<Worker>,
 }
 
@@ -97,6 +103,7 @@ impl Connection {
             limiter: Limiter::new(),
             encoder,
             timing,
+            bytes_most: worker::BYTES_WAITING_MOST,
             worker: None,
         }
     }
@@ -141,17 +148,25 @@ impl Connection {
         let mixer = super::mixer_for(&self.settings.model)
             .ok_or_else(|| "That mixer isn't one SoftPresenter knows.".to_owned())?;
         let (jobs, inputs) = channel();
-        let (heard_out, heard) = channel();
+        let (heard, bytes) = (Told::default(), BytesWaiting::default());
         let stop = Arc::new(AtomicBool::new(false));
         let wakes = Arc::new(AtomicU64::new(0));
         let target = Target { host: self.settings.address.clone(), port: self.settings.port };
-        let wires = Wires { inputs, feed: jobs.clone(), heard: heard_out, stop: stop.clone(), wakes: wakes.clone() };
+        let wires = Wires {
+            inputs,
+            feed: jobs.clone(),
+            bytes: bytes.clone(),
+            bytes_most: self.bytes_most,
+            heard: heard.clone(),
+            stop: stop.clone(),
+            wakes: wakes.clone(),
+        };
         let timing = self.timing;
         let thread = std::thread::Builder::new()
             .name("mixer".to_owned())
             .spawn(move || worker::run(target, mixer, timing, wires))
             .map_err(|_| "SoftPresenter couldn't start talking to the mixer.".to_owned())?;
-        self.worker = Some(Worker { jobs, heard, stop, wakes, thread: Some(thread) });
+        self.worker = Some(Worker { jobs, heard, bytes, stop, wakes, thread: Some(thread) });
         self.status = Status::Connecting;
         Ok(())
     }
@@ -186,7 +201,7 @@ impl Connection {
     /// returned, for the triggers.
     pub fn tick(&mut self) -> Vec<Heard> {
         let Some(worker) = &self.worker else { return Vec::new() };
-        let heard: Vec<Heard> = worker.heard.try_iter().collect();
+        let heard: Vec<Heard> = worker.heard.take();
         let now = Instant::now();
         for item in &heard {
             match item {
@@ -473,6 +488,20 @@ impl Connection {
     #[cfg(test)]
     pub fn wakes(&self) -> u64 {
         self.worker.as_ref().map_or(0, |worker| worker.wakes.load(Ordering::Relaxed))
+    }
+
+    /// How much of what the worker found waits for [`Connection::tick`], and how many of the
+    /// desk's bytes wait for the worker (for the tests).
+    #[cfg(test)]
+    pub fn waiting(&self) -> (usize, usize) {
+        self.worker.as_ref().map_or((0, 0), |worker| (worker.heard.count(), worker.bytes.now()))
+    }
+
+    /// The most of the desk's bytes that may wait for the worker, for the next connection (for the
+    /// tests).
+    #[cfg(test)]
+    pub fn set_bytes_most(&mut self, most: usize) {
+        self.bytes_most = most;
     }
 
     /// Whether the worker has stopped (for tests).
