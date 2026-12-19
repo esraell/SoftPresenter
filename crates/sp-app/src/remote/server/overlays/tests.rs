@@ -83,8 +83,14 @@ fn start_test(name: &str) -> Test {
     std::fs::create_dir_all(&folder).expect("a folder");
     let fake = Arc::new(Fake::default());
     let engine = Engine::new();
-    let local =
-        Local::start(0, engine.clone(), Box::new(FakeBackend(fake.clone())), Some(folder.clone())).expect("listening");
+    let local = Local::start(
+        0,
+        engine.clone(),
+        Box::new(FakeBackend(fake.clone())),
+        Some(folder.clone()),
+        Some(folder.join("own")),
+    )
+    .expect("listening");
     let port = local.local.port();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     Test { local: Some(local), engine, fake, port, folder, runtime }
@@ -442,7 +448,7 @@ fn the_listener_holds_a_bounded_number_of_streams() {
 #[test]
 fn a_port_below_1024_or_in_use_is_refused_in_words() {
     let test = start_test("port");
-    let start = |port| Local::start(port, Engine::new(), Box::new(FakeBackend(Arc::default())), None);
+    let start = |port| Local::start(port, Engine::new(), Box::new(FakeBackend(Arc::default())), None, None);
     let low = start(80).err().expect("refused");
     assert!(low.contains("1024"), "{low}");
     let taken = start(test.port).err().expect("refused");
@@ -501,7 +507,9 @@ fn the_pages_script_and_style_keep_to_the_pages_policy() {
     }
     assert!(!OVERLAY_CSS.contains("http://") && !OVERLAY_CSS.contains("https://") && !OVERLAY_CSS.contains("@import"));
     for language in Language::ALL {
-        for page in [page_html(language), pair_html(language), index_html(language, "http://127.0.0.1:4317", None)] {
+        for page in
+            [page_html(language), pair_html(language), index_html(language, "http://127.0.0.1:4317", None, Some(&[]))]
+        {
             assert!(page.contains(&format!("<html lang=\"{}\"", language.code())), "{page}");
             assert!(!page.contains("<style") && !page.contains(" style=") && !page.contains("onclick"), "{page}");
             assert_eq!(page.matches("<script").count(), 1, "{page}");
@@ -519,23 +527,23 @@ fn the_list_names_the_timers_and_values_there_are_with_their_names_made_safe() {
         "values": {"Building fund": "$1", "\"quoted\"": "x"},
     })
     .to_string();
-    let list = index_html(Language::English, "http://127.0.0.1:4317", Some(&now));
+    let list = index_html(Language::English, "http://127.0.0.1:4317", Some(&now), None);
     assert!(list.contains("value=\"http://127.0.0.1:4317/overlay/timer/Sermon%20%26%20notes\""), "{list}");
     assert!(list.contains("value=\"http://127.0.0.1:4317/overlay/value/Building%20fund\""), "{list}");
     assert!(list.contains("Timer: Sermon &amp; notes"), "{list}");
     assert!(!list.contains("<script>alert") && list.contains("%3Cscript%3Ealert%281%29%3C%2Fscript%3E"), "{list}");
     assert!(list.contains("/overlay/value/%22quoted%22") && !list.contains("value/\"quoted\""), "{list}");
     // With none set up, how one is named.
-    let none = index_html(Language::English, "http://127.0.0.1:4317", None);
+    let none = index_html(Language::English, "http://127.0.0.1:4317", None, None);
     assert!(none.contains("/overlay/timer/NAME") && none.contains("/overlay/value/NAME"));
 }
 
 #[test]
 fn only_what_the_pages_draw_is_kept_of_the_now_part() {
     let kept =
-        overlay_now(r#"{"words":"A","stage_message":"B","song_id":"C","values":{"x":"1"},"new_key":1}"#).expect("kept");
+        overlay_now(r#"{"words":"A","stage_message":"B","song_id":"C","values":{"x":"1"},"value_data":{"x":{"raised":1}},"new_key":1}"#).expect("kept");
     let kept: serde_json::Value = serde_json::from_str(&kept).expect("JSON");
-    assert_eq!(kept, serde_json::json!({"words": "A", "values": {"x": "1"}}));
+    assert_eq!(kept, serde_json::json!({"words": "A", "values": {"x": "1"}, "value_data": {"x": {"raised": 1}}}));
     for broken in ["", "[]", "\"words\"", "{"] {
         assert_eq!(overlay_now(broken), None, "{broken}");
     }
@@ -571,7 +579,10 @@ fn the_pages_held_open_for_pictures() {
     let (port, seconds) = asked.split_once(',').expect("PORT,SECONDS");
     let (port, seconds): (u16, u64) = (port.parse().expect("a port"), seconds.parse().expect("seconds"));
     let engine = Engine::new();
-    let local = Local::start(port, engine.clone(), Box::new(FakeBackend(Arc::default())), None).expect("listening");
+    // A person's own pages too, from a folder named in SP_OVERLAY_CUSTOM.
+    let custom = std::env::var_os("SP_OVERLAY_CUSTOM").map(PathBuf::from);
+    let local =
+        Local::start(port, engine.clone(), Box::new(FakeBackend(Arc::default())), None, custom).expect("listening");
     let started = crate::remote::server::now_ms();
     let now = serde_json::json!({
         "song": "Amazing Grace",
@@ -594,4 +605,185 @@ fn the_pages_held_open_for_pictures() {
     engine.publish([("now", now.to_string())]);
     std::thread::sleep(Duration::from_secs(seconds));
     drop(local);
+}
+
+/// A person's own pages in the test's folder: `fund` with a style sheet in a folder of its own.
+fn own_pages(test: &Test) -> PathBuf {
+    let own = test.folder.join("own");
+    std::fs::create_dir_all(own.join("fund/css")).expect("folders");
+    std::fs::write(own.join("fund/index.html"), "<!doctype html><title>Fund</title><script>1</script>")
+        .expect("written");
+    std::fs::write(own.join("fund/css/site.css"), "body { color: red }").expect("written");
+    std::fs::write(own.join("fund/data.json"), "{\"goal\": 50000}").expect("written");
+    own
+}
+
+#[test]
+fn an_address_of_a_persons_own_page_is_read_word_by_word() {
+    let custom = |words: &[&str]| Some(Asked::Custom(words.iter().map(|word| (*word).to_owned()).collect()));
+    assert_eq!(asked("/overlay/custom/fund/"), custom(&["fund", "index.html"]));
+    assert_eq!(asked("/overlay/custom/fund/index.html"), custom(&["fund", "index.html"]));
+    assert_eq!(asked("/overlay/custom/fund/css/site.css"), custom(&["fund", "css", "site.css"]));
+    assert_eq!(asked("/overlay/custom/fund/img/"), custom(&["fund", "img", "index.html"]));
+    assert_eq!(asked("/overlay/custom/fund"), Some(Asked::CustomSlash("fund".to_owned())));
+    assert_eq!(asked("/overlay/now"), Some(Asked::Now));
+    let deep = format!("/overlay/custom/{}", ["a"; MOST_CUSTOM_DEPTH + 1].join("/"));
+    let long = format!("/overlay/custom/{}/", "a".repeat(LONGEST_CUSTOM_WORD + 1));
+    for path in [
+        "/overlay/custom",
+        "/overlay/custom/",
+        "/overlay/custom//",
+        "/overlay/custom/fund//",
+        "/overlay/custom/fund//index.html",
+        "/overlay/custom/..",
+        "/overlay/custom/../",
+        "/overlay/custom/fund/..",
+        "/overlay/custom/fund/../index.html",
+        "/overlay/custom/fund/../../remote/devices.json",
+        "/overlay/custom/fund/%2e%2e/x.html",
+        "/overlay/custom/fund/..%2Fx.html",
+        "/overlay/custom/fund/a%20b.html",
+        "/overlay/custom/fund/.env",
+        "/overlay/custom/.hidden/index.html",
+        "/overlay/custom/fund/a\\b.html",
+        "/overlay/custom/fund/c:x.html",
+        "/overlay/custom/fund/a b.html",
+        "/overlay/custom/fund/\u{444}.html",
+        deep.as_str(),
+        long.as_str(),
+    ] {
+        assert_eq!(asked(path), None, "{path}");
+    }
+    // What a file is sent as, by a short list; anything else isn't served.
+    assert_eq!(custom_kind("index.HTML"), Some("text/html; charset=utf-8"));
+    assert_eq!(custom_kind("a.b.svg"), Some("image/svg+xml"));
+    for other in ["index", "run.sh", "a.exe", "a.php", "keys.pem", "a.html.bak", "a.wasm", "a.map"] {
+        assert_eq!(custom_kind(other), None, "{other}");
+    }
+}
+
+#[test]
+fn a_persons_own_pages_are_served_from_their_folder_and_nothing_outside_it() {
+    let test = start_test("own");
+    let own = own_pages(&test);
+    let page = test.get("/overlay/custom/fund/");
+    assert_eq!((page.status, page.header("content-type")), (200, Some("text/html; charset=utf-8")));
+    assert!(page.text().contains("<title>Fund</title>"));
+    assert_eq!(test.get("/overlay/custom/fund/index.html").body, page.body);
+    // Its own script and style may be in the page; it loads from, and connects to, here alone.
+    let policy = page.header("content-security-policy").expect("a policy");
+    assert!(policy.contains("script-src 'self' 'unsafe-inline'") && policy.contains("connect-src 'self';"), "{policy}");
+    assert!(policy.contains("default-src 'self'") && policy.contains("frame-ancestors 'none'"), "{policy}");
+    assert!(!policy.contains("http:") && !policy.contains("https:") && !policy.contains('*'), "{policy}");
+    assert_eq!(page.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(page.header("cross-origin-resource-policy"), Some("same-origin"));
+    assert!(page.headers.iter().all(|(name, _)| !name.starts_with("access-control-")));
+    // The built-in pages keep their own, stricter one.
+    assert!(
+        test.get("/overlay/words").header("content-security-policy").expect("a policy").contains("default-src 'none'")
+    );
+    let style = test.get("/overlay/custom/fund/css/site.css");
+    assert_eq!((style.status, style.header("content-type")), (200, Some("text/css; charset=utf-8")));
+    assert_eq!(test.get("/overlay/custom/fund/data.json").header("content-type"), Some("application/json"));
+    // Without its `/`, sent on to it: the address is made from the checked name alone.
+    let on = test.get("/overlay/custom/fund");
+    assert_eq!((on.status, on.header("location")), (308, Some("/overlay/custom/fund/")));
+    // The same checks as every page of the listener's.
+    assert_eq!(test.ask("GET", "/overlay/custom/fund/", &[("Host", "evil.example")]).status, 421);
+    assert_eq!(test.ask("POST", "/overlay/custom/fund/", &[]).status, 405);
+    assert_eq!(test.ask("GET", "/overlay/custom/fund/", &[("Origin", "https://evil.example")]).status, 403);
+    assert_eq!(test.ask("GET", "/overlay/custom/fund/data.json", &[("Sec-Fetch-Site", "cross-site")]).status, 403);
+    // Outside the folder, by any spelling: nothing. (A secret beside it, and one above.)
+    std::fs::write(test.folder.join("secret.html"), "<p>secret</p>").expect("written");
+    std::fs::write(own.join("secret.html"), "<p>loose</p>").expect("written");
+    std::fs::write(own.join("fund/notes.md"), "notes").expect("written");
+    std::fs::write(own.join("fund/.env.html"), "hidden").expect("written");
+    std::fs::create_dir_all(own.join("empty")).expect("a folder");
+    for path in [
+        "/overlay/custom/fund/../secret.html",
+        "/overlay/custom/fund/../../secret.html",
+        "/overlay/custom/../secret.html",
+        "/overlay/custom/fund/%2e%2e/secret.html",
+        "/overlay/custom/fund/%2e%2e%2f%2e%2e%2fsecret.html",
+        "/overlay/custom/fund/..%5c..%5csecret.html",
+        "/overlay/custom/secret.html/",
+        "/overlay/custom/fund/notes.md",
+        "/overlay/custom/fund/.env.html",
+        "/overlay/custom/fund/css/",
+        "/overlay/custom/fund/css",
+        "/overlay/custom/fund/missing.html",
+        "/overlay/custom/empty/",
+        "/overlay/custom/nobody/",
+        "/overlay/custom/",
+    ] {
+        let answer = test.get(path);
+        // (`css` without a file is a name like any other: no such file.)
+        assert!(matches!(answer.status, 404 | 308), "{path}: {}", answer.status);
+        assert!(!answer.text().contains("secret") && !answer.text().contains("notes"), "{path}");
+        if answer.status == 308 {
+            let on = answer.header("location").expect("where").to_owned();
+            assert_eq!(test.get(&on).status, 404, "{path} -> {on}");
+        }
+    }
+    // A link out of the folder leads nowhere; one that stays inside is followed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(test.folder.join("secret.html"), own.join("fund/out.html")).expect("a link");
+        symlink(&test.folder, own.join("fund/up")).expect("a link");
+        symlink(&test.folder, own.join("away")).expect("a link");
+        symlink(own.join("fund/index.html"), own.join("fund/same.html")).expect("a link");
+        for path in
+            ["/overlay/custom/fund/out.html", "/overlay/custom/fund/up/secret.html", "/overlay/custom/away/secret.html"]
+        {
+            let answer = test.get(path);
+            assert_eq!(answer.status, 404, "{path}");
+            assert!(!answer.text().contains("secret"), "{path}");
+        }
+        assert_eq!(test.get("/overlay/custom/fund/same.html").body, page.body);
+        assert!(!custom_names(&own).contains(&"away".to_owned()));
+    }
+    // A file larger than is served isn't.
+    let large = std::fs::File::create(own.join("fund/large.png")).expect("a file");
+    large.set_len(MOST_CUSTOM_BYTES + 1).expect("its length");
+    assert_eq!(test.get("/overlay/custom/fund/large.png").status, 404);
+    // The list names the pages there are, each with its address; never a folder that isn't one.
+    std::fs::create_dir_all(own.join("has space")).expect("a folder");
+    std::fs::write(own.join("has space/index.html"), "x").expect("written");
+    assert_eq!(custom_names(&own), ["fund"]);
+    let list = test.get("/overlay/").text();
+    assert!(list.contains(&format!("value=\"http://127.0.0.1:{}/overlay/custom/fund/\"", test.port)), "{list}");
+    assert!(list.contains("Your own") && !list.contains("has space") && !list.contains("empty"), "{list}");
+    assert!(!test.fake.asked_more.load(Ordering::Acquire));
+}
+
+#[test]
+fn the_listener_says_what_the_pages_draw_from_once_as_json() {
+    let test = start_test("now");
+    assert_eq!(test.get("/overlay/now").status, 503, "nothing is known yet");
+    test.publish(
+        serde_json::json!({"words": "A", "stage_message": "B", "values": {"Fund": "$1"}, "value_data": {"Fund": {"raised": 1, "goal": 9}}}),
+        1,
+    );
+    let answer = test.get("/overlay/now");
+    assert_eq!((answer.status, answer.header("content-type")), (200, Some("application/json")));
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    assert!(answer.headers.iter().all(|(name, _)| !name.starts_with("access-control-")));
+    let said: serde_json::Value = serde_json::from_slice(&answer.body).expect("JSON");
+    assert_eq!(said["parts"].as_object().expect("parts").keys().collect::<Vec<_>>(), ["now"]);
+    assert_eq!(
+        said["parts"]["now"],
+        serde_json::json!({"words": "A", "values": {"Fund": "$1"}, "value_data": {"Fund": {"raised": 1, "goal": 9}}})
+    );
+    assert!(said["now"].as_u64().is_some());
+    assert_eq!(test.ask("GET", "/overlay/now", &[("Host", "evil.example")]).status, 421);
+    assert_eq!(test.ask("GET", "/overlay/now", &[("Origin", "https://evil.example")]).status, 403);
+}
+
+#[test]
+fn the_example_page_reads_the_listeners_stream_and_nothing_elsewhere() {
+    assert!(EXAMPLE_HTML.contains("new EventSource(\"/overlay/events\")"));
+    assert!(EXAMPLE_HTML.contains("textContent") && !EXAMPLE_HTML.contains("innerHTML"));
+    assert!(!EXAMPLE_HTML.contains("http://") && !EXAMPLE_HTML.contains("https://"));
+    assert!(EXAMPLE_HTML.lines().count() <= 40, "short enough to read in one look");
 }

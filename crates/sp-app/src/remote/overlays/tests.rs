@@ -145,3 +145,37 @@ fn a_songs_credits_are_its_writer_and_who_holds_it() {
     assert_eq!(credits(" ", "", "", "A Publisher"), Some("\u{a9} A Publisher".to_owned()));
     assert_eq!(credits("", "", "", ""), None, "a catalogue number alone is no credit");
 }
+
+#[test]
+fn the_example_is_written_only_when_asked_and_never_over_a_page_that_is_there() {
+    // Remote Control's folder is `remote` in the data folder; the pages are in `overlays` beside it.
+    let data = folder("example");
+    let remote = data.join("remote");
+    std::fs::create_dir_all(&remote).expect("a folder");
+    let engine = crate::showstate::Engine::new();
+    let mut overlays = Overlays::open(Some(remote));
+    assert_eq!(overlays.custom_folder(), Some(data.join("overlays").as_path()));
+    assert!(overlays.custom_pages().is_empty());
+    assert!(!data.join("overlays").exists(), "nothing is written unasked");
+    let port = free_port();
+    overlays.set_port(port, &engine, bridge).expect("kept");
+    overlays.switch(true, &engine, bridge).expect("on");
+    assert!(!data.join("overlays").exists(), "nor by switching the pages on");
+    let file = overlays.write_example().expect("written");
+    assert_eq!(file, data.join("overlays/example/index.html"));
+    assert_eq!(overlays.custom_pages(), ["example"]);
+    // The listener serves it as it stands.
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connected");
+    use std::io::{Read, Write};
+    write!(stream, "GET /overlay/custom/example/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+        .expect("sent");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("read");
+    assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("new EventSource(\"/overlay/events\")"), "{answer}");
+    // A page changed by its owner is never written over.
+    std::fs::write(&file, "mine").expect("written");
+    assert!(overlays.write_example().expect_err("refused").contains("already"));
+    assert_eq!(std::fs::read_to_string(&file).expect("read"), "mine");
+    drop(overlays);
+    let _ = std::fs::remove_dir_all(&data);
+}

@@ -55,6 +55,16 @@ pub const MOST_LOGO_BYTES: u64 = 2 * 1024 * 1024;
 pub const LOGO_FILE: &str = "overlay-logo";
 /// The longest name of a timer or a value in an address.
 const LONGEST_NAME: usize = 200;
+/// The folder in the data folder that holds a person's own overlay pages, a folder each.
+pub const CUSTOM_FOLDER: &str = "overlays";
+/// The largest file of a person's own page that is served.
+pub const MOST_CUSTOM_BYTES: u64 = 16 * 1024 * 1024;
+/// How deep a file of a person's own page may lie, its page's folder counted.
+const MOST_CUSTOM_DEPTH: usize = 6;
+/// The longest name of a folder or file of a person's own page.
+const LONGEST_CUSTOM_WORD: usize = 100;
+/// The page the example is, written only when asked for (`sp remote overlays custom example`).
+pub const EXAMPLE_HTML: &str = include_str!("../overlay/example.html");
 
 const OVERLAY_CSS: &str = include_str!("../overlay/overlay.css");
 const OVERLAY_JS: &str = include_str!("../overlay/overlay.js");
@@ -78,6 +88,95 @@ enum Asked {
     Events,
     /// The corner mark chosen at the computer.
     Logo,
+    /// What the pages draw from, once, as JSON (the listener on this computer only).
+    Now,
+    /// A file of a person's own page, by the names from its folder down (the listener on this
+    /// computer only): `["fundraiser", "index.html"]`.
+    Custom(Vec<String>),
+    /// A person's own page asked for without the `/` its files are found from: sent on to it.
+    CustomSlash(String),
+}
+
+/// Whether a word may name a folder or a file of a person's own page: letters, figures, `-`,
+/// `_` and `.`, never beginning with a `.` (so never `..`, and nothing hidden).
+pub fn custom_word(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= LONGEST_CUSTOM_WORD
+        && !word.starts_with('.')
+        && word.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// What comes after `/overlay/custom/`, read: a page's folder and a file under it, every word
+/// of it checked. A folder alone, with its `/`, is its `index.html`.
+fn custom_asked(rest: &str) -> Option<Asked> {
+    let mut words: Vec<&str> = rest.split('/').collect();
+    if let [page] = words[..] {
+        return custom_word(page).then(|| Asked::CustomSlash(page.to_owned()));
+    }
+    if words.last() == Some(&"") {
+        words.pop();
+        words.push("index.html");
+    }
+    (words.len() <= MOST_CUSTOM_DEPTH && words.iter().all(|word| custom_word(word)))
+        .then(|| Asked::Custom(words.into_iter().map(str::to_owned).collect()))
+}
+
+/// What a file of a person's own page is sent as, by its name's ending: a short list, and
+/// nothing else is served.
+fn custom_kind(name: &str) -> Option<&'static str> {
+    Some(match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "txt" => "text/plain; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        _ => return None,
+    })
+}
+
+/// A file of a person's own page, read: `words` from the folder `root` down. Only a file that
+/// is really inside `root` once every link is followed (a link out of the folder leads
+/// nowhere), of a kind on the list, and no larger than is served.
+fn custom_in(root: &Path, words: &[String]) -> Option<(&'static str, Vec<u8>)> {
+    let kind = custom_kind(words.last()?)?;
+    if !words.iter().all(|word| custom_word(word)) {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let path = words.iter().fold(root.clone(), |path, word| path.join(word)).canonicalize().ok()?;
+    if !path.starts_with(&root) {
+        return None;
+    }
+    let about = std::fs::metadata(&path).ok()?;
+    if !about.is_file() || about.len() > MOST_CUSTOM_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    (bytes.len() as u64 <= MOST_CUSTOM_BYTES).then_some((kind, bytes))
+}
+
+/// The person's own pages there are in `root`: each folder with a name that can be asked for
+/// and an `index.html` in it, in order.
+pub fn custom_names(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| custom_word(name) && custom_in(root, &[name.clone(), "index.html".to_owned()]).is_some())
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.truncate(60);
+    names
 }
 
 /// Reads a request's path: a fixed table of exact names, and a page's name. `None` for
@@ -96,6 +195,7 @@ fn asked(path: &str) -> Option<Asked> {
         "pair.js" => Some(Asked::File(script, PAIR_JS.as_bytes())),
         "index.js" => Some(Asked::File(script, INDEX_JS.as_bytes())),
         "events" => Some(Asked::Events),
+        "now" => Some(Asked::Now),
         "logo" => Some(Asked::Logo),
         "words" | "song" | "next" | "message" | "bug" | "all" | "timer" | "value" => Some(Asked::Page),
         _ => {
@@ -115,6 +215,9 @@ fn asked(path: &str) -> Option<Asked> {
                 let name = known.into_iter().find(|name| *name == file)?;
                 let (kind, body, _) = page_file(&format!("/fonts/{name}"))?;
                 return Some(Asked::File(kind, body));
+            }
+            if let Some(custom) = rest.strip_prefix("custom/") {
+                return custom_asked(custom);
             }
             let (kind, name) = rest.split_once('/')?;
             let named = !name.is_empty() && !name.contains('/') && name.len() <= LONGEST_NAME;
@@ -209,7 +312,7 @@ fn in_path(word: &str) -> String {
 
 /// The list of pages, each with its address under `base` (`http://127.0.0.1:4317`) to copy
 /// into a browser source, and what the addresses take after a `?`.
-fn index_html(language: Language, base: &str, now: Option<&str>) -> String {
+fn index_html(language: Language, base: &str, now: Option<&str>, customs: Option<&[String]>) -> String {
     let (timers, values) = names_in(now);
     crate::i18n::with_language(language, || {
         let copy = escaped(t("remote.copy", "Copy"));
@@ -278,6 +381,26 @@ fn index_html(language: Language, base: &str, now: Option<&str>) -> String {
         for name in values.iter().take(24) {
             named += &item(&format!("{value}: {name}"), "", &format!("value/{}", in_path(name)));
         }
+        // A person's own pages, where they are served: on this computer only.
+        let mut custom = String::new();
+        if let Some(customs) = customs {
+            custom += &format!(
+                "<h2>{}</h2>\n<p>{}</p>\n",
+                escaped(t("remote.overlays.index.custom", "Your own")),
+                escaped(t(
+                    "remote.overlays.index.custom.about",
+                    "Pages of your own making: each a folder with an index.html, in the overlays folder of SoftPresenter's data folder. They get the same live data, and are served on this computer only. sp remote overlays custom says where the folder is.",
+                )),
+            );
+            for (at, name) in customs.iter().enumerate() {
+                custom += &format!(
+                    "<div class=\"item\"><div><b>{name}</b></div><input id=\"c{at}\" readonly value=\"{address}\">\
+                     <button class=\"quiet\" data-copy=\"c{at}\" data-done=\"{copied}\">{copy}</button><span></span></div>\n",
+                    name = escaped(name),
+                    address = escaped(&format!("{base}/overlay/custom/{name}/")),
+                );
+            }
+        }
         let row = |key: &str, about: &str| format!("<tr><td>{}</td><td>{}</td></tr>\n", escaped(key), escaped(about));
         let options = [
             row("pos=", t("remote.overlays.opt.pos", "Where: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right")),
@@ -300,7 +423,7 @@ fn index_html(language: Language, base: &str, now: Option<&str>) -> String {
             "<!doctype html>\n<html lang=\"{code}\" class=\"plain\">\n<head>\n<meta charset=\"utf-8\">\n\
              <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n\
              <link rel=\"stylesheet\" href=\"/overlay/overlay.css\">\n</head>\n<body>\n<main class=\"list\">\n\
-             <h1>{title}</h1>\n<p>{about}</p>\n<h2>{pages_title}</h2>\n{pages}<h2>{named_title}</h2>\n{named}\
+             <h1>{title}</h1>\n<p>{about}</p>\n<h2>{pages_title}</h2>\n{pages}<h2>{named_title}</h2>\n{named}{custom}\
              <h2>{options_title}</h2>\n<p>{options_about}</p>\n<table>\n{options}</table>\n</main>\n\
              <script src=\"/overlay/index.js\"></script>\n</body>\n</html>\n",
             code = language.code(),
@@ -325,7 +448,7 @@ fn index_html(language: Language, base: &str, now: Option<&str>) -> String {
 /// others, so the listener on this computer says nothing the screens don't (not the stage's
 /// message, not the ids). `None` when `now` can't be read.
 pub fn overlay_now(now: &str) -> Option<String> {
-    const KEPT: [&str; 22] = [
+    const KEPT: [&str; 23] = [
         "song",
         "song_credits",
         "slide",
@@ -343,6 +466,7 @@ pub fn overlay_now(now: &str) -> Option<String> {
         "media",
         "message",
         "message_text",
+        "value_data",
         "props",
         "audience_on",
         "timers",
@@ -419,7 +543,11 @@ pub(super) async fn at(State(shared): State<Arc<Shared>>, request: Request) -> R
     match asked {
         Asked::File(kind, body) => finish(sent(&parts, kind, body), host),
         // Over HTTPS the pages read the programs' stream, `/api/v1/events`.
-        Asked::Events => plain(StatusCode::NOT_FOUND, host, "Not here."),
+        // And a person's own pages are the listener's alone: their scripts never share this
+        // server's origin, where a signed-in browser's cookie is.
+        Asked::Events | Asked::Now | Asked::Custom(_) | Asked::CustomSlash(_) => {
+            plain(StatusCode::NOT_FOUND, host, "Not here.")
+        }
         Asked::Logo if gate.device.is_none() => plain(StatusCode::UNAUTHORIZED, host, "Sign in first."),
         Asked::Index | Asked::Page if gate.device.is_none() => {
             html(StatusCode::UNAUTHORIZED, host, pair_html(language))
@@ -432,7 +560,7 @@ pub(super) async fn at(State(shared): State<Arc<Shared>>, request: Request) -> R
         Asked::Index => {
             api::fresh(&shared).await;
             let now = shared.engine.hub().part("now");
-            html(StatusCode::OK, host, index_html(language, &format!("https://{host}"), now.as_deref()))
+            html(StatusCode::OK, host, index_html(language, &format!("https://{host}"), now.as_deref(), None))
         }
     }
 }
@@ -454,6 +582,8 @@ struct Here {
     backend: Box<dyn Backend>,
     /// Remote Control's own folder, where the corner mark is kept.
     folder: Option<PathBuf>,
+    /// The folder of a person's own pages.
+    custom: Option<PathBuf>,
     port: u16,
     connections: AtomicUsize,
     streams: AtomicUsize,
@@ -497,12 +627,14 @@ pub struct Local {
 
 impl Local {
     /// Starts listening on 127.0.0.1 at `port` (at once, so a port in use is said now) and
-    /// serving on a thread of its own. `folder` is where the corner mark is kept.
+    /// serving on a thread of its own. `folder` is where the corner mark is kept, `custom` the
+    /// folder of a person's own pages.
     pub fn start(
         port: u16,
         engine: Arc<Engine>,
         backend: Box<dyn Backend>,
         folder: Option<PathBuf>,
+        custom: Option<PathBuf>,
     ) -> Result<Local, String> {
         if (1..1024).contains(&port) {
             return Err(t("remote.overlays.port.low", "Choose a port from 1024 up.").to_owned());
@@ -522,6 +654,7 @@ impl Local {
             engine,
             backend,
             folder,
+            custom,
             port: local.port(),
             connections: AtomicUsize::new(0),
             streams: AtomicUsize::new(0),
@@ -639,14 +772,12 @@ async fn serve(listener: std::net::TcpListener, here: Arc<Here>, mut stop: onesh
 /// pictures, its own stream, never in a frame, never sniffed, readable by no other site.
 fn finish_here(mut response: Response<Body>) -> Response<Body> {
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; \
+    // (A person's own page comes with a policy of its own.)
+    headers.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; \
              connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; \
              require-trusted-types-for 'script'; trusted-types 'none'",
-        ),
-    );
+    ));
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -727,7 +858,50 @@ async fn answer_to(here: &Arc<Here>, streaming: Arc<api::Streaming>, parts: &Par
             refresh(here).await;
             let now = here.engine.hub().part("now");
             let host = parts.headers.get(header::HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
-            page(index_html(language, &format!("http://{}", host.to_ascii_lowercase()), now.as_deref()))
+            let customs = match here.custom.clone() {
+                Some(root) => tokio::task::spawn_blocking(move || custom_names(&root)).await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let base = format!("http://{}", host.to_ascii_lowercase());
+            page(index_html(language, &base, now.as_deref(), Some(&customs)))
+        }
+        Asked::Now => {
+            refresh(here).await;
+            match here.engine.hub().part("now").and_then(|now| overlay_now(&now)) {
+                Some(now) => Response::builder()
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(snapshot(&now)))
+                    .unwrap_or_default(),
+                None => said_here(StatusCode::SERVICE_UNAVAILABLE, "Nothing is known yet; ask again."),
+            }
+        }
+        // Made from the name alone, which was checked letter by letter.
+        Asked::CustomSlash(page) => Response::builder()
+            .status(StatusCode::PERMANENT_REDIRECT)
+            .header(header::LOCATION, format!("/overlay/custom/{page}/"))
+            .body(Body::empty())
+            .unwrap_or_default(),
+        Asked::Custom(words) => {
+            let found = match here.custom.clone() {
+                Some(root) => tokio::task::spawn_blocking(move || custom_in(&root, &words)).await.ok().flatten(),
+                None => None,
+            };
+            match found {
+                // A person's own page may carry its script and style in the page, as a page
+                // made by hand does; it still loads from, and connects to, this listener alone.
+                Some((kind, bytes)) => Response::builder()
+                    .header(header::CONTENT_TYPE, kind)
+                    .header(header::CACHE_CONTROL, "no-cache")
+                    .header(
+                        header::CONTENT_SECURITY_POLICY,
+                        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
+                         img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self'; \
+                         object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                    )
+                    .body(Body::from(bytes))
+                    .unwrap_or_default(),
+                None => said_here(StatusCode::NOT_FOUND, "No such file among your own overlay pages."),
+            }
         }
         Asked::Events => {
             if parts.method == Method::HEAD {
@@ -760,10 +934,13 @@ async fn refresh(here: &Here) {
 /// One Server-Sent Event carrying what the pages draw from: the same shape the programs'
 /// stream gives a snapshot, with the `now` part alone.
 fn frame(now: &str) -> Bytes {
-    Bytes::from(format!(
-        "event: snapshot\ndata: {{\"type\":\"snapshot\",\"api\":{API},\"now\":{},\"parts\":{{\"now\":{now}}}}}\n\n",
-        now_ms()
-    ))
+    Bytes::from(format!("event: snapshot\ndata: {}\n\n", snapshot(now)))
+}
+
+/// What a frame carries, and what `/overlay/now` answers: the computer's clock and the `now`
+/// part the pages draw from.
+fn snapshot(now: &str) -> String {
+    format!("{{\"type\":\"snapshot\",\"api\":{API},\"now\":{},\"parts\":{{\"now\":{now}}}}}", now_ms())
 }
 
 /// One page's stream, while it lasts: what the pages draw from, each time it changes, and a

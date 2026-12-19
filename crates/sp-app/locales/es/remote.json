@@ -250,5 +250,7 @@
   "remote.overlays.index.pages": "Páginas",
   "remote.overlays.index.named": "Temporizadores y valores en directo",
   "remote.overlays.index.options": "Opciones",
-  "remote.overlays.index.options.about": "Se añaden a una dirección tras un ?, con & entre ellas: {example}"
+  "remote.overlays.index.options.about": "Se añaden a una dirección tras un ?, con & entre ellas: {example}",
+  "remote.overlays.index.custom": "Propias",
+  "remote.overlays.index.custom.about": "Páginas hechas por ti: cada una es una carpeta con un index.html, en la carpeta overlays de la carpeta de datos de SoftPresenter. Reciben los mismos datos en vivo y solo se sirven en este equipo. sp remote overlays custom dice dónde está la carpeta."
 }

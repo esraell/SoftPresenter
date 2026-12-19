@@ -423,7 +423,8 @@ impl crate::App {
     /// `message_text` (its words, tokens as written), `props`, `stage_message`; `audience_on`,
     /// `stage_on`; `timers` (by id: `name`, `started_at`, `counted_ms`, `total_ms`, and `kind`,
     /// `overrun`, `held_seconds`, `local_offset_seconds` as the `timers` part has them), `values`
-    /// (by name: the words the screens show) and `value_numbers` (by name: a number's own value).
+    /// (by name: the words the screens show), `value_numbers` (by name: a number's own value)
+    /// and `value_data` (by name: what it holds as JSON, a record's fields or a list's item).
     fn now_part(&self, parts: &[(&'static str, Value)]) -> Value {
         let part = |name: &str| parts.iter().find(|(have, _)| *have == name).map_or(&Value::Null, |(_, value)| value);
         let (live, media, audio, timers, values, playlist) =
@@ -496,6 +497,14 @@ impl crate::App {
             .filter(|value| value["value"].is_number() && !value["shown"].is_null())
             .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["value"].clone())))
             .collect();
+        // What each value holds, as JSON: a record's fields, a list's current item.
+        let value_data: Map<String, Value> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|value| !value["value"].is_null())
+            .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["value"].clone())))
+            .collect();
         let values: Map<String, Value> = values
             .as_array()
             .into_iter()
@@ -541,6 +550,7 @@ impl crate::App {
             "timers": timers,
             "values": values,
             "value_numbers": value_numbers,
+            "value_data": value_data,
         })
     }
 

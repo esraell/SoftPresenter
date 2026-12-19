@@ -250,5 +250,7 @@
   "remote.overlays.index.pages": "Seiten",
   "remote.overlays.index.named": "Timer und Live-Werte",
   "remote.overlays.index.options": "Optionen",
-  "remote.overlays.index.options.about": "Werden an eine Adresse nach einem ? angehängt, mit & dazwischen: {example}"
+  "remote.overlays.index.options.about": "Werden an eine Adresse nach einem ? angehängt, mit & dazwischen: {example}",
+  "remote.overlays.index.custom": "Eigene",
+  "remote.overlays.index.custom.about": "Selbst gemachte Seiten: jede ein Ordner mit einer index.html, im Ordner overlays im Datenordner von SoftPresenter. Sie bekommen dieselben Live-Daten und werden nur auf diesem Computer ausgeliefert. sp remote overlays custom sagt, wo der Ordner liegt."
 }

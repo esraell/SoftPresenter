@@ -11,7 +11,9 @@ use egui::{FontId, Rect, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use super::policy::Role;
-use super::server::overlays::{LOCAL_PORT, LOGO_FILE, Local, MOST_LOGO_BYTES, picture_kind};
+use super::server::overlays::{
+    CUSTOM_FOLDER, EXAMPLE_HTML, LOCAL_PORT, LOGO_FILE, Local, MOST_LOGO_BYTES, custom_names, picture_kind,
+};
 use super::{Bridge, Remote, Request, View, auth};
 use crate::control::Reply;
 use crate::home::settings::parts;
@@ -51,6 +53,8 @@ pub struct Overlays {
     /// The code of the pairing opened here for a browser source, to show until it is used, runs
     /// out or is closed. Never logged, never in a reply to a page.
     code: Option<String>,
+    /// The folder of a person's own overlay pages (`overlays` in the data folder).
+    custom: Option<PathBuf>,
 }
 
 impl Overlays {
@@ -61,7 +65,34 @@ impl Overlays {
             .and_then(|folder| std::fs::read(folder.join(KEPT_FILE)).ok())
             .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
             .unwrap_or_default();
-        Overlays { folder, kept, running: None, code: None }
+        // Remote Control's folder is `remote` in the data folder; a person's own pages are in
+        // `overlays` beside it.
+        let custom = folder.as_ref().and_then(|folder| folder.parent()).map(|data| data.join(CUSTOM_FOLDER));
+        Overlays { folder, custom, kept, running: None, code: None }
+    }
+
+    /// The folder of a person's own overlay pages, a folder each.
+    pub fn custom_folder(&self) -> Option<&Path> {
+        self.custom.as_deref()
+    }
+
+    /// The person's own pages there are, by their folders' names.
+    pub fn custom_pages(&self) -> Vec<String> {
+        self.custom.as_deref().map(custom_names).unwrap_or_default()
+    }
+
+    /// Writes the example page into the folder of a person's own pages, as `example`, and says
+    /// where. Only when asked, and never over a file that is there.
+    pub fn write_example(&self) -> Result<PathBuf, String> {
+        let folder = self.custom.as_ref().ok_or("There is no data folder to keep overlay pages in.")?.join("example");
+        let file = folder.join("index.html");
+        if file.exists() {
+            return Err(format!("There is an example already: {}", file.display()));
+        }
+        std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(&file, EXAMPLE_HTML))
+            .map_err(|e| format!("Could not write {}: {e}", file.display()))?;
+        Ok(file)
     }
 
     /// Whether it was left on: it listens again once the window is there.
@@ -97,7 +128,8 @@ impl Overlays {
     }
 
     fn start(&mut self, port: u16, engine: &Arc<crate::showstate::Engine>, bridge: Bridge) -> Result<(), String> {
-        self.running = Some(Local::start(port, engine.clone(), Box::new(bridge), self.folder.clone())?);
+        self.running =
+            Some(Local::start(port, engine.clone(), Box::new(bridge), self.folder.clone(), self.custom.clone())?);
         Ok(())
     }
 
@@ -172,7 +204,7 @@ impl Overlays {
         let kept = Kept { port, ..was.clone() };
         if self.is_on() {
             // The new port is taken before the old is let go: refused, nothing has changed.
-            let new = Local::start(port, engine.clone(), Box::new(bridge()), self.folder.clone())?;
+            let new = Local::start(port, engine.clone(), Box::new(bridge()), self.folder.clone(), self.custom.clone())?;
             if let Err(problem) = self.keep(&kept) {
                 drop(new);
                 return Err(problem);
@@ -305,7 +337,8 @@ impl Remote {
     }
 }
 
-const USAGE: &str = "remote overlays [status] | on | off | port N | pair | pair off | logo FILE | logo off";
+const USAGE: &str =
+    "remote overlays [status] | on | off | port N | pair | pair off | logo FILE | logo off | custom | custom example";
 
 impl crate::App {
     /// Listens again for the overlay pages, if that was left on.
@@ -372,6 +405,44 @@ impl crate::App {
             } else {
                 "No corner mark's picture was chosen.".to_owned()
             }),
+            ["custom"] | ["custom", "example"] => {
+                let overlays = &self.remote.overlays;
+                let mut lines = Vec::new();
+                if words.len() == 2 {
+                    let file = overlays.write_example()?;
+                    lines.push(format!("Wrote the example page: {}", file.display()));
+                }
+                let folder = overlays.custom_folder().ok_or("There is no data folder to keep overlay pages in.")?;
+                let pages = overlays.custom_pages();
+                let base = overlays.address().map(|address| format!("{address}custom/"));
+                lines.push(format!(
+                    "Your own overlay pages go in {}: a folder each, with an index.html.",
+                    folder.display()
+                ));
+                if pages.is_empty() {
+                    lines.push("None yet. sp remote overlays custom example writes one to start from.".to_owned());
+                }
+                for page in &pages {
+                    lines.push(match &base {
+                        Some(base) => format!("  {page}   {base}{page}/"),
+                        None => format!("  {page}"),
+                    });
+                }
+                if base.is_none() {
+                    lines
+                        .push("They are served on this computer only, once it is on: sp remote overlays on".to_owned());
+                }
+                let listed: Vec<_> = pages
+                    .iter()
+                    .map(|page| {
+                        serde_json::json!({"name": page, "address": base.as_ref().map(|base| format!("{base}{page}/"))})
+                    })
+                    .collect();
+                return Ok(Reply::with(
+                    lines.join("\n"),
+                    serde_json::json!({"folder": folder.display().to_string(), "pages": listed}),
+                ));
+            }
             ["logo", file] => {
                 self.remote.overlays.set_logo(file)?;
                 Some("That picture is the corner mark now: /overlay/bug".to_owned())

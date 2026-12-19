@@ -30,7 +30,8 @@ pair it to read, then ask `GET /api/v1/now`, or follow `GET /api/v1/events` as S
 - [Reading the show from a program](#reading-the-show-from-a-program): [the Read role](#the-read-role),
   [the state over HTTP](#the-state-over-http), [Server-Sent Events](#server-sent-events)
 - [Overlay pages](#overlay-pages): [the pages](#the-pages-and-their-choices),
-  [on this computer](#on-this-computer-the-listener), [from another computer](#from-another-computer-pairing-a-browser-source)
+  [on this computer](#on-this-computer-the-listener), [from another computer](#from-another-computer-pairing-a-browser-source),
+  [make your own](#make-your-own-overlay)
 - [The state, part by part](#the-state-part-by-part) · [built-in names](#built-in-names) ·
   [the app's language](#the-apps-language) · [times](#times)
 - [The page's own state: open item, picks, cue](#the-pages-own-state-open-item-picks-cue)
@@ -1048,7 +1049,7 @@ that is lost keeps the last picture for 4 seconds, then the page shows nothing, 
 every 6 seconds.
 
 `now` carries for them, beside what it had: `song_credits`, `message_text`, `value_numbers`,
-and each timer's `kind`, `overrun`, `held_seconds` and `local_offset_seconds`.
+`value_data`, and each timer's `kind`, `overrun`, `held_seconds` and `local_offset_seconds`.
 
 ### On this computer: the listener
 
@@ -1062,8 +1063,9 @@ no password, and works while Remote Control is off.
   any other address, so no other device can connect. The address to open is
   `http://127.0.0.1:4317/overlay/` (the figures: `localhost` may be looked up as `::1`, where
   it doesn't listen).
-- It answers `GET` and `HEAD` for the overlay pages, their files, the corner mark and
-  **`GET /overlay/events`**, and nothing else: no command, no sign-in, no pairing, no
+- It answers `GET` and `HEAD` for the overlay pages, their files, the corner mark,
+  **`GET /overlay/events`**, `GET /overlay/now` (the same, once, as JSON) and
+  [your own pages](#make-your-own-overlay) under `/overlay/custom/`, and nothing else: no command, no sign-in, no pairing, no
   `/api/…`, no WebSocket, no slide picture. Any other path is `404`, any other method `405`.
 - `/overlay/events` is a stream of `snapshot` events, each
   `{"type":"snapshot","api":1,"now":<ms>,"parts":{"now":{…}}}`, sent when what the pages draw
@@ -1110,6 +1112,91 @@ The browser source's browser must accept the certificate, as any browser must
 nobody vouches for shows nothing at all, and no key in an address would change that. A
 streaming program on the same computer uses [the listener](#on-this-computer-the-listener)
 instead.
+
+### Make your own overlay
+
+A page of your own gets the same live data as the built-in ones. Put a folder with an
+`index.html` into **`overlays` in SoftPresenter's data folder** (`sp remote overlays custom` says
+where it is and lists the pages; `sp remote overlays custom example` writes the page below as
+`overlays/example/`, never unasked and never over one that is there). With the listener on, the
+folder `fundraiser` is served at `http://127.0.0.1:4317/overlay/custom/fundraiser/`, and the list
+at `/overlay/` gives its address to copy.
+
+- **On this computer only.** Your pages are served by [the listener](#on-this-computer-the-listener)
+  and never over Remote Control (`https://…/overlay/custom/…` is `404`): a script of yours must
+  not share the origin where a signed-in browser's cookie is.
+- **Static files only**, of these kinds: `.html`, `.css`, `.js`, `.mjs`, `.json`, `.txt`,
+  `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.woff2`, `.woff`, `.ttf`, `.otf`; 16 MB a
+  file at most. Names of folders and files are letters, figures, `-`, `_` and `.` (no spaces,
+  none beginning with a `.`), at most five folders deep. There is no listing of a folder; a
+  link that leads out of the `overlays` folder is not followed.
+- **The page may hold its own script and style** (inline too), and loads and connects to
+  nothing but the listener: fonts, pictures and data from the internet are blocked, so the
+  page works with the network down. The bundled faces are at `/overlay/fonts/…` (as
+  `/overlay/overlay.css` names them). Put only pages you trust there: a page reads what the
+  screens show.
+- **The data.** `new EventSource("/overlay/events")` gives a `snapshot` event when what is on
+  screen changes, and reconnects by itself; `fetch("/overlay/now")` gives the same once:
+
+      {"type": "snapshot", "api": 1, "now": 1797721491027,
+       "parts": {"now": {"song": "Amazing Grace", "song_credits": "John Newton", "group": "Verse 1",
+                         "words": "…", "lines": ["…"], "slide": 2, "slides": 8,
+                         "next_kind": "slide", "next_group": "Verse 2", "next_words": "…",
+                         "message": "…", "message_text": "…", "audience_on": true,
+                         "timers": {"<id>": {"name": "Sermon", "started_at": 1797721489935, "counted_ms": 0,
+                                             "total_ms": 1800000, "kind": {"type": "countdown", "seconds": 1800}}},
+                         "values": {"Fundraiser": "$32,480"},
+                         "value_numbers": {"Offering": 1250},
+                         "value_data": {"Fundraiser": {"raised": 32480, "goal": 50000}}}}}
+
+  The outer `now` is the computer's clock in milliseconds, for timers (a running timer has
+  counted `counted_ms + (clock - started_at)`). `values` has, by name, the words the screens
+  show for each [live value](cli.md#live-values); `value_numbers` the number itself where the
+  value is one; **`value_data` what the value holds as JSON: a record's fields, a list's
+  current item**. So a fundraiser kept as a record is `now.value_data.Fundraiser.raised` and
+  `.goal`.
+
+The example page, whole (`crates/sp-app/src/remote/overlay/example.html`): it shows one live
+value and fades when it changes.
+
+```html
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>My overlay</title>
+<style>
+  html, body { margin: 0; background: transparent; }
+  #box { position: fixed; left: 5vw; bottom: 8vh; padding: 1.2vw 2vw; border-radius: 0.8vw;
+         background: rgba(11, 13, 17, 0.82); color: #fff; font: 700 3.4vw system-ui, sans-serif;
+         opacity: 0; transition: opacity 400ms ease; }
+  #box.on { opacity: 1; }
+  #label { display: block; font-size: 1.1vw; letter-spacing: 0.12em; text-transform: uppercase; color: #ffc400; }
+</style>
+<div id="box"><span id="label"></span><span id="words"></span></div>
+<script>
+  // Shows one live value by its name: /overlay/custom/example/?value=Building%20fund
+  // (without ?value=, the first there is). Change anything: this file is yours.
+  const name = new URLSearchParams(location.search).get("value");
+  const box = document.getElementById("box");
+  let shown = null;
+  function show(now) {
+    const values = now.values || {};            // by name: the words the screens show
+    const key = name || Object.keys(values)[0]; // now.value_numbers[key]: the number itself
+    const text = key && values[key] != null ? String(values[key]) : ""; // now.value_data[key]: a record's fields
+    if (text === shown) return;
+    shown = text;
+    box.classList.remove("on");                 // fade out, change the words, fade in
+    setTimeout(() => {
+      document.getElementById("label").textContent = key || "";
+      document.getElementById("words").textContent = text;
+      box.classList.toggle("on", text !== "");
+    }, 400);
+  }
+  const stream = new EventSource("/overlay/events"); // it reconnects by itself
+  stream.addEventListener("snapshot", (event) => show(JSON.parse(event.data).parts.now));
+  stream.onerror = () => { shown = null; box.classList.remove("on"); }; // nothing while the app is away
+</script>
+```
 
 ## The state, part by part
 
@@ -1384,7 +1471,8 @@ other than they do, and like them it never ticks: a time running says when it st
 - `timers`, by id: `name`, `started_at` (`null` while stopped), `counted_ms` before that, and
   `total_ms` for one with an end, and its `kind`, `overrun`, `held_seconds` and
   `local_offset_seconds` as the `timers` part has them. `values`, by name: the words the screens
-  show for it; `value_numbers`, by name: the number itself, for a value that is one.
+  show for it; `value_numbers`, by name: the number itself, for a value that is one;
+  `value_data`, by name: what it holds as JSON (a record's fields, a list's current item).
 
 ## Built-in names
 
@@ -1598,6 +1686,7 @@ nothing).
 | A secret in a browser source's address (saved in scene files, shown in the program's window, shared with a scene) | None is ever in one: a browser source is paired once with a code and keeps a cookie ([overlay pages](#from-another-computer-pairing-a-browser-source)) |
 | A browser source's page given more than reading | `POST /api/overlay/pair` takes only a pairing opened to read, checked before the code is tried and again after; the cookie is a Read device, listed and forgotten at the computer |
 | Another site's page, in a browser on this computer, reading the overlay listener | `Host` must be `127.0.0.1:PORT` or `localhost:PORT` (`421`); another `Origin` or a cross-site `Sec-Fetch-Site` is `403`; no `Access-Control-*`; `GET` and `HEAD` only; it serves only the overlay pages and the keys of `now` they draw |
+| A person's own overlay page reaching files outside its folder, or the operator's cookie | Served by the listener on this computer only, never over HTTPS; every word of the path is letters, figures, `-`, `_`, `.` and never begins with `.`; the file must lie inside the `overlays` folder once links are followed; a short list of kinds, 16 MB at most, no listing; its policy lets it load and connect to the listener alone |
 | Another program or account on this computer reading the overlay listener | Not kept out: it is off until switched on at the computer, and says only what the screens show |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
 | Reading or writing the computer's files through the page | No path from a request is ever served; commands that name files or folders are refused for pages by their words, and again where each would open a file, whatever words got there (a title or name is then all words; the disk is never looked at for a page); pictures are found by id |

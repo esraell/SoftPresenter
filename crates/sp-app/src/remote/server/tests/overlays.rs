@@ -89,6 +89,12 @@ fn the_overlay_pages_are_for_a_device_remembered_and_any_other_is_asked_to_pair(
         "/overlay/words/more",
         "/overlay/timer/a/b",
         "/overlay/events",
+        // Nor are a person's own pages, or what they read: the listener on this computer alone.
+        "/overlay/now",
+        "/overlay/custom/fund/",
+        "/overlay/custom/fund",
+        "/overlay/custom/fund/index.html",
+        "/overlay/custom/example/",
         "/overlay/fonts/app.js",
         "/overlay/fonts/..%2Fapp.js",
         "/overlay/app.js",
@@ -96,6 +102,10 @@ fn the_overlay_pages_are_for_a_device_remembered_and_any_other_is_asked_to_pair(
     ] {
         assert_eq!(test.get(path, Some(&token)).status, 404, "{path}");
     }
+    for path in ["/overlay/now", "/overlay/custom/fund/", "/overlay/custom/example/index.html"] {
+        assert_eq!(test.get(path, None).status, 404, "{path}, not signed in");
+    }
+    assert!(!list.contains("Your own") && !list.contains("/overlay/custom/"), "{list}");
     // Only read, and only at this server's own names.
     let cookie = format!("{COOKIE}={token}");
     let post = test.runtime.block_on(test.http("POST", "/overlay/words", &[("Cookie", &cookie)], b""));

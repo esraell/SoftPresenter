@@ -250,5 +250,7 @@
   "remote.overlays.index.pages": "Страницы",
   "remote.overlays.index.named": "Таймеры и значения в эфире",
   "remote.overlays.index.options": "Параметры",
-  "remote.overlays.index.options.about": "Добавляются к адресу после ?, через &: {example}"
+  "remote.overlays.index.options.about": "Добавляются к адресу после ?, через &: {example}",
+  "remote.overlays.index.custom": "Свои",
+  "remote.overlays.index.custom.about": "Страницы, сделанные вами: каждая — папка с index.html в папке overlays в папке данных SoftPresenter. Они получают те же живые данные и отдаются только на этом компьютере. Команда sp remote overlays custom показывает, где эта папка."
 }
