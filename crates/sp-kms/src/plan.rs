@@ -189,6 +189,36 @@ pub fn mirror_rows(from: &[u8], from_pitch: usize, into: &mut [u8], w: usize, h:
     }
 }
 
+/// The key's mirror of a step mixed of two slides ([`mix_rows`], with the same `mix`), from the
+/// two slides themselves. A mirror's colours are what the key shows of the picture and its
+/// alpha is how much it hides of the plane below, as the fill's alpha is; so the colours are
+/// the two slides' alphas in the shares of the mix's colours, and the alpha is the mixed
+/// picture's own alpha. Where the mix's two sets of shares are the same these are one number,
+/// the mixed picture's alpha four times ([`mirror_rows`] of the mix). Where they differ (a
+/// video that comes or goes on a see-through screen, [`video_comes`] and [`video_goes`]) the
+/// key is right only so: the fill's alpha there says how much of the video's plane is hidden,
+/// not how solid the picture is.
+///
+/// `from` and `to` are rows of four bytes a pixel with no padding, `into` rows `pitch` bytes
+/// apart. Nothing is written when anything is too small.
+pub fn mirror_mix_rows(from: &[u8], to: &[u8], into: &mut [u8], w: usize, h: usize, pitch: usize, mix: Mix) {
+    let row = w * 4;
+    let fits = |picture: &[u8]| picture.len() >= row * h;
+    if row == 0 || h == 0 || pitch < row || !fits(from) || !fits(to) || into.len() < pitch * (h - 1) + row {
+        return;
+    }
+    let share = |from: u8, to: u8, shares: [u32; 2]| {
+        ((u32::from(from) * shares[0] + u32::from(to) * shares[1] + 32768) >> 16).min(255) as u8
+    };
+    for ((from, to), into) in from.chunks_exact(row).zip(to.chunks_exact(row)).zip(into.chunks_mut(pitch)).take(h) {
+        let pixels = from.as_chunks::<4>().0.iter().zip(to.as_chunks::<4>().0).zip(into[..row].as_chunks_mut::<4>().0);
+        for ((from, to), into) in pixels {
+            let shown = share(from[3], to[3], mix.colour);
+            *into = [shown, shown, shown, share(from[3], to[3], mix.alpha)];
+        }
+    }
+}
+
 /// Multiplies each pixel's colours by its alpha, in place (four bytes a pixel, the alpha
 /// last): a picture read back from the GPU with its colours as they are, made what a plane
 /// shows over black.
@@ -532,6 +562,42 @@ pub fn over_video(from_weight: f32, to_weight: f32, plus: [f32; 3]) -> Option<(M
     };
     let mix = Mix { colour: [part(from_weight), part(to_weight)], alpha, plus: (plus[0] * 255.0).round() as u8 };
     Some((mix, (both.clamp(0.0, 1.0) * f32::from(SOLID)).round() as u16))
+}
+
+/// A step of a fade in which a video comes on a see-through screen: `from_weight` of a whole
+/// picture painted on clear (no video in it) and `to_weight` of a slide over the video. The
+/// mix for the slide plane, and the video plane's alpha. `None` for weights that are no
+/// shares, or anything added.
+///
+/// The app's sum is `from_weight * from + to_weight * (slide + (1 - a_slide) * video)`. The
+/// hardware shows `mixed + (1 - a) * video_alpha * video`, `a` being the mixed picture's alpha.
+/// With the colours mixed in the weights, `a` the slide's own alpha and `video_alpha =
+/// to_weight`, the two are the same, however solid the picture it starts from is. ([`over_video`]
+/// is right only where that picture is solid all over, which a see-through screen's is not.)
+/// The key's mirror of such a mix is [`mirror_mix_rows`].
+pub fn video_comes(from_weight: f32, to_weight: f32, plus: [f32; 3]) -> Option<(Mix, u16)> {
+    let (colour, alpha) = one_under(from_weight, to_weight, plus)?;
+    Some((Mix { colour, alpha: [0, 65536], plus: 0 }, alpha[1]))
+}
+
+/// As [`video_comes`], for a fade in which the video goes: `from_weight` of the slide over the
+/// video and `to_weight` of a whole picture painted on clear. The mixed picture's alpha is the
+/// slide's own, and the video plane's is `from_weight`.
+pub fn video_goes(from_weight: f32, to_weight: f32, plus: [f32; 3]) -> Option<(Mix, u16)> {
+    let (colour, alpha) = one_under(from_weight, to_weight, plus)?;
+    Some((Mix { colour, alpha: [65536, 0], plus: 0 }, alpha[0]))
+}
+
+/// The two weights as shares of the colours (in 65536ths) and as plane alphas; `None` for
+/// weights that are no shares, or anything added.
+fn one_under(from_weight: f32, to_weight: f32, plus: [f32; 3]) -> Option<([u32; 2], [u16; 2])> {
+    let share = |weight: f32| (0.0..=1.0).contains(&weight);
+    if !share(from_weight) || !share(to_weight) || from_weight + to_weight > 1.0 + 1e-4 || plus != [0.0; 3] {
+        return None;
+    }
+    let part = |share: f32| (share * 65536.0).round() as u32;
+    let alpha = |share: f32| (share * f32::from(SOLID)).round() as u16;
+    Some(([part(from_weight), part(to_weight)], [alpha(from_weight), alpha(to_weight)]))
 }
 
 /// A dissolve from one video under a slide to another video under a slide, with the first
@@ -1712,6 +1778,77 @@ mod tests {
         let mut read = [255, 128, 0, 128, 10, 20, 30, 255, 200, 200, 200, 0];
         premultiply(&mut read);
         assert_eq!(read, [128, 64, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_video_that_comes_or_goes_on_a_see_through_screen_is_the_apps_sum_on_the_fill_and_the_key() {
+        // (colour multiplied by alpha, alpha) of a pixel: clear, solid white, half-clear grey,
+        // solid dark, a soft edge.
+        let pixels = [(0u8, 0u8), (255, 255), (64, 128), (20, 255), (30, 51)];
+        let unit = |byte: u8| f32::from(byte) / 255.0;
+        let plane = |alpha: u16| f32::from(alpha) / f32::from(SOLID);
+        for step in 0..=8 {
+            let t = step as f32 / 8.0;
+            for whole in pixels {
+                for slide in pixels {
+                    // The video comes: (1 - t) of a whole picture, t of the slide over the video.
+                    // Then it goes: (1 - t) of the slide over the video, t of a whole picture.
+                    for comes in [true, false] {
+                        let (from, to) = if comes { (whole, slide) } else { (slide, whole) };
+                        let made =
+                            if comes { video_comes(1.0 - t, t, [0.0; 3]) } else { video_goes(1.0 - t, t, [0.0; 3]) };
+                        let (mix, video_alpha) = made.expect("a dissolve");
+                        let (from_bytes, to_bytes) = ([from.0, from.0, from.0, from.1], [to.0, to.0, to.0, to.1]);
+                        let (mut mixed, mut mirror) = ([0u8; 4], [0u8; 4]);
+                        mix_rows(&from_bytes, &to_bytes, &mut mixed, Rows { w: 1, h: 1, pitch: 4, swap: false }, mix);
+                        mirror_mix_rows(&from_bytes, &to_bytes, &mut mirror, 1, 1, 4, mix);
+                        // How much of the fade is the side with the video under it.
+                        let with_video = if comes { t } else { 1.0 - t };
+                        let under = with_video * (1.0 - unit(slide.1));
+                        for video in [0.0f32, 0.5, 1.0] {
+                            let shown = unit(mixed[0]) + (1.0 - unit(mixed[3])) * plane(video_alpha) * video;
+                            let wanted =
+                                (1.0 - with_video) * unit(whole.0) + with_video * unit(slide.0) + under * video;
+                            assert!(
+                                (shown - wanted).abs() <= 1.5 / 255.0,
+                                "fill, {whole:?} and {slide:?} at {t} (comes: {comes}) over {video}: {shown} for {wanted}"
+                            );
+                        }
+                        // The key: white where the video is, under the mirror, at the same alpha.
+                        let key = unit(mirror[0]) + (1.0 - unit(mirror[3])) * plane(video_alpha);
+                        let wanted = (1.0 - with_video) * unit(whole.1) + with_video * unit(slide.1) + under;
+                        assert!(
+                            (key - wanted).abs() <= 1.5 / 255.0,
+                            "key, {whole:?} and {slide:?} at {t} (comes: {comes}): {key} for {wanted}"
+                        );
+                        // Beside the video (one fitted inside the screen): the mirror alone.
+                        let beside = (1.0 - with_video) * unit(whole.1) + with_video * unit(slide.1);
+                        assert!((unit(mirror[0]) - beside).abs() <= 1.5 / 255.0, "beside the video at {t}");
+                    }
+                }
+            }
+        }
+        assert_eq!(video_comes(0.8, 0.8, [0.0; 3]), None);
+        assert_eq!(video_goes(0.5, 0.5, [0.1; 3]), None);
+    }
+
+    #[test]
+    fn the_mirror_of_two_slides_mixed_over_a_video_is_the_mixs_own_alpha() {
+        // Two rows of one pixel, the mirror's rows 6 bytes apart.
+        let (from, to) = ([10, 20, 30, 40, 200, 100, 50, 255], [0, 0, 0, 0, 1, 2, 3, 128]);
+        for (from_weight, to_weight) in [(1.0, 0.0), (0.75, 0.25), (0.5, 0.5), (0.0, 1.0)] {
+            let (mix, _) = over_video(from_weight, to_weight, [0.0; 3]).expect("a dissolve");
+            let mut mixed = [0u8; 8];
+            mix_rows(&from, &to, &mut mixed, Rows { w: 1, h: 2, pitch: 4, swap: false }, mix);
+            let mut mirror = [7u8; 10];
+            mirror_mix_rows(&from, &to, &mut mirror, 1, 2, 6, mix);
+            let (first, second) = (mixed[3], mixed[7]);
+            assert_eq!(mirror, [first, first, first, first, 7, 7, second, second, second, second]);
+        }
+        // A buffer too small for the picture is left as it is.
+        let mut small = [7u8; 9];
+        mirror_mix_rows(&from, &to, &mut small, 1, 2, 6, over_video(0.5, 0.5, [0.0; 3]).expect("a dissolve").0);
+        assert_eq!(small, [7u8; 9]);
     }
 
     #[test]

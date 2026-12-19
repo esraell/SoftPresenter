@@ -2341,15 +2341,16 @@ impl Screen {
         let pitch = scanout.buffer.pitch() as usize;
         let mut map = self.card.0.node.map_dumb_buffer(&mut scanout.buffer)?;
         plan::mix_rows(from.bytes, to.bytes, &mut map, plan::Rows { w, h, pitch, swap: self.format.swap }, mix);
-        // The key's mirror of the mix, from the mix itself.
+        drop(map);
+        // The key's mirror of the mix, from the two slides (`plan::mirror_mix_rows` says why
+        // not from the mix itself).
         if !self.key_solid
             && let Some(mirror) = self.mirrors.get_mut(at)
         {
             let mirror_pitch = mirror.buffer.pitch() as usize;
             let mut into = self.card.0.node.map_dumb_buffer(&mut mirror.buffer)?;
-            plan::mirror_rows(&map, pitch, &mut into, w, h, mirror_pitch);
+            plan::mirror_mix_rows(from.bytes, to.bytes, &mut into, w, h, mirror_pitch, mix);
         }
-        drop(map);
         Ok(at)
     }
 
