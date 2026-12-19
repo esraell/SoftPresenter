@@ -18,6 +18,7 @@
 //! words.
 
 pub mod connect;
+mod grant;
 pub mod pane;
 pub mod policy;
 mod protocol;
