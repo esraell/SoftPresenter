@@ -381,6 +381,8 @@ impl crate::App {
             ("props", self.ctl_props().data),
             ("macros", self.ctl_macros().data),
             ("screens", self.remote_screens()),
+            ("outputs", self.remote_outputs()),
+            ("integrations", self.remote_integrations()),
             ("notices", self.remote_notices()),
             ("undo", undo_part(&self.history, self.pending_removed(), self.song_editing())),
             // The sound desk and the video switcher (`gear`): small, and whole each time.
@@ -802,6 +804,72 @@ impl crate::App {
             "audience_on": self.show.output_enabled(),
             "stage_on": state.is_some_and(|s| s.stage_on),
             "identify": state.is_some_and(|s| s.identify),
+        })
+    }
+
+    /// Each screen's output, by id, for a program watching the outputs: its `name`, `kind`
+    /// (`audience`, `stage`), `output` (`type`: `automatic`, `display`, `window`, `ndi`,
+    /// `decklink` or `none`, and `target`: the display's, NDI's or DeckLink output's name, else
+    /// `null`), `on` (its own switch) and `health` (`state`: `good`, `starting`, `off` or
+    /// `trouble`, and `reason`, a code: `screens::health`). How many watch an NDI output is never
+    /// in it.
+    fn remote_outputs(&self) -> Value {
+        use crate::screens::Output;
+        let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return json!([]) };
+        let list: Vec<Value> = state
+            .screens
+            .iter()
+            .map(|screen| {
+                let (kind, target) = match &screen.output {
+                    Output::Automatic => ("automatic", None),
+                    Output::Display(name) => ("display", Some(name.as_str())),
+                    Output::Window => ("window", None),
+                    Output::Ndi(name) => ("ndi", Some(name.trim())),
+                    Output::DeckLink(out) => ("decklink", Some(out.device.as_str())),
+                    Output::Off => ("none", None),
+                };
+                let health =
+                    self.screen_health.iter().find(|(id, _)| *id == screen.id).map(|(_, health)| health.json());
+                json!({
+                    "id": screen.id,
+                    "name": screen.name,
+                    "kind": if screen.kind == crate::screens::Kind::Audience { "audience" } else { "stage" },
+                    "output": {"type": kind, "target": target},
+                    "on": screen.on,
+                    // Not yet worked out (the screens haven't started): starting.
+                    "health": health.unwrap_or_else(|| json!({"state": "starting", "reason": null})),
+                })
+            })
+            .collect();
+        Value::Array(list)
+    }
+
+    /// The services SoftPresenter connects to, each `connected` and `syncing`: VoxLive (syncing
+    /// while its captions are on screen), TimelyChurch (while a check is under way; `checked_at`
+    /// is when it last answered one, milliseconds since 1970) and Canva (while designs are being
+    /// exported or brought in).
+    fn remote_integrations(&self) -> Value {
+        let captions = self.show.live().is_some_and(|at| at.presentation == self.voxlive_slot);
+        let canva_syncing = matches!(
+            self.canva.phase,
+            crate::canva::Phase::Starting
+                | crate::canva::Phase::Exporting { .. }
+                | crate::canva::Phase::Downloading { .. }
+        );
+        json!({
+            "voxlive": {
+                "connected": self.voxlive.status == crate::voxlive::Status::Connected,
+                "syncing": captions,
+            },
+            "timelychurch": {
+                "connected": self.timelychurch.connected(),
+                "syncing": self.timelychurch.checking(),
+                "checked_at": self.timelychurch.settings.last_checked.map(|seconds| seconds.saturating_mul(1000)),
+            },
+            "canva": {
+                "connected": self.canva.status == crate::canva::Status::Connected,
+                "syncing": canva_syncing,
+            },
         })
     }
 

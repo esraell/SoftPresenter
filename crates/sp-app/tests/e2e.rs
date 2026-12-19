@@ -11722,7 +11722,7 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
         "--keys",
         "song,slide,words",
         "--events",
-        "slide.*",
+        "slide.*,screen.*",
     ]);
     // What the OSC output sent, address by address (the last arguments each had), and the events.
     type Heard = std::collections::HashMap<String, Vec<String>>;
@@ -11792,6 +11792,16 @@ fn what_is_on_screen_reaches_the_files_and_osc_outputs_and_a_clear_empties_them(
         ["song", "slide", "words"]
             .iter()
             .all(|key| sent.get(&format!("/softpresenter/now/{key}")).is_some_and(|args| args == &[""]))
+    });
+    // A screen switched off: how it is doing changes, and is said as the app learns it, by
+    // its code (the same in every language).
+    copy.ok(&["screen", "set", "1", "output=off"]);
+    listen("the screen's health", &|_, events| {
+        events.iter().any(|event| {
+            event.starts_with("screen.health ")
+                && event.contains(r#""state":"off""#)
+                && event.contains(r#""reason":"switched_off""#)
+        })
     });
     wait_for_log(&run, 0, "an output runs: the show's state feeds the outputs", SOON);
     // Both paused: nothing runs, and nothing is fed.

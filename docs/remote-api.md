@@ -717,6 +717,7 @@ how things stand; an event says that something happened, and who did it, which a
 | `timer.started`, `timer.stopped`, `timer.reset` | `id`, `name` |
 | `timer.zero`, `timer.overrun` | `id`, `name`: a running timer reached its end, or went past it while it may run over |
 | `audience.switched` | `on` |
+| `screen.health` | `id`, `name`, `state`, `reason`: a screen's health changed, as [the `outputs` part](#the-state-part-by-part) has it (said as the app learns it; not for a screen just added) |
 | `announcements.step` | `title` |
 | `notice.added` | `id`, `kind`, `text` |
 | `value.changed` | `names`: the live values whose words on screen changed |
@@ -1183,6 +1184,34 @@ message used by the typing field and `message show --text` and `false` for saved
 
 **`screens`** — `{"screens": [ … as sp screens --json (each with `"kind": "audience|stage"`), each with "tone": "good|trouble" ],
 "audience_on", "stage_on", "identify"}`. `doing` is the screen's status in words.
+
+**`outputs`** — each screen's output, by id, for a program that watches whether the screens
+are going out (a dashboard, a stream's health light), read by its codes rather than words:
+
+    {"outputs": [{"id": "6f0c…", "name": "Lyrics stream", "kind": "audience",
+                  "output": {"type": "ndi", "target": "Lyrics"}, "on": true,
+                  "health": {"state": "trouble", "reason": "ndi_failed"}}]}
+
+`output.type` is `automatic`, `display`, `window`, `ndi`, `decklink` or `none`; `target` is the
+display's, NDI's or DeckLink output's name (`null` for the others). `on` is the screen's own
+switch. `health.state` is `good` (showing or sending), `starting` (NDI or a DeckLink output on
+its way), `off` (switched off, or going nowhere, as asked) or `trouble` (asked to show, and it
+can't). `reason` is a code, the same in every language (`null` when good): `switched_off`,
+`kind_off` (audience or stage switched off), `no_output`, `quiet_run`, `sending_black` (switched
+off, NDI or DeckLink sends black), `display_disconnected`, `display_in_use` (the operator's
+display, or another screen fills it), `ndi_unnamed`, `ndi_name_taken`, `ndi_not_installed`,
+`ndi_failed`, `ndi_starting`, `decklink_taken`, `decklink_waiting`, `decklink_starting`. How many
+watch an NDI output is never in it. A change is also said as a `screen.health` event.
+
+**`integrations`** — the services SoftPresenter connects to, each `connected` and `syncing`:
+
+    {"integrations": {"voxlive": {"connected": true, "syncing": false},
+                      "timelychurch": {"connected": true, "syncing": false, "checked_at": 1795370000000},
+                      "canva": {"connected": false, "syncing": false}}}
+
+VoxLive is syncing while its captions are on screen; TimelyChurch while a check is under way
+(`checked_at` is when it last answered one, milliseconds since 1970, or `null`); Canva while
+designs are exported or brought in.
 
 **`notices`** — the list under the app's status button, as the app keeps it (`notices.rs`):
 `[{"id", "kind": "info|trouble|ask|keychain-denied", "text", "time" (seconds since 1970), "seen", "actions":
