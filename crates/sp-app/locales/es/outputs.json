@@ -37,6 +37,7 @@
   "outputs.test.webhook_done": "{id} respondió {status} en {ms} ms.",
   "outputs.test_quit": "La prueba se detuvo: SoftPresenter se está cerrando.",
   "outputs.test_running": "{id} ya se está probando; su respuesta llega cuando termine esa prueba.",
+  "outputs.this_computer_page": "Desde la página remota, una salida no puede enviar a este mismo ordenador: configúralo en el ordenador.",
   "outputs.too_many": "Puede haber como mucho {most} salidas.",
   "outputs.trouble": "La salida {id} no pudo enviar: {why}.",
   "outputs.trouble.folder": "no se pudo escribir en la carpeta",

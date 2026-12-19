@@ -696,7 +696,8 @@ Refused before they reach the app, with words saying so (read as the app would r
   Updates**: `update …` (it asks the internet from the computer);
 - **a files output**: `output add files FOLDER`, and `output set|remove|pause|resume|test` of a
   files output (its id starts `files-`), which name a folder on the computer. A page signed in
-  with the password sets up OSC and webhooks (`output add osc|webhook …`); a device paired to run
+  with the password sets up OSC and webhooks (`output add osc|webhook …`), though not to this
+  computer itself (`localhost`, a loopback address), which is set up at the computer; a device paired to run
   the show, a room phone and an AI assistant only list them (`outputs`, `output list`), and their
   list never says where an output sends;
 - **AirPlay**: `mirror …`, and the answer to "may this device show its screen?"

@@ -305,6 +305,7 @@ impl Outputs {
         });
         if started.is_err() {
             let _ = self.test_replies.0.send((number, Reply::failed("The test couldn't be started.")));
+            (self.hub.wake)();
         }
     }
 

@@ -325,13 +325,24 @@ pub fn test(config: &OutputConfig) -> Result<String, Trouble> {
             "Sent {id} a test message (/softpresenter/test), and something answered.",
             &[("id", id)],
         )),
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => Err(Trouble::Refused),
+        // Windows gives a closed port as a reset connection.
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::ConnectionReset) => {
+            Err(Trouble::Refused)
+        }
         Err(_) => Ok(crate::i18n::tf(
             "outputs.test.osc_sent",
             "Sent {id} a test message (/softpresenter/test). OSC gets no answer back, so look in the program that it came.",
             &[("id", id)],
         )),
     }
+}
+
+/// Whether an address is a timer's time, which changes on its own while the timer runs and so
+/// is sent at the output's rate, not each time something else changes.
+fn ticks(address: &str) -> bool {
+    address.starts_with(ROOT)
+        && address[ROOT.len()..].starts_with("/timer/")
+        && (address.ends_with("/elapsed_ms") || address.ends_with("/left_ms"))
 }
 
 /// An OSC output's thread: until its mailbox is stopped.
@@ -345,16 +356,16 @@ pub fn run(ctx: Ctx) {
     // What each address was last sent with: only what changes is sent again.
     let mut sent: HashMap<String, Vec<Arg>> = HashMap::new();
     let mut now: Option<Arc<Value>> = None;
+    // A change came that isn't sent yet; when the timers' times last went.
     let mut due = false;
-    let mut last: Option<Instant> = None;
+    let mut last_tick: Option<Instant> = None;
     let mut retry_at: Option<Instant> = None;
     let ticking = ctx.config.takes_key("timers");
     loop {
         let running = ticking && now.as_deref().is_some_and(timers_running);
-        let until = (due || running).then(|| {
-            let next = last.map_or_else(Instant::now, |last| last + interval);
-            retry_at.map_or(next, |retry| retry.max(next))
-        });
+        let next_tick = running.then(|| last_tick.map_or_else(Instant::now, |last| last + interval));
+        let next = if due { Some(Instant::now()) } else { next_tick };
+        let until = next.map(|next| retry_at.map_or(next, |retry| retry.max(next)));
         let Some(taken) = ctx.inbox.wait(until) else { return };
         ctx.dropped(taken.dropped);
         if taken.again {
@@ -372,21 +383,28 @@ pub fn run(ctx: Ctx) {
             .map(|(address, args)| message(&address, &args))
             .collect();
         let at = Instant::now();
-        let ready = last.is_none_or(|last| at >= last + interval) && retry_at.is_none_or(|retry| at >= retry);
-        if ready && (due || running) {
+        let can = retry_at.is_none_or(|retry| at >= retry);
+        // As the `now` just taken has them: a timer that has just stopped sends its last times.
+        let running = ticking && now.as_deref().is_some_and(timers_running);
+        // A change goes at once; a running timer's times at most `--rate` times a second.
+        let tick = running && last_tick.is_none_or(|last| at >= last + interval);
+        if can && (due || tick) {
             if let Some(now) = now.as_deref() {
                 let fresh = now_messages(now, &ctx.config, now_ms());
                 let addresses: HashSet<&str> = fresh.iter().map(|(address, _)| address.as_str()).collect();
                 sent.retain(|address, _| addresses.contains(address.as_str()));
                 for (address, args) in fresh {
-                    if sent.get(&address) != Some(&args) {
+                    let held = running && !tick && ticks(&address) && sent.contains_key(&address);
+                    if !held && sent.get(&address) != Some(&args) {
                         out.push(message(&address, &args));
                         sent.insert(address, args);
                     }
                 }
             }
             due = false;
-            last = Some(at);
+            if tick {
+                last_tick = Some(at);
+            }
         }
         if out.is_empty() {
             continue;
@@ -685,6 +703,67 @@ mod tests {
         }
         let outside = OutputConfig::new("osc-2".into(), Kind::Osc, "8.8.8.8:9000".into());
         assert!(test(&outside).is_err(), "never sent outside the network");
+    }
+
+    /// The rate holds back a timer's ticking times only: a slide change at `--rate 1` still
+    /// goes at once.
+    #[test]
+    fn a_change_goes_at_once_whatever_the_rate() {
+        use crate::outputs::run::{Inbox, Status};
+        assert!(ticks("/softpresenter/timer/t1/left_ms") && ticks("/softpresenter/timer/t1/elapsed_ms"));
+        assert!(!ticks("/softpresenter/timer/t1/name") && !ticks("/softpresenter/now/media_duration_ms"));
+        let listener = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        listener.set_read_timeout(Some(Duration::from_secs(5))).expect("a timeout");
+        let port = listener.local_addr().expect("its address").port();
+        let mut config = OutputConfig::new("osc-1".into(), Kind::Osc, format!("127.0.0.1:{port}"));
+        config.keys = vec!["slide".into(), "timers".into()];
+        config.rate = Some(1);
+        let inbox = Arc::new(Inbox::new(&config));
+        let ctx = Ctx {
+            config,
+            inbox: inbox.clone(),
+            status: Arc::new(Status::default()),
+            hub: crate::outputs::Hub::for_tests(),
+            secrets: crate::secrets::Store::TestCopy(std::env::temp_dir()),
+        };
+        let thread = std::thread::spawn(move || run(ctx));
+        let mut buffer = [0u8; 4096];
+        let started = now_ms() - 5_000;
+        let with = |slide: u64| {
+            Arc::new(json!({"slide": slide,
+                "timers": {"t1": {"name": "Sermon", "started_at": started, "counted_ms": 0, "total_ms": 600_000}}}))
+        };
+        inbox.put_now(with(1));
+        listener.recv(&mut buffer).expect("the first send");
+        std::thread::sleep(Duration::from_millis(50));
+        let changed = Instant::now();
+        inbox.put_now(with(2));
+        let size = listener.recv(&mut buffer).expect("the change");
+        assert!(changed.elapsed() < Duration::from_millis(500), "{:?}", changed.elapsed());
+        let messages: Vec<_> = decode::bundle(&buffer[..size]).iter().map(|m| decode::message(m)).collect();
+        assert_eq!(
+            messages,
+            vec![("/softpresenter/now/slide".to_owned(), vec!["2".to_owned()])],
+            "times held to the rate"
+        );
+        // A timer that stops sends its last times at once, not at the next tick.
+        let stopped = Arc::new(json!({"slide": 2,
+            "timers": {"t1": {"name": "Sermon", "started_at": null, "counted_ms": 7_000, "total_ms": 600_000}}}));
+        let changed = Instant::now();
+        inbox.put_now(stopped);
+        let size = listener.recv(&mut buffer).expect("the stop");
+        assert!(changed.elapsed() < Duration::from_millis(500), "{:?}", changed.elapsed());
+        let messages: Vec<_> = decode::bundle(&buffer[..size]).iter().map(|m| decode::message(m)).collect();
+        assert!(
+            messages.contains(&("/softpresenter/timer/t1/elapsed_ms".to_owned(), vec!["7000".to_owned()])),
+            "{messages:?}"
+        );
+        assert!(
+            messages.contains(&("/softpresenter/timer/t1/running".to_owned(), vec!["0".to_owned()])),
+            "{messages:?}"
+        );
+        inbox.stop();
+        thread.join().expect("stops");
     }
 
     #[test]

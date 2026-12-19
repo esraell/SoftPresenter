@@ -11430,6 +11430,67 @@ fn a_file_source_feeds_live_values_and_the_lower_third_shows_them() {
     copy.quit().assert_clean(&run);
 }
 
+/// Outputs through the app's own handler: an OSC output and a webhook are added and tested
+/// against listeners on this computer (the test's reply held until it is done), the webhook's
+/// secret is shown once and never listed, saved or logged, the webhook's key stays out of the
+/// list and the log, and both are kept for the next start.
+#[test]
+fn outputs_are_set_up_and_tested_through_the_command_line() {
+    use std::io::{BufRead, BufReader};
+    let Some(run) = Run::new("outputs_are_set_up_and_tested_through_the_command_line") else { return };
+    let osc = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    osc.set_read_timeout(Some(Duration::from_secs(10))).expect("a timeout");
+    let osc_port = osc.local_addr().expect("its address").port().to_string();
+    let hooks = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let hook_port = hooks.local_addr().expect("its address").port();
+    let (got, requests) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let Ok((stream, _)) = hooks.accept() else { return };
+        let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
+        let (mut head, mut line, mut length) = (String::new(), String::new(), 0usize);
+        while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+            head.push_str(&line);
+            line.clear();
+        }
+        let mut body = vec![0; length];
+        let _ = reader.read_exact(&mut body);
+        let mut stream = stream;
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = got.send(format!("{head}\n{}", String::from_utf8_lossy(&body)));
+    });
+    let key = "k3y0123456789abcdefghijklmnop";
+    let copy = run.start(&[]);
+    let added = copy.ok(&["output", "add", "osc", &format!("127.0.0.1:{osc_port}"), "--rate", "5"]);
+    assert_eq!(added.data["id"], "osc-1", "{added:?}");
+    let hook = copy.ok(&["output", "add", "webhook", &format!("http://127.0.0.1:{hook_port}/hook/{key}")]);
+    let secret = hook.data["secret"].as_str().expect("the secret, shown once").to_owned();
+    assert!(secret.starts_with("spwh_"), "{secret}");
+    let tested = copy.ok(&["output", "test", "osc-1"]);
+    assert!(tested.text.contains("osc-1") && !tested.text.contains(&osc_port), "{}", tested.text);
+    let mut buffer = [0u8; 256];
+    let size = osc.recv(&mut buffer).expect("the test message");
+    assert!(buffer[..size].starts_with(b"/softpresenter/test\0"), "{:?}", &buffer[..size]);
+    let tested = copy.ok(&["output", "test", "webhook-1"]);
+    assert!(tested.text.starts_with("webhook-1 answered 204 in "), "{}", tested.text);
+    let request = requests.recv_timeout(Duration::from_secs(10)).expect("the webhook's request");
+    assert!(request.to_ascii_lowercase().contains("x-softpresenter-signature: t="), "{request}");
+    assert!(request.contains("\"event\":\"output.test\""), "{request}");
+    let listed = copy.ok(&["output", "list"]);
+    assert!(!listed.text.contains(&secret) && !listed.text.contains(key), "{}", listed.text);
+    assert_eq!(listed.data.as_array().map(Vec::len), Some(2), "{listed:?}");
+    copy.quit().assert_clean(&run);
+    let saved = std::fs::read_to_string(run.data.join("outputs.json")).expect("outputs.json");
+    assert!(!saved.contains(&secret), "the secret is in the system's store, not the file");
+    let log = run.log();
+    assert!(!log.contains(&secret) && !log.contains(key), "neither the secret nor the key is logged");
+    let copy = run.start(&[]);
+    assert_eq!(copy.ok(&["outputs"]).data.as_array().map(Vec::len), Some(2), "kept");
+    copy.quit().assert_clean(&run);
+}
+
 /// A slide's own Start starts its timer when the slide goes on screen as the timer's Start does,
 /// except that one that has finished begins again from the top: a countdown that has reached
 /// zero begins again; a timer stopped by hand goes on from where it stopped (as a song's Start

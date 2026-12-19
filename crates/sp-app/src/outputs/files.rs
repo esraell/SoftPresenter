@@ -172,15 +172,21 @@ fn write_changed(
         .map(|(name, _)| (name.clone(), String::new()))
         .collect();
     let mut count = 0;
+    let mut failed = None;
     for (name, contents) in files.iter().chain(&gone) {
         if written.get(name) == Some(contents) {
             continue;
         }
-        write_whole(folder, name, contents)?;
-        written.insert(name.clone(), contents.clone());
-        count += 1;
+        // One file a program holds open doesn't keep the others back.
+        match write_whole(folder, name, contents) {
+            Ok(()) => {
+                written.insert(name.clone(), contents.clone());
+                count += 1;
+            }
+            Err(e) => failed = failed.or(Some(e)),
+        }
     }
-    Ok(count)
+    failed.map_or(Ok(count), Err)
 }
 
 /// `output test` of a files output: the folder is made if it isn't there, and a file is written

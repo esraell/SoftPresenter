@@ -736,14 +736,15 @@ fn control_refusal(args: &[String]) -> Option<String> {
         ("audio", "add") => at_computer(AtComputer::AudioTracks),
         // A files output names a folder on the computer: added, changed, tried, paused and removed
         // at the computer only. The kind is always the word after `add` (only `osc` and `webhook`
-        // are open), and an id always names its kind (`files-1`), as the handler reads them.
+        // are open), and an id always names its kind (`files-1`), as the handler reads them. A
+        // refusal quotes two words: the third may be an address with a key in it.
         ("output", "add") => match crate::outputs::Kind::from_word(&word(2)) {
             Some(crate::outputs::Kind::Osc | crate::outputs::Kind::Webhook) => None,
             Some(crate::outputs::Kind::Files) => at_computer(AtComputer::OutputFiles),
             None => Some(tf(
                 "remote.refused.command",
                 "The remote page can't use the command {command}.",
-                &[("command", &quoted(&args[..args.len().min(3)].join(" ")))],
+                &[("command", &quoted(&args[..2].join(" ")))],
             )),
         },
         ("output", "set" | "remove" | "delete" | "pause" | "resume" | "test") => {
@@ -753,7 +754,7 @@ fn control_refusal(args: &[String]) -> Option<String> {
                 None => Some(tf(
                     "remote.refused.command",
                     "The remote page can't use the command {command}.",
-                    &[("command", &quoted(&args[..args.len().min(3)].join(" ")))],
+                    &[("command", &quoted(&args[..2].join(" ")))],
                 )),
             }
         }
@@ -1208,6 +1209,9 @@ mod tests {
                 "{line}"
             );
         }
+        // A refusal never repeats the word where the kind or id goes: it may be an address.
+        let refused = refusal(Role::Control, &words("output add https://hooks.example.org/KEY123")).unwrap_or_default();
+        assert!(!refused.contains("hooks.example.org"), "{refused}");
         // Any other word where the kind or the id goes is refused, never let through.
         for line in [
             "output add file /etc",

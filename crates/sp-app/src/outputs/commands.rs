@@ -194,7 +194,7 @@ fn add(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, S
         let most = config::MOST_OUTPUTS.to_string();
         return Err(tf("outputs.too_many", "There can be at most {most} outputs.", &[("most", &most)]));
     }
-    let target = normal_target(kind, target)?;
+    let target = normal_target(kind, target, asked)?;
     let mut output = OutputConfig::new(config::free_id(kind, &outputs.configs), kind, target);
     take_options(&mut output, options)?;
     output.check()?;
@@ -223,7 +223,10 @@ fn add(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, S
 }
 
 /// A target as kept: an OSC address as `host:port`, a webhook's address written out again.
-fn normal_target(kind: Kind, text: &str) -> Result<String, String> {
+fn normal_target(kind: Kind, text: &str, asked: Asked) -> Result<String, String> {
+    if asked != Asked::Computer {
+        refuse_this_computer(kind, text)?;
+    }
     Ok(match kind {
         Kind::Osc => {
             let (host, port) = config::osc_target(text)?;
@@ -232,6 +235,47 @@ fn normal_target(kind: Kind, text: &str) -> Result<String, String> {
         Kind::Files => config::folder(text)?.to_string_lossy().into_owned(),
         Kind::Webhook => config::webhook_url(text)?.text(),
     })
+}
+
+/// Whether a host is written as this computer itself: `localhost`, a loopback address (however
+/// written), or a number the address parser doesn't read but a system's resolver may (`127.1`).
+fn this_computer(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => {
+            let ip = match ip {
+                std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
+                v4 => v4,
+            };
+            ip.is_loopback() || ip.is_unspecified()
+        }
+        Err(_) => host
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x")),
+    }
+}
+
+/// From a page, an output doesn't send to this computer itself: its services that listen only
+/// there are the computer's, and a test's answer would tell a page about them. Set up at the
+/// computer, it may (Node-RED or a show program on the same computer).
+fn refuse_this_computer(kind: Kind, text: &str) -> Result<(), String> {
+    let host = match kind {
+        Kind::Osc => config::osc_target(text)?.0,
+        Kind::Webhook => config::webhook_url(text)?.host,
+        Kind::Files => return Ok(()),
+    };
+    if this_computer(&host) {
+        return Err(t(
+            "outputs.this_computer_page",
+            "From the remote page, an output can't send to this computer itself: set that up at the computer.",
+        )
+        .to_owned());
+    }
+    Ok(())
 }
 
 /// A new secret for a webhook, kept in the system's store under its id before it is shown.
@@ -259,7 +303,7 @@ fn set(outputs: &mut Outputs, words: &[String], asked: Asked) -> Result<Reply, S
         let (key, value) = setting.split_once('=').ok_or_else(|| settings_problem(&output))?;
         match (key.trim().to_ascii_lowercase().as_str(), output.kind) {
             ("target", Kind::Osc) | ("folder", Kind::Files) | ("url", Kind::Webhook) => {
-                output.target = normal_target(output.kind, value)?;
+                output.target = normal_target(output.kind, value, asked)?;
             }
             ("keys", Kind::Osc) => output.keys = config::parse_keys(value)?,
             ("rate", Kind::Osc) => output.rate = Some(config::parse_rate(value)?),
@@ -362,6 +406,27 @@ mod tests {
     }
 
     #[test]
+    fn this_computer_is_told_by_how_it_is_written() {
+        for host in [
+            "localhost",
+            "a.localhost",
+            "127.0.0.1",
+            "127.9.9.9",
+            "::1",
+            "[::1]",
+            "::ffff:127.0.0.1",
+            "127.1",
+            "0x7f.1",
+            "0.0.0.0",
+        ] {
+            assert!(this_computer(host), "{host}");
+        }
+        for host in ["192.168.1.20", "desk", "desk.local", "hooks.example.org", "fe80::1", "10.0.0.1"] {
+            assert!(!this_computer(host), "{host}");
+        }
+    }
+
+    #[test]
     fn a_webhooks_secret_is_shown_once_and_kept_in_the_store() {
         let (mut outputs, folder) = outputs("secret");
         let added =
@@ -424,6 +489,20 @@ mod tests {
             assert!(!reply.ok && reply.text == at_computer, "{line}: {}", reply.text);
         }
         assert!(run_line(&mut outputs, "add osc 192.168.1.30:9000", Asked::Page).ok, "the admin's page may");
+        // Not to this computer itself, however it is written.
+        for line in [
+            "add osc 127.0.0.1:9000",
+            "add osc localhost:9000",
+            "add osc [::1]:9000",
+            "add osc 127.1:9000",
+            "add webhook http://localhost:1880/hook",
+            "add webhook https://127.0.0.1/hook",
+            "add webhook https://[::ffff:127.0.0.1]/hook",
+            "set osc-1 target=127.0.0.1:9000",
+        ] {
+            let reply = run_line(&mut outputs, line, Asked::Page);
+            assert!(!reply.ok && reply.text.contains("this computer"), "{line}: {}", reply.text);
+        }
         assert!(run_line(&mut outputs, "pause webhook-1", Asked::Page).ok);
         // A test is held for the app to send its reply when it is done.
         assert!(run_line(&mut outputs, "test osc-1", Asked::Page).ok);

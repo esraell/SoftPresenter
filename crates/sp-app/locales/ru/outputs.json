@@ -37,6 +37,7 @@
   "outputs.test.webhook_done": "{id} ответил {status} за {ms} мс.",
   "outputs.test_quit": "Проверка остановлена: SoftPresenter закрывается.",
   "outputs.test_running": "{id} уже проверяется; ответ придёт, когда эта проверка закончится.",
+  "outputs.this_computer_page": "Со страницы пульта вывод не может отправлять на сам этот компьютер: настройте это за компьютером.",
   "outputs.too_many": "Выводов может быть не больше {most}.",
   "outputs.trouble": "Вывод {id} не смог отправить: {why}.",
   "outputs.trouble.folder": "не удалось записать в папку",

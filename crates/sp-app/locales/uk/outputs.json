@@ -37,6 +37,7 @@
   "outputs.test.webhook_done": "{id} відповів {status} за {ms} мс.",
   "outputs.test_quit": "Перевірку зупинено: SoftPresenter закривається.",
   "outputs.test_running": "{id} уже перевіряється; відповідь прийде, коли ця перевірка закінчиться.",
+  "outputs.this_computer_page": "Зі сторінки пульта вивід не може надсилати на сам цей компʼютер: налаштуйте це за компʼютером.",
   "outputs.too_many": "Виводів може бути не більше {most}.",
   "outputs.trouble": "Вивід {id} не зміг надіслати: {why}.",
   "outputs.trouble.folder": "не вдалося записати в теку",

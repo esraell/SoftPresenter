@@ -5737,6 +5737,27 @@ mod tests {
         assert_eq!(format!("{:?}", super::shown_args(&args)), r#"["voxlive", "connect", "…"]"#);
     }
 
+    /// An output's address, folder and settings can hold a key: only the verb and the kind or id
+    /// are logged.
+    #[test]
+    fn an_outputs_address_and_settings_stay_out_of_the_log() {
+        let shown = |line: &str| super::shown_args(&line.split(' ').map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(
+            shown("output add webhook https://hooks.example.org/KEY123 --events all"),
+            ["output", "add", "webhook", "…"]
+        );
+        assert_eq!(
+            shown("output set webhook-1 url=https://hooks.example.org/KEY123"),
+            ["output", "set", "webhook-1", "…"]
+        );
+        assert_eq!(shown("output set webhook-1 secret=new"), ["output", "set", "webhook-1", "…"]);
+        assert_eq!(shown("output add files /Users/Shared/stream"), ["output", "add", "files", "…"]);
+        assert_eq!(shown("output add https://hooks.example.org/KEY123"), ["output", "add", "…"]);
+        assert_eq!(shown("output https://hooks.example.org/KEY123"), ["output", "…"]);
+        assert_eq!(shown("output test osc-1"), ["output", "test", "osc-1"]);
+        assert_eq!(shown("output list"), ["output", "list"]);
+    }
+
     #[test]
     fn slide_web_logs_only_the_host_for_voxlive() {
         for (address, logged) in [
