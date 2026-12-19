@@ -1,0 +1,972 @@
+//! The agent contract: what a program driving SoftPresenter through `sp` or its control socket is
+//! told back, so that it can act on a reply without reading the window.
+//!
+//! Two kinds of test, each on a quiet copy of the app started for it (`SOFTPRESENTER_QUIET=1`),
+//! with a data folder and a control socket of its own, in a temporary folder named `spac-…`:
+//!
+//! - **Pinning tests** (`today_…`) pass today. Each holds a reply an agent meets now and names
+//!   the rule of the full-control plan that will change it: a row of §1.21 (where the window and
+//!   the command disagree) or a rule of §4 (responses an agent can trust). When that change
+//!   lands, the pinning test fails on purpose, and the contract test for the rule takes its place.
+//! - **Contract tests** (`#[ignore = "phase A"]`) hold the replies as §4 says they are to be: one
+//!   envelope (`ok`, `code`, `id`, `text`, `data.changed`, `data.state`, `warnings`), a code for
+//!   each kind of refusal, exit codes from one table, the request's id echoed back, `dry_run`,
+//!   `if_rev`, and a reply sent only once its change is published. Each fails today. Run them
+//!   with `cargo test -p sp-app --test agent_contract -- --ignored`.
+//!
+//! The launcher is a small copy of the one in `e2e.rs`, which keeps its helpers to itself. One
+//! copy runs at a time, whatever `--test-threads` says. A copy is always quit when its test ends,
+//! passed or failed: `menu Quit` through its own socket, and killed if it hasn't gone 30 seconds
+//! later. Unlike e2e's, a test's folder is removed even when the test fails, as every contract
+//! test fails until phase A. `SOFTPRESENTER_E2E=off` skips these tests too, and so does a Linux
+//! computer with no display.
+
+use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, Once};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+#[cfg(windows)]
+use uds_windows::UnixStream;
+
+/// The program: the app, and `sp` too (the same program with a command after it). The one Cargo
+/// built, unless `SOFTPRESENTER_E2E_APP` names another (as for the end-to-end tests).
+static APP: LazyLock<String> = LazyLock::new(|| {
+    std::env::var("SOFTPRESENTER_E2E_APP")
+        .ok()
+        .filter(|program| !program.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_softpresenter").to_owned())
+});
+
+/// One copy at a time (AGENTS.md: run one instance at a time).
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// How long a copy may take to answer its first command: generous, for a cold start on a
+/// computer that draws in software.
+const START_WITHIN: Duration = Duration::from_secs(120);
+/// How long a copy may take to close after `menu Quit` before it is killed.
+const QUIT_WITHIN: Duration = Duration::from_secs(30);
+/// How long one command may take (the app answers within 15 seconds, or says it didn't).
+const COMMAND_WITHIN: Duration = Duration::from_secs(45);
+/// The longest a socket's path may be: the app refuses a longer one (`control::listen_at`).
+const SOCKET_PATH_MOST: usize = 100;
+
+// ---------------------------------------------------------------------------------------------
+// The rules each pinning test names
+
+const MENU_WITH_NO_EDITOR: &str = "§1.21 `sp menu ITEM` with no editor open";
+const NOT_SAVED: &str = "§1.21 the not-saved path (§4.1: `ok: true` with warning `not_saved`)";
+const STALE_STYLE_KEYS: &str = "§1.21 the help is stale: `slide style keys`";
+const STALE_SETTINGS_HELP: &str = "§1.21 the help is stale: `settings set`";
+const CCLI_LICENCE: &str = "§1.21 CCLI licence";
+const TIMER_LENGTH: &str = "§1.21 changing a timer's kind or length";
+const MAIN_THEME: &str = "§1.21 deleting the main theme";
+const DUPLICATED_FROM_PLAYLIST: &str = "§1.21 duplicating a song from a playlist";
+const AUDIO_PREVIOUS: &str = "§1.21 `audio previous`";
+const AMBIGUITY: &str = "§4.1 ambiguity is data, not words (`ambiguous`, `data.candidates`)";
+const MADE_THINGS: &str = "§4.1 `data.changed`: what a command made, with its id";
+const CODES_AND_EXITS: &str = "§4.1 `code` and §4.7 exit codes";
+const UNKNOWN_COMMAND: &str = "§4.7 `unknown_command`: exit 2, with the envelope";
+const NOT_RUNNING: &str = "§4.7 `not_running`: exit 6";
+const REQUEST_IDS: &str = "§4.4 socket protocol v3: request ids";
+
+/// The words every pinning test's failure carries: which rule changed the reply.
+fn pinned(rule: &str) -> String {
+    format!("today's reply, pinned by {rule}; once that rule is built, this test gives way to its contract test")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Skipping, said out loud
+
+/// Why these tests are skipped on this computer, if they are, and whether somebody chose that
+/// (`SOFTPRESENTER_E2E=off`, as for the end-to-end tests) or the computer can't run them (Linux
+/// with no display).
+fn skipped_here() -> Option<(String, bool)> {
+    if let Ok(said) = std::env::var("SOFTPRESENTER_E2E")
+        && switched_off(&said)
+    {
+        return Some((format!("SOFTPRESENTER_E2E={said}"), true));
+    }
+    let no_display = cfg!(all(unix, not(target_os = "macos")))
+        && std::env::var_os("DISPLAY").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none();
+    no_display
+        .then(|| ("no display here (DISPLAY and WAYLAND_DISPLAY are unset); run them under xvfb-run".to_owned(), false))
+}
+
+/// Whether `SOFTPRESENTER_E2E` says the tests are off: `off`, `0`, `no` or `false`, with a reason
+/// after it if one is given (`off (why)`).
+fn switched_off(said: &str) -> bool {
+    let first = said.split(|c: char| c.is_whitespace() || c == '(' || c == ':').find(|word| !word.is_empty());
+    first.is_some_and(|word| matches!(word.to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// A run: a test's folder, and its turn
+
+/// One test's folder (its copy's data folder and socket) and its turn: no other test's copy runs
+/// while it is held. The folder is removed when the test ends, however it ends.
+struct Run {
+    name: &'static str,
+    root: PathBuf,
+    data: PathBuf,
+    socket: PathBuf,
+    /// Copies started so far in this run (a test may start a second on the same data).
+    started: AtomicUsize,
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl Run {
+    /// A run for the test `name`, or `None` (said) when the tests are skipped here.
+    fn new(name: &'static str) -> Option<Run> {
+        if let Some((why, chosen)) = skipped_here() {
+            assert!(
+                chosen || std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "{name}: these tests can't run here, and on GitHub a skip is a failure unless the job sets \
+                 SOFTPRESENTER_E2E=off (why): {why}"
+            );
+            static SAID: Once = Once::new();
+            SAID.call_once(|| {
+                let _ = writeln!(std::io::stderr(), "agent_contract: skipped every test: {why}");
+            });
+            return None;
+        }
+        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        // A short path, so the socket's stays under the limit: /tmp on a Mac and Linux, the
+        // user's temporary folder on Windows, or the folder SOFTPRESENTER_E2E_FOLDER names.
+        let base = match std::env::var_os("SOFTPRESENTER_E2E_FOLDER").filter(|folder| !folder.is_empty()) {
+            Some(folder) => PathBuf::from(folder),
+            None if cfg!(unix) => PathBuf::from("/tmp"),
+            None => std::env::temp_dir(),
+        };
+        let root = base.join(format!("spac-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("the test's folder");
+        // The socket's own folder is left for the app to make, for this user only.
+        let socket = root.join("s").join("ctl.sock");
+        assert!(
+            socket.as_os_str().len() <= SOCKET_PATH_MOST,
+            "the socket's path is too long for the app: {}",
+            socket.display()
+        );
+        Some(Run { name, data: root.join("data"), root, socket, started: AtomicUsize::new(0), _turn: turn })
+    }
+
+    /// The program with this run's copy's variables, and nothing else of SoftPresenter's from the
+    /// environment the tests run in: never the owner's library, log or socket.
+    fn program(&self) -> Command {
+        let mut command = Command::new(&*APP);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("SOFTPRESENTER_") {
+                command.env_remove(&name);
+            }
+        }
+        command
+            .env("SOFTPRESENTER_QUIET", "1")
+            .env("SOFTPRESENTER_DATA", &self.data)
+            .env("SOFTPRESENTER_CONTROL_SOCKET", &self.socket)
+            .env("SOFTPRESENTER_LANGUAGE", "en")
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Starts a copy and waits until it answers.
+    fn start(&self) -> Copy<'_> {
+        let number = self.started.fetch_add(1, Ordering::Relaxed);
+        let out = self.root.join(format!("app-{number}.out"));
+        let err = self.root.join(format!("app-{number}.err"));
+        let child = self
+            .program()
+            .stdout(std::fs::File::create(&out).expect("the copy's output file"))
+            .stderr(std::fs::File::create(&err).expect("the copy's error file"))
+            .spawn()
+            .unwrap_or_else(|e| panic!("could not start {}: {e}", *APP));
+        let mut copy = Copy { run: self, child, exit: None };
+        copy.wait_until_it_answers();
+        copy
+    }
+
+    /// Runs `sp` with these words and `--json`, as a script would, and takes its answer as it
+    /// comes: the exit code, and the reply if it is JSON (`Null` if it isn't).
+    fn sp(&self, args: &[&str]) -> Answer {
+        let mut command = self.program();
+        command.args(args).arg("--json");
+        let words = args.join(" ");
+        let (status, stdout, stderr) = run_to_end(command, COMMAND_WITHIN);
+        let Some(status) = status else {
+            panic!("sp {words} took longer than {COMMAND_WITHIN:?}{}", self.context());
+        };
+        let reply = serde_json::from_str(stdout.trim()).unwrap_or(Value::Null);
+        Answer { words, exit: status.code(), reply, stdout, stderr }
+    }
+
+    /// Sends one request straight to the copy's socket, as a JSON line, and reads the line it
+    /// answers: what `sp` can't send (a request id, protocol version 3, `if_rev`).
+    fn raw(&self, request: &Value) -> Value {
+        let mut stream = UnixStream::connect(&self.socket)
+            .unwrap_or_else(|e| panic!("could not reach the copy's socket: {e}{}", self.context()));
+        let _ = stream.set_read_timeout(Some(COMMAND_WITHIN));
+        stream.write_all(format!("{request}\n").as_bytes()).expect("the request written");
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).expect("the reply read");
+        serde_json::from_str(line.trim())
+            .unwrap_or_else(|e| panic!("the socket didn't answer {request} in JSON ({e}): {line:?}{}", self.context()))
+    }
+
+    /// The copy's log, as far as it has been written.
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.data.join("SoftPresenter.log")).unwrap_or_default()
+    }
+
+    /// The end of the log and of the copies' standard error, for a failure's message.
+    fn context(&self) -> String {
+        let tail = |text: &str, lines: usize| {
+            let all: Vec<&str> = text.lines().collect();
+            all[all.len().saturating_sub(lines)..].join("\n")
+        };
+        let mut said = format!("\n\n--- the test {} in {}", self.name, self.root.display());
+        said.push_str(&format!("\n--- the end of the copy's log:\n{}", tail(&self.log(), 30)));
+        for number in 0..self.started.load(Ordering::Relaxed) {
+            let err = std::fs::read_to_string(self.root.join(format!("app-{number}.err"))).unwrap_or_default();
+            if !err.trim().is_empty() {
+                said.push_str(&format!("\n--- the end of copy {number}'s standard error:\n{}", tail(&err, 15)));
+            }
+        }
+        said
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// What `sp … --json` gave back.
+#[derive(Debug)]
+struct Answer {
+    words: String,
+    /// The exit code (`None` if a signal ended it).
+    exit: Option<i32>,
+    /// The reply, or `Null` when what it wrote isn't JSON.
+    reply: Value,
+    stdout: String,
+    stderr: String,
+}
+
+impl Answer {
+    fn ok(&self) -> bool {
+        self.reply["ok"].as_bool() == Some(true)
+    }
+
+    fn text(&self) -> &str {
+        self.reply["text"].as_str().unwrap_or_default()
+    }
+
+    fn data(&self) -> &Value {
+        &self.reply["data"]
+    }
+
+    /// The reply's own fields, by name.
+    fn fields(&self) -> Vec<&str> {
+        self.reply.as_object().map(|fields| fields.keys().map(String::as_str).collect()).unwrap_or_default()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A copy of the app, running
+
+/// A copy that is running. However its test ends, it is quit: `menu Quit` through its own socket,
+/// then killed if it hasn't gone in time.
+struct Copy<'a> {
+    run: &'a Run,
+    child: Child,
+    exit: Option<ExitStatus>,
+}
+
+impl Copy<'_> {
+    fn wait_until_it_answers(&mut self) {
+        let began = Instant::now();
+        loop {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                self.exit = Some(status);
+                panic!("the copy stopped before it answered ({status}){}", self.run.context());
+            }
+            let mut command = self.run.program();
+            command.args(["status", "--json"]);
+            let (status, stdout, _) = run_to_end(command, COMMAND_WITHIN);
+            if status.is_some_and(|status| status.success()) && stdout.contains("\"ok\": true") {
+                return;
+            }
+            if began.elapsed() > START_WITHIN {
+                self.kill();
+                panic!("the copy didn't answer within {START_WITHIN:?}{}", self.run.context());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn sp(&self, args: &[&str]) -> Answer {
+        self.run.sp(args)
+    }
+
+    /// `sp` with these words, which must be done: a test's own steps, the same before and after
+    /// the contract.
+    fn ok(&self, args: &[&str]) -> Answer {
+        let answer = self.run.sp(args);
+        assert!(
+            answer.ok() && answer.exit == Some(0),
+            "sp {} was refused: {} (exit {:?}){}",
+            answer.words,
+            answer.reply,
+            answer.exit,
+            self.run.context()
+        );
+        answer
+    }
+
+    fn raw(&self, request: &Value) -> Value {
+        self.run.raw(request)
+    }
+
+    /// Quits the copy as a person would (`menu Quit`), and waits for it to go.
+    fn quit(mut self) {
+        self.ask_to_quit();
+        if self.wait_exit(QUIT_WITHIN).is_none() {
+            self.kill();
+            panic!("the copy hadn't quit {QUIT_WITHIN:?} after menu Quit; it was killed{}", self.run.context());
+        }
+    }
+
+    /// `menu Quit` through its own socket, whatever it answers (a copy already closing may not).
+    fn ask_to_quit(&self) {
+        let mut command = self.run.program();
+        command.args(["menu", "Quit"]);
+        let _ = run_to_end(command, Duration::from_secs(20));
+    }
+
+    fn wait_exit(&mut self, within: Duration) -> Option<ExitStatus> {
+        if let Some(status) = self.exit {
+            return Some(status);
+        }
+        let began = Instant::now();
+        while began.elapsed() < within {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                self.exit = Some(status);
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        self.exit = self.child.wait().ok();
+    }
+}
+
+impl Drop for Copy<'_> {
+    /// A copy still running when its test ends (a failed assertion) is quit, then killed.
+    fn drop(&mut self) {
+        if self.exit.is_some() {
+            return;
+        }
+        self.ask_to_quit();
+        if self.wait_exit(QUIT_WITHIN).is_none() {
+            let _ = writeln!(std::io::stderr(), "agent_contract: {}: the copy didn't quit; killed it", self.run.name);
+            self.kill();
+        }
+    }
+}
+
+/// Runs a command to its end; gives up (and kills it) after `within`. The exit status (`None`
+/// when it took too long) and what it wrote.
+fn run_to_end(mut command: Command, within: Duration) -> (Option<ExitStatus>, String, String) {
+    let began = Instant::now();
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap_or_else(|e| panic!("could not run {}: {e}", *APP));
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if began.elapsed() < within => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    (status, out.join().unwrap_or_default(), err.join().unwrap_or_default())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading the copy back
+
+/// The words of a song's slide (from 1), as `slides SONG` lists them.
+fn words_of(copy: &Copy<'_>, song: &str, slide: usize) -> String {
+    let slides = copy.ok(&["slides", song]);
+    slides.data()[slide - 1]["words"].as_str().unwrap_or_default().to_owned()
+}
+
+/// The titles of the library's songs, as `songs` lists them.
+fn song_titles(copy: &Copy<'_>) -> Vec<String> {
+    let songs = copy.ok(&["songs"]);
+    songs.data().as_array().into_iter().flatten().filter_map(|song| song["title"].as_str().map(str::to_owned)).collect()
+}
+
+/// A song's entry in `songs`.
+fn song_entry(copy: &Copy<'_>, title: &str) -> Value {
+    let songs = copy.ok(&["songs"]);
+    let found = songs.data().as_array().into_iter().flatten().find(|song| song["title"] == title).cloned();
+    found.unwrap_or_else(|| panic!("no song {title} in {}", songs.reply))
+}
+
+/// The titles of a playlist's items.
+fn titles_in(copy: &Copy<'_>, playlist: &str) -> Vec<String> {
+    let items = copy.ok(&["playlist", playlist]);
+    items.data().as_array().into_iter().flatten().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+}
+
+/// A timer's entry in `timers`.
+fn timer(copy: &Copy<'_>, name: &str) -> Value {
+    let timers = copy.ok(&["timers"]);
+    let found = timers.data().as_array().into_iter().flatten().find(|one| one["name"] == name).cloned();
+    found.unwrap_or_else(|| panic!("no timer {name} in {}", timers.reply))
+}
+
+/// The file in the copy's Songs folder that holds these words.
+fn song_file_with(data: &Path, words: &str) -> Option<PathBuf> {
+    std::fs::read_dir(data.join("Songs"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains(words)))
+}
+
+/// A copy with the song River on screen, read from its file at the start, whose file has since
+/// been changed outside the app: a change to it is made in the app, and not saved over the file.
+fn a_copy_whose_song_changed_outside(run: &Run) -> Copy<'_> {
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.quit();
+    let copy = run.start();
+    copy.ok(&["go", "River", "1"]);
+    let file = song_file_with(&run.data, "The river flows").expect("River's file");
+    let text = std::fs::read_to_string(&file).expect("River's file");
+    std::fs::write(&file, text.replace("The river flows", "The river turned, outside")).expect("changed outside");
+    copy
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pinning tests: the replies agents meet today
+
+/// `sp menu Bold` with no editor open: the window does nothing, and the command says it chose the
+/// item, ok, with the slide as it was.
+#[test]
+fn today_a_menu_item_with_nothing_to_act_on_is_said_to_be_chosen() {
+    let Some(run) = Run::new("today_a_menu_item_with_nothing_to_act_on_is_said_to_be_chosen") else { return };
+    let why = pinned(MENU_WITH_NO_EDITOR);
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let before = copy.ok(&["slide", "River", "1"]).data().clone();
+    let chosen = copy.sp(&["menu", "Bold"]);
+    assert!(chosen.ok() && chosen.exit == Some(0), "{why}: {chosen:?}");
+    assert_eq!(chosen.text(), "Chose Bold from the menu.", "{why}");
+    let after = copy.ok(&["slide", "River", "1"]).data().clone();
+    assert_eq!(after, before, "{why}: nothing changed");
+    copy.quit();
+}
+
+/// A change to a song whose file changed outside the app: the change is made in the app, and the
+/// reply is `ok: false`, so an agent that retries it makes it twice.
+#[test]
+fn today_a_change_that_cant_be_saved_is_made_and_still_answered_not_ok() {
+    let Some(run) = Run::new("today_a_change_that_cant_be_saved_is_made_and_still_answered_not_ok") else { return };
+    let why = pinned(NOT_SAVED);
+    let copy = a_copy_whose_song_changed_outside(&run);
+    let changed = copy.sp(&["slide", "text", "River", "1", "The river runs again"]);
+    assert!(!changed.ok() && changed.exit == Some(1), "{why}: {changed:?}");
+    assert!(changed.text().contains("Not saved:"), "{why}: {}", changed.text());
+    assert!(!changed.fields().contains(&"warnings"), "{why}: {}", changed.reply);
+    // And yet the app has the change.
+    let words = words_of(&copy, "River", 1);
+    assert!(words.contains("The river runs again"), "{why}: the change was made: {words:?}");
+    copy.quit();
+}
+
+/// `slide style keys` offers `caps=small_caps` and `line_transform=line_returns_as_slashes`,
+/// which `slide style` refuses, and leaves out `caps=lowercase`, which it takes.
+#[test]
+fn today_slide_style_keys_offers_values_that_slide_style_refuses() {
+    let Some(run) = Run::new("today_slide_style_keys_offers_values_that_slide_style_refuses") else { return };
+    let why = pinned(STALE_STYLE_KEYS);
+    let copy = run.start();
+    let keys = copy.ok(&["slide", "style", "keys"]);
+    assert!(keys.text().contains("small_caps") && keys.text().contains("line_returns_as_slashes"), "{why}: {keys:?}");
+    assert!(!keys.text().contains("lowercase"), "{why}: {keys:?}");
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    for offered in ["caps=small_caps", "line_transform=line_returns_as_slashes"] {
+        let refused = copy.sp(&["slide", "style", "River", "1", offered]);
+        assert!(!refused.ok() && refused.exit == Some(1), "{why}: {offered}: {refused:?}");
+        assert!(refused.text().contains("isn't a value slide style takes"), "{why}: {offered}: {refused:?}");
+    }
+    copy.ok(&["slide", "style", "River", "1", "caps=lowercase"]);
+    copy.quit();
+}
+
+/// `help settings` offers `start_with=` and `start_audience=`, which `settings set` refuses, and
+/// leaves out `interface_size=`, which it takes.
+#[test]
+fn today_the_settings_help_offers_keys_that_settings_set_refuses() {
+    let Some(run) = Run::new("today_the_settings_help_offers_keys_that_settings_set_refuses") else { return };
+    let why = pinned(STALE_SETTINGS_HELP);
+    let copy = run.start();
+    let help = copy.ok(&["help", "settings"]);
+    assert!(help.text().contains("start_with=") && help.text().contains("start_audience="), "{why}: {help:?}");
+    assert!(!help.text().contains("interface_size="), "{why}: {help:?}");
+    for (offered, now) in [("start_with=nothing", "is a macro now"), ("start_audience=off", "is a macro step now")] {
+        let refused = copy.sp(&["settings", "set", offered]);
+        assert!(!refused.ok() && refused.exit == Some(1), "{why}: {offered}: {refused:?}");
+        assert!(refused.text().contains(now), "{why}: {offered}: {refused:?}");
+    }
+    copy.ok(&["settings", "set", "interface_size=100"]);
+    copy.quit();
+}
+
+/// The window takes any text as the CCLI licence; the command takes digits only.
+#[test]
+fn today_the_command_takes_a_ccli_licence_of_digits_only() {
+    let Some(run) = Run::new("today_the_command_takes_a_ccli_licence_of_digits_only") else { return };
+    let why = pinned(CCLI_LICENCE);
+    let copy = run.start();
+    let refused = copy.sp(&["settings", "set", "ccli_licence=CSPL-12345"]);
+    assert!(!refused.ok() && refused.exit == Some(1), "{why}: {refused:?}");
+    assert!(refused.text().contains("digits only"), "{why}: {refused:?}");
+    copy.ok(&["settings", "set", "ccli_licence=12345"]);
+    copy.quit();
+}
+
+/// The window keeps a timer running when its length changes; `timer set` resets and stops it,
+/// even with the same kind.
+#[test]
+fn today_timer_set_stops_a_running_timer_given_a_new_length() {
+    let Some(run) = Run::new("today_timer_set_stops_a_running_timer_given_a_new_length") else { return };
+    let why = pinned(TIMER_LENGTH);
+    let copy = run.start();
+    copy.ok(&["timer", "new", "Sermon", "countdown", "30:00"]);
+    copy.ok(&["timer", "start", "Sermon"]);
+    let running = timer(&copy, "Sermon");
+    assert_eq!(running["running"], true, "the timer runs: {running}");
+    copy.ok(&["timer", "set", "Sermon", "countdown", "20:00"]);
+    let after = timer(&copy, "Sermon");
+    assert_eq!(after["running"], false, "{why}: the same kind, a new length, and it stopped: {after}");
+    copy.quit();
+}
+
+/// The window lets the main theme be deleted; the command refuses.
+#[test]
+fn today_the_command_refuses_to_delete_the_main_theme() {
+    let Some(run) = Run::new("today_the_command_refuses_to_delete_the_main_theme") else { return };
+    let why = pinned(MAIN_THEME);
+    let copy = run.start();
+    // A theme of its own (the Built-in theme is never deleted, for a reason of its own).
+    copy.ok(&["theme", "duplicate", "1", "as", "Sunday Look"]);
+    copy.ok(&["theme", "main", "Sunday Look"]);
+    let refused = copy.sp(&["theme", "delete", "Sunday Look", "--yes"]);
+    assert!(!refused.ok() && refused.exit == Some(1), "{why}: {refused:?}");
+    assert!(refused.text().contains("is the main theme"), "{why}: {refused:?}");
+    let themes = copy.ok(&["themes"]);
+    assert!(themes.text().contains("Sunday Look"), "{why}: the theme is still there: {themes:?}");
+    copy.quit();
+}
+
+/// Duplicating a song picked in a playlist puts the copy in the playlist too, in the window; the
+/// command's copy never joins the playlist, even with it open.
+#[test]
+fn today_a_song_duplicated_by_the_command_stays_out_of_the_open_playlist() {
+    let Some(run) = Run::new("today_a_song_duplicated_by_the_command_stays_out_of_the_open_playlist") else {
+        return;
+    };
+    let why = pinned(DUPLICATED_FROM_PLAYLIST);
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["song", "duplicate", "River", "as", "River Again"]);
+    assert_eq!(titles_in(&copy, "Sunday"), ["River"], "{why}");
+    assert!(song_titles(&copy).iter().any(|title| title == "River Again"), "the copy is made");
+    copy.quit();
+}
+
+/// The window's Previous restarts the track; `audio previous` needs a track playing.
+#[test]
+fn today_audio_previous_needs_a_track_playing() {
+    let Some(run) = Run::new("today_audio_previous_needs_a_track_playing") else { return };
+    let why = pinned(AUDIO_PREVIOUS);
+    let copy = run.start();
+    let refused = copy.sp(&["audio", "previous"]);
+    assert!(!refused.ok() && refused.exit == Some(1), "{why}: {refused:?}");
+    assert!(refused.text().contains("No track is playing"), "{why}: {refused:?}");
+    copy.quit();
+}
+
+/// A name that fits several songs is refused with their names in the words, and nothing in
+/// `data` for a program to choose from.
+#[test]
+fn today_a_name_that_fits_several_songs_is_refused_in_words_alone() {
+    let Some(run) = Run::new("today_a_name_that_fits_several_songs_is_refused_in_words_alone") else { return };
+    let why = pinned(AMBIGUITY);
+    let copy = run.start();
+    copy.ok(&["song", "new", "River Alpha", "--words", "The river flows"]);
+    copy.ok(&["song", "new", "River Beta", "--words", "The river turns"]);
+    let refused = copy.sp(&["go", "River"]);
+    assert!(!refused.ok() && refused.exit == Some(1), "{why}: {refused:?}");
+    let text = refused.text();
+    assert!(text.contains("fits several songs"), "{why}: {text}");
+    assert!(text.contains("River Alpha") && text.contains("River Beta"), "{why}: {text}");
+    assert!(refused.data().is_null(), "{why}: no candidates as data: {}", refused.reply);
+    assert!(!refused.fields().contains(&"code"), "{why}: {}", refused.reply);
+    assert!(copy.ok(&["status"]).data()["live"].is_null(), "nothing went on screen");
+    copy.quit();
+}
+
+/// A playlist item, a timer and a song copy, each made from the command line: the reply gives no
+/// id for it, and only a list finds it.
+#[test]
+fn today_a_made_thing_is_answered_without_its_id() {
+    let Some(run) = Run::new("today_a_made_thing_is_answered_without_its_id") else { return };
+    let why = pinned(MADE_THINGS);
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    let added = copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
+    assert!(added.data().is_null(), "{why}: no uid for the item: {}", added.reply);
+    let made = copy.ok(&["timer", "new", "Sermon", "countdown", "30:00"]);
+    assert!(made.data().is_null(), "{why}: no id for the timer: {}", made.reply);
+    let copied = copy.ok(&["song", "duplicate", "River"]);
+    assert!(copied.data().is_null(), "{why}: no id for the copy: {}", copied.reply);
+    let items = copy.ok(&["playlist", "Sunday"]);
+    assert!(items.data()[0]["uid"].is_string(), "the list has the item's uid: {}", items.reply);
+    copy.quit();
+}
+
+/// Every refusal exits 1, whatever its kind, and no reply has a `code`, an `id` or `warnings`:
+/// a program can tell a refusal only from its words.
+#[test]
+fn today_every_refusal_exits_1_and_no_reply_has_a_code() {
+    let Some(run) = Run::new("today_every_refusal_exits_1_and_no_reply_has_a_code") else { return };
+    let why = pinned(CODES_AND_EXITS);
+    let copy = run.start();
+    let made = copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let only = ["ok", "text", "data"];
+    assert!(made.fields().iter().all(|field| only.contains(field)), "{why}: {}", made.reply);
+    let refusals: [(&[&str], &str); 3] = [
+        (&["go", "No Such Song"], "a name that fits nothing"),
+        (&["timer", "new"], "a command missing its words"),
+        (&["song", "delete", "River"], "a removal without --yes"),
+    ];
+    for (args, what) in refusals {
+        let refused = copy.sp(args);
+        assert!(!refused.ok() && refused.exit == Some(1), "{why}: {what} exits 1: {refused:?}");
+        assert!(refused.fields().iter().all(|field| only.contains(field)), "{why}: {what}: {}", refused.reply);
+    }
+    assert!(song_titles(&copy).iter().any(|title| title == "River"), "the song is still there");
+    copy.quit();
+}
+
+/// A word that is no command, typed with `--json` as a script types it: the command line answers
+/// on the standard error, in words, that `--json` goes with a command, and exits 2. No JSON.
+#[test]
+fn today_an_unknown_command_is_answered_in_words_on_the_standard_error() {
+    let Some(run) = Run::new("today_an_unknown_command_is_answered_in_words_on_the_standard_error") else { return };
+    let why = pinned(UNKNOWN_COMMAND);
+    let answer = run.sp(&["frobnicate"]);
+    assert_eq!(answer.exit, Some(2), "{why}: {answer:?}");
+    assert!(answer.stdout.trim().is_empty() && answer.reply.is_null(), "{why}: no JSON: {answer:?}");
+    assert!(answer.stderr.contains("--json goes with a command"), "{why}: {answer:?}");
+}
+
+/// With no copy listening, `sp status` answers `ok: false` in words and exits 1, as any refusal.
+#[test]
+fn today_with_nothing_running_sp_answers_not_ok_and_exits_1() {
+    let Some(run) = Run::new("today_with_nothing_running_sp_answers_not_ok_and_exits_1") else { return };
+    let why = pinned(NOT_RUNNING);
+    let answer = run.sp(&["status"]);
+    assert!(!answer.ok() && answer.exit == Some(1), "{why}: {answer:?}");
+    assert!(answer.text().contains("isn't running"), "{why}: {answer:?}");
+    assert!(!answer.fields().contains(&"code"), "{why}: {}", answer.reply);
+}
+
+/// A version 3 request with an id is refused as another version, without its id; a version 2
+/// request with one is answered, without it.
+#[test]
+fn today_a_request_id_is_never_echoed() {
+    let Some(run) = Run::new("today_a_request_id_is_never_echoed") else { return };
+    let why = pinned(REQUEST_IDS);
+    let copy = run.start();
+    let three = copy.raw(&json!({"v": 3, "id": "r-17", "args": ["status"]}));
+    assert_eq!(three["ok"], false, "{why}: {three}");
+    assert!(three["text"].as_str().is_some_and(|text| text.contains("version 3")), "{why}: {three}");
+    assert!(three.get("id").is_none(), "{why}: {three}");
+    let two = copy.raw(&json!({"v": 2, "id": "r-18", "args": ["status"]}));
+    assert_eq!(two["ok"], true, "{why}: {two}");
+    assert!(two.get("id").is_none(), "{why}: {two}");
+    copy.quit();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Contract tests: the replies as §4 says they are to be
+
+/// §4.1: every reply is one envelope. A change says what it made, with ids and revs, and the
+/// state's version after it; a read and a refusal carry the same fields; a refusal has a code.
+#[test]
+#[ignore = "phase A"]
+fn every_reply_is_one_envelope() {
+    let Some(run) = Run::new("every_reply_is_one_envelope") else { return };
+    let copy = run.start();
+    let made = copy.sp(&["song", "new", "River", "--words", "The river flows"]);
+    let reply = &made.reply;
+    for field in ["ok", "code", "text", "data", "warnings"] {
+        assert!(made.fields().contains(&field), "§4.1: a change's reply has `{field}`: {reply}");
+    }
+    assert!(made.ok() && reply["code"].is_null(), "§4.1: `code` is null on plain success: {reply}");
+    assert!(reply["warnings"].as_array().is_some_and(Vec::is_empty), "§4.1: no warnings: {reply}");
+    let changed = reply["data"]["changed"].as_array().cloned().unwrap_or_default();
+    assert!(
+        changed.iter().any(|thing| thing["kind"] == "song" && thing["id"].is_string() && thing["rev"].is_string()),
+        "§4.1: `data.changed` names the song made, with its id and rev: {reply}"
+    );
+    let state = &reply["data"]["state"];
+    assert!(state["version"].is_u64() && state["token"].is_string(), "§4.1: `data.state` after the change: {reply}");
+    for args in [&["songs"][..], &["go", "No Such Song"][..]] {
+        let answer = copy.sp(args);
+        for field in ["ok", "code", "text", "warnings"] {
+            assert!(answer.fields().contains(&field), "§4.1: sp {} has `{field}`: {}", answer.words, answer.reply);
+        }
+    }
+    let refused = copy.sp(&["go", "No Such Song"]);
+    assert!(refused.reply["code"].is_string(), "§4.1: a refusal has a code: {}", refused.reply);
+    copy.quit();
+}
+
+/// §4.1 and §4.7: a code for each kind of refusal that `sp` meets from the computer's own user:
+/// `not_running`, `usage` (a command's words that don't parse), `unknown_command` (typed, and
+/// sent to the socket), `not_found` (with `data.param`) and `ambiguous` (with `data.candidates`).
+/// (`changed` is `if_rev`'s, below. A removal without `--yes` is left out: no table says yet
+/// whether it is `usage` or `needs_confirmation`, which §4.7 puts in different rows. `failed`,
+/// `refused_*`, `held`, `busy`, `rate_limited`, `editing_at_computer` and `timeout` need a
+/// failing device, another way in, the window or a wait, and aren't covered here.)
+#[test]
+#[ignore = "phase A"]
+fn each_kind_of_refusal_has_its_code() {
+    let Some(run) = Run::new("each_kind_of_refusal_has_its_code") else { return };
+    let mut wrong = Vec::new();
+    let nothing = run.sp(&["status"]);
+    if nothing.reply["code"] != "not_running" {
+        wrong.push(format!("not_running: sp status with nothing running answered {}", nothing.reply));
+    }
+    let copy = run.start();
+    copy.ok(&["song", "new", "River Alpha", "--words", "The river flows"]);
+    copy.ok(&["song", "new", "River Beta", "--words", "The river turns"]);
+    let refusals: [(&[&str], &str); 4] = [
+        (&["timer", "new"], "usage"),
+        (&["frobnicate"], "unknown_command"),
+        (&["go", "No Such Song"], "not_found"),
+        (&["go", "River"], "ambiguous"),
+    ];
+    for (args, code) in refusals {
+        let refused = copy.sp(args);
+        if refused.ok() || refused.reply["code"] != code {
+            wrong.push(format!("{code}: sp {} answered {:?}", refused.words, refused));
+        }
+    }
+    let unknown = copy.raw(&json!({"v": 2, "args": ["frobnicate"]}));
+    if unknown["code"] != "unknown_command" {
+        wrong.push(format!("unknown_command: the socket answered {unknown}"));
+    }
+    let missing = copy.sp(&["go", "No Such Song"]);
+    if !missing.data()["param"].is_string() {
+        wrong.push(format!("not_found names the param in `data.param`: {}", missing.reply));
+    }
+    let several = copy.sp(&["go", "River"]);
+    let candidates = several.data()["candidates"].as_array().cloned().unwrap_or_default();
+    let listed = candidates.len() == 2
+        && candidates.iter().all(|one| one["id"].is_string() && one["name"].is_string() && one["kind"] == "song");
+    if !listed {
+        wrong.push(format!("ambiguous lists `data.candidates` as {{id, name, kind}}: {}", several.reply));
+    }
+    assert!(wrong.is_empty(), "§4.1/§4.7: replies without their code:\n{}", wrong.join("\n"));
+    copy.quit();
+}
+
+/// §4.7: `sp`'s exit code comes from the reply's code, from one table: 0 success, 2 usage or an
+/// unknown command, 3 not found or ambiguous, 6 not running. (`changed`'s 5 needs `if_rev`,
+/// which `sp`'s words can't carry yet.)
+#[test]
+#[ignore = "phase A"]
+fn exit_codes_follow_one_table() {
+    let Some(run) = Run::new("exit_codes_follow_one_table") else { return };
+    let mut wrong = Vec::new();
+    let nothing = run.sp(&["status"]);
+    if nothing.exit != Some(6) {
+        wrong.push(format!("not_running: sp status with nothing running exited {:?}", nothing.exit));
+    }
+    let copy = run.start();
+    copy.ok(&["song", "new", "River Alpha", "--words", "The river flows"]);
+    copy.ok(&["song", "new", "River Beta", "--words", "The river turns"]);
+    let table: [(&[&str], i32, &str); 5] = [
+        (&["songs"], 0, "success"),
+        (&["timer", "new"], 2, "usage"),
+        (&["frobnicate"], 2, "unknown_command"),
+        (&["go", "No Such Song"], 3, "not_found"),
+        (&["go", "River"], 3, "ambiguous"),
+    ];
+    for (args, exit, what) in table {
+        let answer = copy.sp(args);
+        if answer.exit != Some(exit) {
+            wrong.push(format!("{what}: sp {} exited {:?}, not {exit}: {}", answer.words, answer.exit, answer.reply));
+        }
+    }
+    assert!(wrong.is_empty(), "§4.7: exit codes off the table:\n{}", wrong.join("\n"));
+    copy.quit();
+}
+
+/// §4.4: a version 3 request's id comes back in its reply, a refusal's too; version 2 requests
+/// keep working.
+#[test]
+#[ignore = "phase A"]
+fn a_request_id_is_echoed_back() {
+    let Some(run) = Run::new("a_request_id_is_echoed_back") else { return };
+    let copy = run.start();
+    let read = copy.raw(&json!({"v": 3, "id": "r-17", "args": ["status"]}));
+    assert_eq!(read["ok"], true, "§4.4: a version 3 request is answered: {read}");
+    assert_eq!(read["id"], "r-17", "§4.4: the reply echoes the request's id: {read}");
+    let unknown = copy.raw(&json!({"v": 3, "id": "r-18", "args": ["frobnicate"]}));
+    assert_eq!(unknown["id"], "r-18", "§4.4: a refusal echoes it too: {unknown}");
+    assert_eq!(unknown["code"], "unknown_command", "§4.4: {unknown}");
+    let old = copy.raw(&json!({"v": 2, "args": ["status"]}));
+    assert_eq!(old["ok"], true, "§4.4: version 2 requests keep working: {old}");
+    copy.quit();
+}
+
+/// §4.5: `sp --dry-run` answers what the command would change, and changes nothing; a refusal in
+/// a dry run is the real call's, with the same code and exit.
+#[test]
+#[ignore = "phase A"]
+fn dry_run_says_what_would_change_and_changes_nothing() {
+    let Some(run) = Run::new("dry_run_says_what_would_change_and_changes_nothing") else { return };
+    let copy = run.start();
+    let tried = copy.sp(&["--dry-run", "song", "new", "River", "--words", "The river flows"]);
+    assert!(tried.ok() && tried.exit == Some(0), "§4.5: a dry run answers as the real call would: {tried:?}");
+    assert_eq!(tried.data()["dry_run"], true, "§4.5: it says it was a dry run: {}", tried.reply);
+    let changed = tried.data()["changed"].as_array().cloned().unwrap_or_default();
+    assert!(changed.iter().any(|thing| thing["kind"] == "song"), "§4.5: what would be made: {}", tried.reply);
+    assert!(!song_titles(&copy).iter().any(|title| title == "River"), "§4.5: nothing was made");
+    let refused = copy.sp(&["--dry-run", "go", "No Such Song"]);
+    let real = copy.sp(&["go", "No Such Song"]);
+    assert!(refused.reply["code"].is_string(), "§4.5: the refusal has its code: {}", refused.reply);
+    assert_eq!(
+        (&refused.reply["code"], refused.exit),
+        (&real.reply["code"], real.exit),
+        "§4.5: a dry run's refusal is the real call's"
+    );
+    copy.quit();
+}
+
+/// §4.6: a request carrying `if_rev` with a rev that has moved on does nothing and answers
+/// `changed`, with the current rev; lists show that rev; with it, the change is made and answers
+/// the new one.
+#[test]
+#[ignore = "phase A"]
+fn if_rev_that_has_moved_on_answers_changed_and_changes_nothing() {
+    let Some(run) = Run::new("if_rev_that_has_moved_on_answers_changed_and_changes_nothing") else { return };
+    let copy = run.start();
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    let id = song_entry(&copy, "River")["id"].as_str().expect("the song's id").to_owned();
+    let key = format!("song:{id}");
+    let ask = |rev: &Value| {
+        let mut if_rev = serde_json::Map::new();
+        if_rev.insert(key.clone(), rev.clone());
+        copy.raw(
+            &json!({"v": 3, "id": "r-1", "args": ["slide", "text", "River", "1", "The river runs"], "if_rev": if_rev}),
+        )
+    };
+    let refused = ask(&json!("0000000000000000"));
+    assert_eq!(refused["ok"], false, "§4.6: {refused}");
+    assert_eq!(refused["code"], "changed", "§4.6: a rev that has moved on answers `changed`: {refused}");
+    let current = refused["data"]["current"][&key].clone();
+    assert!(current.is_string(), "§4.6: with the current rev in `data.current`: {refused}");
+    assert_eq!(words_of(&copy, "River", 1), "The river flows", "§4.6: nothing was done");
+    assert_eq!(song_entry(&copy, "River")["rev"], current, "§4.6: the list shows the current rev");
+    let done = ask(&current);
+    assert_eq!(done["ok"], true, "§4.6: with the current rev it is done: {done}");
+    // What it changed is named with its new rev: the slide (inside its song) or the song.
+    let changed = done["data"]["changed"].as_array().cloned().unwrap_or_default();
+    let of_the_song = |thing: &Value| thing["id"] == id.as_str() || thing["song"] == id.as_str();
+    assert!(
+        changed.iter().any(|thing| of_the_song(thing) && thing["rev"].is_string()),
+        "§4.6: answering the new rev of what it changed: {done}"
+    );
+    assert_ne!(song_entry(&copy, "River")["rev"], current, "§4.6: the song's rev has moved on");
+    copy.quit();
+}
+
+/// §4.2: a reply is sent once its change is published. Its `data.state.version` is the state's
+/// version with the change in it; a status read after it is at that version or later, and each
+/// change moves the version on. (§4 doesn't say where `status` carries the version; this takes
+/// `data.state.version`, as a change's reply has it. `status`'s `data.version` is the theme
+/// version on, not this.)
+#[test]
+#[ignore = "phase A"]
+fn a_reply_comes_after_its_change_is_published() {
+    let Some(run) = Run::new("a_reply_comes_after_its_change_is_published") else { return };
+    let copy = run.start();
+    let version_of = |answer: &Answer| answer.data()["state"]["version"].as_u64();
+    let made = copy.sp(&["song", "new", "River", "--words", "The river flows"]);
+    let after_made = version_of(&made).unwrap_or_else(|| panic!("§4.2: the reply has `data.state.version`: {made:?}"));
+    let status = copy.ok(&["status"]);
+    let read = version_of(&status).unwrap_or_else(|| panic!("§4.2: status has the state's version: {status:?}"));
+    assert!(read >= after_made, "§4.2: a status read after the reply has the change: {read} < {after_made}");
+    let again = copy.sp(&["song", "new", "River Two", "--words", "The river turns"]);
+    let after_again = version_of(&again).unwrap_or_else(|| panic!("§4.2: {again:?}"));
+    assert!(after_again > after_made, "§4.2: each change moves the version on: {after_again} after {after_made}");
+    copy.quit();
+}
+
+/// §4.1: a change made in the app but not saved (its song's file changed outside) is `ok: true`,
+/// with the warning `not_saved` and `data.applied`, so an agent doesn't make it again.
+#[test]
+#[ignore = "phase A"]
+fn a_change_made_but_not_saved_is_ok_with_a_warning() {
+    let Some(run) = Run::new("a_change_made_but_not_saved_is_ok_with_a_warning") else { return };
+    let copy = a_copy_whose_song_changed_outside(&run);
+    let changed = copy.sp(&["slide", "text", "River", "1", "The river runs again"]);
+    assert!(changed.ok() && changed.exit == Some(0), "§4.1: the change was made, so ok: {changed:?}");
+    let warnings = changed.reply["warnings"].as_array().cloned().unwrap_or_default();
+    assert!(
+        warnings.iter().any(|warning| warning["code"] == "not_saved" && warning["text"].is_string()),
+        "§4.1: with the warning not_saved: {}",
+        changed.reply
+    );
+    assert_eq!(changed.data()["applied"], true, "§4.1: and `data.applied`: {}", changed.reply);
+    copy.quit();
+}
