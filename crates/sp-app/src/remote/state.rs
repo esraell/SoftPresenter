@@ -376,6 +376,7 @@ impl crate::App {
             ("media", self.remote_media()),
             ("audio", self.remote_audio()),
             ("timers", self.remote_timers()),
+            ("values", self.remote_values()),
             ("messages", self.ctl_messages().data),
             ("props", self.ctl_props().data),
             ("macros", self.ctl_macros().data),
@@ -404,12 +405,21 @@ impl crate::App {
             .collect()
     }
 
+    fn remote_values(&self) -> Value {
+        let now = crate::live_values::now_ms();
+        let language = crate::i18n::current();
+        let entries = self.running.as_ref().map_or(&[][..], |r| r.home_state.live_values.entries.as_slice());
+        Value::Array(entries.iter().map(|entry| entry.status(now, language, false)).collect())
+    }
+
     /// What is on screen, and the switches beside it: `sp status` less what ticks, and more.
     fn remote_live(&mut self, live_item: Option<usize>) -> Value {
         let mut live = self.status_reply(false).data;
         if let Some(said) = live.as_object_mut() {
             said.remove("timers");
             said.remove("audio");
+            // The page has them as a part of their own (`remote_values`).
+            said.remove("values");
         }
         let clock = self.remote.clock;
         let on_screen = self.show.live();

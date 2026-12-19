@@ -1,0 +1,320 @@
+{
+  "format": "softpresenter-presentation",
+  "version": 1,
+  "id": "5a1e0000-0000-4000-8000-00000000f00d",
+  "title": "Fundraiser",
+  "groups": [
+    {
+      "id": "00000000-0000-4000-8000-040000000012",
+      "name": "Fundraiser",
+      "color": {
+        "r": 250,
+        "g": 204,
+        "b": 21,
+        "a": 255
+      },
+      "slides": [
+        {
+          "id": "00000000-0000-4000-8000-050000000013",
+          "objects": [
+            {
+              "id": "00000000-0000-4000-8000-010000000001",
+              "name": "Panel",
+              "frame": {
+                "x": 80,
+                "y": 750,
+                "w": 1760,
+                "h": 250
+              },
+              "fill": {
+                "r": 15,
+                "g": 23,
+                "b": 42,
+                "a": 230
+              },
+              "kind": "shape",
+              "shape": "rounded_rect",
+              "corner": 0.12
+            },
+            {
+              "id": "00000000-0000-4000-8000-020000000002",
+              "name": "Total",
+              "frame": {
+                "x": 130,
+                "y": 775,
+                "w": 1080,
+                "h": 80
+              },
+              "kind": "text",
+              "text": "{fundraiser.raised:money} raised of {fundraiser.goal:money}",
+              "style": {
+                "size": 52,
+                "weight": 700,
+                "fill": {
+                  "r": 255,
+                  "g": 255,
+                  "b": 255,
+                  "a": 255
+                },
+                "align": "left",
+                "valign": "middle"
+              },
+              "link": {
+                "to": "timer",
+                "id": "6669656c-6473-4c69-7665-56616c756573"
+              }
+            },
+            {
+              "id": "00000000-0000-4000-8000-010000000003",
+              "name": "Track",
+              "frame": {
+                "x": 130,
+                "y": 875,
+                "w": 1080,
+                "h": 30
+              },
+              "fill": {
+                "r": 255,
+                "g": 255,
+                "b": 255,
+                "a": 60
+              },
+              "kind": "shape",
+              "shape": "rounded_rect",
+              "corner": 0.5
+            },
+            {
+              "id": "00000000-0000-4000-8000-010000000004",
+              "name": "Progress",
+              "frame": {
+                "x": 130,
+                "y": 875,
+                "w": 1080,
+                "h": 30
+              },
+              "fill": {
+                "r": 250,
+                "g": 204,
+                "b": 21,
+                "a": 255
+              },
+              "kind": "shape",
+              "shape": "rounded_rect",
+              "corner": 0.5,
+              "value_links": {
+                "fill": {
+                  "value": "fundraiser.raised",
+                  "out_of": "fundraiser.goal"
+                }
+              }
+            },
+            {
+              "id": "00000000-0000-4000-8000-020000000005",
+              "name": "Percent",
+              "frame": {
+                "x": 130,
+                "y": 920,
+                "w": 1080,
+                "h": 55
+              },
+              "kind": "text",
+              "text": "{fundraiser.percent:decimals=0,prefix=}% of the way there",
+              "style": {
+                "size": 30,
+                "weight": 400,
+                "fill": {
+                  "r": 226,
+                  "g": 232,
+                  "b": 240,
+                  "a": 255
+                },
+                "align": "left",
+                "valign": "middle"
+              },
+              "link": {
+                "to": "timer",
+                "id": "6669656c-6473-4c69-7665-56616c756573"
+              },
+              "value_links": {
+                "show_when": "fundraiser.percent"
+              }
+            },
+            {
+              "id": "00000000-0000-4000-8000-030000000006",
+              "name": "Photo",
+              "frame": {
+                "x": 1250,
+                "y": 780,
+                "w": 190,
+                "h": 190
+              },
+              "kind": "image",
+              "file": "",
+              "fit": "fill",
+              "mask": "circle",
+              "value_links": {
+                "picture": "testimonial.photo",
+                "show_when": "testimonial.name"
+              }
+            },
+            {
+              "id": "00000000-0000-4000-8000-020000000007",
+              "name": "Name",
+              "frame": {
+                "x": 1470,
+                "y": 780,
+                "w": 340,
+                "h": 60
+              },
+              "kind": "text",
+              "text": "{testimonial.name}",
+              "style": {
+                "size": 40,
+                "weight": 700,
+                "fill": {
+                  "r": 250,
+                  "g": 204,
+                  "b": 21,
+                  "a": 255
+                },
+                "align": "left",
+                "valign": "middle"
+              },
+              "link": {
+                "to": "timer",
+                "id": "6669656c-6473-4c69-7665-56616c756573"
+              },
+              "value_links": {
+                "show_when": "testimonial.name"
+              }
+            },
+            {
+              "id": "00000000-0000-4000-8000-020000000008",
+              "name": "Testimonial",
+              "frame": {
+                "x": 1470,
+                "y": 840,
+                "w": 340,
+                "h": 135
+              },
+              "kind": "text",
+              "text": "{testimonial.body}",
+              "style": {
+                "size": 26,
+                "weight": 400,
+                "fill": {
+                  "r": 255,
+                  "g": 255,
+                  "b": 255,
+                  "a": 255
+                },
+                "align": "left",
+                "valign": "middle"
+              },
+              "link": {
+                "to": "timer",
+                "id": "6669656c-6473-4c69-7665-56616c756573"
+              },
+              "value_links": {
+                "show_when": "testimonial.name"
+              }
+            }
+          ],
+          "label": "Fundraiser lower third"
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-040000000014",
+      "name": "Prayer needs",
+      "color": {
+        "r": 96,
+        "g": 165,
+        "b": 250,
+        "a": 255
+      },
+      "slides": [
+        {
+          "id": "00000000-0000-4000-8000-050000000015",
+          "objects": [
+            {
+              "id": "00000000-0000-4000-8000-010000000009",
+              "name": "Panel",
+              "frame": {
+                "x": 80,
+                "y": 800,
+                "w": 1760,
+                "h": 200
+              },
+              "fill": {
+                "r": 15,
+                "g": 23,
+                "b": 42,
+                "a": 230
+              },
+              "kind": "shape",
+              "shape": "rounded_rect",
+              "corner": 0.12
+            },
+            {
+              "id": "00000000-0000-4000-8000-020000000010",
+              "name": "Heading",
+              "frame": {
+                "x": 130,
+                "y": 815,
+                "w": 600,
+                "h": 55
+              },
+              "kind": "text",
+              "text": "Please pray for",
+              "style": {
+                "size": 32,
+                "weight": 700,
+                "fill": {
+                  "r": 250,
+                  "g": 204,
+                  "b": 21,
+                  "a": 255
+                },
+                "align": "left",
+                "valign": "middle"
+              }
+            },
+            {
+              "id": "00000000-0000-4000-8000-020000000011",
+              "name": "Need",
+              "frame": {
+                "x": 130,
+                "y": 870,
+                "w": 1660,
+                "h": 110
+              },
+              "kind": "text",
+              "text": "{needs.current.text}",
+              "style": {
+                "size": 46,
+                "weight": 400,
+                "fill": {
+                  "r": 255,
+                  "g": 255,
+                  "b": 255,
+                  "a": 255
+                },
+                "align": "left",
+                "valign": "middle"
+              },
+              "link": {
+                "to": "timer",
+                "id": "6669656c-6473-4c69-7665-56616c756573"
+              },
+              "value_links": {
+                "show_when": "needs.current.text"
+              }
+            }
+          ],
+          "label": "Prayer needs lower third"
+        }
+      ]
+    }
+  ]
+}

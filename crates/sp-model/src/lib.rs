@@ -22,6 +22,7 @@ mod theme;
 mod tidy;
 mod transition;
 mod types;
+pub mod values;
 
 pub use action::{Announced, ClearWhat, ShowAction, TimerDo};
 pub use build::{Build, BuildClock, BuildEffect};
@@ -32,7 +33,7 @@ pub use import::{
     MOST_LINES, SongTextMode, decode_text, import_song_text, section_name, share_out, without_chords,
     year_and_publisher,
 };
-pub use link::{ClockFormat, ClockHours, TextLink, TimerFormat};
+pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
 pub use names::{repair_garbled, zip_entry_name};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
@@ -77,9 +78,9 @@ pub use tidy::{
 };
 pub use transition::{Direction, Transition, TransitionKind};
 pub use types::{
-    Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, MOST_TIMES, MediaItem, NdiMedia, NdiQuality,
-    Object, ObjectKind, Pass, Presentation, Rgba, Role, Run, Shape, Slide, StageShows, StageWords, StrokeLook, Sung,
-    VideoEnd, VideoSettings, capture_input, capture_source, ndi_computer, ndi_short_name,
+    Arrangement, CaptureInput, CatalogOrigin, Copyright, Group, ImageFit, ImageMask, MOST_TIMES, MediaItem, NdiMedia,
+    NdiQuality, Object, ObjectKind, Pass, Presentation, Rgba, Role, Run, Shape, Slide, StageShows, StageWords,
+    StrokeLook, Sung, VideoEnd, VideoSettings, capture_input, capture_source, ndi_computer, ndi_short_name,
 };
 pub use uuid::Uuid;
 
@@ -89,3 +90,5 @@ pub const SLIDE_WIDTH: f32 = 1920.0;
 pub const SLIDE_HEIGHT: f32 = 1080.0;
 /// The whole slide, edge to edge.
 pub const WHOLE_SLIDE: SlideRect = SlideRect { x: 0.0, y: 0.0, w: SLIDE_WIDTH, h: SLIDE_HEIGHT };
+
+pub use values::{DataList, Datum, LiveValue, NumberFormat, PictureRef, ValueKind, ValueReading, WhenStale};

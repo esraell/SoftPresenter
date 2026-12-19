@@ -81,6 +81,8 @@ pub const OPEN: &[&str] = &[
     "themes",
     "screens",
     "timers",
+    "values",
+    "sources",
     "messages",
     "props",
     "macros",
@@ -101,6 +103,8 @@ pub const OPEN: &[&str] = &[
     "message",
     "prop",
     "timer",
+    "value",
+    "source",
     "macro",
     "announce",
     "bible",
@@ -152,6 +156,13 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     // be sent to it, its rules, levels, scenes and soft keys are set at the computer; a toggle
     // is too, since a page can't know the mute it would turn round.
     ("mixer", &["", "status", "mute", "unmute"]),
+    // What values hold, and which item of a list shows; making, changing and removing a value
+    // is done at the computer.
+    ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
+    // How the sources are doing; adding, changing, pausing and trying one (which reads any
+    // address or file it is given) is done at the computer.
+    ("sources", &[""]),
+    ("source", &["", "list"]),
     ("voxlive", &["", "screens", "show", "look", "refresh"]),
     ("canva", &["", "status", "sync", "pages", "divider"]),
     ("catalog", &["", "status", "languages", "search", "list", "add", "newer", "use-newer", "keep-mine"]),
@@ -206,6 +217,8 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
             "name",
         ],
     ),
+    ("value", &["add", "edit", "remove"]),
+    ("source", &["add", "edit", "remove", "delete", "pause", "resume", "test"]),
     ("voxlive", &["connect", "disconnect"]),
     ("canva", &["connect", "import", "disconnect", "presentation"]),
     ("catalog", &["download", "check", "remove", "sizes"]),
@@ -324,6 +337,12 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("message", &["show", "hide"]),
     ("prop", &["show", "hide"]),
     ("timer", &["start", "stop", "reset"]),
+    // What values hold, and which item of a list shows; making, changing and removing a value
+    // is done at the computer.
+    ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
+    ("values", &[""]),
+    ("sources", &[""]),
+    ("source", &["", "list"]),
     ("macro", &["run"]),
     ("announce", &["*"]),
     ("bible", &["REFERENCE", "text", "search", "history"]),
@@ -511,6 +530,8 @@ pub(super) fn as_carried_out(args: &[String]) -> Vec<String> {
 /// window's language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtComputer {
+    LiveValues,
+    Sources,
     MenuBar,
     AudioTracks,
     FollowFolder,
@@ -538,6 +559,8 @@ impl AtComputer {
     /// Why a page can't do it: a whole sentence, in the language set.
     pub fn words(self) -> &'static str {
         match self {
+            AtComputer::LiveValues => t("live_values.at_computer", "Live values are set up at the computer."),
+            AtComputer::Sources => t("sources.at_computer", "Live value sources are set up at the computer."),
             AtComputer::MenuBar => t(
                 "remote.at_computer.menu",
                 "Choosing from the menu bar is done at the computer, not from the remote page.",
@@ -643,6 +666,8 @@ fn control_refusal(args: &[String]) -> Option<String> {
         && !open.contains(&second.as_str())
     {
         return match (first.as_str(), second.as_str()) {
+            ("value", "add" | "edit" | "remove") => at_computer(AtComputer::LiveValues),
+            ("source", _) => at_computer(AtComputer::Sources),
             ("voxlive", _) => at_computer(AtComputer::VoxLive),
             ("canva", _) => at_computer(AtComputer::Canva),
             ("catalog", _) => at_computer(AtComputer::Catalog),
@@ -1027,6 +1052,57 @@ mod tests {
             assert!(crate::control::only_reads(&args));
             assert_eq!(refusal(Role::Control, &args), None);
             assert!(refusal(Role::Buttons, &args).is_some());
+        }
+    }
+
+    #[test]
+    fn pages_may_read_and_set_live_values() {
+        for role in [Role::Control, Role::Buttons] {
+            let open = [
+                "values",
+                "value list",
+                "VALUE SET Offering 20",
+                "value set fundraiser.raised 15200",
+                r#"value set-many {"fundraiser.raised":15200,"needs.current":2}"#,
+                "value clear Offering",
+                "value next needs",
+                "value PREV needs",
+                "value current needs 3",
+            ];
+            for line in open {
+                assert_eq!(refusal(role, &words(line)), None, "{line}");
+            }
+            for line in ["value add Offering", "value edit Offering kind=number", "value remove Offering"] {
+                assert_eq!(refusal(role, &words(line)).as_deref(), Some(AtComputer::LiveValues.words()), "{line}");
+            }
+            assert!(refusal(role, &words("value future")).is_some());
+        }
+    }
+
+    /// A page sees how the sources are doing; adding, changing, pausing or trying one (which
+    /// reads any address or file it is given, and can hold a token) is the computer's alone.
+    #[test]
+    fn pages_may_list_sources_and_nothing_more() {
+        for role in [Role::Control, Role::Buttons] {
+            for line in ["sources", "source", "source list", "SOURCE LIST"] {
+                assert_eq!(refusal(role, &words(line)), None, "{line}");
+            }
+            for line in [
+                "source add feed file /etc/passwd",
+                "source add feed fetch http://192.168.1.1/",
+                "source add --json {}",
+                "source edit feed --every 1",
+                "source remove feed",
+                "source delete feed",
+                "source pause feed",
+                "source resume feed",
+                "source test feed",
+                "source test feed fetch https://example.org/",
+            ] {
+                assert_eq!(refusal(role, &words(line)).as_deref(), Some(AtComputer::Sources.words()), "{line}");
+            }
+            assert!(refusal(role, &words("sources add feed file /etc/passwd")).is_some());
+            assert!(refusal(role, &words("source future")).is_some());
         }
     }
 

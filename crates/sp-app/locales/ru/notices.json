@@ -74,6 +74,7 @@
   "notices.undo.kind.library": "Библиотека",
   "notices.undo.kind.audio_playlist": "Аудиосписок",
   "notices.undo.kind.timer": "Таймер",
+  "notices.undo.kind.live_value": "значение в эфире",
   "notices.undo.kind.message": "Сообщение",
   "notices.undo.kind.prop": "Накладка",
   "notices.undo.kind.macro": "Макрос",

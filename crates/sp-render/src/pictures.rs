@@ -36,6 +36,10 @@ const KEEP_BYTES: usize = 512 * 1024 * 1024;
 /// size.
 pub(crate) const SMALL_SIDE: u32 = 640;
 
+/// The most names of pictures live values put in place ([`show_picture_if_gone`]) remembered at
+/// once, however many values have shown: past it, the one handed over longest ago is let go.
+const MOST_VALUE_PICTURES: usize = 256;
+
 /// The name a file's small copy is kept under.
 fn small_name(file: &str) -> String {
     format!("{file}\u{0}small")
@@ -206,7 +210,9 @@ pub fn draw_kept_only(loaded: impl Fn() + Send + Sync + 'static) {
 /// time it goes on screen: the screens' thread asks for the next slide's.
 pub fn read_ahead(slide: &sp_model::Slide) {
     for object in &slide.objects {
-        if let sp_model::ObjectKind::Image { file, .. } = &object.kind {
+        if let sp_model::ObjectKind::Image { file, .. } = &object.kind
+            && !is_value_key(file)
+        {
             let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
             if let Ok(mut kept) = timed_lock(kept)
                 && !kept.pictures.contains_key(file.as_str())
@@ -325,6 +331,11 @@ pub(crate) fn picture(file: &str) -> Option<Picture> {
         if let Some(found) = kept.get(file) {
             return found;
         }
+        // Nothing on disk has a value picture's name, which can hold an address from outside:
+        // it is never read as a file, only handed over again with the next drawing.
+        if is_value_key(file) {
+            return None;
+        }
         if kept_only() {
             queue_read(&mut kept, file, ReadKind::Screen);
             return kept.get(&small_name(file)).flatten();
@@ -352,7 +363,7 @@ pub(crate) fn picture_at(file: &str, drawn_side: f64) -> Option<Picture> {
     let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
     let small = small_name(file);
     if let Ok(mut kept) = timed_lock(kept) {
-        if kept.live.contains(file) {
+        if kept.live.contains(file) || is_value_key(file) {
             return kept.get(file).flatten();
         }
         if let Some(found) = kept.get(&small) {
@@ -409,6 +420,21 @@ pub fn is_web_key(name: &str) -> bool {
     name.starts_with(WEB)
 }
 
+/// The name a picture a live value shows is put in place under ([`show_picture_if_gone`]), in
+/// place of a picture object's file: `picture` is the address or the library's name for it.
+pub fn value_key(picture: &str) -> String {
+    format!("{VALUE}{picture}")
+}
+
+/// How every [`value_key`] starts. No file's name the app keeps does (a file is given by its
+/// whole path), so such a name is never read as a file.
+const VALUE: &str = "live-value:";
+
+/// True for a name a live value's picture is put in place under ([`value_key`]).
+pub fn is_value_key(name: &str) -> bool {
+    name.starts_with(VALUE)
+}
+
 /// Puts a picture in place of a file's, until it is forgotten: how a video on a slide shows its
 /// newest frame where its still would be.
 /// The picture shown under a name now ([`show_picture`]), if one is: a video's still, or its
@@ -426,6 +452,30 @@ pub fn show_picture(file: &str, picture: Picture) {
     }
 }
 
+/// Puts a picture in place of a name as [`show_picture`] does, unless that very picture is in
+/// place already: for a picture a live value names, handed over with each drawing that shows
+/// it, so the cache letting it go never leaves the name to be read as a file, and a picture
+/// fetched again at the same address takes the old one's place.
+///
+/// At most [`MOST_VALUE_PICTURES`] such names are remembered, and [`keep_value_pictures`] lets
+/// go of the ones no value shows any longer.
+pub fn show_picture_if_gone(name: &str, picture: &Picture) {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    if let Ok(mut kept) = timed_lock(kept) {
+        kept.show_value(name, picture);
+    }
+}
+
+/// Lets go of each picture put in place by [`show_picture_if_gone`] that no live value shows now
+/// (`in_use` holds the names of those that do), unless it was handed over since this was last
+/// called: the screens may still be drawing the values as they were. Its name and its pixels go,
+/// and a drawing that shows it again puts it back. Called each time the values' snapshot changes.
+pub fn keep_value_pictures(in_use: &HashSet<String>) {
+    if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {
+        kept.keep_values(in_use);
+    }
+}
+
 /// Forgets a file's picture. A still already requested by the screens can finish reading.
 pub fn forget_picture(file: &str) {
     if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {
@@ -433,6 +483,7 @@ pub fn forget_picture(file: &str) {
         kept.remove(file);
         kept.remove(&small);
         kept.live.remove(file);
+        kept.values.remove(file);
         kept.reading.remove(&small);
         kept.reading.remove(&window_full_name(file));
     }
@@ -446,6 +497,11 @@ struct Kept {
     pictures: HashMap<String, (Option<Picture>, u64)>,
     /// Files whose picture is shown in place of theirs (see [`show_picture`]).
     live: HashSet<String>,
+    /// The names of live values' pictures put in place ([`show_picture_if_gone`]), each with
+    /// when it was last handed over, by [`Kept::clock`]. They are in `live` too.
+    values: HashMap<String, u64>,
+    /// The clock when [`keep_value_pictures`] last ran.
+    values_kept_at: u64,
     /// Files the loader thread is reading.
     reading: HashMap<String, u64>,
     read_stamp: u64,
@@ -463,6 +519,8 @@ impl Kept {
             clock: 0,
             pictures: HashMap::new(),
             live: HashSet::new(),
+            values: HashMap::new(),
+            values_kept_at: 0,
             reading: HashMap::new(),
             read_stamp: 0,
         }
@@ -501,6 +559,47 @@ impl Kept {
         if let Some((picture, _)) = self.pictures.remove(file) {
             self.bytes -= bytes_of(picture.as_ref());
         }
+    }
+
+    /// See [`show_picture_if_gone`].
+    fn show_value(&mut self, name: &str, picture: &Picture) {
+        self.clock += 1;
+        self.values.insert(name.to_owned(), self.clock);
+        let same =
+            self.pictures.get(name).and_then(|(kept, _)| kept.as_ref()).is_some_and(|kept| kept.same_as(picture));
+        if !(same && self.live.contains(name)) {
+            self.insert(name, Some(picture.clone()));
+            self.live.insert(name.to_owned());
+            self.remove(&small_name(name));
+        }
+        while self.values.len() > MOST_VALUE_PICTURES {
+            let oldest = self.values.iter().filter(|(other, _)| *other != name).min_by_key(|(_, at)| **at);
+            let Some(oldest) = oldest.map(|(other, _)| other.clone()) else { break };
+            self.forget_value(&oldest);
+        }
+    }
+
+    /// See [`keep_value_pictures`].
+    fn keep_values(&mut self, in_use: &HashSet<String>) {
+        let since = self.values_kept_at;
+        let gone: Vec<String> = self
+            .values
+            .iter()
+            .filter(|(name, at)| **at <= since && !in_use.contains(*name))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in gone {
+            self.forget_value(&name);
+        }
+        self.values_kept_at = self.clock;
+    }
+
+    /// Lets go of a live value's picture: its name, its pixels and its small copy.
+    fn forget_value(&mut self, name: &str) {
+        self.values.remove(name);
+        self.live.remove(name);
+        self.remove(name);
+        self.remove(&small_name(name));
     }
 }
 
@@ -772,6 +871,62 @@ mod tests {
         let width = |name: &str| kept.pictures.get(name).and_then(|(picture, _)| picture.as_ref()).map(Picture::width);
         assert_eq!(width(FILE), Some(1280));
         assert_eq!(width(&small_name(FILE)), Some(SMALL_SIDE));
+    }
+
+    /// The pictures live values put in place are let go once no value shows them and the
+    /// screens can't still be drawing them: their names and their pixels. A video's frame, shown
+    /// the same way, stays.
+    #[test]
+    fn value_pictures_no_value_shows_are_let_go() {
+        let mut kept = Kept::new(KEEP_BYTES);
+        kept.insert("video.mp4", square(10));
+        kept.live.insert("video.mp4".to_owned());
+        let (ann, bob) = (value_key("https://example.org/ann.jpg"), value_key("https://example.org/bob.jpg"));
+        kept.show_value(&ann, &square(10).unwrap());
+        kept.show_value(&bob, &square(10).unwrap());
+        let shown_now = HashSet::from([ann.clone()]);
+        // Bob was handed over since the last time: the screens may still draw him.
+        kept.keep_values(&shown_now);
+        assert!(kept.live.contains(&bob) && kept.values.contains_key(&bob));
+        // Only Ann is drawn after: Bob goes, name and pixels.
+        kept.show_value(&ann, &square(10).unwrap());
+        kept.keep_values(&shown_now);
+        assert!(!kept.live.contains(&bob) && !kept.values.contains_key(&bob) && kept.get(&bob).is_none());
+        assert!(kept.live.contains(&ann) && kept.live.contains("video.mp4"));
+        assert_eq!(kept.bytes, 2 * 400);
+        // Shown again, he comes back.
+        kept.show_value(&bob, &square(10).unwrap());
+        assert!(kept.live.contains(&bob) && kept.get(&bob).is_some_and(|picture| picture.is_some()));
+    }
+
+    /// However many pictures values have shown, only so many of their names are remembered:
+    /// the ones handed over longest ago go first.
+    #[test]
+    fn only_so_many_value_pictures_are_remembered() {
+        let name = |n: usize| value_key(&format!("https://remembered.example/{n}.jpg"));
+        for n in 0..2 * MOST_VALUE_PICTURES {
+            show_picture_if_gone(&name(n), &square(2).unwrap());
+        }
+        let kept = KEPT.get().unwrap().lock().unwrap();
+        let ours = |names: &mut dyn Iterator<Item = &String>| {
+            names.filter(|key| key.starts_with(&value_key("https://remembered.example/"))).count()
+        };
+        assert!(ours(&mut kept.live.iter()) <= MOST_VALUE_PICTURES, "{}", ours(&mut kept.live.iter()));
+        assert!(kept.live.contains(&name(2 * MOST_VALUE_PICTURES - 1)) && !kept.live.contains(&name(0)));
+    }
+
+    /// A value picture's name can hold an address from outside: it is never read as a file,
+    /// drawn large or small, even once it is let go.
+    #[test]
+    fn a_value_pictures_name_is_never_read_as_a_file() {
+        set_picture_loader(wide_picture);
+        set_small_picture_loader(small_of_wide);
+        let name = value_key("wide-face.jpg");
+        assert!(is_value_key(&name) && !is_value_key("wide-face.jpg") && !is_web_key(&name));
+        assert!(picture(&name).is_none() && picture_at(&name, 300.0).is_none());
+        assert!(!ASKED.lock().unwrap().iter().any(|(file, _)| *file == name), "the small loader was asked");
+        let kept = KEPT.get().unwrap().lock().unwrap();
+        assert!(!kept.pictures.contains_key(&name), "read as a file, and remembered as missing");
     }
 
     #[test]

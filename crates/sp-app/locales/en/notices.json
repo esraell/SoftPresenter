@@ -1,4 +1,5 @@
 {
+  "notices.undo.kind.live_value": "live value",
   "notices.undo.by.computer": "at the computer",
   "notices.undo.by.command_line": "from the command line",
   "notices.undo.by.assistant": "from an assistant",

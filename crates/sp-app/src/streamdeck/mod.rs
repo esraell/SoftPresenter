@@ -31,8 +31,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use sp_render::wgpu;
 use crate::host::{Host, LoopWaker};
+use sp_render::wgpu;
 
 use crate::control::Reply;
 use crate::i18n::tf;

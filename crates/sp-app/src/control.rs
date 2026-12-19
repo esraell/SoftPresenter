@@ -771,6 +771,20 @@ fn without_clocks(status: &serde_json::Value) -> serde_json::Value {
     if let Some(audio) = said.get_mut("audio").and_then(serde_json::Value::as_object_mut) {
         audio.remove("seconds");
     }
+    // A value set to what it holds again is fresh again, and no change.
+    if let Some(values) = said.get_mut("values").and_then(serde_json::Value::as_array_mut) {
+        for value in values.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            value.remove("set_at");
+        }
+    }
+    // A source heard from again, or waiting a little less to try again, is no change.
+    if let Some(sources) = said.get_mut("sources").and_then(serde_json::Value::as_array_mut) {
+        for source in sources.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            for clock in ["last_update_ms", "last_contact_ms", "retry_in_ms"] {
+                source.remove(clock);
+            }
+        }
+    }
     if let Some(said) = said.as_object_mut() {
         said.remove("token");
         said.remove("media_seconds_left");
@@ -1150,6 +1164,10 @@ pub fn only_reads(args: &[String]) -> bool {
         "" | "help" | "status" | "slides" | "playlists" | "libraries" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "groups" | "displays" | "decklink" | "bibles" | "search" | "job"
         | "songbooks" => true,
+        "values" => true,
+        "value" => args.len() == 2 && word(1) == "list",
+        "sources" => alone,
+        "source" => alone || (args.len() == 2 && word(1) == "list"),
         "media" | "settings" | "menu" | "backdrop" => alone,
         "media-playlist" => alone || word(1) == "items",
         "version" => alone || (args.len() == 2 && word(1) == "list"),
@@ -1199,6 +1217,9 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         // The sound desk and the video switcher aren't in the window: a key on a Stream Deck
         // muting a mic costs it no drawing.
         "mixer" | "atem" => false,
+        // Live value changes reach the linked boxes through the event loop's live value tick,
+        // and so do the values sources set.
+        "value" | "values" | "source" | "sources" => false,
         // `songs` lists (`ctl_songs`); `songs find` looks for songs (a job the window shows), and
         // `songs report` saves one.
         "songs" => matches!(word(1).as_str(), "find" | "report"),
@@ -1211,6 +1232,21 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
 /// password given to `remote password` are left out, and a VoxLive live display's address
 /// anywhere in the words (it can start paid captions) is only its host.
 pub fn shown_args(args: &[String]) -> Vec<String> {
+    // A source's address, headers, subscription and JSON can hold a token: only its verb and
+    // name are logged, whatever the verb (`sources add …`, mistyped, too). A word where they go
+    // that is no verb or name (an address given first) is left out with the rest.
+    if args.len() > 1 && (args[0].eq_ignore_ascii_case("source") || args[0].eq_ignore_ascii_case("sources")) {
+        let verb = args[1].chars().all(|c| c.is_ascii_alphabetic());
+        let name = args.get(2).is_some_and(|word| !word.starts_with("--") && crate::sources::check_name(word).is_ok());
+        let kept = if verb { 2 + usize::from(name) } else { 1 };
+        let dropped = args.len() > kept;
+        return args.iter().take(kept).cloned().chain(dropped.then(|| "…".to_owned())).collect();
+    }
+    // What a value is set to (names, needs, totals) stays out of the log; `set-many` has no path.
+    if crate::live_values::is_set(args) {
+        let set_many = args[1].eq_ignore_ascii_case("set-many");
+        return args.iter().take(if set_many { 2 } else { 3 }).cloned().chain(["…".to_owned()]).collect();
+    }
     let secret = args.len() > 2
         && (((args[0].eq_ignore_ascii_case("voxlive")
             || args[0].eq_ignore_ascii_case("canva")
@@ -1312,6 +1348,18 @@ fn with_full_paths(args: Vec<String>) -> Vec<String> {
             && let Ok(full) = Path::new(word).canonicalize()
         {
             args[2] = full.to_string_lossy().into_owned();
+        }
+        return args;
+    }
+    // `source add|test NAME file FILE …`: the file made whole (it may not be there yet).
+    if first("source") && second(&["add", "test"]) && args.get(3).is_some_and(|kind| kind.eq_ignore_ascii_case("file"))
+    {
+        let mut args = args;
+        if let Some(word) = args.get(4)
+            && Path::new(word).is_relative()
+            && let Ok(here) = std::env::current_dir()
+        {
+            args[4] = here.join(word).to_string_lossy().into_owned();
         }
         return args;
     }
@@ -1443,6 +1491,8 @@ const COMMANDS: &[&str] = &[
     "themes",
     "screens",
     "timers",
+    "values",
+    "sources",
     "messages",
     "props",
     "macros",
@@ -1463,6 +1513,8 @@ const COMMANDS: &[&str] = &[
     "message",
     "prop",
     "timer",
+    "value",
+    "source",
     "macro",
     "announce",
     "bible",
@@ -1598,6 +1650,22 @@ Layers and controls
   timer set NAME countdown …|to …|up … | overrun on|off | name NEW
   timer rename OLD to NEW
   timer delete NAME
+  values | value list
+  value add NAME [kind=text|number|picture|record|list] [decimals=N] [grouping=on|off]
+                               [prefix=…] [suffix=…] [stale=SECONDS|off] [when_stale=keep|hide|text:…]
+                               [pictures=FIELD,…] [every=SECONDS|off]
+  value edit NAME key=value…   the same settings, and name=NEW
+  value set PATH WORDS…        PATH: NAME, NAME.FIELD, NAME.2, NAME.current.FIELD (a record or list: JSON)
+  value set-many JSON          one JSON object, each key a PATH: all of them or none
+  value clear PATH
+  value next|prev NAME | value current NAME N
+  value remove NAME
+  sources | source list
+  source add NAME fetch|sse|websocket|file ADDRESS [--format json|csv|xml|rss|text] [--every SECONDS]
+                               [--header 'Name: value'] [--secret-header 'Name: value'] [--map FROM=TO]
+                               [--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}'
+  source edit NAME [options] | source remove NAME | source pause|resume NAME
+  source test NAME | source test NAME KIND ADDRESS [options]   (what it gives now; nothing changes)
   message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
@@ -1833,6 +1901,10 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
                                screen (MACRO off, TIMER off: only that one is taken off)
   slide web SONG N URL|off     a live web page on the slide (a box filling it, behind the
                                words, if it has none)
+  slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [WHAT]
+                               what live values change on an object: a text box's {value.part}
+                               fields, a picture's picture, how much of a shape is drawn (a
+                               progress bar: raised / goal), whether it shows at all
 
   Put a song name with spaces in quotes: slide style \"Blessed Assurance\" all size=90
 
@@ -2201,6 +2273,7 @@ impl crate::App {
         self.last_job = None;
         self.audio_reply_due = None;
         self.capture_reply_due = None;
+        self.source_test_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let (args, order_rev) = playlist_order_words(args);
         if let Some(rev) = order_rev {
@@ -2251,6 +2324,7 @@ impl crate::App {
             "screens" => Ok(self.ctl_screens()),
             "timers" => Ok(self.ctl_timers()),
             "messages" => Ok(self.ctl_messages()),
+            "values" => Ok(self.ctl_values()),
             "props" => Ok(self.ctl_props()),
             "macros" => Ok(self.ctl_macros()),
             "audio" => self.ctl_audio(args),
@@ -2321,6 +2395,19 @@ impl crate::App {
             "message" => self.ctl_message(args),
             "prop" => self.ctl_prop(args),
             "timer" => self.ctl_timer(args),
+            "value" => {
+                let reply = self.ctl_value(args);
+                // A source's values that named a value not made yet are set once it is.
+                if reply.is_ok()
+                    && args
+                        .get(1)
+                        .is_some_and(|verb| ["add", "edit"].iter().any(|word| verb.eq_ignore_ascii_case(word)))
+                {
+                    self.take_live_data();
+                }
+                reply
+            }
+            "source" | "sources" => self.ctl_source(args),
             "macro" => self.ctl_macro(args),
             "announce" => self.ctl_announce(args),
             "bible" => self.ctl_bible(args),
@@ -2802,6 +2889,13 @@ impl crate::App {
                     "slide": at.slide + 1,
                     "slides": song.map(|s| s.slide_count()),
                     "words": words,
+                    // As the screens show them, when it follows live values.
+                    "shown_words": state.zip(self.show.live_slide()).and_then(|(state, (_, slide))| {
+                        crate::links::shown_words(slide, &state.live_values.shared())
+                    }),
+                    "shown_pictures": state.zip(self.show.live_slide()).and_then(|(state, (_, slide))| {
+                        crate::links::shown_pictures(slide, &state.live_values.shared())
+                    }),
                     "kind": self.kind_of(at.presentation),
                     "id": song.filter(|_| !self.app_made(at.presentation)).map(|s| s.id),
                     "number": number,
@@ -2820,6 +2914,11 @@ impl crate::App {
             "stage_on": state.is_some_and(|s| s.stage_on),
             "display_kept_awake": {"kept": kept_awake, "how": kept_how},
             "selected_song": selected,
+            "values": state.map_or_else(Vec::new, |s| {
+                let (now, language) = (crate::live_values::now_ms(), crate::i18n::current());
+                s.live_values.entries.iter().map(|entry| entry.status(now, language, false)).collect()
+            }),
+            "sources": self.live_feed.as_ref().map_or_else(Vec::new, crate::live_feed::LiveFeed::status),
         });
         let mut data = data;
         if let Some(seconds) = media_seconds_left {
@@ -3070,6 +3169,47 @@ impl crate::App {
             })
             .collect();
         Reply::with(numbered(&lines), serde_json::json!(timers))
+    }
+
+    /// `values`: each live value with its kind and what `{NAME}` shows (a list: which item of
+    /// how many), when it was set and whether it is stale; as JSON, what each holds (a list whole).
+    fn ctl_values(&self) -> Reply {
+        use crate::i18n::{current, t, tf};
+        use crate::live_values::kind_word;
+        let now = crate::live_values::now_ms();
+        let entries = self.running.as_ref().map_or(&[][..], |r| r.home_state.live_values.entries.as_slice());
+        let mut lines = Vec::new();
+        let mut data = Vec::new();
+        for entry in entries {
+            let mut status = entry.status(now, current(), true);
+            status["id"] = serde_json::json!(entry.definition.id);
+            let kind = kind_word(entry.definition.kind);
+            let shown = match (&status["current"], &status["count"]) {
+                (serde_json::Value::Number(at), serde_json::Value::Number(count)) => tf(
+                    "live_values.item_of",
+                    "item {at} of {count}",
+                    &[("at", &at.to_string()), ("count", &count.to_string())],
+                ),
+                _ => status["shown"].as_str().unwrap_or("").to_owned(),
+            };
+            let set_at = entry.reading.set_at.map_or_else(
+                || t("live_values.never", "never set").to_owned(),
+                |at| {
+                    i64::try_from(at)
+                        .ok()
+                        .and_then(|at| jiff::Timestamp::from_millisecond(at).ok())
+                        .map_or_else(|| at.to_string(), |time| time.to_string())
+                },
+            );
+            let freshness = if status["stale"].as_bool() == Some(true) {
+                t("live_values.stale", "stale")
+            } else {
+                t("live_values.not_stale", "not stale")
+            };
+            lines.push(format!("{}: {kind}, {shown} ({set_at}, {freshness})", entry.definition.name));
+            data.push(status);
+        }
+        Reply::with(numbered(&lines), serde_json::json!(data))
     }
 
     /// `messages`: each with its words (tokens such as {timer:Sermon} as written), whether it
@@ -4266,6 +4406,132 @@ impl crate::App {
         Ok(Reply::done(format!("{} the prop {}.", if show { "Showing" } else { "Hid" }, names[at])))
     }
 
+    /// `value list|add|edit|set|set-many|clear|next|prev|current|remove`. A part set to what it
+    /// holds already is no change, and says so in the same words: a page or a button sending the
+    /// same total again needs no other answer.
+    fn ctl_value(&mut self, args: &[String]) -> Result<Reply, String> {
+        use crate::i18n::{t, tf};
+        use crate::live_values::{self, Entry};
+        let sub = args.get(1).map(|word| word.to_ascii_lowercase()).unwrap_or_default();
+        if sub == "list" && args.len() == 2 {
+            return Ok(self.ctl_values());
+        }
+        let usage = || {
+            t(
+                "live_values.usage",
+                "Use value list, add, edit, set, set-many, clear, next, prev, current or remove. See sp help.",
+            )
+            .to_owned()
+        };
+        let [_, _, name, settings @ ..] = args else { return Err(usage()) };
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let store = &mut state.live_values;
+        let now = live_values::now_ms();
+        let moved = |(at, count): (usize, usize)| {
+            let said = tf(
+                "live_values.moved",
+                "Showing item {at} of {count}.",
+                &[("at", &at.to_string()), ("count", &count.to_string())],
+            );
+            Reply::with(said, serde_json::json!({ "current": at, "count": count }))
+        };
+        // What a value holds: from the computer, a page, a button or the assistant.
+        match sub.as_str() {
+            "set" if !settings.is_empty() => {
+                store.set_words(name, &settings.join(" "), now)?;
+                return Ok(Reply::done(tf("live_values.set", "Set {path}.", &[("path", name)])));
+            }
+            "set-many" => {
+                let document = args[2..].join(" ");
+                let changed = store.set_document(&document, now)?;
+                let said = tf(
+                    "live_values.set_many",
+                    "Set live values: {count} changed.",
+                    &[("count", &changed.len().to_string())],
+                );
+                return Ok(Reply::with(said, serde_json::json!({ "changed": changed })));
+            }
+            "clear" if settings.is_empty() => {
+                store.set_many(&[(name.clone(), serde_json::Value::Null)], now)?;
+                return Ok(Reply::done(tf("live_values.cleared", "Cleared {path}.", &[("path", name)])));
+            }
+            "next" if settings.is_empty() => return Ok(moved(store.step(name, 1, now)?)),
+            "prev" if settings.is_empty() => return Ok(moved(store.step(name, -1, now)?)),
+            "current" if settings.len() == 1 => {
+                let path = format!("{name}.current");
+                store.set_many(&[(path, serde_json::Value::String(settings[0].clone()))], now)?;
+                return Ok(moved(store.position(name).unwrap_or_default()));
+            }
+            _ => {}
+        }
+        let already_named =
+            |name: &str| tf("live_values.exists", "A live value already has the name {name}.", &[("name", name)]);
+        if sub == "add" {
+            let mut entry = Entry::new(name.clone());
+            live_values::options(&mut entry, settings, false)?;
+            if store.find(name).is_some() {
+                return Err(already_named(name));
+            }
+            store.entries.push(entry);
+            store.changed();
+            return Ok(Reply::done(tf("live_values.added", "Added the live value {name}.", &[("name", name)])));
+        }
+        let at = store.find(name).ok_or_else(|| live_values::missing(name))?;
+        let answer = match sub.as_str() {
+            "edit" if !settings.is_empty() => {
+                let mut edited = store.entries[at].clone();
+                live_values::options(&mut edited, settings, true)?;
+                let new_name = &edited.definition.name;
+                if store.find(new_name).is_some_and(|other| at != other) {
+                    return Err(already_named(new_name));
+                }
+                let said = tf("live_values.edited", "Updated the live value {name}.", &[("name", new_name)]);
+                if store.entries[at] != edited {
+                    store.entries[at] = edited;
+                    store.changed();
+                }
+                said
+            }
+            "remove" if settings.is_empty() => {
+                let entry = store.entries.remove(at);
+                store.changed();
+                state.removed.push(crate::removed::Removed::LiveValue { at, entry });
+                tf("live_values.removed", "Removed the live value {name}.", &[("name", name)])
+            }
+            _ => return Err(usage()),
+        };
+        Ok(Reply::done(answer))
+    }
+
+    /// `sources`, `source list|add|edit|remove|pause|resume|test …` (`sources::command`): all but
+    /// the list at the computer only, as a source reads any address or file its admin gives.
+    /// `test` waits for the network on a thread of its own, its reply held (`run_control`).
+    fn ctl_source(&mut self, args: &[String]) -> Result<Reply, String> {
+        use crate::i18n::t;
+        let words = args.get(1..).unwrap_or_default();
+        let verb = words.first().map(|word| word.to_ascii_lowercase()).unwrap_or_default();
+        if args[0].eq_ignore_ascii_case("sources") && !words.is_empty() {
+            return Err(t(
+                "sources.list_usage",
+                "sources lists the sources; source add, edit and the rest change them.",
+            )
+            .to_owned());
+        }
+        if !matches!(verb.as_str(), "" | "list") {
+            self.only_at_the_computer(crate::remote::policy::AtComputer::Sources)?;
+        }
+        let feed = self.live_feed.as_ref().ok_or("The app isn't ready.")?;
+        // A page or an assistant sees how each is doing, never where it reads from.
+        if self.remote_call || self.mcp_call {
+            return Ok(feed.list_without_addresses());
+        }
+        if verb == "test" {
+            self.source_test_due = Some(words[1..].to_vec());
+            return Ok(Reply::done(String::new()));
+        }
+        Ok(crate::sources::command(&feed.sources, words))
+    }
+
     fn ctl_timer(&mut self, args: &[String]) -> Result<Reply, String> {
         if let Some(result) = self.ctl_timer_make(args) {
             return result;
@@ -5458,6 +5724,29 @@ mod tests {
         assert_eq!(shown(&["song", "new", "Listen (live)"]), ["song", "new", "Listen (live)"]);
     }
 
+    /// A source's address, headers and JSON can hold a token: the log has its name only,
+    /// whatever the verb, mistyped or not.
+    #[test]
+    fn the_log_never_holds_what_a_source_command_says_after_its_name() {
+        let shown = |words: &[&str]| super::shown_args(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>());
+        let secret = "https://feed.example/give?key=s3cret";
+        assert_eq!(shown(&["source", "add", "feed", "web", secret]), ["source", "add", "feed", "…"]);
+        assert_eq!(shown(&["sources", "add", "feed", "web", secret]), ["sources", "add", "feed", "…"]);
+        assert_eq!(shown(&["source", "test", "--json", secret]), ["source", "test", "…"]);
+        assert_eq!(
+            shown(&["source", "edit", "feed", "--header", "Authorization: Bearer s3cret"]),
+            ["source", "edit", "feed", "…"]
+        );
+        assert_eq!(shown(&["source", "remove", "feed"]), ["source", "remove", "feed"]);
+        assert_eq!(shown(&["sources"]), ["sources"]);
+        // An address given where the name or the verb goes is left out too.
+        assert_eq!(shown(&["source", "add", secret, "fetch"]), ["source", "add", "…"]);
+        assert_eq!(shown(&["source", "test", secret]), ["source", "test", "…"]);
+        assert_eq!(shown(&["source", secret]), ["source", "…"]);
+        assert_eq!(shown(&["sources", secret, "fetch"]), ["sources", "…"]);
+        assert_eq!(shown(&["source", "list"]), ["source", "list"]);
+    }
+
     #[test]
     fn presentation_commands_are_command_line_aliases() {
         for (alias, command) in [("PrEsEnTaTiOn", "song"), ("presentations", "songs")] {
@@ -5536,6 +5825,8 @@ mod tests {
             ("themes", false),
             ("screens", false),
             ("timers", false),
+            ("values", false),
+            ("sources", false),
             ("messages", false),
             ("props", false),
             ("macros", false),
@@ -5556,6 +5847,8 @@ mod tests {
             ("message", true),
             ("prop", true),
             ("timer", true),
+            ("value", false),
+            ("source", false),
             ("macro", true),
             ("announce", true),
             ("bible", true),
@@ -5603,6 +5896,9 @@ mod tests {
             ("Status --wait 5 --since abc", false),
             ("job 3", false),
             ("search amazing grace", false),
+            ("value list", false),
+            ("VALUE SET Score 3", false),
+            ("value clear Score", false),
             ("songs find", true),
             ("songs FIND --import 1", true),
             ("songs report 2026-01-01 2026-12-31", true),

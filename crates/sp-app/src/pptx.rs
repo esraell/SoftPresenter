@@ -827,7 +827,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     fn picture_object(&mut self, name: &str, frame: SlideRect, path: &str, crop: Option<[f32; 4]>) -> Option<Object> {
         let (file, _, _) = self.picture(path, crop)?;
         let mut object = base_object(name, frame);
-        object.kind = ObjectKind::Image { file, file_name: None, fit: ImageFit::Stretch };
+        object.kind = ObjectKind::image(file, None, ImageFit::Stretch);
         Some(object)
     }
 

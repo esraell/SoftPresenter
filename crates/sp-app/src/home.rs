@@ -804,6 +804,7 @@ pub struct HomeState {
     pub live_tab: usize,
     /// The timers, and true when their settings have changed and are to be saved.
     pub timers: Vec<crate::timers::Timer>,
+    pub live_values: crate::live_values::LiveValues,
     pub timers_changed: bool,
     /// The timer whose settings are open.
     pub timer_open: Option<sp_model::Uuid>,
@@ -2588,6 +2589,7 @@ impl Default for HomeState {
             prop_rename: None,
             live_tab: 0,
             timers: Vec::new(),
+            live_values: Default::default(),
             timers_changed: false,
             timer_open: None,
             messages: Vec::new(),
@@ -13886,8 +13888,7 @@ mod tests {
         let mut state = add_bar_state(&show, crate::add_bar::Editor::Slide);
         let draft = state.editing.as_mut().unwrap();
         let mut picture = sp_model::Object::image("old.png".into(), "Welcome".into(), 1600, 900);
-        picture.kind =
-            ObjectKind::Image { file: "old.png".into(), file_name: Some("Morning.png".into()), fit: ImageFit::Fill };
+        picture.kind = ObjectKind::image("old.png".into(), Some("Morning.png".into()), ImageFit::Fill);
         picture.frame = Some(sp_model::WHOLE_SLIDE);
         picture.rotation = 12.0;
         picture.opacity = 0.6;
@@ -13910,8 +13911,7 @@ mod tests {
         ));
         frame_texts(&ctx, &show, &mut state, vec![], 0.2);
         let mut after = before.clone();
-        after.objects[0].kind =
-            ObjectKind::Image { file: "new.mp4".into(), file_name: Some("Evening.mp4".into()), fit: ImageFit::Fill };
+        after.objects[0].kind = ObjectKind::image("new.mp4".into(), Some("Evening.mp4".into()), ImageFit::Fill);
         assert_eq!(state.editing.as_ref().unwrap().slide, after, "including the frame and cropping fit");
         assert_eq!(state.edit_steps, [EditStep::Slide]);
         frame_texts(&ctx, &show, &mut state, vec![command_z(false)], 0.3);

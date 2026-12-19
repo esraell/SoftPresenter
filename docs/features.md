@@ -4206,6 +4206,25 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   for assistants that load skills from a server, and a Bible download is a task for those that
   take tasks. See [mcp.md](mcp.md).
 
+## Live values
+
+- Live data for the screens: a fundraiser's total, a testimonial, the list of prayer needs one at
+  a time. Values are set up from the command line and kept between services. Scripts, remote
+  pages (Control and Buttons) and permitted assistants set them; one JSON document sets many at
+  once, all or none. A list moves by button or on a timer, and a value can show something else,
+  or nothing, when it gets old. A text box linked to Live values shows them through fields in its
+  words, such as `Raised {fundraiser.raised:money} of {fundraiser.goal:money}`; the editors
+  don't offer that link yet. See [Live values in the command line guide](cli.md#live-values).
+- Sources: SoftPresenter goes out for the data itself, fetching a document every few seconds,
+  holding a stream or a WebSocket open, or reading a file another program writes, so a server
+  anywhere can feed a computer behind a router. Set up at the computer only (`sp source …`);
+  pages and assistants see how each is doing. See [Live values: sources](live-values-sources.md).
+- Objects that follow values (`sp slide link`): a picture shows a picture value (a round photo
+  for a testimonial), a shape fills to a share (a progress bar for raised out of goal), and any
+  object can show only while a value holds something. A value changes as a whole: a new name
+  never shows with the last person's photo. [An example](examples/fundraiser) of a fundraiser
+  and prayer needs, fed by a file, is ready to run.
+
 ## From the command line
 - Preparing a service from the command line, as the window does it: `playlist new|rename|delete|
   remove|move|header|media|media-playlist|placeholder|fill`, `bible REF --add [to PLAYLIST]`, `playlist

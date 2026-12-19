@@ -508,6 +508,135 @@ deleted)".
     $ sp macro move Opening 1 to 7
     Opening has 4 steps; there is no step 7.
 
+## Live values
+
+A live value is a piece of data another program changes during a service: a fundraiser's total,
+a testimonial with a photo, the list of prayer needs. A text box shows live values through
+fields in its words, such as `Raised {fundraiser.raised:money} of {fundraiser.goal:money}`, and
+the screens show each change as it comes.
+
+| Command | Does |
+|---|---|
+| `values`, `value list` | Lists each value: its name, kind, what `{NAME}` shows (for a list, which item of how many), when it was set and whether it is stale |
+| `value add NAME [key=value…]` | Makes a value. It starts empty |
+| `value edit NAME key=value…` | Changes its settings. `name=NEW` renames it |
+| `value set PATH WORDS…` | Sets a value, or a part of one, to the rest of the line |
+| `value set-many JSON` | Sets many values and parts at once from one JSON object: all of them, or none if one can't be set |
+| `value clear PATH` | Empties a value, or takes a part of one away |
+| `value next NAME`, `value prev NAME` | Shows a list's next or previous item. After the last comes the first |
+| `value current NAME N` | Shows a list's item N, counted from 1 |
+| `value remove NAME` | Removes the value. `sp undo` puts it back |
+
+A name is 1 to 40 letters in any language, digits 0–9, spaces, hyphens and underscores. Upper
+and lower case name the same value. Give a name with spaces as one argument.
+
+**Kinds.** `kind=text` is the default. `kind=number` takes a finite number such as `1520`,
+`-3.5` or `1e3`. `kind=picture` takes a picture's web address (`http` or `https`) or the file
+name of a picture in the Images library; boxes show no words for it. `kind=record` holds named
+fields, set as a JSON object. `kind=list` holds items, set as a JSON array, and one of them is
+the current item. The items of a list are usually records. The shape inside a record or list is
+the data's own: nothing is set up for it beforehand.
+
+**Paths.** A path names a value and then the parts inside it, with dots between:
+`fundraiser.raised` is a record's field, `needs.2.name` the name of a list's second item, and
+`needs.current.text` the text of its current item. A path has at most 4 parts, the name
+included.
+
+**Setting.** `value set` takes the rest of the line as it is for a whole text, number or picture
+value, and as JSON for a whole record or list. For a part inside one, words that read as JSON
+(`15200`, `{"text": "Rest"}`) are taken as JSON, and other words as text. `value set-many` takes
+one JSON object, each key a path and each value what it is set to:
+
+    sp value add fundraiser kind=record 'prefix=$'
+    sp value add needs kind=list every=8
+    sp value set-many '{"fundraiser": {"raised": 15200, "goal": 50000}, "needs": [{"text": "Healing for Sam"}, {"text": "A job for Lee"}]}'
+    sp value set fundraiser.raised 15250.50
+    sp value set-many '{"fundraiser.raised": 15400, "needs.current": 2}'
+
+A part set to what it holds already is no change. `value set` and `value set-many` never make a
+value or change its kind: values are made at the computer with `value add`. `null` takes a part
+away, the same as `value clear`. A list keeps its current item when it is set again, if it
+still has that many items.
+
+**Settings.**
+
+- `decimals=0` to `6` and `grouping=on|off` (thousands apart, in the app's language) for numbers.
+  The default is no decimals and grouping off.
+- `prefix=` and `suffix=`, up to 20 characters each, around a number. Quote the whole setting
+  when it has spaces, as in `'suffix= raised'`.
+- `stale=SECONDS` is how long a value counts as fresh after it was last set; `stale=off` is the
+  default. Then `when_stale=keep` (the default) keeps showing it, `when_stale=hide` shows
+  nothing in its fields, and `when_stale=text:…` shows up to 100 characters of your own in each.
+  Setting a value to what it holds again counts as fresh.
+- `pictures=FIELD,…` names the fields of a record (or of a list's records) that hold pictures,
+  such as `pictures=photo`.
+- `every=SECONDS` (1 to 3600) moves a list to its next item that often; `every=off` is the
+  default.
+
+**Fields.** A field in a box's words is `{PATH}` or `{PATH:FORMATS}`, and the box is linked to
+Live values (the editors don't offer that link yet). The formats, apart by commas:
+
+| Format | Shows |
+|---|---|
+| `money` | Thousands apart, and cents only when there are some: `$15,200`, `$15,250.50`. The currency comes from the value's prefix or suffix, or the field's |
+| `thousands` | Thousands apart |
+| `decimals=N` | N decimal places, 0 to 6 |
+| `prefix=…`, `suffix=…` | Words before or after, in place of the value's own (up to 20 characters) |
+
+`{needs}` shows the current item of a list of texts; a field naming a record or a picture shows
+nothing. Anything else in braces stays as it is typed, and so does a brace in what a value holds.
+A field names its value by name, so renaming a value empties the fields that use the old name
+until they are typed again.
+
+**Limits**, each refused with a reason: a JSON document up to 256 KB (and the command socket
+takes 64 KB at a time); a list up to 500 items; a record up to 50 fields; texts up to 500
+characters and 10 lines, with no control characters except line breaks; finite numbers only; and
+a value up to 256 KB in all. The values are kept in `live-values.json` in the data folder, saved
+at most every 2 seconds and at quit, and come back when SoftPresenter opens. The screens show a
+change at once, and at most 30 times a second while changes keep coming, the latest each time.
+What a value is set to is left out of SoftPresenter's log.
+
+`values --json` and `status --json` give each value's `name`, `kind`, `shown`, `stale`,
+`set_at` (milliseconds since 1970, or `null`) and `value` (what it holds, as JSON). A list adds
+`count` and `current` (from 1); `status` gives only its current item as `value`, `values` the
+whole list. `value set-many` answers with the paths that changed, and `value next`, `prev` and
+`current` with the item now current and how many there are.
+
+**Objects that follow values.** Besides a box's fields, a picture can show a picture value, a
+shape can be drawn to a share of its width (a progress bar), and any object can show only while
+a value holds something: `slide link` below sets each. A value with a picture changes as a
+whole: while its new picture is coming, the screens keep what they showed of it, words and
+picture, so a testimonial never shows a new name with the last person's face. Pictures from a
+web address are fetched off the screens' thread, and never from this computer or its own
+network. `status --json` gives the words of the slide on screen as the screens show them, as
+`live.shown_words`, and the pictures values put on it, by what each value names, as
+`live.shown_pictures`, when it follows values. [`docs/examples/fundraiser`](examples/fundraiser)
+is a fundraiser and a prayer needs lower third, fed by a file, ready to run.
+
+### Sources
+
+A source is where values come from by themselves: a document fetched every few seconds, a
+stream held open, or a file another program writes. [Live values: sources](live-values-sources.md)
+is the whole guide.
+
+| Command | Does |
+|---|---|
+| `sources`, `source list` | Each source: its name, kind, address (secrets hidden), and how it is doing (`live`, or why not) |
+| `source add NAME fetch\|sse\|websocket\|file ADDRESS [options]` | Adds a source and starts it. `--map FROM=TO` sets the value `TO` from the part `FROM` of what it sends |
+| `source edit NAME [options]`, `source remove NAME` | Changes or removes one |
+| `source pause NAME`, `source resume NAME` | A paused source keeps its values and fetches nothing |
+| `source test NAME`, `source test NAME KIND ADDRESS [options]` | Tries once and says what each rule would set, changing nothing. Its reply waits up to 10 s; the window goes on meanwhile |
+
+Everything but the list is done at the computer only: never from a remote page, a Stream Deck
+or an AI assistant, as a source reads any address or file it is given; their list has each
+source's name, kind and state only. A source's address, headers and subscription are left out
+of the log, and its file or address out of `status`.
+`status --json` has `sources`: each one's `name`, `kind`, `paused`, `phase` (`connecting`,
+`live`, `backoff`, `paused`), `last_update_ms` and `last_contact_ms` (milliseconds since 1970),
+`retry_in_ms`, `error` (a code) and `error_text`, `failures`, and `set_error` when what it sent
+couldn't be set (a value not made with `value add`, say). A file named by its path alone is
+found from the terminal's folder.
+
 ## Audio
 
 | Command | Does |
@@ -830,6 +959,7 @@ new songbook's library too, and Remove leaves it while another library uses it.
 | `slide go-next SONG N SECONDS\|none` | The slide goes on to the next by itself after that long (the menu's Go to Next); on the Announcements layer, how long the slide is shown (8 seconds with `none`) |
 | `slide transition SONG N KIND [SECONDS]\|none`, `slide template SONG N TEMPLATE\|auto`, `slide media SONG N ITEM\|none` | A slide's own transition, template, and the media it puts behind the words |
 | `slide macro SONG N MACRO\|none`, `slide timer SONG N TIMER\|none` | A macro the slide runs, or a timer it starts, when it goes on screen (what dropping the macro's or the timer's card on the slide does); one it has already stays as it is. `none` takes them all off, `MACRO off` or `TIMER off` only that one. `slide SONG N` lists them with its actions ("Run Macro: NAME", "Start Timer: NAME") |
+| `slide link SONG N\|all OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values an object follows. `fields`: a text box's `{PATH}` fields show the values. `picture PATH`: a picture shows that picture value, cut to its mask, and nothing while there is none. `fill PATH` or `fill PATH / PATH`: a shape is drawn to that share of its width (0 to 1, from its left, or its right when flipped), for a progress bar such as `fundraiser.raised / fundraiser.goal`. `show-when PATH`: the object shows only while that part of a value holds something (not empty, `false`, `0`, `no` or `off`). `off` takes them all off, or `off fill` one. `slide SONG N` lists them (`live values: …`; JSON `live_values`). Not for a theme's layout boxes or props yet |
 | `slide web SONG N URL\|off` | A live web page on the slide: the address of its web page box, or a new box filling the slide, behind the words, if it has none (`off` takes it away). Only `https://` addresses (a bare name gets `https://` in front); `sp slide SONG N` lists the box as `Web page: URL`, and its JSON has `"kind": "web"` and `"url"`. Replies label VoxLive live displays and omit their addresses. In the object description's JSON, the label goes in `"page"` |
 | (an NDI source box) | `sp slide SONG N` lists an NDI source box as `NDI source: COMPUTER (Source)` (or `no source chosen`), and its JSON has `"kind": "ndi"`, `"source"`, `"scaling"` (`fit`, `fill`, `stretch`), `"quality"` (`full`, `light`) and `"sound"`. There is no command to add one: it is added in the editor (NDI Source), so it is also not available from the remote page |
 

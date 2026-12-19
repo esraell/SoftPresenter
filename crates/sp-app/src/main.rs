@@ -66,7 +66,9 @@ mod left_out;
 mod libraries;
 mod library_folder;
 mod links;
+mod live_feed;
 mod live_tabs;
+mod live_values;
 mod load;
 mod log_scrub;
 mod logos;
@@ -93,6 +95,7 @@ mod one_copy;
 mod output;
 mod outside;
 mod pack;
+mod pictures;
 #[cfg(target_os = "linux")]
 mod planes;
 mod pptx;
@@ -123,6 +126,7 @@ mod slide_cli;
 mod song_ids;
 mod song_report;
 mod songbooks;
+mod sources;
 mod stage;
 mod stage_editor;
 mod stall;
@@ -525,6 +529,7 @@ fn overlay_update(
         props: live_props().cloned().collect(),
         copyright,
         test_pattern: state.test_pattern,
+        live_values: Default::default(),
     })
 }
 
@@ -623,7 +628,7 @@ fn seek_audio(player: &mut audio::Player, state: &HomeState, to: Duration) {
 /// went, unless it only reads (status, a list), which changes nothing worth a line: a page asking
 /// every second or two would fill the log with them.
 fn log_command(args: &[String], from: Option<&str>, ok: bool) {
-    if control::only_reads(args) {
+    if control::only_reads(args) || (ok && live_values::is_set(args)) {
         return;
     }
     let outcome = if ok { "done" } else { "refused" };
@@ -1044,6 +1049,9 @@ enum AppEvent {
     /// plugged in or out, `planes`). Nothing else sends it.
     #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     DisplaysChanged,
+    /// A live value source sent values, a picture a value names came, or a `source test`
+    /// finished (see `live_feed`).
+    LiveData,
     /// A file window or question the app showed was answered (see `dialogs`).
     Dialog(dialogs::Answered),
     /// Files were dropped on the window: sent with the first, so it comes once the system has
@@ -1087,6 +1095,7 @@ impl AppEvent {
             AppEvent::FfmpegFetch => "FfmpegFetch",
             AppEvent::NdiFetch => "NdiFetch",
             AppEvent::DisplaysChanged => "DisplaysChanged",
+            AppEvent::LiveData => "LiveData",
             AppEvent::Dialog(_) => "Dialog",
             AppEvent::FilesDropped => "FilesDropped",
             #[cfg(target_os = "linux")]
@@ -3862,6 +3871,12 @@ struct App {
     held_room_attach: Vec<room::desk::HeldAttach>,
     /// The SoftPresenter Room boxes attached to this computer as their main desk, and their links.
     rooms: room::link::Rooms,
+    /// Live values' sources and the pictures values name, once the app is running (see
+    /// `live_feed`).
+    live_feed: Option<live_feed::LiveFeed>,
+    /// Set while `source test` runs, with the words after `test`, for `run_control` to hold its
+    /// reply until the test's thread is done.
+    source_test_due: Option<Vec<String>>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -7752,13 +7767,14 @@ impl App {
         let audio = self.audio_reply_due.take();
         let capture = self.capture_reply_due.take();
         let attaching = self.room_attach_due.take();
+        let test = self.source_test_due.take();
         if let Some(attaching) = attaching {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_room_attach(attaching, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
-        } else if audio.is_some() || capture.is_some() {
+        } else if audio.is_some() || capture.is_some() || test.is_some() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             let send = move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
@@ -7768,6 +7784,11 @@ impl App {
                 self.send_audio_reply(track, reply, wait_for_audio, send);
             } else if let Some(capture) = capture {
                 self.hold_capture_reply(capture, reply, send);
+            } else if let (Some(words), Some(feed)) = (test, self.live_feed.as_mut()) {
+                // Its reply waits for the network while the window goes on.
+                feed.hold_test(&words, send);
+            } else {
+                send(control::Reply::failed("The app isn't ready."));
             }
         } else {
             log_command(args, from, reply.ok);
@@ -7780,6 +7801,11 @@ impl App {
         }
         // A screen changed from the command line reaches the screens now, not at the window's
         // next redraw (which an idle or hidden window may not have for a while).
+        // What a value holds reaches the screens on its own (`tick_live_values`), and nothing
+        // else changes: values set many times a second don't bring the screens up to date each time.
+        if live_values::is_reading(args) {
+            return;
+        }
         self.sync_screens_and_show_notices(el);
         self.count_song_report_use();
         // And the remote pages hear of what it changed now, not once the window has been drawn
@@ -8134,14 +8160,16 @@ impl App {
         // The Announcements layer with its linked text filled in, as on the screens.
         let stage_message = state.stage_message_live.then_some(state.stage_message.as_str());
         let clock = clock::Reading::now(state.clock.known().twelve);
-        let announcement =
-            announcement.map(|shown| output::filled_announcement(shown, &state.timers, stage_message, clock));
+        let announcement = announcement.map(|shown| {
+            output::filled_announcement(shown, &state.timers, Some(state.live_values.shown()), stage_message, clock)
+        });
         // The slide as far as its builds have got, with nothing moving, and its linked text filled in.
         let step = self.show.build_step();
         let next_slide = self.show.upcoming_slide();
         let copyright = running.overlay_sent.as_ref().and_then(|sent| sent.copyright.clone());
         let values = links::Values {
             timers: &state.timers,
+            live_values: Some(state.live_values.shown()),
             clock,
             title: about.title.as_deref(),
             group: about.group.as_deref(),
@@ -8194,7 +8222,10 @@ impl App {
         if state.preview_stage {
             // The stage screens' picture: the time, this slide, the next, a timer, the stage message.
             let slide = slide_in(None, false, None);
-            let overlay = running.overlay_sent.clone().unwrap_or_default();
+            let overlay = output::Overlay {
+                live_values: state.live_values.shared(),
+                ..running.overlay_sent.clone().unwrap_or_default()
+            };
             // The layout of the stage screen looked at, or of the first, as the people on stage
             // see it, each picture of an audience screen in it naming the screen it shows.
             let stage_screens = || state.screens.iter().filter(|screen| screen.kind == screens::Kind::Stage);
@@ -9804,6 +9835,12 @@ impl App {
         {
             return;
         }
+        if kind == writer::Kind::Settings(whole_file::What::LiveValues)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.live_values.retry_save();
+            return;
+        }
         if !matches!(kind, writer::Kind::Song | writer::Kind::Theme) {
             match self.current_save(kind) {
                 Some(Ok(save)) if save.path == path => {
@@ -9863,6 +9900,7 @@ impl App {
             Kind::Settings(What::Audio) => audio::to_save(&state.audio),
             Kind::Settings(What::Macros) => macros::to_save(&state.macros),
             Kind::Settings(What::Timers) => timers::to_save(&state.timers),
+            Kind::Settings(What::LiveValues) => live_values::to_save(&state.live_values.entries),
             Kind::Settings(What::Messages) => messages::to_save(&state.messages),
             Kind::Settings(What::Props) => props::to_save(&state.props),
             Kind::Settings(What::StageLayouts) => {
@@ -15304,7 +15342,7 @@ impl App {
                     let mut object = sp_model::Object::shape(sp_model::Shape::Rectangle);
                     object.name = "Video".to_owned();
                     let file_name = images::source_file_name(std::path::Path::new(&file));
-                    object.kind = sp_model::ObjectKind::Image { file, file_name, fit: sp_model::ImageFit::Fit };
+                    object.kind = sp_model::ObjectKind::image(file, file_name, sp_model::ImageFit::Fit);
                     let id = object.id;
                     draft.add(object);
                     draft.select_only(Some(id));
@@ -16430,10 +16468,67 @@ impl App {
         prefs_at.into_iter().chain(playlist_at).min()
     }
 
+    fn save_live_values(&mut self, now: Instant, quitting: bool) -> Option<Instant> {
+        let state = &mut self.running.as_mut()?.home_state;
+        state.live_values.save_due(now, quitting, |entries| match live_values::to_save(entries) {
+            Ok(save) => {
+                self.writer.write(save);
+            }
+            Err(problem) => state.notices.trouble(problem),
+        })
+    }
+
+    /// Takes in what the live values' sources sent, setting each batch all or none, and the
+    /// pictures that came; a `source test` that finished has its reply sent.
+    fn take_live_data(&mut self) {
+        let Some(feed) = self.live_feed.as_mut() else { return };
+        let taken = feed.take();
+        let Some(running) = self.running.as_mut() else { return };
+        let values = &mut running.home_state.live_values;
+        if taken.pictures {
+            values.pictures_came();
+        }
+        let now = live_values::now_ms();
+        for (source, batch) in taken.batches {
+            let result = values.set_many(&batch, now).map(drop);
+            feed.set_result(source, batch, result);
+        }
+        self.tick_live_values(Instant::now());
+    }
+
+    /// Sends the screens what the live values hold when it changed (at most 30 times a second),
+    /// moves lists whose time has come and notices a value going stale. This clock belongs to the
+    /// event loop, so it runs even with the window hidden.
+    fn tick_live_values(&mut self, now: Instant) -> Option<Instant> {
+        let running = self.running.as_mut()?;
+        let refresh = running.home_state.live_values.refresh(now, live_values::now_ms(), i18n::current());
+        if refresh.status {
+            self.remote.stir();
+        }
+        if let Some(shown) = refresh.shown {
+            // The screens' pictures let go of the values' pictures no value shows any longer.
+            sp_render::keep_value_pictures(&shown.picture_keys());
+            if let Some(output) = &running.output {
+                output.send(OutputMsg::LiveValues(shown));
+            }
+            // The window also draws its own preview when it cannot use one from the screens.
+            if running.output.is_none() || (running.home_state.preview_stage && !running.stage_preview_live) {
+                self.refresh_preview(false);
+                if let Some(running) = &self.running {
+                    running.home_window.request_redraw();
+                }
+            }
+        }
+        refresh.wake
+    }
+
     /// Hands the library's writer changed lists and layouts each loop and at quit. At quit, the
     /// screens are also saved outside test copies. The libraries go after the songs a library
     /// has just been given.
     fn hand_over_lists(&mut self, quitting: bool) {
+        if quitting {
+            self.save_live_values(Instant::now(), true);
+        }
         let quiet = self.quiet();
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
@@ -16565,6 +16660,10 @@ impl App {
     /// the screens close (their NDI sources stopped, see `NdiOutput::stop`).
     fn begin_quit(&mut self) {
         applog::event("quit", "quitting: saving, then letting go of everything");
+        // No more values come in, and a `source test` still running is answered.
+        if let Some(feed) = self.live_feed.as_mut() {
+            feed.stop();
+        }
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
         self.updates_at_quit_begin();
@@ -17087,6 +17186,24 @@ impl App {
                 let (timers, unread) = timers::load();
                 self.unread.extend(unread);
                 running.home_state.timers = timers;
+                let (values, unread) = live_values::load();
+                self.unread.extend(unread);
+                running.home_state.live_values.entries = values;
+                // The sources start once the values they set are there; the pictures values
+                // name are fetched from then on.
+                if let (Some(folder), Some(waker)) = (bible_store::data_dir(), self.waker.clone()) {
+                    let waker = std::sync::Mutex::new(waker);
+                    let feed = live_feed::LiveFeed::start(
+                        folder,
+                        live_feed::Wake::new(move || {
+                            if let Ok(waker) = waker.lock() {
+                                let _ = waker.send_event(AppEvent::LiveData);
+                            }
+                        }),
+                    );
+                    running.home_state.live_values.set_pictures(feed.pictures.clone());
+                    self.live_feed = Some(feed);
+                }
                 let (messages, unread) = messages::load();
                 self.unread.extend(unread);
                 running.home_state.messages = messages;
@@ -17225,6 +17342,7 @@ impl App {
                 start_steps::mark("settings read");
                 running.home_window.request_redraw();
                 self.running = Some(running);
+                self.tick_live_values(Instant::now());
                 self.prefs_settle_until = Some(Instant::now() + Duration::from_secs(1));
                 // On Windows, FFmpeg's own folder in the user's AppData is checked to hold the
                 // app's FFmpeg, and copied there from beside the program or fetched where it
@@ -17453,6 +17571,10 @@ impl App {
                     applog::event("drop", &said);
                 }
                 file_drop::Told::by_wayland(told).into_iter().for_each(|told| self.file_drag_told(told));
+                return;
+            }
+            AppEvent::LiveData => {
+                self.take_live_data();
                 return;
             }
             // Taken in when the loop next waits (`tick_canva`).
@@ -18108,6 +18230,7 @@ impl App {
         }
         // Hand over changes on the event loop's clock, including when no window is drawn.
         let now = Instant::now();
+        let values_at = self.tick_live_values(now);
         let mut save_at = self.unsaved_since.map(|since| since + writer::SAVE_AFTER);
         if save_at.is_some_and(|at| at <= now) {
             self.save_unsaved();
@@ -18121,6 +18244,7 @@ impl App {
         for due in self.retries.due(Instant::now(), false) {
             self.save_again(due);
         }
+        let values_save_at = self.save_live_values(now, false);
         let retry_at = self.retries.next();
         // `status --wait`s held: answered now if anything changed, or their time is up.
         let waiting_at = self.answer_waiting();
@@ -18164,6 +18288,8 @@ impl App {
             (pass_at, "the work of the window's drawing, with no window"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
             (save_at, "saving"),
+            (values_at, "live values"),
+            (values_save_at, "live values to save"),
             (settings_at, "settings to save"),
             (retry_at, "saves tried again"),
             (followed_at, "followed folders"),
@@ -18996,6 +19122,8 @@ fn main() -> ExitCode {
         room_attach_due: None,
         held_room_attach: Vec::new(),
         rooms: room::link::Rooms::default(),
+        live_feed: None,
+        source_test_due: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,

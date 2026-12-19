@@ -50,6 +50,12 @@ from that connection; aws-lc-rs (rustls's) for the system's random source and SH
 Pictures are JPEG, through the `image` crate the app already had: its WebP encoder writes only
 lossless pictures, several times larger.
 
+Live values' sources (`crates/sp-app/src/sources`, [live-values-sources.md](../live-values-sources.md))
+use two of these directly, with nothing new built: tungstenite 0.29 (only its handshake) for
+their WebSocket client, on a thread of its own and over the same rustls, and webpki-roots 1
+(CDLA-Permissive-2.0), the root certificates ureq checks every download against, so a `wss`
+source is checked against the same ones.
+
 All can be combined with the GNU GPL version 3, as NOTICE.md's "Other libraries" says;
 `cargo metadata` lists each with its licence. A main computer's link to a SoftPresenter Room box
 (`crates/sp-app/src/room/link.rs`) is a WebSocket client: tungstenite's own, through

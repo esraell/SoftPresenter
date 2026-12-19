@@ -646,7 +646,12 @@ fn group_digits(digits: &str, format: &Format) -> String {
 
 /// A number with `places` decimals as the current language writes it: 0.4 or 0,4.
 pub fn number(value: f64, places: usize) -> String {
-    let format = format_of(current());
+    formatted_number(value, places, true, current())
+}
+
+/// A decimal in the chosen language, with optional grouping.
+pub(crate) fn formatted_number(value: f64, places: usize, grouping: bool, language: Language) -> String {
+    let format = format_of(language);
     let printed = format!("{:.*}", places, value.abs());
     let (whole, fraction) =
         printed.split_once('.').map_or((printed.as_str(), None), |(whole, rest)| (whole, Some(rest)));
@@ -654,7 +659,11 @@ pub fn number(value: f64, places: usize) -> String {
     if value < 0.0 && printed.chars().any(|c| c.is_ascii_digit() && c != '0') {
         out.push('\u{2212}');
     }
-    out.push_str(&group_digits(whole, format));
+    if grouping {
+        out.push_str(&group_digits(whole, format));
+    } else {
+        out.push_str(whole);
+    }
     if let Some(fraction) = fraction {
         out.push_str(format.decimal);
         out.push_str(fraction);
@@ -1109,6 +1118,7 @@ mod tests {
         "mediarow",
         "inputs",
         "install",
+        "sources",
     ];
 
     // Russian is translated in full too: every area Spanish has finished, Russian has, so a
