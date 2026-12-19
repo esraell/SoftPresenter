@@ -79,6 +79,7 @@ mod ndi_in;
 mod ndi_network;
 mod no_graphics;
 mod notices;
+mod on_screen;
 mod one_copy;
 mod output;
 mod outside;
@@ -13043,13 +13044,15 @@ impl App {
         let quiet = self.quiet();
         let quitting = self.quitting.is_some();
         let audience_on = self.show.output_enabled();
+        let up = self.on_screen();
         let Some(running) = self.running.as_mut() else {
             return;
         };
         // NDI downloaded or removed in the app (Linux): looked for again at once, and the
         // screens that found no NDI are started again (below).
-        // (On Windows NDI's installer waits while anything is on screen: it is told each frame.)
-        running.home_state.ndi_download.set_on_screen(self.show.anything_live());
+        // (On Windows NDI's installer waits while anything is on screen: it is told each frame,
+        // what is on screen being the one answer the updaters have too.)
+        running.home_state.ndi_download.set_on_screen(up);
         running.home_state.ndi_download.poll();
         if running.home_state.ndi_download.take_changed() {
             running.ndi_checked = None;
@@ -14242,6 +14245,11 @@ impl App {
                 }
             };
             commands.extend(home_ui(ui, show, home_state, theme, &mut thumb, preview, canvas));
+            // A key that clears the screens before it restarts or installs (Clear and Restart,
+            // Clear and Install): the window's own Clear All.
+            if std::mem::take(&mut home_state.clear_all_asked) | home_state.ndi_download.take_clear_asked() {
+                commands.push(Command::ClearAll);
+            }
         });
         repaints::laid_out(egui_ctx, laying_out.elapsed());
         egui_state.handle_platform_output(home_window, std::mem::take(&mut full.platform_output));

@@ -10,7 +10,9 @@
 //! GitHub requires. A copy that can replace itself (a Mac app or a Windows program in a folder it
 //! can write to) fetches a newer version itself, checks it against the release's signed manifest
 //! and the system's own signature, and puts it in only when the operator says so, never while
-//! anything is on the screens ([`fetch`] has the whole chain of checks). Any other copy, or a
+//! anything is on the screens ([`fetch`] has the whole chain of checks). What is on the screens
+//! is the window's one answer ([`crate::on_screen`]), kept here each time its loop comes round
+//! for every updater to read ([`on_screen_now`]). Any other copy, or a
 //! release without a manifest, is offered the release's page, with why it can't update itself.
 //!
 //! A development build answers from its own updater instead, through [`set_hook`]: the hook is
@@ -26,9 +28,9 @@
 //! [`take_notice`] has what the notices are to say once a version is ready.
 
 use std::cmp::Ordering;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -563,8 +565,13 @@ pub enum Act {
     Check,
     /// Open a newer version's release page in the browser.
     Open(String),
-    /// Put the version that is ready in now: the updater's own doing ([`set_install`]).
+    /// Put the version that is ready in now: the updater's own doing ([`set_install`]). With
+    /// something on screen it asks first, in the row (Clear and Restart, Cancel).
     Install,
+    /// The yes to that: the window's Clear All, then the version in, once the screens are clear.
+    ClearAndInstall,
+    /// The no to it: the screens stay as they are, and nothing restarts.
+    KeepScreens,
     /// Stop the download and delete what came down: asked of the updater ([`cancel_asked`]).
     Cancel,
     /// Say yes to the version ready: it goes in at quit (the public updater's Update When I
@@ -587,7 +594,7 @@ pub struct Key {
 }
 
 /// What the Updates row shows in one state: its sentence, the line under it, its key, the bar
-/// along the foot of its words while a version comes down, and the line under the key.
+/// along the foot of its words while a version comes down, and the quiet key under the key.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
     pub sentence: String,
@@ -595,11 +602,10 @@ pub struct View {
     pub key: Option<Key>,
     /// The bar's part filled, 0 to 1, while a version comes down.
     pub bar: Option<f32>,
-    pub under_key: &'static str,
-    /// A quiet key in the line under the key, not while that line says why the key is greyed:
-    /// Check Now when the key does something else than check (it opens the download page,
-    /// cancels, or puts a version in), so checking again is never out of reach; or Don't Update
-    /// under Update and Restart once the operator has said yes.
+    /// A quiet key in the line under the key: Check Now when the key does something else than
+    /// check (it opens the download page, cancels, or puts a version in), so checking again is
+    /// never out of reach; Don't Update under Update and Restart once the operator has said
+    /// yes; or Cancel under Clear and Restart, while the row asks.
     pub quiet: Option<Key>,
 }
 
@@ -629,6 +635,27 @@ fn agree_key() -> &'static str {
 
 fn disagree_key() -> &'static str {
     t("settings.updates.disagree", "Don\u{2019}t Update")
+}
+
+fn clear_and_restart_key() -> &'static str {
+    t("settings.updates.clear_restart", "Clear and Restart")
+}
+
+/// Update and Restart pressed with something on screen: what the row asks.
+fn ask_sentence() -> &'static str {
+    t("settings.updates.ask", "Clear the screens and restart?")
+}
+
+/// The row's key and its quiet key where a ready version can go in now: Update and Restart
+/// (live whatever is on screen; Check Now, or Don't Update, `otherwise`, under it); or, while
+/// the row asks, Clear and Restart with Cancel under it.
+fn install_keys(asking: bool, otherwise: Option<Key>) -> (Option<Key>, Option<Key>) {
+    if asking {
+        let clear = Key { words: clear_and_restart_key(), act: Act::ClearAndInstall, enabled: true, amber: true };
+        (Some(clear), key(cancel_key(), Act::KeepScreens))
+    } else {
+        (Some(Key { words: install_key(), act: Act::Install, enabled: true, amber: true }), otherwise)
+    }
 }
 
 /// The quiet Check Now under a key that does something else.
@@ -709,7 +736,6 @@ fn fetch_view(fetch: &Fetch, build: Build) -> View {
                 }),
                 bar: Some(fetch.percent().unwrap_or(0) as f32 / 100.0),
                 quiet: if build.keys { check_quietly() } else { None },
-                ..View::default()
             }
         }
         // With no key of the updater's to put it in now, it goes in at quit; the row says only
@@ -735,29 +761,48 @@ fn fetch_view(fetch: &Fetch, build: Build) -> View {
             quiet: check_quietly(),
             ..View::default()
         },
-        Fetch::Ready { version } => View {
-            sentence: tf(
-                "settings.updates.ready",
-                "{version} is ready. It goes in when you quit, or now.",
-                &[("version", version)],
-            ),
-            key: Some(Key { words: install_key(), act: Act::Install, enabled: !build.waits, amber: true }),
-            under_key: if build.waits { t("settings.updates.waits", "Something is on screen") } else { "" },
-            quiet: if build.waits { None } else { check_quietly() },
-            ..View::default()
-        },
-        Fetch::Agreed { version } => View {
-            sentence: tf(
-                "settings.updates.agreed",
-                "SoftPresenter {version} goes in when you quit.",
-                &[("version", version)],
-            ),
-            under: t("settings.updates.agreed.under", "Never while anything is on the screens.").to_owned(),
-            key: Some(Key { words: install_key(), act: Act::Install, enabled: !build.waits, amber: true }),
-            under_key: if build.waits { t("settings.updates.waits", "Something is on screen") } else { "" },
-            quiet: if build.waits { None } else { key(disagree_key(), Act::Disagree) },
-            ..View::default()
-        },
+        // Update and Restart is never greyed for what is on screen: the line under says what
+        // is, and pressing it then asks first (Clear and Restart, or Cancel).
+        Fetch::Ready { version } => {
+            let (key, quiet) = install_keys(build.asking(), check_quietly());
+            View {
+                sentence: if build.asking() {
+                    ask_sentence().to_owned()
+                } else {
+                    tf(
+                        "settings.updates.ready",
+                        "{version} is ready. It goes in when you quit, or now.",
+                        &[("version", version)],
+                    )
+                },
+                under: build.up.words(),
+                key,
+                quiet,
+                ..View::default()
+            }
+        }
+        Fetch::Agreed { version } => {
+            let (key, quiet) = install_keys(build.asking(), key(disagree_key(), Act::Disagree));
+            View {
+                sentence: if build.asking() {
+                    ask_sentence().to_owned()
+                } else {
+                    tf(
+                        "settings.updates.agreed",
+                        "SoftPresenter {version} goes in when you quit.",
+                        &[("version", version)],
+                    )
+                },
+                under: if build.up.is_empty() {
+                    t("settings.updates.agreed.under", "Never while anything is on the screens.").to_owned()
+                } else {
+                    build.up.words()
+                },
+                key,
+                quiet,
+                ..View::default()
+            }
+        }
         Fetch::Failed { version, why, retries } => View {
             sentence: if why.refused() {
                 tf(
@@ -796,8 +841,12 @@ pub struct Build {
     pub asks: bool,
     /// Why this copy can't update itself, when it can't: what a newer version's row says.
     pub cant: Option<install::Cant>,
-    /// Something is on screen, so nothing that restarts SoftPresenter can be pressed.
-    pub waits: bool,
+    /// What is on the screens ([`on_screen_now`]): said under Update and Restart, which asks
+    /// first while anything is.
+    pub up: crate::on_screen::OnScreen,
+    /// Update and Restart was pressed with something on screen, and the row asks (Clear and
+    /// Restart, or Cancel) until it is answered, the screens clear, or [`ASK_FOR`] has gone by.
+    pub asking: bool,
     /// The updater answers the row's own keys (Cancel, Update and Restart: [`set_install`]).
     pub keys: bool,
     /// Cancel was pressed, and the updater hasn't stopped yet.
@@ -805,19 +854,28 @@ pub struct Build {
 }
 
 impl Build {
-    /// This build, now.
+    /// This build, now (whether the row asks is the window's: [`draw_row_of`]).
     fn now() -> Build {
         let staged = staged();
         Build {
             fetches: updater_set(),
             asks: staged.map_or_else(fetch::on, |staged| staged.asks),
             cant: staged.map_or_else(|| fetch::itself().err(), |staged| staged.cant),
-            waits: waits(),
+            up: staged.map_or_else(on_screen_now, |staged| staged.up),
+            asking: staged.is_some_and(|staged| staged.asking),
             keys: CHECKS.install.get().is_some() || staged.is_some(),
             cancelling: cancel_asked(),
         }
     }
+
+    /// The row asks: Update and Restart was pressed, and something is still on screen.
+    fn asking(self) -> bool {
+        self.asking && !self.up.is_empty()
+    }
 }
+
+/// How long the row asks before it lets the question go by itself, untouched.
+const ASK_FOR: Duration = Duration::from_secs(30);
 
 /// What the Updates row shows for where Check for Updates stands: checking; else what an
 /// updater is fetching; else what the last check found; else that none has been made.
@@ -936,8 +994,8 @@ pub struct Status {
 }
 
 /// What an updater that fetches versions sets for the key that puts a ready one in: what the
-/// key does, and whether it must wait now.
-type Install = (fn(), fn() -> bool);
+/// key does.
+type Install = fn();
 
 /// What the notices are told, once: the words, and whether it is trouble.
 pub type Notice = (String, bool);
@@ -946,7 +1004,7 @@ pub type Notice = (String, bool);
 struct Checks {
     status: Mutex<Status>,
     hook: OnceLock<Hook>,
-    /// What the key that puts a ready version in does, and whether it must wait now.
+    /// What the key that puts a ready version in does.
     install: OnceLock<Install>,
     /// What the notices have been told already (each thing once for each version).
     said: Mutex<Vec<String>>,
@@ -1110,12 +1168,14 @@ pub fn set_hook(hook: Hook) {
 }
 
 /// An updater that fetches versions answers the row's own keys: it sets what Update and Restart
-/// does (`install`: asked on the window's thread, it must not block) and whether it must wait
-/// just now (`waits`: something is on screen; the key is then greyed, saying so), and by setting
-/// them promises to look at [`cancel_asked`] between the pieces of a download. Without this the
-/// row shows neither Cancel nor Update and Restart. The first set stay.
-pub fn set_install(install: fn(), waits: fn() -> bool) {
-    let _ = CHECKS.install.set((install, waits));
+/// does (`install`: asked on the window's thread, it must not block; only ever with nothing on
+/// the screens as the window last looked, [`on_screen_now`]), and by setting it promises to look
+/// at [`cancel_asked`] between the pieces of a download. Without this the row shows neither
+/// Cancel nor Update and Restart. The first set stays. The second, whether to wait, is no longer
+/// asked: what is on screen is the window's one answer for every updater ([`on_screen_now`]),
+/// not each one's own.
+pub fn set_install(install: fn(), _waits: fn() -> bool) {
+    let _ = CHECKS.install.set(install);
 }
 
 /// An updater says where it has got to with a newer version: so much of so much, ready, or
@@ -1154,29 +1214,53 @@ fn updater_set() -> bool {
     CHECKS.hook.get().is_some() || staged().is_some_and(|staged| staged.status.fetch.is_some() && !staged.asks)
 }
 
-/// Whether Update and Restart must wait just now (something is on screen), as the updater says.
-fn waits() -> bool {
-    match staged() {
-        Some(staged) => staged.waits,
-        None => CHECKS.install.get().is_some_and(|(_, waits)| waits()),
+/// What is on the screens, as the window's loop last looked: kept for every reader on any
+/// thread.
+struct Seen(AtomicU16);
+
+impl Seen {
+    const fn new() -> Seen {
+        Seen(AtomicU16::new(0))
+    }
+
+    fn get(&self) -> crate::on_screen::OnScreen {
+        crate::on_screen::OnScreen::from_bits(self.0.load(Relaxed))
+    }
+
+    /// Keeps what is on screen `now`: true when that differs from what was kept.
+    fn keep(&self, now: crate::on_screen::OnScreen) -> bool {
+        self.0.swap(now.bits(), Relaxed) != now.bits()
     }
 }
 
-/// Something is on the screens, as the window last looked (for the public updater).
-static ON_SCREEN: AtomicBool = AtomicBool::new(false);
+static ON_SCREEN: Seen = Seen::new();
 
-/// Whether something is on the screens, as the window last looked.
-fn on_screen() -> bool {
-    ON_SCREEN.load(Relaxed)
+/// What is on the screens, by kind, as the window's loop last looked (each time it comes round,
+/// and as a quit begins): the one answer every updater reads, the public one and a development
+/// build's alike. Empty when nothing is.
+pub fn on_screen_now() -> crate::on_screen::OnScreen {
+    ON_SCREEN.get()
 }
 
-/// A state of the row a testing aid shows: where the checks stand, whether something is on
-/// screen, and what kind of build it is shown for.
+/// Whether anything is on the screens, as the window last looked.
+fn on_screen() -> bool {
+    !on_screen_now().is_empty()
+}
+
+/// A state of the row a testing aid shows: where the checks stand, what is on screen, whether
+/// the row asks, and what kind of build it is shown for.
 struct Staged {
     status: Status,
-    waits: bool,
+    up: crate::on_screen::OnScreen,
+    asking: bool,
     asks: bool,
     cant: Option<install::Cant>,
+}
+
+/// What a testing aid's state shows on screen: a song and a picture.
+fn made_up_screens() -> crate::on_screen::OnScreen {
+    use crate::on_screen::{OnScreen, Up};
+    OnScreen::NOTHING.with(Up::Song).with(Up::Picture)
 }
 
 /// Testing aid: SOFTPRESENTER_UPDATES_SHOW=<state> shows the Updates row in that state, in a test
@@ -1185,11 +1269,12 @@ struct Staged {
 /// version offered as its page to a copy that can't update itself: `found-move` (a Mac copy
 /// in Downloads), `found-admin`, `found-package`, `found-package-off` (its updates turned off),
 /// `found-source`; the public updater's
-/// `public-downloading`, `public-ready`, `public-agreed`, `public-agreed-live` (something on
-/// screen), `public-refused`, `public-older`; and a development build's updater's
-/// `downloading`, `ready`, `ready-live`, `failed`, `blocked`, `refused`, `cancelled`. Nothing
-/// is asked of the network for it; Cancel, Update and Restart, Update When I Quit and Don't
-/// Update do nothing.
+/// `public-downloading`, `public-ready`, `public-agreed`, `public-agreed-live` (a song and a
+/// picture on screen), `public-agreed-ask` (and Update and Restart pressed: the row asks),
+/// `public-refused`, `public-older`; and a development build's updater's `downloading`,
+/// `ready`, `ready-live`, `ready-ask`, `failed`, `blocked`, `refused`, `cancelled`. Nothing is
+/// asked of the network for it; Cancel, Update and Restart, Clear and Restart, Update When I
+/// Quit and Don't Update do nothing.
 fn staged() -> Option<&'static Staged> {
     static STAGED: OnceLock<Option<Staged>> = OnceLock::new();
     STAGED.get_or_init(|| stage(&crate::testing_aids::var("SOFTPRESENTER_UPDATES_SHOW")?)).as_ref()
@@ -1213,14 +1298,17 @@ fn stage(word: &str) -> Option<Staged> {
     if let Some(word) = word.strip_prefix("public-") {
         let mut staged = stage(match word {
             "downloading" | "ready" | "refused" | "cancelled" => word,
-            "agreed" | "agreed-live" => "ready",
+            "agreed" | "agreed-live" | "agreed-ask" => "ready",
             "older" => "refused",
             _ => return None,
         })?;
         match word {
-            "agreed" | "agreed-live" => {
+            "agreed" | "agreed-live" | "agreed-ask" => {
                 staged.status.fetch = Some(Fetch::Agreed { version: "0.9.1".to_owned() });
-                staged.waits = word == "agreed-live";
+                if word != "agreed" {
+                    staged.up = made_up_screens();
+                }
+                staged.asking = word == "agreed-ask";
             }
             "older" => {
                 staged.status.fetch =
@@ -1248,14 +1336,15 @@ fn stage(word: &str) -> Option<Staged> {
         "check-failed" => found(Found::Unreached(Trouble::NoNetwork)),
         "check-blocked" => found(Found::Unreached(Trouble::Blocked)),
         "downloading" => fetch(Fetch::Downloading { version: newer.clone(), done: 22_680_000, total: 54_000_000 }),
-        "ready" | "ready-live" => fetch(Fetch::Ready { version: newer.clone() }),
+        "ready" | "ready-live" | "ready-ask" => fetch(Fetch::Ready { version: newer.clone() }),
         "cancelled" => fetch(Fetch::Cancelled { version: newer.clone() }),
         "failed" => failed(Trouble::NoNetwork),
         "blocked" => failed(Trouble::Blocked),
         "refused" => failed(Trouble::NotSigned),
         _ => return None,
     };
-    Some(Staged { status, waits: word == "ready-live", asks: false, cant: None })
+    let up = if matches!(word, "ready-live" | "ready-ask") { made_up_screens() } else { Default::default() };
+    Some(Staged { status, up, asking: word == "ready-ask", asks: false, cant: None })
 }
 
 /// Where Check for Updates stands now. Never waits on a check.
@@ -1386,8 +1475,12 @@ fn reachable(now: &Status, build: Build, own: &str) -> Vec<Status> {
 /// under it (as tall as the tallest of the states this build can reach, laid out at the row's
 /// width), with a thin bar along their foot while a version comes down, in the room under
 /// them; at the right the key (as wide as its longest wording, amber when it brings a newer
-/// version in) and a line under it, which says why the key is greyed. The same check as the Mac's app menu item, which opens this page; on
-/// Windows and Linux, which have no menu bar, this is its place.
+/// version in) and a quiet key under it. Update and Restart is never greyed for what is on
+/// screen: the line under the sentence says what is, and pressing it then asks, in the row
+/// itself (Clear and Restart, which does the window's Clear All and then restarts once the
+/// screens are clear; or Cancel), until it is answered, the screens clear or [`ASK_FOR`] has
+/// gone by. The same check as the Mac's app menu item, which opens this page; on Windows and
+/// Linux, which have no menu bar, this is its place.
 pub fn row(ui: &mut egui::Ui, state: &mut crate::home::HomeState) {
     draw_row(ui, state, &status(), Build::now());
 }
@@ -1406,12 +1499,33 @@ fn draw_row_of(
     own: &str,
 ) -> egui::Rect {
     use crate::home::settings::parts;
+    use crate::on_screen::OnScreen;
     use crate::studio::{BUTTON, Flat, LINE, TEXT, TEXT_DIM, TEXT_FAINT, flat_button, semibold, widest};
-    use egui::{Align2, FontId, Rect, Sense, Stroke, pos2, vec2};
+    use egui::{FontId, Rect, Sense, Stroke, pos2, vec2};
     let form = state.clock.known().clone();
+    // The question lasts until it is answered, the screens clear, or a while untouched.
+    let asked_at = state.updates_asked.filter(|at| !build.up.is_empty() && at.elapsed() < ASK_FOR);
+    state.updates_asked = asked_at;
+    if let Some(at) = asked_at {
+        ui.ctx().request_repaint_after(ASK_FOR.saturating_sub(at.elapsed()));
+    }
+    let build = Build { asking: build.asking || asked_at.is_some(), ..build };
     let shown = view(now, &form, build);
-    let all: Vec<View> =
-        reachable(now, build, own).iter().map(|status| view(status, &form, Build { waits: true, ..build })).collect();
+    // Every state, with nothing on screen, with something (said in a few words: the longest
+    // saying is measured on its own, below) and asking.
+    let reached = reachable(now, build, own);
+    let some = OnScreen::NOTHING.with(crate::on_screen::Up::Picture);
+    let all: Vec<View> = [
+        Build { up: OnScreen::NOTHING, asking: false, ..build },
+        Build { up: some, asking: false, ..build },
+        Build { up: some, asking: true, ..build },
+    ]
+    .into_iter()
+    .flat_map(|build| reached.iter().map(|status| view(status, &form, build)).collect::<Vec<_>>())
+    .collect();
+    // The sentences said with something on screen, which any saying of it may be under.
+    let with_up: Vec<&str> =
+        all.iter().filter(|view| view.under == some.words()).map(|view| view.sentence.as_str()).collect();
     let key_font = FontId::proportional(12.5);
     let mut wordings: Vec<&str> = all.iter().filter_map(|view| view.key.as_ref().map(|key| key.words)).collect();
     wordings.extend(shown.key.as_ref().map(|key| key.words));
@@ -1422,16 +1536,22 @@ fn draw_row_of(
         |ui: &egui::Ui, words: &str| parts::lines(ui, words, FontId::proportional(13.0), TEXT_DIM, room, SENTENCE_LINE);
     let under =
         |ui: &egui::Ui, words: &str| parts::lines(ui, words, FontId::proportional(12.5), TEXT_FAINT, room, UNDER_LINE);
-    // As tall as the tallest state's words, the line under kept even when it is empty.
+    // As tall as the tallest state's words, the line under kept even when it is empty; with
+    // something on screen, the tallest of those sentences over the longest saying of it.
+    let high = |ui: &egui::Ui, words: &str| sentence(ui, words).size().y.max(SENTENCE_LINE);
+    let low = |ui: &egui::Ui, words: &str| under(ui, words).size().y.max(UNDER_LINE);
+    let up_high = if with_up.is_empty() {
+        0.0
+    } else {
+        with_up.iter().map(|words| high(ui, words)).fold(0.0, f32::max)
+            + 1.0
+            + OnScreen::every_wording().iter().map(|up| low(ui, &up.words())).fold(0.0, f32::max)
+    };
     let words_high = all
         .iter()
         .chain(std::iter::once(&shown))
-        .map(|view| {
-            sentence(ui, &view.sentence).size().y.max(SENTENCE_LINE)
-                + 1.0
-                + under(ui, &view.under).size().y.max(UNDER_LINE)
-        })
-        .fold(0.0, f32::max);
+        .map(|view| high(ui, &view.sentence) + 1.0 + low(ui, &view.under))
+        .fold(up_high, f32::max);
     let text_high = LABEL_LINE + words_high;
     let control_high = KEY_HIGH + UNDER_KEY_GAP + UNDER_KEY_LINE;
     let inner = text_high.max(control_high);
@@ -1460,7 +1580,7 @@ fn draw_row_of(
         state.updates_bar = None;
     }
     let mut pressed = None;
-    if let Some(quiet) = shown.quiet.as_ref().filter(|_| shown.under_key.is_empty()) {
+    if let Some(quiet) = shown.quiet.as_ref() {
         let under =
             Rect::from_min_size(pos2(key_place.min.x, key_place.max.y + UNDER_KEY_GAP), vec2(key_wide, UNDER_KEY_LINE));
         if parts::key(ui, under, ui.scope_id().with("updates quiet key"), quiet.words, quiet.enabled)
@@ -1469,11 +1589,6 @@ fn draw_row_of(
         {
             pressed = Some(quiet.act.clone());
         }
-    }
-    let painter = ui.painter();
-    if !shown.under_key.is_empty() {
-        let at = pos2(key_place.center().x, key_place.max.y + UNDER_KEY_GAP + UNDER_KEY_LINE / 2.0);
-        painter.text(at, Align2::CENTER_CENTER, shown.under_key, FontId::proportional(11.5), TEXT_FAINT);
     }
     if let Some(key) = shown.key {
         let look = if key.amber { Flat::Amber } else { Flat::Plain };
@@ -1487,7 +1602,7 @@ fn draw_row_of(
     let staged = staged().is_some();
     match act {
         Act::Check => state.menu_asked = Some(crate::menubar::Action::CheckForUpdates),
-        Act::Agree | Act::Disagree if staged => {}
+        Act::Agree | Act::Disagree | Act::ClearAndInstall if staged => {}
         Act::Agree => fetch::agree(true),
         Act::Disagree => fetch::agree(false),
         Act::Open(page) => {
@@ -1499,14 +1614,42 @@ fn draw_row_of(
                 ));
             }
         }
+        // With something on screen, it asks first; with nothing, the version goes in.
+        Act::Install if !build.up.is_empty() => state.updates_asked = Some(Instant::now()),
         Act::Install => {
-            if let Some((install, _)) = CHECKS.install.get() {
+            if let Some(install) = CHECKS.install.get() {
                 install();
             }
         }
+        // The yes: the window's own Clear All, and the restart once the screens are clear
+        // ([`restart_after_clear`]).
+        Act::ClearAndInstall => {
+            state.updates_asked = None;
+            state.clear_all_asked = true;
+            state.restart_after_clear = true;
+        }
+        Act::KeepScreens => state.updates_asked = None,
         Act::Cancel => CHECKS.ask_cancel(),
     }
+    ui.ctx().request_repaint();
     place
+}
+
+/// After Clear and Restart's Clear All (`up`: what is on the screens since): true when the
+/// version is to go in now, which is only with nothing on screen. Something put on screen in
+/// between stops it, and the operator is told; nothing waits to restart later.
+fn restart_after_clear(state: &mut crate::home::HomeState, up: crate::on_screen::OnScreen) -> bool {
+    if !std::mem::take(&mut state.restart_after_clear) {
+        return false;
+    }
+    if up.is_empty() {
+        return true;
+    }
+    crate::applog::event("update", "Clear and Restart: something went on screen again, so nothing restarted");
+    state
+        .notices
+        .trouble(t("settings.updates.clear_first", "Clear the screens first, then press Update and Restart again."));
+    false
 }
 
 /// What a key of the row does, in Quick Help.
@@ -1515,6 +1658,11 @@ fn hint_of(act: &Act) -> &'static str {
         Act::Check => t("quickhelp.about.check", "Look for a newer SoftPresenter now."),
         Act::Open(_) => t("quickhelp.about.open", "Open the newer version\u{2019}s page, where it is downloaded from."),
         Act::Install => t("quickhelp.about.install", "Put the new version in and start SoftPresenter again."),
+        Act::ClearAndInstall => t(
+            "quickhelp.about.clear_install",
+            "Clear the screens, then put the new version in and start SoftPresenter again.",
+        ),
+        Act::KeepScreens => t("quickhelp.about.keep_screens", "Leave the screens as they are. Nothing restarts."),
         Act::Cancel => t("quickhelp.about.cancel", "Stop the download and delete what came down."),
         Act::Agree => {
             t("quickhelp.about.agree", "Put the new version in when SoftPresenter quits. Nothing changes until then.")
@@ -1630,32 +1778,40 @@ impl crate::App {
         }
     }
 
-    /// Whether anything is on the screens: what `status` says is shown (a slide, media, an
-    /// announcement, a prop, a message, the stage's message, a web page). Nothing that restarts
-    /// SoftPresenter happens then, and the daily check waits.
+    /// Whether anything is on the screens ([`crate::on_screen`]: a slide, media, an announcement,
+    /// a prop, a message, the stage message, a web page). Nothing that restarts SoftPresenter
+    /// happens then, and the daily check waits.
+    #[allow(dead_code)] // Kept for a development build's updater: everything here reads the kinds.
     pub(crate) fn screens_in_use(&self) -> bool {
-        self.show.anything_live()
-            || self.announcing.is_some()
-            || self.web_pages.iter().any(|web| web.live)
-            || self.running.as_ref().is_some_and(|running| {
-                let state = &running.home_state;
-                !state.props_live.is_empty() || state.message_live.is_some() || state.stage_message_live
-            })
+        !self.on_screen().is_empty()
     }
 
-    /// Each time the window's loop comes round: the public updater is told whether anything is
-    /// on the screens, puts a version in when Update and Restart was pressed (if they are
-    /// still clear), and the daily check begins when it is due. The notices say how the last
-    /// update went, once the window is open.
-    /// As the quit begins, before anything is let go: whether something is on the screens then,
-    /// which keeps a newer version from going in at this quit (`install_update_at_quit`).
+    /// As the quit begins, before anything is let go: what is on the screens then, which keeps
+    /// a newer version from going in at this quit (`install_update_at_quit`). Never later in
+    /// the quit, which takes the screens' pages down.
     pub(crate) fn updates_at_quit_begin(&self) {
-        ON_SCREEN.store(self.screens_in_use(), Relaxed);
+        ON_SCREEN.keep(self.on_screen());
     }
 
+    /// Each time the window's loop comes round: what is on the screens is kept for every
+    /// updater ([`on_screen_now`]), and the windows that say it are drawn again when it
+    /// changes; a version goes in when Update and Restart (or Clear and Restart, its Clear All
+    /// done) was pressed, if the screens are clear; and the daily check begins when it is due.
+    /// The notices say how the last update went, once the window is open.
     pub(crate) fn updates_tick(&mut self, el: &winit::event_loop::ActiveEventLoop) {
-        let live = self.screens_in_use();
-        ON_SCREEN.store(live, Relaxed);
+        let up = self.on_screen();
+        if ON_SCREEN.keep(up) {
+            self.redraw_for_updates();
+        }
+        let live = !up.is_empty();
+        // Clear and Restart: its Clear All is done; the version goes in now if nothing went on
+        // screen since (the public updater's below, in this same pass).
+        if self.running.as_mut().is_some_and(|running| restart_after_clear(&mut running.home_state, up))
+            && let Some(install) = CHECKS.install.get()
+        {
+            crate::applog::event("update", "Clear and Restart: the screens are clear, so the version goes in");
+            install();
+        }
         if self.running.is_some()
             && let Some(outcome) = self.update_outcome.take()
             && let Some(running) = self.running.as_mut()
@@ -1767,6 +1923,8 @@ impl crate::App {
                         "checked": now.last.as_ref().map(|(_, time)| time),
                         "newer": now.last.as_ref().and_then(|(found, _)| found.newer()),
                         "page": now.last.as_ref().and_then(|(found, _)| found.page()),
+                        // What keeps Update and Restart from going straight in (it asks first).
+                        "on_screen": self.on_screen().codes(),
                     }),
                 ))
             }
@@ -2003,22 +2161,42 @@ mod tests {
         local.expect("a time").timestamp().as_second()
     }
 
+    use crate::on_screen::{OnScreen, Up};
+
     /// A build from the public source that can't update itself (built from source).
     const PUBLIC: Build = Build {
         fetches: false,
         asks: false,
         cant: Some(install::Cant::SourceBuild),
-        waits: false,
+        up: OnScreen::NOTHING,
+        asking: false,
         keys: false,
         cancelling: false,
     };
     /// A development build, whose updater fetches its versions.
-    const FETCHES: Build =
-        Build { fetches: true, asks: false, cant: None, waits: false, keys: true, cancelling: false };
-    const LIVE: Build = Build { waits: true, ..FETCHES };
+    const FETCHES: Build = Build {
+        fetches: true,
+        asks: false,
+        cant: None,
+        up: OnScreen::NOTHING,
+        asking: false,
+        keys: true,
+        cancelling: false,
+    };
+    /// A picture on screen.
+    const PICTURE: OnScreen = OnScreen::NOTHING.with(Up::Picture);
+    const LIVE: Build = Build { up: PICTURE, ..FETCHES };
     /// A public copy that updates itself.
-    const ASKS: Build = Build { fetches: false, asks: true, cant: None, waits: false, keys: true, cancelling: false };
-    const ASKS_LIVE: Build = Build { waits: true, ..ASKS };
+    const ASKS: Build = Build {
+        fetches: false,
+        asks: true,
+        cant: None,
+        up: OnScreen::NOTHING,
+        asking: false,
+        keys: true,
+        cancelling: false,
+    };
+    const ASKS_LIVE: Build = Build { up: PICTURE, ..ASKS };
 
     fn found(found: Found) -> Status {
         Status { last: Some((found, at_2_07())), ..Status::default() }
@@ -2032,12 +2210,11 @@ mod tests {
         fetching(Fetch::Failed { version: "0.9.1".to_owned(), why, retries })
     }
 
-    /// Every state of the row with the build it is reached in: its sentence, the line under
-    /// it, its key and the line under the key.
-    /// Whether two builds of the table are one build, something on screen or not (the row is
-    /// sized as if something were, so its height doesn't follow the screens).
+    /// Whether two builds of the table are one build, whatever is on screen and whether the row
+    /// asks (the row is sized for all of those, so its height doesn't follow the screens).
     fn same_build(one: Build, other: Build) -> bool {
-        Build { waits: false, cancelling: false, ..one } == Build { waits: false, cancelling: false, ..other }
+        let plain = |build: Build| Build { up: OnScreen::NOTHING, asking: false, cancelling: false, ..build };
+        plain(one) == plain(other)
     }
 
     /// The builds of the table, each once.
@@ -2054,52 +2231,42 @@ mod tests {
     const OFF: &str = "SoftPresenter\u{2019}s updates are turned off on this computer. An administrator can turn \
         them back on with: sudo rm -f /etc/apt/sources.list.d/softpresenter.sources && sudo dpkg-reconfigure softpresenter";
 
+    /// Every state of the row with the build it is reached in: its sentence, the line under
+    /// it, its key and the quiet key under that.
     fn states() -> Vec<(Status, Build, [&'static str; 4])> {
         let newest: &'static str = Box::leak(format!("SoftPresenter {VERSION} is the newest.").into_boxed_str());
         let this_is: &'static str = Box::leak(format!("This is version {VERSION}.").into_boxed_str());
         let page = format!("{PAGES}tag/v0.9.1");
         let downloading = Fetch::Downloading { version: "0.9.1".to_owned(), done: 22_680_000, total: 54_000_000 };
         let ready = Fetch::Ready { version: "0.9.1".to_owned() };
+        let out = "SoftPresenter 0.9.1 is out.";
+        let newer = || found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() });
+        let agreed = Fetch::Agreed { version: "0.9.1".to_owned() };
+        let check = "Check Now";
+        let dev_ready = "0.9.1 is ready. It goes in when you quit, or now.";
+        let picture = "A picture is on screen.";
+        let ask = "Clear the screens and restart?";
         vec![
             // A build from the public source: it checks, finds, and fails to check.
             (Status::default(), PUBLIC, [this_is, "Not checked yet", "Check Now", ""]),
             (Status { checking: true, ..Status::default() }, PUBLIC, ["Checking\u{2026}", "", "Check Now", ""]),
             (found(Found::Newest), PUBLIC, [newest, "Checked at 2:07", "Check Now", ""]),
-            (
-                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
-                PUBLIC,
-                ["SoftPresenter 0.9.1 is out.", "This copy can\u{2019}t update itself.", "Open the Download Page", ""],
-            ),
+            (newer(), PUBLIC, [out, "This copy can\u{2019}t update itself.", "Open the Download Page", check]),
             // A newer version, to a copy that can't update itself, says why.
             (
-                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                newer(),
                 Build { cant: Some(install::Cant::Downloads), ..PUBLIC },
-                [
-                    "SoftPresenter 0.9.1 is out.",
-                    "Move SoftPresenter to Applications, and it can update itself.",
-                    "Open the Download Page",
-                    "",
-                ],
+                [out, "Move SoftPresenter to Applications, and it can update itself.", "Open the Download Page", check],
             ),
             (
-                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                newer(),
                 Build { cant: Some(install::Cant::NotWritable), ..PUBLIC },
-                [
-                    "SoftPresenter 0.9.1 is out.",
-                    "An administrator must update this copy.",
-                    "Open the Download Page",
-                    "",
-                ],
+                [out, "An administrator must update this copy.", "Open the Download Page", check],
             ),
             (
-                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                newer(),
                 Build { cant: Some(install::Cant::SystemPackage), ..PUBLIC },
-                [
-                    "SoftPresenter 0.9.1 is out.",
-                    "This copy is updated through the system\u{2019}s updates.",
-                    "Open the Download Page",
-                    "",
-                ],
+                [out, "This copy is updated through the system\u{2019}s updates.", "Open the Download Page", check],
             ),
             // A Linux package whose updates are turned off says so, and how to turn them on,
             // whatever a check found.
@@ -2114,57 +2281,46 @@ mod tests {
                 [newest, OFF, "Check Now", ""],
             ),
             (
-                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
+                newer(),
                 Build { cant: Some(install::Cant::PackageOff), ..PUBLIC },
-                ["SoftPresenter 0.9.1 is out.", OFF, "Open the Download Page", ""],
+                [out, OFF, "Open the Download Page", check],
             ),
             // One that could, from a release with nothing it can check: its page.
-            (
-                found(Found::Newer { version: "0.9.1".to_owned(), page: page.clone() }),
-                ASKS,
-                [
-                    "SoftPresenter 0.9.1 is out.",
-                    "This version is downloaded from its page.",
-                    "Open the Download Page",
-                    "",
-                ],
-            ),
+            (newer(), ASKS, [out, "This version is downloaded from its page.", "Open the Download Page", check]),
             // The public updater: it fetches, and a version goes in only on the operator's yes.
             (
                 fetching(downloading.clone()),
                 ASKS,
-                ["Downloading 0.9.1\u{2026} 42%", "23 of 54 MB. Nothing changes until it is ready.", "Cancel", ""],
+                ["Downloading 0.9.1\u{2026} 42%", "23 of 54 MB. Nothing changes until it is ready.", "Cancel", check],
             ),
             (
                 fetching(ready.clone()),
                 ASKS,
-                ["Update ready: SoftPresenter 0.9.1.", "It goes in only when you say so.", "Update When I Quit", ""],
+                ["Update ready: SoftPresenter 0.9.1.", "It goes in only when you say so.", "Update When I Quit", check],
             ),
             (
                 fetching(ready.clone()),
                 ASKS_LIVE,
-                ["Update ready: SoftPresenter 0.9.1.", "It goes in only when you say so.", "Update When I Quit", ""],
+                ["Update ready: SoftPresenter 0.9.1.", "It goes in only when you say so.", "Update When I Quit", check],
             ),
             (
-                fetching(Fetch::Agreed { version: "0.9.1".to_owned() }),
+                fetching(agreed.clone()),
                 ASKS,
                 [
                     "SoftPresenter 0.9.1 goes in when you quit.",
                     "Never while anything is on the screens.",
                     "Update and Restart",
-                    "",
+                    "Don\u{2019}t Update",
                 ],
             ),
+            // Something on screen: the key stays live, and the line under says what is up.
             (
-                fetching(Fetch::Agreed { version: "0.9.1".to_owned() }),
+                fetching(agreed.clone()),
                 ASKS_LIVE,
-                [
-                    "SoftPresenter 0.9.1 goes in when you quit.",
-                    "Never while anything is on the screens.",
-                    "Update and Restart",
-                    "Something is on screen",
-                ],
+                ["SoftPresenter 0.9.1 goes in when you quit.", picture, "Update and Restart", "Don\u{2019}t Update"],
             ),
+            // Pressed then, the row asks.
+            (fetching(agreed), Build { asking: true, ..ASKS_LIVE }, [ask, picture, "Clear and Restart", "Cancel"]),
             (
                 fetching(Fetch::Failed { version: "0.9.1".to_owned(), why: Trouble::NotNewer, retries: false }),
                 ASKS,
@@ -2215,33 +2371,21 @@ mod tests {
             (
                 fetching(downloading),
                 FETCHES,
-                ["Downloading 0.9.1\u{2026} 42%", "23 of 54 MB. Nothing changes until it is ready.", "Cancel", ""],
+                ["Downloading 0.9.1\u{2026} 42%", "23 of 54 MB. Nothing changes until it is ready.", "Cancel", check],
             ),
             (
                 found(Found::DevFetching { version: "0.9.1".to_owned() }),
                 FETCHES,
                 ["Downloading 0.9.1\u{2026}", "Nothing changes until it is ready.", "Check Now", ""],
             ),
-            (
-                fetching(ready.clone()),
-                FETCHES,
-                ["0.9.1 is ready. It goes in when you quit, or now.", "", "Update and Restart", ""],
-            ),
+            (fetching(ready.clone()), FETCHES, [dev_ready, "", "Update and Restart", check]),
             (
                 found(Found::DevReady { version: "0.9.1".to_owned() }),
                 FETCHES,
-                ["0.9.1 is ready. It goes in when you quit, or now.", "", "Update and Restart", ""],
+                [dev_ready, "", "Update and Restart", check],
             ),
-            (
-                fetching(ready),
-                LIVE,
-                [
-                    "0.9.1 is ready. It goes in when you quit, or now.",
-                    "",
-                    "Update and Restart",
-                    "Something is on screen",
-                ],
-            ),
+            (fetching(ready.clone()), LIVE, [dev_ready, picture, "Update and Restart", check]),
+            (fetching(ready), Build { asking: true, ..LIVE }, [ask, picture, "Clear and Restart", "Cancel"]),
             (
                 fetching(Fetch::Cancelled { version: "0.9.1".to_owned() }),
                 FETCHES,
@@ -2298,30 +2442,38 @@ mod tests {
     #[test]
     fn every_state_has_its_words_and_its_key() {
         let form = crate::clock::TimeForm::default();
-        for (status, build, [sentence, under, key, under_key]) in states() {
+        for (status, build, [sentence, under, key, quiet]) in states() {
             let shown = view(&status, &form, build);
             assert_eq!(shown.sentence, sentence, "{status:?}");
             assert_eq!(shown.under.replace("14:07", "2:07"), under, "{status:?}");
             assert_eq!(shown.key.as_ref().map_or("", |key| key.words), key, "{status:?}");
-            assert_eq!(shown.under_key, under_key, "{status:?}");
+            assert_eq!(shown.quiet.as_ref().map_or("", |key| key.words), quiet, "{status:?}");
             // A bar only while a version comes down.
             assert_eq!(shown.bar.is_some(), matches!(status.fetch, Some(Fetch::Downloading { .. })), "{status:?}");
         }
-        // Checking greys the key; something on screen greys Update and Restart.
+        // Checking greys the key; nothing on screen ever does.
         let key = |status: &Status, build| view(status, &form, build).key.expect("a key");
         assert!(!key(&Status { checking: true, ..Status::default() }, PUBLIC).enabled);
         let ready = fetching(Fetch::Ready { version: "0.9.1".to_owned() });
         // The keys that bring a newer version in are amber, and no other.
         let install = Key { words: "Update and Restart", act: Act::Install, enabled: true, amber: true };
         assert_eq!(key(&ready, FETCHES), install);
-        assert_eq!(key(&ready, LIVE), Key { enabled: false, ..install.clone() });
+        assert_eq!(key(&ready, LIVE), install, "live with something on screen: it asks first");
         // The public updater's yes is amber too, and Update and Restart after it.
         let agree = Key { words: "Update When I Quit", act: Act::Agree, enabled: true, amber: true };
         assert_eq!(key(&ready, ASKS), agree);
         assert_eq!(key(&ready, ASKS_LIVE), agree, "a yes for later can be given with something on screen");
         let agreed = fetching(Fetch::Agreed { version: "0.9.1".to_owned() });
         assert_eq!(key(&agreed, ASKS), install);
-        assert_eq!(key(&agreed, ASKS_LIVE), Key { enabled: false, ..install });
+        assert_eq!(key(&agreed, ASKS_LIVE), install);
+        // Asking: Clear and Restart, amber, with Cancel under it; and only with something up.
+        let clear = Key { words: "Clear and Restart", act: Act::ClearAndInstall, enabled: true, amber: true };
+        let asking = Build { asking: true, ..ASKS_LIVE };
+        assert_eq!(key(&agreed, asking), clear);
+        let no = view(&agreed, &form, asking).quiet.expect("Cancel");
+        assert_eq!((no.words, no.act), ("Cancel", Act::KeepScreens));
+        assert_eq!(key(&agreed, Build { asking: true, ..ASKS }), install, "nothing on screen: no question");
+        assert_eq!(key(&ready, Build { asking: true, ..LIVE }), clear);
         // The yes can be taken back, under the key.
         let back = view(&agreed, &form, ASKS).quiet.expect("Don't Update");
         assert_eq!((back.words, back.act), ("Don\u{2019}t Update", Act::Disagree));
@@ -2392,16 +2544,15 @@ mod tests {
     #[test]
     fn checking_again_is_always_in_reach() {
         let form = crate::clock::TimeForm::default();
-        // Every state has a key that checks, or a quiet Check Now under its key; only while the
-        // line under the key says why the key is greyed (something is on screen) is there
-        // neither, and while a check is running.
+        // Every state has a key that checks, or a quiet Check Now under its key; only once a
+        // version is agreed to (the quiet key takes the yes back), and while the row asks
+        // (Cancel), is there neither.
         for (status, build, _) in states() {
             let shown = view(&status, &form, build);
             let checks = shown.key.as_ref().is_some_and(|key| key.act == Act::Check);
             let quietly = shown.quiet.as_ref().is_some_and(|key| key.act == Act::Check);
-            // Once a version is agreed to, the quiet key takes the yes back instead.
             let agreed = matches!(status.fetch, Some(Fetch::Agreed { .. }));
-            assert!(checks || quietly || agreed || !shown.under_key.is_empty(), "no way to check again: {status:?}");
+            assert!(checks || quietly || agreed || build.asking(), "no way to check again: {status:?}");
             assert!(!(checks && quietly), "two keys that check: {status:?}");
         }
         // A newer version found: its key opens the page, and Check Now is under it.
@@ -2454,7 +2605,7 @@ mod tests {
         use crate::studio::tests::{drawn, place_of};
         for build in builds() {
             let mut places = Vec::new();
-            for (status, of, [sentence, under, key, under_key]) in states() {
+            for (status, of, [sentence, under, key, quiet]) in states() {
                 if !same_build(of, build) {
                     continue;
                 }
@@ -2466,7 +2617,7 @@ mod tests {
                     row = Some(draw_row(ui, &mut state, &status, of));
                 });
                 let under = under.replace("2:07", &crate::notices::time_of_day(at_2_07(), state.clock.known()));
-                for words in [sentence, under.as_str(), key, under_key, "Updates"] {
+                for words in [sentence, under.as_str(), key, quiet, "Updates"] {
                     assert!(
                         words.is_empty() || place_of(&output, words).is_some(),
                         "{words:?} is in the row: {status:?}"
@@ -2527,6 +2678,53 @@ mod tests {
                                 "{language:?} at {width}: the row changes height in {status:?}"
                             );
                             assert_eq!(other_key, key, "{language:?} at {width}: the key moves in {status:?}");
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn whatever_is_on_screen_and_while_it_asks_the_row_keeps_its_height() {
+        use crate::studio::tests::drawn;
+        // The longest saying of what is up, in each language, under each sentence that says
+        // it, and asking: as tall as the row with nothing on screen.
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let longest = OnScreen::every_wording()
+                    .into_iter()
+                    .max_by_key(|up| up.words().chars().count())
+                    .expect("a wording");
+                let agreed = fetching(Fetch::Agreed { version: "0.9.1".to_owned() });
+                let ready = fetching(Fetch::Ready { version: "0.9.1".to_owned() });
+                for width in [700.0, 440.0] {
+                    for (status, build) in [(&agreed, ASKS), (&ready, FETCHES)] {
+                        let heights: Vec<(f32, OnScreen, bool)> = [
+                            (OnScreen::NOTHING, false),
+                            (PICTURE, false),
+                            (longest, false),
+                            (PICTURE, true),
+                            (longest, true),
+                        ]
+                        .into_iter()
+                        .map(|(up, asking)| {
+                            let ctx = crate::studio::tests::styled();
+                            let mut state = crate::home::HomeState::default();
+                            let mut row = None;
+                            drawn(&ctx, vec![], |ui| {
+                                ui.set_width(width);
+                                row = Some(draw_row(ui, &mut state, status, Build { up, asking, ..build }));
+                            })
+                            .drop_without_applying_deltas();
+                            (row.expect("drawn").height(), up, asking)
+                        })
+                        .collect();
+                        for (height, up, asking) in &heights {
+                            assert_eq!(
+                                *height, heights[0].0,
+                                "{language:?} at {width}: {up:?}, asking {asking}, in {status:?}"
+                            );
                         }
                     }
                 }
@@ -2851,6 +3049,7 @@ mod tests {
             "downloading",
             "ready",
             "ready-live",
+            "ready-ask",
             "failed",
             "blocked",
             "refused",
@@ -2864,15 +3063,151 @@ mod tests {
             "public-ready",
             "public-agreed",
             "public-agreed-live",
+            "public-agreed-ask",
             "public-refused",
             "public-older",
         ] {
             assert!(stage(word).is_some(), "{word}");
         }
-        assert!(stage("ready-live").is_some_and(|staged| staged.waits && !staged.asks));
-        assert!(stage("public-agreed-live").is_some_and(|staged| staged.waits && staged.asks));
+        let both = OnScreen::NOTHING.with(Up::Song).with(Up::Picture);
+        assert!(stage("ready-live").is_some_and(|staged| staged.up == both && !staged.asking && !staged.asks));
+        assert!(stage("ready-ask").is_some_and(|staged| staged.up == both && staged.asking && !staged.asks));
+        assert!(stage("public-agreed-live").is_some_and(|staged| staged.up == both && !staged.asking && staged.asks));
+        assert!(stage("public-agreed-ask").is_some_and(|staged| staged.up == both && staged.asking && staged.asks));
+        assert!(stage("public-agreed").is_some_and(|staged| staged.up.is_empty() && !staged.asking));
+        assert!(stage("ready").is_some_and(|staged| staged.up.is_empty() && !staged.asking));
         assert_eq!(stage("found-admin").and_then(|staged| staged.cant), Some(install::Cant::NotWritable));
         assert!(stage("nonsense").is_none());
         assert!(stage("public-nonsense").is_none());
+    }
+
+    #[test]
+    fn what_is_on_screen_is_kept_for_every_reader_and_a_change_says_so() {
+        let seen = Seen::new();
+        assert!(seen.get().is_empty());
+        assert!(!seen.keep(OnScreen::NOTHING), "nothing changed");
+        assert!(seen.keep(PICTURE), "a picture went up: the windows that say it are drawn again");
+        assert_eq!(seen.get(), PICTURE);
+        assert!(!seen.keep(PICTURE), "the same again is no change");
+        assert!(seen.keep(PICTURE.with(Up::Song)), "another kind is");
+        assert!(seen.keep(OnScreen::NOTHING), "and the screens clearing is");
+    }
+
+    /// Draws the row, then presses the words `words` in it (a key, or the quiet key under it).
+    fn press_in_row(state: &mut crate::home::HomeState, status: &Status, build: Build, words: &str) {
+        use crate::studio::tests::{drawn, place_of};
+        let ctx = crate::studio::tests::styled();
+        let output = drawn(&ctx, vec![], |ui| {
+            draw_row(ui, state, status, build);
+        });
+        let at = place_of(&output, words).unwrap_or_else(|| panic!("{words:?} is in the row"));
+        output.drop_without_applying_deltas();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            drawn(&ctx, events, |ui| {
+                draw_row(ui, state, status, build);
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    /// The row's words as drawn: whether each of `words` is in it.
+    fn row_says(state: &mut crate::home::HomeState, status: &Status, build: Build, words: &str) -> bool {
+        use crate::studio::tests::{drawn, place_of};
+        let ctx = crate::studio::tests::styled();
+        let output = drawn(&ctx, vec![], |ui| {
+            draw_row(ui, state, status, build);
+        });
+        let found = place_of(&output, words).is_some();
+        output.drop_without_applying_deltas();
+        found
+    }
+
+    #[test]
+    fn update_and_restart_with_something_on_screen_asks_once_and_clears_only_on_the_yes() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let agreed = fetching(Fetch::Agreed { version: "0.9.1".to_owned() });
+            let mut state = crate::home::HomeState::default();
+            // The key is live, and the line under says what is up.
+            assert!(row_says(&mut state, &agreed, ASKS_LIVE, "A picture is on screen."));
+            assert!(row_says(&mut state, &agreed, ASKS_LIVE, "Update and Restart"));
+            // Pressed: it asks, in the row, and nothing is cleared or restarted yet.
+            press_in_row(&mut state, &agreed, ASKS_LIVE, "Update and Restart");
+            assert!(state.updates_asked.is_some(), "it asks");
+            assert!(!state.clear_all_asked && !state.restart_after_clear);
+            assert!(row_says(&mut state, &agreed, ASKS_LIVE, "Clear the screens and restart?"));
+            assert!(row_says(&mut state, &agreed, ASKS_LIVE, "Clear and Restart"));
+            assert!(row_says(&mut state, &agreed, ASKS_LIVE, "A picture is on screen."));
+            // Cancel leaves everything as it was.
+            press_in_row(&mut state, &agreed, ASKS_LIVE, "Cancel");
+            assert_eq!(state.updates_asked, None);
+            assert!(!state.clear_all_asked && !state.restart_after_clear, "the screens are left as they are");
+            assert!(row_says(&mut state, &agreed, ASKS_LIVE, "Update and Restart"));
+            // Asked again, and the yes: the window's Clear All, and the restart after it.
+            press_in_row(&mut state, &agreed, ASKS_LIVE, "Update and Restart");
+            press_in_row(&mut state, &agreed, ASKS_LIVE, "Clear and Restart");
+            assert_eq!(state.updates_asked, None);
+            assert!(state.clear_all_asked && state.restart_after_clear);
+            // A development build's row asks the same way.
+            let ready = fetching(Fetch::Ready { version: "0.9.1".to_owned() });
+            let mut state = crate::home::HomeState::default();
+            press_in_row(&mut state, &ready, LIVE, "Update and Restart");
+            assert!(state.updates_asked.is_some());
+            assert!(row_says(&mut state, &ready, LIVE, "Clear and Restart"));
+        });
+    }
+
+    #[test]
+    fn the_question_goes_by_itself_when_the_screens_clear_or_after_a_while() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let agreed = fetching(Fetch::Agreed { version: "0.9.1".to_owned() });
+            // The screens clear: the row says the plain state again, and the question is gone.
+            let mut state = crate::home::HomeState { updates_asked: Some(Instant::now()), ..Default::default() };
+            assert!(row_says(&mut state, &agreed, ASKS_LIVE, "Clear and Restart"));
+            assert!(row_says(&mut state, &agreed, ASKS, "Update and Restart"));
+            assert_eq!(state.updates_asked, None);
+            assert!(!row_says(&mut state, &agreed, ASKS_LIVE, "Clear and Restart"), "it doesn't come back");
+            // Untouched for a while.
+            let long_ago = Instant::now().checked_sub(ASK_FOR + Duration::from_secs(1));
+            let mut state = crate::home::HomeState { updates_asked: long_ago, ..Default::default() };
+            assert!(row_says(&mut state, &agreed, ASKS_LIVE, "Update and Restart"));
+            assert_eq!(state.updates_asked, None);
+        });
+    }
+
+    #[test]
+    fn after_its_clear_all_the_version_goes_in_only_if_the_screens_are_clear() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut state = crate::home::HomeState::default();
+            // Not asked: nothing.
+            assert!(!restart_after_clear(&mut state, OnScreen::NOTHING));
+            // Cleared: it goes in, once.
+            state.restart_after_clear = true;
+            assert!(restart_after_clear(&mut state, OnScreen::NOTHING));
+            assert!(!restart_after_clear(&mut state, OnScreen::NOTHING), "once");
+            // Something went on screen in between: nothing restarts, now or when it clears, and
+            // the operator is told.
+            let said = state.notices.mark();
+            state.restart_after_clear = true;
+            assert!(!restart_after_clear(&mut state, PICTURE));
+            assert_ne!(state.notices.mark(), said, "the notices say so");
+            assert!(!restart_after_clear(&mut state, OnScreen::NOTHING), "nothing waits to restart later");
+        });
+    }
+
+    #[test]
+    fn the_questions_keys_say_in_quick_help_what_they_do() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            assert_eq!(
+                hint_of(&Act::ClearAndInstall),
+                "Clear the screens, then put the new version in and start SoftPresenter again."
+            );
+            assert_eq!(hint_of(&Act::KeepScreens), "Leave the screens as they are. Nothing restarts.");
+        });
     }
 }

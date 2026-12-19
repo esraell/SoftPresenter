@@ -4368,6 +4368,52 @@ fn a_song_from_text_runs_slide_by_slide_and_each_layer_clears() {
     assert!(!saved.contains("the day is new"), "{saved}");
 }
 
+/// What is on the screens, as the updaters and NDI's installer go by it, is one answer, which
+/// `sp update` names (`on_screen`): each kind on screen counts, a Clear of one layer leaves the
+/// others' (a picture left after the slide's), and after Clear All nothing is on screen. (The
+/// Updates row's words, its asking and the restart after Clear and Restart: `updates`'s tests;
+/// which kinds count and which don't, `on_screen`'s.)
+#[test]
+fn sp_update_names_what_is_on_screen_and_clear_all_leaves_nothing() {
+    let Some(run) = Run::new("sp_update_names_what_is_on_screen_and_clear_all_leaves_nothing") else { return };
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let copy = run.start(&[]);
+    let on_screen = || copy.ok(&["update"]).data["on_screen"].clone();
+    assert_eq!(on_screen(), serde_json::json!([]), "nothing on screen at the start");
+    // A Backdrop is no layer: with only it up, nothing is on screen, and it stays through
+    // Clear All (below).
+    copy.ok(&["backdrop", "set", &picture.to_string_lossy()]);
+    assert!(!copy.status()["backdrop"].is_null());
+    assert_eq!(on_screen(), serde_json::json!([]), "the Backdrop alone");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["go", "Hill Road"]);
+    assert_eq!(on_screen(), serde_json::json!(["song"]));
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["media", "show", "blue"]);
+    copy.ok(&["announce", "Sample song"]);
+    copy.ok(&["prop", "new", "Banner"]);
+    copy.ok(&["prop", "show", "Banner"]);
+    copy.ok(&["message", "show", "--text", "Welcome, friends"]);
+    copy.ok(&["stage", "message", "Two minutes"]);
+    assert_eq!(
+        on_screen(),
+        serde_json::json!(["song", "picture", "announcement", "prop", "message", "stage_message"]),
+        "{}",
+        copy.status()
+    );
+    // Clearing the slide leaves the picture, and the rest.
+    copy.ok(&["clear", "slide"]);
+    assert_eq!(on_screen(), serde_json::json!(["picture", "announcement", "prop", "message", "stage_message"]));
+    // Clear All: nothing on screen, the stage message gone too, the Backdrop still there.
+    copy.ok(&["clear"]);
+    assert_eq!(on_screen(), serde_json::json!([]), "after Clear All: {}", copy.status());
+    assert!(!copy.status()["backdrop"].is_null(), "the Backdrop stays");
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp settings set end_mark=on|off` switches the end of a song's mark as Settings › Slides
 /// does: off until asked for, said by `sp settings`, kept between runs; and with a song's last
 /// slide up, switching it off and on again leaves the slide up and the copy quits cleanly.

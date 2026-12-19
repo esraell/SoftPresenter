@@ -394,6 +394,9 @@ pub enum Note {
     NotRemoved(String),
     /// NDI's server couldn't be asked whether there is a newer NDI.
     NotChecked,
+    /// Clear and Install was pressed, and something went on screen again before NDI's
+    /// installer opened, so it didn't.
+    StillOnScreen,
 }
 
 /// Installing NDI, as far as it has got. Kept on `HomeState`, so every place that offers it
@@ -429,10 +432,17 @@ pub struct NdiDownload {
     changed: bool,
     /// Set when an install has finished, for the screens that found no NDI to start again.
     restart: bool,
-    /// Whether anything is on the screens now, as the app last said.
-    on_screen: bool,
+    /// What is on the screens now, as the app last said ([`crate::on_screen`]).
+    on_screen: crate::on_screen::OnScreen,
     /// Whether anything was on screen at any time since the download under way began.
     came_on_screen: bool,
+    /// A key that would open NDI's installer (Windows), pressed with something on screen: the
+    /// row asks (Clear and Install, or Cancel) for that key, since then.
+    asking: Option<(row::Act, Instant)>,
+    /// Clear and Install was pressed: the window is to do its Clear All.
+    clear_asked: bool,
+    /// And then that key's doing, when it was pressed: done once the screens are clear.
+    after_clear: Option<(row::Act, Instant)>,
     /// For a test or a picture: whether NDI's own installer does the installing, whatever
     /// system this is.
     as_installer: Option<bool>,
@@ -472,8 +482,11 @@ impl Default for NdiDownload {
             note: None,
             changed: false,
             restart: false,
-            on_screen: false,
+            on_screen: crate::on_screen::OnScreen::NOTHING,
             came_on_screen: false,
+            asking: None,
+            clear_asked: false,
+            after_clear: None,
             as_installer: None,
             data: None,
             demo_found: None,
@@ -488,6 +501,12 @@ impl std::fmt::Debug for NdiDownload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "NdiDownload(installed: {:?}, note: {:?})", self.installed, self.note)
     }
+}
+
+/// What a made-up state shows on screen: a song and a picture.
+fn demo_screens() -> crate::on_screen::OnScreen {
+    use crate::on_screen::{OnScreen, Up};
+    OnScreen::NOTHING.with(Up::Song).with(Up::Picture)
 }
 
 /// The time of day as the card says it: "2:07".
@@ -525,10 +544,15 @@ impl NdiDownload {
         self.as_installer.unwrap_or_else(|| way().installer())
     }
 
-    /// The app says, every frame, whether anything is on the screens.
-    pub fn set_on_screen(&mut self, on_screen: bool) {
-        self.on_screen = on_screen;
-        self.came_on_screen |= on_screen && matches!(self.stage, Stage::Fetching);
+    /// The app says, every frame, what is on the screens: the one answer the updaters have too.
+    pub fn set_on_screen(&mut self, up: crate::on_screen::OnScreen) {
+        self.on_screen = up;
+        self.came_on_screen |= !up.is_empty() && matches!(self.stage, Stage::Fetching);
+    }
+
+    /// True once after Clear and Install was pressed: the window does its Clear All.
+    pub fn take_clear_asked(&mut self) -> bool {
+        std::mem::take(&mut self.clear_asked)
     }
 
     /// Install, once a download has waited (Windows): opens NDI's installer, unless anything
@@ -544,9 +568,10 @@ impl NdiDownload {
 
     /// True while NDI must not be installed: on Windows, where NDI's installer resets the
     /// computer's network settings (which would cut NDI, a stream or the phone remote), for as
-    /// long as anything is on screen. The keys that install are greyed meanwhile.
+    /// long as anything is on screen. The card's keys that would install ask first meanwhile
+    /// (Clear and Install), and the window's are greyed.
     pub fn held(&self) -> bool {
-        self.installer() && self.on_screen
+        self.installer() && !self.on_screen.is_empty()
     }
 
     /// The runtime the app installed, if it did.
@@ -612,8 +637,9 @@ impl NdiDownload {
     /// page) and `SOFTPRESENTER_NDI_DEMO=<state>` (in the home window) put the card or the
     /// Install NDI window in a state with made-up numbers, to see it in a picture without NDI's
     /// server: `none`, `installed`, `newer`, `updating`, `updatefail`, `updated`, `install`,
-    /// `downloading`, `licence`, `licencelink`, `installing`, `done`, `update-done`, and
-    /// `fail-network`, `-blocked`, `-disk`, `-file`, `-closed`. Nothing is downloaded, written
+    /// `downloading`, `licence`, `licencelink`, `installing`, `done`, `update-done`,
+    /// `fail-network`, `-blocked`, `-disk`, `-file`, `-closed`, and on Windows with something on
+    /// screen `held`, `heldnewer`, `heldask`, `heldwindow`, `helddownloaded`. Nothing is downloaded, written
     /// or installed. Only in a copy with a data folder of its own. Whether NDI counts as
     /// installed in that state.
     pub fn demo(&mut self, name: &str, place: Place) -> bool {
@@ -668,20 +694,28 @@ impl NdiDownload {
                 Stage::Licence(Box::new(Ready { download: PathBuf::new(), taken, marks: Marks::default() }))
             }
             "installing" => Stage::Installing,
-            // Windows: an update downloaded, waiting for Install (greyed: something is on screen).
+            // Windows: an update downloaded, waiting for Install (a song and a picture on screen:
+            // Install asks first).
             "helddownloaded" => {
                 self.as_installer = Some(true);
-                self.on_screen = true;
+                self.on_screen = demo_screens();
                 self.update = true;
                 let ready = Ready { download: PathBuf::new(), taken: Taken::Installer, marks: Marks::default() };
                 Stage::Held(Box::new(ready))
             }
-            // Windows with something on screen: the row's keys, and the window's Download, greyed.
-            "held" | "heldnewer" | "heldwindow" => {
+            // Windows with a song and a picture on screen: the row's keys say so and ask first
+            // (`heldask`: Install Update pressed, and the row asking), the window's Download is
+            // greyed.
+            "held" | "heldnewer" | "heldask" | "heldwindow" => {
                 self.as_installer = Some(true);
-                self.on_screen = true;
-                if name == "heldnewer" {
+                self.on_screen = demo_screens();
+                if name != "held" && name != "heldwindow" {
                     self.checked = Some(Some(Checked { at: now(), newer: true, marks: Marks::default() }));
+                }
+                if name == "heldask" {
+                    // Asked a day ahead, so the question stays for the picture.
+                    let ahead = Instant::now().checked_add(Duration::from_secs(86_400)).unwrap_or_else(Instant::now);
+                    self.asking = Some((row::Act::Update, ahead));
                 }
                 if name == "heldwindow" { Stage::About } else { Stage::Idle }
             }
@@ -763,7 +797,7 @@ impl NdiDownload {
         };
         self.shared = Arc::default();
         self.note = None;
-        self.came_on_screen = self.on_screen;
+        self.came_on_screen = !self.on_screen.is_empty();
         let (shared, tx) = (self.shared.clone(), self.tx.clone());
         let (address, way, stand_in) = source().clone();
         crate::applog::event("ndi", "downloading NDI from NDI's server");

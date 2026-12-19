@@ -130,7 +130,13 @@ nobody vouches for is a network that blocked it) are `updates.rs` (`update check
 `updates::set_hook` lets a build answer some other way; an updater that fetches a newer version
 says how far it is with `updates::report` (bytes of bytes, ready, failed and why, cancelled),
 what Update and Restart does with `updates::set_install`, and stops when the row's Cancel asks
-(`updates::cancel_asked`).
+(`updates::cancel_asked`). What is on the screens, by kind, is one answer for every updater and
+for NDI's installer: `App::on_screen` (`on_screen.rs`), worked out each time the window's loop
+comes round and kept for any thread as `updates::on_screen_now`; `sp update` names it
+(`on_screen`). With anything up, Update and Restart and NDI's card keys ask first, in their row,
+and their yes is the window's Clear All (`HomeState::clear_all_asked`, done in `draw_home`), the
+restart or the installer following only if the screens are clear by then
+(`updates::restart_after_clear`, `ndi_download::row::after_clear`).
 
 **File › Song Report…** opens the date range sheet and then the system's save window for a CSV.
 On Windows and Linux the same sheet opens from Choose Dates… in **Settings › Slides › Song Report**.

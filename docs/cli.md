@@ -1532,7 +1532,7 @@ Neither command can be sent from a remote page or by an AI assistant.
 
 | Command | Does |
 |---|---|
-| `update`, `update status` | What the last check found and when, or "Not checked yet" (`--json`: `version` (this build's, as it shows it), `checking`, `checked` (seconds since 1970), `newer`, `page`) |
+| `update`, `update status` | What the last check found and when, or "Not checked yet" (`--json`: `version` (this build's, as it shows it), `checking`, `checked` (seconds since 1970), `newer`, `page`, `on_screen`: what is on the screens now, by kind, as the updaters and NDI's installer go by it: `song`, `verse`, `captions`, `video`, `picture`, `announcement`, `prop`, `message`, `stage_message`, `web_page`; empty when nothing is). Nothing in `sp` restarts or installs a new version: that is the Updates row's Update and Restart, in the window |
 | `update check` | Checks now and waits for the answer: the newest, or the newer version and its download page; exits with 1 when the check couldn't be made. The answer goes in the notices too |
 
     $ sp update check

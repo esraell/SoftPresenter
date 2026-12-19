@@ -112,6 +112,7 @@
   "quickhelp.ndi.install": "Установить скачанный NDI.",
   "quickhelp.ndi.page": "Открыть страницу загрузки NDI в браузере.",
   "quickhelp.ndi.stop_waiting": "Перестать ждать установщик NDI и закрыть это окно.",
+  "quickhelp.ndi.keep_screens": "Оставить экраны как есть. Ничего не установится.",
   "quickhelp.new.presentation": "Выбрать файл презентации или PDF, из которого получатся слайды.",
   "quickhelp.new.pictures": "Выбрать картинки: вместе они станут одной презентацией.",
   "quickhelp.new.cancel": "Закрыть это окно, ничего не создавая.",
@@ -234,5 +235,7 @@
   "quickhelp.backdrop.cancel": "Закрыть это окно и оставить заставку как есть.",
   "quickhelp.backdrop.computer": "Выбрать файл картинки на этом компьютере. Он станет заставкой, не попадая в медиа.",
   "quickhelp.about.agree": "Установить новую версию, когда SoftPresenter закроется. До тех пор ничего не меняется.",
+  "quickhelp.about.clear_install": "Очистить экраны, установить новую версию и снова запустить SoftPresenter.",
+  "quickhelp.about.keep_screens": "Оставить экраны как есть. Ничего не перезапустится.",
   "quickhelp.about.disagree": "Оставить эту версию: новая не установится при выходе."
 }

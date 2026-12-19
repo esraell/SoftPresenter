@@ -597,6 +597,15 @@ pub struct HomeState {
     pub updates_key: Option<Rect>,
     /// Where the Updates row's bar was drawn last, while a version comes down (for tests).
     pub updates_bar: Option<Rect>,
+    /// When Update and Restart was pressed with something on screen: the row asks (Clear and
+    /// Restart, or Cancel) until it is answered, the screens clear, or a while has gone by.
+    pub updates_asked: Option<std::time::Instant>,
+    /// The window's Clear All, asked by a key that clears the screens before it restarts or
+    /// installs (Clear and Restart, Clear and Install): done as the window's own Clear All is.
+    pub clear_all_asked: bool,
+    /// Clear and Restart was pressed: once its Clear All is done, the version goes in, if
+    /// nothing went on screen in between (`updates::restart_after_clear`).
+    pub restart_after_clear: bool,
     /// The running timer the top bar was clicked to, while several run (`studio::top_bar_timer`):
     /// it stays shown while it runs. None: the bar picks (one on screen, then the least time left).
     pub top_timer: Option<sp_model::Uuid>,
@@ -2551,6 +2560,9 @@ impl Default for HomeState {
             media_carry_stale: false,
             updates_key: None,
             updates_bar: None,
+            updates_asked: None,
+            clear_all_asked: false,
+            restart_after_clear: false,
             media_playlists: Vec::new(),
             media_playlist_shown: None,
             media_playlists_changed: false,

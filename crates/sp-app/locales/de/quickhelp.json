@@ -112,6 +112,7 @@
   "quickhelp.ndi.install": "Das heruntergeladene NDI installieren.",
   "quickhelp.ndi.page": "Die Downloadseite von NDI in deinem Browser öffnen.",
   "quickhelp.ndi.stop_waiting": "Nicht mehr auf das Installationsprogramm von NDI warten und dieses Fenster schließen.",
+  "quickhelp.ndi.keep_screens": "Die Bildschirme so lassen, wie sie sind. Nichts wird installiert.",
   "quickhelp.new.presentation": "Eine Präsentationsdatei oder ein PDF wählen, aus dem Folien werden.",
   "quickhelp.new.pictures": "Bilder wählen: Zusammen werden sie eine Präsentation.",
   "quickhelp.new.cancel": "Dieses Fenster schließen, ohne etwas zu erstellen.",
@@ -234,5 +235,7 @@
   "quickhelp.backdrop.cancel": "Dieses Fenster schließen und das Grundbild lassen, wie es ist.",
   "quickhelp.backdrop.computer": "Eine Bilddatei auf diesem Computer wählen. Sie wird das Grundbild, ohne in die Medien zu kommen.",
   "quickhelp.about.agree": "Die neue Version installieren, wenn SoftPresenter beendet wird. Bis dahin ändert sich nichts.",
+  "quickhelp.about.clear_install": "Die Bildschirme leeren, dann die neue Version installieren und SoftPresenter neu starten.",
+  "quickhelp.about.keep_screens": "Die Bildschirme so lassen, wie sie sind. Nichts wird neu gestartet.",
   "quickhelp.about.disagree": "Diese Version behalten: Die neue wird beim Beenden nicht installiert."
 }

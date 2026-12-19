@@ -112,6 +112,7 @@
   "quickhelp.ndi.install": "Instalar el NDI descargado.",
   "quickhelp.ndi.page": "Abrir la página de descarga de NDI en el navegador.",
   "quickhelp.ndi.stop_waiting": "Dejar de esperar al instalador de NDI y cerrar esta ventana.",
+  "quickhelp.ndi.keep_screens": "Dejar las pantallas como están. No se instala nada.",
   "quickhelp.new.presentation": "Elegir un archivo de presentación o un PDF para crear diapositivas.",
   "quickhelp.new.pictures": "Elegir imágenes: juntas forman una sola presentación.",
   "quickhelp.new.cancel": "Cerrar esta ventana sin crear nada.",
@@ -234,5 +235,7 @@
   "quickhelp.backdrop.cancel": "Cierra esta ventana y deja el telón de fondo como está.",
   "quickhelp.backdrop.computer": "Elige un archivo de imagen de este ordenador. Pasa a ser el telón de fondo sin entrar en la bandeja multimedia.",
   "quickhelp.about.agree": "Instalar la nueva versión cuando SoftPresenter se cierre. Hasta entonces no cambia nada.",
+  "quickhelp.about.clear_install": "Despejar las pantallas, instalar la nueva versión y volver a abrir SoftPresenter.",
+  "quickhelp.about.keep_screens": "Dejar las pantallas como están. No se reinicia nada.",
   "quickhelp.about.disagree": "Quedarte con esta versión: la nueva no se instala al salir."
 }

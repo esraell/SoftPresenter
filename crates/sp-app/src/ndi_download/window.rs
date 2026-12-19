@@ -672,7 +672,7 @@ mod tests {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let mut download = fresh("held");
             download.as_installer = Some(true);
-            download.set_on_screen(true);
+            download.set_on_screen(crate::on_screen::OnScreen::NOTHING.with(crate::on_screen::Up::Picture));
             assert!(download.held());
             let ctx = egui::Context::default();
             ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
@@ -839,7 +839,7 @@ mod tests {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let mut download = fresh("held");
             download.as_installer = Some(true);
-            download.set_on_screen(true);
+            download.set_on_screen(crate::on_screen::OnScreen::NOTHING.with(crate::on_screen::Up::Picture));
             let words = drawn(&mut download, &[]);
             assert!(has(&words, "Install it when nothing is on screen."), "{words:?}");
             assert!(foot_keys(&download.stage, download.held(), true).iter().any(|key| key.main && key.held));
@@ -847,7 +847,7 @@ mod tests {
             drawn(&mut download, &[Key::Enter]);
             assert!(matches!(download.stage, Stage::About), "nothing is downloaded");
             // The screens clear: Download works.
-            download.set_on_screen(false);
+            download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
             assert!(!has(&drawn(&mut download, &[]), "Install it when nothing is on screen."));
             assert!(foot_keys(&download.stage, download.held(), true).iter().all(|key| !key.held));
         });
