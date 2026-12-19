@@ -1,0 +1,25 @@
+[package]
+name = "sp-streamdeck"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# A Stream Deck plugged into this computer's USB, spoken to through Linux's own HID device
+# files (`/dev/hidraw*`): no library between. The reports are put together and read here; what
+# the keys show and do is the app's (`sp-app/src/streamdeck`). It adds no package to the build:
+# `nix` is the one sp-app already uses, with its `ioctl` part on.
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32", features = ["ioctl"] }
+
+[dev-dependencies]
+# Key pictures for the example that tries a real deck (`examples/probe.rs`).
+image.workspace = true
+
+# A feature report goes through an `ioctl`, which needs `unsafe`; this crate allows it only in
+# `feature.rs`. Every unsafe block says why it is sound.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

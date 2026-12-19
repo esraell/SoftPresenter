@@ -4425,6 +4425,7 @@ dependencies = [
  "sp-model",
  "sp-ndi",
  "sp-render",
+ "sp-streamdeck",
  "sp-video",
  "sp-wayland",
  "sp-winapi",
@@ -4534,6 +4535,14 @@ dependencies = [
  "sp-model",
  "vello",
  "vello_cpu 0.2.0",
+]
+
+[[package]]
+name = "sp-streamdeck"
+version = "0.9.0"
+dependencies = [
+ "image",
+ "nix",
 ]
 
 [[package]]

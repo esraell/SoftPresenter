@@ -1,0 +1,9 @@
+{
+  "_note": "Russian; see topbar.json. The words on the keys of a Stream Deck plugged into the computer (src/streamdeck): they are drawn on small keys, so they stay short.",
+  "streamdeck.key.previous": "Назад",
+  "streamdeck.key.next": "Далее",
+  "streamdeck.key.clear": "Очистить",
+  "streamdeck.key.page_back": "‹ Стр. {page}",
+  "streamdeck.key.page_on": "Стр. {page} ›",
+  "streamdeck.not_saved": "Не удалось сохранить клавиши Stream Deck: {error}"
+}
