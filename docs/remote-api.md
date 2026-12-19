@@ -465,7 +465,8 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   `audience on|off`, `stage on|off` and the stage layouts; Continuous; and making and editing what
   is shown: songs and their slides, playlists (a playlist deleted, an item taken out), messages,
   props, timers, macros, themes' templates and versions, media playlists, a song taken out of a
-  library.
+  library; and what live values hold and which item of a list shows (`value set`, `set-many`,
+  `clear`, `next`, `prev`, `current`), with the values and sources listed.
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
   that." (in the app's language), the words up to the one that makes it the admin's:
   - **settings:** `settings set` (`settings reset` and the language are refused to every page),
@@ -966,7 +967,8 @@ still show its last data or a text of the operator's. This part changes as the o
 including when a value goes stale or a list moves on its timer. Treat an absent part on an
 older server as an empty list.
 
-Both roles can send `["value","set","fundraiser.raised","15200"]`,
+Both roles, and the room phone ([What Room may send](#what-room-may-send)), can send
+`["value","set","fundraiser.raised","15200"]`,
 `["value","set-many","{\"fundraiser.raised\":15200,\"needs.current\":2}"]`,
 `["value","clear","needs.2"]`, `["value","next","needs"]`, `["value","prev","needs"]`,
 `["value","current","needs","2"]`, `["value","list"]` or `["values"]`. Send a path as one

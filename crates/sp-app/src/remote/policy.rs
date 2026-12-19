@@ -1799,6 +1799,17 @@ mod tests {
         // Running the show.
         "next",
         "next --aim 3 --rev r",
+        // Live values: what they hold and which item of a list shows, as a page signed in with
+        // the password sends them; the sources listed.
+        "values",
+        "value list",
+        "value set fundraiser.raised 15400",
+        "value set-many {\"fundraiser.raised\":15400}",
+        "value clear needs.2",
+        "value next needs",
+        "value current needs 2",
+        "sources",
+        "source list",
         "previous",
         "back",
         "first",
@@ -2049,6 +2060,13 @@ mod tests {
         ("catalog", &[]),
         ("songbooks", &[]),
         ("songbook", &[]),
+        // What live values hold and which item shows run the show, as messages typed onto the
+        // screens do; making, changing and removing one, and every source but the list, are at
+        // the computer, refused to every page.
+        ("values", &[]),
+        ("value", &[]),
+        ("sources", &[]),
+        ("source", &[]),
     ];
 
     #[test]
