@@ -41,7 +41,11 @@
 //!   file window answered), `video_wait::Change`, `catalog_songs::Then`, and `move_app::Answer`
 //!   (the offer to move the app, once, at its first start);
 //! - values of a setting or a view, not actions: `home::SlideView` (mapped as its menu items),
-//!   `home::EditBackdrop`, `key_table::SlideClick`, `inspector::InspectorTab`.
+//!   `home::EditBackdrop`, `key_table::SlideClick`, `inspector::InspectorTab`;
+//! - already commands: Settings › Integrations' studio pages (the switcher, the sound desk, the
+//!   Stream Decks) ask in `sp`'s own words (`studio_cards::Ask`), each a catalog row, so they
+//!   have no enum to map. Live values, their sources and Room boxes have no window controls
+//!   yet: only their commands, and the inspector naming a text box's `Live values` link.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 

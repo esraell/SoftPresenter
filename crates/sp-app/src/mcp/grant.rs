@@ -1116,8 +1116,10 @@ mod tests {
         );
         assert_eq!(params("notices answer 3 mirror:allow"), ["notices", "answer", "…"]);
         assert_eq!(params("remote on"), ["remote", "on"]);
+        // What a live value is set to stays out (`shown_args`): only its path is kept.
+        assert_eq!(params("value set x --token abc"), ["value", "set", "x", "…"]);
         // Any other: the word after an option named for a secret, or its value.
-        assert_eq!(params("value set x --token abc"), ["value", "set", "x", "--token", "…"]);
+        assert_eq!(params("song rename x --token abc"), ["song", "rename", "x", "--token", "…"]);
         assert_eq!(
             params("thing --Secret-Header=a:b --password p --keep k"),
             ["thing", "--Secret-Header=…", "--password", "…", "--keep", "k"]

@@ -20,7 +20,7 @@
 use Access::{Configure, Edit, Live, Machine, Prepare, Read, Remove, Secret, Setup};
 use Area::{
     Bible, Import, Macros, Media, Messages, Playlists, Props, Remote, Screens, Settings, Show, Slides, Songs, Stage,
-    Themes, Timers, Updates,
+    Themes, Timers, Updates, Values,
 };
 use Finishes::{Camera, Connection, Job, Output, Track};
 use Reach::{Admin, Computer, Everyone, NotButtons};
@@ -159,6 +159,16 @@ pub enum Kind {
     Command,
     Token,
     Rev,
+    /// A live value, or a part of one (`fundraiser.raised`, `needs.current.text`).
+    Value,
+    /// A source of live values.
+    Source,
+    /// One of the sound desk's strips: a channel, an output, a group, by number or name.
+    Strip,
+    /// A Stream Deck, by its serial.
+    Deck,
+    /// A SoftPresenter Room box attached to this computer.
+    Room,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +180,7 @@ pub enum Unit {
     Percent,
     Pixels,
     Port,
+    Decibels,
 }
 
 /// What a command does, for policy. This replaces the network roles' "keeps something", the
@@ -313,6 +324,11 @@ impl Area {
 /// Every shape in this first table was in 0.9.0-dev.39, the version it was read from.
 const SINCE: &str = "0.9.0-dev.39";
 
+/// The shapes added after dev.39 (the studio work: live values and their sources, the sound desk,
+/// the video switcher, Stream Decks, Room boxes), not yet in a published build: each takes the
+/// version that first ships it.
+const UNRELEASED: &str = "unreleased";
+
 const REDRAW: &[Part] = &[Part::Redraw];
 
 /// A row with the usual rest: no params, nothing to undo, finished in its reply, and the window
@@ -360,6 +376,10 @@ impl Spec {
 
     const fn ex(self, examples: &'static [&'static str]) -> Self {
         Spec { examples, ..self }
+    }
+
+    const fn since(self, since: &'static str) -> Self {
+        Spec { since, ..self }
     }
 }
 
@@ -419,6 +439,81 @@ const PIXELS: Param = Param::Number { key: "px", min: -100_000.0, max: 100_000.0
 const ON_OFF_VALUE: Param = Param::Choice { key: "value", values: &["on", "off"] };
 const COLOUR: Param = Param::Words { key: "colour", most: 1 };
 const ANY_WORD: Param = Param::Words { key: "value", most: 1 };
+
+const VALUE: Param = Param::Name { key: "value", of: Kind::Value };
+/// A value or a part of one: `NAME`, `NAME.FIELD`, `NAME.2`, `NAME.current.FIELD`.
+const VALUE_PATH: Param = Param::Name { key: "path", of: Kind::Value };
+const SOURCE: Param = Param::Name { key: "source", of: Kind::Source };
+/// An address on the network (`192.168.1.20`, `https://…`) or, for a source of the kind
+/// `file`, a file.
+const ADDRESS: Param = Param::Words { key: "address", most: 1 };
+const SOURCE_KIND: Param = Param::Choice { key: "kind", values: &["fetch", "sse", "websocket", "file"] };
+const STRIP: Param = Param::Name { key: "strip", of: Kind::Strip };
+const STRIPS: Param = Param::Words { key: "strips", most: usize::MAX };
+/// A mix a strip is sent to: `main`, `out1`…, `fx1`….
+const BUS: Param = Param::Words { key: "mix", most: 1 };
+/// The switcher's number for a camera.
+const CAMERA: Param = Param::Number { key: "input", min: 1.0, max: f64::MAX, unit: Unit::Place };
+/// Kinds of action (`cut`, `auto`, `program`, `preview`, `dsk-on-air`, `usk`, `macro`, `stream`,
+/// `record`, …), or `all`.
+const ATEM_SWITCHES: Param = Param::Words { key: "switches", most: usize::MAX };
+const DECK_PAGE: Param = Param::Number { key: "page", min: 1.0, max: f64::MAX, unit: Unit::Place };
+const DECK_KEY: Param = Param::Number { key: "key", min: 1.0, max: f64::MAX, unit: Unit::Place };
+
+/// A source's settings after its name, each an option before its value.
+const SOURCE_OPTIONS: [Param; 9] = [
+    Param::Optional(&Param::Choice { key: "--format", values: &["json", "csv", "xml", "rss", "text"] }),
+    Param::Optional(&Param::Number { key: "--every", min: 0.0, max: f64::MAX, unit: Unit::Seconds }),
+    Param::Optional(&Param::Words { key: "--header", most: 1 }),
+    // May hold a token: kept out of the log with every word after the name (`shown_args`), and
+    // never shown to a page or an assistant.
+    Param::Optional(&Param::Words { key: "--secret-header", most: 1 }),
+    Param::Optional(&Param::Words { key: "--map", most: 1 }),
+    Param::Optional(&Param::Words { key: "--on", most: 1 }),
+    Param::Optional(&Param::Words { key: "--into", most: 1 }),
+    Param::Optional(&Param::Words { key: "--subscribe", most: 1 }),
+    Param::Optional(&Param::Flag { word: "--paused" }),
+];
+/// `source add` (or `source add --json {…}`, the same settings as one object) and `source test`
+/// with an address.
+const SOURCE_NEW: &[Param] = &[
+    SOURCE,
+    SOURCE_KIND,
+    ADDRESS,
+    SOURCE_OPTIONS[0],
+    SOURCE_OPTIONS[1],
+    SOURCE_OPTIONS[2],
+    SOURCE_OPTIONS[3],
+    SOURCE_OPTIONS[4],
+    SOURCE_OPTIONS[5],
+    SOURCE_OPTIONS[6],
+    SOURCE_OPTIONS[7],
+    SOURCE_OPTIONS[8],
+];
+const SOURCE_CHANGE: &[Param] = &[
+    SOURCE,
+    SOURCE_OPTIONS[0],
+    SOURCE_OPTIONS[1],
+    SOURCE_OPTIONS[2],
+    SOURCE_OPTIONS[3],
+    SOURCE_OPTIONS[4],
+    SOURCE_OPTIONS[5],
+    SOURCE_OPTIONS[6],
+    SOURCE_OPTIONS[7],
+    SOURCE_OPTIONS[8],
+];
+/// `deck set`: the key, its words, and its options, each before its value.
+const DECK_SET: &[Param] = &[
+    DECK_PAGE,
+    DECK_KEY,
+    Param::Words { key: "label", most: usize::MAX },
+    Param::Optional(&Param::Words { key: "--color", most: 1 }),
+    // `prop NAME` or `item N`: what lights the key.
+    Param::Optional(&Param::Words { key: "--on", most: 2 }),
+    Param::Optional(&Param::Words { key: "--do", most: usize::MAX }),
+    Param::Optional(&Param::Words { key: "--then", most: usize::MAX }),
+    Param::Optional(&Param::Words { key: "--when-on", most: usize::MAX }),
+];
 
 /// `slide style`'s keys (`slide_cli::STYLE_KEYS`).
 const STYLE_KEYS: &[Key] = &[
@@ -515,6 +610,8 @@ const SETTINGS_KEYS: &[Key] = &[
     Key { key: "start_with", value: ANY_WORD },
     Key { key: "view", value: Param::Choice { key: "view", values: &["grid", "words", "table"] } },
     Key { key: "columns", value: Param::Number { key: "columns", min: 1.0, max: 12.0, unit: Unit::Count } },
+    // The name a screens-only copy shows on its waiting screen.
+    Key { key: "room_name", value: ANY_WORD },
 ];
 
 const BIBLE_OPTIONS_KEYS: &[Key] = &[
@@ -540,6 +637,23 @@ const MEDIA_SET_KEYS: &[Key] = &[
 const MESSAGE_KEYS: &[Key] = &[
     Key { key: "text", value: ANY_WORD },
     Key { key: "leaves", value: ANY_WORD },
+    Key { key: "name", value: ANY_WORD },
+];
+
+/// A live value's settings (`live_values::options`); `name=` with `value edit` only.
+const VALUE_KEYS: &[Key] = &[
+    Key { key: "kind", value: Param::Choice { key: "kind", values: &["text", "number", "picture", "record", "list"] } },
+    Key { key: "decimals", value: Param::Number { key: "decimals", min: 0.0, max: f64::MAX, unit: Unit::Count } },
+    Key { key: "grouping", value: ON_OFF_VALUE },
+    Key { key: "prefix", value: ANY_WORD },
+    Key { key: "suffix", value: ANY_WORD },
+    // Seconds, or `off`.
+    Key { key: "stale", value: ANY_WORD },
+    // `keep`, `hide` or `text:…`.
+    Key { key: "when_stale", value: ANY_WORD },
+    Key { key: "pictures", value: ANY_WORD },
+    // Seconds, or `off`.
+    Key { key: "every", value: ANY_WORD },
     Key { key: "name", value: ANY_WORD },
 ];
 
@@ -823,6 +937,137 @@ pub const CATALOG: &[Spec] = &[
         .undo(Undoable)
         .says("Delete a timer.")
         .ex(&["timer delete Countdown"]),
+    // Live values. Room phones may set none of them (`room_refuses`): the room's code is on its
+    // screen for anyone to scan. What a value holds reaches the boxes linked to it through the
+    // event loop's live value tick, not by drawing the window again (`redraws_after`).
+    row("values", Values, &["values"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("Every live value and what it holds.")
+        .ex(&["values"]),
+    row("value.list", Values, &["value", "list"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("The same.")
+        .ex(&["value list"]),
+    // Made, changed and removed by no page today (`AtComputer::LiveValues`).
+    row("value.add", Values, &["value", "add"], Prepare, Admin)
+        .params(&[VALUE, Param::Settings { keys: VALUE_KEYS }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A new live value: text, a number, a picture, a record or a list.")
+        .ex(&["value add Offering kind=number prefix=$", "value add needs kind=list"]),
+    row("value.edit", Values, &["value", "edit"], Edit, Admin)
+        .params(&[VALUE, Param::Settings { keys: VALUE_KEYS }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A live value's settings, or its name.")
+        .ex(&["value edit Offering decimals=2", "value edit Offering name=Giving"]),
+    row("value.set", Values, &["value", "set"], Live, Everyone)
+        .params(&[VALUE_PATH, TEXT])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("What a live value, or a part of one, holds.")
+        .ex(&["value set fundraiser.raised 15200", "value set Offering 20"]),
+    row("value.set-many", Values, &["value", "set-many"], Live, Everyone)
+        .params(&[Param::Words { key: "json", most: 1 }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Several live values at once, from one JSON object: all of them or none.")
+        .ex(&[r#"value set-many '{"fundraiser.raised":15200,"needs.current":2}'"#]),
+    row("value.clear", Values, &["value", "clear"], Live, Everyone)
+        .params(&[VALUE_PATH])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Empty a live value, or a part of one.")
+        .ex(&["value clear Offering"]),
+    row("value.next", Values, &["value", "next"], Live, Everyone)
+        .params(&[VALUE])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Show a list's next item.")
+        .ex(&["value next needs"]),
+    row("value.prev", Values, &["value", "prev"], Live, Everyone)
+        .params(&[VALUE])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Show a list's item before.")
+        .ex(&["value prev needs"]),
+    row("value.current", Values, &["value", "current"], Live, Everyone)
+        .params(&[VALUE, Param::Number { key: "item", min: 1.0, max: f64::MAX, unit: Unit::Place }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Show a list's item by its number.")
+        .ex(&["value current needs 3"]),
+    row("value.remove", Values, &["value", "remove"], Remove, Admin)
+        .params(&[VALUE])
+        .undo(Undoable)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Remove a live value.")
+        .ex(&["value remove Offering"]),
+    // Sources. Listing how each is doing is open; no page may do the rest (`AtComputer::Sources`),
+    // as a source reads any address or file it is given, and what reaches out is the computer's
+    // alone. A page or an assistant is never told where one reads from.
+    row("sources", Values, &["sources"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("Each source of live values and how it is doing.")
+        .ex(&["sources"]),
+    row("source.list", Values, &["source", "list"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("The same.")
+        .ex(&["source list"]),
+    // A new outside connection, an address or a file, and headers that may hold a token: the
+    // computer's alone. `shown_args` keeps only its verb and name in the log.
+    row("source.add", Values, &["source", "add"], Prepare, Computer)
+        .params(SOURCE_NEW)
+        .touches(&[])
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("A new source: an address or file read for live values.")
+        .ex(&[
+            "source add feed fetch https://example.org/total.json --every 30 --map total=fundraiser.raised",
+            r#"source add --json '{"name":"feed","kind":"fetch","address":"https://example.org/total.json"}'"#,
+        ]),
+    row("source.edit", Values, &["source", "edit"], Edit, Computer)
+        .params(SOURCE_CHANGE)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A source's settings.")
+        .ex(&["source edit feed --every 60"]),
+    row("source.remove", Values, &["source", "remove"], Remove, Admin)
+        .params(&[SOURCE])
+        .undo(Irreversible)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Remove a source; its values keep what they last showed.")
+        .ex(&["source remove feed"]),
+    row("source.pause", Values, &["source", "pause"], Configure, Admin)
+        .params(&[SOURCE])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Pause a source; its values keep what they last showed.")
+        .ex(&["source pause feed"]),
+    row("source.resume", Values, &["source", "resume"], Configure, Admin)
+        .params(&[SOURCE])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Run a paused source again.")
+        .ex(&["source resume feed"]),
+    // Changes nothing, but hands back what the source's address or file gives: no page may; an
+    // agent given Full control may test a source by name, never an address
+    // (`mcp::grant::never_kind`).
+    row("source.test", Values, &["source", "test"], Read, Admin)
+        .params(&[SOURCE])
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("What a source gives now; nothing changes.")
+        .ex(&["source test feed"]),
+    // Reads any address or file it is given.
+    row("source.test-address", Values, &["source", "test"], Read, Computer)
+        .params(SOURCE_NEW)
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("What an address would give as a source; nothing changes.")
+        .ex(&["source test feed fetch https://example.org/total.json"]),
     row("message.new", Messages, &["message", "new"], Prepare, NotButtons)
         .params(&[MESSAGE, Param::Optional(&TEXT)])
         .says("A new message.")
@@ -1109,6 +1354,251 @@ pub const CATALOG: &[Spec] = &[
         .undo(Irreversible)
         .says("Forget the TimelyChurch connection on this computer.")
         .ex(&["timelychurch disconnect --yes"]),
+    // The sound desk. Pages are open to how it stands and a channel's mute (a page or a paired
+    // device mutes channels only, never Main LR, an output, a group or a DCA); the rest is set at
+    // the computer. Room phones get none of it (`room_refuses`). The desk isn't in the window, so
+    // nothing of it draws the window again (`redraws_after`); Settings › Integrations draws its
+    // card when what it shows changes.
+    row("mixer", Settings, &["mixer"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("The sound desk: who holds its control connection, and each channel's mute and level.")
+        .ex(&["mixer", "mixer status"]),
+    // A new outside connection, kept for each start.
+    row("mixer.connect", Settings, &["mixer", "connect"], Configure, Computer)
+        .params(&[Param::Optional(&ADDRESS)])
+        .touches(&[])
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Hold the desk's control connection, now and at each start.")
+        .ex(&["mixer connect 192.168.1.20", "mixer connect"]),
+    row("mixer.disconnect", Settings, &["mixer", "disconnect"], Configure, Admin)
+        .params(&[YES])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Let the desk's control connection go, and stay off; its address is kept.")
+        .ex(&["mixer disconnect --yes"]),
+    row("mixer.mute", Settings, &["mixer", "mute"], Live, Everyone)
+        .params(&[STRIPS])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Mute one channel or several, together or not at all.")
+        .ex(&["mixer mute 1", "mixer mute ch1 st1"]),
+    row("mixer.unmute", Settings, &["mixer", "unmute"], Live, Everyone)
+        .params(&[STRIPS])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Unmute one channel or several, together or not at all.")
+        .ex(&["mixer unmute 1", "mixer unmute ch1 st1"]),
+    // A page can't know the mute it would turn round.
+    row("mixer.toggle", Settings, &["mixer", "toggle"], Live, Admin)
+        .params(&[STRIP])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Turn a mute that has been read the other way round.")
+        .ex(&["mixer toggle 1"]),
+    row("mixer.level", Settings, &["mixer", "level"], Live, Admin)
+        .params(&[STRIP, Param::Optional(&BUS), Param::Words { key: "level", most: 1 }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A level, in dB or a step up or down, never above the ceiling.")
+        .ex(&["mixer level 1 0", "mixer level 1 out1 -10", "mixer level main up"]),
+    row("mixer.pan", Settings, &["mixer", "pan"], Live, Admin)
+        .params(&[STRIP, BUS, Param::Words { key: "pan", most: 1 }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Where a channel sits between left and right in a mix.")
+        .ex(&["mixer pan 1 main left", "mixer pan 2 out1 -40"]),
+    row("mixer.softkey", Settings, &["mixer", "softkey"], Live, Admin)
+        .params(&[
+            Param::Number { key: "key", min: 1.0, max: f64::MAX, unit: Unit::Place },
+            Param::Optional(&Param::Choice { key: "press", values: &["tap", "press", "release"] }),
+        ])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Press one of the desk's soft keys.")
+        .ex(&["mixer softkey 1", "mixer softkey 2 press"]),
+    // Replaces the desk's gains, mutes, sends, FX and soft keys with the scene's.
+    row("mixer.scene", Settings, &["mixer", "scene"], Live, Admin)
+        .params(&[Param::Number { key: "scene", min: 1.0, max: f64::MAX, unit: Unit::Place }, YES])
+        .undo(Irreversible)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Recall one of the desk's scenes.")
+        .ex(&["mixer scene 3 --yes"]),
+    // What may be sent to the desk at all: each kind is off until turned on at the computer, so
+    // that nothing sent from elsewhere can widen it.
+    row("mixer.allow", Settings, &["mixer", "allow"], Configure, Computer)
+        .params(&[
+            Param::Choice { key: "kind", values: &["mutes", "levels", "pan", "softkeys", "scenes", "masters"] },
+            ON_OFF,
+        ])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Whether a kind of change may be sent to the desk at all.")
+        .ex(&["mixer allow mutes on", "mixer allow scenes off"]),
+    row("mixer.ceiling", Settings, &["mixer", "ceiling"], Read, Admin)
+        .since(UNRELEASED)
+        .says("The highest level ever sent to the desk.")
+        .ex(&["mixer ceiling"]),
+    // The limit on every level sent: raising it is the computer's.
+    row("mixer.ceiling-set", Settings, &["mixer", "ceiling"], Configure, Computer)
+        .params(&[Param::Number { key: "db", min: -89.0, max: 10.0, unit: Unit::Decibels }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Set the highest level ever sent to the desk.")
+        .ex(&["mixer ceiling -6"]),
+    // Whether rules mute and unmute by themselves, with no one pressing anything.
+    row("mixer.automation", Settings, &["mixer", "automation"], Configure, Computer)
+        .params(&[ON_OFF])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Whether rules and macros may mute and unmute by themselves, kept.")
+        .ex(&["mixer automation on"]),
+    row("mixer.follow", Settings, &["mixer", "follow"], Read, Admin)
+        .since(UNRELEASED)
+        .says("The follow rule: which camera opens which mics.")
+        .ex(&["mixer follow"]),
+    row("mixer.follow-set", Settings, &["mixer", "follow"], Configure, Admin)
+        .params(&[CAMERA, Param::Words { key: "channels", most: usize::MAX }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("When the switcher puts a camera on program, unmute these channels and mute those.")
+        .ex(&["mixer follow 1 unmute 1 2 mute 3"]),
+    row("mixer.follow-off", Settings, &["mixer", "follow"], Configure, Admin)
+        .params(&[CAMERA, Param::Flag { word: "off" }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Take a camera's row out of the follow rule.")
+        .ex(&["mixer follow 1 off"]),
+    row("mixer.follow-clear", Settings, &["mixer", "follow", "clear"], Configure, Admin)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Take every camera's row out of the follow rule.")
+        .ex(&["mixer follow clear"]),
+    row("mixer.name", Settings, &["mixer", "name"], Configure, Admin)
+        .params(&[STRIP, Param::Optional(&Param::Words { key: "name", most: 1 })])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A strip's name, as buttons and pages show it; none without one.")
+        .ex(&["mixer name 1 Pastor", "mixer name 1"]),
+    // The video switcher: connected, and told what it may be sent, at the computer; pages are
+    // sent what it is doing in their `atem` part (`CLOSED`).
+    row("atem", Settings, &["atem"], Read, Admin)
+        .since(UNRELEASED)
+        .says("The video switcher: program and preview, its keyers, and whether it streams and records.")
+        .ex(&["atem", "atem status"]),
+    // A new outside connection, kept for each start.
+    row("atem.connect", Settings, &["atem", "connect"], Configure, Computer)
+        .params(&[ADDRESS])
+        .touches(&[])
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Connect to the switcher, now and at each start; it is only read until an action is allowed.")
+        .ex(&["atem connect 192.168.1.240"]),
+    // To the address kept.
+    row("atem.switch", Settings, &["atem"], Configure, Admin)
+        .params(&[ON_OFF])
+        .touches(&[])
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Connect to nothing, keeping its address, or connect again.")
+        .ex(&["atem off", "atem on"]),
+    row("atem.disconnect", Settings, &["atem", "disconnect"], Configure, Admin)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Disconnect from the switcher and forget its address.")
+        .ex(&["atem disconnect"]),
+    row("atem.check", Settings, &["atem", "check"], Read, Admin)
+        .since(UNRELEASED)
+        .says("Whether the switcher's video standard and keyer suit SoftPresenter's fill and key.")
+        .ex(&["atem check"]),
+    // Each kind is off until allowed at the computer, so that nothing sent from elsewhere can
+    // widen it.
+    row("atem.allow", Settings, &["atem", "allow"], Configure, Computer)
+        .params(&[ATEM_SWITCHES])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Allow kinds of action to be sent to the switcher.")
+        .ex(&["atem allow cut", "atem allow all"]),
+    row("atem.forbid", Settings, &["atem", "forbid"], Configure, Admin)
+        .params(&[ATEM_SWITCHES])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Stop kinds of action being sent to the switcher.")
+        .ex(&["atem forbid stream record", "atem forbid all"]),
+    row("atem.keyer", Settings, &["atem", "keyer"], Configure, Admin)
+        .params(&[
+            Param::Optional(&Param::Number { key: "keyer", min: 1.0, max: f64::MAX, unit: Unit::Place }),
+            Param::Number { key: "fill", min: 1.0, max: f64::MAX, unit: Unit::Place },
+            Param::Number { key: "key", min: 1.0, max: f64::MAX, unit: Unit::Place },
+            Param::Optional(&Param::Flag { word: "straight" }),
+        ])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Which of the switcher's inputs take SoftPresenter's fill and key.")
+        .ex(&["atem keyer fill 7 key 8", "atem keyer 2 fill 7 key 8 straight"]),
+    // A Stream Deck plugged into this computer. Its keys as they stand and its page are open to
+    // a device paired to run the show; setting a key needs editing allowed; a key's picture is a
+    // file on the computer; which decks are used is chosen at the computer. Room phones get
+    // none of it (`room_refuses`). A deck's own keys draw nothing in the window
+    // (`redraws_after`).
+    row("deck", Settings, &["deck"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("The Stream Decks plugged in, and every page's keys with what each does.")
+        .ex(&["deck", "deck list"]),
+    row("deck.page", Settings, &["deck", "page"], Live, Everyone)
+        .params(&[Param::Words { key: "page", most: 1 }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Turn the decks' page: the next, the one before, or one by number or name.")
+        .ex(&["deck page next", "deck page 2"]),
+    row("deck.set", Settings, &["deck", "set"], Edit, NotButtons)
+        .params(DECK_SET)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A key's words, its colour, what lights it and what a press does.")
+        .ex(&[
+            "deck set 1 9 Lower --color #112233 --do prop show Logo --when-on prop hide Logo",
+            "deck set 2 1 Next --do next",
+        ]),
+    row("deck.set-picture", Settings, &["deck", "set"], Edit, Computer)
+        .params(&[
+            DECK_PAGE,
+            DECK_KEY,
+            Param::Words { key: "label", most: usize::MAX },
+            Param::Flag { word: "--picture" },
+            Param::File { key: "picture", exists: true },
+        ])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("A key with a picture file.")
+        .ex(&["deck set 1 9 Logo --picture logo.png"]),
+    row("deck.clear", Settings, &["deck", "clear"], Remove, NotButtons)
+        .params(&[DECK_PAGE, DECK_KEY])
+        .undo(Irreversible)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Empty a key.")
+        .ex(&["deck clear 1 9"]),
+    row("deck.clear-all", Settings, &["deck", "clear"], Remove, NotButtons)
+        .undo(Irreversible)
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Build the pages from the show again, in place of the keys set.")
+        .ex(&["deck clear"]),
+    row("deck.brightness", Settings, &["deck", "brightness"], Configure, NotButtons)
+        .params(&[Param::Number { key: "brightness", min: 0.0, max: 100.0, unit: Unit::Percent }])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("How bright the keys are.")
+        .ex(&["deck brightness 40"]),
+    // Whether SoftPresenter opens a deck or leaves it to another program.
+    row("deck.switch", Settings, &["deck"], Configure, Admin)
+        .params(&[ON_OFF, Param::Optional(&Param::Name { key: "serial", of: Kind::Deck })])
+        .touches(&[])
+        .since(UNRELEASED)
+        .says("Use a deck, or leave it alone for another program, kept.")
+        .ex(&["deck on", "deck off A1B2C3"]),
     // The Bible.
     row("bible", Bible, &["bible"], Live, Everyone)
         .params(&[REFERENCE, Param::Optional(&Param::Flag { word: "--show" })])
@@ -1727,6 +2217,19 @@ pub const CATALOG: &[Spec] = &[
         .undo(Undoable)
         .says("Take a slide's web page off.")
         .ex(&["slide web \"Amazing Grace\" 2 off"]),
+    // What live values change on an object: its `{value.part}` fields, its picture, how much of a
+    // shape is drawn (a progress bar), whether it shows.
+    row("slide.link", Values, &["slide", "link"], Edit, NotButtons)
+        .params(&[SONG, SLIDES, OBJECT, Param::Words { key: "link", most: usize::MAX }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("What live values change on an object of a slide, or on every slide.")
+        .ex(&[
+            "slide link Fundraiser 1 Total fields",
+            "slide link Fundraiser 1 Bar fill fundraiser.raised / fundraiser.goal",
+            "slide link Fundraiser all Photo picture testimonial.photo",
+            "slide link Fundraiser 1 Bar off",
+        ]),
     // Screens and settings.
     row("displays", Screens, &["displays"], Read, Everyone).says("The displays connected now.").ex(&["displays"]),
     row("decklink", Screens, &["decklink"], Read, Everyone)
@@ -1888,9 +2391,34 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Optional(&Param::Flag { word: "--editing" })])
         .says("A one-time code, for two minutes, a program types in to run the show.")
         .ex(&["remote pair", "remote pair --editing"]),
+    // At a SoftPresenter Room box: who may drive its screens.
+    row("remote.pair-main", Remote, &["remote", "pair"], Configure, Computer)
+        .params(&[Param::Flag { word: "--main" }])
+        .since(UNRELEASED)
+        .says("At a SoftPresenter Room box: a one-time code and key check for a main computer to attach with.")
+        .ex(&["remote pair --main"]),
     row("remote.pair-off", Remote, &["remote", "pair", "off"], Configure, Computer)
         .says("Close the pairing open.")
         .ex(&["remote pair off"]),
+    // SoftPresenter Room boxes this computer drives: attached and let go at the computer
+    // (`CLOSED`).
+    row("room", Remote, &["room"], Read, Admin)
+        .since(UNRELEASED)
+        .says("Each room attached: connected or not, and what it last applied.")
+        .ex(&["room", "room list"]),
+    // Who drives a box's screens, with the code and key check it shows. `shown_args` keeps only
+    // the address in the log.
+    row("room.attach", Remote, &["room", "attach"], Configure, Computer)
+        .params(&[ADDRESS, Param::Words { key: "--code", most: 1 }, Param::Words { key: "--check", most: 1 }])
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Attach a SoftPresenter Room box once; it follows this computer's screens whenever both are on.")
+        .ex(&["room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA"]),
+    row("room.detach", Remote, &["room", "detach"], Configure, Admin)
+        .params(&[Param::Name { key: "room", of: Kind::Room }])
+        .since(UNRELEASED)
+        .says("Let a room go; the box forgets this computer if it is connected.")
+        .ex(&["room detach Hall"]),
     // AirPlay.
     row("mirror", Settings, &["mirror"], Read, Admin)
         .says("AirPlay: on or off, the name devices see, who is showing a screen, who waits.")
@@ -1952,6 +2480,11 @@ const TIMELYCHURCH_CHOICE: &str = "closed with the whole of `timelychurch` (CLOS
 const ONE_WORD_SONG_NEW: &str = "control_refusal refuses a `song new` with more than a title, as it could end in a file; \
      --words and --blank name none (and an assistant may send --words)";
 const SP_ITSELF: &str = "answered by `sp` itself, without the app, so the app's lists don't know it";
+const MIXER_ALONE: &str = "only reads, as `mixer status` does, but Buttons' words for `mixer` leave out the command \
+     alone (`mute`, `unmute` and `status` only), so a device paired to run the show is refused `mixer`";
+const SOURCE_TEST_LOGGED: &str = "changes nothing (its help says so), but reads whatever address the source has or is \
+     given, so only_reads logs it; the table has no access for a read that reaches out, which the log must keep once \
+     only_reads is made from `access`";
 
 /// Where a hand-kept list disagrees with the table today: the row, the check, and why. Each is
 /// for Phase B (making the lists from the table) or for the owner to decide; fixing one takes it
@@ -1987,6 +2520,7 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ("bible.rows", "remote_buttons", READ_NOT_BUTTONS),
     ("bible.view", "remote_buttons", READ_NOT_BUTTONS),
     ("library", "remote_buttons", READ_BY_NUMBER),
+    ("mixer", "remote_buttons", MIXER_ALONE),
     ("media-playlist.items", "remote_buttons", READ_NOT_BUTTONS),
     ("playlist", "remote_buttons", READ_BY_NUMBER),
     ("slide", "remote_buttons", READ_BY_NUMBER),
@@ -2006,6 +2540,8 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ("canva.pages", "only_reads", READ_LOGGED),
     ("library", "only_reads", READ_LOGGED),
     ("library.tidy", "only_reads", "without --apply it only lists the changes; logged as a change"),
+    ("source.test", "only_reads", SOURCE_TEST_LOGGED),
+    ("source.test-address", "only_reads", SOURCE_TEST_LOGGED),
     ("mcp.status", "only_reads", SP_ITSELF),
     ("slide.style.keys", "only_reads", READ_LOGGED),
     ("song.arrangements", "only_reads", READ_LOGGED),
@@ -2048,6 +2584,7 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ("remote", "redraws_after", READ_REDRAWN),
     ("reports", "redraws_after", READ_REDRAWN),
     ("reports.show", "redraws_after", READ_REDRAWN),
+    ("room", "redraws_after", READ_REDRAWN),
     ("settings", "redraws_after", READ_REDRAWN),
     ("slide", "redraws_after", READ_REDRAWN),
     ("slide.item", "redraws_after", READ_REDRAWN),
@@ -2152,6 +2689,21 @@ mod tests {
         ("timer set NAME countdown …|to …|up … | overrun on|off | name NEW", &["timer.set"]),
         ("timer rename OLD to NEW", &["timer.rename"]),
         ("timer delete NAME", &["timer.delete"]),
+        ("values | value list", &["values", "value.list"]),
+        ("value add NAME", &["value.add"]),
+        ("value edit NAME", &["value.edit"]),
+        ("value set PATH", &["value.set"]),
+        ("value set-many JSON", &["value.set-many"]),
+        ("value clear PATH", &["value.clear"]),
+        ("value next|prev NAME | value current NAME N", &["value.next", "value.prev", "value.current"]),
+        ("value remove NAME", &["value.remove"]),
+        ("sources | source list", &["sources", "source.list"]),
+        ("source add NAME", &["source.add"]),
+        (
+            "source edit NAME [options] | source remove NAME | source pause|resume NAME",
+            &["source.edit", "source.remove", "source.pause", "source.resume"],
+        ),
+        ("source test NAME | source test NAME KIND ADDRESS", &["source.test", "source.test-address"]),
         (
             "message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…",
             &["message.new", "message.set"],
@@ -2225,6 +2777,36 @@ mod tests {
             &["timelychurch.use-newer", "timelychurch.keep-mine"],
         ),
         ("timelychurch disconnect --yes", &["timelychurch.disconnect"]),
+        ("mixer | mixer status", &["mixer"]),
+        ("mixer connect", &["mixer.connect"]),
+        ("mixer disconnect --yes", &["mixer.disconnect"]),
+        ("mixer mute STRIP… | mixer unmute STRIP…", &["mixer.mute", "mixer.unmute"]),
+        ("mixer toggle STRIP", &["mixer.toggle"]),
+        ("mixer level STRIP", &["mixer.level"]),
+        ("mixer pan STRIP", &["mixer.pan"]),
+        ("mixer softkey N", &["mixer.softkey", "mixer.scene"]),
+        ("mixer allow", &["mixer.allow"]),
+        ("mixer ceiling [DB]", &["mixer.ceiling", "mixer.ceiling-set"]),
+        ("mixer automation on|off", &["mixer.automation"]),
+        // Two spaces: the line of `mixer follow` alone, not the two that set its rows.
+        ("mixer follow  ", &["mixer.follow"]),
+        ("mixer follow INPUT unmute", &["mixer.follow-set"]),
+        ("mixer follow INPUT off | mixer follow clear", &["mixer.follow-off", "mixer.follow-clear"]),
+        ("mixer name STRIP [NAME]", &["mixer.name"]),
+        ("atem | atem status", &["atem"]),
+        ("atem connect ADDRESS", &["atem.connect"]),
+        ("atem off | atem on", &["atem.switch"]),
+        ("atem disconnect", &["atem.disconnect"]),
+        ("atem check", &["atem.check"]),
+        ("atem allow SWITCH…|all | atem forbid", &["atem.allow", "atem.forbid"]),
+        ("atem keyer", &["atem.keyer"]),
+        ("deck | deck list", &["deck"]),
+        ("deck page", &["deck.page"]),
+        ("deck set PAGE KEY LABEL… [--color", &["deck.set"]),
+        ("deck set PAGE KEY LABEL… --picture", &["deck.set-picture"]),
+        ("deck clear PAGE KEY | deck clear", &["deck.clear", "deck.clear-all"]),
+        ("deck brightness PERCENT", &["deck.brightness"]),
+        ("deck on [SERIAL] | deck off [SERIAL]", &["deck.switch"]),
         ("bible REFERENCE [--show]", &["bible"]),
         ("bible REFERENCE --add [to PLAYLIST]", &["bible.add"]),
         ("bible text REFERENCE", &["bible.text"]),
@@ -2344,6 +2926,7 @@ mod tests {
         ),
         ("slide macro SONG N MACRO|none | slide timer SONG N TIMER|none", &["slide.macro", "slide.timer"]),
         ("slide web SONG N URL|off", &["slide.web", "slide.web-off"]),
+        ("slide link SONG N|all OBJECT", &["slide.link"]),
         ("screens", &["screens"]),
         ("displays", &["displays"]),
         ("decklink", &["decklink"]),
@@ -2379,7 +2962,11 @@ mod tests {
         ("remote forget ID|all", &["remote.forget"]),
         ("remote disconnect N", &["remote.disconnect"]),
         ("remote pair [--editing]", &["remote.pair"]),
+        ("remote pair --main", &["remote.pair-main"]),
         ("remote pair off", &["remote.pair-off"]),
+        ("room [list]", &["room"]),
+        ("room attach ADDRESS:PORT", &["room.attach"]),
+        ("room detach NAME", &["room.detach"]),
         ("mirror [status]", &["mirror"]),
         ("mirror on | mirror off", &["mirror.switch"]),
         ("mirror name NAME", &["mirror.name"]),
@@ -2392,14 +2979,20 @@ mod tests {
         ("mcp disconnect APP", &["mcp.disconnect"]),
     ];
 
-    /// An example's words as the app receives them: split at spaces, a quoted name kept whole,
-    /// and a secret (which `sp` reads from its standard input) sent after them.
+    /// An example's words as the app receives them: split at spaces, a quoted name kept whole
+    /// (in single quotes, as a shell keeps them, with the double quotes of JSON inside), and a
+    /// secret (which `sp` reads from its standard input) sent after them.
     fn received(spec: &Spec, example: &str) -> Vec<String> {
         let mut words = Vec::new();
         let mut word = String::new();
-        let (mut quoted, mut started) = (false, false);
+        let (mut quoted, mut single, mut started) = (false, false, false);
         for c in example.chars() {
             match c {
+                '\'' if !quoted => {
+                    single = !single;
+                    started = true;
+                }
+                c if single => word.push(c),
                 '"' => {
                     quoted = !quoted;
                     started = true;
@@ -2588,9 +3181,9 @@ mod tests {
     #[test]
     fn every_help_line_has_its_rows_and_every_row_its_help_line() {
         let entries = help_entries();
-        // 213 command lines, less the one that gives the general names (`presentation …`), which
-        // names words, not a shape of its own.
-        assert_eq!(entries.len(), 212, "the command lines of control::HELP");
+        // 213 command lines at dev.39 and 46 the studio work added, less the one that gives the
+        // general names (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(entries.len(), 258, "the command lines of control::HELP");
         let mut used = vec![0; DOCUMENTED.len()];
         for (line, _) in &entries {
             let at = documented(line).unwrap_or_else(|| panic!("no rows for the help line “{line}”"));
@@ -2623,7 +3216,7 @@ mod tests {
             assert_eq!(spec.summary.key, id, "{id}'s summary key");
             assert!(!spec.summary.en.is_empty(), "{id} has no summary");
             assert!(!spec.words.is_empty(), "{id} has no words");
-            assert_eq!(spec.since, SINCE, "{id}");
+            assert!(spec.since == SINCE || spec.since == UNRELEASED, "{id}: since {}", spec.since);
         }
     }
 
@@ -2637,6 +3230,25 @@ mod tests {
                 assert!(starts && args.len() >= spec.words.len(), "{}: “{example}”", spec.id);
             }
         }
+    }
+
+    /// A room phone gets none of the sound desk, the Stream Decks or the live values, though
+    /// Control may send some of each: the room's code is on its screen for anyone to scan
+    /// (`room_refuses`). `reach` has no word for a room phone yet, so this says it for the rows,
+    /// for when the policies are made from the table.
+    #[test]
+    fn room_phones_get_no_desk_deck_or_value() {
+        let narrow = CATALOG.iter().filter(|spec| matches!(spec.words[0], "mixer" | "deck" | "value"));
+        let mut checked = 0;
+        for spec in narrow {
+            for example in spec.examples {
+                let args = received(spec, example);
+                let refused = crate::remote::policy::refusal(Role::Room, &args);
+                assert!(refused.is_some(), "{}: “{example}” is open to a room phone", spec.id);
+                checked += 1;
+            }
+        }
+        assert!(checked > 40, "{checked} examples");
     }
 
     #[test]
