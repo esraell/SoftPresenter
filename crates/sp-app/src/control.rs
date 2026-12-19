@@ -1178,8 +1178,10 @@ pub fn only_reads(args: &[String]) -> bool {
         "timelychurch" => alone || (args.len() == 2 && matches!(word(1).as_str(), "services" | "newer")),
         // The desk and the switcher as they stand; `mixer follow` and `mixer link` alone list the
         // rule's rows and the stereo-linked pairs.
-        "mixer" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "follow" | "link")),
+        "mixer" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "follow" | "link" | "ceiling")),
         "atem" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "check")),
+        // The Stream Decks plugged in and their keys, as they stand.
+        "deck" => alone || (args.len() == 2 && word(1) == "list"),
         "catalog" => {
             alone || matches!(word(1).as_str(), "status" | "languages" | "search" | "list" | "newer" | "sizes")
         }
@@ -1216,8 +1218,10 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         "" | "help" | "status" | "job" | "playlists" | "libraries" | "songbooks" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" => false,
         // The sound desk and the video switcher aren't in the window: a key on a Stream Deck
-        // muting a mic costs it no drawing.
-        "mixer" | "atem" => false,
+        // muting a mic costs it no drawing. Nor does a deck's page turned from one of its keys;
+        // Settings › Integrations draws itself again when what it shows of them changes
+        // (`studio_cards`).
+        "mixer" | "atem" | "deck" => false,
         // Live value changes reach the linked boxes through the event loop's live value tick,
         // and so do the values sources set.
         "value" | "values" | "source" | "sources" => false,
@@ -1489,6 +1493,7 @@ const COMMANDS: &[&str] = &[
     "timelychurch",
     "mixer",
     "atem",
+    "deck",
     "themes",
     "screens",
     "timers",
@@ -1733,6 +1738,7 @@ Layers and controls
   mixer softkey N [tap|press|release] | mixer scene N --yes
   mixer allow mutes|levels|pan|softkeys|scenes|masters on|off   what may be sent to the desk
                                at all (each is off until turned on)
+  mixer ceiling [DB]           the highest level ever sent to the desk (0 dB unless set)
   mixer automation on|off      whether rules may mute and unmute by themselves (kept)
   mixer follow                 the follow rule: which camera opens which mics
   mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]    when the switcher's INPUT goes on
@@ -1748,6 +1754,18 @@ Layers and controls
   atem check                   whether its video standard and keyer suit our fill and key
   atem allow SWITCH…|all | atem forbid SWITCH…|all     which kinds of action may be sent
   atem keyer [N] fill INPUT key INPUT [straight]        where our fill and key go
+  deck | deck list             the Stream Decks plugged into this computer (those left alone
+                               too), and every page's keys with what each does
+  deck page next|previous|NUMBER|NAME    turn the decks' page
+  deck set PAGE KEY LABEL… [--color #RRGGBB] [--on prop NAME|item N] [--do COMMAND… [--then COMMAND…]] [--when-on COMMAND…]
+                               a key's words, its colour, what lights it and what a press does
+                               (and does while it is lit); the first key set makes the pages
+                               your own, and a page one past the last is a new page
+  deck set PAGE KEY LABEL… --picture PICTURE    a key with a picture (at the computer only)
+  deck clear PAGE KEY | deck clear    empty a key | the pages built from the show again
+  deck brightness PERCENT      how bright the keys are, 0 to 100
+  deck on [SERIAL] | deck off [SERIAL]    use a deck | leave it alone, for another program such
+                               as Companion (kept; the serial may be left out with one deck)
   bible REFERENCE [--show]     look a passage up (and put its first verse on screen)
   bible REFERENCE --add [to PLAYLIST]
                                look it up and put it in a playlist, with the page's rows
@@ -2318,6 +2336,8 @@ impl crate::App {
                 self.gear.mixer_command(args, outside)
             }
             "atem" => self.gear.atem_command(args),
+            // A Stream Deck plugged into this computer: its decks, pages and keys.
+            "deck" => self.deck_command(None, args),
             "catalog" => self.ctl_catalog(args),
             "songbooks" => self.ctl_songbooks(),
             "songbook" => self.ctl_songbook(args),
@@ -5919,6 +5939,7 @@ mod tests {
             ("update", true),
             ("mixer", false),
             ("atem", false),
+            ("deck", false),
         ];
         for word in super::COMMANDS {
             assert!(each.iter().any(|(listed, _)| listed == word), "\"{word}\" isn't decided here");

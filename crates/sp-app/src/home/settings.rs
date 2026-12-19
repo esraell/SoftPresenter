@@ -255,7 +255,11 @@ fn connected_services(state: &HomeState) -> usize {
         crate::timelychurch::Status::Connected | crate::timelychurch::Status::Refused
     );
     let songbooks = crate::catalog::offered() && crate::songbooks::state_words(&state.songbooks).0;
-    [voxlive, canva, timelychurch, songbooks].into_iter().filter(|on| *on).count()
+    // A studio's gear: the switcher and the mixer while connected, the Stream Decks while one is used.
+    let atem = state.studio.atem.status == crate::studio_cards::AtemStatus::Connected;
+    let mixer = state.studio.mixer.status == crate::mixer::Status::Connected;
+    let decks = state.studio.deck.decks.iter().any(|deck| deck.on);
+    [voxlive, canva, timelychurch, songbooks, atem, mixer, decks].into_iter().filter(|on| *on).count()
 }
 
 /// The list's width, as the design's left column.
@@ -542,6 +546,7 @@ fn pane_contents(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, pane: Pa
                 songbooks,
                 &mut state.timelychurch,
                 ndi,
+                &mut state.studio,
                 &mut state.report_request,
             ) {
                 state.open_settings_at(Pane::Screens);

@@ -344,6 +344,11 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   a socket holds only a few commands waiting. Everything else of `mixer` (connecting, what may
   be sent, the follow rule, levels, scenes, soft keys, `toggle`) and all of `atem` are done at
   the computer, for every role.
+- **A Stream Deck's page:** `deck page next|previous|NUMBER|NAME` turns the page of the decks
+  plugged into the computer, and `deck` or `deck list` reads them and their keys. Setting a key,
+  emptying one and the brightness (`deck set`, `deck clear`, `deck brightness`) are kept, so
+  they need Control; a key's picture (`--picture`, a file on the computer) and which decks are
+  used or left alone (`deck on`, `deck off`) are done at the computer, for every role.
 - **The window's own show-running switches**, open by name though they are remembered:
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
@@ -483,6 +488,7 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     `current`). What they hold goes on air, and the room's code is on its screen, so they go only
     to a device paired to run the show and to a sign-in with the password. `values`, `sources`
     and `source list` stay open;
+  - **a Stream Deck plugged into the box:** every `deck` command, which the admin sets up;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the

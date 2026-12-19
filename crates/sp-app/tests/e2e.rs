@@ -9396,6 +9396,106 @@ fn a_paired_device_mutes_the_sound_desk_through_the_app() {
     copy.quit().assert_clean(&run);
 }
 
+/// A Stream Deck plugged into the computer (a made-up XL here), through `sp deck` and from
+/// paired programs: `sp deck` lists it; a device paired to run the show reads the keys and turns
+/// the page, and may set nothing; one paired with editing sets a key and the brightness, but
+/// never a key's picture nor which decks are used; `sp deck off` lets the deck go at once, and
+/// it is still left alone when the app starts again, until `sp deck on`.
+#[test]
+fn a_deck_is_run_with_sp_deck_and_one_switched_off_stays_off() {
+    let Some(run) = Run::new("a_deck_is_run_with_sp_deck_and_one_switched_off_stays_off") else { return };
+    let folder = run.file("deck").to_string_lossy().into_owned();
+    let with_a_deck = [("SOFTPRESENTER_PRETEND_STREAMDECK", folder.as_str())];
+    let copy = run.start(&with_a_deck);
+    let listed = copy.ok(&["deck"]);
+    let deck = &listed.data["decks"][0];
+    assert_eq!(deck["serial"], "PRETEND", "{:?}", listed.data);
+    assert_eq!(
+        (&deck["on"], &deck["columns"], &deck["rows"], &deck["page"]),
+        (&serde_json::json!(true), &serde_json::json!(8), &serde_json::json!(4), &serde_json::json!(1))
+    );
+    assert_eq!(listed.data["automatic"], true);
+    assert_eq!(listed.data["off"], serde_json::json!([]));
+    assert_eq!(copy.ok(&["deck", "list"]).data["decks"], listed.data["decks"], "deck list is deck");
+
+    let (page, mut buttons, mut editing) = two_programs_paired(&run, &copy);
+    // Paired to run the show: the keys read, the page turned, and nothing kept.
+    let read = page.command(&mut buttons, 1, &["deck"]);
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(read["data"]["decks"][0]["serial"], "PRETEND", "{read}");
+    let turned = page.command(&mut buttons, 2, &["deck", "page", "1"]);
+    assert_eq!(turned["ok"], true, "{turned}");
+    for (id, words) in [
+        &["deck", "brightness", "40"][..],
+        &["deck", "set", "1", "9", "Hello", "--do", "next"],
+        &["deck", "clear"],
+        &["deck", "off", "PRETEND"],
+        &["deck", "on"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let refused = page.command(&mut buttons, 10 + id as u64, words);
+        assert_eq!(refused["ok"], false, "{words:?} for Buttons: {refused}");
+    }
+    assert_eq!(copy.ok(&["deck"]).data["automatic"], true, "Buttons set no key");
+    // Paired with editing: a key and the brightness; a picture's file and the switch stay closed.
+    let bright = page.command(&mut editing, 1, &["deck", "brightness", "40"]);
+    assert_eq!(bright["ok"], true, "{bright}");
+    let set = page.command(&mut editing, 2, &["deck", "set", "1", "9", "Hello", "--do", "next"]);
+    assert_eq!(set["ok"], true, "{set}");
+    for (id, words) in [
+        &["deck", "set", "1", "10", "Logo", "--picture", "/etc/hosts"][..],
+        &["deck", "off", "PRETEND"],
+        &["deck", "on", "PRETEND"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let refused = page.command(&mut editing, 10 + id as u64, words);
+        assert_eq!(refused["ok"], false, "{words:?} for Control: {refused}");
+    }
+    let listed = copy.ok(&["deck"]);
+    assert_eq!(
+        (&listed.data["automatic"], &listed.data["brightness"]),
+        (&serde_json::json!(false), &serde_json::json!(40))
+    );
+    assert!(listed.text.contains("Hello"), "{}", listed.text);
+    assert_eq!(listed.data["decks"][0]["on"], true, "the pages' refusals left it on");
+    drop((buttons, editing));
+
+    // At the computer: off lets it go at once, and nothing can turn its page.
+    let off = copy.ok(&["deck", "off"]);
+    assert!(off.text.contains("(PRETEND) is off"), "{}", off.text);
+    let listed = copy.ok(&["deck"]);
+    assert_eq!(listed.data["decks"][0]["on"], false, "{:?}", listed.data);
+    assert_eq!(listed.data["decks"][0]["page"], Value::Null, "it isn't open: {:?}", listed.data);
+    assert_eq!(listed.data["off"], serde_json::json!(["PRETEND"]));
+    assert!(listed.text.contains("off, left alone"), "{}", listed.text);
+    assert!(!copy.sp(&["deck", "page", "next"]).ok, "no deck is in use");
+    copy.refused(&["deck", "off", "NOSUCH"], "");
+    copy.quit().assert_clean(&run);
+
+    // Started again: still left alone, with the key and the brightness kept.
+    let copy = run.start(&with_a_deck);
+    let listed = copy.ok(&["deck"]);
+    assert_eq!(listed.data["decks"][0]["on"], false, "{:?}", listed.data);
+    assert_eq!(listed.data["decks"][0]["page"], Value::Null, "{:?}", listed.data);
+    assert_eq!(
+        (&listed.data["off"], &listed.data["brightness"]),
+        (&serde_json::json!(["PRETEND"]), &serde_json::json!(40))
+    );
+    let on = copy.ok(&["deck", "on", "PRETEND"]);
+    assert!(on.text.contains("(PRETEND) is on"), "{}", on.text);
+    let listed = copy.ok(&["deck"]);
+    assert_eq!(
+        (&listed.data["decks"][0]["on"], &listed.data["decks"][0]["page"]),
+        (&serde_json::json!(true), &serde_json::json!(1))
+    );
+    assert_eq!(listed.data["off"], serde_json::json!([]));
+    copy.quit().assert_clean(&run);
+}
+
 /// A phone joins the room only while nothing is on the copy's audience screens, as the copy
 /// itself has them (its layer keys): with a song on screen it is told the screens are in use, and
 /// the code still works; with the slide taken off it is let in as the room phone, which shows a

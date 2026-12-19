@@ -132,6 +132,7 @@ mod stage_editor;
 mod stall;
 mod streamdeck;
 mod studio;
+mod studio_cards;
 mod surface_setup;
 mod sweep;
 mod system_language;
@@ -14849,6 +14850,27 @@ impl App {
                         state.preferences_pane = home::Pane::SongFiles;
                         state.find_songs.added.push(std::path::PathBuf::from("Worship songs"));
                     }
+                    // The switcher's, the mixer's and the Stream Decks' pages as they stand
+                    // (with -end, scrolled to the end), or in a made-up state
+                    // (`studio_cards::staged`) in a test copy, where nothing is connected to.
+                    "atem" | "atem-end" | "mixer" | "mixer-end" | "streamdeck" | "streamdeck-end" => {
+                        state.preferences_pane = home::Pane::Integrations;
+                        state.studio.open = Some(match pane.trim_end_matches("-end") {
+                            "atem" => studio_cards::Page::Atem,
+                            "mixer" => studio_cards::Page::Mixer,
+                            _ => studio_cards::Page::Deck,
+                        });
+                    }
+                    // The list of services at its last cards.
+                    "integrations-end" => state.preferences_pane = home::Pane::Integrations,
+                    name if testing_aids::test_copy()
+                        && studio_cards::staged(name.trim_end_matches("-end")).is_some() =>
+                    {
+                        state.preferences_pane = home::Pane::Integrations;
+                        if let Some(staged) = studio_cards::staged(name.trim_end_matches("-end")) {
+                            state.studio = staged;
+                        }
+                    }
                     // TimelyChurch's page.
                     "timelychurch" | "timelychurch-end" => {
                         state.preferences_pane = home::Pane::Integrations;
@@ -18266,6 +18288,9 @@ impl App {
         let room_at = self.sync_room_screen();
         // A Stream Deck plugged into this computer: the keys whose face changed are sent it.
         let streamdeck_at = self.tick_streamdeck();
+        // What Settings › Integrations asked of the switcher, the mixer and the decks, and what
+        // it shows of them, while it is open.
+        self.tick_studio_cards(el);
         // AirPlay: what Settings asked, what the receiving program said, and a still
         // screen's picture kept from fading.
         let mirror_at = self.tick_mirror();

@@ -266,6 +266,7 @@ fn refusal(args: &[String]) -> String {
         ("mixer" | "atem", _) => at_computer(
             "The sound desk and the video switcher are connected, set up, and sent anything but a channel's mute",
         ),
+        ("deck", _) => at_computer("A Stream Deck's keys and brightness are set, and its decks switched on and off,"),
         ("songbooks" | "songbook", _) => at_computer("Free songbooks are looked at, installed and removed"),
         ("song" | "library" | "playlist" | "bible" | "media" | "media-playlist", "delete" | "remove")
             if !(first == "playlist" && second == "remove") =>
