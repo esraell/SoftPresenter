@@ -387,6 +387,9 @@ impl crate::App {
             ("mixer", self.gear.mixer_part()),
             ("atem", self.gear.atem_part()),
         ];
+        // The flat set for overlays and button labels, from the parts just made.
+        let now = self.now_part(&parts);
+        parts.push(("now", now));
         if slow {
             parts.extend([
                 ("playlists", self.remote_playlists()),
@@ -403,6 +406,119 @@ impl crate::App {
                 (name, value.to_string())
             })
             .collect()
+    }
+
+    /// The `now` part: what is on screen and around it, flat, every key always there (`null` when
+    /// it has nothing), values plain words and numbers, for overlays and button labels that
+    /// read one field each. Made from the other parts as they are published (`parts`), plus the
+    /// few things no part says (the slide's group, label and text boxes; what Next shows), so it
+    /// never says other than they do. Like them it never ticks: a time running is when it
+    /// started (`…_started_at`, milliseconds since 1970), and what it had counted before.
+    ///
+    /// Keys: `song`, `song_id`, `item` (its number in the playlist in front), `item_uid`,
+    /// `slide`, `slides`, `group`, `label`, `words` (as the screens show them), `lines` (each text
+    /// box's words, its lines kept), `words_hidden`; `next_kind` (`slide`, `item`,
+    /// `playlist_end`, `continuous_off`), `next_song`, `next_slide`, `next_group`, `next_words`;
+    /// `media`, `media_started_at`, `media_duration_ms`; `audio`, `audio_started_at`; `message`,
+    /// `props`, `stage_message`; `audience_on`, `stage_on`; `timers` (by id: `name`,
+    /// `started_at`, `counted_ms`, `total_ms`) and `values` (by name: the words the screens show).
+    fn now_part(&self, parts: &[(&'static str, Value)]) -> Value {
+        let part = |name: &str| parts.iter().find(|(have, _)| *have == name).map_or(&Value::Null, |(_, value)| value);
+        let (live, media, audio, timers, values, playlist) =
+            (part("live"), part("media"), part("audio"), part("timers"), part("values"), part("playlist"));
+        let on = &live["live"];
+        let item = on["item"].as_u64();
+        let item_uid = item.and_then(|item| {
+            let items = playlist["items"].as_array()?;
+            let at = usize::try_from(item).ok()?.checked_sub(1)?;
+            (playlist["live_item"].as_u64() == Some(item)).then(|| items.get(at).map(|entry| entry["uid"].clone()))?
+        });
+        // The slide's own group, label and text boxes.
+        let slide = self.show.live().zip(self.show.live_slide()).and_then(|(at, (song, _))| song.slide(at.slide));
+        let group = slide.map(|(group, _)| group.name.trim()).filter(|name| !name.is_empty());
+        let label = slide.and_then(|(_, slide)| slide.label.as_deref());
+        let lines: Option<Vec<String>> =
+            slide.map(|(_, slide)| slide.texts().into_iter().map(|(_, text)| text).collect());
+        let words = if on["shown_words"].is_string() { &on["shown_words"] } else { &on["words"] };
+        // What Next would put on screen, as the line under the preview says it.
+        let (next_kind, next_song, next_slide, next_group, next_words) = match self.next_up() {
+            crate::running::NextUp::Slide { name, number } => {
+                let at = self.show.next_on_screen().filter(|at| at.slide + 1 == number);
+                let song = at.and_then(|at| self.show.presentations().get(at.presentation));
+                let words = at.zip(song).and_then(|(at, song)| song.slide(at.slide)).map(|(_, slide)| {
+                    slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
+                });
+                (json!("slide"), json!(song.map(|song| &song.title)), json!(number), json!(name), json!(words))
+            }
+            crate::running::NextUp::Item { title, slides } => {
+                (json!("item"), json!(title), json!(slides.then_some(1)), Value::Null, Value::Null)
+            }
+            crate::running::NextUp::PlaylistEnd => {
+                (json!("playlist_end"), Value::Null, Value::Null, Value::Null, Value::Null)
+            }
+            crate::running::NextUp::ContinuousOff => {
+                (json!("continuous_off"), Value::Null, Value::Null, Value::Null, Value::Null)
+            }
+            crate::running::NextUp::Nothing => (Value::Null, Value::Null, Value::Null, Value::Null, Value::Null),
+        };
+        let video = &media["video"];
+        let timers: Map<String, Value> = timers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|timer| {
+                let kind = &timer["kind"];
+                let total_ms = match kind["type"].as_str() {
+                    Some("countdown") => kind["seconds"].as_u64().map(|seconds| seconds * 1000),
+                    Some("elapsed") => kind["end"].as_u64().map(|end| end * 1000),
+                    _ => None,
+                };
+                let entry = json!({
+                    "name": timer["name"],
+                    "started_at": timer["started_at"],
+                    "counted_ms": timer["counted_ms"],
+                    "total_ms": total_ms,
+                });
+                Some((timer["id"].as_str()?.to_owned(), entry))
+            })
+            .collect();
+        let values: Map<String, Value> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["shown"].clone())))
+            .collect();
+        let stage = &live["stage_message"];
+        json!({
+            "song": on["song"],
+            "song_id": on["id"],
+            "item": item,
+            "item_uid": item_uid,
+            "slide": on["slide"],
+            "slides": on["slides"],
+            "group": group,
+            "label": label,
+            "words": words,
+            "lines": lines,
+            "words_hidden": self.show.words_hidden(),
+            "next_kind": next_kind,
+            "next_song": next_song,
+            "next_slide": next_slide,
+            "next_group": next_group,
+            "next_words": next_words,
+            "media": live["media"],
+            "media_started_at": video["started_at"],
+            "media_duration_ms": video["duration_ms"],
+            "audio": audio["track"],
+            "audio_started_at": audio["started_at"],
+            "message": live["message"],
+            "props": live["props"],
+            "stage_message": if stage["on"] == true { stage["text"].clone() } else { Value::Null },
+            "audience_on": live["audience_on"],
+            "stage_on": live["stage_on"],
+            "timers": timers,
+            "values": values,
+        })
     }
 
     fn remote_values(&self) -> Value {
