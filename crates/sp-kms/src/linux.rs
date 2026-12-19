@@ -753,6 +753,9 @@ pub struct Reached {
 /// fills the other.
 struct Flips {
     crtc: u32,
+    /// The CRTC's place in the card's list, by which the kernel is asked when its last
+    /// refresh was.
+    pipe: u32,
     size: (u32, u32),
     /// How long one refresh of the display lasts.
     period: Duration,
@@ -1906,6 +1909,7 @@ impl Screen {
         let stage = Arc::new(Stage {
             state: Mutex::new(Flips {
                 crtc: crtc.into(),
+                pipe: pipe(crtc),
                 size,
                 period,
                 key,
@@ -1965,6 +1969,24 @@ impl Screen {
             key_ids,
             key_solid: false,
         })
+    }
+
+    /// How long from now until a look asked for now ([`Screen::show`], [`Screen::blend`]) is
+    /// on the display, at the soonest: at the display's next refresh, or the one after while a
+    /// commit is on its way (`plan::lands_in_us`). The last refresh is the one the last commit
+    /// reached the display at, while that is fresh; else the kernel is asked, which answers at
+    /// once. `None` before the first picture, and where the kernel can't say.
+    pub fn lands_in(&self) -> Option<Duration> {
+        let state = self.stage.lock();
+        state.shown?;
+        let in_flight = state.in_flight.is_some() || state.wanted.is_some();
+        let fresh = state.flipped_at.map(|at| at.elapsed()).filter(|since| *since < state.period * 4);
+        let since = match fresh {
+            Some(since) => since.as_micros() as i64,
+            None => now_us() - vblank_us(&self.card.0.node, state.pipe).ok()?,
+        };
+        let lands = plan::lands_in_us(since, state.period.as_micros() as i64, in_flight);
+        Some(Duration::from_micros(lands.unsigned_abs()))
     }
 
     /// How the fill and its key leave together, for a screen opened with its key

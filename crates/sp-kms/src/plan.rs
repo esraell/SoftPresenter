@@ -295,6 +295,17 @@ pub fn pair_wait_us(since_fill_us: i64, phase_us: i64, period_us: i64, blank_us:
     wait.min(period)
 }
 
+/// How long from now, in microseconds, until a look asked for now is on the display: at its
+/// next refresh, or, while a commit is on its way there (`in_flight`), at the one after, since
+/// a commit is not made before the one before it has reached the display.
+/// `since_refresh_us` is how long ago the display's last refresh was. What a fade's step is
+/// worked out for, so that each refresh shows the fade where its clock is then.
+pub fn lands_in_us(since_refresh_us: i64, period_us: i64, in_flight: bool) -> i64 {
+    let period = period_us.max(1);
+    let next = period - since_refresh_us.rem_euclid(period);
+    if in_flight { next + period } else { next }
+}
+
 /// How long a commit is waited for to reach the display before it is given up, for a display
 /// of this refresh: six refreshes, and a tenth of a second at least.
 pub fn flip_wait(period: std::time::Duration) -> std::time::Duration {
@@ -1119,6 +1130,28 @@ impl Lead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A look asked for with nothing on its way is on the display at the next refresh; with a
+    /// commit on its way, a refresh later. Never sooner than now, never more than two away.
+    #[test]
+    fn a_look_lands_at_the_next_refresh_or_the_one_after_a_commit_in_flight() {
+        // 1080p23.976: a refresh every 41 708 µs.
+        let period = 41_708;
+        assert_eq!(lands_in_us(0, period, false), period);
+        assert_eq!(lands_in_us(1_708, period, false), 40_000);
+        assert_eq!(lands_in_us(41_000, period, false), 708);
+        assert_eq!(lands_in_us(1_708, period, true), 40_000 + period);
+        // (A last refresh more than one ago, as a display left alone gives: counted on.)
+        assert_eq!(lands_in_us(period * 3 + 1_708, period, false), 40_000);
+        for since in (0..3 * period).step_by(997) {
+            for in_flight in [false, true] {
+                let lands = lands_in_us(since, period, in_flight);
+                assert!(lands > 0 && lands <= 2 * period, "{since} {in_flight}: {lands}");
+            }
+        }
+        // (A display that gives no period is not divided by.)
+        assert_eq!(lands_in_us(5, 0, false), 1);
+    }
 
     #[test]
     fn a_flip_is_put_on_this_programs_clock_by_the_flip_heard_soonest() {

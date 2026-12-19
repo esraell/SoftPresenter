@@ -48,6 +48,22 @@ pub fn see_through_transition(kind: TransitionKind, from: &Scene, to: &Scene, am
     scene
 }
 
+/// The step of [`see_through_transition`] as a sum of its two pictures, each with its colours
+/// multiplied by its alpha (as [`Painter::paint_pixels_clear`](crate::Painter) paints one):
+/// `from * weights.from + to * weights.to`, colours and alpha alike. Every kind is such a sum,
+/// and none adds a colour: what a display's two planes show of two such pictures at these
+/// alphas, with nothing painted.
+pub fn see_through_weights(kind: TransitionKind, amount: f32) -> crate::Weights {
+    let a = amount.clamp(0.0, 1.0);
+    let (from, to) = match kind {
+        TransitionKind::Cut => (0.0, 1.0),
+        TransitionKind::FadeBlack | TransitionKind::FadeWhite if a < 0.5 => (1.0 - a * 2.0, 0.0),
+        TransitionKind::FadeBlack | TransitionKind::FadeWhite => (0.0, a * 2.0 - 1.0),
+        _ => (1.0 - a, a),
+    };
+    crate::Weights { from, to, plus: [0.0; 3] }
+}
+
 /// How a picture painted see-through is shown in a window, always solid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Solid {
