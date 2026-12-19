@@ -4300,7 +4300,7 @@ impl App {
             });
             wake
         });
-        let output = OutputHandle::spawn(gpu.device.clone(), gpu.queue.clone(), self.theme.clone(), waker)?;
+        let mut output = OutputHandle::spawn(gpu.device.clone(), gpu.queue.clone(), self.theme.clone(), waker)?;
         start_steps::mark("screens' thread started");
 
         let size = home_window.inner_size();
@@ -4356,6 +4356,8 @@ impl App {
         start_steps::mark("thumbnails' painter ready");
         let (preview, _) = thumbs.preview(&gpu, &mut egui_renderer, &Layers::default(), &self.theme, None);
         start_steps::mark("first preview painted");
+        // On OpenGL the screens' thread waits for this before it draws (`OutputHandle::spawn`).
+        output.window_painters_made();
         // The live preview: two small textures the output thread draws the audience picture
         // into, turn about, for the Program preview to show what the screens show, and two more
         // for the picture of a stage screen it looks at (see `output::LivePreview`).

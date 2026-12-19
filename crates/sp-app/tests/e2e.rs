@@ -1727,6 +1727,17 @@ fn long_context_waits(log: &str) -> Vec<&str> {
     log.lines().filter(|line| line.contains("for the OpenGL context (asked for in")).collect()
 }
 
+/// How long the log says one thread waited for the other's painters, from the hand-off's line
+/// saying they were made (`output::wait_for_painters`); a failed test where there is none.
+#[cfg(windows)]
+fn painters_waited_for(run: &Run, log: &str, made: &str) -> f64 {
+    let line = log.lines().find(|line| line.contains(made));
+    line.and_then(|line| line.split(" waited ").nth(1))
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or_else(|| panic!("the log says {made:?}{}", run.context()))
+}
+
 /// A PC whose graphics draw through OpenGL, with a driver slow to compile a shader (an Intel HD
 /// Graphics 5500 on Windows 10, 18 December 2026): the screens' painter and the window's were
 /// made at the same moment, on two threads, through the one OpenGL context the graphics library
@@ -1748,14 +1759,35 @@ fn a_slow_opengl_driver_holds_up_the_start_without_ending_it() {
     let held = context_holds(&quitted.stderr, "7000");
     let screens = held.iter().filter(|line| line.contains("thread \"output\"")).count();
     assert_eq!((held.len(), screens), (1, 1), "the context was held once, by the screens: {held:#?}{}", run.context());
-    // The window's thread waited for the screens' painter, not for the context.
-    let handed = quitted.log.lines().find(|line| line.contains("the screens' painter was made first, alone"));
-    let waited: f64 = handed
-        .and_then(|line| line.rsplit("waited ").next())
-        .and_then(|rest| rest.split(' ').next())
-        .and_then(|seconds| seconds.parse().ok())
-        .unwrap_or_else(|| panic!("the log says the window's thread waited for the screens' painter{}", run.context()));
-    assert!(waited >= 7.0, "the window's thread waited out the screens' painter's 7 s hold: {handed:?}");
+    // The window's thread waited for the screens' painter, made, not for the context.
+    let waited = painters_waited_for(&run, &quitted.log, "the screens' painter was made first, alone");
+    assert!(waited >= 7.0, "the window's thread waited out the screens' painter's 7 s hold: {waited} s");
+    painters_waited_for(&run, &quitted.log, "the window's painters were made; the screens waited");
+    let waits = long_context_waits(&quitted.log);
+    assert!(waits.is_empty(), "no thread waited more than a second for the context: {waits:#?}");
+    quitted.assert_clean(&run);
+}
+
+/// The other way round: the window's thread makes its painters while the screens' thread waits,
+/// before it draws anything, though its passes come meanwhile (a screen's window said to be
+/// uncovered every half second, testing aid: SOFTPRESENTER_UNCOVER_EVERY; each pass asks the
+/// device to look at what is done, which takes the context). The first compute pipeline the
+/// window's thread makes takes 7 s, the context held: the screens' thread must wait for the
+/// window's painters, not for the context, which would end it after 6 s.
+#[cfg(windows)]
+#[test]
+fn a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen() {
+    let name = "a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen";
+    let Some(run) = Run::new(name) else { return };
+    let switches = [("SOFTPRESENTER_SLOW_GL_PIPELINES", "7000:1@main"), ("SOFTPRESENTER_UNCOVER_EVERY", "500")];
+    let Some(copy) = copy_through_opengl(&run, name, &switches) else { return };
+    let quitted = copy.quit();
+    let held = context_holds(&quitted.stderr, "7000");
+    let window = held.iter().filter(|line| line.contains("thread \"main\"")).count();
+    assert_eq!((held.len(), window), (1, 1), "the context was held once, by the window: {held:#?}{}", run.context());
+    painters_waited_for(&run, &quitted.log, "the screens' painter was made first, alone");
+    let waited = painters_waited_for(&run, &quitted.log, "the window's painters were made; the screens waited");
+    assert!(waited >= 7.0, "the screens' thread waited out the window's 7 s hold: {waited} s");
     let waits = long_context_waits(&quitted.log);
     assert!(waits.is_empty(), "no thread waited more than a second for the context: {waits:#?}");
     quitted.assert_clean(&run);
@@ -1776,7 +1808,8 @@ fn opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long() 
     let quitted = copy.quit();
     let held = context_holds(&quitted.stderr, "1500");
     assert_eq!(held.len(), 6, "the context was held six times{}", run.context());
-    assert!(!quitted.log.contains("the screens' painter was made first"), "the painters were made at once");
+    assert!(!quitted.log.contains("painter was made first"), "the painters were made at once");
+    assert!(!quitted.log.contains("painters were made; the screens waited"), "the painters were made at once");
     let waits = long_context_waits(&quitted.log);
     assert!(!waits.is_empty(), "a wait of more than a second is in the log{}", run.context());
     for wait in &waits {
