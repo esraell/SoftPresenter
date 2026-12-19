@@ -2399,6 +2399,13 @@ struct Behind {
 #[derive(Clone, Copy)]
 struct FadeDrawn {
     since: Instant,
+    /// When the drawing the fade began in was taken up (the operator's key, as the screens'
+    /// thread heard of it).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    asked: Instant,
+    /// On a display's planes: how long after `asked` the fade's first step was on the display,
+    /// by the display's own stamp of that refresh (`Output::first_step_shown`).
+    first_shown: Option<Duration>,
     steps: u32,
     cached: bool,
     over: bool,
@@ -2420,6 +2427,17 @@ fn fade_plane_words(began: Option<(u64, u64)>, ended: Option<(u64, u64)>) -> Str
         ),
         _ => String::new(),
     }
+}
+
+/// What a fade's log line says of when its first step was on a display shown through its
+/// planes; nothing where no such display said.
+fn first_step_words(first_shown: Option<Duration>) -> String {
+    first_shown.map_or_else(String::new, |after| {
+        format!(
+            "; its first step was on the display {:.0} ms after the drawing it began in was taken up",
+            after.as_secs_f64() * 1000.0
+        )
+    })
 }
 
 /// How a fade was drawn, for the log line it ends with.
@@ -8243,6 +8261,8 @@ impl Output {
             || self.ndi_fades.iter().any(|fading| fading.fade.over.is_some());
         let mut drawn = self.fade_drawn.filter(|drawn| drawn.since == started).unwrap_or_else(|| FadeDrawn {
             since: started,
+            asked: self.held.began(),
+            first_shown: None,
             steps: 0,
             cached: false,
             over: false,
@@ -8400,6 +8420,15 @@ impl Output {
             self.draw_live_preview(&frame, ask, true);
         }
         self.step_live_preview(Some(amount));
+        // (On a display's planes: when the fade's first step was on the display, for its line
+        // in the log.)
+        #[cfg(target_os = "linux")]
+        if let Some(drawn) = self.fade_drawn.filter(|drawn| drawn.since == started && drawn.first_shown.is_none())
+            && let Some(shown) = self.first_step_shown(&stepped, drawn.steps, started)
+        {
+            self.fade_drawn =
+                Some(FadeDrawn { first_shown: Some(shown.saturating_duration_since(drawn.asked)), ..drawn });
+        }
         // A step failed and no window's was shown, so no display's refresh was waited for: the
         // next step waits a moment itself.
         if (failed || waited) && stepped.is_empty() {
@@ -8424,10 +8453,11 @@ impl Output {
                 let on_planes = fade_plane_words(drawn.planes, self.plane_counts());
                 #[cfg(not(target_os = "linux"))]
                 let on_planes = fade_plane_words(drawn.planes, None);
+                let first = first_step_words(drawn.first_shown);
                 crate::applog::event(
                     "output",
                     &format!(
-                        "A {} fade of {seconds:.1} s drew {} pictures ({:.0} a second), {}{sent}{on_planes}",
+                        "A {} fade of {seconds:.1} s drew {} pictures ({:.0} a second), {}{sent}{on_planes}{first}",
                         look.kind.name(),
                         drawn.steps,
                         drawn.steps as f32 / seconds,

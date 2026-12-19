@@ -832,6 +832,21 @@ impl Output {
         counts
     }
 
+    /// When the first step of the fade that began at `started` was on a display, by the
+    /// display's own stamp of that refresh: asked once the fade's second step has been shown on
+    /// one of the screens on planes among `stepped`. A commit is not made before the one before
+    /// it has reached its display (`sp_kms`), so the last one that reached it by then is the
+    /// first step's. `None` before that, and with no such screen.
+    pub(super) fn first_step_shown(&self, stepped: &[usize], steps: u32, started: Instant) -> Option<Instant> {
+        if steps < 2 {
+            return None;
+        }
+        stepped.iter().find_map(|&index| match &self.targets.get(index)?.onto {
+            Onto::Planes(planes) => planes.screen.flipped().1.filter(|at| *at > started),
+            Onto::Window(..) => None,
+        })
+    }
+
     /// On a display's planes, a fade in which the video goes (it is taken off, it ends, or
     /// another takes its place): the video's last picture stays on its own plane, and each step
     /// mixes the slide that was kept over it with the new picture, whole, into the upper plane's
