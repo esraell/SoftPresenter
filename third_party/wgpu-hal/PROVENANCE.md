@@ -111,9 +111,20 @@ The OpenGL changes, on the conference PC (Intel UHD 770, Windows 11, OpenGL aske
 `a_slow_opengl_driver_holds_up_the_start_without_ending_it` passed, and the same start with
 them made at once (`SOFTPRESENTER_PAINTERS_TOGETHER`) panicked after its 6 s wait and ended.
 `opengl_painters_made_at_once_wait_for_each_other_and_the_log_says_how_long` passed, its log
-with one line for each wait over a second (`The thread main waited 1.5 s for the OpenGL context
-(asked for in device at line 698)`). A start with no testing aid waited 0.3 s for the screens'
-painter. Not run on an Intel HD Graphics 5500 itself.
+with an event for each wait over a second (`The thread main waited 1.50 s for the OpenGL
+context, asked for in device at line 726`) and a problem with its range (`… waited over 1 s …`).
+
+With the hand-off one way only (the window waited for the screens' painter, and the screens then
+drew at once) and the window's first pipeline held 7 s while a screen's window was said to be
+uncovered every 500 ms, the screens' thread panicked after 6 s (`device.rs:1818`, the poll of
+each pass) and started over. With it both ways,
+`a_slow_opengl_driver_making_the_windows_painters_holds_up_no_screen` passed, and the three
+tests passed twice in a row. With every pipeline of the painters held 1.5 s and the screens'
+passes coming every 500 ms, each thread waited about 30 s for the other's painters and no
+thread waited for the context. With the screens' first pipeline held 63 s, the window said at
+each 5 s that it was waiting, went ahead at 60 s with the problem saying so, waited 3.0 s for
+the context, and the start finished. A start with no testing aid waited 0.3 s each way. Not run
+on an Intel HD Graphics 5500 itself.
 
 ## Updating
 
