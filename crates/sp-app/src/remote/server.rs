@@ -40,6 +40,7 @@ use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{HeaderValue, Method, Response, StatusCode, header, request::Parts};
 use axum::response::IntoResponse;
 use axum::routing::any;
+use hyper::body::Body as _;
 use sp_model::Uuid;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use tokio_rustls::rustls;
@@ -1342,6 +1343,15 @@ fn plain(status: StatusCode, host: &str, words: &str) -> Response<Body> {
     finish(response, host)
 }
 
+fn allow(mut response: Response<Body>, methods: &'static str) -> Response<Body> {
+    response.headers_mut().insert(header::ALLOW, HeaderValue::from_static(methods));
+    response
+}
+
+fn not_allowed(host: &str, methods: &'static str, words: &str) -> Response<Body> {
+    allow(plain(StatusCode::METHOD_NOT_ALLOWED, host, words), methods)
+}
+
 fn json(status: StatusCode, host: &str, value: serde_json::Value) -> Response<Body> {
     let response = Response::builder()
         .status(status)
@@ -1362,14 +1372,12 @@ fn see_other(host: &str, to: &'static str) -> Response<Body> {
 
 /// Only GET (and HEAD) for a page or picture.
 fn only_get(parts: &Parts, host: &str) -> Option<Response<Body>> {
-    (parts.method != Method::GET && parts.method != Method::HEAD)
-        .then(|| plain(StatusCode::METHOD_NOT_ALLOWED, host, "Not here."))
+    (parts.method != Method::GET && parts.method != Method::HEAD).then(|| not_allowed(host, "GET, HEAD", "Not here."))
 }
 
-/// A built-in file: the page and its script and fonts for a signed-in device only (a signed-out
-/// browser asking for the page goes to the sign-in, for a file it is refused), the sign-in page
-/// and the style sheet for anyone. A file is sent with a tag, so a browser asks again and is
-/// told it has the latest, and with `no-cache`, so a new build is fetched afresh.
+/// A built-in file: the page, its script and the slide fonts for a signed-in device, the
+/// sign-in page, style sheet and interface fonts for anyone. A file is sent with a tag and
+/// `no-cache`, so a browser can check whether it has the latest.
 async fn page_at(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
     let (parts, _) = request.into_parts();
     let gate = match gate(&shared, &parts) {
@@ -1478,7 +1486,7 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
     };
     let host = gate.host.as_str();
     if parts.method != Method::POST {
-        return plain(StatusCode::METHOD_NOT_ALLOWED, host, "Sign in with POST.");
+        return not_allowed(host, "POST", "Sign in with POST.");
     }
     if !origin_allowed(&parts, host) {
         return plain(StatusCode::FORBIDDEN, host, "Not from this page.");
@@ -1488,7 +1496,7 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
     }
     let Some(hash) = shared.store.lock().ok().and_then(|store| store.saved.password.clone()) else {
         return json(
-            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::CONFLICT,
             host,
             serde_json::json!({"ok": false, "text": shared.said(|| t("remote.signin.no_password", "No password is set: set one in Settings › Phone remote."))}),
         );
@@ -1508,17 +1516,23 @@ async fn login(State(shared): State<Arc<Shared>>, request: Request) -> Response<
     if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, Instant::now())) {
         return refuse_wait(wait);
     }
-    let Ok(body) = axum::body::to_bytes(body, MOST_LOGIN_BYTES).await else {
-        return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long.");
+    let bad_request = || plain(StatusCode::BAD_REQUEST, host, "Send {\"password\": \"…\"}.");
+    let body = match read_credentials(body).await {
+        Ok(body) => body,
+        Err(BodyRead::TooLong) => return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long."),
+        Err(BodyRead::Failed) => return bad_request(),
     };
     let Ok(LoginBody { password }) = serde_json::from_slice(&body) else {
-        return plain(StatusCode::BAD_REQUEST, host, "Send {\"password\": \"…\"}.");
+        return bad_request();
     };
     let agent = parts.headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or("");
     let name = auth::device_name(agent);
     // One password checked at a time, off the runtime's own thread.
     let Ok(Ok(permit)) = tokio::time::timeout(Duration::from_secs(5), shared.hashing.acquire()).await else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, host, "Busy; try again in a moment.");
+        return with_retry_after(
+            plain(StatusCode::SERVICE_UNAVAILABLE, host, "Busy; try again in a moment."),
+            Duration::from_secs(2),
+        );
     };
     // Looked at again now it is this one's turn: several sent at once from one address all
     // passed the first look before any was counted.
@@ -1603,13 +1617,37 @@ fn is_json(parts: &Parts) -> bool {
         .is_some_and(|kind| kind.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
 }
 
+enum BodyRead {
+    TooLong,
+    Failed,
+}
+
+/// Reads a bounded sign-in or pairing body while distinguishing a failed read from the limit.
+async fn read_credentials(mut body: Body) -> Result<Vec<u8>, BodyRead> {
+    let mut data = Vec::new();
+    while let Some(frame) = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await {
+        if let Ok(chunk) = frame.map_err(|_| BodyRead::Failed)?.into_data() {
+            if chunk.len() > MOST_LOGIN_BYTES - data.len() {
+                return Err(BodyRead::TooLong);
+            }
+            data.extend_from_slice(&chunk);
+        }
+    }
+    Ok(data)
+}
+
 /// The answer to an address that must wait, after too many wrong passwords or codes: how long,
 /// in the words `said` makes of the seconds, and in `Retry-After`.
 fn wait_answer(host: &str, wait: Duration, said: impl FnOnce(u64) -> String) -> Response<Body> {
     let seconds = wait.as_secs().max(1);
     let text = said(seconds);
-    let mut answer =
+    let answer =
         json(StatusCode::TOO_MANY_REQUESTS, host, serde_json::json!({"ok": false, "text": text, "wait": seconds}));
+    with_retry_after(answer, Duration::from_secs(seconds))
+}
+
+fn with_retry_after(mut answer: Response<Body>, wait: Duration) -> Response<Body> {
+    let seconds = wait.as_secs().saturating_add(u64::from(wait.subsec_nanos() != 0)).max(1);
     if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
         answer.headers_mut().insert(header::RETRY_AFTER, value);
     }
@@ -1650,7 +1688,7 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         })
     };
     if parts.method != Method::POST {
-        return plain(StatusCode::METHOD_NOT_ALLOWED, host, "Pair with POST.");
+        return not_allowed(host, "POST", "Pair with POST.");
     }
     // A browser always says which page sends a POST; only this server's own is let by. Whatever
     // is there and isn't that (an `Origin` that can't be read, or `null`) is refused too.
@@ -1664,11 +1702,14 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     if let Some(wait) = shared.guard.lock().ok().and_then(|guard| guard.wait(gate.ip, Instant::now())) {
         return refuse_wait(wait);
     }
-    let Ok(body) = axum::body::to_bytes(body, MOST_LOGIN_BYTES).await else {
-        return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long.");
+    let bad_request = || plain(StatusCode::BAD_REQUEST, host, "Send {\"code\": \"…\", \"name\": \"…\"}.");
+    let body = match read_credentials(body).await {
+        Ok(body) => body,
+        Err(BodyRead::TooLong) => return plain(StatusCode::PAYLOAD_TOO_LARGE, host, "Too long."),
+        Err(BodyRead::Failed) => return bad_request(),
     };
     let Ok(PairBody { code, name }) = serde_json::from_slice(&body) else {
-        return plain(StatusCode::BAD_REQUEST, host, "Send {\"code\": \"…\", \"name\": \"…\"}.");
+        return bad_request();
     };
     // Looked at again now the body is in: several sent at once from one address all passed the
     // first look before any was counted. Nothing waits between here and the code being tried.
@@ -1751,9 +1792,9 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
                     "Devices were forgotten or the password changed while pairing: open Pair a Device again.",
                 )
             });
-            refuse(StatusCode::SERVICE_UNAVAILABLE, text)
+            refuse(StatusCode::CONFLICT, text)
         }
-        Ok(Err(auth::NotPaired::Failed(problem))) => refuse(StatusCode::SERVICE_UNAVAILABLE, &problem),
+        Ok(Err(auth::NotPaired::Failed(problem))) => refuse(StatusCode::CONFLICT, &problem),
         // Whether it was kept can't be told, so the code stays spent: the operator opens another.
         Err(_) => refuse(StatusCode::SERVICE_UNAVAILABLE, shared.said(|| t("remote.busy", "Busy."))),
     }
@@ -2280,7 +2321,7 @@ async fn logout(State(shared): State<Arc<Shared>>, request: Request) -> Response
     };
     let host = gate.host.as_str();
     if parts.method != Method::POST {
-        return plain(StatusCode::METHOD_NOT_ALLOWED, host, "Sign out with POST.");
+        return not_allowed(host, "POST", "Sign out with POST.");
     }
     if !origin_allowed(&parts, host) {
         return plain(StatusCode::FORBIDDEN, host, "Not from this page.");
@@ -2332,7 +2373,10 @@ async fn thumb(State(shared): State<Arc<Shared>>, request: Request) -> Response<
         return picture(&parts, host, &look, jpeg);
     }
     let Ok(Ok(permit)) = tokio::time::timeout(Duration::from_secs(10), shared.drawing.acquire()).await else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, host, "Busy; try again in a moment.");
+        return with_retry_after(
+            plain(StatusCode::SERVICE_UNAVAILABLE, host, "Busy; try again in a moment."),
+            Duration::from_secs(2),
+        );
     };
     let drawn =
         match tokio::time::timeout(Duration::from_secs(10), shared.backend.thumb(slide, version, look.clone())).await {
@@ -2350,13 +2394,21 @@ async fn thumb(State(shared): State<Arc<Shared>>, request: Request) -> Response<
                 return finish(response.unwrap_or_default(), host);
             }
             Ok(Ok(Thumbed::Missing)) => return plain(StatusCode::NOT_FOUND, host, "No such slide."),
-            _ => return plain(StatusCode::SERVICE_UNAVAILABLE, host, "SoftPresenter did not answer in time."),
+            _ => {
+                return with_retry_after(
+                    plain(StatusCode::SERVICE_UNAVAILABLE, host, "SoftPresenter did not answer in time."),
+                    Duration::from_secs(2),
+                );
+            }
         };
     let read = drawn.read;
     let jpeg = tokio::task::spawn_blocking(move || read().and_then(|rgba| jpeg(&rgba, 82))).await.ok().flatten();
     drop(permit);
     let Some(jpeg) = jpeg.map(Bytes::from) else {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, host, "The slide couldn't be drawn.");
+        return with_retry_after(
+            plain(StatusCode::SERVICE_UNAVAILABLE, host, "The slide couldn't be drawn."),
+            Duration::from_secs(1),
+        );
     };
     if let Ok(mut thumbs) = shared.thumbs.lock() {
         thumbs.put(key, look.clone(), jpeg.clone());
@@ -2470,20 +2522,27 @@ async fn socket(State(shared): State<Arc<Shared>>, request: Request) -> Response
         return plain(StatusCode::FORBIDDEN, &host, "Not from this page.");
     }
     if let Some(full) = full(&shared, &device) {
-        return plain(StatusCode::SERVICE_UNAVAILABLE, &host, full);
+        return with_retry_after(plain(StatusCode::SERVICE_UNAVAILABLE, &host, full), Duration::from_secs(5));
     }
-    let may_connect = shared.connects.lock().is_ok_and(|mut connects| {
+    let wait = shared.connects.lock().map_or(Some(Duration::from_secs(1)), |mut connects| {
         if connects.len() > 4 * auth::MOST_DEVICES {
             connects.clear();
         }
-        connects.entry(device.clone()).or_insert_with(|| Bucket::new(CONNECTS_A_MINUTE / 60.0, 10.0)).take()
+        let bucket = connects.entry(device.clone()).or_insert_with(|| Bucket::new(CONNECTS_A_MINUTE / 60.0, 10.0));
+        if bucket.take() { None } else { Some(Duration::from_secs_f64((1.0 - bucket.tokens) / bucket.rate)) }
     });
-    if !may_connect {
-        return plain(StatusCode::TOO_MANY_REQUESTS, &host, "This device has connected too often; wait a minute.");
+    if let Some(wait) = wait {
+        return with_retry_after(
+            plain(StatusCode::TOO_MANY_REQUESTS, &host, "This device has connected too often; wait a minute."),
+            wait,
+        );
     }
     let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(upgrade) => upgrade,
-        Err(rejection) => return finish(rejection.into_response(), &host),
+        Err(rejection) => {
+            let response = finish(rejection.into_response(), &host);
+            return if response.status() == StatusCode::METHOD_NOT_ALLOWED { allow(response, "GET") } else { response };
+        }
     };
     let caller = Caller {
         client: shared.next_page.fetch_add(1, Ordering::AcqRel),
@@ -2727,7 +2786,21 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                 break;
             }
             message = socket.recv() => {
-                let Some(Ok(message)) = message else { break };
+                let message = match message {
+                    Some(Ok(message)) => message,
+                    Some(Err(error)) => {
+                        // A message past `max_message_size`/`max_frame_size` is tungstenite's
+                        // `Error::Capacity`. Axum gives the error only boxed (`axum::Error`), and
+                        // telling the variant by its type would take tungstenite as a dependency
+                        // of its own, so it is told by its words ("Space limit exceeded: Message
+                        // too long: …"). `audit_a5_…` fails if a new tungstenite changes them.
+                        if error.to_string().starts_with("Space limit exceeded:") {
+                            close_with(&mut socket, 1009, "Too long.").await;
+                        }
+                        break;
+                    }
+                    None => break,
+                };
                 heard = Instant::now();
                 match message {
                     Message::Text(text) => {

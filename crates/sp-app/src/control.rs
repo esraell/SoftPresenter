@@ -60,6 +60,15 @@ pub(crate) fn on_screen_line(live_words: String, words_hidden: bool) -> String {
 /// The most a request may be; a longer one is refused.
 const MAX_REQUEST: u64 = 64 * 1024;
 
+/// The most connections read and answered at once, each on a thread of its own; one more is
+/// refused at once with [`NO_ANSWER`], as a busy app's reply is. (A wait for a change, a track
+/// or a camera moves to a thread of its own and stops counting here: those have their own
+/// limits.)
+const MOST_CONNECTIONS: usize = 16;
+
+/// The reply when the app doesn't answer in time, or too many connections are open at once.
+const NO_ANSWER: &str = "SoftPresenter did not answer in time.";
+
 /// One request: the words typed after `ctl`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -257,8 +266,10 @@ impl Drop for Listening {
     }
 }
 
-/// Starts listening, on a thread of its own. Each request is handed to `deliver`, which wakes
-/// the app's main thread with it; the reply is written back when the main thread sends it.
+/// Starts listening, on a thread of its own. Each connection is read on a thread of its own (at
+/// most [`MOST_CONNECTIONS`] at once), so one that says nothing holds up no other; its request
+/// is handed to `deliver`, which wakes the app's main thread with it, and the reply is written
+/// back when the main thread sends it. The main thread takes requests up one at a time.
 pub fn listen(deliver: impl Fn(Incoming) + Send + Sync + 'static) -> Result<Listening, String> {
     let path = socket_path().ok_or("Could not find where to keep the control socket.")?;
     listen_at(path, deliver)
@@ -300,10 +311,21 @@ pub(crate) fn listen_at(
     std::thread::Builder::new()
         .name("control".to_owned())
         .spawn(move || {
-            let waiting = WaitingReplies::default();
+            let waiting = Arc::new(WaitingReplies::default());
+            let active = Arc::new(AtomicUsize::new(0));
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                answer(stream, &deliver, &waiting);
+                let Some(leaving) = Leaving::take(&active, MOST_CONNECTIONS) else {
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+                    write_reply_now(&stream, Reply::failed(NO_ANSWER));
+                    continue;
+                };
+                let deliver = deliver.clone();
+                let waiting = waiting.clone();
+                let _ = std::thread::Builder::new().name("control-connection".to_owned()).spawn(move || {
+                    let _leaving = leaving;
+                    answer(stream, &deliver, &waiting);
+                });
             }
         })
         .map_err(|e| format!("Could not start listening for commands: {e}"))?;
@@ -811,7 +833,7 @@ fn ask(
     deliver(Incoming { request, reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None } });
     match rx.recv_timeout(within) {
         Ok(Handed { reply, turn, _unwritten }) => (reply, Some(_unwritten), Some(turn)),
-        Err(_) => (Reply::failed("SoftPresenter did not answer in time."), None, None),
+        Err(_) => (Reply::failed(NO_ANSWER), None, None),
     }
 }
 
@@ -835,6 +857,10 @@ fn write_reply(stream: &UnixStream, reply: Reply) {
     if let Some(slow) = slow {
         std::thread::sleep(*slow);
     }
+    write_reply_now(stream, reply);
+}
+
+fn write_reply_now(stream: &UnixStream, reply: Reply) {
     let mut text = reply_json(reply);
     text.push('\n');
     let mut stream = stream;
@@ -1466,10 +1492,21 @@ fn send_within(
     }
     let mut request = probe;
     request.push('\n');
-    stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
-    crate::cli_timing::mark("request sent");
+    let sent = stream.write_all(request.as_bytes());
+    if sent.is_ok() {
+        crate::cli_timing::mark("request sent");
+    }
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).map_err(|e| e.to_string())?;
+    let read = BufReader::new(stream).read_line(&mut line);
+    // A busy listener can answer and close before the request is written.
+    if let Err(problem) = sent {
+        return if read.is_ok() {
+            serde_json::from_str(line.trim()).map_err(|_| problem.to_string())
+        } else {
+            Err(problem.to_string())
+        };
+    }
+    read.map_err(|e| e.to_string())?;
     crate::cli_timing::mark("reply read");
     serde_json::from_str(line.trim()).map_err(|e| format!("Could not read SoftPresenter's answer: {e}"))
 }
@@ -6887,6 +6924,49 @@ mod tests {
         let said = asks(&path);
         assert!(said.contains("helper connect: refused"), "refused once the file's list refuses this user: {said}");
         icacls(&path, &["/remove:d", &format!("*{user}"), "/L"]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A connection that opens the socket and says nothing (a plugin that hung, a script stopped
+    /// in a debugger) doesn't hold up everyone else's commands: each connection is read on its own.
+    #[test]
+    fn audit_a6_a_silent_connection_holds_up_no_other_command() {
+        let folder = socket_folder("audit-a6");
+        let path = folder.join("c.sock");
+        let listening = echo_at(&path).expect("listening");
+        let silent = UnixStream::connect(&path).expect("connected");
+        std::thread::sleep(Duration::from_millis(100));
+        let began = Instant::now();
+        let reply = say_to(&path, &["status"]).expect("answered");
+        let took = began.elapsed();
+        assert!(reply.ok);
+        assert!(took < Duration::from_secs(1), "waited {took:?} behind a connection that said nothing");
+        drop(silent);
+        drop(listening);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_full_control_socket_answers_without_waiting() {
+        let folder = socket_folder("full");
+        let path = folder.join("c.sock");
+        let listening = echo_at(&path).expect("listening");
+        let silent: Vec<_> = (0..17).map(|_| UnixStream::connect(&path).expect("connected")).collect();
+        silent[16].set_read_timeout(Some(Duration::from_secs(1))).expect("reply timeout");
+        let mut refused = String::new();
+        BufReader::new(&silent[16]).read_line(&mut refused).expect("the seventeenth connection was refused");
+        let refused: Reply = serde_json::from_str(&refused).expect("a busy reply");
+        assert!(!refused.ok);
+        assert_eq!(refused.text, NO_ANSWER);
+
+        let began = Instant::now();
+        let status = send_within(|| Some(path.clone()), &names(&["status"]), None, Some(Duration::from_secs(1)))
+            .expect("the eighteenth connection was answered");
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(!status.ok);
+        assert_eq!(status.text, NO_ANSWER);
+        drop(silent);
+        drop(listening);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
