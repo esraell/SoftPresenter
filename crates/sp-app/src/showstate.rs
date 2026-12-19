@@ -134,10 +134,10 @@ pub fn overlay_by(kind: &str, shown: bool, id: Uuid, name: &str, by: &Who) {
 }
 
 /// A command that may change something (from `sp`, a page, an assistant) carried out: its first
-/// word, and whether it was done. `code` is kept for the error codes to come.
-pub fn command_done(args: &[String], ok: bool) {
+/// word, whether it was done, and its reply's code (`commands::codes`; null when done).
+pub fn command_done(args: &[String], ok: bool, code: Option<&str>) {
     let word = args.first().map(|word| word.to_lowercase());
-    emit("command.done", json!({"args_word": word, "ok": ok, "code": null}));
+    emit("command.done", json!({"args_word": word, "ok": ok, "code": code}));
 }
 
 /// The stage screens' message put up (its words) or taken off (`None`).

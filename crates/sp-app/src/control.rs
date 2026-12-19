@@ -25,14 +25,20 @@ use sp_engine::{Command, Layer, SlideRef};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
 
+use crate::commands::codes::{Code, Warning};
 use crate::host::Host;
 use crate::private_folder;
 
 /// Changes when requests or replies change shape, so an older command line is told so. 2: a
 /// request may carry `mcp` (it comes from an AI assistant); an app from before refuses it, rather
-/// than carrying it out unchecked, as it would if it only ignored the field. This app still takes
-/// version 1 requests without the mark, as they come from an older `sp` at the computer.
-pub const PROTOCOL: u32 = 2;
+/// than carrying it out unchecked, as it would if it only ignored the field. 3: a request may
+/// carry an `id`, given back in its reply, and a `key`, so that the same change sent again is
+/// done once. This app takes versions 1 (without the mark, as from an older `sp` at the
+/// computer) to 3.
+pub const PROTOCOL: u32 = 3;
+
+/// The version `sp` sends: 2, which every app since the mark takes, as it carries no id or key.
+const SENT: u32 = 2;
 
 /// Why a slide named by its number isn't there: "River Song has 6 slides; there is no slide 9.",
 /// in the window's language for a remote page (`sp`'s replies are given back in English).
@@ -69,6 +75,12 @@ const MOST_CONNECTIONS: usize = 16;
 /// The reply when the app doesn't answer in time, or too many connections are open at once.
 const NO_ANSWER: &str = "SoftPresenter did not answer in time.";
 
+/// What the command line says when nothing listens at the socket.
+const NOT_LISTENING: &str = "SoftPresenter isn't running (or isn't listening for commands). Open it, then try again.";
+
+/// How long a program is asked to wait before it asks again, when too much is waiting already.
+const BUSY_WAIT: Duration = Duration::from_secs(1);
+
 /// One request: the words typed after `ctl`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -79,6 +91,127 @@ pub struct Request {
     /// computer's own user's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpCall>,
+    /// (Version 3.) The request's own id, given back in its reply: a number, or a word of at
+    /// most 64 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<serde_json::Value>,
+    /// (Version 3.) A change sent again with the same key within ten minutes isn't made again:
+    /// it is answered with the first one's reply and the warning `repeated` ([`REPEATS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// The replies kept by their requests' `key`, so a program that sends a change again, not knowing
+/// whether the first went through (no answer in time, a lost connection), doesn't make it twice:
+/// the most recent [`MOST_KEPT`], each for [`KEPT_FOR`]. A change done is kept when its reply is
+/// handed over, so one that answered too late is kept as well; a refusal isn't kept, and the
+/// same key may try again.
+static REPEATS: std::sync::Mutex<Vec<Kept>> = std::sync::Mutex::new(Vec::new());
+const MOST_KEPT: usize = 256;
+const KEPT_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// A key's request and, once done, its reply. The key is kept with whose it is (an assistant's
+/// through `sp mcp`, or the computer's), so one can't be answered with the other's reply.
+struct Kept {
+    whose: (bool, String),
+    /// The request's words, as a hash: the same key with other words is refused.
+    words: u64,
+    at: Instant,
+    reply: Option<Reply>,
+}
+
+/// A keyed request being carried out: when its reply is handed over it is kept ([`REPEATS`]); if
+/// it never is, the key is let go, for the same key to try again.
+pub struct KeyGuard(Option<(bool, String)>);
+
+impl KeyGuard {
+    fn done(mut self, reply: &Reply) {
+        let Some(whose) = self.0.take() else { return };
+        let mut kept = REPEATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = kept.iter().position(|one| one.whose == whose) {
+            if reply.ok {
+                kept[at].reply = Some(reply.clone());
+                kept[at].at = Instant::now();
+            } else {
+                kept.remove(at);
+            }
+        }
+    }
+}
+
+impl Drop for KeyGuard {
+    fn drop(&mut self) {
+        if let Some(whose) = self.0.take() {
+            REPEATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|one| one.whose != whose);
+        }
+    }
+}
+
+/// What a request carries for its reply (version 3): its id to give back, and for a change with a
+/// key, its place among the replies kept; or the answer it gets at once: an id or key of the
+/// wrong shape, the kept reply of a change already done with that key, or `busy` while the first
+/// is still being carried out.
+fn begin(request: &Request) -> Result<(Option<serde_json::Value>, Option<KeyGuard>), Reply> {
+    if request.v < 3 {
+        return Ok((None, None));
+    }
+    let id = match &request.id {
+        None => None,
+        Some(id) if id.is_u64() || id.is_i64() || id.as_str().is_some_and(|id| !id.is_empty() && id.len() <= 64) => {
+            Some(id.clone())
+        }
+        Some(_) => {
+            return Err(Reply::refused(
+                Code::BadRequest,
+                "A request's id is a number, or a word of at most 64 characters.",
+            ));
+        }
+    };
+    let refused = |reply: Reply| Err(with_id(reply, &id));
+    let Some(key) = &request.key else { return Ok((id, None)) };
+    if key.is_empty() || key.len() > 128 {
+        return refused(Reply::refused(Code::BadRequest, "A request's key is a word of at most 128 characters."));
+    }
+    // A read is answered afresh each time: there is nothing to keep.
+    if only_reads(&request.args) {
+        return Ok((id, None));
+    }
+    let whose = (request.mcp.is_some(), key.clone());
+    let words = hash_of(&request.args.join("\u{1f}"));
+    let now = Instant::now();
+    let mut kept = REPEATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    kept.retain(|one| now.duration_since(one.at) < KEPT_FOR);
+    match kept.iter().find(|one| one.whose == whose) {
+        Some(one) if one.words != words => {
+            refused(Reply::refused(Code::BadRequest, "This key was sent before with other words; use a new key."))
+        }
+        Some(Kept { reply: Some(reply), .. }) => {
+            let mut again = reply.clone();
+            again.warn(Warning::Repeated, "This key was sent before: this is its reply, and nothing was done again.");
+            refused(again)
+        }
+        Some(_) => refused(
+            Reply::refused(Code::Busy, "The request with this key is still being carried out; ask again in a moment.")
+                .retry_after(BUSY_WAIT),
+        ),
+        None => {
+            if kept.len() >= MOST_KEPT
+                && let Some(oldest) = (0..kept.len()).min_by_key(|at| kept[*at].at)
+            {
+                kept.remove(oldest);
+            }
+            kept.push(Kept { whose: whose.clone(), words, at: now, reply: None });
+            Ok((id, Some(KeyGuard(Some(whose)))))
+        }
+    }
+}
+
+/// The reply with its request's id, when it gave one.
+fn with_id(reply: Reply, id: &Option<serde_json::Value>) -> Reply {
+    match id {
+        Some(id) => Reply { id: Some(Box::new(id.clone())), ..reply },
+        None => reply,
+    }
 }
 
 /// What `sp mcp` says about a request it sends: which of its tools sent it, whether the person
@@ -103,23 +236,185 @@ pub struct McpCall {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Reply {
     pub ok: bool,
+    /// What kind of refusal or failure it is, in a word a program can match whatever language
+    /// the app speaks (`commands::codes`); none on success. Read as words, so a code from a newer
+    /// app still reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<Box<str>>,
+    /// The request's own id, given back (socket protocol 3): a number or a short word. (Boxed,
+    /// as the code is, to keep a reply small: it is handed between threads by value.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Box<serde_json::Value>>,
     pub text: String,
+    /// The same as data. A change names what it made or changed in `data.changed` (`{kind, id,
+    /// …}`), and the state after it in `data.state`.
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub data: serde_json::Value,
+    /// What went through but needs attention, each `{code, text}` (`commands::codes::Warning`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warned>,
+    /// For a refusal a program may simply send again later: how long to wait first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u32>,
+}
+
+/// One of a reply's warnings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Warned {
+    pub code: String,
+    pub text: String,
 }
 
 impl Reply {
     pub(crate) fn done(text: impl Into<String>) -> Reply {
-        Reply { ok: true, text: text.into(), data: serde_json::Value::Null }
+        Reply { ok: true, text: text.into(), ..Reply::default() }
     }
 
     pub(crate) fn with(text: impl Into<String>, data: serde_json::Value) -> Reply {
-        Reply { ok: true, text: text.into(), data }
+        Reply { ok: true, text: text.into(), data, ..Reply::default() }
     }
 
+    /// A failure with nothing more said of its kind: the code `failed`.
     pub(crate) fn failed(text: impl Into<String>) -> Reply {
-        Reply { ok: false, text: text.into(), data: serde_json::Value::Null }
+        Reply::refused(Code::Failed, text)
     }
+
+    /// A refusal or failure of this kind.
+    pub(crate) fn refused(code: Code, text: impl Into<String>) -> Reply {
+        Reply { ok: false, code: Some(code.word().into()), text: text.into(), ..Reply::default() }
+    }
+
+    /// Its code, when this build knows it.
+    pub(crate) fn code(&self) -> Option<Code> {
+        self.code.as_deref().and_then(Code::of_word)
+    }
+
+    /// Asks a program to wait this long before it sends the same again.
+    pub(crate) fn retry_after(mut self, wait: Duration) -> Reply {
+        self.retry_after_ms = Some(wait.as_millis().try_into().unwrap_or(u32::MAX).max(1));
+        self
+    }
+
+    pub(crate) fn warn(&mut self, warning: Warning, text: impl Into<String>) {
+        self.warnings.push(Warned { code: warning.word().to_owned(), text: text.into() });
+    }
+
+    /// Puts `value` under `key` in `data`, when `data` is nothing yet or an object (a list's
+    /// data is left as it is: a list has nothing to add).
+    pub(crate) fn put(&mut self, key: &str, value: serde_json::Value) {
+        match &mut self.data {
+            serde_json::Value::Object(map) => {
+                map.insert(key.to_owned(), value);
+            }
+            data @ serde_json::Value::Null => {
+                *data = serde_json::Value::Object(serde_json::Map::from_iter([(key.to_owned(), value)]));
+            }
+            _ => {}
+        }
+    }
+
+    /// Names something the command made or changed in `data.changed`: `{kind, id, …}`.
+    pub(crate) fn changed(&mut self, thing: serde_json::Value) {
+        let mut list = match self.data.get_mut("changed") {
+            Some(serde_json::Value::Array(list)) => std::mem::take(list),
+            _ => Vec::new(),
+        };
+        list.push(thing);
+        self.put("changed", serde_json::Value::Array(list));
+    }
+
+    /// The whole envelope as `sp --json` prints it: every field, `code` null on success and
+    /// `warnings` empty when there are none, so a program can rely on finding each.
+    pub(crate) fn envelope(&self) -> serde_json::Value {
+        let mut envelope = serde_json::json!({
+            "ok": self.ok,
+            "code": self.code,
+            "text": self.text,
+            "data": self.data,
+            "warnings": self.warnings,
+        });
+        if let Some(id) = &self.id {
+            envelope["id"] = (**id).clone();
+        }
+        if let Some(wait) = self.retry_after_ms {
+            envelope["retry_after_ms"] = serde_json::json!(wait);
+        }
+        envelope
+    }
+}
+
+/// The state as a reply gives it (`data.state`): `version`, the number of the last event said
+/// (the `seq` the event stream and snapshots carry), which every change moves on, so anything
+/// read at that number or later has the change in it; and `token`, what `status --wait --since`
+/// takes.
+fn state_of(token: &str) -> serde_json::Value {
+    serde_json::json!({"version": crate::showstate::for_run().seq(), "token": token})
+}
+
+/// The revision of a song: a hash of the form it is saved in, as a playlist's (`Service::rev`).
+pub(crate) fn song_rev(song: &sp_model::Presentation) -> String {
+    format!("{:016x}", hash_of(&sp_model::to_library_json(song)))
+}
+
+thread_local! {
+    /// What the last name that couldn't be resolved was refused for, as data: the code
+    /// (`not_found`, `ambiguous`) and what a program needs (`param`, `candidates`), with the
+    /// words it was refused in. Noted where a name is resolved (`find`), taken when the command's
+    /// refusal is answered (`refusal_of`), and only when its words are in the refusal's, so a
+    /// note from a name a handler went on past never marks another refusal.
+    static NOTED: std::cell::RefCell<Option<Noted>> = const { std::cell::RefCell::new(None) };
+}
+
+struct Noted {
+    text: String,
+    code: Code,
+    data: serde_json::Value,
+}
+
+/// Notes why a name was refused (see [`NOTED`]).
+pub(crate) fn note_refusal(text: &str, code: Code, data: serde_json::Value) {
+    NOTED.with(|noted| *noted.borrow_mut() = Some(Noted { text: text.to_owned(), code, data }));
+}
+
+/// Gives each candidate of the noted ambiguity its id, by its number in the list it was found
+/// in, where the caller knows ids (a song's, an item's `uid`).
+pub(crate) fn note_candidate_ids(id_of: impl Fn(usize) -> Option<String>) {
+    NOTED.with(|noted| {
+        let mut noted = noted.borrow_mut();
+        let Some(candidates) = noted.as_mut().and_then(|noted| noted.data.get_mut("candidates")) else { return };
+        for candidate in candidates.as_array_mut().into_iter().flatten() {
+            let id = candidate["number"].as_u64().and_then(|number| id_of(number as usize));
+            if let Some(id) = id {
+                candidate["id"] = serde_json::json!(id);
+            }
+        }
+    });
+}
+
+fn forget_noted() {
+    NOTED.with(|noted| noted.borrow_mut().take());
+}
+
+/// The refusal of a first word that is no command: `unknown_command`.
+fn unknown_command(word: &str) -> String {
+    let text = format!("SoftPresenter doesn't know the command \u{201c}{word}\u{201d}. See: sp help");
+    note_refusal(&text, Code::UnknownCommand, serde_json::Value::Null);
+    text
+}
+
+/// A command's refusal (`Err` from its handler) as a reply with its code: what the name it
+/// couldn't resolve was noted for; else `usage` when the words are the command's usage line (it
+/// starts with the command, typed in lower case); else `failed`.
+fn refusal_of(text: String, command: &str) -> Reply {
+    let noted = NOTED.with(|noted| noted.borrow_mut().take());
+    if let Some(noted) = noted.filter(|noted| !noted.text.is_empty() && text.contains(&noted.text)) {
+        let mut reply = Reply::refused(noted.code, text);
+        reply.data = noted.data;
+        return reply;
+    }
+    let usage = !command.is_empty()
+        && (text == command || text.starts_with(&format!("{command} ")) || text.starts_with(&format!("{command}|")));
+    Reply::refused(if usage { Code::Usage } else { Code::Failed }, text)
 }
 
 /// A request that has come in, with where its reply goes.
@@ -144,6 +439,8 @@ pub struct ReplyTo {
     /// When it carried the request out, for a reply it held to send later (a track asked to
     /// play: `answer_audio`), for the same timing.
     held: Option<std::time::Instant>,
+    /// A change sent with a key: its reply is kept when it is handed over ([`REPEATS`]).
+    keyed: std::sync::Mutex<Option<KeyGuard>>,
 }
 
 impl ReplyTo {
@@ -165,6 +462,9 @@ impl ReplyTo {
     /// Hands the reply over to be written. Gives it back when nobody waits for it any more (the
     /// connection gave up).
     pub fn send(&self, reply: Reply) -> Result<(), Reply> {
+        if let Some(keyed) = self.keyed.lock().ok().and_then(|mut keyed| keyed.take()) {
+            keyed.done(&reply);
+        }
         let turn = Turn { taken_up: self.taken_up, held: self.held, handed: std::time::Instant::now() };
         self.to.send(Handed { reply, turn, _unwritten: Unwritten::counted() }).map_err(|handed| handed.0.reply)
     }
@@ -317,7 +617,7 @@ pub(crate) fn listen_at(
                 let Ok(stream) = stream else { continue };
                 let Some(leaving) = Leaving::take(&active, MOST_CONNECTIONS) else {
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
-                    write_reply_now(&stream, Reply::failed(NO_ANSWER));
+                    write_reply_now(&stream, Reply::refused(Code::Busy, NO_ANSWER).retry_after(BUSY_WAIT));
                     continue;
                 };
                 let deliver = deliver.clone();
@@ -428,6 +728,8 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
         read: std::time::Instant::now(),
     });
     let too_long = line.len() as u64 >= MAX_REQUEST && !line.ends_with('\n');
+    // The request's id, given back (version 3).
+    let mut echo = None;
     let (reply, unwritten, turn) = match read.map_err(|e| e.to_string()).and_then(|_| {
         if too_long {
             return Err(format!("A command may be at most {} KB.", MAX_REQUEST / 1024));
@@ -435,15 +737,18 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
         serde_json::from_str::<Request>(line.trim())
             .map_err(|e| format!("Not a request SoftPresenter understands: {e}"))
     }) {
-        Err(problem) => (Reply::failed(problem), None, None),
+        Err(problem) => (Reply::refused(Code::BadRequest, problem), None, None),
         // An older command line (version 1) can't carry an assistant's mark, so its requests are
         // the computer's own and still welcome: `sp menu Quit` from the build before an update.
-        // Only a version 1 request that carries the mark is refused, with any other version.
-        Ok(request) if request.v != PROTOCOL && !(request.v == 1 && request.mcp.is_none()) => (
-            Reply::failed(format!(
-                "This command line speaks version {} of the protocol, the running app version {PROTOCOL}. Use the same build for both.",
-                request.v
-            )),
+        // Only a version 1 request that carries the mark is refused, with any version unknown.
+        Ok(request) if !(2..=PROTOCOL).contains(&request.v) && !(request.v == 1 && request.mcp.is_none()) => (
+            Reply::refused(
+                Code::BadRequest,
+                format!(
+                    "This command line speaks version {} of the protocol, the running app version {PROTOCOL}. Use the same build for both.",
+                    request.v
+                ),
+            ),
             None,
             None,
         ),
@@ -451,18 +756,29 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
             if let Some(timing) = timing.as_mut() {
                 timing.what = format!("{:?}", shown_args(&request.args));
             }
+            let keyed = match begin(&request) {
+                Ok((id, keyed)) => {
+                    echo = id;
+                    keyed
+                }
+                Err(answer) => {
+                    write_reply(&stream, answer);
+                    say_timing(timing, None);
+                    return;
+                }
+            };
             match wait_for(&request.args) {
                 Some(Ok((wait, _))) => {
                     if let Some(leaving) = Leaving::take(&waiting.status, MOST_WAITING) {
-                        let deliver = deliver.clone();
+                        let (deliver, echo) = (deliver.clone(), echo.clone());
                         // The app answers at the change or when the wait is up; past that, as for
                         // any command, it is given 15 seconds more. A thread that can't be started
                         // drops the connection unanswered, and `leaving` with it.
                         let _ = std::thread::Builder::new().name("control-wait".to_owned()).spawn(move || {
                             let _leaving = leaving;
                             let (reply, unwritten, turn) =
-                                ask(&deliver, request, wait + Duration::from_secs(15), false);
-                            write_reply(&stream, reply);
+                                ask(&deliver, request, wait + Duration::from_secs(15), false, keyed);
+                            write_reply(&stream, with_id(reply, &echo));
                             say_timing(timing, turn);
                             drop(stream);
                             drop(unwritten);
@@ -470,9 +786,13 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                         return;
                     }
                     (
-                        Reply::failed(format!(
-                            "{MOST_WAITING} connections are already waiting for a change; ask again in a moment, or without --wait."
-                        )),
+                        Reply::refused(
+                            Code::Busy,
+                            format!(
+                                "{MOST_WAITING} connections are already waiting for a change; ask again in a moment, or without --wait."
+                            ),
+                        )
+                        .retry_after(BUSY_WAIT),
                         None,
                         None,
                     )
@@ -484,13 +804,14 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                     let (count, limit) =
                         if audio { (&waiting.audio, MOST_WAITING_FOR_AUDIO) } else { (&waiting.media, MOST_WAITING) };
                     if let Some(leaving) = Leaving::take(count, limit) {
-                        let deliver = deliver.clone();
+                        let (deliver, echo) = (deliver.clone(), echo.clone());
                         // A thread that can't be started drops the connection unanswered, and
                         // `leaving` with it, as for a wait.
                         let _ = std::thread::Builder::new().name("control-opening".to_owned()).spawn(move || {
                             let _leaving = leaving;
-                            let (reply, unwritten, turn) = ask(&deliver, request, Duration::from_secs(15), audio);
-                            write_reply(&stream, reply);
+                            let (reply, unwritten, turn) =
+                                ask(&deliver, request, Duration::from_secs(15), audio, keyed);
+                            write_reply(&stream, with_id(reply, &echo));
                             say_timing(timing, turn);
                             drop(stream);
                             drop(unwritten);
@@ -498,20 +819,24 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                         return;
                     }
                     if audio {
-                        ask(deliver, request, Duration::from_secs(15), false)
+                        ask(deliver, request, Duration::from_secs(15), false, keyed)
                     } else {
                         (
-                            Reply::failed("Several media requests are already waiting. Try again in a moment."),
+                            Reply::refused(
+                                Code::Busy,
+                                "Several media requests are already waiting. Try again in a moment.",
+                            )
+                            .retry_after(BUSY_WAIT),
                             None,
                             None,
                         )
                     }
                 }
-                _ => ask(deliver, request, Duration::from_secs(15), false),
+                _ => ask(deliver, request, Duration::from_secs(15), false, keyed),
             }
         }
     };
-    write_reply(&stream, reply);
+    write_reply(&stream, with_id(reply, &echo));
     say_timing(timing, turn);
     // Closed before the reply stops counting as unwritten: all of it is the other end's then.
     drop(stream);
@@ -828,12 +1153,14 @@ fn ask(
     request: Request,
     within: Duration,
     waits_for_audio: bool,
+    keyed: Option<KeyGuard>,
 ) -> (Reply, Option<Unwritten>, Option<Turn>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    deliver(Incoming { request, reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None } });
+    let keyed = std::sync::Mutex::new(keyed);
+    deliver(Incoming { request, reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None, keyed } });
     match rx.recv_timeout(within) {
         Ok(Handed { reply, turn, _unwritten }) => (reply, Some(_unwritten), Some(turn)),
-        Err(_) => (Reply::failed(NO_ANSWER), None, None),
+        Err(_) => (Reply::refused(Code::Timeout, NO_ANSWER), None, None),
     }
 }
 
@@ -983,14 +1310,20 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         match args.get(1) {
             Some(word) => match help_for(word) {
                 Some(text) => Reply::done(text),
-                None => Reply::failed(format!("No command {word}. sp help lists them all.")),
+                None => Reply::refused(Code::UnknownCommand, format!("No command {word}. sp help lists them all.")),
             },
-            // `sp help --json`: every command as data too (`commands::render`).
-            None if json => Reply::with(HELP.trim_end(), crate::commands::render::json()),
+            // `sp help --json`: every command as data too (`commands::render`), and the table
+            // of codes (`commands::codes`).
+            None if json => {
+                let (mut data, table) = (crate::commands::render::json(), crate::commands::codes::json());
+                data["codes"] = table["codes"].clone();
+                data["warning_codes"] = table["warnings"].clone();
+                Reply::with(HELP.trim_end(), data)
+            }
             None => Reply::done(HELP.trim_end()),
         }
     } else {
-        send(&args).unwrap_or_else(Reply::failed)
+        send(&args).unwrap_or_else(unsent)
     };
     // `--wait`: a job the app does in the background (a song pack with videos) is waited for, and
     // its own reply printed.
@@ -1008,7 +1341,7 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
                 match send(&["job".to_owned(), job.to_string()]) {
                     Ok(now) if now.data.get("done").and_then(serde_json::Value::as_bool) == Some(false) => {}
                     Ok(now) => break now,
-                    Err(problem) => break Reply::failed(problem),
+                    Err(problem) => break unsent(problem),
                 }
             }
         }
@@ -1017,8 +1350,15 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     // A command that did what it was asked always says so.
     let reply =
         if reply.ok && reply.text.trim().is_empty() { Reply { text: "Done.".to_owned(), ..reply } } else { reply };
+    print_reply(&reply, json)
+}
+
+/// Prints a reply as `sp` does, and gives the exit code its code has (`commands::codes`): the
+/// whole envelope with `--json` (every field, `code` null on success), else its words, on the
+/// standard error for a refusal.
+pub fn print_reply(reply: &Reply, json: bool) -> std::process::ExitCode {
     if json {
-        say!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
+        say!("{}", serde_json::to_string_pretty(&reply.envelope()).unwrap_or_default());
     } else if reply.ok {
         say!("{}", reply.text);
     } else {
@@ -1027,7 +1367,23 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
     // How long each step of this run took, when a tester asks (`cli_timing`).
     crate::cli_timing::mark("reply printed");
     crate::cli_timing::finish();
-    if reply.ok { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::from(1) }
+    std::process::ExitCode::from(crate::commands::codes::exit_of(reply.ok, reply.code.as_deref()))
+}
+
+/// What the command line couldn't send or hear back, as a reply with its code: nothing listening
+/// (`not_running`), no answer in time (`timeout`), a command too long (`bad_request`), anything
+/// else `failed`.
+pub(crate) fn unsent(problem: String) -> Reply {
+    let code = if problem == NOT_LISTENING || problem == "Could not find where the control socket is." {
+        Code::NotRunning
+    } else if problem == NO_ANSWER {
+        Code::Timeout
+    } else if problem.starts_with("That command is ") {
+        Code::BadRequest
+    } else {
+        Code::Failed
+    };
+    Reply::refused(code, problem)
 }
 
 /// How long `--wait` waits before it asks the app about its job again, having asked `asked` times:
@@ -1496,7 +1852,7 @@ fn send_within(
     mcp: Option<&McpCall>,
     most: Option<Duration>,
 ) -> Result<Reply, String> {
-    let request = Request { v: PROTOCOL, args: args.to_vec(), mcp: mcp.cloned() };
+    let request = Request { v: SENT, args: args.to_vec(), mcp: mcp.cloned(), id: None, key: None };
     let probe = serde_json::to_string(&request).map_err(|e| e.to_string())?;
     if probe.len() as u64 >= MAX_REQUEST {
         return Err(format!(
@@ -1506,9 +1862,7 @@ fn send_within(
         ));
     }
     let path = at().ok_or("Could not find where the control socket is.")?;
-    let mut stream = UnixStream::connect(&path).map_err(|_| {
-        "SoftPresenter isn't running (or isn't listening for commands). Open it, then try again.".to_owned()
-    })?;
+    let mut stream = UnixStream::connect(&path).map_err(|_| NOT_LISTENING.to_owned())?;
     crate::cli_timing::mark("connected");
     // A wait for a change is answered when it is up at the latest.
     let waiting = wait_for(args).and_then(Result::ok).map_or(Duration::ZERO, |(wait, _)| wait);
@@ -1533,7 +1887,14 @@ fn send_within(
             Err(problem.to_string())
         };
     }
-    read.map_err(|e| e.to_string())?;
+    read.map_err(|e| {
+        // Waited for as long as it could be: said as the app's own late answer is.
+        if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+            NO_ANSWER.to_owned()
+        } else {
+            e.to_string()
+        }
+    })?;
     crate::cli_timing::mark("reply read");
     serde_json::from_str(line.trim()).map_err(|e| format!("Could not read SoftPresenter's answer: {e}"))
 }
@@ -2150,10 +2511,10 @@ fn job_reply(job: u64, kept: Option<&Option<Result<String, String>>>, run: &str)
         None => serde_json::json!({"job": job, "run": run}),
     };
     match kept {
-        None => Reply { ok: false, text: format!("There is no job {job}."), data: facts(None) },
+        None => Reply { data: facts(None), ..Reply::refused(Code::NotFound, format!("There is no job {job}.")) },
         Some(None) => Reply::with(format!("Job {job} is still going."), facts(Some(false))),
         Some(Some(Ok(said))) => Reply::with(said.clone(), facts(Some(true))),
-        Some(Some(Err(problem))) => Reply { ok: false, text: problem.clone(), data: facts(Some(true)) },
+        Some(Some(Err(problem))) => Reply { data: facts(Some(true)), ..Reply::failed(problem.clone()) },
     }
 }
 
@@ -2187,19 +2548,37 @@ pub(crate) fn added_words(title: &str, list: &str, places: &[usize]) -> String {
 
 /// A thing found by what was typed: its place in the list.
 pub(crate) fn find(kind: &str, names: &[String], typed: &str) -> Result<usize, String> {
+    // What a program is told of the name, as data: which parameter it was, and for several that
+    // fit, each with its name and number (its id, where the caller knows one).
+    let param = kind.replace(' ', "_");
+    let refused = |code: Code, text: String, many: &[usize]| {
+        let mut data = serde_json::json!({"param": param});
+        if !many.is_empty() {
+            data["candidates"] = many
+                .iter()
+                .map(|at| serde_json::json!({"name": names[*at], "kind": param, "number": at + 1}))
+                .collect();
+        }
+        note_refusal(&text, code, data);
+        Err(text)
+    };
     let wanted = typed.trim().to_lowercase();
     if wanted.is_empty() {
-        return Err(format!("Which {kind}?"));
+        return refused(Code::Usage, format!("Which {kind}?"), &[]);
     }
     let exact: Vec<usize> = (0..names.len()).filter(|at| names[*at].to_lowercase() == wanted).collect();
     match exact.as_slice() {
         [one] => return Ok(*one),
         [] => {}
         many => {
-            return Err(format!(
-                "Several {kind}s are called \u{201c}{typed}\u{201d}: {}. Give its number instead.",
-                many.iter().map(|at| format!("{} ({})", names[*at], at + 1)).collect::<Vec<_>>().join(", ")
-            ));
+            return refused(
+                Code::Ambiguous,
+                format!(
+                    "Several {kind}s are called \u{201c}{typed}\u{201d}: {}. Give its number instead.",
+                    many.iter().map(|at| format!("{} ({})", names[*at], at + 1)).collect::<Vec<_>>().join(", ")
+                ),
+                many,
+            );
         }
     }
     if let Ok(number) = wanted.parse::<usize>()
@@ -2210,11 +2589,15 @@ pub(crate) fn find(kind: &str, names: &[String], typed: &str) -> Result<usize, S
     let close: Vec<usize> = (0..names.len()).filter(|at| names[*at].to_lowercase().contains(&wanted)).collect();
     match close.as_slice() {
         [one] => Ok(*one),
-        [] => Err(format!("No {kind} called \u{201c}{typed}\u{201d}.")),
-        many => Err(format!(
-            "\u{201c}{typed}\u{201d} fits several {kind}s: {}. Type more of the name, or its number.",
-            many.iter().map(|at| format!("{} ({})", names[*at], at + 1)).collect::<Vec<_>>().join(", ")
-        )),
+        [] => refused(Code::NotFound, format!("No {kind} called \u{201c}{typed}\u{201d}."), &[]),
+        many => refused(
+            Code::Ambiguous,
+            format!(
+                "\u{201c}{typed}\u{201d} fits several {kind}s: {}. Type more of the name, or its number.",
+                many.iter().map(|at| format!("{} ({})", names[*at], at + 1)).collect::<Vec<_>>().join(", ")
+            ),
+            many,
+        ),
     }
 }
 
@@ -2395,6 +2778,7 @@ impl crate::App {
         self.capture_reply_due = None;
         self.source_test_due = None;
         self.output_test_due = None;
+        forget_noted();
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let (args, order_rev) = playlist_order_words(args);
         if let Some(rev) = order_rev {
@@ -2565,7 +2949,7 @@ impl crate::App {
             "notices" => self.ctl_notices(args),
             "update" => self.ctl_update(args),
             "reports" => crate::reports::ctl(args),
-            other => Err(format!("SoftPresenter doesn't know the command \u{201c}{other}\u{201d}. See: sp help")),
+            other => Err(unknown_command(other)),
         };
         self.refresh_playlist_song_titles();
         // A command that changes nothing the window shows doesn't have it drawn again for nothing.
@@ -2576,7 +2960,7 @@ impl crate::App {
         }
         // A change that couldn't be saved, because the song's file changed outside the app, is
         // said.
-        let mut reply = result.unwrap_or_else(Reply::failed);
+        let mut reply = result.unwrap_or_else(|text| refusal_of(text, &word));
         // A song pack job started in the background: its number, for `job N` and `--wait`, and
         // this run's word (job numbers start again with the app).
         if let Some(job) = self.last_job.take() {
@@ -2590,12 +2974,16 @@ impl crate::App {
             reply.text.push_str(&format!(" (job {job}; sp job {job} says how it went)"));
         }
         for at in self.held_songs.iter().filter(|at| !held_before.contains(at)) {
-            // The change is made in the app but not saved: a script must be able to tell.
-            reply.ok = false;
+            // The change is made in the app but not saved: a script must be able to tell, and
+            // must not make it again (`data.applied`).
             let title = self.show.presentations().get(*at).map_or("The song", |song| song.title.as_str());
-            reply.text.push_str(&format!(
-                "\nNot saved: {title}'s file was changed outside SoftPresenter. sp song reload {title} --now takes the file's version; sp song keep {title} saves this one."
-            ));
+            let said = format!(
+                "Not saved: {title}'s file was changed outside SoftPresenter. sp song reload {title} --now takes the file's version; sp song keep {title} saves this one."
+            );
+            reply.text.push('\n');
+            reply.text.push_str(&said);
+            reply.warn(Warning::NotSaved, said);
+            reply.put("applied", serde_json::json!(true));
         }
         reply
     }
@@ -2638,7 +3026,15 @@ impl crate::App {
         }
         let songs = self.listed_songs();
         let names: Vec<String> = songs.iter().map(|(_, title)| title.clone()).collect();
-        find("song", &names, typed).map(|at| songs[at].0)
+        let found = find("song", &names, typed).map(|at| songs[at].0);
+        if found.is_err() {
+            let songs_of = self.show.presentations();
+            note_candidate_ids(|number| {
+                let at = songs.get(number.checked_sub(1)?)?.0;
+                songs_of.get(at).map(|song| song.id.to_string())
+            });
+        }
+        found
     }
 
     /// `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]`.
@@ -3083,9 +3479,16 @@ impl crate::App {
             data["stage_message"] = words.into();
         }
         if token {
-            data["token"] = serde_json::json!(self.change_token(&data));
+            let token = self.change_token(&data);
+            data["state"] = state_of(&token);
+            data["token"] = serde_json::json!(token);
         }
         Reply::with(lines.join("\n"), data)
+    }
+
+    /// The state after a change, for its reply's `data.state` (see [`state_of`]).
+    pub(crate) fn state_now(&self) -> serde_json::Value {
+        self.ctl_status().data.get("state").cloned().unwrap_or_default()
     }
 
     /// What `status --wait` compares: three parts, each changing when something of its kind
@@ -5129,7 +5532,11 @@ impl crate::App {
                     ));
                 }
                 Ok(match made {
-                    Some(song) => Reply::with(text, serde_json::json!({"id": song.id})),
+                    Some(song) => {
+                        let mut reply = Reply::with(text, serde_json::json!({"id": song.id}));
+                        reply.changed(serde_json::json!({"kind": "song", "id": song.id, "rev": song_rev(song)}));
+                        reply
+                    }
                     None => Reply::done(text),
                 })
             }
@@ -5305,11 +5712,13 @@ impl crate::App {
 
         if self.song_editing() {
             if self.remote_call {
-                return Err(t(
-                    "remote.refused.undo_editing",
-                    "A song is being edited at the computer; Undo there, or once the Edit view is closed.",
-                )
-                .to_owned());
+                return Ok(Reply::refused(
+                    Code::EditingAtComputer,
+                    t(
+                        "remote.refused.undo_editing",
+                        "A song is being edited at the computer; Undo there, or once the Edit view is closed.",
+                    ),
+                ));
             }
             let word = if redo { "redo" } else { "undo" };
             self.menu_action(el, if redo { crate::menubar::Action::Redo } else { crate::menubar::Action::Undo });
@@ -5504,6 +5913,7 @@ mod tests {
                 serde_json::to_value(reply).unwrap(),
                 serde_json::json!({
                     "ok": false,
+                    "code": "failed",
                     "text": "SoftPresenter couldn't open the camera USB Camera: Windows couldn't find the camera's details. Close other apps using the camera, then unplug it and plug it back in. It stays on the screens and SoftPresenter keeps trying."
                 }),
             );
@@ -6169,6 +6579,113 @@ mod tests {
         list.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    /// On the socket a reply leaves out the fields it has nothing in, so an older reader sees
+    /// what it always did; `sp --json` prints every field, `code` null on success.
+    #[test]
+    fn a_reply_leaves_out_its_empty_fields_and_the_envelope_has_them_all() {
+        use super::{Code, Reply, Warning};
+        let done = Reply::done("Done.");
+        assert_eq!(serde_json::to_value(&done).unwrap(), serde_json::json!({"ok": true, "text": "Done."}));
+        assert_eq!(
+            done.envelope(),
+            serde_json::json!({"ok": true, "code": null, "text": "Done.", "data": null, "warnings": []})
+        );
+        let refused = Reply::refused(Code::Busy, "Busy.").retry_after(std::time::Duration::from_millis(1500));
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap(),
+            serde_json::json!({"ok": false, "code": "busy", "text": "Busy.", "retry_after_ms": 1500})
+        );
+        assert_eq!(Reply::failed("No.").code.as_deref(), Some("failed"));
+        let mut warned = Reply::with("Changed.", serde_json::json!({"song": "River"}));
+        warned.warn(Warning::NotSaved, "Not saved.");
+        warned.put("applied", serde_json::json!(true));
+        warned.changed(serde_json::json!({"kind": "song", "id": "a"}));
+        warned.changed(serde_json::json!({"kind": "song", "id": "b"}));
+        assert_eq!(warned.data["applied"], true);
+        assert_eq!(warned.data["changed"].as_array().map(Vec::len), Some(2));
+        assert_eq!(warned.envelope()["warnings"], serde_json::json!([{"code": "not_saved", "text": "Not saved."}]));
+        // A list's data is left as it is: there is nowhere to put more.
+        let mut listed = Reply::with("Two.", serde_json::json!([1, 2]));
+        listed.put("state", serde_json::json!({}));
+        assert_eq!(listed.data, serde_json::json!([1, 2]));
+        // An older reply (no code) still reads, and so does a code this build doesn't know.
+        let old: Reply = serde_json::from_str(r#"{"ok": false, "text": "No."}"#).unwrap();
+        assert_eq!((old.code(), crate::commands::codes::exit_of(old.ok, old.code.as_deref())), (None, 1));
+        let newer: Reply = serde_json::from_str(r#"{"ok": false, "code": "from_the_future", "text": "No."}"#).unwrap();
+        assert_eq!(crate::commands::codes::exit_of(newer.ok, newer.code.as_deref()), 1);
+    }
+
+    /// A refusal's code: what the name it couldn't find was noted for, only while its words are
+    /// in the refusal's; else the usage line's `usage`; else `failed`.
+    #[test]
+    fn a_refusal_is_coded_by_its_note_or_its_usage_line() {
+        use super::{find, refusal_of};
+        let songs = names(&["River Alpha", "River Beta", "Quiet"]);
+        let several = find("song", &songs, "river").unwrap_err();
+        let reply = refusal_of(several.clone(), "go");
+        assert_eq!(reply.code.as_deref(), Some("ambiguous"), "{several}");
+        assert_eq!(reply.data["param"], "song");
+        let candidates = reply.data["candidates"].as_array().cloned().unwrap_or_default();
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[1], serde_json::json!({"name": "River Beta", "kind": "song", "number": 2}));
+        let missing = find("media item", &songs, "nothing").unwrap_err();
+        // A suffix after the noted words still carries the note (`item_in` adds the count).
+        let reply = refusal_of(format!("{missing} Sunday has 3 items."), "playlist");
+        assert_eq!((reply.code.as_deref(), &reply.data["param"]), (Some("not_found"), &"media_item".into()));
+        // A note not taken by its refusal never marks another.
+        let _ = find("song", &songs, "nothing");
+        assert_eq!(refusal_of("Something else went wrong.".to_owned(), "go").code.as_deref(), Some("failed"));
+        assert_eq!(refusal_of("timer new NAME countdown M:SS".to_owned(), "timer").code.as_deref(), Some("usage"));
+        assert_eq!(refusal_of("timer start|stop NAME".to_owned(), "timer").code.as_deref(), Some("usage"));
+        assert_eq!(refusal_of("Timers are kept.".to_owned(), "timer").code.as_deref(), Some("failed"));
+    }
+
+    /// A version 3 request: its id given back, of the right shape only; a change with a key done
+    /// once, its reply kept and given again with the warning `repeated`, `busy` while the first
+    /// goes on, and a refusal not kept; an assistant's key never answered with the computer's.
+    #[test]
+    fn a_keyed_change_is_done_once_and_its_reply_kept() {
+        use super::{PROTOCOL, Reply, Request, begin};
+        let key = format!("test-{}", std::process::id());
+        let request = |args: &[&str], id: serde_json::Value, key: Option<&str>, mcp: bool| Request {
+            v: PROTOCOL,
+            args: names(args),
+            mcp: mcp.then(super::McpCall::default),
+            id: Some(id),
+            key: key.map(str::to_owned),
+        };
+        let made = request(&["playlist", "new", "Sunday"], serde_json::json!(7), Some(&key), false);
+        let (id, keyed) = begin(&made).expect("begun");
+        assert_eq!(id, Some(serde_json::json!(7)));
+        let keyed = keyed.expect("kept by its key");
+        let again = begin(&request(&["playlist", "new", "Sunday"], serde_json::json!("r-2"), Some(&key), false));
+        let busy = again.err().expect("busy while the first goes on");
+        assert_eq!((busy.code.as_deref(), busy.id.as_deref()), (Some("busy"), Some(&serde_json::json!("r-2"))));
+        // An assistant's key of the same word is its own.
+        let (_, theirs) = begin(&request(&["playlist", "new", "Sunday"], serde_json::json!(1), Some(&key), true))
+            .expect("an assistant's key is its own");
+        drop(theirs);
+        keyed.done(&Reply::done("Made the playlist Sunday."));
+        let repeated = begin(&made).err().expect("the kept reply");
+        assert!(repeated.ok && repeated.text == "Made the playlist Sunday.", "{repeated:?}");
+        assert_eq!(repeated.warnings[0].code, "repeated");
+        // The same key with other words is a mistake, never the first one's reply.
+        let other_words = begin(&request(&["playlist", "new", "Monday"], serde_json::json!(3), Some(&key), false));
+        assert_eq!(other_words.err().and_then(|reply| reply.code).as_deref(), Some("bad_request"));
+        // A refusal isn't kept: the same key tries again.
+        let other = format!("{key}-refused");
+        let (_, keyed) = begin(&request(&["playlist", "new", "x"], serde_json::json!(1), Some(&other), false)).unwrap();
+        keyed.expect("kept").done(&Reply::failed("No."));
+        assert!(begin(&request(&["playlist", "new", "x"], serde_json::json!(1), Some(&other), false)).is_ok());
+        // A read keeps nothing; an id of the wrong shape is refused; version 2 gives no id back.
+        let (_, none) = begin(&request(&["status"], serde_json::json!(1), Some(&key), false)).unwrap();
+        assert!(none.is_none());
+        let wrong = begin(&request(&["status"], serde_json::json!({"a": 1}), None, false)).err().unwrap();
+        assert_eq!(wrong.code.as_deref(), Some("bad_request"));
+        let two = Request { v: 2, ..request(&["status"], serde_json::json!(1), None, false) };
+        assert_eq!(begin(&two).unwrap().0, None);
+    }
+
     /// The quoted words of a match's arms, from `start` to the next `_ =>` at that indent.
     fn arms(source: &str, start: &str, end: &str) -> Vec<String> {
         let from = source.find(start).unwrap_or_else(|| panic!("found {start}"));
@@ -6357,7 +6874,8 @@ mod tests {
 
     #[test]
     fn requests_and_replies_round_trip_as_lines_of_json() {
-        let request = Request { v: PROTOCOL, args: names(&["go", "Amazing Grace", "3"]), mcp: None };
+        let request =
+            Request { v: PROTOCOL, args: names(&["go", "Amazing Grace", "3"]), mcp: None, id: None, key: None };
         let text = serde_json::to_string(&request).unwrap();
         assert!(!text.contains('\n'));
         let back: Request = serde_json::from_str(&text).unwrap();
@@ -6408,7 +6926,11 @@ mod tests {
     fn request_at(path: &Path, words: &[&str]) -> UnixStream {
         let mut stream = UnixStream::connect(path).expect("connected");
         stream.set_read_timeout(Some(Duration::from_secs(3))).expect("reply timeout");
-        serde_json::to_writer(&mut stream, &Request { v: PROTOCOL, args: names(words), mcp: None }).expect("request");
+        serde_json::to_writer(
+            &mut stream,
+            &Request { v: PROTOCOL, args: names(words), mcp: None, id: None, key: None },
+        )
+        .expect("request");
         stream.write_all(b"\n").expect("end of request");
         stream
     }
@@ -6595,7 +7117,9 @@ mod tests {
         assert_eq!(*heard.lock().unwrap(), vec![Some(call.clone()), None], "sp's own requests carry no mark");
         // What the server sends is version 2 with the mark: an app that knows only version 1
         // refuses it, as this one refuses version 1.
-        let sent = serde_json::to_string(&Request { v: PROTOCOL, args: names(&["status"]), mcp: Some(call) }).unwrap();
+        let sent =
+            serde_json::to_string(&Request { v: SENT, args: names(&["status"]), mcp: Some(call), id: None, key: None })
+                .unwrap();
         assert!(sent.contains("\"v\":2") && sent.contains("\"mcp\""), "{sent}");
         let mut stream = UnixStream::connect(&path).expect("connected");
         let old = "{\"v\": 1, \"args\": [\"next\"], \"mcp\": {\"tool\": \"next_slide\", \"asked\": true}}\n";

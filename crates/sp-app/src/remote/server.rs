@@ -48,6 +48,7 @@ use tokio_rustls::rustls;
 use super::auth;
 use super::hub::{self, Expect, Expectation, Hub};
 use super::policy::{self, Role};
+use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::{Language, t, tf};
 
@@ -1370,13 +1371,29 @@ fn finish(mut response: Response<Body>, host: &str) -> Response<Body> {
     response
 }
 
+/// A refusal over HTTP: `{"ok": false, "code", "text"}`, the code the one its status stands for
+/// ([`code_of_status`]).
 fn plain(status: StatusCode, host: &str, words: &str) -> Response<Body> {
-    let response = Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Body::from(words.to_owned()))
-        .unwrap_or_default();
-    finish(response, host)
+    json(status, host, serde_json::json!({"ok": false, "text": words}))
+}
+
+/// The code an HTTP refusal of this status carries, where the place that refused gave none:
+/// the request wasn't one this server takes (400, 405, 413, 415, 421), not signed in or a wrong
+/// code (401), not from this page (403), nothing there (404), nothing for it to act on (409, 410:
+/// no password set, no pairing open, a code run out, the room held), too often (429), busy (503),
+/// no answer in time (504), else failed.
+fn code_of_status(status: StatusCode) -> Code {
+    match status.as_u16() {
+        400 | 405 | 413 | 415 | 421 => Code::BadRequest,
+        401 => Code::SignedOut,
+        403 => Code::RefusedRole,
+        404 => Code::NotFound,
+        409 | 410 => Code::NothingDone,
+        429 => Code::RateLimited,
+        503 => Code::Busy,
+        504 => Code::Timeout,
+        _ => Code::Failed,
+    }
 }
 
 fn allow(mut response: Response<Body>, methods: &'static str) -> Response<Body> {
@@ -1388,7 +1405,14 @@ fn not_allowed(host: &str, methods: &'static str, words: &str) -> Response<Body>
     allow(plain(StatusCode::METHOD_NOT_ALLOWED, host, words), methods)
 }
 
-fn json(status: StatusCode, host: &str, value: serde_json::Value) -> Response<Body> {
+fn json(status: StatusCode, host: &str, mut value: serde_json::Value) -> Response<Body> {
+    // A refusal says what kind it is in a word a program can match, whatever language the words
+    // are in (`commands::codes`).
+    if value["ok"] == false
+        && let Some(said) = value.as_object_mut()
+    {
+        said.entry("code").or_insert_with(|| code_of_status(status).word().into());
+    }
     let response = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
@@ -1677,8 +1701,11 @@ async fn read_credentials(mut body: Body) -> Result<Vec<u8>, BodyRead> {
 fn wait_answer(host: &str, wait: Duration, said: impl FnOnce(u64) -> String) -> Response<Body> {
     let seconds = wait.as_secs().max(1);
     let text = said(seconds);
-    let answer =
-        json(StatusCode::TOO_MANY_REQUESTS, host, serde_json::json!({"ok": false, "text": text, "wait": seconds}));
+    let answer = json(
+        StatusCode::TOO_MANY_REQUESTS,
+        host,
+        serde_json::json!({"ok": false, "text": text, "wait": seconds, "retry_after_ms": seconds * 1000}),
+    );
     with_retry_after(answer, Duration::from_secs(seconds))
 }
 
@@ -1765,6 +1792,7 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
             let text = shared.said(|| {
                 t("remote.pair.closed", "Too many wrong codes: the pairing has closed. Open it again in SoftPresenter.")
             });
+            // A wrong code, as the one before, but the pairing is gone until it is opened again.
             return refuse(StatusCode::UNAUTHORIZED, text);
         }
         auth::PairTry::Wrong { closed: false } => {
@@ -2746,8 +2774,18 @@ fn only_wanted(parts: Vec<(String, Arc<str>)>, wanted: Option<&[String]>) -> Vec
     }
 }
 
-fn error_message(text: &str) -> String {
-    serde_json::json!({"type": "error", "text": text}).to_string()
+/// An error the page's message gets, with its code (`commands::codes`), and the message's own
+/// id when it had one a program can tie the error to.
+fn error_message(code: Code, text: &str) -> String {
+    serde_json::json!({"type": "error", "code": code.word(), "text": text}).to_string()
+}
+
+fn error_message_for(id: Option<&serde_json::Value>, code: Code, text: &str) -> String {
+    let id = id.filter(|id| id.is_number() || id.as_str().is_some_and(|id| id.len() <= 64));
+    match id {
+        Some(id) => serde_json::json!({"type": "error", "id": id, "code": code.word(), "text": text}).to_string(),
+        None => error_message(code, text),
+    }
 }
 
 async fn say(socket: &mut WebSocket, message: Message) -> bool {
@@ -2887,7 +2925,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     Message::Binary(_) => {
                         // Counted as any message is; past the limit, not even answered.
                         if state.bucket.take()
-                            && !say(&mut socket, Message::text(error_message(shared.said(|| t("remote.error.binary", "Send messages as text (JSON)."))))).await
+                            && !say(&mut socket, Message::text(error_message(Code::BadRequest, shared.said(|| t("remote.error.binary", "Send messages as text (JSON)."))))).await
                         {
                             break;
                         }
@@ -3014,7 +3052,7 @@ fn take_subscription(shared: &Shared, state: &mut PageState, message: &serde_jso
     let parts = message.get("parts").map(crate::showstate::read_parts);
     let events = message.get("events").map(crate::showstate::Patterns::read);
     if matches!(parts, Some(None)) || matches!(events, Some(None)) {
-        return Some(error_message(shared.said(|| {
+        return Some(error_message(Code::BadRequest, shared.said(|| {
             t(
                 "remote.error.subscribe",
                 "Parts are a list of up to 32 part names, and events a list of up to 32 event names or families such as slide.*.",
@@ -3059,14 +3097,15 @@ async fn take_message(
     // and nothing is locked.
     let allowed = state.bucket.take();
     let Ok(message) = serde_json::from_str::<serde_json::Value>(text) else {
-        return allowed.then(|| error_message(shared.said(|| t("remote.error.not_json", "That isn't JSON."))));
+        return allowed
+            .then(|| error_message(Code::BadRequest, shared.said(|| t("remote.error.not_json", "That isn't JSON."))));
     };
     let kind = message.get("type").and_then(serde_json::Value::as_str);
     if !allowed {
         return match (kind, message.get("id")) {
             (Some("command"), Some(id)) if id.is_number() || id.as_str().is_some_and(|id| id.len() <= 64) => {
                 let refused = shared.said(|| t("remote.refused.too_many", "Too many commands at once; slow down."));
-                Some(reply_message(id, &Reply::failed(refused)))
+                Some(reply_message(id, &Reply::refused(Code::RateLimited, refused)))
             }
             _ => None,
         };
@@ -3077,6 +3116,7 @@ async fn take_message(
             if !shared.remembered(&caller.device) {
                 shared.sign_out(&caller.device);
                 return Some(error_message(
+                    Code::SignedOut,
                     shared.said(|| t("remote.error.signed_out", "This device has been signed out.")),
                 ));
             }
@@ -3151,6 +3191,7 @@ async fn take_message(
             };
             if !id_ok {
                 return Some(error_message(
+                    Code::BadRequest,
                     shared.said(|| t("remote.error.no_id", "A command needs an id: a number, or a short word.")),
                 ));
             }
@@ -3158,9 +3199,10 @@ async fn take_message(
                 message.get("args").and_then(serde_json::Value::as_array).and_then(|args| {
                     (args.len() <= 64).then(|| args.iter().map(|arg| arg.as_str().map(str::to_owned)).collect())?
                 });
-            let refused = |words: &'static str| reply_message(&id, &Reply::failed(words));
+            let refused = |code: Code, words: &'static str| reply_message(&id, &Reply::refused(code, words));
             let Some(args) = args else {
                 return Some(refused(
+                    Code::BadRequest,
                     shared.said(|| t("remote.refused.args", "A command's args are a list of words.")),
                 ));
             };
@@ -3168,7 +3210,10 @@ async fn take_message(
             // the check at the moment it counts).
             if !shared.remembered(&caller.device) {
                 shared.sign_out(&caller.device);
-                return Some(refused(shared.said(|| t("remote.error.signed_out", "This device has been signed out."))));
+                return Some(refused(
+                    Code::SignedOut,
+                    shared.said(|| t("remote.error.signed_out", "This device has been signed out.")),
+                ));
             }
             // A device sending commands is in use: noted as seen, at most once a minute a page,
             // so the room phone running the room is never forgotten as unused.
@@ -3177,24 +3222,29 @@ async fn take_message(
                 shared.seen(&caller.device, caller.ip);
             }
             if let Some(refusal) = shared.said(|| policy::refusal(caller.role, &args)) {
-                return Some(reply_message(&id, &Reply::failed(refusal)));
+                let code = policy::refusal_code(caller.role, &args);
+                return Some(reply_message(&id, &Reply::refused(code, refusal)));
             }
             let expect = match message.get("expect") {
                 None => None,
                 Some(_) if caller.role == Role::Buttons => {
-                    return Some(refused(shared.said(|| {
-                        t("remote.refused.buttons_expect", "A device paired to run the show can't use expect.")
-                    })));
+                    return Some(refused(
+                        Code::RefusedRole,
+                        shared.said(|| {
+                            t("remote.refused.buttons_expect", "A device paired to run the show can't use expect.")
+                        }),
+                    ));
                 }
                 // Nothing it may send changes anything, so it has nothing to expect.
                 Some(_) if caller.role == Role::Read => {
                     return Some(refused(
+                        Code::RefusedRole,
                         shared.said(|| t("remote.refused.read_expect", "A device paired to read can't use expect.")),
                     ));
                 }
                 Some(value) => {
                     let Some(expect) = parse_expect(value) else {
-                        return Some(refused(shared.said(|| {
+                        return Some(refused(Code::BadRequest, shared.said(|| {
                             t(
                                 "remote.refused.expect",
                                 "A command's expect needs a version and a list of up to 16 part names, each at most 32 bytes.",
@@ -3206,21 +3256,26 @@ async fn take_message(
             };
             if expect.is_some() && !state.expects.take(Instant::now()) {
                 return Some(refused(
+                    Code::RateLimited,
                     shared.said(|| t("remote.refused.too_many", "Too many commands at once; slow down.")),
                 ));
             }
             let ask = message.get("ask").and_then(serde_json::Value::as_str).map(str::to_owned);
             // Every page's commands together are counted too: the app carries each out.
             if !shared.commands.lock().is_ok_and(|mut all| all.take()) {
-                return Some(refused(shared.said(|| {
-                    t(
-                        "remote.refused.busy",
-                        "Remote Control is busy with other pages' commands; try again in a moment.",
-                    )
-                })));
+                return Some(refused(
+                    Code::Busy,
+                    shared.said(|| {
+                        t(
+                            "remote.refused.busy",
+                            "Remote Control is busy with other pages' commands; try again in a moment.",
+                        )
+                    }),
+                ));
             }
             let Ok(permit) = state.waiting.clone().try_acquire_owned() else {
                 return Some(refused(
+                    Code::Busy,
                     shared.said(|| t("remote.refused.waiting", "Still busy with the commands before; try again.")),
                 ));
             };
@@ -3230,14 +3285,16 @@ async fn take_message(
             tokio::spawn(async move {
                 let reply = match tokio::time::timeout(ANSWER_WITHIN, answer).await {
                     Ok(Ok(reply)) => reply,
-                    _ => Reply::failed(late),
+                    _ => Reply::refused(Code::Timeout, late),
                 };
                 let _ = replies.send(reply_message(&id, &reply)).await;
                 drop(permit);
             });
             None
         }
-        _ => Some(error_message(
+        _ => Some(error_message_for(
+            message.get("id"),
+            Code::BadRequest,
             shared.said(|| t("remote.error.unknown", "Unknown message: send hello, command or preview.")),
         )),
     }

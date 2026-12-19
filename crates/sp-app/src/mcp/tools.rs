@@ -925,7 +925,9 @@ pub fn status_facts(app: &dyn App, tool: &str) -> Result<(String, Value), String
     let screens = ask(app, tool, words(&["screens"]))?;
     let mut facts = status.data.clone();
     if let Some(map) = facts.as_object_mut() {
+        // The change token, alone and in the state, isn't for the model.
         map.remove("token");
+        map.remove("state");
     }
     let text = format!("{}\n\nScreens:\n{}", status.text, screens.text);
     Ok((text, json!({"status": facts, "screens": screens.data})))

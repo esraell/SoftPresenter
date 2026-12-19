@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use sp_model::Uuid;
 use tokio::sync::oneshot;
 
+use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::{t, tf, tn};
 use policy::Role;
@@ -1306,18 +1307,21 @@ fn check_expect_after_publish(publish: impl FnOnce(), check: impl FnOnce() -> hu
     match check() {
         hub::Expectation::Holds => None,
         hub::Expectation::Moved(parts) => {
-            let mut reply = Reply::failed(t(
-                "remote.refused.moved",
-                "That changed since this page last showed it. Look again, then try.",
-            ));
+            let mut reply = Reply::refused(
+                Code::Changed,
+                t("remote.refused.moved", "That changed since this page last showed it. Look again, then try."),
+            );
             reply.data = serde_json::json!({"moved": parts});
             Some(reply)
         }
-        hub::Expectation::UnknownPart(name) => Some(Reply::failed(tf(
-            "remote.refused.unknown_part",
-            "This page asked about a part SoftPresenter doesn't have: {part}.",
-            &[("part", &name)],
-        ))),
+        hub::Expectation::UnknownPart(name) => Some(Reply::refused(
+            Code::BadRequest,
+            tf(
+                "remote.refused.unknown_part",
+                "This page asked about a part SoftPresenter doesn't have: {part}.",
+                &[("part", &name)],
+            ),
+        )),
     }
 }
 
@@ -1971,20 +1975,26 @@ impl crate::App {
                 let main_drives = caller.role == Role::Room
                     && crate::room::follow::opens_the_gate(&args)
                     && self.room_main_in_control();
+                let role_code = || policy::refusal_code(caller.role, &args);
                 match policy::refusal(caller.role, &args)
-                    .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
-                    .or_else(|| main_drives.then(|| crate::room::follow::main_in_control().to_owned()))
-                {
-                    Some(refused) => {
-                        let _ = reply.send(Reply::failed(refused));
+                    .map(|refused| (role_code(), refused))
+                    .or_else(|| {
+                        policy::refusal_on_screen(caller.role, &args, ndi_on_screen)
+                            .map(|refused| (Code::RefusedRole, refused))
+                    })
+                    .or_else(|| {
+                        main_drives.then(|| (Code::RefusedRole, crate::room::follow::main_in_control().to_owned()))
+                    }) {
+                    Some((code, refused)) => {
+                        let _ = reply.send(Reply::refused(code, refused));
                     }
                     None => {
                         if let Some(expect) = expect {
                             let Some(shared) = self.remote.shared().cloned() else {
-                                let _ = reply.send(Reply::failed(t(
-                                    "remote.error.signed_out",
-                                    "This device has been signed out.",
-                                )));
+                                let _ = reply.send(Reply::refused(
+                                    Code::SignedOut,
+                                    t("remote.error.signed_out", "This device has been signed out."),
+                                ));
                                 return;
                             };
                             if let Some(refused) = check_expect_after_publish(
@@ -2009,7 +2019,8 @@ impl crate::App {
                             // A window-only command has had its --yes removed. Check the final
                             // shape, including the rule that reload must name one song.
                             if let Some(refused) = policy::refusal(caller.role, &args) {
-                                let _ = reply.send(Reply::failed(refused));
+                                let code = policy::refusal_code(caller.role, &args);
+                                let _ = reply.send(Reply::refused(code, refused));
                                 return;
                             }
                         }

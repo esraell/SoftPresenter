@@ -374,7 +374,10 @@ fn sign_in_answers_refusals_and_errors_come_in_the_apps_language() {
             "Elegir en la barra de menús se hace en el ordenador, no desde la página remota."
         );
         page.send(tungstenite::Message::text("not JSON")).await.expect("sent");
-        assert_eq!(next_json(&mut page).await, serde_json::json!({"type": "error", "text": "Eso no es JSON."}));
+        assert_eq!(
+            next_json(&mut page).await,
+            serde_json::json!({"type": "error", "code": "bad_request", "text": "Eso no es JSON."})
+        );
         page.send(tungstenite::Message::text(r#"{"type":"command","id":2,"args":[1]}"#)).await.expect("sent");
         assert_eq!(next_json(&mut page).await["reply"]["text"], "Los args de un comando son una lista de palabras.");
         // In English again as soon as the app is.
@@ -2795,17 +2798,16 @@ fn audit_a4_a_wrong_method_is_told_which_one_is_right() {
 }
 
 /// Every refusal says what kind of refusal it is in a word a program can match, whatever language
-/// the app speaks: `code` beside the words. Today a program can tell two 401s, three 503s or a
-/// policy refusal from a usage line only by the words, which follow the app's language.
+/// the app speaks: `code` beside the words (`commands::codes`), at the top of the reply, as `ok`
+/// and `text` are.
 #[test]
-#[ignore = "API audit A1: refusals carry no machine-readable code"]
 fn audit_a1_every_refusal_carries_a_code_beside_its_words() {
     let test = start_test("audit-a1");
     // HTTP: no pairing open.
     let answer = test.pair("123456", "Companion");
     assert_eq!(answer.status, 409, "{}", answer.text());
-    assert!(said(&answer)["code"].is_string(), "no code: {}", answer.text());
-    // HTTP: a body that isn't the right shape is plain English text, not JSON at all.
+    assert_eq!(said(&answer)["code"], "nothing_done", "{}", answer.text());
+    // HTTP: a body that isn't the right shape is JSON with its code too.
     let wrong = test.runtime.block_on(test.http(
         "POST",
         "/api/pair",
@@ -2814,7 +2816,8 @@ fn audit_a1_every_refusal_carries_a_code_beside_its_words() {
     ));
     assert_eq!(wrong.status, 400);
     let body: serde_json::Value = serde_json::from_slice(&wrong.body).unwrap_or_default();
-    assert!(body["code"].is_string(), "not JSON with a code: {}", wrong.text());
+    assert_eq!(body["code"], "bad_request", "not JSON with a code: {}", wrong.text());
+    assert_eq!(body["ok"], false, "{}", wrong.text());
     // WebSocket: a command closed to pages.
     let token = test.token();
     test.runtime.block_on(async {
@@ -2825,7 +2828,14 @@ fn audit_a1_every_refusal_carries_a_code_beside_its_words() {
         page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
         let reply = next_json(&mut page).await;
         assert_eq!(reply["reply"]["ok"], false, "{reply}");
-        assert!(reply["reply"]["data"]["code"].is_string(), "no code: {reply}");
+        assert_eq!(reply["reply"]["code"], "refused_here", "done at the computer only: {reply}");
+        // A message of no known type: its code, and its id given back.
+        page.send(tungstenite::Message::text(r#"{"type":"frobnicate","id":"m-1"}"#)).await.expect("sent");
+        let error = next_json(&mut page).await;
+        assert_eq!(
+            (&error["type"], &error["code"], &error["id"]),
+            (&"error".into(), &"bad_request".into(), &"m-1".into())
+        );
     });
 }
 

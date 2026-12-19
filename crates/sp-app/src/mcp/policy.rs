@@ -71,6 +71,13 @@ pub fn decide(switches: Switches, args: &[String], call: &McpCall) -> Result<Kin
     }
 }
 
+/// The code of a refusal `decide` gave: a Bible that isn't offered is `not_found`; anything else
+/// is `refused_assistant` (switched off, no yes, or a shape not open to assistants).
+pub fn refusal_code(why: &str) -> crate::commands::codes::Code {
+    use crate::commands::codes::Code;
+    if why.contains(NOT_OFFERED) { Code::NotFound } else { Code::RefusedAssistant }
+}
+
 /// A short word for the log: why a request was refused (never its words).
 pub fn refusal_word(why: &str) -> &'static str {
     match why {

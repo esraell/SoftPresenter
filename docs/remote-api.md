@@ -291,8 +291,9 @@ No cookie, and **no `Origin`** (a program sends none; one that is there must be 
 as for sign-in). `name` is what the operator will see in the devices list: control characters,
 characters that turn text around and invisible ones become spaces, it is cut to 60 characters,
 and with nothing left it is "A paired device". The checks come in this order, and each answer
-is either **plain text in English** (for the program's author) or **JSON in the app's language**
-([below](#the-apps-language)), `{"ok": false, "text": "…"}`, whose `text` is for the person:
+is JSON, `{"ok": false, "code": "…", "text": "…"}` ([codes](#codes)), whose `text` is either
+**in English** (marked "text" below: for the program's author) or **in the app's language**
+([below](#the-apps-language)), for the person:
 
 | Answer | Body | When |
 |---|---|---|
@@ -568,6 +569,11 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
    `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin`, and
    `Cache-Control: no-store` unless a picture says otherwise.
 
+6. **Refusals are JSON.** Every answer that refuses, whatever its status, is
+   `{"ok": false, "code": "…", "text": "…"}`: `code` is a word from one closed set
+   ([codes](#codes)) a program can match whatever language `text` is in, and an answer that asks
+   the program to wait also has `retry_after_ms` (and `Retry-After`, in seconds).
+
 **For the page:** scripts and styles must be files served by the app (no inline `<script>`,
 no `onclick=` attributes, no `eval`); pictures may be from the app or `blob:` URLs. Every
 word that comes from the app (song titles, slide words, names, notices) is somebody's typing:
@@ -717,7 +723,8 @@ choose, say `parts` and `events` in `hello`, or send at any time:
   (`timer.*`), or `*` for every event: small letters, dots and `_`, at most 64 characters
   (`[]` for none).
 - One it leaves out stays as it was. The answer is a snapshot of the parts chosen. One that
-  can't be read is answered `{"type": "error", "text": …}`, and what was chosen before stays.
+  can't be read is answered `{"type": "error", "code": "bad_request", "text": …}`, and what was
+  chosen before stays.
 
 ### Events
 
@@ -772,7 +779,10 @@ name in them stay on the computer (the state is sent the same way). The words av
 app's language follow that language ([below](#the-apps-language)). Commands are carried out on the
 app's main thread by the same handler as `sp` and the window's own buttons. `ok: false` is a **refusal**; `text` is the
 app's own words for why (show it as the cue chip), such as "River Song has 6 slides; there is no
-slide 9.". Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
+slide 9.", and `code` says what kind of refusal it is ([codes](#codes)): a program acts on
+`code`, never on the words. A reply may carry `warnings`, each `{code, text}`, for what went
+through but needs attention: `not_saved` is a change made but not saved over its song's file,
+which changed outside the app (`ok: true`, `data.applied: true`; show its `text`). Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
 seconds ("SoftPresenter did not answer in time." otherwise).
 
@@ -834,8 +844,40 @@ twelve pages a minute (ten at once). Each page may send up to ten commands with 
 any one-second period. Further commands with `expect` get the usual “Too many commands at once;
 slow down.” reply.
 
-A message the server can't read gets `{"type": "error", "text": "…"}` (in the app's language:
-`"Eso no es JSON."`).
+A message the server can't read gets `{"type": "error", "code": "bad_request", "text": "…"}` (in
+the app's language: `"Eso no es JSON."`); one of an unknown type also gives back its `id`, when it
+had one shaped as a command's. A device signed out meanwhile gets `"code": "signed_out"`.
+
+### Codes
+
+A refusal's `code` comes from one closed set, the same on the WebSocket, over HTTP, from `sp`
+and for AI assistants; [cli.md](cli.md#codes-and-exit-codes) gives each one's meaning and `sp`'s
+exit code, and `sp help --json` gives the table as `codes`. Over HTTP each has its status:
+
+| HTTP | Codes |
+|---|---|
+| 400 | `usage`, `bad_request` |
+| 401 | `signed_out` |
+| 403 | `refused_role`, `refused_here`, `refused_assistant`, `held` |
+| 404 | `unknown_command`, `not_found` |
+| 409 | `ambiguous`, `changed`, `editing_at_computer`, `nothing_done` |
+| 428 | `needs_confirmation` |
+| 429 | `rate_limited` |
+| 500 | `failed` |
+| 503 | `not_running`, `not_ready`, `busy` |
+| 504 | `timeout` |
+
+A page that sends a command is told the codes the same way, inside `reply`. The ones a page meets:
+`refused_role` (its role can't), `refused_here` (done at the computer only), `changed` (its
+`expect` no longer holds), `needs_confirmation` (the `ask` reply), `rate_limited` and `busy`
+(send it again in a moment), `timeout`, `signed_out`, and any of a command's own (`not_found`,
+`ambiguous` with `data.candidates`, `usage`, `failed`). An HTTP refusal whose place gave no code
+of its own carries its status's: `400`, `405`, `413`, `415` and `421` are `bad_request`; `401`
+`signed_out` (a wrong password or code too, and a pairing closed after too many); `403`
+`refused_role` (not from this page, or a wrong room code, too); `404` `not_found`; `409` and `410`
+`nothing_done` (no password set, no pairing open, a code run out, the room held or its screens in
+use); `429` `rate_limited`; `503` `busy`. A code's status in the table is its usual one: a few
+answers keep a more exact status (`410` for a code run out, `403` for a wrong room code).
 
 ### Commands that ask before making a change
 

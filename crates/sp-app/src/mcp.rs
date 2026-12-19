@@ -29,6 +29,7 @@ pub use policy::Switches;
 pub use protocol::serve;
 pub(crate) use tools::{plain_line, quoted_name};
 
+use crate::commands::codes::Code;
 use crate::control::{Incoming, McpCall, Reply};
 
 /// Where the switches are kept: `ai-assistants.json` in the data folder.
@@ -106,13 +107,22 @@ impl crate::App {
         let tool = shown_tool(&call.tool);
         let switches = self.running.as_ref().map(|running| running.home_state.mcp.switches);
         let decided = match switches {
-            Some(switches) => policy::decide(switches, &request.args, &call),
-            None => Err("SoftPresenter is still starting; try again in a moment.".to_owned()),
+            Some(switches) => policy::decide(switches, &request.args, &call).map_err(|why| {
+                let code = policy::refusal_code(&why);
+                (code, why)
+            }),
+            None => Err((Code::NotReady, "SoftPresenter is still starting; try again in a moment.".to_owned())),
         };
         match decided {
-            Err(why) => {
+            Err((code, why)) => {
                 crate::applog::event("mcp", &format!("{tool}: refused ({})", policy::refusal_word(&why)));
-                let _ = reply.send(Reply::failed(why));
+                let reply_now = Reply::refused(code, why);
+                let reply_now = if code == Code::NotReady {
+                    reply_now.retry_after(std::time::Duration::from_secs(1))
+                } else {
+                    reply_now
+                };
+                let _ = reply.send(reply_now);
             }
             Ok(policy::Kind::SetsUp) if call.check => {
                 let _ = reply.send(self.mcp_screen_setup(&request.args, &call).unwrap_or_else(Reply::failed));
@@ -135,18 +145,22 @@ impl crate::App {
                 self.keep_removed();
                 self.history.by = crate::By::Computer;
                 if kind != policy::Kind::Reads && !crate::control::only_reads(&request.args) {
-                    crate::showstate::command_done(&request.args, answer.ok);
+                    crate::showstate::command_done(&request.args, answer.ok, answer.code.as_deref());
                 }
                 drop(acting);
                 let changed = answer.ok && kind != policy::Kind::Reads;
                 // `source test` is the computer's alone (`policy`): never held for an assistant.
                 let answer = match self.source_test_due.take() {
-                    Some(_) => Reply::failed("That is done at the computer, never by an AI assistant."),
+                    Some(_) => {
+                        Reply::refused(Code::RefusedHere, "That is done at the computer, never by an AI assistant.")
+                    }
                     None => answer,
                 };
                 // Nor `output test` (refused before it is due; never held here either way).
                 let answer = match self.output_test_due.take() {
-                    Some(_) => Reply::failed("That is done at the computer, never by an AI assistant."),
+                    Some(_) => {
+                        Reply::refused(Code::RefusedHere, "That is done at the computer, never by an AI assistant.")
+                    }
                     None => answer,
                 };
                 let audio = self.audio_reply_due.take();

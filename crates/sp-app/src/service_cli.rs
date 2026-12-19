@@ -4,6 +4,7 @@
 
 use sp_model::{ObjectKind, Presentation, ShowAction, Transition, TransitionKind};
 
+use crate::commands::codes::Code;
 use crate::control::{Reply, find, numbered};
 use crate::i18n::tf;
 use crate::service::Item;
@@ -28,12 +29,20 @@ fn put_without_opening(state: &mut crate::home::HomeState, playlist: usize, slot
 /// `playlist --json`), which names it exactly wherever it has been moved to.
 pub(crate) fn item_in(playlist: &crate::service::Service, typed: &str) -> Result<usize, String> {
     if let Ok(uid) = sp_model::Uuid::parse_str(typed.trim()) {
-        return playlist
-            .place_of_uid(uid)
-            .ok_or_else(|| format!("That item is no longer in {}; look again and try once more.", playlist.name));
+        return playlist.place_of_uid(uid).ok_or_else(|| {
+            let gone = format!("That item is no longer in {}; look again and try once more.", playlist.name);
+            crate::control::note_refusal(&gone, Code::NotFound, serde_json::json!({"param": "item"}));
+            gone
+        });
     }
     let items: Vec<String> = playlist.items.iter().map(|item| item.title().to_owned()).collect();
-    find("item", &items, typed).map_err(|problem| format!("{problem} {} has {} items.", playlist.name, items.len()))
+    let found = find("item", &items, typed);
+    if found.is_err() {
+        // Several that fit: each named by its uid, which names it exactly.
+        let uids = playlist.uids();
+        crate::control::note_candidate_ids(|number| uids.get(number.checked_sub(1)?).map(ToString::to_string));
+    }
+    found.map_err(|problem| format!("{problem} {} has {} items.", playlist.name, items.len()))
 }
 
 /// Splits `words … KEYWORD more words` at the last KEYWORD: the words before it and after.

@@ -8,17 +8,17 @@
 //!   the rule of the full-control plan that will change it: a row of §1.21 (where the window and
 //!   the command disagree) or a rule of §4 (responses an agent can trust). When that change
 //!   lands, the pinning test fails on purpose, and the contract test for the rule takes its place.
-//! - **Contract tests** (`#[ignore = "phase A"]`) hold the replies as §4 says they are to be: one
-//!   envelope (`ok`, `code`, `id`, `text`, `data.changed`, `data.state`, `warnings`), a code for
-//!   each kind of refusal, exit codes from one table, the request's id echoed back, `dry_run`,
-//!   `if_rev`, and a reply sent only once its change is published. Each fails today. Run them
+//! - **Contract tests** hold the replies as §4 says they are to be: one envelope (`ok`, `code`,
+//!   `id`, `text`, `data.changed`, `data.state`, `warnings`), a code for each kind of refusal,
+//!   exit codes from one table, the request's id echoed back, and the state after a change. Those
+//!   still to be built (`dry_run`, `if_rev`) are `#[ignore = "phase A"]` and fail today; run them
 //!   with `cargo test -p sp-app --test agent_contract -- --ignored`.
 //!
 //! The launcher is a small copy of the one in `e2e.rs`, which keeps its helpers to itself. One
 //! copy runs at a time, whatever `--test-threads` says. A copy is always quit when its test ends,
 //! passed or failed: `menu Quit` through its own socket, and killed if it hasn't gone 30 seconds
-//! later. Unlike e2e's, a test's folder is removed even when the test fails, as every contract
-//! test fails until phase A. `SOFTPRESENTER_E2E=off` skips these tests too, and so does a Linux
+//! later. Unlike e2e's, a test's folder is removed even when the test fails, as an ignored
+//! contract test does until it is built. `SOFTPRESENTER_E2E=off` skips these tests too, and so does a Linux
 //! computer with no display.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -60,7 +60,6 @@ const SOCKET_PATH_MOST: usize = 100;
 // The rules each pinning test names
 
 const MENU_WITH_NO_EDITOR: &str = "§1.21 `sp menu ITEM` with no editor open";
-const NOT_SAVED: &str = "§1.21 the not-saved path (§4.1: `ok: true` with warning `not_saved`)";
 const STALE_STYLE_KEYS: &str = "§1.21 the help is stale: `slide style keys`";
 const STALE_SETTINGS_HELP: &str = "§1.21 the help is stale: `settings set`";
 const CCLI_LICENCE: &str = "§1.21 CCLI licence";
@@ -68,12 +67,7 @@ const TIMER_LENGTH: &str = "§1.21 changing a timer's kind or length";
 const MAIN_THEME: &str = "§1.21 deleting the main theme";
 const DUPLICATED_FROM_PLAYLIST: &str = "§1.21 duplicating a song from a playlist";
 const AUDIO_PREVIOUS: &str = "§1.21 `audio previous`";
-const AMBIGUITY: &str = "§4.1 ambiguity is data, not words (`ambiguous`, `data.candidates`)";
 const MADE_THINGS: &str = "§4.1 `data.changed`: what a command made, with its id";
-const CODES_AND_EXITS: &str = "§4.1 `code` and §4.7 exit codes";
-const UNKNOWN_COMMAND: &str = "§4.7 `unknown_command`: exit 2, with the envelope";
-const NOT_RUNNING: &str = "§4.7 `not_running`: exit 6";
-const REQUEST_IDS: &str = "§4.4 socket protocol v3: request ids";
 
 /// The words every pinning test's failure carries: which rule changed the reply.
 fn pinned(rule: &str) -> String {
@@ -495,23 +489,6 @@ fn today_a_menu_item_with_nothing_to_act_on_is_said_to_be_chosen() {
     copy.quit();
 }
 
-/// A change to a song whose file changed outside the app: the change is made in the app, and the
-/// reply is `ok: false`, so an agent that retries it makes it twice.
-#[test]
-fn today_a_change_that_cant_be_saved_is_made_and_still_answered_not_ok() {
-    let Some(run) = Run::new("today_a_change_that_cant_be_saved_is_made_and_still_answered_not_ok") else { return };
-    let why = pinned(NOT_SAVED);
-    let copy = a_copy_whose_song_changed_outside(&run);
-    let changed = copy.sp(&["slide", "text", "River", "1", "The river runs again"]);
-    assert!(!changed.ok() && changed.exit == Some(1), "{why}: {changed:?}");
-    assert!(changed.text().contains("Not saved:"), "{why}: {}", changed.text());
-    assert!(!changed.fields().contains(&"warnings"), "{why}: {}", changed.reply);
-    // And yet the app has the change.
-    let words = words_of(&copy, "River", 1);
-    assert!(words.contains("The river runs again"), "{why}: the change was made: {words:?}");
-    copy.quit();
-}
-
 /// `slide style keys` offers `caps=small_caps` and `line_transform=line_returns_as_slashes`,
 /// which `slide style` refuses, and leaves out `caps=lowercase`, which it takes.
 #[test]
@@ -629,28 +606,8 @@ fn today_audio_previous_needs_a_track_playing() {
     copy.quit();
 }
 
-/// A name that fits several songs is refused with their names in the words, and nothing in
-/// `data` for a program to choose from.
-#[test]
-fn today_a_name_that_fits_several_songs_is_refused_in_words_alone() {
-    let Some(run) = Run::new("today_a_name_that_fits_several_songs_is_refused_in_words_alone") else { return };
-    let why = pinned(AMBIGUITY);
-    let copy = run.start();
-    copy.ok(&["song", "new", "River Alpha", "--words", "The river flows"]);
-    copy.ok(&["song", "new", "River Beta", "--words", "The river turns"]);
-    let refused = copy.sp(&["go", "River"]);
-    assert!(!refused.ok() && refused.exit == Some(1), "{why}: {refused:?}");
-    let text = refused.text();
-    assert!(text.contains("fits several songs"), "{why}: {text}");
-    assert!(text.contains("River Alpha") && text.contains("River Beta"), "{why}: {text}");
-    assert!(refused.data().is_null(), "{why}: no candidates as data: {}", refused.reply);
-    assert!(!refused.fields().contains(&"code"), "{why}: {}", refused.reply);
-    assert!(copy.ok(&["status"]).data()["live"].is_null(), "nothing went on screen");
-    copy.quit();
-}
-
-/// A playlist item, a timer and a song copy, each made from the command line: the reply gives no
-/// id for it, and only a list finds it.
+/// A playlist item, a timer and a song copy, each made from the command line: the reply names no
+/// id for it in `data.changed` (a new song's has it), and only a list finds it.
 #[test]
 fn today_a_made_thing_is_answered_without_its_id() {
     let Some(run) = Run::new("today_a_made_thing_is_answered_without_its_id") else { return };
@@ -659,77 +616,13 @@ fn today_a_made_thing_is_answered_without_its_id() {
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
     copy.ok(&["playlist", "new", "Sunday"]);
     let added = copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
-    assert!(added.data().is_null(), "{why}: no uid for the item: {}", added.reply);
+    assert!(added.data()["changed"].is_null(), "{why}: no uid for the item: {}", added.reply);
     let made = copy.ok(&["timer", "new", "Sermon", "countdown", "30:00"]);
-    assert!(made.data().is_null(), "{why}: no id for the timer: {}", made.reply);
+    assert!(made.data()["changed"].is_null(), "{why}: no id for the timer: {}", made.reply);
     let copied = copy.ok(&["song", "duplicate", "River"]);
-    assert!(copied.data().is_null(), "{why}: no id for the copy: {}", copied.reply);
+    assert!(copied.data()["changed"].is_null(), "{why}: no id for the copy: {}", copied.reply);
     let items = copy.ok(&["playlist", "Sunday"]);
     assert!(items.data()[0]["uid"].is_string(), "the list has the item's uid: {}", items.reply);
-    copy.quit();
-}
-
-/// Every refusal exits 1, whatever its kind, and no reply has a `code`, an `id` or `warnings`:
-/// a program can tell a refusal only from its words.
-#[test]
-fn today_every_refusal_exits_1_and_no_reply_has_a_code() {
-    let Some(run) = Run::new("today_every_refusal_exits_1_and_no_reply_has_a_code") else { return };
-    let why = pinned(CODES_AND_EXITS);
-    let copy = run.start();
-    let made = copy.ok(&["song", "new", "River", "--words", "The river flows"]);
-    let only = ["ok", "text", "data"];
-    assert!(made.fields().iter().all(|field| only.contains(field)), "{why}: {}", made.reply);
-    let refusals: [(&[&str], &str); 3] = [
-        (&["go", "No Such Song"], "a name that fits nothing"),
-        (&["timer", "new"], "a command missing its words"),
-        (&["song", "delete", "River"], "a removal without --yes"),
-    ];
-    for (args, what) in refusals {
-        let refused = copy.sp(args);
-        assert!(!refused.ok() && refused.exit == Some(1), "{why}: {what} exits 1: {refused:?}");
-        assert!(refused.fields().iter().all(|field| only.contains(field)), "{why}: {what}: {}", refused.reply);
-    }
-    assert!(song_titles(&copy).iter().any(|title| title == "River"), "the song is still there");
-    copy.quit();
-}
-
-/// A word that is no command, typed with `--json` as a script types it: the command line answers
-/// on the standard error, in words, that `--json` goes with a command, and exits 2. No JSON.
-#[test]
-fn today_an_unknown_command_is_answered_in_words_on_the_standard_error() {
-    let Some(run) = Run::new("today_an_unknown_command_is_answered_in_words_on_the_standard_error") else { return };
-    let why = pinned(UNKNOWN_COMMAND);
-    let answer = run.sp(&["frobnicate"]);
-    assert_eq!(answer.exit, Some(2), "{why}: {answer:?}");
-    assert!(answer.stdout.trim().is_empty() && answer.reply.is_null(), "{why}: no JSON: {answer:?}");
-    assert!(answer.stderr.contains("--json goes with a command"), "{why}: {answer:?}");
-}
-
-/// With no copy listening, `sp status` answers `ok: false` in words and exits 1, as any refusal.
-#[test]
-fn today_with_nothing_running_sp_answers_not_ok_and_exits_1() {
-    let Some(run) = Run::new("today_with_nothing_running_sp_answers_not_ok_and_exits_1") else { return };
-    let why = pinned(NOT_RUNNING);
-    let answer = run.sp(&["status"]);
-    assert!(!answer.ok() && answer.exit == Some(1), "{why}: {answer:?}");
-    assert!(answer.text().contains("isn't running"), "{why}: {answer:?}");
-    assert!(!answer.fields().contains(&"code"), "{why}: {}", answer.reply);
-}
-
-/// A version 3 request with an id is refused as another version, without its id; a version 2
-/// request with one is answered, without it.
-#[test]
-fn today_a_request_id_is_never_echoed() {
-    let Some(run) = Run::new("today_a_request_id_is_never_echoed") else { return };
-    let why = pinned(REQUEST_IDS);
-    let copy = run.start();
-    let three = copy.raw(&json!({"v": 3, "id": "r-17", "args": ["status"]}));
-    assert_eq!(three["ok"], false, "{why}: {three}");
-    assert!(three["text"].as_str().is_some_and(|text| text.contains("version 3")), "{why}: {three}");
-    assert!(three.get("id").is_none(), "{why}: {three}");
-    let two = copy.raw(&json!({"v": 2, "id": "r-18", "args": ["status"]}));
-    assert_eq!(two["ok"], true, "{why}: {two}");
-    assert!(two.get("id").is_none(), "{why}: {two}");
     copy.quit();
 }
 
@@ -739,7 +632,6 @@ fn today_a_request_id_is_never_echoed() {
 /// §4.1: every reply is one envelope. A change says what it made, with ids and revs, and the
 /// state's version after it; a read and a refusal carry the same fields; a refusal has a code.
 #[test]
-#[ignore = "phase A"]
 fn every_reply_is_one_envelope() {
     let Some(run) = Run::new("every_reply_is_one_envelope") else { return };
     let copy = run.start();
@@ -776,7 +668,6 @@ fn every_reply_is_one_envelope() {
 /// `refused_*`, `held`, `busy`, `rate_limited`, `editing_at_computer` and `timeout` need a
 /// failing device, another way in, the window or a wait, and aren't covered here.)
 #[test]
-#[ignore = "phase A"]
 fn each_kind_of_refusal_has_its_code() {
     let Some(run) = Run::new("each_kind_of_refusal_has_its_code") else { return };
     let mut wrong = Vec::new();
@@ -822,7 +713,6 @@ fn each_kind_of_refusal_has_its_code() {
 /// unknown command, 3 not found or ambiguous, 6 not running. (`changed`'s 5 needs `if_rev`,
 /// which `sp`'s words can't carry yet.)
 #[test]
-#[ignore = "phase A"]
 fn exit_codes_follow_one_table() {
     let Some(run) = Run::new("exit_codes_follow_one_table") else { return };
     let mut wrong = Vec::new();
@@ -850,10 +740,21 @@ fn exit_codes_follow_one_table() {
     copy.quit();
 }
 
+/// §4.7: a word that is no command, typed with `--json` as a script types it, is answered in the
+/// envelope on the standard output, `unknown_command`, exit 2, and nothing on the standard error;
+/// with or without a copy running.
+#[test]
+fn an_unknown_command_with_json_is_answered_in_the_envelope() {
+    let Some(run) = Run::new("an_unknown_command_with_json_is_answered_in_the_envelope") else { return };
+    let answer = run.sp(&["frobnicate"]);
+    assert_eq!(answer.exit, Some(2), "§4.7: {answer:?}");
+    assert_eq!(answer.reply["code"], "unknown_command", "§4.7: {answer:?}");
+    assert!(answer.stdout.trim_start().starts_with('{') && answer.stderr.trim().is_empty(), "{answer:?}");
+}
+
 /// §4.4: a version 3 request's id comes back in its reply, a refusal's too; version 2 requests
 /// keep working.
 #[test]
-#[ignore = "phase A"]
 fn a_request_id_is_echoed_back() {
     let Some(run) = Run::new("a_request_id_is_echoed_back") else { return };
     let copy = run.start();
@@ -936,7 +837,6 @@ fn if_rev_that_has_moved_on_answers_changed_and_changes_nothing() {
 /// `data.state.version`, as a change's reply has it. `status`'s `data.version` is the theme
 /// version on, not this.)
 #[test]
-#[ignore = "phase A"]
 fn a_reply_comes_after_its_change_is_published() {
     let Some(run) = Run::new("a_reply_comes_after_its_change_is_published") else { return };
     let copy = run.start();
@@ -955,7 +855,6 @@ fn a_reply_comes_after_its_change_is_published() {
 /// §4.1: a change made in the app but not saved (its song's file changed outside) is `ok: true`,
 /// with the warning `not_saved` and `data.applied`, so an agent doesn't make it again.
 #[test]
-#[ignore = "phase A"]
 fn a_change_made_but_not_saved_is_ok_with_a_warning() {
     let Some(run) = Run::new("a_change_made_but_not_saved_is_ok_with_a_warning") else { return };
     let copy = a_copy_whose_song_changed_outside(&run);

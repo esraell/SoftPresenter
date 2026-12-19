@@ -7858,21 +7858,29 @@ impl App {
                     .next_removed_with_pending(command == "redo", self.pending_removed())
                     .and_then(removed::Removed::at_computer)
             {
-                send(control::Reply::failed(why.words()));
+                send(control::Reply::refused(commands::codes::Code::RefusedHere, why.words()));
                 return;
             }
         }
         self.keep_removed();
         // What it makes happen is said as done by whoever sent it (`showstate`).
         let acting = showstate::act_as(showstate::Who::of(&by, device.as_deref()));
+        // A script at the computer is told the state after its change (`data.state`); a page and
+        // the deck aren't, which keeps their presses as quick as they were.
+        // (Not for values set many times a second: `status` each time would cost more than the set.)
+        let wants_state = matches!(by, By::CommandLine) && !live_values::is_reading(args);
         self.history.by = by;
-        let reply = self.control(el, args);
+        let mut reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
         self.history.by = By::Computer;
         let changed = reply.ok && !control::only_reads(args);
         if !control::only_reads(args) {
-            showstate::command_done(args, reply.ok);
+            showstate::command_done(args, reply.ok, reply.code.as_deref());
+        }
+        if changed && wants_state {
+            let state = self.state_now();
+            reply.put("state", state);
         }
         drop(acting);
         let audio = self.audio_reply_due.take();
@@ -18774,6 +18782,18 @@ fn main() -> ExitCode {
         // after options, such as `sp --json status`, is a command too.
         _ if args.iter().find(|word| !word.starts_with('-')).is_some_and(|word| control::is_command(word)) => {
             return control::run_client(args);
+        }
+        // A word that is no command, with --json: a script's mistake, answered as a script reads
+        // any refusal (`unknown_command`, exit 2), not in words alone.
+        _ if args.iter().any(|word| word == "--json")
+            && let Some(first) = args.iter().find(|word| !word.starts_with('-'))
+            && !std::path::Path::new(first).exists() =>
+        {
+            let refused = control::Reply::refused(
+                commands::codes::Code::UnknownCommand,
+                format!("SoftPresenter doesn't know the command \u{201c}{first}\u{201d}. See: sp help"),
+            );
+            return control::print_reply(&refused, true);
         }
         // --json with no command after it.
         _ if args.iter().any(|word| word == "--json") => {

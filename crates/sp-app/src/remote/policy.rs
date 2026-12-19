@@ -474,6 +474,18 @@ pub fn refusal(role: Role, args: &[String]) -> Option<String> {
     }
 }
 
+/// The kind of refusal `refusal` gives these words, for its reply's code: `refused_here` when no
+/// page may send them (done at the computer only), else `refused_role` (this device's role
+/// can't). Asked only once `refusal` has refused.
+pub fn refusal_code(role: Role, args: &[String]) -> crate::commands::codes::Code {
+    use crate::commands::codes::Code;
+    match role {
+        Role::Main => Code::RefusedRole,
+        _ if control_refusal(&as_carried_out(args)).is_some() => Code::RefusedHere,
+        _ => Code::RefusedRole,
+    }
+}
+
 /// What `refusal` can't tell by the words alone, asked where the command is carried out: with an
 /// NDI item on screen, `video mute` sets the sound kept with that item (the window and the pages
 /// show it so), so a device paired to run the show may not send it then. `None` when it may.

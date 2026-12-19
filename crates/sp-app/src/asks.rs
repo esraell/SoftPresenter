@@ -88,11 +88,9 @@ impl Pending {
             target: ask.target,
             at: now,
         });
-        Err(Reply {
-            ok: false,
-            text: ask.question.clone(),
-            data: serde_json::json!({"ask": {"question": ask.question, "yes": ask.yes, "token": token}}),
-        })
+        let mut refused = Reply::refused(crate::commands::codes::Code::NeedsConfirmation, ask.question.clone());
+        refused.data = serde_json::json!({"ask": {"question": ask.question, "yes": ask.yes, "token": token}});
+        Err(refused)
     }
 }
 

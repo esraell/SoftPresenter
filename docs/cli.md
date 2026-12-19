@@ -130,16 +130,23 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
   `status --wait SECONDS` is something else: it waits for a change
   ([below](#waiting-for-a-change)).
 - **Files** can be given by full path or relative to the current folder.
-- **Exit codes:** 0 when the command was done; 1 when it was refused or not done (an unknown
-  name, a missing argument or `--yes`, a value out of range, a change that couldn't be saved,
-  the app not running); 2 when the first word is neither a command nor a file.
+- **Exit codes** come from the reply's `code` ([below](#codes-and-exit-codes)): 0 when the
+  command was done (a change made but not saved over a song file changed outside the app too:
+  it was made, and its warning says so); 1 when it failed; 2 for words that don't parse or a
+  first word that is neither a command nor a file; 3 for a name that isn't there or fits several
+  things; 4 when the way in isn't allowed to; 5 when the state isn't right for it (nothing to act
+  on, changed since it was read, a yes needed first); 6 when the app isn't running, is starting
+  or is busy; 7 when it didn't answer in time.
 
-      $ sp go nosuch
+      $ sp go nosuch; echo $?
       No song called “nosuch”.
-      $ sp nosuch
+      3
+      $ sp nosuch; echo $?
       sp: no command or file called 'nosuch'. See: sp help
-      $ sp status            # with the app closed
+      2
+      $ sp status; echo $?   # with the app closed
       SoftPresenter isn't running (or isn't listening for commands). Open it, then try again.
+      6
 
 - **Help:** `sp help` lists every command, and `sp help song` the ones starting with that word.
   Both work with the app closed.
@@ -168,7 +175,7 @@ congregation. Scripts and agents that are trying things out use a test copy of t
     /Applications/SoftPresenter.app/Contents/MacOS/softpresenter &
 
 With the same variables set, `sp` talks to that copy only. If `SOFTPRESENTER_CONTROL_SOCKET` is
-set and nothing answers there, `sp` exits 1 and never starts an app. A small wrapper makes the
+set and nothing answers there, `sp` exits 6 (`not_running`) and never starts an app. A small wrapper makes the
 mistake impossible:
 
     #!/bin/sh
@@ -2117,7 +2124,9 @@ or an agent may change one while the app runs:
 
 - **The app never saves over a file that changed outside it.** A change made in the app to
   such a song is held, not written: the reply ends with "Not saved: … sp song reload SONG --now
-  takes the file's version; sp song keep SONG saves this one." and exits 1. The window asks, with
+  takes the file's version; sp song keep SONG saves this one." It exits 0, as the change was
+  made; with `--json` the reply is ok, with the warning `not_saved` and `data.applied` true, so
+  a script doesn't make the change again. The window asks, with
   Reload and Keep mine, in its notices and under the song's title bar.
 - **A changed file is read again** when a command names the song, or when it is opened, unless
   the song is on screen, on the Announcements layer, in the editor, or holding changes not
@@ -2240,14 +2249,26 @@ A file in another format (a lyric file, ChordPro, Word) goes straight in with
 
 ## Replies as JSON
 
-With `--json`, every reply is one JSON object:
+With `--json`, every reply is one JSON object, with the same fields whatever the command:
 
 ```json
-{ "ok": true, "text": "On screen: River Song, slide 2 of 2 (Chorus).", "data": null }
+{ "ok": true, "code": null, "text": "On screen: River Song, slide 2 of 2 (Chorus).", "data": null, "warnings": [] }
 ```
 
-`ok` is false when the command was refused or not done, and `text` then says why. `data` holds
-the command's facts where it has any:
+`ok` is false when the command was refused or not done; `text` then says why and `code` says
+what kind of refusal it is, in a word a script can match ([below](#codes-and-exit-codes)).
+`warnings` lists what went through but needs attention, each `{code, text}`: `not_saved` when a
+change was made in the app but not saved over its song's file, which changed outside the app
+(the reply is ok, and `data.applied` is true: don't make the change again). A change from the
+command line also gives `data.state`: `version`, the number of the last event said (the `seq` of
+[Remote Control's events](remote-api.md)), which every change moves on, and `token`, as `status`
+gives it. Live values set, cleared or stepped (`value set`, `value next`…) leave it out, as they
+may come many times a second. A song made with `song new` is named in `data.changed`:
+`[{"kind": "song", "id": "…", "rev": "…"}]`.
+
+A word that is no command, with `--json`, is answered the same way: `unknown_command`, exit 2.
+
+`data` holds the command's facts where it has any:
 
 | Command | `data` |
 |---|---|
@@ -2282,6 +2303,40 @@ the command's facts where it has any:
 | `job N` | `job`, `run` (as above: a different word means the job is another run's), and `done` (false while it goes on), which is left out when the app has no job N |
 
 The other commands answer in `text` only.
+
+### Codes and exit codes
+
+One table gives each code its exit code, the HTTP status [Remote Control's API](remote-api.md)
+answers with, and whether a program may simply ask again later (`retry_after_ms` says when, if
+known). `sp help --json` gives it as `codes`. A refusal that names something that isn't there
+has `data.param` (`not_found`); one that fits several things has `data.candidates`, each
+`{name, kind, number}` and its `id` where it has one (a song's id, a playlist item's `uid`).
+
+| Code | Exit | HTTP | Retry | What it means |
+|---|---|---|---|---|
+| `failed` | 1 | 500 | no | Tried and failed: a file that can't be read, anything not listed below |
+| `usage` | 2 | 400 | no | The command's words don't parse (its text is the usage line) |
+| `bad_request` | 2 | 400 | no | Not a request at all: not JSON, the wrong shape, too long |
+| `unknown_command` | 2 | 404 | no | The first word is no command |
+| `not_found` | 3 | 404 | no | No song, item, playlist… of that name (`data.param`) |
+| `ambiguous` | 3 | 409 | no | A name that fits several things (`data.candidates`) |
+| `refused_role` | 4 | 403 | no | The way in can't: a device paired to run the show, or to read |
+| `refused_here` | 4 | 403 | no | Done at the computer only |
+| `refused_assistant` | 4 | 403 | no | AI assistants are switched off for it, or it needs a yes the person didn't give |
+| `held` | 4 | 403 | no | The person at the computer has held agents back |
+| `signed_out` | 4 | 401 | no | Not signed in: the device was forgotten, its sign-in ran out, or a password or pairing code was wrong |
+| `changed` | 5 | 409 | no | What it acts on changed since it was read (`data.moved`) |
+| `editing_at_computer` | 5 | 409 | no | The Edit view is open at the computer on what it would change |
+| `nothing_done` | 5 | 409 | no | Taken, but there was nothing for it to act on (`sp menu Bold` with no slide open in the editor) |
+| `needs_confirmation` | 5 | 428 | no | It needs a yes first (`data.ask`) |
+| `not_running` | 6 | 503 | no | SoftPresenter isn't running, or isn't listening for commands |
+| `not_ready` | 6 | 503 | yes | SoftPresenter is still starting |
+| `busy` | 6 | 503 | yes | Too much is waiting already |
+| `rate_limited` | 6 | 429 | yes | Too many requests from this device or program |
+| `timeout` | 7 | 504 | yes | No answer in time; it may still be done (a repeat with the same `key` is safe) |
+
+    $ sp go River --json | jq -c '{code, data}'      # two songs start with "River"
+    {"code":"ambiguous","data":{"param":"song","candidates":[{"name":"River Alpha","kind":"song","number":1,"id":"…"},{"name":"River Beta","kind":"song","number":2,"id":"…"}]}}
 
 ## Not on the command line yet
 
@@ -2337,12 +2392,22 @@ These need the window for now; some can be reached with `sp menu`.
   commands that reach the computer's files, the services' keys, the menu bar and Remote Control
   itself are refused there.
 - A request is one line of JSON, `{"v": 2, "args": ["go", "River Song", "2"]}`, at most 64 KB
-  (`sp` refuses a longer one before sending it); the reply is one line of JSON. `v` is the
-  protocol's version: a command line from a different build is told so. A request from
+  (`sp` refuses a longer one before sending it); the reply is one line of JSON, the envelope
+  [above](#replies-as-json) without the fields that are empty. `v` is the protocol's version:
+  the app takes 1 to 3, and tells a command line speaking another so. A request from
   [`sp mcp`](#ai-assistants-mcp) also carries `"mcp": {"tool": …, "asked": …, "check": …}`, and the
   app checks it against Settings › AI assistants and its list of what an assistant
   may do before anything is done (version 2 brought that field, so an app from before refuses
   such a request rather than carrying it out unchecked).
+- Version 3 adds two fields a program may send. `id`, a number or a word of at most 64
+  characters, comes back in the reply as `id`. `key`, a word of at most 128 characters, makes a
+  change safe to send again: the same key within ten minutes (the app keeps the last 256) is
+  answered with the first one's reply and the warning `repeated`, and nothing is done again;
+  while the first is still being carried out, it is answered `busy`; with other words it is
+  refused `bad_request`. A refusal isn't kept, so the same key may try again; a read is never
+  kept. `sp` itself sends version 2.
+
+      {"v": 3, "id": "r-17", "key": "add-river-0930", "args": ["playlist", "add", "River Song", "to", "Sunday"]}
 - The app answers one command at a time, each within 15 seconds. A
   [`status --wait`](#waiting-for-a-change) is the exception: its connection is held on a thread
   of its own (at most 8 at once, for at most 30 seconds each) while the app carries on.

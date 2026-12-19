@@ -63,36 +63,9 @@ pub const MOST_GRANTS: usize = 16;
 /// Changes to the screens an agent may make in any one second.
 pub const LIVE_PER_SECOND: usize = 5;
 
-/// The replies' codes for what this module refuses (a closed set, as the API's other codes are).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Code {
-    /// Done at the computer only: the never-list.
-    RefusedHere,
-    /// The agent holds no grant: never allowed, revoked, run out, or Full control turned off.
-    RefusedAssistant,
-    /// Hold is on, and this changes the screens.
-    Held,
-    /// Too many changes to the screens in the last second.
-    RateLimited,
-}
-
-impl Code {
-    pub fn word(self) -> &'static str {
-        match self {
-            Code::RefusedHere => "refused_here",
-            Code::RefusedAssistant => "refused_assistant",
-            Code::Held => "held",
-            Code::RateLimited => "rate_limited",
-        }
-    }
-
-    pub fn http_status(self) -> u16 {
-        match self {
-            Code::RateLimited => 429,
-            Code::RefusedHere | Code::RefusedAssistant | Code::Held => 403,
-        }
-    }
-}
+/// The replies' codes for what this module refuses: `refused_here`, `refused_assistant`, `held`
+/// and `rate_limited`, from the one table of codes.
+pub use crate::commands::codes::Code;
 
 /// Why a request from an agent is refused: its code, words for the agent (English, as the
 /// policy's are: an assistant reads them), and how long to wait when waiting helps.
@@ -108,13 +81,12 @@ impl Refusal {
         Refusal { code, text: text.into(), retry_after_ms: None }
     }
 
-    /// The refusal as the control socket's reply: not done, its words, and its code in the data.
+    /// The refusal as the control socket's reply: not done, its words, its code, and how long
+    /// to wait when waiting helps.
     pub fn reply(&self) -> Reply {
-        let mut data = serde_json::json!({ "code": self.code.word() });
-        if let Some(wait) = self.retry_after_ms {
-            data["retry_after_ms"] = wait.into();
-        }
-        Reply { ok: false, text: self.text.clone(), data }
+        let mut reply = Reply::refused(self.code, self.text.clone());
+        reply.retry_after_ms = self.retry_after_ms.map(|wait| u32::try_from(wait).unwrap_or(u32::MAX));
+        reply
     }
 }
 
@@ -777,7 +749,7 @@ mod tests {
             assert_eq!(never(line), Some(*why), "{line}");
             let refusal = never_for_agents(&words(line)).expect(line);
             assert_eq!(refusal.code, Code::RefusedHere, "{line}");
-            assert_eq!(refusal.reply().data["code"], "refused_here");
+            assert_eq!(refusal.reply().code.as_deref(), Some("refused_here"));
             assert!(!refusal.reply().ok);
         }
     }
@@ -1018,12 +990,12 @@ mod tests {
         assert_eq!(Code::RefusedAssistant.word(), "refused_assistant");
         assert_eq!(Code::Held.word(), "held");
         assert_eq!(Code::RateLimited.word(), "rate_limited");
-        assert_eq!(Code::RateLimited.http_status(), 429);
-        assert_eq!(Code::Held.http_status(), 403);
+        assert_eq!(Code::RateLimited.http(), 429);
+        assert_eq!(Code::Held.http(), 403);
         let refusal = Refusal { code: Code::RateLimited, text: "wait".into(), retry_after_ms: Some(120) };
         let reply = refusal.reply();
         assert!(!reply.ok);
-        assert_eq!(reply.data, serde_json::json!({"code": "rate_limited", "retry_after_ms": 120}));
+        assert_eq!((reply.code.as_deref(), reply.retry_after_ms), (Some("rate_limited"), Some(120)));
     }
 
     fn offered() -> Grants {

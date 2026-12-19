@@ -909,6 +909,10 @@ impl App {
                 if !reply.ok {
                     applog::problem("streamdeck", &format!("key {}: {}", key + 1, reply.text));
                 }
+                // Done, but with something to see to (a change not saved): said too.
+                for warned in &reply.warnings {
+                    applog::problem("streamdeck", &format!("key {}: {}", key + 1, warned.text));
+                }
             });
             self.remote_call = false;
         }

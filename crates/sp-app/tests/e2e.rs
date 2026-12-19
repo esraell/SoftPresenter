@@ -372,9 +372,10 @@ impl Run {
         });
         let ok = reply["ok"].as_bool().unwrap_or_else(|| panic!("sp {words}: no ok in {reply}"));
         let text = reply["text"].as_str().unwrap_or_default().to_owned();
-        // The exit code says the same as the reply: 0 done, 1 refused.
+        // The exit code says the same as the reply: 0 done, else its code's (1 to 7).
         let code = status.code();
-        assert_eq!(code, Some(if ok { 0 } else { 1 }), "sp {words} exited {status} with {reply}{}", self.context());
+        let agrees = if ok { code == Some(0) } else { code.is_some_and(|code| (1..=7).contains(&code)) };
+        assert!(agrees, "sp {words} exited {status} with {reply}{}", self.context());
         Reply { words, ok, text, data: reply["data"].clone(), took }
     }
 
@@ -7553,7 +7554,10 @@ fn a_song_read_at_start_is_saved_and_a_change_made_outside_after_it_is_kept() {
         .expect("River's file");
     let text = std::fs::read_to_string(&file).expect("River's file");
     std::fs::write(&file, text.replace("The river runs on", "The river turned, outside")).expect("changed outside");
-    copy.refused(&["slide", "text", "River", "1", "The river runs again"], "changed outside SoftPresenter");
+    // Made in the app, so done (with the warning `not_saved`), and said, but not written.
+    let held = copy.ok(&["slide", "text", "River", "1", "The river runs again"]);
+    assert!(held.text.contains("changed outside SoftPresenter"), "{}{}", held.text, run.context());
+    assert_eq!(held.data["applied"], true, "{}{}", held.text, run.context());
     copy.quit().assert_clean(&run);
     let kept = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(kept.contains("The river turned, outside"), "the change made outside was saved over: {kept}");
@@ -8796,7 +8800,7 @@ fn the_question_is_in_the_apps_language() {
     assert!(token.as_str().is_some_and(|token| token.len() >= 22), "{asked}");
     assert_eq!(
         asked,
-        serde_json::json!({"ok": false, "text": question, "data": {"ask": {"question": question, "yes": "Удалить", "token": token}}})
+        serde_json::json!({"ok": false, "code": "needs_confirmation", "text": question, "data": {"ask": {"question": question, "yes": "Удалить", "token": token}}})
     );
     copy.quit().assert_clean(&run);
 }
@@ -9346,8 +9350,11 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
              only. Key fingerprint (SHA-256): {fingerprint}"
         )
     );
+    // (Beside the state after the change, which every change from `sp` gives.)
+    let mut facts = opened.data.clone();
+    assert!(facts.as_object_mut().and_then(|facts| facts.remove("state")).is_some(), "{facts}");
     assert_eq!(
-        opened.data,
+        facts,
         serde_json::json!({"code": code, "seconds_left": 120, "role": "buttons", "fingerprint": fingerprint})
     );
     let status = copy.ok(&["remote"]);

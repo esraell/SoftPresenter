@@ -225,13 +225,12 @@ fn test(config: &SourceConfig, limits: Limits) -> Reply {
             )
         }
         Err(trouble) => Reply {
-            ok: false,
-            text: tf(
+            data: json!({"name": name, "error": trouble.code()}),
+            ..Reply::failed(tf(
                 "sources.test_failed",
                 "{name} couldn't be read: {why}",
                 &[("name", name), ("why", &trouble.text())],
-            ),
-            data: json!({"name": name, "error": trouble.code()}),
+            ))
         },
     }
 }
