@@ -255,6 +255,7 @@ pub const ANY_COPY: &[&str] = &[
     "SOFTPRESENTER_TRACE_PREVIEW",
     "SOFTPRESENTER_TRACE_SYNC",
     "SOFTPRESENTER_TRACE_WEB",
+    "SOFTPRESENTER_TRACE_MIXER",
 ];
 
 /// Whether a copy with these variables is a test copy: one with a data folder of its own.

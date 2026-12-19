@@ -1,9 +1,10 @@
 //! What the app keeps of the mixer, in the data folder's `mixer.json`: the desk's address, which
 //! kinds of step it may send (all off until turned on), the level ceiling, how long a change made
-//! on the desk is left alone by rules, the channels' names, and the follow rule's rows. Nothing
-//! in it is secret: the desk's MIDI connection has no password.
+//! on the desk is left alone by rules, the channels' names, the stereo-linked pairs, and the
+//! follow rule's rows. Nothing in it is secret: the desk's MIDI connection has no password.
 //!
-//! Channel names are typed here: the CQ's MIDI protocol has no way to read them from the desk.
+//! Channel names and stereo links are typed here: the CQ's MIDI protocol has no way to read them
+//! from the desk.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -77,6 +78,9 @@ pub struct Settings {
     pub desk_wins_seconds: u64,
     /// The channels' names, as typed.
     pub names: BTreeMap<Strip, String>,
+    /// The stereo-linked pairs, each by its first strip (`ch7` for ch7+8, `out1` for out1+2). The
+    /// desk answers and takes steps for the first only; a step for the second goes to it.
+    pub links: Vec<Strip>,
     /// The follow rule's rows.
     pub follow: Vec<Row>,
     /// Mixer automations (the follow rule, and steps of macros and slides) were left on: they are
@@ -95,6 +99,7 @@ impl Default for Settings {
             ceiling_db: 0.0,
             desk_wins_seconds: 10,
             names: BTreeMap::new(),
+            links: Vec::new(),
             follow: Vec::new(),
             automations: false,
         }
@@ -113,6 +118,10 @@ impl Settings {
             self.port = super::cq::PORT;
         }
         self.desk_wins_seconds = self.desk_wins_seconds.min(600);
+        // Only the first of a pair of inputs or outputs, each once.
+        self.links.retain(|strip| strip.pair().is_some_and(|(first, _)| first == *strip));
+        self.links.sort();
+        self.links.dedup();
         self
     }
 }

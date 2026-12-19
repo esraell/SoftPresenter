@@ -2,6 +2,11 @@
 //! does, answers gets, keeps what it is sent, and can push a change as if made on the desk, drop
 //! the line, refuse, close at once or never answer. It reads what it is sent by the raw bytes of
 //! the protocol document's message forms, not through `cq`, so a wrong number there shows here.
+//!
+//! **As the studio's CQ-18T did on 18 Dec:** a value it is sent is taken a moment later
+//! ([`Desk::takes`]), so a get sent right after a set is answered with the value from before it,
+//! and a set sent over MIDI is never said back to the connection that sent it ([`Desk::echo`] is
+//! off). Changes made on the desk itself are said ([`Fake::change`]).
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
@@ -59,6 +64,10 @@ pub enum Heard {
     Garbage(Vec<u8>),
 }
 
+/// A set heard and not yet taken: when it is taken, its parameter (MSB, LSB) and its value
+/// (coarse, fine).
+type Waiting = (Instant, (u8, u8), (u8, u8));
+
 /// What the desk holds, and what it was sent.
 pub struct Desk {
     pub mode: Mode,
@@ -78,9 +87,20 @@ pub struct Desk {
     pub push: Vec<u8>,
     /// Drop the connection now.
     pub kick: bool,
-    /// Values it never answers a get for, as a real desk doesn't for some of its strips (the
-    /// second channel of a linked pair, it seems).
+    /// Values it never answers a get for, as a real desk doesn't for the second channel of a
+    /// stereo-linked pair (ch8, ch10 and out2 on the studio's desk, 18 Dec).
     pub never_answers: Vec<(u8, u8)>,
+    /// How long a value sent takes to be taken. A get before then is answered with the value it
+    /// had: the studio's desk answered a get sent right after a set with the old value.
+    pub takes: Duration,
+    /// Sets heard and not yet taken.
+    waiting: Vec<Waiting>,
+    /// Answers in the shortest form MIDI allows: running status (no `B0` after the first), and a
+    /// parameter's MSB left out when it is the last one's.
+    pub compact: bool,
+    /// Values whose answers come late, each after its own wait (so they arrive while another
+    /// value is being asked for).
+    pub late: Vec<((u8, u8), Duration)>,
 }
 
 /// The pretend desk, running on its own thread until dropped.
@@ -107,6 +127,10 @@ impl Fake {
             push: Vec::new(),
             kick: false,
             never_answers: Vec::new(),
+            takes: Duration::from_millis(40),
+            waiting: Vec::new(),
+            compact: false,
+            late: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -188,17 +212,38 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
     let _ = stream.set_read_timeout(Some(Duration::from_millis(2)));
     let mut pending: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 1024];
+    // Answers waiting for their time, and what the stream last carried (for the compact form).
+    let mut outbox: Vec<(Instant, Vec<u8>)> = Vec::new();
+    let mut said = Said::default();
     let started = Instant::now();
     while !stop.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(60) {
+        let now = Instant::now();
         let (push, kick) = {
             let mut desk = lock();
+            // Sets whose time has come are taken.
+            let due: Vec<_> = desk.waiting.iter().filter(|(at, ..)| *at <= now).copied().collect();
+            desk.waiting.retain(|(at, ..)| *at > now);
+            for (_, at, value) in due {
+                desk.values.insert(at, value);
+            }
             (std::mem::take(&mut desk.push), std::mem::take(&mut desk.kick))
         };
         if kick {
             return;
         }
-        if !push.is_empty() && stream.write_all(&push).is_err() {
-            return;
+        if !push.is_empty() {
+            said.full(&push);
+            if stream.write_all(&push).is_err() {
+                return;
+            }
+        }
+        let due: Vec<u8> = outbox.iter().filter(|(at, _)| *at <= now).flat_map(|(_, bytes)| bytes.clone()).collect();
+        outbox.retain(|(at, _)| *at > now);
+        if !due.is_empty() {
+            said.full(&due);
+            if stream.write_all(&due).is_err() {
+                return;
+            }
         }
         match stream.read(&mut buffer) {
             Ok(0) => return,
@@ -210,21 +255,36 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
             Err(_) => return,
         }
         let mut reply = Vec::new();
+        let compact = lock().compact;
         while let Some((heard, used)) = parse(&pending) {
             pending.drain(..used);
             let mut desk = lock();
             match heard {
                 Heard::Set { msb, lsb, coarse, fine } => {
                     if !desk.deaf {
-                        desk.values.insert((msb, lsb), (coarse, fine));
+                        match desk.takes.is_zero() {
+                            true => {
+                                desk.values.insert((msb, lsb), (coarse, fine));
+                            }
+                            false => {
+                                let at = Instant::now() + desk.takes;
+                                desk.waiting.push((at, (msb, lsb), (coarse, fine)));
+                            }
+                        }
                     }
                     if desk.echo {
-                        reply.extend(nrpn(msb, lsb, coarse, fine));
+                        reply.extend(said.nrpn(msb, lsb, coarse, fine, compact));
                     }
                 }
                 Heard::Get { msb, lsb } if mode == Mode::Answer && !desk.never_answers.contains(&(msb, lsb)) => {
                     let (coarse, fine) = desk.values.get(&(msb, lsb)).copied().unwrap_or((0, 0));
-                    reply.extend(nrpn(msb, lsb, coarse, fine));
+                    // A late answer goes in the full form: other messages go out before it.
+                    match desk.late.iter().find(|(at, _)| *at == (msb, lsb)) {
+                        Some((_, after)) => {
+                            outbox.push((Instant::now() + *after, nrpn(msb, lsb, coarse, fine).to_vec()))
+                        }
+                        None => reply.extend(said.nrpn(msb, lsb, coarse, fine, compact)),
+                    }
                 }
                 _ => {}
             }
@@ -233,6 +293,45 @@ fn talk(mut stream: TcpStream, mode: Mode, desk: &Mutex<Desk>, stop: &AtomicBool
         if !reply.is_empty() && stream.write_all(&reply).is_err() {
             return;
         }
+    }
+}
+
+/// What the desk's stream last carried, so an answer can leave out what MIDI lets it.
+#[derive(Default)]
+struct Said {
+    /// A control change's status byte has been sent (running status holds from then on).
+    status: bool,
+    /// The last NRPN's MSB.
+    msb: Option<u8>,
+}
+
+impl Said {
+    /// Notes bytes sent in the full form.
+    fn full(&mut self, bytes: &[u8]) {
+        self.status |= bytes.contains(&0xB0);
+        if let Some(at) = bytes.windows(3).rposition(|w| w[0] == 0xB0 && w[1] == 0x63) {
+            self.msb = Some(bytes[at + 2]);
+        }
+    }
+
+    /// An NRPN value, in the full form or the shortest one.
+    fn nrpn(&mut self, msb: u8, lsb: u8, coarse: u8, fine: u8, compact: bool) -> Vec<u8> {
+        if !compact {
+            let bytes = nrpn(msb, lsb, coarse, fine).to_vec();
+            self.full(&bytes);
+            return bytes;
+        }
+        let mut bytes = Vec::new();
+        if !self.status {
+            bytes.push(0xB0);
+            self.status = true;
+        }
+        if self.msb != Some(msb) {
+            bytes.extend([0x63, msb]);
+            self.msb = Some(msb);
+        }
+        bytes.extend([0x62, lsb, 0x06, coarse, 0x26, fine]);
+        bytes
     }
 }
 

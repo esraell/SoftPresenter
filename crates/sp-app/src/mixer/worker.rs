@@ -8,20 +8,35 @@
 //! - **Trying again** waits 1 s, then twice as long each time up to 30 s. It goes back to 1 s only
 //!   after a connection has held for a while, so SoftPresenter and another program that also
 //!   keeps trying don't take the desk from each other every few seconds.
+//! - **It sleeps until something comes.** What the desk sends is read on a thread of its own and
+//!   handed in with the steps, so the worker wakes for a step, for the desk's bytes, or for a time
+//!   it keeps (a read-back, the heartbeat), and never on a clock of its own: left alone with a
+//!   desk connected, the two threads wake about once a second between them.
 //! - **Nothing is sent later.** Each step carries the connection it was asked on and a time by
 //!   which it must go (about a second); one that misses either is dropped and counted, never sent.
 //!   Whatever was handed over while there was no connection is dropped as the next one opens.
-//! - **Read-back.** After a mute or an absolute level or pan, the value is asked for again; an
-//!   answer that differs, or none within half a second, is said. Nothing is ever sent again.
+//! - **After a step, the value it set.** The studio's CQ-18T (18 Dec) takes a value a moment after
+//!   it hears it, answers a get sent at once with the value from before, and never says a step it
+//!   was sent over MIDI back. So a mute, or an absolute level or pan, is passed on as sent the
+//!   moment it is written (for a value the desk has answered for on this connection), and asked
+//!   for again a little later ([`Timing::confirm`]). An answer that differs is asked again, a few
+//!   times, further apart; only if the last still differs is it said ("not taken") and what the
+//!   desk answered kept. The answer to a get sent before the step is passed over, whatever it
+//!   says. Nothing is ever sent again.
 //! - **The desk's own changes** are passed on as such and never written back: this thread writes
-//!   only the steps it is handed and its own gets.
+//!   only the steps it is handed and its own gets. One made while a step is being read back ends
+//!   the read-back: the engineer's change is the desk's value.
+//! - **A trace** of every byte written and read, in hex with the milliseconds since the
+//!   connection opened, goes to the log with `SOFTPRESENTER_TRACE_MIXER=1`, for a test on a real
+//!   desk.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{Mixer, Param, Reading, State, Strip, Value};
@@ -167,8 +182,6 @@ pub enum Heard {
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
     pub connect: Duration,
-    /// How long a read waits before the thread looks for steps to send.
-    pub tick: Duration,
     /// How long a get waits for its answer while a connection is being read.
     pub answer: Duration,
     /// The pause between gets while a connection is being read.
@@ -179,8 +192,11 @@ pub struct Timing {
     pub stable: Duration,
     /// How long a step may wait to be sent before it is dropped.
     pub deadline: Duration,
-    /// How long a step's read-back may take.
+    /// How long a read-back's get may wait for its answer.
     pub check: Duration,
+    /// The waits before a step's read-backs: the first counted from the step, each next one from
+    /// the answer before it that differed. None: a step isn't read back.
+    pub confirm: &'static [Duration],
     /// A get sent this often while nothing else is, to find a dead connection.
     pub heartbeat: Option<Duration>,
     /// How long the desk may say nothing before the connection counts as lost.
@@ -188,10 +204,11 @@ pub struct Timing {
 }
 
 impl Timing {
-    /// For a real desk.
+    /// For a real desk. The read-backs come about 0.25, 1, 3 and 7 s after a step: on 18 Dec the
+    /// studio's desk answered a get sent at once with the value from before the step, and one sent
+    /// six seconds after it with the new one.
     pub const DESK: Timing = Timing {
         connect: Duration::from_secs(3),
-        tick: Duration::from_millis(10),
         answer: Duration::from_millis(500),
         pace: Duration::from_millis(20),
         first_wait: Duration::from_secs(1),
@@ -199,10 +216,23 @@ impl Timing {
         stable: Duration::from_secs(60),
         deadline: Duration::from_secs(1),
         check: Duration::from_millis(500),
+        confirm: &[
+            Duration::from_millis(250),
+            Duration::from_millis(750),
+            Duration::from_secs(2),
+            Duration::from_secs(4),
+        ],
         heartbeat: Some(Duration::from_secs(5)),
         silent: Some(Duration::from_secs(16)),
     };
 }
+
+/// How long the thread reading the desk waits before it looks whether its connection has ended.
+/// Where the system allows, it is woken at once when it has (the connection is shut down).
+const READ_WAKE: Duration = Duration::from_secs(1);
+
+/// How long one write to the desk may take before the connection counts as lost.
+const WRITE_WAIT: Duration = Duration::from_secs(2);
 
 /// A step handed to the worker.
 pub(super) struct Job {
@@ -213,6 +243,34 @@ pub(super) struct Job {
     pub bytes: Vec<u8>,
     /// The value it leaves, to read back.
     pub check: Option<(Param, u16)>,
+}
+
+/// What the worker is handed: a step, what the desk sent (read on a thread of its own), or the
+/// word to stop. It sleeps until one of them, or a time it keeps, comes.
+pub(super) enum Input {
+    Job(Job),
+    /// Bytes read on the connection counted `epoch`.
+    Bytes {
+        epoch: u64,
+        bytes: Vec<u8>,
+    },
+    /// That connection was closed, or failed.
+    Closed {
+        epoch: u64,
+    },
+    /// Let go of the desk and end (sent as the mixer is dropped, after `stop` is set).
+    Stop,
+}
+
+/// The worker's channels.
+pub(super) struct Wires {
+    pub inputs: Receiver<Input>,
+    /// For the thread that reads the desk: what it reads goes in beside the steps.
+    pub feed: Sender<Input>,
+    pub heard: Sender<Heard>,
+    pub stop: Arc<AtomicBool>,
+    /// How many times the worker and the thread reading the desk have woken, in all.
+    pub wakes: Arc<AtomicU64>,
 }
 
 /// Where to connect.
@@ -229,29 +287,33 @@ enum Ended {
 }
 
 /// Runs until `stop` is set: connects, reads, sends, and tries again when the connection fails.
-pub(super) fn run(
-    target: Target,
-    mut mixer: Box<dyn Mixer>,
-    timing: Timing,
-    jobs: Receiver<Job>,
-    heard: Sender<Heard>,
-    stop: Arc<AtomicBool>,
-) {
-    let say = |heard: &Sender<Heard>, status: Status, epoch: u64| {
-        let _ = heard.send(Heard::Status { status, epoch });
+pub(super) fn run(target: Target, mut mixer: Box<dyn Mixer>, timing: Timing, wires: Wires) {
+    let trace = std::env::var_os("SOFTPRESENTER_TRACE_MIXER").is_some();
+    let say = |status: Status, epoch: u64| {
+        let _ = wires.heard.send(Heard::Status { status, epoch });
     };
     let mut epoch = 0;
     let mut wait = timing.first_wait;
-    while !stop.load(Ordering::SeqCst) {
-        say(&heard, Status::Connecting, epoch);
+    while !wires.stop.load(Ordering::SeqCst) {
+        say(Status::Connecting, epoch);
         let status = match open(&target, timing.connect) {
             Err(status) => status,
             Ok(stream) => {
                 epoch += 1;
+                // Nothing read on another connection is kept into this one.
+                mixer.forget();
                 let opened = Instant::now();
-                let ended =
-                    Session { stream, epoch, mixer: mixer.as_mut(), timing, jobs: &jobs, heard: &heard, stop: &stop }
-                        .run();
+                let session = Session {
+                    stream,
+                    epoch,
+                    mixer: mixer.as_mut(),
+                    timing,
+                    wires: &wires,
+                    trace,
+                    opened,
+                    known: HashSet::new(),
+                };
+                let ended = session.run();
                 if opened.elapsed() >= timing.stable {
                     wait = timing.first_wait;
                 }
@@ -261,21 +323,33 @@ pub(super) fn run(
                 }
             }
         };
-        if stop.load(Ordering::SeqCst) {
+        if wires.stop.load(Ordering::SeqCst) {
             break;
         }
         crate::applog::event("mixer", &format!("{}; trying again in {} s", status.word(), wait.as_secs_f32()));
-        say(&heard, status, epoch);
+        say(status, epoch);
         // Wait, dropping whatever is handed over meanwhile.
         let until = Instant::now() + wait;
-        while Instant::now() < until && !stop.load(Ordering::SeqCst) {
-            drop_all(&jobs, &heard);
-            std::thread::sleep(timing.tick.min(until.saturating_duration_since(Instant::now())));
+        while !wires.stop.load(Ordering::SeqCst) {
+            let left = until.saturating_duration_since(Instant::now());
+            let got = wires.inputs.recv_timeout(left);
+            wires.wakes.fetch_add(1, Ordering::Relaxed);
+            match got {
+                Ok(Input::Job(_)) => {
+                    let _ = wires.heard.send(Heard::Dropped(1));
+                }
+                // Stop is set before it is sent: the loop's own test ends it.
+                Ok(Input::Stop) => {}
+                // What a connection already ended read, or its closing.
+                Ok(Input::Bytes { .. } | Input::Closed { .. }) => {}
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
         }
         wait = (wait * 2).min(timing.longest_wait);
     }
-    drop_all(&jobs, &heard);
-    say(&heard, Status::Off, epoch);
+    drop_waiting(&wires);
+    say(Status::Off, epoch);
 }
 
 /// Connects to the first address the host has on the studio's network. A name is looked up here,
@@ -297,12 +371,18 @@ fn open(target: &Target, timeout: Duration) -> Result<TcpStream, Status> {
     Err(status)
 }
 
-/// Drops every step handed over, counting them.
-fn drop_all(jobs: &Receiver<Job>, heard: &Sender<Heard>) {
-    let dropped = jobs.try_iter().count();
+/// Drops every step handed over and not sent, counting them, and what a connection already ended
+/// read.
+fn drop_waiting(wires: &Wires) {
+    let dropped = wires.inputs.try_iter().filter(|input| matches!(input, Input::Job(_))).count();
     if dropped > 0 {
-        let _ = heard.send(Heard::Dropped(dropped));
+        let _ = wires.heard.send(Heard::Dropped(dropped));
     }
+}
+
+/// Bytes as hex, for the trace.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(" ")
 }
 
 /// One connection, from opening to its end.
@@ -311,52 +391,154 @@ struct Session<'a> {
     epoch: u64,
     mixer: &'a mut dyn Mixer,
     timing: Timing,
-    jobs: &'a Receiver<Job>,
-    heard: &'a Sender<Heard>,
-    stop: &'a AtomicBool,
+    wires: &'a Wires,
+    trace: bool,
+    opened: Instant,
+    /// The values the desk has said on this connection.
+    known: HashSet<Param>,
 }
 
-/// What a read found.
-enum Got {
-    Bytes(usize),
-    Nothing,
-    Closed,
+/// A get sent and not yet answered.
+struct Ask {
+    at: Instant,
+    /// Sent before a step on the same value: its answer may be from before the step, and is
+    /// passed over.
+    stale: bool,
+}
+
+/// A step being read back.
+struct Pending {
+    /// The value it set, as the desk will answer it.
+    wanted: u16,
+    /// Which read-back this is (into [`Timing::confirm`]).
+    round: usize,
+    /// When its get is to go.
+    ask_at: Option<Instant>,
+    /// When its get, sent, must have been answered by.
+    answer_by: Option<Instant>,
 }
 
 impl Session<'_> {
     fn run(mut self) -> Ended {
-        if self.stream.set_nodelay(true).is_err() || self.stream.set_read_timeout(Some(self.timing.tick)).is_err() {
+        if self.stream.set_nodelay(true).is_err() || self.stream.set_write_timeout(Some(WRITE_WAIT)).is_err() {
             return Ended::As(Status::Lost);
         }
+        let Ok((reader, done)) = self.read_on_its_own() else { return Ended::As(Status::Lost) };
+        let ended = self.talk();
+        // The reading thread ends: told, and woken by the connection's end where the system
+        // wakes a read for it (otherwise within READ_WAKE).
+        done.store(true, Ordering::SeqCst);
+        let _ = self.stream.shutdown(Shutdown::Both);
+        let _ = reader.join();
+        ended
+    }
+
+    /// Starts the thread that reads what the desk sends and hands it to the worker.
+    fn read_on_its_own(&self) -> std::io::Result<(JoinHandle<()>, Arc<AtomicBool>)> {
+        let mut stream = self.stream.try_clone()?;
+        stream.set_read_timeout(Some(READ_WAKE))?;
+        let done = Arc::new(AtomicBool::new(false));
+        let (feed, epoch, wakes, ended) = (self.wires.feed.clone(), self.epoch, self.wires.wakes.clone(), done.clone());
+        let thread = std::thread::Builder::new().name("mixer-read".to_owned()).spawn(move || {
+            let mut buffer = [0u8; 4096];
+            while !ended.load(Ordering::SeqCst) {
+                let got = stream.read(&mut buffer);
+                wakes.fetch_add(1, Ordering::Relaxed);
+                match got {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if feed.send(Input::Bytes { epoch, bytes: buffer[..n].to_vec() }).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                        ) => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = feed.send(Input::Closed { epoch });
+        })?;
+        Ok((thread, done))
+    }
+
+    /// The next thing handed in, waiting at most until `until` (`None`: time is up). Stop comes
+    /// as soon as it is set, whatever is waiting.
+    fn next(&self, until: Option<Instant>) -> Option<Input> {
+        if self.wires.stop.load(Ordering::SeqCst) {
+            return Some(Input::Stop);
+        }
+        let got = match until {
+            Some(until) => self.wires.inputs.recv_timeout(until.saturating_duration_since(Instant::now())),
+            None => self.wires.inputs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        self.wires.wakes.fetch_add(1, Ordering::Relaxed);
+        match got {
+            Ok(input) => Some(input),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Input::Stop),
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if self.trace {
+            let at = self.opened.elapsed().as_millis();
+            crate::applog::event("mixer", &format!("trace {at} ms sent {}", hex(bytes)));
+        }
+        self.stream.write_all(bytes)
+    }
+
+    /// Reads what the desk sent: what it said, noting each value it has answered for.
+    fn take_in(&mut self, bytes: &[u8]) -> Vec<Reading> {
+        if self.trace {
+            let at = self.opened.elapsed().as_millis();
+            crate::applog::event("mixer", &format!("trace {at} ms read {}", hex(bytes)));
+        }
+        let readings = self.mixer.read(bytes);
+        for reading in &readings {
+            if let Reading::Value { param, .. } = reading {
+                self.known.insert(*param);
+            }
+        }
+        readings
+    }
+
+    fn say(&self, heard: Heard) {
+        let _ = self.wires.heard.send(heard);
+    }
+
+    /// Reads every mute and level, sending nothing but gets, one at a time; then sends what it is
+    /// handed until the connection ends.
+    fn talk(&mut self) -> Ended {
         // Anything handed over before this connection is never sent on it.
-        drop_all(self.jobs, self.heard);
-        let _ = self.heard.send(Heard::Status { status: Status::Reading, epoch: self.epoch });
-        let mut buffer = [0u8; 4096];
-        // Read every mute and level, sending nothing but gets, one at a time.
+        drop_waiting(self.wires);
+        self.say(Heard::Status { status: Status::Reading, epoch: self.epoch });
         let asked = self.mixer.everything();
         let mut answered = 0;
         for param in asked.iter().copied() {
             let Some(get) = self.mixer.get(param) else { continue };
-            if self.stream.write_all(&get).is_err() {
+            if self.write(&get).is_err() {
                 return Ended::As(if answered == 0 { Status::Taken } else { Status::Lost });
             }
             let until = Instant::now() + self.timing.answer;
             let mut got = false;
-            while !got && Instant::now() < until {
-                if self.stop.load(Ordering::SeqCst) {
-                    return Ended::Stopped;
-                }
-                drop_all(self.jobs, self.heard);
-                match self.read(&mut buffer) {
-                    Got::Closed => return Ended::As(if answered == 0 { Status::Taken } else { Status::Lost }),
-                    Got::Nothing => {}
-                    Got::Bytes(n) => {
+            while !got {
+                match self.next(Some(until)) {
+                    None => break,
+                    Some(Input::Stop) => return Ended::Stopped,
+                    Some(Input::Job(_)) => self.say(Heard::Dropped(1)),
+                    Some(Input::Bytes { epoch, bytes }) if epoch == self.epoch => {
                         got = self
-                            .mixer
-                            .read(&buffer[..n])
+                            .take_in(&bytes)
                             .iter()
                             .any(|reading| matches!(reading, Reading::Value { param: said, .. } if *said == param));
                     }
+                    Some(Input::Closed { epoch }) if epoch == self.epoch => {
+                        return Ended::As(if answered == 0 { Status::Taken } else { Status::Lost });
+                    }
+                    Some(Input::Bytes { .. } | Input::Closed { .. }) => {}
                 }
             }
             if got {
@@ -365,122 +547,206 @@ impl Session<'_> {
                 // It took the connection, but doesn't answer this one.
                 return Ended::As(Status::Silent);
             }
-            std::thread::sleep(self.timing.pace);
+            if !self.timing.pace.is_zero() {
+                std::thread::sleep(self.timing.pace);
+            }
         }
         crate::applog::event("mixer", &format!("connected; read {answered} of {} values", asked.len()));
-        let _ = self.heard.send(Heard::Snapshot(self.mixer.state().clone()));
-        let _ = self.heard.send(Heard::Status { status: Status::Connected, epoch: self.epoch });
-        self.live(&mut buffer)
-    }
-
-    fn read(&mut self, buffer: &mut [u8]) -> Got {
-        match self.stream.read(buffer) {
-            Ok(0) => Got::Closed,
-            Ok(n) => Got::Bytes(n),
-            Err(error)
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) =>
-            {
-                Got::Nothing
-            }
-            Err(_) => Got::Closed,
-        }
+        self.say(Heard::Snapshot(self.mixer.state().clone()));
+        self.say(Heard::Status { status: Status::Connected, epoch: self.epoch });
+        self.live()
     }
 
     /// Sends what it is handed, and passes on what the desk says, until the connection ends.
-    fn live(&mut self, buffer: &mut [u8]) -> Ended {
-        // Gets sent and not yet answered, with when they were sent.
-        let mut asked: HashMap<Param, Instant> = HashMap::new();
-        // Read-backs waiting: the value wanted, and by when.
-        let mut checks: HashMap<Param, (u16, Instant)> = HashMap::new();
-        // Steps sent in the last second, to know the desk saying one back.
+    fn live(&mut self) -> Ended {
+        let confirm = self.timing.confirm;
+        // Gets sent and not yet answered, oldest first (the desk answers in turn).
+        let mut asked: HashMap<Param, VecDeque<Ask>> = HashMap::new();
+        // Steps being read back.
+        let mut pending: HashMap<Param, Pending> = HashMap::new();
+        // Steps sent in the last second, to know the desk saying one back (a desk that does).
         let mut sent: Vec<(Param, u16, Instant)> = Vec::new();
         let mut last_heard = Instant::now();
         let mut last_sent = Instant::now();
         loop {
-            if self.stop.load(Ordering::SeqCst) {
-                return Ended::Stopped;
-            }
             let now = Instant::now();
-            let mut late = 0;
-            while let Ok(job) = self.jobs.try_recv() {
-                if job.epoch != self.epoch || Instant::now() > job.by {
-                    late += 1;
+            // Read-backs due.
+            let due: Vec<Param> =
+                pending.iter().filter(|(_, step)| step.ask_at.is_some_and(|at| at <= now)).map(|(p, _)| *p).collect();
+            for param in due {
+                let Some(get) = self.mixer.get(param) else {
+                    pending.remove(&param);
                     continue;
-                }
-                // One step's bytes in one write, never split or mixed with another's.
-                if self.stream.write_all(&job.bytes).is_err() {
+                };
+                if self.write(&get).is_err() {
                     return Ended::As(Status::Lost);
                 }
-                last_sent = Instant::now();
-                if let Some((param, wanted)) = job.check {
-                    sent.push((param, wanted, last_sent));
-                    if let Some(get) = self.mixer.get(param) {
-                        if self.stream.write_all(&get).is_err() {
-                            return Ended::As(Status::Lost);
-                        }
-                        asked.insert(param, last_sent);
-                        checks.insert(param, (wanted, last_sent + self.timing.check));
-                    }
+                last_sent = now;
+                if let Some(step) = pending.get_mut(&param) {
+                    step.ask_at = None;
+                    step.answer_by = Some(now + self.timing.check);
+                    asked.entry(param).or_default().push_back(Ask { at: now, stale: false });
                 }
             }
-            if late > 0 {
-                let _ = self.heard.send(Heard::Dropped(late));
-            }
-            match self.read(buffer) {
-                Got::Closed => return Ended::As(Status::Lost),
-                Got::Nothing => {}
-                Got::Bytes(n) => {
-                    last_heard = Instant::now();
-                    for reading in self.mixer.read(&buffer[..n]) {
-                        match reading {
-                            Reading::Value { param, raw, value } => {
-                                let by = if asked.remove(&param).is_some() {
-                                    if let Some((wanted, _)) = checks.remove(&param)
-                                        && !close(param, raw, wanted)
-                                    {
-                                        let _ = self.heard.send(Heard::NotTaken(param));
-                                    }
-                                    By::Answer
-                                } else if sent.iter().any(|&(at, wanted, _)| at == param && close(param, raw, wanted)) {
-                                    By::Us
-                                } else {
-                                    By::Desk
-                                };
-                                let _ = self.heard.send(Heard::Value { param, raw, value, by });
-                            }
-                            Reading::Scene(number) => {
-                                let _ = self.heard.send(Heard::Scene(number));
-                            }
-                        }
-                    }
+            // Read-backs not answered in time: asked again, until the last.
+            let mut unanswered = Vec::new();
+            pending.retain(|param, step| {
+                if !step.answer_by.is_some_and(|by| by <= now) {
+                    return true;
                 }
-            }
-            let now = now.max(Instant::now());
-            checks.retain(|param, (_, by)| {
-                let waiting = now <= *by;
-                if !waiting {
-                    let _ = self.heard.send(Heard::NoAnswer(*param));
+                step.answer_by = None;
+                if step.round + 1 < confirm.len() {
+                    step.round += 1;
+                    step.ask_at = Some(now + confirm[step.round]);
+                    return true;
                 }
-                waiting
+                unanswered.push(*param);
+                false
             });
-            sent.retain(|(_, _, at)| now.saturating_duration_since(*at) < Duration::from_secs(1));
-            asked.retain(|_, at| now.saturating_duration_since(*at) < self.timing.answer * 4);
+            for param in unanswered {
+                self.say(Heard::NoAnswer(param));
+            }
             if let Some(every) = self.timing.heartbeat
                 && now.saturating_duration_since(last_sent) >= every
             {
                 let param = Param::Mute(Strip::Main);
                 if let Some(get) = self.mixer.get(param) {
-                    if self.stream.write_all(&get).is_err() {
+                    if self.write(&get).is_err() {
                         return Ended::As(Status::Lost);
                     }
-                    asked.insert(param, now);
+                    asked.entry(param).or_default().push_back(Ask { at: now, stale: false });
                 }
                 last_sent = now;
             }
             if let Some(silent) = self.timing.silent
-                && now.saturating_duration_since(last_heard) > silent
+                && now.saturating_duration_since(last_heard) >= silent
             {
                 return Ended::As(Status::Lost);
+            }
+            // A get never answered is forgotten after a while (a strip that never answers).
+            for waiting in asked.values_mut() {
+                while waiting.front().is_some_and(|ask| now.saturating_duration_since(ask.at) >= self.timing.answer * 4)
+                {
+                    waiting.pop_front();
+                }
+            }
+            asked.retain(|_, waiting| !waiting.is_empty());
+            sent.retain(|(_, _, at)| now.saturating_duration_since(*at) < Duration::from_secs(1));
+
+            // Sleep until a step or the desk's bytes come, or the next of the times kept.
+            let wake = pending
+                .values()
+                .flat_map(|step| [step.ask_at, step.answer_by])
+                .flatten()
+                .chain(self.timing.heartbeat.map(|every| last_sent + every))
+                .chain(self.timing.silent.map(|silent| last_heard + silent))
+                .min();
+            let Some(first) = self.next(wake) else { continue };
+            let mut late = 0;
+            for input in std::iter::once(first).chain(self.wires.inputs.try_iter().collect::<Vec<_>>()) {
+                match input {
+                    Input::Stop => return Ended::Stopped,
+                    Input::Closed { epoch } if epoch == self.epoch => return Ended::As(Status::Lost),
+                    Input::Job(job) => {
+                        let now = Instant::now();
+                        if job.epoch != self.epoch || now > job.by {
+                            late += 1;
+                            continue;
+                        }
+                        // One step's bytes in one write, never split or mixed with another's.
+                        if self.write(&job.bytes).is_err() {
+                            return Ended::As(Status::Lost);
+                        }
+                        last_sent = now;
+                        let Some((param, wanted)) = job.check else { continue };
+                        // A get already sent for this value may be answered from before the step.
+                        for ask in asked.get_mut(&param).into_iter().flatten() {
+                            ask.stale = true;
+                        }
+                        sent.push((param, wanted, now));
+                        // What was sent is what the desk has now, as far as anyone can know until
+                        // it is read back (only for a value it has answered for).
+                        if self.known.contains(&param) {
+                            let value = self.mixer.meaning(param, wanted);
+                            self.say(Heard::Value { param, raw: wanted, value, by: By::Us });
+                        }
+                        match confirm.first() {
+                            Some(wait) => {
+                                pending.insert(
+                                    param,
+                                    Pending { wanted, round: 0, ask_at: Some(now + *wait), answer_by: None },
+                                );
+                            }
+                            None => {
+                                pending.remove(&param);
+                            }
+                        }
+                    }
+                    Input::Bytes { epoch, bytes } if epoch == self.epoch => {
+                        let now = Instant::now();
+                        last_heard = now;
+                        for reading in self.take_in(&bytes) {
+                            let (param, raw, value) = match reading {
+                                Reading::Value { param, raw, value } => (param, raw, value),
+                                Reading::Scene(number) => {
+                                    self.say(Heard::Scene(number));
+                                    continue;
+                                }
+                            };
+                            let ask = asked.get_mut(&param).and_then(VecDeque::pop_front);
+                            let mut not_taken = false;
+                            let by = match ask {
+                                // An answer to a get sent before a step on it: maybe from before.
+                                Some(Ask { stale: true, .. }) => continue,
+                                Some(_) => {
+                                    if let Some(step) = pending.get_mut(&param) {
+                                        if close(param, raw, step.wanted) {
+                                            pending.remove(&param);
+                                        } else if step.answer_by.is_some() {
+                                            // The read-back differs: the desk may not have taken
+                                            // the step yet. Asked again, later; what was sent is
+                                            // still what is shown, until the last read-back.
+                                            step.answer_by = None;
+                                            if step.round + 1 < confirm.len() {
+                                                step.round += 1;
+                                                step.ask_at = Some(now + confirm[step.round]);
+                                                continue;
+                                            }
+                                            pending.remove(&param);
+                                            not_taken = true;
+                                        } else {
+                                            // A read-back's answer that differs and came after its
+                                            // round ended: the next round is asked already.
+                                            continue;
+                                        }
+                                    }
+                                    By::Answer
+                                }
+                                None if sent
+                                    .iter()
+                                    .any(|&(at, wanted, _)| at == param && close(param, raw, wanted)) =>
+                                {
+                                    By::Us
+                                }
+                                None => {
+                                    // Changed on the desk: that is its value now.
+                                    pending.remove(&param);
+                                    By::Desk
+                                }
+                            };
+                            self.say(Heard::Value { param, raw, value, by });
+                            // Said after the desk's value, so the window has it by then.
+                            if not_taken {
+                                self.say(Heard::NotTaken(param));
+                            }
+                        }
+                    }
+                    // What a connection already ended read, or its closing.
+                    Input::Bytes { .. } | Input::Closed { .. } => {}
+                }
+            }
+            if late > 0 {
+                self.say(Heard::Dropped(late));
             }
         }
     }
