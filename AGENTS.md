@@ -289,8 +289,10 @@ process, and nextest gives each test a process of its own). One test alone:
   program's version resource (`GetFileVersionInfoSizeW`, `GetFileVersionInfoW` and
   `VerQueryValueW`), and making the updater load libraries from System32 only
   (`SetDefaultDllDirectories`)),
-  `sp-kms`'s `v4l2` module (a Raspberry Pi 4's own H.264 decoder, through V4L2: its ioctls, and
-  mapping its buffers into the app; the owner agreed to that on 2026-12-16) and
+  `sp-kms`'s `v4l2` module (a Raspberry Pi's own video decoders, through V4L2: a Pi 4's for
+  H.264, and a Pi 5's and 4's for HEVC; their ioctls, the media device's requests for HEVC,
+  and mapping their buffers into the app; the owner agreed to that on 2026-12-16 for H.264
+  and on 2026-12-19 for HEVC) and
   `sp-decklink`'s `ffi`
   module, and every block says why it is sound. `web_mac` also calls two web view settings outside Apple's published interface
   (window occlusion detection and the page background), only when the web view answers to them;
