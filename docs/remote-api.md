@@ -473,6 +473,8 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   - **deleting what is kept on the box:** `song delete`, `media delete`, `bible remove`, `theme
     delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`
     (`library tidy`, `songbook remove` and `catalog remove` are refused to every page);
+  - **the sound desk:** every `mixer` command, its mutes too. The room's code is on its screen,
+    so the mutes go only to a device paired to run the show and to a sign-in with the password;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the

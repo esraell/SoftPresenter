@@ -422,6 +422,9 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // (the short `screen SCREEN voxlive on|off` among them), deleting one. Switching them on and
         // off (`audience`, `stage`) and clearing a layer run the show, and stay open.
         ("screen", _) => Some(1),
+        // The sound desk: its mutes go to a device paired to run the show and to the admin. The
+        // room's code is on its screen for anyone to scan, so a room phone gets none of the desk.
+        ("mixer", _) => Some(1),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
@@ -1171,10 +1174,14 @@ mod tests {
     fn a_paired_device_mutes_and_unmutes_and_nothing_else_of_the_desk() {
         let open = ["mixer status", "mixer mute 1", "mixer unmute 1", "mixer mute 1 2 3 4 5 6", "mixer UNMUTE ch1 st1"];
         for line in open {
-            for role in [Role::Buttons, Role::Control, Role::Room] {
+            for role in [Role::Buttons, Role::Control] {
                 assert_eq!(refusal(role, &words(line)), None, "{line} for {role:?}");
             }
+            // A phone joined by the room's code mutes nothing and is told why.
+            let told = refusal(Role::Room, &words(line)).unwrap_or_default();
+            assert!(told.contains("joined to the room") && told.contains("mixer"), "{line} for Room: {told}");
         }
+        assert!(refusal(Role::Room, &words("mixer")).is_some());
         assert_eq!(refusal(Role::Control, &words("mixer")), None);
         let closed = [
             "mixer connect 192.168.1.20",
@@ -1915,8 +1922,8 @@ mod tests {
         ("media-playlist", &[]),
         ("voxlive", &["look"]),
         ("canva", &["divider"]),
-        // A room phone runs the room, its mics too: the mutes Control may send, and no more.
-        ("mixer", &[]),
+        // The room's code is on its screen: a room phone gets none of the sound desk.
+        ("mixer", &["*"]),
         ("themes", &[]),
         ("screens", &[]),
         ("timers", &[]),
