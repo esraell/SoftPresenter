@@ -140,6 +140,9 @@ pub enum Never {
     TheApp,
     /// A new place data goes to, or comes from: an output target, a live-value source.
     Egress,
+    /// The studio's gear set up at the computer: connecting the sound desk or the video
+    /// switcher, the limits on what may be sent to them, and a Stream Deck key's picture file.
+    Studio,
 }
 
 impl Never {
@@ -154,6 +157,7 @@ impl Never {
             Never::Reports => "reports",
             Never::TheApp => "the_app",
             Never::Egress => "egress",
+            Never::Studio => "studio_setup",
         }
     }
 
@@ -181,6 +185,9 @@ impl Never {
             Never::Egress => {
                 "A new place for SoftPresenter to send data to, or to fetch or take data from, is added at the computer, not by an agent."
             }
+            Never::Studio => {
+                "The studio's gear is set up at the computer, not by an agent: connecting the sound desk or the video switcher, what may be sent to them, the highest level sent to the desk, rules that act by themselves, and the pictures on a Stream Deck's keys."
+            }
         }
     }
 }
@@ -195,7 +202,9 @@ pub fn never_for_agents(args: &[String]) -> Option<Refusal> {
 /// The words are read as the handlers read them, and wider: each handler lowercases the first
 /// two words, and here they are trimmed too. Where a whole command concerns what is never an
 /// agent's (`remote`, `mirror`, `reports`, `agents`, `source`, `output`), only the shapes listed
-/// as open are let by, so a sub-command added later stays refused until it is looked at.
+/// as open are let by, so a sub-command added later stays refused until it is looked at. Of the
+/// studio's commands (`mixer`, `atem`, `room`, `deck`), the shapes the catalog keeps at the
+/// computer are refused (a test holds the two together).
 pub fn never_kind(args: &[String]) -> Option<Never> {
     let word = |at: usize| args.get(at).map(|w| w.trim().to_lowercase()).unwrap_or_default();
     let (first, second) = (word(0), word(1));
@@ -247,6 +256,23 @@ pub fn never_kind(args: &[String]) -> Option<Never> {
             alone_or(&["list"]) || (named && matches!(second.as_str(), "pause" | "resume" | "remove" | "test")),
             Never::Egress,
         ),
+        // The sound desk and the video switcher: connecting to one, and what may be sent to it
+        // (each kind is off until allowed at the computer, so that nothing sent from elsewhere can
+        // widen it: the desk's ceiling and its rules acting by themselves too). Reading them, and
+        // what those limits let through, are left to the tier; `mixer ceiling` alone reads.
+        "mixer"
+            if matches!(second.as_str(), "connect" | "allow" | "automation") || (second == "ceiling" && count > 2) =>
+        {
+            Some(Never::Studio)
+        }
+        "atem" if matches!(second.as_str(), "connect" | "allow") => Some(Never::Studio),
+        // This computer paired to drive a Room box's screens, with the code the box shows.
+        "room" if second == "attach" => Some(Never::WhoConnects),
+        // A Stream Deck key's picture is a file on the computer, wherever in the words it is named
+        // (`deck set` reads the options anywhere after the key).
+        "deck" if second == "set" && args.iter().any(|word| word.trim().to_lowercase().starts_with("--picture")) => {
+            Some(Never::Studio)
+        }
         _ => None,
     }
 }
@@ -674,7 +700,8 @@ mod tests {
 
     const SECOND: Duration = Duration::from_secs(1);
 
-    /// Every row of the never-list as the plan writes it (§5.3), refused with `refused_here`.
+    /// Every row of the never-list as the plan writes it (§5.3), and the studio's, refused with
+    /// `refused_here`.
     #[test]
     fn the_never_list_as_written_is_refused() {
         let rows: &[(&str, Never)] = &[
@@ -732,11 +759,20 @@ mod tests {
             ("source edit scores --url https://example.org/other", Never::Egress),
             ("source test scores fetch https://example.org/x", Never::Egress),
             ("sources add x file /etc/passwd", Never::Egress),
+            // The studio's gear, as the catalog keeps it at the computer.
+            ("mixer connect 192.168.1.20", Never::Studio),
+            ("mixer allow scenes on", Never::Studio),
+            ("mixer ceiling 6", Never::Studio),
+            ("mixer automation on", Never::Studio),
+            ("atem connect 192.168.1.240", Never::Studio),
+            ("atem allow all", Never::Studio),
+            ("deck set 1 9 Logo --picture logo.png", Never::Studio),
+            ("room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA", Never::WhoConnects),
         ];
         let mut logged: Vec<&str> = rows.iter().map(|(_, why)| why.word()).collect();
         logged.sort_unstable();
         logged.dedup();
-        assert_eq!(logged.len(), 8, "every part of the list, each with its own word for the log");
+        assert_eq!(logged.len(), 9, "every part of the list, each with its own word for the log");
         for (line, why) in rows {
             assert_eq!(never(line), Some(*why), "{line}");
             let refusal = never_for_agents(&words(line)).expect(line);
@@ -852,6 +888,128 @@ mod tests {
             assert_eq!(never(line), None, "{line}");
         }
         assert_eq!(never_kind(&[]), None);
+    }
+
+    /// The sound desk: connecting to it, and the limits on what may be sent to it, stay at the
+    /// computer; reading it, and what the limits let through, are left to the tier.
+    #[test]
+    fn the_sound_desks_connection_and_limits_stay_at_the_computer() {
+        for line in [
+            "mixer connect 192.168.1.20",
+            "mixer connect",
+            "MIXER Connect 10.0.0.2:51326",
+            "mixer allow mutes on",
+            "mixer allow scenes off",
+            "mixer ALLOW levels on",
+            "mixer allow",
+            "mixer ceiling -6",
+            "mixer ceiling 10",
+            "mixer automation on",
+            "mixer automation off",
+        ] {
+            assert_eq!(never(line), Some(Never::Studio), "{line}");
+            assert_eq!(never_for_agents(&words(line)).map(|refusal| refusal.code), Some(Code::RefusedHere));
+        }
+        for line in [
+            "mixer",
+            "mixer status",
+            "mixer ceiling",
+            "mixer mute 1",
+            "mixer unmute ch1 st1",
+            "mixer toggle 1",
+            "mixer level 1 -10",
+            "mixer pan 1 main left",
+            "mixer softkey 2 press",
+            "mixer scene 3 --yes",
+            "mixer follow",
+            "mixer follow 1 unmute 1 2 mute 3",
+            "mixer link",
+            "mixer link 7",
+            "mixer name 1 Pastor",
+            "mixer disconnect --yes",
+        ] {
+            assert_eq!(never(line), None, "{line}");
+        }
+    }
+
+    /// The video switcher: connecting to it, and allowing kinds of action to be sent, stay at
+    /// the computer; the actions it allows, forbidding and reading are left to the tier.
+    #[test]
+    fn the_switchers_connection_and_what_it_allows_stay_at_the_computer() {
+        for line in ["atem connect 192.168.1.240", "ATEM CONNECT x", "atem allow cut", "atem allow all", "atem allow"] {
+            assert_eq!(never(line), Some(Never::Studio), "{line}");
+        }
+        for line in [
+            "atem",
+            "atem status",
+            "atem check",
+            "atem on",
+            "atem off",
+            "atem disconnect",
+            "atem forbid all",
+            "atem keyer fill 7 key 8",
+            "atem cut",
+            "atem program 2",
+            "atem dsk on",
+            "atem stream stop",
+        ] {
+            assert_eq!(never(line), None, "{line}");
+        }
+    }
+
+    /// A Room box is attached (this computer paired to drive its screens) at the computer;
+    /// the rooms listed, and one let go, are left to the tier.
+    #[test]
+    fn a_room_box_is_attached_at_the_computer() {
+        for line in ["room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA", "Room ATTACH x"] {
+            assert_eq!(never(line), Some(Never::WhoConnects), "{line}");
+        }
+        for line in ["room", "room list", "room detach Hall"] {
+            assert_eq!(never(line), None, "{line}");
+        }
+    }
+
+    /// A Stream Deck key's picture is a file on the computer, wherever the option is; the rest of
+    /// a key, the page and the brightness are left to the tier.
+    #[test]
+    fn a_stream_deck_keys_picture_is_chosen_at_the_computer() {
+        for line in [
+            "deck set 1 9 Logo --picture logo.png",
+            "deck set 1 9 Logo --color #112233 --picture /etc/hosts",
+            "DECK SET 1 9 Logo --PICTURE x.png",
+            "deck set 1 9 Logo --picture=x.png",
+        ] {
+            assert_eq!(never(line), Some(Never::Studio), "{line}");
+        }
+        for line in [
+            "deck",
+            "deck list",
+            "deck page next",
+            "deck set 2 1 Next --do next",
+            "deck clear 1 9",
+            "deck brightness 40",
+            "deck on",
+        ] {
+            assert_eq!(never(line), None, "{line}");
+        }
+    }
+
+    /// What the catalog keeps at the computer of the studio's commands (the sound desk, the video
+    /// switcher, Stream Decks and Room boxes) is on the never-list, so no grant reaches it, and
+    /// the rest of those commands is left to the tier: each row's examples, both ways.
+    #[test]
+    fn the_studios_rows_kept_at_the_computer_are_the_never_lists() {
+        use crate::commands::catalog::{CATALOG, Reach};
+        let mut checked = 0;
+        for spec in CATALOG.iter().filter(|spec| matches!(spec.words[0], "mixer" | "atem" | "deck" | "room")) {
+            for example in spec.examples {
+                assert!(!example.contains(['"', '\'']), "{}: split “{example}” as the app would", spec.id);
+                let refused = never(example);
+                assert_eq!(refused.is_some(), spec.reach == Reach::Computer, "{}: “{example}”: {refused:?}", spec.id);
+                checked += 1;
+            }
+        }
+        assert!(checked > 50, "only {checked} examples");
     }
 
     #[test]
