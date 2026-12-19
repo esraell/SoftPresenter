@@ -586,8 +586,9 @@ page last had. The answer is a snapshot, or (resuming) a change with exactly wha
     {"type": "snapshot", "epoch": "Hk3…", "version": 41, "now": 1795370000123,
      "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
      "parts": {"app": {…}, "live": {…}, "playlist": {…}, "playlists": […], "library": {…}, "bin": {…},
-               "media": {…}, "audio": {…}, "timers": […], "messages": […], "props": […],
-               "macros": […], "screens": {…}, "notices": […], "versions": {…}}}
+               "media": {…}, "audio": {…}, "timers": […], "values": […], "messages": […], "props": […],
+               "macros": […], "screens": {…}, "notices": […], "undo": {…}, "mixer": {…}, "atem": {…},
+               "versions": {…}}}
 
 `now` is the server's clock in milliseconds since 1970 when it was sent ([times](#times)).
 `you` is who this page is ([roles](#roles-and-who-you-are)). Its `room` is the room's name as
@@ -962,19 +963,29 @@ the page like the rest of `audio`.
 A countdown to a time of day also has a localised `description` with the target in the
 computer's 12- or 24-hour format.
 
-**`values`**: the live values set up on the computer, as `sp status --json` gives them.
+**`values`**: the live values set up on the computer, as the `values` field of `sp status
+--json` gives them. The part is the array itself, so a change carrying it is
+`"parts": {"values": [{…}, {…}]}`, and the part is `[]` with no values set up:
 
-    {"values": [{"name": "fundraiser", "kind": "record", "shown": null, "stale": false,
-                 "set_at": 1766059200000, "value": {"goal": 50000.0, "raised": 15200.0}},
-                {"name": "needs", "kind": "list", "shown": null, "stale": false, "set_at": 1766059200000,
-                 "count": 2, "current": 1, "value": {"text": "Healing for Sam"}}]}
+    [{"name": "fundraiser", "kind": "record", "shown": null, "stale": false,
+      "set_at": 1766059200000, "value": {"goal": 50000.0, "raised": 15200.0}},
+     {"name": "needs", "kind": "list", "shown": null, "stale": false, "set_at": 1766059200000,
+      "count": 2, "current": 1, "value": {"text": "Healing for Sam"}}]
 
 `kind` is `text`, `number`, `picture`, `record` or `list`. `shown` is what a field naming only
-the value shows, in the app's number format, or `null`. `value` is what it holds as JSON; for a
-list, only its current item, with `count` and `current` (from 1) beside it. A stale value may
-still show its last data or a text of the operator's. This part changes as the others do,
-including when a value goes stale or a list moves on its timer. Treat an absent part on an
-older server as an empty list.
+the value shows, in the app's number format, or `null`. `set_at` is when it was last set, in
+Unix milliseconds, or `null` for a value never set. `value` is what it holds as JSON, or `null`
+for a value never set; for a list, only its current item, with `count` and `current` (from 1)
+beside it. A list never set has neither `count` nor `current`. An empty list has `count: 0`,
+`current: null` and `value: null`. A stale value may still show its last data or a text of the
+operator's. A path in a value's words (`shown`, a text, a picture's file, a record's field) that
+starts in a home, volume or system folder (`/Users/`, `/home/`, `/Volumes/`, `/tmp/` and the
+like, `file://`, a network share) or at a drive letter is cut to its file name, as everywhere in
+the state: `/Users/sam/Pictures/goal.png` and `C:\Users\sam\goal.png` are sent as `goal.png`.
+This part changes as the others do, including when a value goes stale or a list moves on its
+timer. Treat an absent part on an older server as an empty list. The reply to `["values"]` or
+`["value","list"]` is the same array with each value's `id` beside it and a list's every item
+in `value`.
 
 Both roles can send `["value","set","fundraiser.raised","15200"]`,
 `["value","set-many","{\"fundraiser.raised\":15200,\"needs.current\":2}"]`,
