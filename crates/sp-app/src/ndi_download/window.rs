@@ -747,6 +747,8 @@ mod tests {
             // installer once the screens are clear.
             click_main(&ctx, &mut download, 5.0);
             assert!(download.asking());
+            // Clear and Install, drawn a while before it is pressed, as a person reads it first.
+            words_at(&ctx, &mut download, 5.5);
             click_main(&ctx, &mut download, 7.0);
             assert!(download.take_clear_asked(), "the window does its Clear All");
             download.set_on_screen(crate::on_screen::OnScreen::NOTHING);
