@@ -336,7 +336,13 @@
           const found = arg ? byName(now.values, arg) : Object.entries(now.values || {})[0];
           const text = found && found[1] != null ? String(found[1]).trim() : "";
           if (!found || !text) return swap.show(null);
-          const amount = (byName(now.value_numbers, found[0]) || [])[1];
+          // The number itself where the value is one; else the one number in its words
+          // ("$32,480"), so a total typed as words still fills its bar.
+          let amount = (byName(now.value_numbers, found[0]) || [])[1];
+          if (typeof amount !== "number" && goal) {
+            const figures = text.replace(/[,\s\u00a0]/g, "").match(/-?\d+(?:\.\d+)?/g);
+            if (figures && figures.length === 1) amount = Number(figures[0]);
+          }
           const style = chosen || (goal && typeof amount === "number" ? "bar" : typeof amount === "number" ? "number" : "text");
           layer.classList.toggle("style-bar", style === "bar");
           const label = named === "0" ? "" : named ? named.slice(0, 60) : found[0];
@@ -384,8 +390,24 @@
   let state = null; // The `now` part as last heard.
   let lostAt = 0;
 
+  // The faces are fetched first, and the first words wait for them (a moment at most), so a
+  // plate never comes in empty and its words never change face.
+  let facesIn = false;
+  const facesDone = () => {
+    if (facesIn) return;
+    facesIn = true;
+    draw();
+  };
+  setTimeout(facesDone, 1500);
+  if (document.fonts && typeof document.fonts.load === "function") {
+    const faces = ["400 1em 'SoftPresenter Sans'", "700 1em 'SoftPresenter Sans'", "600 1em 'SP UI'", "600 1em 'SP Mono'"];
+    Promise.all(faces.map((face) => document.fonts.load(face).catch(() => null))).then(facesDone);
+  } else {
+    facesDone();
+  }
+
   function draw() {
-    if (!state) return;
+    if (!state || !facesIn) return;
     for (const layer of layers) {
       layer.element.classList.remove("away");
       layer.draw(state);
@@ -406,7 +428,7 @@
       for (const layer of layers) layer.element.classList.add("away");
       return;
     }
-    if (state) for (const layer of layers) if (layer.tick) layer.tick(state);
+    if (state && facesIn) for (const layer of layers) if (layer.tick) layer.tick(state);
   }, 250);
 
   // ---- Sample content, for lining a page up (?sample=1) ----------------------------------
@@ -478,13 +500,6 @@
       };
     };
     open();
-  }
-
-  // The faces are fetched now, so the first words come in their own face and not a moment late.
-  if (document.fonts && typeof document.fonts.load === "function") {
-    for (const face of ["400 1em 'SoftPresenter Sans'", "700 1em 'SoftPresenter Sans'", "600 1em 'SP UI'", "600 1em 'SP Mono'"]) {
-      document.fonts.load(face).catch(() => {});
-    }
   }
 
   // Several sources in one program share one browser: one page reads the stream and tells the
