@@ -365,6 +365,9 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   emptying one and the brightness (`deck set`, `deck clear`, `deck brightness`) are kept, so
   they need Control; a key's picture (`--picture`, a file on the computer) and which decks are
   used or left alone (`deck on`, `deck off`) are done at the computer, for every role.
+- **Outputs:** `outputs` and `output list` read them (each output's id, kind and state, never
+  where it sends). Adding, changing, pausing and removing one needs Control (OSC and webhooks),
+  or the computer (a files output, for every role).
 - **The window's own show-running switches**, open by name though they are remembered:
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
@@ -505,6 +508,8 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     to a device paired to run the show and to a sign-in with the password. `values`, `sources`
     and `source list` stay open;
   - **a Stream Deck plugged into the box:** every `deck` command, which the admin sets up;
+  - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song
+    words and notices off the box. `outputs` and `output list` stay open;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
@@ -773,6 +778,13 @@ Refused before they reach the app, with words saying so (read as the app would r
 - `song reload` without a song (reads every song again), and `status --wait`;
 - **Remote Control itself**: `remote …`; **TimelyChurch**: `timelychurch …`; **Check for
   Updates**: `update …` (it asks the internet from the computer);
+- **a files output**: `output add files FOLDER`, and `output set|remove|pause|resume|test` of a
+  files output (its id starts `files-`), which name a folder on the computer. A page signed in
+  with the password sets up OSC and webhooks (`output add osc|webhook …`), though not to an
+  address written as this computer (`localhost`, a loopback address), which is set up at the
+  computer; a device paired to run
+  the show, a room phone and an AI assistant only list them (`outputs`, `output list`), and their
+  list never says where an output sends;
 - **AirPlay**: `mirror …`, and the answer to "may this device show its screen?"
   (`notices answer N mirror:allow|mirror:deny`): a device is let onto the screens at the computer;
 - **the app's language**: `settings set language=…`;

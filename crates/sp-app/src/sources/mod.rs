@@ -25,7 +25,7 @@ mod engine;
 mod fetch;
 mod file;
 mod mapping;
-mod net;
+pub(crate) mod net;
 mod run;
 mod sse;
 mod ws;
