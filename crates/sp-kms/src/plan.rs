@@ -1035,7 +1035,20 @@ const FIRST: u32 = 16;
 /// So such a look waits for the picture and goes with it, in one commit; and no longer than
 /// a quarter of a refresh past the time the picture should have come by, which still
 /// reaches the same refresh. A video that stands still costs a look nothing but that wait.
-pub fn look_waits(since_flip: std::time::Duration, period: std::time::Duration) -> Option<std::time::Duration> {
+///
+/// `apart` is how long apart the video's last two pictures came, once two have: a look waits
+/// for no picture of a video whose pictures don't come one for each refresh (24 a second on
+/// a display of 60), since most refreshes have none, and waiting for it left a fade's steps
+/// less time to be painted in (measured on a Raspberry Pi 4 at 1080p60, 18 Dec 2026: a fade
+/// over such a video drew 14 to 18 steps where it draws 16 to 22).
+pub fn look_waits(
+    since_flip: std::time::Duration,
+    period: std::time::Duration,
+    apart: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    if apart.is_some_and(|apart| apart < period.mul_f64(0.75) || apart > period.mul_f64(1.25)) {
+        return None;
+    }
     period.mul_f64(1.25 - LEAD_OF_REFRESH).checked_sub(since_flip).filter(|left| !left.is_zero())
 }
 
@@ -2052,12 +2065,19 @@ mod tests {
         let (period, us) = (Duration::from_micros(41_708), Duration::from_micros);
         // The picture comes 0.375 of a refresh after the last one (15.6 ms): the look waits
         // until 0.625 of it (26.1 ms), 15.6 ms before the next.
-        assert_eq!(look_waits(us(0), period), Some(period.mul_f64(0.625)));
-        assert_eq!(look_waits(us(10_000), period), Some(period.mul_f64(0.625) - us(10_000)));
-        assert_eq!(look_waits(period.mul_f64(0.625), period), None);
-        assert_eq!(look_waits(us(30_000), period), None);
+        assert_eq!(look_waits(us(0), period, None), Some(period.mul_f64(0.625)));
+        assert_eq!(look_waits(us(10_000), period, Some(us(41_000))), Some(period.mul_f64(0.625) - us(10_000)));
+        assert_eq!(look_waits(period.mul_f64(0.625), period, None), None);
+        assert_eq!(look_waits(us(30_000), period, None), None);
         // A display that last refreshed long ago (nothing changes on it): at once.
-        assert_eq!(look_waits(Duration::from_secs(3), period), None);
+        assert_eq!(look_waits(Duration::from_secs(3), period, None), None);
+        // A video whose pictures don't come one for each refresh is not waited for: 24 a second
+        // on a display of 60, 60 a second on one of 30, one that stood still.
+        let sixty = Duration::from_micros(16_667);
+        assert_eq!(look_waits(us(0), sixty, Some(us(41_708))), None);
+        assert_eq!(look_waits(us(0), sixty * 2, Some(sixty)), None);
+        assert_eq!(look_waits(us(0), period, Some(Duration::from_secs(5))), None);
+        assert!(look_waits(us(0), sixty, Some(us(15_000))).is_some());
     }
 
     #[test]
