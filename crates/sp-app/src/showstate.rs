@@ -265,7 +265,6 @@ impl Engine {
     /// A reader for an output's own thread: the parts named (all of them with none) and the
     /// events matching `events` (none with none; see [`Patterns`]), from now on. It counts as a
     /// subscriber while it lives.
-    #[cfg_attr(not(test), allow(dead_code))] // For the outputs (OSC, files, webhooks), as they come.
     pub fn listen(self: &Arc<Self>, parts: &[&str], events: &[&str]) -> Listener {
         Listener {
             subscription: self.subscribe(),
@@ -282,13 +281,18 @@ impl Engine {
         self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Wakes every [`Listener`] waiting, though nothing new came: for an output's reader that is
+    /// to stop, so its subscription ends at once rather than when its wait runs out.
+    pub fn wake_listeners(&self) {
+        self.wake();
+    }
+
     fn wake(&self) {
         let mut stirred = self.stirred.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *stirred = stirred.wrapping_add(1);
         self.stir.notify_all();
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     fn stirred(&self) -> u64 {
         *self.stirred.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -434,7 +438,6 @@ pub fn read_parts(value: &Value) -> Option<Vec<String>> {
 }
 
 /// What a [`Listener`] heard since it last looked.
-#[cfg_attr(not(test), allow(dead_code))] // For the outputs (OSC, files, webhooks), as they come.
 #[derive(Debug, Default)]
 pub struct Heard {
     /// The parts asked for that changed, by name, each as published (the first look gives every
@@ -446,7 +449,6 @@ pub struct Heard {
     pub missed: bool,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Heard {
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty() && self.events.is_empty() && !self.missed
@@ -455,7 +457,6 @@ impl Heard {
 
 /// An output's reader, on a thread of its own: a cursor into what the engine keeps, never a
 /// queue, so a slow output only ever gets the latest parts (and the events still kept).
-#[cfg_attr(not(test), allow(dead_code))] // For the outputs (OSC, files, webhooks), as they come.
 pub struct Listener {
     subscription: Subscription,
     parts: Vec<String>,
@@ -466,7 +467,6 @@ pub struct Listener {
     seen: u64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Listener {
     /// What changed since the last look, at once (empty when nothing did).
     pub fn take(&mut self) -> Heard {

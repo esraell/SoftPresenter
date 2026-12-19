@@ -3917,6 +3917,8 @@ struct App {
     /// Where what is on screen is sent as it changes (OSC, a folder of files, webhooks), once the
     /// app is running (see `outputs`).
     outputs: Option<outputs::Outputs>,
+    /// What feeds the outputs the show's state, while any runs (`sync_outputs_feed`).
+    outputs_feeding: Option<outputs::Feeding>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -16780,9 +16782,13 @@ impl App {
         if let Some(feed) = self.live_feed.as_mut() {
             feed.stop();
         }
-        // Nor go out: the outputs stop, their settings saved.
+        // Nor go out: the outputs stop, their settings saved, and their feed with them.
         if let Some(outputs) = self.outputs.as_mut() {
             outputs.stop();
+        }
+        self.sync_outputs_feed();
+        if let Some(feeding) = self.outputs_feeding.take() {
+            feeding.stop_and_wait();
         }
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
@@ -19265,6 +19271,7 @@ fn main() -> ExitCode {
         source_test_due: None,
         output_test_due: None,
         outputs: None,
+        outputs_feeding: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,

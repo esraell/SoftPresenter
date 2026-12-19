@@ -2180,6 +2180,8 @@ impl crate::App {
             running.home_state.notices.secure(crate::notices::Kind::Info, news);
             running.home_window.request_redraw();
         }
+        // The outputs saved start with the app: fed once they run.
+        self.sync_outputs_feed();
         let state_at = self.tick_remote_state(false);
         [state_at, view_at].into_iter().flatten().min()
     }
