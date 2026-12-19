@@ -4238,6 +4238,25 @@ fn the_windows_show_moves_run_from_the_command_line() {
     copy.assert_live("Hill Road", 2);
     copy.refused(&["words", "frobnicate"], "words hide");
 
+    // A slide picked waits for Enter: nothing goes on screen until show-picked.
+    copy.ok(&["go", "Hill Road", "1"]);
+    assert_eq!(copy.ok(&["pick"]).data["picked"], serde_json::Value::Null);
+    let picked = copy.ok(&["pick", "3"]);
+    assert_eq!(picked.data["picked"]["slide"], 3, "{picked:?}");
+    assert_eq!(picked.data["picked"]["song"], "Hill Road");
+    copy.assert_live("Hill Road", 1);
+    copy.ok(&["pick", "previous"]);
+    let status = copy.status();
+    assert_eq!(status["picked"]["slide"], 2, "{status}");
+    copy.assert_live("Hill Road", 1);
+    let shown = copy.ok(&["show-picked"]);
+    assert!(shown.text.contains("slide 2 of 3"), "{}", shown.text);
+    copy.assert_live("Hill Road", 2);
+    assert_eq!(copy.status()["picked"], serde_json::Value::Null, "the pick went on screen");
+    copy.refused(&["pick", "2"], "on screen already");
+    copy.refused(&["pick", "9"], "there is no slide 9");
+    copy.refused(&["pick", "next"], "Nothing is picked");
+
     copy.quit().assert_clean(&run);
 }
 

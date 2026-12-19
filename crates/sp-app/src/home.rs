@@ -2936,7 +2936,7 @@ impl HomeState {
     }
 
     /// Whether the Bible view is open, or asked for this frame (the switch comes in the next).
-    fn bible_view_now(&self) -> bool {
+    pub(crate) fn bible_view_now(&self) -> bool {
         match self.view_request {
             Some(view) => view == 2,
             None => self.bible_open,

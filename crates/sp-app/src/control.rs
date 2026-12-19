@@ -1201,6 +1201,8 @@ pub fn only_reads(args: &[String]) -> bool {
         "version" => alone || (args.len() == 2 && word(1) == "list"),
         "audio" => alone || (args.len() == 2 && word(1) == "playlists"),
         "video" => args.len() == 2 && word(1) == "status",
+        // The slide picked, alone.
+        "pick" => alone,
         "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
         "canva" => alone || (args.len() == 2 && word(1) == "status"),
         "timelychurch" => alone || (args.len() == 2 && matches!(word(1).as_str(), "services" | "newer")),
@@ -1256,6 +1258,8 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         // `songs` lists (`ctl_songs`); `songs find` looks for songs (a job the window shows), and
         // `songs report` saves one.
         "songs" => matches!(word(1).as_str(), "find" | "report"),
+        // The slide picked, read; the window shows it as it is.
+        "pick" => !only_reads(args),
         _ => true,
     }
 }
@@ -1552,6 +1556,8 @@ const COMMANDS: &[&str] = &[
     "select",
     "clear",
     "words",
+    "pick",
+    "show-picked",
     "audience",
     "stage",
     "identify",
@@ -1663,6 +1669,10 @@ Running the show
                                the playlist changed since the page saw it
   words hide | words show      the words off the slide on screen, its background and media
                                kept | back on, or else the slide the last clear took off
+  pick | pick SLIDE | pick next|previous    the slide picked to go on screen next | pick
+                               one of the song shown (a verse in the Bible view) | move it
+  show-picked                  what Enter puts on screen: the slide picked, else the open
+                               item from its first slide
   group NAME|LETTER [in SONG]  a group's first slide on screen (C for the chorus…)
   hotkey KEY                   the slide with that hot key on screen
   playlist go ITEM [SLIDE] [in PLAYLIST]   open a playlist item as a click does (and a slide
@@ -2496,6 +2506,8 @@ impl crate::App {
             "video" => self.ctl_video(args),
             // The window's own show moves, carried out as their keys are.
             "words" => self.ctl_words(args),
+            "pick" => self.ctl_pick(args),
+            "show-picked" => self.ctl_show_picked(args),
             "test" => self.ctl_test(args),
             "bibles" => self.ctl_bibles(),
             "screen" => self.ctl_screen(args),
@@ -3003,6 +3015,8 @@ impl crate::App {
             "next_slide": next,
             // The words of the slide on screen hidden (Hide the Words), its background and media kept.
             "words_hidden": self.show.words_hidden(),
+            // The slide picked to go on screen next by Enter (`show-picked`).
+            "picked": self.picked_json(),
             "media": media,
             "backdrop": backdrop.as_ref().map(|(name, missing)| serde_json::json!({"name": name, "missing": missing})),
             "media_ndi_source": ndi_source,
@@ -6000,6 +6014,8 @@ mod tests {
             ("atem", false),
             ("deck", false),
             ("words", true),
+            ("pick", false),
+            ("show-picked", true),
         ];
         for word in super::COMMANDS {
             assert!(each.iter().any(|(listed, _)| listed == word), "\"{word}\" isn't decided here");
@@ -6022,6 +6038,9 @@ mod tests {
             ("next --aim 2", true),
             ("media", true),
             ("words hide", true),
+            ("PICK", false),
+            ("pick 3", true),
+            ("pick next", true),
             ("a-command-not-made-yet", true),
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");

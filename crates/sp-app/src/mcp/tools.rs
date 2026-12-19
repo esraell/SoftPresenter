@@ -477,6 +477,29 @@ pub const TOOLS: &[Tool] = &[
         schema: nothing,
     },
     Tool {
+        name: "pick_slide",
+        title: "Pick the slide to show next",
+        description: "Picks a slide of the song SoftPresenter's window shows (a verse of the passage in its Bible view) to go on the screens next, or moves the pick to the next or previous slide, as a click set to pick and the arrow keys do; nothing changes on the screens until show_picked. get_status gives what is picked now. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: true,
+        schema: || {
+            object(
+                json!({"slide": {"type": "string", "description": "The slide's number, from 1; or next, or previous, to move the pick."}}),
+                &["slide"],
+            )
+        },
+    },
+    Tool {
+        name: "show_picked",
+        title: "Show the slide picked",
+        description: "Puts the slide picked (pick_slide) on the audience screens, as SoftPresenter's Enter key does; with nothing picked it is refused. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: false,
+        schema: nothing,
+    },
+    Tool {
         name: "set_live_value",
         title: "Set a live value",
         description: "Sets an existing live value, or one part of it, such as fundraiser.raised or needs.current.text. Only when the person asks for it now. SoftPresenter asks them first.",
@@ -1510,6 +1533,88 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
                 commands: vec![words(&["words", command])],
             })
         }
+        "pick_slide" => {
+            only(args, tool, &["slide"])?;
+            let slide = word(args, "slide", 20)?.to_lowercase();
+            let step = matches!(slide.as_str(), "next" | "previous");
+            if !step && !slide.parse::<u64>().is_ok_and(|number| number >= 1) {
+                return Err("Give slide as a number from 1, or next, or previous.".to_owned());
+            }
+            // What is picked now, and what `pick N` picks a slide of: the song the window shows,
+            // or in its Bible view the passage it shows (as `sp pick` gives them).
+            let picked = ask(app, tool.name, words(&["pick"]))?;
+            let now = picked.data.get("picked").filter(|picked| !picked.is_null()).map(|picked| {
+                let song = picked.get("song").and_then(Value::as_str).unwrap_or_default();
+                let slide = picked.get("slide").and_then(Value::as_u64).unwrap_or_default();
+                format!(" Picked now: {}, slide {slide}.", quoted_name(song, 80))
+            });
+            let question = match (step, &now) {
+                (true, None) => return Err("Nothing is picked to move: pick a slide by its number first.".to_owned()),
+                (true, Some(now)) => format!("Move the pick to the {slide} slide?{now}"),
+                (false, _) => {
+                    let from = picked.data.get("from").filter(|from| !from.is_null()).ok_or(
+                        "SoftPresenter's window shows nothing to pick from: a song in the Service view, or a passage in the Bible view.",
+                    )?;
+                    let name = from.get("song").and_then(Value::as_str).unwrap_or_default();
+                    let slides = from.get("slides").and_then(Value::as_u64).unwrap_or_default();
+                    let number = slide.parse::<u64>().unwrap_or_default();
+                    if number > slides {
+                        return Err(format!(
+                            "{} has {slides} slides; there is no slide {number}.",
+                            quoted_name(name, 80)
+                        ));
+                    }
+                    let kind = from.get("kind").and_then(Value::as_str);
+                    let then = match from.get("id").and_then(Value::as_str) {
+                        Some(id) if kind == Some("song") => {
+                            let words = slide_words(app, tool.name, vec!["slides".into(), id.to_owned()], number)?;
+                            format!(": {}", shown_words(&words))
+                        }
+                        _ => String::new(),
+                    };
+                    format!(
+                        "Pick {} {number} of {} to go on the screens next{then}?{}",
+                        if kind == Some("passage") { "verse" } else { "slide" },
+                        quoted_name(name, 80),
+                        now.as_deref().unwrap_or_default()
+                    )
+                }
+            };
+            Ok(Plan {
+                question: format!("{question} Nothing changes on the screens until it is shown."),
+                binding: format!("pick|{slide}|{}", picked.data),
+                commands: vec![vec!["pick".into(), slide]],
+            })
+        }
+        "show_picked" => {
+            only(args, tool, &[])?;
+            let picked = ask(app, tool.name, words(&["pick"]))?;
+            let picked = picked.data.get("picked").cloned().unwrap_or(Value::Null);
+            let question = match picked.get("song").and_then(Value::as_str) {
+                Some(song) => {
+                    let slide = picked.get("slide").and_then(Value::as_u64).unwrap_or_default();
+                    let slides = picked.get("slides").and_then(Value::as_u64).unwrap_or_default();
+                    let then =
+                        match (picked.get("kind").and_then(Value::as_str), picked.get("id").and_then(Value::as_str)) {
+                            (Some("song"), Some(id)) => {
+                                let words = slide_words(app, tool.name, vec!["slides".into(), id.to_owned()], slide)?;
+                                format!(": {}", shown_words(&words))
+                            }
+                            _ => String::new(),
+                        };
+                    format!(
+                        "Put the slide picked on the screens now, {}, slide {slide} of {slides}{then}?",
+                        quoted_name(song, 80)
+                    )
+                }
+                // With nothing picked Enter starts the open item, which the pick doesn't name: an
+                // assistant puts an item on with show_playlist_item, which does.
+                None => {
+                    return Err("Nothing is picked: pick a slide first (pick_slide), or put a playlist item on the screens with show_playlist_item.".to_owned());
+                }
+            };
+            Ok(Plan { question, binding: format!("enter|{picked}"), commands: vec![words(&["show-picked"])] })
+        }
         "clear_screens" => {
             only(args, tool, &["layer"])?;
             let layer = optional_word(args, "layer", 20)?.unwrap_or_else(|| "slide".to_owned()).to_lowercase();
@@ -1876,6 +1981,47 @@ mod tests {
         assert!(planned("hide_words", json!({}), &nothing).is_err());
         assert!(planned("show_words", json!({}), &nothing).is_err(), "what a clear took off isn't named");
         assert_ne!(hide.binding, planned("hide_words", json!({}), &Answers(vec![(LIVE, json!({"live": {"song": "Other", "slide": 1, "slides": 2, "kind": "song", "id": "s-2"}, "words_hidden": false}))])).unwrap().binding);
+    }
+
+    /// Picking names what is picked from: the song the window shows, or the passage in its Bible
+    /// view, with the slide's words; and showing the pick names the slide and its words.
+    #[test]
+    fn a_pick_and_showing_it_name_the_slide() {
+        let song = Answers(vec![
+            ("pick", json!({"picked": null, "from": {"song": "River Song", "slides": 6, "kind": "song", "id": "s-1"}})),
+            ("slides s-1", json!([{"slide": 3, "words": "Down by the river"}])),
+        ]);
+        let pick = planned("pick_slide", json!({"slide": "3"}), &song).unwrap();
+        assert!(pick.question.contains("slide 3 of \u{201c}River Song\u{201d}"), "{}", pick.question);
+        assert!(pick.question.contains("Down by the river"), "{}", pick.question);
+        assert_eq!(pick.commands, vec![words(&["pick", "3"])]);
+        assert!(planned("pick_slide", json!({"slide": "7"}), &song).is_err(), "no slide 7");
+        assert!(planned("pick_slide", json!({"slide": "next"}), &song).is_err(), "nothing picked to move");
+        assert!(planned("pick_slide", json!({"slide": "0"}), &song).is_err());
+        let passage = Answers(vec![(
+            "pick",
+            json!({"picked": {"song": "John 3:16-18", "slide": 1, "slides": 3, "kind": "passage", "id": null},
+                   "from": {"song": "John 3:16-18", "slides": 3, "kind": "passage", "id": null}}),
+        )]);
+        let verse = planned("pick_slide", json!({"slide": "2"}), &passage).unwrap();
+        assert!(verse.question.contains("verse 2 of \u{201c}John 3:16-18\u{201d}"), "{}", verse.question);
+        let step = planned("pick_slide", json!({"slide": "next"}), &passage).unwrap();
+        assert!(step.question.contains("next slide") && step.question.contains("John 3:16-18"), "{}", step.question);
+        assert_eq!(step.commands, vec![words(&["pick", "next"])]);
+        let nothing = Answers(vec![("pick", json!({"picked": null, "from": null}))]);
+        assert!(planned("pick_slide", json!({"slide": "1"}), &nothing).is_err());
+        assert!(planned("show_picked", json!({}), &nothing).is_err(), "Enter's open item isn't named");
+        let ready = Answers(vec![
+            ("pick", json!({"picked": {"song": "River Song", "slide": 3, "slides": 6, "kind": "song", "id": "s-1"}})),
+            ("slides s-1", json!([{"slide": 3, "words": "Down by the river"}])),
+        ]);
+        let show = planned("show_picked", json!({}), &ready).unwrap();
+        assert!(
+            show.question.contains("River Song") && show.question.contains("Down by the river"),
+            "{}",
+            show.question
+        );
+        assert_eq!(show.commands, vec![words(&["show-picked"])]);
     }
 
     #[test]

@@ -2487,23 +2487,34 @@ fn pick_key_press(show: &Show, state: &mut home::HomeState, key: &Pressed, actio
     let editing = !state.preferences_open && state.edit_kind().is_some();
     let bible = state.bible_arrows_pick(show);
     let decided = pick_key_for(key, action, picked.is_some(), bible, show.live().is_some(), editing);
-    match (decided, picked) {
-        (running::PickKey::Move(forward), Some(at)) => {
-            let bible = state.picked.as_ref().is_some_and(|picked| picked.passage.is_some());
-            let order = show.presentations().get(at.presentation).map(|song| song.order()).unwrap_or_default();
-            if let Some(slide) = running::pick_beside(&order, at.slide, forward) {
-                state.set_pick(show, sp_engine::SlideRef { presentation: at.presentation, slide }, bible);
-            }
-        }
-        // Nothing picked in the Bible view: from the verse cleared, else the passage's first.
-        (running::PickKey::Move(forward), None) => {
-            if let Some(at) = state.bible_arrow_pick(show, forward) {
-                state.set_pick(show, at, true);
-            }
-        }
-        _ => {}
+    if let running::PickKey::Move(forward) = decided {
+        move_pick(show, state, forward);
     }
     decided
+}
+
+/// Moves the slide picked to the next slide in the order sung (`forward`) or the one before, as
+/// → and ← do while one is picked (`pick_key_press`) and `sp pick next|previous` does; with none
+/// picked, in the Bible view with nothing on screen, it picks from the verse cleared, else the
+/// passage's first (`HomeState::bible_arrow_pick`). The slide picked now; `None` when nothing
+/// moved (at an end, or nothing to move).
+pub(crate) fn move_pick(show: &Show, state: &mut home::HomeState, forward: bool) -> Option<sp_engine::SlideRef> {
+    match state.pick(show) {
+        Some(at) => {
+            let bible = state.picked.as_ref().is_some_and(|picked| picked.passage.is_some());
+            let order = show.presentations().get(at.presentation).map(|song| song.order()).unwrap_or_default();
+            let slide = running::pick_beside(&order, at.slide, forward)?;
+            let to = sp_engine::SlideRef { presentation: at.presentation, slide };
+            state.set_pick(show, to, bible);
+            Some(to)
+        }
+        // Nothing picked in the Bible view: from the verse cleared, else the passage's first.
+        None => {
+            let at = state.bible_arrow_pick(show, forward)?;
+            state.set_pick(show, at, true);
+            Some(at)
+        }
+    }
 }
 
 /// Whether `/` is free to open the find box: the keyboard is not in a text field, the Edit view
@@ -7662,7 +7673,15 @@ impl App {
     /// with a library listed the song chosen, and in the Bible view nothing (see
     /// `running::enter`).
     fn enter_key(&mut self) {
-        let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return };
+        self.enter_does();
+    }
+
+    /// What Enter does, carried out: for the key and Show Selected (`enter_key`), and for `sp
+    /// show-picked`, through this one function so that they can't drift apart. What it did: a
+    /// command given to the show (the slide picked, or the song chosen from its first slide), an
+    /// item of the playlist started, or `None` when there was nothing to put on screen.
+    pub(crate) fn enter_does(&mut self) -> Option<running::Do> {
+        let state = self.running.as_ref().map(|r| &r.home_state)?;
         let picked = state.pick(&self.show);
         let picked_command = state.pick_command(&self.show);
         let listed = if state.bible_open {
@@ -7685,10 +7704,15 @@ impl App {
                         running.home_state.show_from_item(None);
                     }
                 }
-                self.apply(vec![picked_command.unwrap_or(command)]);
+                let command = picked_command.unwrap_or(command);
+                self.apply(vec![command]);
+                Some(running::Do::Show(command))
             }
-            Some(running::Do::Start { item, last }) => self.start_item(item, last),
-            Some(running::Do::Say(_) | running::Do::Stay(_)) | None => {}
+            Some(running::Do::Start { item, last }) => {
+                self.start_item(item, last);
+                Some(running::Do::Start { item, last })
+            }
+            Some(running::Do::Say(_) | running::Do::Stay(_)) | None => None,
         }
     }
 

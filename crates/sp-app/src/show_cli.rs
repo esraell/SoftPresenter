@@ -375,6 +375,142 @@ impl crate::App {
         }
     }
 
+    /// What is picked to go on screen next (by Enter, or `show-picked`), for `pick` and `status`:
+    /// its song or passage, the slide's number and how many it has, and what it is; `null` when
+    /// nothing is (`HomeState::pick`).
+    pub(crate) fn picked_json(&self) -> serde_json::Value {
+        let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return serde_json::Value::Null };
+        let Some(at) = state.pick(&self.show) else { return serde_json::Value::Null };
+        let song = self.show.presentations().get(at.presentation);
+        serde_json::json!({
+            "song": song.map(|song| song.title.clone()),
+            "slide": at.slide + 1,
+            "slides": song.map(|song| song.slide_count()),
+            "kind": self.kind_of(at.presentation),
+            "id": song.filter(|_| !self.app_made(at.presentation)).map(|song| song.id),
+        })
+    }
+
+    /// What `pick SLIDE` picks a slide of: the song the window shows, or in the Bible view the
+    /// passage it shows; and whether it is the Bible view's.
+    fn pick_source(&self) -> Result<(usize, bool), String> {
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        if state.view_request.is_none() && state.edit_kind().is_some() {
+            return Err("The Edit view is open: slides are picked in the Service and Bible views.".to_owned());
+        }
+        let bible = state.bible_view_now();
+        let presentation =
+            if bible { state.bible.slots.map(|slots| slots[state.bible.showing]) } else { Some(self.show.selected()) };
+        presentation
+            .filter(|at| self.show.presentations().get(*at).is_some())
+            .filter(|_| !bible || !state.bible.shown.is_empty())
+            .map(|at| (at, bible))
+            .ok_or_else(|| {
+                if bible { "Look a passage up first." } else { "No song is shown in the window." }.to_owned()
+            })
+    }
+
+    /// `pick`: the slide picked to go on screen next, as a click set to pick in Settings › Keys
+    /// picks one; `pick SLIDE`: that slide of the song the window shows (in the Bible view, of
+    /// the passage it shows) picked, nothing going on screen; `pick next|previous`: the pick
+    /// moved, as → and ← move it while one is picked (`move_pick`). Enter, or `show-picked`,
+    /// puts it on screen.
+    pub(crate) fn ctl_pick(&mut self, args: &[String]) -> Result<Reply, String> {
+        let usage = "pick | pick SLIDE | pick next|previous";
+        let said = |app: &Self| {
+            let picked = app.picked_json();
+            let text = match (picked["song"].as_str(), picked["slide"].as_u64()) {
+                (Some(song), Some(slide)) => format!(
+                    "Picked: {song}, slide {slide} of {}. show-picked (or Enter) puts it on screen.",
+                    picked["slides"]
+                ),
+                _ => "Nothing is picked.".to_owned(),
+            };
+            // What `pick SLIDE` would pick a slide of now, so a question can name it.
+            let from = app.pick_source().ok().map(|(at, _)| {
+                let song = &app.show.presentations()[at];
+                serde_json::json!({
+                    "song": song.title,
+                    "slides": song.slide_count(),
+                    "kind": app.kind_of(at),
+                    "id": (!app.app_made(at)).then_some(song.id),
+                })
+            });
+            Reply::with(text, serde_json::json!({ "picked": picked, "from": from }))
+        };
+        let word = args.get(1).map(|word| word.to_lowercase());
+        match (word.as_deref(), args.len()) {
+            (None, _) => Ok(said(self)),
+            (Some(step @ ("next" | "previous" | "prev")), 2) => {
+                let running = self.running.as_mut().ok_or("The app isn't ready.")?;
+                let had = running.home_state.pick(&self.show).is_some();
+                let moved = crate::move_pick(&self.show, &mut running.home_state, step == "next");
+                match (moved, had) {
+                    (Some(_), _) => Ok(said(self)),
+                    (None, true) => {
+                        let mut reply = said(self);
+                        reply.text = format!(
+                            "The pick is at the {} slide already. {}",
+                            if step == "next" { "last" } else { "first" },
+                            reply.text
+                        );
+                        reply.data["at_end"] = true.into();
+                        Ok(reply)
+                    }
+                    (None, false) => Err("Nothing is picked to move: pick SLIDE first.".to_owned()),
+                }
+            }
+            (Some(number), 2) if number.parse::<usize>().is_ok() => {
+                let number = number.parse::<usize>().unwrap_or_default();
+                let (presentation, bible) = self.pick_source()?;
+                let song = &self.show.presentations()[presentation];
+                let count = song.slide_count();
+                if !(1..=count).contains(&number) {
+                    return Err(crate::control::no_such_slide(&song.title, count, &number.to_string()));
+                }
+                let at = SlideRef { presentation, slide: number - 1 };
+                if song.slide(at.slide).is_some_and(|(_, slide)| !slide.enabled) {
+                    return Err(format!("Slide {number} of {} is switched off: it is never shown.", song.title));
+                }
+                if self.show.live() == Some(at) {
+                    return Err(format!("Slide {number} of {} is on screen already.", song.title));
+                }
+                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+                state.set_pick(&self.show, at, bible);
+                if state.pick(&self.show) != Some(at) {
+                    state.picked = None;
+                    return Err(format!("Slide {number} of {} can't be picked now.", song.title));
+                }
+                Ok(said(self))
+            }
+            _ => Err(usage.to_owned()),
+        }
+    }
+
+    /// `show-picked`: what Enter puts on screen, carried out as the key is (`App::enter_does`):
+    /// the slide picked; else, in the Service view, the open item of the playlist from its first
+    /// slide (with a library listed, the song shown); in the Bible view nothing until a verse is
+    /// picked.
+    pub(crate) fn ctl_show_picked(&mut self, args: &[String]) -> Result<Reply, String> {
+        if args.len() > 1 {
+            return Err("show-picked".to_owned());
+        }
+        let bible = self.running.as_ref().is_some_and(|r| r.home_state.bible_view_now());
+        match self.enter_does() {
+            Some(crate::running::Do::Show(_)) if self.show.live().is_some() => Ok(Reply::done(self.live_words())),
+            Some(crate::running::Do::Start { item, .. }) => {
+                let title = self.playlist_stops().1.get(item).cloned().unwrap_or_default();
+                let started = format!("Started item {}, {title}.", item + 1);
+                Ok(Reply::done(match self.show.live() {
+                    Some(_) => format!("{started} {}", self.live_words()),
+                    None => started,
+                }))
+            }
+            _ if bible => Err("No verse is picked: pick one first (pick VERSE).".to_owned()),
+            _ => Err("Nothing is picked, and nothing is open to put on screen.".to_owned()),
+        }
+    }
+
     /// What `sp` says the video on the media layer will do at its end, once an end action has
     /// been chosen: what will happen. A media playlist decides while it plays the video (it
     /// loops only as the playlist's one item, as it is set); the choice is kept with the item

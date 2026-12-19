@@ -157,9 +157,8 @@ routes! {
         KeyAction::Previous => Show, Command("previous");
         KeyAction::First => Show, Command("first");
         KeyAction::Last => Show, Command("last");
-        // part: shows what the window picked; a command names the song and slide, and nothing
-        // reads the pick (R15).
-        KeyAction::ShowSelected => Show, Command("go");
+        // The same function as the key (`App::enter_does`); `pick` reads and sets the pick.
+        KeyAction::ShowSelected => Show, Command("show-picked");
         KeyAction::ShowAgain => Show, Command("words.show");
         // part: what the window has open; a passage is `bible REF --add` (R19).
         KeyAction::AddToPlaylist => Show, Command("playlist.add");

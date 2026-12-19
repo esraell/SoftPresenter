@@ -737,6 +737,26 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("The hidden words back on, or else the slide the last clear took off.")
         .ex(&["words show"]),
+    // The slide picked to go on screen next, as a click set to pick picks one; Enter, and
+    // `show-picked`, put it on (one function for both: `App::enter_does`).
+    row("pick", Show, &["pick"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("The slide picked to go on screen next.")
+        .ex(&["pick"]),
+    row("pick.slide", Show, &["pick"], Live, Everyone)
+        .params(&[SLIDE])
+        .since(UNRELEASED)
+        .says("Pick a slide of the song the window shows (a verse in the Bible view) to go on screen next.")
+        .ex(&["pick 3"]),
+    row("pick.step", Show, &["pick"], Live, Everyone)
+        .params(&[Param::Choice { key: "step", values: &["next", "previous"] }])
+        .since(UNRELEASED)
+        .says("Move the pick to the next slide in the order sung, or the one before.")
+        .ex(&["pick next", "pick previous"]),
+    row("show-picked", Show, &["show-picked"], Live, Everyone)
+        .since(UNRELEASED)
+        .says("What Enter puts on screen: the slide picked, else the open item from its first slide.")
+        .ex(&["show-picked"]),
     row("group", Show, &["group"], Live, Everyone)
         .params(&[
             Param::Name { key: "group", of: Kind::Group },

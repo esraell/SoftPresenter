@@ -66,10 +66,18 @@ SoftPresenter to switch a screen back on, change where it goes, or change its ot
 - Slides are numbered from 1; `read_song` shows a song's sections and slides, and
   `read_playlist` the playlist's items.
 
-## Hiding the words
+## Hiding the words, and the slide picked
 
 - `hide_words` takes the words off the slide on the screens and keeps its background and media
   (for a prayer over a song's background); `show_words` puts them back.
+- `pick_slide` lines up a slide of the song SoftPresenter's window shows to go on the screens
+  next, as a click does when the operator has set clicks to pick; nothing changes on the
+  screens until `show_picked` puts the slide picked on, as the Enter key does (with nothing
+  picked it is refused). `get_status` says what is picked.
+- `control_video` plays, pauses, restarts, moves or mutes the video behind the words, or with
+  the layer `announcements` the Announcements layer's video. `set_video_level` sets how loud
+  every video plays, from 0 to 100.
+
 ## When something goes wrong
 
 - **A wrong slide went up:** say so at once, and offer the fix (`previous_slide`, or clearing

@@ -122,6 +122,8 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         // The sound desk as it stands.
         ("mixer", 1) => Some(Kind::Reads),
         ("mixer", 2) if word(1) == "status" => Some(Kind::Reads),
+        // The slide picked to go on screen next by Enter.
+        ("pick", 1) => Some(Kind::Reads),
         // `playlist NAME`, read only when the name isn't one of the words that change one.
         ("playlist", 2) if name(1) && !changes_a_playlist(word(1)) => Some(Kind::Reads),
         // Making songs and playlists.
@@ -152,6 +154,8 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         ("clear", 2) if LAYERS.contains(&word(1)) => Some(Kind::Live),
         // The window's own show moves, each asked first as every change to the screens is.
         ("words", 2) if matches!(word(1), "hide" | "show") => Some(Kind::Live),
+        ("pick", 2) if number(1) || matches!(word(1), "next" | "previous") => Some(Kind::Live),
+        ("show-picked", 1) => Some(Kind::Live),
         ("go", 2) if name(1) => Some(Kind::Live),
         ("go", 3) if name(1) && number(2) => Some(Kind::Live),
         ("playlist", 5) if word(1) == "go" && name(2) && word(3) == "in" && name(4) => Some(Kind::Live),
@@ -546,6 +550,11 @@ mod tests {
             (&["mixer", "unmute", "1", "2", "ch3"], Kind::Live),
             (&["words", "hide"], Kind::Live),
             (&["words", "show"], Kind::Live),
+            (&["pick"], Kind::Reads),
+            (&["pick", "3"], Kind::Live),
+            (&["pick", "next"], Kind::Live),
+            (&["pick", "previous"], Kind::Live),
+            (&["show-picked"], Kind::Live),
         ];
         for (shape, kind) in cases {
             assert_eq!(kind_of(&words(shape)), Ok(*kind), "{shape:?}");
@@ -652,6 +661,10 @@ mod tests {
             &["job", "x"],
             &["words"],
             &["words", "hide", "--yes"],
+            &["pick", "slide"],
+            &["pick", "3", "4"],
+            &["pick", "-3"],
+            &["show-picked", "now"],
         ] {
             assert!(kind_of(&words(shape)).is_err(), "{shape:?} should be refused");
         }
@@ -757,6 +770,8 @@ mod tests {
             "slides",
             "mixer",
             "words",
+            "pick",
+            "show-picked",
         ];
         for word in known {
             if listed.contains(&word.as_str()) {

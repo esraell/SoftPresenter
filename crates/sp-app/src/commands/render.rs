@@ -145,6 +145,20 @@ pub const SECTIONS: &[Section] = &[
                     "kept | back on, or else the slide the last clear took off",
                 ],
             ),
+            line(
+                "pick | pick SLIDE | pick next|previous",
+                &["pick", "pick.slide", "pick.step"],
+                &[
+                    "the slide picked to go on screen next | pick",
+                    "one of the song shown (a verse in the Bible view) | move it",
+                ],
+            )
+            .at(44),
+            line(
+                "show-picked",
+                &["show-picked"],
+                &["what Enter puts on screen: the slide picked, else the open", "item from its first slide"],
+            ),
             line("group NAME|LETTER [in SONG]", &["group"], &["a group's first slide on screen (C for the chorus…)"]),
             line("hotkey KEY", &["hotkey"], &["the slide with that hot key on screen"]),
             line(
@@ -1583,7 +1597,7 @@ mod tests {
         // 213 command lines at dev.39, 46 the studio work added, 11 for the switcher's actions and
         // `mixer link`, and the window's show moves made commands since, less the one that gives
         // the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 270, "the help's command lines");
+        assert_eq!(commands, 272, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

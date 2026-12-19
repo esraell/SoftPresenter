@@ -98,6 +98,8 @@ pub const OPEN: &[&str] = &[
     "select",
     "clear",
     "words",
+    "pick",
+    "show-picked",
     "audience",
     "stage",
     "identify",
@@ -326,6 +328,8 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("select", &["*"]),
     // The window's own show moves, nothing kept.
     ("words", &["hide", "show"]),
+    ("pick", &["", "#", "next", "previous", "prev"]),
+    ("show-picked", &[""]),
     (
         "clear",
         &[
@@ -472,7 +476,7 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // The window's own show moves, made commands after room phones were given what they have.
         // The room's code is on its screen for anyone to scan, and room phones are kept narrow,
         // so they get none of these.
-        ("words", _) => Some(1),
+        ("words" | "pick" | "show-picked", _) => Some(1),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
@@ -1303,13 +1307,18 @@ mod tests {
             "words hide",
             "words show",
             "WORDS Hide",
+            "pick",
+            "pick 3",
+            "pick next",
+            "pick previous",
+            "show-picked",
         ];
         for line in moves {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
             assert_eq!(refusal(Role::Buttons, &words(line)), None, "{line} for a paired device");
             assert!(refusal(Role::Room, &words(line)).is_some(), "{line} is open to a room phone");
         }
-        for line in ["words frobnicate", "words"] {
+        for line in ["words frobnicate", "words", "pick slide", "show-picked now"] {
             assert!(refusal(Role::Buttons, &words(line)).is_some(), "{line} for a paired device");
         }
         assert!(refusal(Role::Control, &words("words frobnicate")).is_some());
@@ -2148,6 +2157,8 @@ mod tests {
         ("clear", &[]),
         // The window's own show moves: none for a room phone.
         ("words", &["*"]),
+        ("pick", &["*"]),
+        ("show-picked", &["*"]),
         ("audience", &[]),
         ("stage", &[]),
         ("identify", &[]),
