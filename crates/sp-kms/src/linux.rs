@@ -732,6 +732,9 @@ pub struct Reached {
     pub live: bool,
     /// The video it is a picture of, where its player named it ([`Video::feed`]).
     pub feed: Option<u64>,
+    /// Pictures that came before it were passed over because more waited than there is room
+    /// for: the video has more pictures than the display has refreshes.
+    pub crowded: bool,
 }
 
 /// A screen's commits: what its display shows, what is on its way there, and what waits to
@@ -791,6 +794,10 @@ struct Flips {
     /// The pictures a video's player has put out that no commit has taken yet
     /// ([`VideoTap::picture`]).
     waiting: plan::Waiting<Pic>,
+    /// The video whose next picture from its player is passed over ([`Screen::pass_over`]).
+    pass_over: Option<u64>,
+    /// Pictures were passed over for want of room since a picture last reached the display.
+    crowded: bool,
     /// The framebuffers made on the card's video buffers, each for the size of the picture
     /// the buffer last held here: (the buffer's number, the size, the framebuffer).
     video_fbs: Vec<(usize, (u32, u32), bool, framebuffer::Handle)>,
@@ -916,7 +923,9 @@ impl Flips {
                     if self.reached.len() >= REACHED_KEPT {
                         self.reached.pop_front();
                     }
-                    self.reached.push_back(Reached { due, at, live: picture.live, feed: picture.feed });
+                    let (live, feed) = (picture.live, picture.feed);
+                    let crowded = std::mem::take(&mut self.crowded);
+                    self.reached.push_back(Reached { due, at, live, feed, crowded });
                 }
             }
         }
@@ -1893,6 +1902,8 @@ impl Screen {
                 kept: plan::Between::default(),
                 fresh: false,
                 waiting: plan::Waiting::default(),
+                pass_over: None,
+                crowded: false,
                 video_fbs: Vec::new(),
                 video_error: None,
                 reached: VecDeque::new(),
@@ -1968,6 +1979,18 @@ impl Screen {
     /// last few hundred at most): for the sound to be timed by.
     pub fn take_reached(&self) -> Vec<Reached> {
         self.stage.lock().reached.drain(..).collect()
+    }
+
+    /// How long one refresh of the display lasts.
+    pub fn period(&self) -> Duration {
+        self.period
+    }
+
+    /// The display shows the video `feed` a refresh after its sound (`plan::Lead`): the next
+    /// picture its player puts out is passed over, and the one after it is shown by the
+    /// refresh that would have shown this one.
+    pub fn pass_over(&self, feed: u64) {
+        self.stage.lock().pass_over = Some(feed);
     }
 
     /// How many of videos' pictures have reached the display on the lower plane so far (each
@@ -2325,13 +2348,22 @@ impl VideoTap {
         let Ok(fb) = state.video_fb(&card.0.node, buffer, size) else { return Some(false) };
         let hold = Hold::new(shown, buffer.index);
         let picture = Pic { fb, size, hold, feed: Some(feed), due: Some(due), live: false };
-        let Flips { waiting, wanted, shown, .. } = &mut *state;
+        let Flips { waiting, wanted, shown, pass_over, crowded, .. } = &mut *state;
         let look = wanted.as_ref().map(|(look, _)| look).or(shown.as_ref());
         // (A picture of another size than the look places is left to the screens' thread,
         // which places it anew.)
         let follows = |feed: u64| matches!(look, Some(Look { bottom: (Below::Video { feed: Some(follows), size: placed, .. }, _), .. }) if *follows == feed && *placed == size);
         let followed = follows(feed);
-        let passed_over = waiting.put(picture, feed, follows, WAITING);
+        // (One asked to be passed over, of the video shown: another video's picture ends the
+        // asking.)
+        let passed_over = match pass_over.take() {
+            Some(asked) if asked == feed && followed => 1,
+            _ => {
+                let passed_over = waiting.put(picture, feed, follows, WAITING);
+                *crowded |= passed_over > 0;
+                passed_over
+            }
+        };
         state.video_missed += passed_over as u64;
         state.give_up_if_late(&card);
         state.pump(&card);

@@ -1469,7 +1469,9 @@ impl Sound {
 /// the sound card's own delay is known (`heard_after`, a Room box, from when the card takes a
 /// block), the sound is heard that long after the card takes it, which is `handed_behind` after
 /// the clock counts it (see [`SoundSource::note_block`]); the picture reaches the display
-/// `shown_after` after it is put out, as the screens last measured (`None` before they have).
+/// `shown_after` after it is put out, as the screens say (`None` before they have: for a video
+/// with a picture for each of the display's refreshes, how long before the refresh nearest its
+/// sound a picture is put out, and else the way's smoothed length; `sp_kms::plan::Lead`).
 /// So the picture waits for the difference, and both arrive together. Where the sound is heard
 /// sooner than the picture can be shown, the picture goes out that much early (less than zero):
 /// the clock counts this computer's time and the card plays at its own, and the two part (on a
@@ -1479,14 +1481,8 @@ impl Sound {
 /// a second either way.
 /// Says in the sync trace (`SOFTPRESENTER_TRACE_SYNC`) that a picture due `due` seconds in is
 /// put out now, `wait` seconds after its time (see [`picture_wait`]).
-fn trace_picture(feed: u64, due: f64, clock: &Clock, wait: f64, heard_after: Option<Duration>) {
+fn trace_picture(due: f64, clock: &Clock, wait: f64, heard_after: Option<Duration>) {
     let now = clock.elapsed().unwrap_or(0.0);
-    if let Some(heard_after) = heard_after {
-        // The picture's due instant is when the clock reaches its time and its wait; the sound
-        // of its time is heard this long after the clock reaches it.
-        let heard = heard_after.as_secs_f64() + clock.handed_behind().unwrap_or(0.0);
-        crate::live::note_heard_after_due(feed, heard - wait);
-    }
     let waits = match heard_after {
         Some(heard_after) => format!(
             " (put out {:.1} ms after: the sound is heard {:.1} ms after the clock, the picture shown {} after it is put out)",
@@ -3073,7 +3069,7 @@ impl Direct {
                         }
                     }
                     if tracing() && shown.is_multiple_of(fps.round().max(1.0) as u64) {
-                        trace_picture(feed, due, &clock_v, wait, heard_after);
+                        trace_picture(due, &clock_v, wait, heard_after);
                     }
                     pace.decoded();
                     // A picture that comes after its time has wholly passed is not shown, and pictures
@@ -3184,8 +3180,13 @@ impl Direct {
                     }
                     // When it was due on screen: as long ago as the clock is past its time.
                     let late = now.map_or(0.0, |now| (now - due).max(0.0));
-                    if heard_after.is_some() {
+                    if let Some(heard_after) = heard_after {
                         crate::live::note_put_out_late(feed, late);
+                        // (Not of the run's first, which goes out before the clock starts.)
+                        if due > 0.0 {
+                            let heard = heard_after.as_secs_f64() + clock_v.handed_behind().unwrap_or(0.0);
+                            crate::live::note_heard_after_due(feed, heard - wait);
+                        }
                     }
                     let due_at = Instant::now().checked_sub(Duration::from_secs_f64(late)).unwrap_or_else(Instant::now);
                     // One the screens never took is counted with the slot held, so none is taken

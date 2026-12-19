@@ -349,7 +349,7 @@ impl Pictures {
                 second.for_time += Duration::from_secs_f64(rest);
             }
             if tracing() && shown.is_multiple_of(run.fps.round().max(1.0) as u64) {
-                trace_picture(feed, due, &run.clock, wait, run.heard_after);
+                trace_picture(due, &run.clock, wait, run.heard_after);
             }
             let late = run.clock.elapsed().map_or(0.0, |now| (now - due - wait).max(0.0));
             let due_at = Instant::now().checked_sub(Duration::from_secs_f64(late)).unwrap_or_else(Instant::now);
@@ -357,8 +357,13 @@ impl Pictures {
             if shown > 1 {
                 feeder.keeps_up.came(late, run.fps, picture.micros / 1000);
             }
-            if run.heard_after.is_some() {
+            if let Some(heard_after) = run.heard_after {
                 crate::live::note_put_out_late(feed, late);
+                // (Not of the run's first, which goes out before the clock starts.)
+                if due > 0.0 {
+                    let heard = heard_after.as_secs_f64() + run.clock.handed_behind().unwrap_or(0.0);
+                    crate::live::note_heard_after_due(feed, heard - wait);
+                }
             }
             run.pace.decoded();
             let (width, height, chroma_at) = (picture.width, picture.height, picture.chroma_at);
