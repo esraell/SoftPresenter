@@ -718,7 +718,7 @@ mod tests {
         let atem = atem::Atem::new(None, std::sync::Arc::new(|_: &str| {}));
         let view = atem_view(&atem, &[]);
         assert_eq!(view.status, AtemStatus::NoAddress);
-        assert_eq!(view.allowed.len(), 14);
+        assert_eq!(view.allowed.len(), 15);
         assert!(view.allowed.iter().all(|(_, on)| !on));
         assert!(view.checks.iter().all(|check| check.found == Found::NotKnown));
         assert_eq!(view.on_air, None);

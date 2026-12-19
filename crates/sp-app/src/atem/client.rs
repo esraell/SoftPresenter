@@ -180,9 +180,14 @@ impl Worker {
             loop {
                 match self.from.try_recv() {
                     Ok(Do::Act(action)) => {
-                        let version = locked(&self.known).state.version;
-                        let (name, body) = action.encode(version);
-                        if self.command(&name, &body) {
+                        // Encoded from the state as it is now: an input's sound names its
+                        // channels as the switcher last said them.
+                        let commands = action.encode(&locked(&self.known).state);
+                        let mut sent = false;
+                        for (name, body) in commands {
+                            sent |= self.command(&name, &body);
+                        }
+                        if sent {
                             (self.log)(&format!("sent: {}", action.switch().word()));
                         }
                     }

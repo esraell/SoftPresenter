@@ -571,6 +571,9 @@ mod tests {
             &["atem", "cut"],
             &["atem", "connect", "192.168.10.240"],
             &["atem", "allow", "all"],
+            &["atem", "audio"],
+            &["atem", "audio", "7", "on"],
+            &["atem", "allow", "audio"],
         ] {
             let refused = kind_of(&words(shape)).expect_err("refused");
             assert!(refused.contains("at the computer"), "{shape:?}: {refused}");

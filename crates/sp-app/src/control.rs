@@ -1179,7 +1179,7 @@ pub fn only_reads(args: &[String]) -> bool {
         // The desk and the switcher as they stand; `mixer follow` and `mixer link` alone list the
         // rule's rows and the stereo-linked pairs.
         "mixer" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "follow" | "link" | "ceiling")),
-        "atem" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "check")),
+        "atem" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "check" | "audio")),
         // The Stream Decks plugged in and their keys, as they stand.
         "deck" => alone || (args.len() == 2 && word(1) == "list"),
         "catalog" => {
@@ -6135,6 +6135,7 @@ mod tests {
             "help song",
             "bible text John 3:16",
             "bible search valley",
+            "atem audio",
         ] {
             assert!(only_reads(&words(read)), "{read} only reads");
         }
@@ -6160,6 +6161,8 @@ mod tests {
             "playlist passage John 3:16 in Friday",
             "song text River words.txt",
             "library add River to Hymns",
+            "atem audio 7 on",
+            "atem allow audio",
             "something new",
         ] {
             assert!(!only_reads(&words(change)), "{change} is logged");
