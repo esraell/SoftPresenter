@@ -47,6 +47,7 @@
   "sources.trouble.status": "Он ответил кодом HTTP {status}.",
   "sources.trouble.too_large": "Присланное больше допустимого.",
   "sources.trouble.redirect": "Он перенаправил SoftPresenter туда, куда нельзя.",
+  "sources.trouble.local": "Его адрес ведёт на этот компьютер или в его сеть, а туда нельзя.",
   "sources.trouble.unreadable": "Присланное не удалось прочитать как {format}.",
   "sources.trouble.closed": "Он закрыл соединение.",
   "sources.trouble.idle": "От него слишком долго ничего не приходило.",

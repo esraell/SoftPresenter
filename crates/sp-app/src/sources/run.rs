@@ -6,7 +6,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::config::{Kind, SourceConfig};
+use super::net;
 use super::{Phase, SourceState, Trouble, ValueSink};
+use crate::pictures::remote::LocalCheck;
 
 /// The sizes and times every source keeps to.
 #[derive(Clone, Copy, Debug)]
@@ -25,6 +27,9 @@ pub struct Limits {
     pub poll: Duration,
     /// A stream that lasted this long, or brought something, starts its backoff afresh.
     pub settled: Duration,
+    /// What is this computer or its network, which an address outside never reaches
+    /// ([`net::LOCAL`]; tests give their own).
+    pub local: LocalCheck,
 }
 
 impl Limits {
@@ -36,6 +41,7 @@ impl Limits {
         ping: Duration::from_secs(20),
         poll: Duration::from_millis(500),
         settled: Duration::from_secs(10),
+        local: net::LOCAL,
     };
 }
 

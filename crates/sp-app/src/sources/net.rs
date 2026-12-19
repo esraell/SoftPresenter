@@ -1,12 +1,16 @@
 //! Web addresses and the HTTP side the sources share: reading an address, following a
-//! redirect only where it is allowed, hiding what looks like a key, and saying what went wrong
-//! as one of a closed list of troubles (never the network library's own words, which can carry
-//! the address and so a token).
+//! redirect only where it is allowed, never reaching this computer or its network from an
+//! address outside (by the address a name resolves to, not only as it is written), hiding what
+//! looks like a key, and saying what went wrong as one of a closed list of troubles (never the
+//! network library's own words, which can carry the address and so a token).
 
 use std::time::Duration;
 
+use ureq::unversioned::transport::DefaultConnector;
+
 use super::Trouble;
 use super::config::Header;
+use crate::pictures::remote::{Guarded, LocalCheck, refused_as_local};
 
 /// The most redirects one request follows.
 pub const MOST_HOPS: usize = 3;
@@ -151,29 +155,6 @@ impl Url {
         Url::parse(&format!("{base}{folder}{location}"))
     }
 
-    /// A host that is this computer or on its own network, by its name or address: what a
-    /// redirect from somewhere else may not send a source to.
-    pub fn is_local(&self) -> bool {
-        let host = self.host.as_str();
-        // What a web page box and a picture a value names count as local, too: a shared address
-        // (100.64.0.0/10, as Tailscale's), a local address behind NAT64, a `.lan` or `.internal` name.
-        if sp_video::web::is_local_host(host) {
-            return true;
-        }
-        if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || !host.contains('.') {
-            // A name without a dot is a name on the local network.
-            return host.parse::<std::net::Ipv6Addr>().map_or(true, |ip| local_ip(ip.into()));
-        }
-        // No name on the internet ends in a number, so a host that does is an address. One the
-        // parser refuses (127.1, 0x7f.1, 017.0.0.1) may still be read as one by the system's
-        // resolver: counted as local, so nothing is sent there from outside.
-        let last = host.rsplit('.').next().unwrap_or_default();
-        if last.bytes().all(|byte| byte.is_ascii_digit()) || last.starts_with("0x") {
-            return host.parse::<std::net::IpAddr>().map_or(true, local_ip);
-        }
-        false
-    }
-
     /// The address as lists and the status show it: anything in it that looks like a key (a
     /// query value named like one, or a long string of letters and digits) is `***`.
     pub fn redacted(&self) -> String {
@@ -201,6 +182,36 @@ impl Url {
         out
     }
 }
+
+/// A host (an IPv6 address with or without its brackets) that is this computer or on its own
+/// network, by its name or address as written: what a redirect from somewhere else may not send
+/// a source to, and what a source given such an address may reach without its name's addresses
+/// being checked.
+pub fn local_host(host: &str) -> bool {
+    let host = host.strip_prefix('[').and_then(|inside| inside.strip_suffix(']')).unwrap_or(host);
+    // What a web page box and a picture a value names count as local, too: a shared address
+    // (100.64.0.0/10, as Tailscale's), a local address behind NAT64, a `.lan` or `.internal` name.
+    if sp_video::web::is_local_host(host) {
+        return true;
+    }
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || !host.contains('.') {
+        // A name without a dot is a name on the local network.
+        return host.parse::<std::net::Ipv6Addr>().map_or(true, |ip| local_ip(ip.into()));
+    }
+    // No name on the internet ends in a number, so a host that does is an address. One the
+    // parser refuses (127.1, 0x7f.1, 017.0.0.1) may still be read as one by the system's
+    // resolver: counted as local, so nothing is sent there from outside.
+    let last = host.rsplit('.').next().unwrap_or_default();
+    if last.bytes().all(|byte| byte.is_ascii_digit()) || last.starts_with("0x") {
+        return host.parse::<std::net::IpAddr>().map_or(true, local_ip);
+    }
+    false
+}
+
+/// How the sources tell this computer and its network: by a host as it is written
+/// ([`local_host`]), and by every address a name resolves to, as the web page boxes and the
+/// pictures values name do (`sp_video::web_proxy::is_local_address`).
+pub const LOCAL: LocalCheck = LocalCheck { host: local_host, address: sp_video::web_proxy::is_local_address };
 
 /// What stands in for a hidden secret.
 pub const HIDDEN: &str = "***";
@@ -238,37 +249,65 @@ fn local_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// The client for a fetch: each request within `timeout` (and the whole of one, redirects
-/// included, within the deadline [`get`] is given), no redirects of its own (they are followed
-/// there), statuses handed back rather than made errors, no cookies.
-pub fn fetch_agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .https_only(false)
-        .max_redirects(0)
-        .timeout_global(Some(timeout))
-        .max_response_header_size(64 * 1024)
-        .user_agent("SoftPresenter")
-        .build()
-        .into()
+/// The two clients a source's requests go through, made alike. `inside` is for an address
+/// written as this computer or its own network, which the computer's admin gave the source, and
+/// redirects that stay on addresses written so. `guarded` is for every other: it refuses a host
+/// written as local, and a name any of whose addresses is local, checked as it connects, on the
+/// addresses it connects to ([`Guarded`]). Neither uses a proxy, so the address checked is the
+/// one connected to.
+pub struct Agents {
+    inside: ureq::Agent,
+    guarded: ureq::Agent,
+    local: LocalCheck,
 }
 
-/// The client for a stream (SSE): connecting and the answer's headers within `timeout`, then
+impl Agents {
+    fn new(config: impl Fn() -> ureq::config::Config, local: LocalCheck) -> Agents {
+        Agents {
+            inside: ureq::Agent::new_with_config(config()),
+            guarded: ureq::Agent::with_parts(config(), DefaultConnector::default(), Guarded { local }),
+            local,
+        }
+    }
+}
+
+/// The clients for a fetch: each request within `timeout` (and the whole of one, redirects
+/// included, within the deadline [`get`] is given), no redirects of their own (they are
+/// followed there), statuses handed back rather than made errors, no cookies, no proxy.
+pub fn fetch_agents(timeout: Duration, local: LocalCheck) -> Agents {
+    let config = || {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .https_only(false)
+            .max_redirects(0)
+            .timeout_global(Some(timeout))
+            .max_response_header_size(64 * 1024)
+            .proxy(None)
+            .user_agent("SoftPresenter")
+            .build()
+    };
+    Agents::new(config, local)
+}
+
+/// The clients for a stream (SSE): connecting and the answer's headers within `timeout`, then
 /// no limit on the whole body, only on the silence between two reads (`idle`).
-pub fn stream_agent(timeout: Duration, idle: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .https_only(false)
-        .max_redirects(0)
-        .timeout_resolve(Some(timeout))
-        .timeout_connect(Some(timeout))
-        .timeout_send_request(Some(timeout))
-        .timeout_recv_response(Some(timeout))
-        .timeout_per_read(Some(idle))
-        .max_response_header_size(64 * 1024)
-        .user_agent("SoftPresenter")
-        .build()
-        .into()
+pub fn stream_agents(timeout: Duration, idle: Duration, local: LocalCheck) -> Agents {
+    let config = || {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .https_only(false)
+            .max_redirects(0)
+            .timeout_resolve(Some(timeout))
+            .timeout_connect(Some(timeout))
+            .timeout_send_request(Some(timeout))
+            .timeout_recv_response(Some(timeout))
+            .timeout_per_read(Some(idle))
+            .max_response_header_size(64 * 1024)
+            .proxy(None)
+            .user_agent("SoftPresenter")
+            .build()
+    };
+    Agents::new(config, local)
 }
 
 /// A GET of `start`, following at most [`MOST_HOPS`] redirects: only to http or https, never
@@ -276,15 +315,22 @@ pub fn stream_agent(timeout: Duration, idle: Duration) -> ureq::Agent {
 /// source's own `headers` sent only to the address's own origin. `extra` headers (the caching
 /// and stream headers SoftPresenter sets, which hold nothing secret) go to every step. With a
 /// `deadline`, every step, and the reading of the last answer's body, ends by then.
+///
+/// Each step goes through the guarded client unless it, and every step before it, is written
+/// as this computer's own network: so an address outside never reaches it, whatever its name
+/// resolves to ([`Trouble::Local`] for the first step, [`Trouble::Redirect`] for a redirect).
 pub fn get(
-    agent: &ureq::Agent,
+    agents: &Agents,
     start: &Url,
     headers: &[Header],
     extra: &[(&str, String)],
     deadline: Option<std::time::Instant>,
 ) -> Result<ureq::http::Response<ureq::Body>, Trouble> {
     let mut url = start.clone();
-    for _ in 0..=MOST_HOPS {
+    let mut inside = true;
+    for hop in 0..=MOST_HOPS {
+        inside = inside && (agents.local.host)(&url.host);
+        let agent = if inside { &agents.inside } else { &agents.guarded };
         let mut request = agent.get(url.text());
         if let Some(deadline) = deadline {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -301,7 +347,15 @@ pub fn get(
         for (name, value) in extra {
             request = request.header(*name, value.as_str());
         }
-        let response = request.call().map_err(|error| trouble_of(&error))?;
+        let response = request.call().map_err(|error| {
+            if !refused_as_local(&error) {
+                trouble_of(&error)
+            } else if hop == 0 {
+                Trouble::Local
+            } else {
+                Trouble::Redirect
+            }
+        })?;
         if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(response);
         }
@@ -311,7 +365,7 @@ pub fn get(
             .and_then(|value| value.to_str().ok())
             .and_then(|location| url.join(location).ok())
             .ok_or(Trouble::Redirect)?;
-        if !redirect_allowed(&url, &next) {
+        if !redirect_allowed(&url, &next, &agents.local) {
             return Err(Trouble::Redirect);
         }
         url = next;
@@ -319,9 +373,11 @@ pub fn get(
     Err(Trouble::Redirect)
 }
 
-/// Whether a redirect from `from` to `to` is followed.
-pub fn redirect_allowed(from: &Url, to: &Url) -> bool {
-    to.scheme.is_web() && !(from.scheme.is_secure() && !to.scheme.is_secure()) && (from.is_local() || !to.is_local())
+/// Whether a redirect from `from` to `to` is followed, as `local` writes hosts.
+pub fn redirect_allowed(from: &Url, to: &Url, local: &LocalCheck) -> bool {
+    to.scheme.is_web()
+        && !(from.scheme.is_secure() && !to.scheme.is_secure())
+        && ((local.host)(&from.host) || !(local.host)(&to.host))
 }
 
 /// What kind of trouble a network error is. Its own words are never kept: they can hold the
@@ -418,9 +474,9 @@ mod tests {
     fn redirects_go_only_where_they_are_allowed() {
         let url = |text: &str| Url::parse(text).expect("an address");
         let public = url("https://example.org/x");
-        assert!(redirect_allowed(&public, &url("https://cdn.example.net/y")));
-        assert!(!redirect_allowed(&public, &url("http://example.org/x")), "never from https to http");
-        assert!(!redirect_allowed(&public, &url("ws://example.org/x")));
+        assert!(redirect_allowed(&public, &url("https://cdn.example.net/y"), &LOCAL));
+        assert!(!redirect_allowed(&public, &url("http://example.org/x"), &LOCAL), "never from https to http");
+        assert!(!redirect_allowed(&public, &url("ws://example.org/x"), &LOCAL));
         for local in [
             "https://localhost/",
             "https://127.0.0.1/",
@@ -434,12 +490,14 @@ mod tests {
             "https://0x7f.0.0.1/",
             "https://017.0.0.1/",
         ] {
-            assert!(url(local).is_local(), "{local}");
-            assert!(!redirect_allowed(&public, &url(local)), "{local}");
+            assert!(local_host(&url(local).host), "{local}");
+            assert!(!redirect_allowed(&public, &url(local), &LOCAL), "{local}");
         }
         // A source on the church's own network may be sent on within it.
-        assert!(redirect_allowed(&url("http://192.168.1.5/a"), &url("http://192.168.1.6/b")));
-        assert!(!url("https://8.8.8.8/").is_local() && !url("https://example.org/").is_local());
+        assert!(redirect_allowed(&url("http://192.168.1.5/a"), &url("http://192.168.1.6/b"), &LOCAL));
+        assert!(!local_host(&url("https://8.8.8.8/").host) && !local_host(&url("https://example.org/").host));
+        // As a connection's address gives an IPv6 host, in brackets, or not.
+        assert!(local_host("[::1]") && local_host("::1") && !local_host("[2001:4860:4860::8888]"));
     }
 
     /// A redirect from outside never reaches what the pictures values name count as local
@@ -461,12 +519,12 @@ mod tests {
             "http://router.home.arpa/",
             "http://localhost./",
         ] {
-            assert!(url(local).is_local(), "{local}");
-            assert!(!redirect_allowed(&public, &url(local)), "{local}");
+            assert!(local_host(&url(local).host), "{local}");
+            assert!(!redirect_allowed(&public, &url(local), &LOCAL), "{local}");
         }
         for outside in ["https://100.128.0.1/", "https://100.63.255.255/", "https://[64:ff9b::808:808]/"] {
-            assert!(!url(outside).is_local(), "{outside}");
-            assert!(redirect_allowed(&public, &url(outside)), "{outside}");
+            assert!(!local_host(&url(outside).host), "{outside}");
+            assert!(redirect_allowed(&public, &url(outside), &LOCAL), "{outside}");
         }
     }
 

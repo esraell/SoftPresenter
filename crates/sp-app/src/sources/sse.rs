@@ -14,7 +14,7 @@ use super::run::{Backoff, Ctx, Limits, Tried};
 use super::{SourceConfig, Trouble};
 
 pub fn run(mut ctx: Ctx) {
-    let agent = net::stream_agent(ctx.limits.timeout, ctx.limits.idle);
+    let agent = net::stream_agents(ctx.limits.timeout, ctx.limits.idle, ctx.limits.local);
     let mut resume = Resume::default();
     let mut backoff = Backoff::new();
     while ctx.running() {
@@ -43,7 +43,7 @@ pub struct Resume {
 }
 
 /// One connection, until it ends: why, and whether any event came.
-fn session(agent: &ureq::Agent, ctx: &mut Ctx, resume: &mut Resume) -> (Trouble, bool) {
+fn session(agent: &net::Agents, ctx: &mut Ctx, resume: &mut Resume) -> (Trouble, bool) {
     let mut reader = match open(agent, &ctx.config, resume, None) {
         Ok(reader) => reader,
         Err(trouble) => return (trouble, false),
@@ -85,7 +85,7 @@ fn session(agent: &ureq::Agent, ctx: &mut Ctx, resume: &mut Resume) -> (Trouble,
 
 /// The stream opened: a `200`, read line by line.
 fn open(
-    agent: &ureq::Agent,
+    agent: &net::Agents,
     config: &SourceConfig,
     resume: &Resume,
     deadline: Option<std::time::Instant>,
@@ -210,7 +210,7 @@ impl Parser {
 
 /// Waits for the first event, for `source test`: all within [`Limits::timeout`].
 pub fn once(config: &SourceConfig, limits: Limits) -> Result<Tried, Trouble> {
-    let agent = net::fetch_agent(limits.timeout);
+    let agent = net::fetch_agents(limits.timeout, limits.local);
     let mut reader = open(&agent, config, &Resume::default(), Some(std::time::Instant::now() + limits.timeout))?;
     let mut parser = Parser::new(limits.message, None);
     let mut line = Vec::new();

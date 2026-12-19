@@ -47,6 +47,7 @@
   "sources.trouble.status": "Sie hat mit dem HTTP-Status {status} geantwortet.",
   "sources.trouble.too_large": "Was sie geschickt hat, ist größer als erlaubt.",
   "sources.trouble.redirect": "Sie hat SoftPresenter an eine Stelle weitergeleitet, die nicht erlaubt ist.",
+  "sources.trouble.local": "Ihre Adresse führt zu diesem Computer oder seinem Netzwerk, und das ist nicht erlaubt.",
   "sources.trouble.unreadable": "Was sie geschickt hat, konnte nicht als {format} gelesen werden.",
   "sources.trouble.closed": "Sie hat die Verbindung geschlossen.",
   "sources.trouble.idle": "Zu lange kam nichts von ihr.",

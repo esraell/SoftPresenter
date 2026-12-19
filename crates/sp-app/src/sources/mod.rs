@@ -137,6 +137,8 @@ pub enum Trouble {
     TooLarge,
     /// A redirect too many, or to somewhere not allowed.
     Redirect,
+    /// An address outside whose name leads to this computer or its own network.
+    Local,
     /// What came couldn't be read in the source's format.
     Unreadable(Format),
     /// The server closed the connection.
@@ -160,6 +162,7 @@ impl Trouble {
             Trouble::Status(status) => format!("status_{status}"),
             Trouble::TooLarge => "too_large".to_owned(),
             Trouble::Redirect => "redirect".to_owned(),
+            Trouble::Local => "local_address".to_owned(),
             Trouble::Unreadable(format) => format!("unreadable_{}", format.word()),
             Trouble::Closed => "closed".to_owned(),
             Trouble::Idle => "idle".to_owned(),
@@ -183,6 +186,10 @@ impl Trouble {
             Trouble::TooLarge => t("sources.trouble.too_large", "What it sent is bigger than allowed.").to_owned(),
             Trouble::Redirect => {
                 t("sources.trouble.redirect", "It sent SoftPresenter on somewhere that isn't allowed.").to_owned()
+            }
+            Trouble::Local => {
+                t("sources.trouble.local", "Its address leads to this computer or its network, which isn't allowed.")
+                    .to_owned()
             }
             Trouble::Unreadable(format) => tf(
                 "sources.trouble.unreadable",

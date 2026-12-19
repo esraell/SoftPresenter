@@ -795,7 +795,7 @@ fn checked_address(url: &str) -> Result<ureq::http::Uri, Failure> {
 /// What a failed request means for the picture.
 fn failure_of(error: ureq::Error) -> Failure {
     match error {
-        ureq::Error::Io(e) if e.get_ref().is_some_and(|inner| inner.is::<LocalRefused>()) => Failure::LocalAddress,
+        _ if refused_as_local(&error) => Failure::LocalAddress,
         ureq::Error::Io(e) if e.kind() == io::ErrorKind::TimedOut => Failure::TimedOut,
         ureq::Error::Timeout(_) => Failure::TimedOut,
         ureq::Error::BodyExceedsLimit(_) => Failure::TooBig,
@@ -803,6 +803,11 @@ fn failure_of(error: ureq::Error) -> Failure {
         ureq::Error::StatusCode(status) => Failure::Server(status),
         _ => Failure::Unreachable,
     }
+}
+
+/// Whether a request failed because [`Guarded`] refused its address as local.
+pub(crate) fn refused_as_local(error: &ureq::Error) -> bool {
+    matches!(error, ureq::Error::Io(e) if e.get_ref().is_some_and(|inner| inner.is::<LocalRefused>()))
 }
 
 /// Why a guarded request didn't connect: its address is local.
@@ -820,10 +825,11 @@ impl std::error::Error for LocalRefused {}
 /// Resolves a website's name as usual, and refuses it when the name, or any address it
 /// resolves to, is this computer or its local network. Every connection a guarded request
 /// makes, the first and each redirect's, takes its addresses from here, so the addresses
-/// checked are the ones connected to.
+/// checked are the ones connected to (with no proxy: a proxy would resolve the name itself).
+/// The live values' sources connect through it too (`sources::net`).
 #[derive(Debug)]
-struct Guarded {
-    local: LocalCheck,
+pub(crate) struct Guarded {
+    pub(crate) local: LocalCheck,
 }
 
 impl Resolver for Guarded {

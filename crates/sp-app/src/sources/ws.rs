@@ -18,6 +18,8 @@ use tungstenite::handshake::HandshakeError;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
+use crate::pictures::remote::LocalCheck;
+
 use super::mapping;
 use super::net::{self, Url};
 use super::run::{Backoff, Ctx, Limits, Tried};
@@ -141,7 +143,7 @@ impl Write for Stream {
 fn connect(config: &SourceConfig, limits: Limits) -> Result<WebSocket<Stream>, Trouble> {
     let url = config.address().map_err(|_| Trouble::Network)?;
     let deadline = Instant::now() + limits.timeout;
-    let tcp = tcp(&url, limits.timeout)?;
+    let tcp = tcp(&url, limits.timeout, &limits.local)?;
     tcp.set_read_timeout(Some(limits.poll)).map_err(|error| net::trouble_of_io(&error))?;
     tcp.set_write_timeout(Some(limits.timeout)).map_err(|error| net::trouble_of_io(&error))?;
     let _ = tcp.set_nodelay(true);
@@ -179,10 +181,16 @@ fn connect(config: &SourceConfig, limits: Limits) -> Result<WebSocket<Stream>, T
     Ok(socket)
 }
 
-/// A TCP connection to the address's host, trying each of its addresses.
-fn tcp(url: &Url, timeout: Duration) -> Result<TcpStream, Trouble> {
+/// A TCP connection to the address's host, trying each of its addresses. A host not written as
+/// this computer's own network is looked up once, and refused ([`Trouble::Local`]) if any of its
+/// addresses is local; the addresses checked are the ones connected to.
+fn tcp(url: &Url, timeout: Duration, local: &LocalCheck) -> Result<TcpStream, Trouble> {
     use std::net::ToSocketAddrs;
-    let addresses = (url.host.as_str(), url.port).to_socket_addrs().map_err(|_| Trouble::HostNotFound)?;
+    let addresses: Vec<_> =
+        (url.host.as_str(), url.port).to_socket_addrs().map_err(|_| Trouble::HostNotFound)?.collect();
+    if !(local.host)(&url.host) && addresses.iter().any(|address| (local.address)(address.ip())) {
+        return Err(Trouble::Local);
+    }
     let mut trouble = Trouble::HostNotFound;
     for address in addresses {
         match TcpStream::connect_timeout(&address, timeout) {

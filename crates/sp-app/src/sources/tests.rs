@@ -1,5 +1,5 @@
 //! The sources against servers on 127.0.0.1 made here (no internet): fetch with ETag, redirects,
-//! sizes, backoff on a clock that never sleeps, SSE opened again with `Last-Event-ID`, a
+//! addresses outside that lead to this computer, sizes, backoff on a clock that never sleeps, SSE opened again with `Last-Event-ID`, a
 //! WebSocket opened again and subscribed, `wss` refusing a certificate nobody vouches for, files,
 //! and the engine and its commands.
 
@@ -12,8 +12,10 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 
 use super::config::{Header, Kind, Rule, SourceConfig};
+use super::net;
 use super::run::{Clock, Ctx, Gate, Limits};
 use super::{Phase, SourceState, Trouble, ValueSink};
+use crate::pictures::remote::LocalCheck;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -270,6 +272,54 @@ fn a_redirect_elsewhere_never_carries_the_sources_own_headers() {
     assert!(heads.recv_timeout(PATIENCE).expect("the first").contains("room-secret"));
     let moved = other_heads.recv_timeout(PATIENCE).expect("the second");
     assert!(moved.starts_with("get /moved") && !moved.contains("room-secret"), "{moved}");
+}
+
+/// A source given an address outside is refused before it connects when that name resolves to
+/// this computer: a fetch, an SSE stream and a WebSocket alike. Here no host counts as local by
+/// how it is written, so `127.0.0.1` stands for a public name whose DNS points at this computer.
+#[test]
+fn an_address_outside_never_reaches_this_computer_whatever_its_name_resolves_to() {
+    let limits = Limits { local: LocalCheck { host: |_| false, address: net::LOCAL.address }, ..Limits::USUAL };
+    let (port, heads) = serve(vec![http("200 OK", &[], br#"{"total": 7}"#); 2]);
+    let (ws_port, subscribed) = ws_serve(vec!["{}".to_owned()]);
+    let address = |kind: Kind, scheme: &str, port: u16| {
+        let mut config = SourceConfig::new("near", kind, &format!("{scheme}://127.0.0.1:{port}/"));
+        config.subscribe = Some("hello".to_owned());
+        config
+    };
+    assert_eq!(super::fetch::once(&address(Kind::Fetch, "http", port), limits).err(), Some(Trouble::Local));
+    assert_eq!(super::sse::once(&address(Kind::Sse, "http", port), limits).err(), Some(Trouble::Local));
+    assert_eq!(super::ws::once(&address(Kind::Websocket, "ws", ws_port), limits).err(), Some(Trouble::Local));
+    let quiet = Duration::from_millis(300);
+    assert!(heads.recv_timeout(quiet).is_err() && subscribed.recv_timeout(quiet).is_err(), "connected");
+    // Written as this computer, the same addresses are reached.
+    let tried = super::fetch::once(&address(Kind::Fetch, "http", port), Limits::USUAL).expect("reached");
+    assert_eq!(tried.batch, [("near".to_owned(), json!({"total": 7}))]);
+}
+
+/// Each redirect of a source outside is checked by what its host resolves to, as the first
+/// request is: one that leads to this computer is refused before it connects. Here only IPv6
+/// addresses count as local and no host does by how it is written, so the servers on
+/// `127.0.0.1` stand for websites outside and `[::1]` for this computer.
+#[test]
+fn a_redirect_from_outside_never_reaches_this_computer_by_what_its_name_resolves_to() {
+    let limits =
+        Limits { local: LocalCheck { host: |_| false, address: |address| address.is_ipv6() }, ..Limits::USUAL };
+    let (other, other_heads) = serve(vec![http("200 OK", &[], br#"{"total": 7}"#)]);
+    let elsewhere = format!("http://127.0.0.1:{other}/moved");
+    let near = "http://[::1]:9/moved".to_owned();
+    let (port, heads) = serve(vec![
+        http("302 Found", &[("Location", &elsewhere)], b""),
+        http("302 Found", &[("Location", &near)], b""),
+        http("302 Found", &[("Location", &near)], b""),
+    ]);
+    let source = |kind: Kind| SourceConfig::new("far", kind, &format!("http://127.0.0.1:{port}/start"));
+    let tried = super::fetch::once(&source(Kind::Fetch), limits).expect("followed outside");
+    assert_eq!(tried.batch, [("far".to_owned(), json!({"total": 7}))]);
+    assert!(other_heads.recv_timeout(PATIENCE).expect("the second").starts_with("get /moved"));
+    assert_eq!(super::fetch::once(&source(Kind::Fetch), limits).err(), Some(Trouble::Redirect));
+    assert_eq!(super::sse::once(&source(Kind::Sse), limits).err(), Some(Trouble::Redirect));
+    assert!((0..3).all(|_| heads.recv_timeout(PATIENCE).is_ok()), "each asked the source outside");
 }
 
 #[test]

@@ -12,7 +12,7 @@ use super::{SourceConfig, Trouble};
 use crate::sources::config::Format;
 
 pub fn run(mut ctx: Ctx) {
-    let agent = net::fetch_agent(ctx.limits.timeout);
+    let agent = net::fetch_agents(ctx.limits.timeout, ctx.limits.local);
     let interval = Duration::from_secs(ctx.config.interval_secs);
     let mut validators = Validators::default();
     let mut backoff = Backoff::new();
@@ -37,7 +37,7 @@ pub fn run(mut ctx: Ctx) {
 
 /// One fetch: values set when the document changed. The validators are kept only once a
 /// document was read and mapped, so one that couldn't be is fetched whole again.
-fn step(agent: &ureq::Agent, ctx: &mut Ctx, validators: &mut Validators) -> Result<(), Trouble> {
+fn step(agent: &net::Agents, ctx: &mut Ctx, validators: &mut Validators) -> Result<(), Trouble> {
     match get(agent, &ctx.config, ctx.limits, validators)? {
         Got::NotModified => ctx.heard(),
         Got::Body { bytes, next } => {
@@ -65,7 +65,7 @@ pub enum Got {
 
 /// What the server answers to one GET.
 pub fn get(
-    agent: &ureq::Agent,
+    agent: &net::Agents,
     config: &SourceConfig,
     limits: Limits,
     validators: &Validators,
@@ -121,7 +121,7 @@ fn accept(format: Format) -> &'static str {
 
 /// One fetch, for `source test`.
 pub fn once(config: &SourceConfig, limits: Limits) -> Result<Tried, Trouble> {
-    let agent = net::fetch_agent(limits.timeout);
+    let agent = net::fetch_agents(limits.timeout, limits.local);
     match get(&agent, config, limits, &Validators::default())? {
         Got::NotModified => Ok(Tried::default()),
         Got::Body { bytes, .. } => {

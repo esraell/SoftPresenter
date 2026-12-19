@@ -127,12 +127,18 @@ A paused source keeps its values and fetches nothing until resumed.
 - Addresses are `http`, `https`, `ws` and `wss` only, written in plain ASCII, with no user name
   or password in them (use a header). TLS is always checked, against the same roots the app's
   downloads use. No cookies are kept.
+- An address outside never reaches this computer or its own network. A source given an
+  address written as local (`localhost`, a name without a dot or ending in `.local`, a private
+  or link-local address) reaches it as written. Every other connection, the first and each
+  redirect's, for a fetch, an SSE stream or a WebSocket, is refused if the name, or any address
+  it resolves to, is local, and goes to the addresses that were checked. So a public name whose
+  DNS points at a local address is refused too ("Its address leads to this computer or its
+  network"), and so is a name only a local DNS server gives a local address: give such a source
+  the address itself. Sources use no proxy.
 - A fetch follows at most 3 redirects: only to `http` or `https`, never from `https` to `http`,
-  and never from an address outside to one that is written as this computer or its own network
-  (`localhost`, a name without a dot or ending in `.local`, a private or link-local address).
-  The check reads the address as written: a public name whose DNS points at a local address
-  isn't caught. The source's own headers go only to the address it was given (the same scheme,
-  host and port), never to where a redirect sends it.
+  and never from an address outside to one that is local, as written or as it resolves. The
+  source's own headers go only to the address it was given (the same scheme, host and port),
+  never to where a redirect sends it.
 - XML is read without a document type (so no entity is expanded and nothing is fetched), with
   bounds on its nodes, depth, attributes and namespaces.
 - At most **32** sources.
