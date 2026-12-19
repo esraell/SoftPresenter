@@ -11,7 +11,7 @@ use super::guard::Origin;
 use super::{Action, Channel, Connection, Fader, Key, LevelTo, PanTo, Row, Strip};
 use crate::control::Reply;
 
-const USAGE: &str = "mixer [status] | mixer connect [ADDRESS[:PORT]] | mixer disconnect --yes | mixer mute|unmute STRIP… | mixer toggle STRIP | mixer level STRIP [main|outN|fxN] DB|up|down|off | mixer pan STRIP main|outN left|right|centre|-100..100 | mixer softkey N [tap|press|release] | mixer scene N --yes | mixer allow mutes|levels|pan|softkeys|scenes|masters on|off | mixer automation on|off | mixer follow [INPUT unmute CHANNEL… [mute CHANNEL…] | INPUT off | clear] | mixer name STRIP [NAME] | mixer link [STRIP [off]]   (a STRIP is 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4, dca1–dca4, or a name given)";
+const USAGE: &str = "mixer [status] | mixer connect [ADDRESS[:PORT]] | mixer disconnect --yes | mixer mute|unmute STRIP… | mixer toggle STRIP | mixer level STRIP [main|outN|fxN] DB|up|down|off | mixer pan STRIP main|outN left|right|centre|-100..100 | mixer softkey N [tap|press|release] | mixer scene N --yes | mixer allow mutes|levels|pan|softkeys|scenes|masters on|off | mixer ceiling [DB] | mixer automation on|off | mixer follow [INPUT unmute CHANNEL… [mute CHANNEL…] | INPUT off | clear] | mixer name STRIP [NAME] | mixer link [STRIP [off]]   (a STRIP is 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4, dca1–dca4, or a name given)";
 
 const FOLLOW_USAGE: &str = "mixer follow | mixer follow INPUT unmute CHANNEL… [mute CHANNEL…] | mixer follow INPUT mute CHANNEL… | mixer follow INPUT off | mixer follow clear   (INPUT is the switcher's number for a camera; a CHANNEL is 1–16 or ch1, st1, usb, bt, fx1)";
 
@@ -166,6 +166,25 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
                 format!("SoftPresenter {} send {what} to the mixer.", if on { "may now" } else { "no longer may" }),
                 serde_json::json!({ "allow": mixer.settings.allow }),
             ))
+        }
+        // The highest level SoftPresenter sends, for everyone: read, or set (−89 to +10 dB).
+        Some("ceiling") => {
+            let said = |db: f32| format!("No level above {db} dB is sent to the mixer.");
+            let db = match rest {
+                [] => {
+                    let db = mixer.settings.ceiling_db;
+                    return Ok(Reply::with(said(db), serde_json::json!({ "ceiling_db": db })));
+                }
+                [typed] => typed.to_lowercase().trim_end_matches("db").trim().parse::<f32>().ok(),
+                _ => None,
+            };
+            let Some(db) = db.filter(|db| (-89.0..=10.0).contains(db)) else {
+                return Err("mixer ceiling DB, from -89 to 10 (the mixer's own highest is +10 dB)".to_owned());
+            };
+            mixer.settings.ceiling_db = db;
+            mixer.save();
+            crate::applog::event("mixer", &format!("the level ceiling is {db} dB"));
+            Ok(Reply::with(said(db), serde_json::json!({ "ceiling_db": db })))
         }
         Some("automation" | "automations") => {
             let [on] = rest else { return Err(USAGE.to_owned()) };

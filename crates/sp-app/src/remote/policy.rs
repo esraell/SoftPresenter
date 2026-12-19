@@ -65,6 +65,7 @@ impl Role {
 /// here or in [`CLOSED`].
 pub const OPEN: &[&str] = &[
     "mixer",
+    "deck",
     "help",
     "status",
     "songs",
@@ -152,6 +153,10 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     // be sent to it, its rules, levels, scenes and soft keys are set at the computer; a toggle
     // is too, since a page can't know the mute it would turn round.
     ("mixer", &["", "status", "mute", "unmute"]),
+    // A Stream Deck plugged into the computer: its pages and keys, and how bright they are. A
+    // key's picture names a file on the computer (refused by its words below), and which decks
+    // SoftPresenter uses or leaves to another program is chosen at the computer.
+    ("deck", &["", "list", "page", "set", "clear", "brightness"]),
     ("voxlive", &["", "screens", "show", "look", "refresh"]),
     ("canva", &["", "status", "sync", "pages", "divider"]),
     ("catalog", &["", "status", "languages", "search", "list", "add", "newer", "use-newer", "keep-mine"]),
@@ -201,11 +206,13 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
             "softkey",
             "scene",
             "allow",
+            "ceiling",
             "automation",
             "follow",
             "name",
         ],
     ),
+    ("deck", &["on", "off"]),
     ("voxlive", &["connect", "disconnect"]),
     ("canva", &["connect", "import", "disconnect", "presentation"]),
     ("catalog", &["download", "check", "remove", "sizes"]),
@@ -232,6 +239,9 @@ pub const CLOSED_SUBCOMMANDS: &[(&str, &[&str])] = &[
 pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     // The sound desk's mutes, on or off (a Stream Deck's or Companion's keys): nothing is kept.
     ("mixer", &["mute", "unmute", "status"]),
+    // A Stream Deck's keys as they stand, and its page turned: nothing is kept. Setting a key,
+    // emptying one and the brightness are kept, and need editing allowed.
+    ("deck", &["", "list", "page"]),
     // What is going on.
     ("help", &["*"]),
     ("status", &["*"]),
@@ -425,6 +435,8 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // The sound desk: its mutes go to a device paired to run the show and to the admin. The
         // room's code is on its screen for anyone to scan, so a room phone gets none of the desk.
         ("mixer", _) => Some(1),
+        // A Stream Deck plugged into the box is set up by the admin: none of it for a room phone.
+        ("deck", _) => Some(1),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
@@ -532,6 +544,7 @@ pub enum AtComputer {
     SongWordsFile,
     TidyLibrary,
     FindSongs,
+    DeckPicture,
 }
 
 impl AtComputer {
@@ -595,6 +608,10 @@ impl AtComputer {
             AtComputer::Samples => t(
                 "remote.at_computer.samples",
                 "The sample backgrounds are added at the computer, not from the remote page.",
+            ),
+            AtComputer::DeckPicture => t(
+                "remote.at_computer.deck_picture",
+                "A picture is put on a Stream Deck key at the computer, not from the remote page.",
             ),
             AtComputer::Backdrop => t(
                 "remote.at_computer.backdrop",
@@ -671,6 +688,10 @@ fn control_refusal(args: &[String]) -> Option<String> {
         ("menu", _) if args.len() > 1 => at_computer(AtComputer::MenuBar),
         // Files and folders on the computer: reading them in, following them.
         ("audio", "add") => at_computer(AtComputer::AudioTracks),
+        // A key's picture is a file on the computer, wherever in the words it is named.
+        ("deck", "set") if args.iter().any(|w| w.eq_ignore_ascii_case("--picture")) => {
+            at_computer(AtComputer::DeckPicture)
+        }
         ("media-playlist", "follow") if !(args.len() == 4 && word(3) == "off") => at_computer(AtComputer::FollowFolder),
         ("bible", "install") if !(args.len() == 3 && offered_bible(&args[2])) => at_computer(AtComputer::BibleFile),
         // Tidying rewrites every song's file (after keeping a copy), and can read the folder the
@@ -1153,6 +1174,7 @@ mod tests {
             AtComputer::Samples,
             AtComputer::SongWordsFile,
             AtComputer::FindSongs,
+            AtComputer::DeckPicture,
         ];
         for what in all {
             let (english, spanish) =
@@ -1195,6 +1217,8 @@ mod tests {
             "mixer scene 3 --yes",
             "mixer allow mutes on",
             "mixer allow scenes on",
+            "mixer ceiling",
+            "mixer ceiling -6",
             "mixer automation on",
             "mixer automations off",
             "mixer follow",
@@ -1222,6 +1246,50 @@ mod tests {
         }
         // The attached main desk drives the screens and nothing else.
         assert!(refusal(Role::Main, &words("mixer mute 1")).is_some());
+    }
+
+    /// A Stream Deck plugged into the computer, from a page: a device paired to run the show
+    /// (Companion, in the Buttons role) reads its keys and turns its page; setting a key,
+    /// emptying one and the brightness need Control; a key's picture (a file on the computer)
+    /// and which decks are used or left alone are at the computer for every role; a room phone
+    /// gets none of it.
+    #[test]
+    fn a_decks_page_is_turned_by_buttons_and_its_keys_are_set_by_control() {
+        for line in ["deck", "deck list", "deck page next", "deck page 2", "DECK PAGE previous", "deck page Stream"] {
+            for role in [Role::Buttons, Role::Control] {
+                assert_eq!(refusal(role, &words(line)), None, "{line} for {role:?}");
+            }
+            let told = refusal(Role::Room, &words(line)).unwrap_or_default();
+            assert!(told.contains("joined to the room") && told.to_lowercase().contains("deck"), "{line}: {told}");
+        }
+        let kept = [
+            "deck set 1 9 Lower --color #112233 --do prop show Logo --when-on prop hide Logo",
+            "deck set 2 1 Next --do next",
+            "deck clear 1 9",
+            "deck clear",
+            "deck brightness 40",
+        ];
+        for line in kept {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+            let told = buttons(line).unwrap_or_default();
+            assert!(told.contains("editing allowed"), "{line} for Buttons: {told}");
+            assert!(refusal(Role::Room, &words(line)).is_some(), "{line} for Room");
+        }
+        let at_the_computer = [
+            "deck set 1 9 Logo --picture /etc/hosts",
+            "deck set 1 9 Logo --do next --PICTURE logo.png",
+            "deck on",
+            "deck off PRETEND",
+            "deck ON A1",
+            "deck anything",
+        ];
+        for line in at_the_computer {
+            for role in [Role::Buttons, Role::Control, Role::Room, Role::Main] {
+                assert!(refusal(role, &words(line)).is_some(), "{line} for {role:?}");
+            }
+        }
+        let picture = refusal(Role::Control, &words("deck set 1 9 Logo --picture /etc/hosts"));
+        assert_eq!(picture.as_deref(), Some(AtComputer::DeckPicture.words()));
     }
 
     /// What a device paired to run the show sends to run it, and to see what is going on.
@@ -1924,6 +1992,8 @@ mod tests {
         ("canva", &["divider"]),
         // The room's code is on its screen: a room phone gets none of the sound desk.
         ("mixer", &["*"]),
+        // Nor of a Stream Deck plugged into the box, which the admin sets up.
+        ("deck", &["*"]),
         ("themes", &[]),
         ("screens", &[]),
         ("timers", &[]),

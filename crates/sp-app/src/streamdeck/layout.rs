@@ -35,6 +35,10 @@ pub struct Layout {
     pub role: Role,
     #[serde(default)]
     pub pages: Vec<Page>,
+    /// The decks SoftPresenter leaves alone, by serial number: another program (Companion) may
+    /// own one. Such a deck is never opened, painted or read (`deck off SERIAL`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -51,7 +55,13 @@ fn buttons() -> Role {
 
 impl Default for Layout {
     fn default() -> Layout {
-        Layout { automatic: true, brightness: USUAL_BRIGHTNESS, role: Role::Buttons, pages: Vec::new() }
+        Layout {
+            automatic: true,
+            brightness: USUAL_BRIGHTNESS,
+            role: Role::Buttons,
+            pages: Vec::new(),
+            off: Vec::new(),
+        }
     }
 }
 
@@ -62,6 +72,13 @@ pub struct Page {
     /// The keys with something on them, in any order: each says where it is.
     #[serde(default)]
     pub keys: Vec<Key>,
+}
+
+impl Layout {
+    /// Whether the deck with this serial number is left alone.
+    pub fn is_off(&self, serial: &str) -> bool {
+        self.off.iter().any(|off| off.eq_ignore_ascii_case(serial))
+    }
 }
 
 impl Page {
@@ -449,7 +466,9 @@ mod tests {
                     },
                 ],
             }],
+            off: vec!["CL12K1A00042".to_owned()],
         };
+        assert!(layout.is_off("cl12k1a00042") && !layout.is_off("A1"));
         let text = serde_json::to_string_pretty(&layout).expect("JSON");
         assert_eq!(serde_json::from_str::<Layout>(&text).expect("read back"), layout);
         assert!(text.contains(r#""kind": "prop""#) && text.contains(r#""role": "buttons""#), "{text}");

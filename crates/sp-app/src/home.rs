@@ -679,6 +679,8 @@ pub struct HomeState {
     pub canva: crate::canva::View,
     /// TimelyChurch's card in Settings › Integrations, where it is offered.
     pub timelychurch: crate::timelychurch::View,
+    /// A studio's switcher, mixer and Stream Decks, as Settings › Integrations shows them.
+    pub studio: crate::studio_cards::View,
     /// Settings › Remote Control, as the window shows it.
     pub remote: crate::remote::View,
     /// Settings › AirPlay, as the window shows it, and what the inspector says of an AirPlay
@@ -2398,6 +2400,7 @@ impl Default for HomeState {
             voxlive: Default::default(),
             canva: Default::default(),
             timelychurch: Default::default(),
+            studio: Default::default(),
             remote: Default::default(),
             mirror: Default::default(),
             voxlive_slot: None,

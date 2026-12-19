@@ -183,5 +183,6 @@
   "remote.pair.main": "Er steuert die Bildschirme dieses Raums und sonst nichts.",
   "remote.pair.main_open": ["Das Verbinden ist {n} Minute lang offen: Gib am Hauptcomputer den Code {code} und die Schlüsselprüfung {check} ein.", "Das Verbinden ist {n} Minuten lang offen: Gib am Hauptcomputer den Code {code} und die Schlüsselprüfung {check} ein."],
   "remote.refused.main": "Der mit diesem Raum verbundene Hauptcomputer steuert seine Bildschirme über eine eigene Verbindung; er sendet keine Befehle.",
-  "remote.refused.undo_editing": "Am Computer wird gerade ein Lied bearbeitet. Mach die Änderung dort rückgängig oder warte, bis die Bearbeitungsansicht geschlossen ist."
+  "remote.refused.undo_editing": "Am Computer wird gerade ein Lied bearbeitet. Mach die Änderung dort rückgängig oder warte, bis die Bearbeitungsansicht geschlossen ist.",
+  "remote.at_computer.deck_picture": "Ein Bild legst du am Computer auf eine Stream-Deck-Taste, nicht über die Fernsteuerung."
 }

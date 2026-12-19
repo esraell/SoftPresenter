@@ -1530,6 +1530,7 @@ for a test on a real desk.
 | `mixer pan STRIP main\|outN left\|right\|centre\|-100..100` | A pan |
 | `mixer softkey N [tap\|press\|release]`, `mixer scene N --yes` | A soft key; a scene recalled (it replaces the desk's gains and mutes, and can't be undone) |
 | `mixer allow mutes\|levels\|pan\|softkeys\|scenes\|masters on\|off` | What may be sent to the desk at all. Each is off until turned on |
+| `mixer ceiling [DB]` | The highest level ever sent to the desk, whoever asks: read, or set from -89 to 10. 0 dB unless set |
 | `mixer automation on\|off` | Whether rules may mute and unmute by themselves. Kept for the next start. Off stops them at once |
 | `mixer follow` | The follow rule's rows, and whether anything would be sent |
 | `mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]` | When the switcher's INPUT goes on program, unmute these channels and mute those. Replaces that input's row |
@@ -1565,6 +1566,33 @@ The follow rule, for two cameras and three mics:
 From a page or a paired device only `mixer status`, `mixer mute` and `mixer unmute` can be
 sent, and only for channels (never `main`, an output, a mute group or a DCA); the rest, and all
 of `atem`, are done at the computer.
+
+Settings › Integrations has a card for each (ATEM, Mixer), and their pages send these same
+commands: the address and the connection, what SoftPresenter may do, the level ceiling, and the
+follow rule's rows. The ATEM's page sends nothing to the switcher but its connection and
+`atem allow` / `atem forbid`.
+
+## A Stream Deck
+
+A Stream Deck plugged into the computer SoftPresenter runs on (Linux, for now) is lit and read
+by SoftPresenter itself. Its keys are built from the show (Previous, Next, Clear, the props and
+the macros) until one is set, and then they are the church's own. Settings › Integrations ›
+Stream Deck shows the decks and their keys, and sends these same commands.
+
+| Command | Does |
+|---|---|
+| `deck`, `deck list` | The decks plugged in, those left alone too, and every page's keys with what each does. JSON: `decks` (`model`, `serial`, `on`, and for a deck in use `keys`, `columns`, `rows`, `page`), `off` (the serials left alone), `automatic`, `brightness`, `pages` |
+| `deck page next\|previous\|NUMBER\|NAME` | Turns the decks' page |
+| `deck set PAGE KEY LABEL… [--color #RRGGBB] [--on prop NAME\|item N] [--do COMMAND… [--then COMMAND…]] [--when-on COMMAND…]` | A key: its words, its colour, what lights it, and what a press does (and does while it is lit). The first key set makes the pages the church's own; a page one past the last is a new page |
+| `deck set PAGE KEY LABEL… --picture FILE` | A key with a picture |
+| `deck clear PAGE KEY`, `deck clear` | Empties a key; with nothing after it, the pages are built from the show again |
+| `deck brightness PERCENT` | How bright the keys are, 0 to 100 |
+| `deck off [SERIAL]`, `deck on [SERIAL]` | Leaves a deck alone, so another program (Companion, the deck's own) can have it, or uses it again. Kept for the next start. The serial may be left out while one deck is plugged in |
+
+A key's commands run as a paired device's do (the Buttons role, unless the deck's layout says
+otherwise). From a page with the password, `deck list`, `page`, `set`, `clear` and `brightness`
+can be sent; a device paired to run the show sends `deck list` and `deck page` only. A key's
+picture (a file on the computer) and `deck on` / `deck off` are done at the computer.
 
 ## Notices
 
