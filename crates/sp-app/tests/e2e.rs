@@ -4219,6 +4219,70 @@ fn a_song_from_text_runs_slide_by_slide_and_each_layer_clears() {
     assert!(!saved.contains("the day is new"), "{saved}");
 }
 
+/// Settings › Keys from the command line: each change said, read back by `keys`, and kept with
+/// the settings as one made in the window is; the audio's pause as a switch.
+#[test]
+fn the_show_keys_are_read_and_set_from_the_command_line() {
+    let Some(run) = Run::new("the_show_keys_are_read_and_set_from_the_command_line") else { return };
+    let copy = run.start(&[]);
+    let row = |data: &Value, key: &str| {
+        data["keys"].as_array().and_then(|keys| keys.iter().find(|row| row["key"] == key).cloned()).unwrap_or_default()
+    };
+    let keys = copy.ok(&["keys"]);
+    assert_eq!((&keys.data["layout"], &keys.data["click"]), (&"standard".into(), &"one".into()), "{:?}", keys.data);
+    assert_eq!(row(&keys.data, "esc")["action"], "clear_all", "{:?}", keys.data);
+
+    let set = copy.ok(&["keys", "set", "esc", "clear_slide"]);
+    assert_eq!(set.text, "Esc does Clear Slide now (the layout's: Clear All).");
+    assert_eq!(copy.ok(&["keys", "set", "Esc", "Clear Slide"]).text, "Esc does Clear Slide already.");
+    copy.refused(&["keys", "set", "esc", "frobnicate"], "No action called");
+    copy.refused(&["keys", "add", "enter"], "Enter always puts the picked slide on screen");
+    copy.refused(&["keys", "set", "frobnicate", "next"], "No key called");
+    let added = copy.ok(&["keys", "add", "b"]);
+    assert!(added.text.starts_with("Added B at the top of the list, doing Nothing"), "{}", added.text);
+    copy.refused(&["keys", "add", "B"], "in the list already");
+    copy.ok(&["keys", "set", "b", "next"]);
+    copy.refused(&["keys", "remove", "space"], "can't be taken out");
+    let keys = copy.ok(&["keys"]);
+    assert_eq!(keys.data["keys"][0]["key"], "b", "the key added comes first: {:?}", keys.data);
+    assert_eq!((&row(&keys.data, "b")["action"], &row(&keys.data, "b")["added"]), (&"next".into(), &true.into()));
+
+    // The layout: every row does what it says, the key added stays, and the click follows the
+    // layout until it is chosen.
+    copy.ok(&["keys", "layout", "alternative"]);
+    let keys = copy.ok(&["keys"]);
+    assert_eq!((&keys.data["layout"], &keys.data["click"]), (&"alternative".into(), &"double".into()));
+    assert_eq!(row(&keys.data, "esc")["changed"], false, "{:?}", keys.data);
+    assert_eq!(row(&keys.data, "b")["action"], "next");
+    assert!(copy.ok(&["keys", "layout", "alternative"]).text.contains("already"));
+    copy.ok(&["keys", "click", "one"]);
+    copy.ok(&["keys", "layout", "standard"]);
+    assert_eq!(copy.ok(&["keys"]).data["click"], "one", "a click chosen stays");
+    copy.ok(&["keys", "remove", "b"]);
+    copy.refused(&["keys", "remove", "b"], "isn't in the list");
+    copy.ok(&["keys", "set", "period", "nothing"]);
+    let reset = copy.ok(&["keys", "reset"]);
+    assert!(reset.text.starts_with("Every key is back to the standard layout's"), "{}", reset.text);
+    assert!(copy.ok(&["keys", "reset"]).text.contains("already"));
+    copy.ok(&["keys", "set", "esc", "clear_slide"]);
+    copy.refused(&["keys", "layout", "frobnicate"], "keys layout standard|alternative");
+
+    // Show keys on buttons, as Settings › Keys' switch.
+    copy.ok(&["settings", "set", "keys_on_buttons=on"]);
+    assert!(copy.ok(&["settings"]).text.contains("keys on buttons: on"));
+
+    // The audio's pause: on and off say what they did, or that it already was.
+    copy.refused(&["audio", "pause", "on"], "No track is playing or paused");
+    copy.refused(&["audio", "pause", "maybe"], "audio pause [on|off]");
+
+    copy.quit().assert_clean(&run);
+    let prefs: Value = serde_json::from_str(&std::fs::read_to_string(run.data.join("preferences.json")).unwrap())
+        .expect("the settings file reads");
+    assert_eq!(prefs["keys"]["changed"]["esc"], "clear_slide", "kept with the settings: {prefs}");
+    assert_eq!(prefs["slide_click"], "one", "{prefs}");
+    assert_eq!(prefs["keys_on_buttons"], true, "{prefs}");
+}
+
 /// The window's own show moves, as commands, each saying what it did, read back from `status`.
 #[test]
 fn the_windows_show_moves_run_from_the_command_line() {

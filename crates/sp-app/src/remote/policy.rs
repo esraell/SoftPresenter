@@ -184,6 +184,7 @@ pub const OPEN: &[&str] = &[
     "bibles",
     "screen",
     "settings",
+    "keys",
     "groups",
     "displays",
     "decklink",
@@ -249,6 +250,8 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     // and bringing them in, are done at the computer.
     ("songs", &["", "report"]),
     ("settings", &["", "set"]),
+    // Settings › Keys: what each key that runs the show does, read and set as the settings are.
+    ("keys", &["", "set", "add", "remove", "reset", "layout", "click"]),
     ("screen", &["add", "set", "delete"]),
     (
         "song",
@@ -450,6 +453,8 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("test", &["bars", "colorbars", "colourbars", "grid", "white", "off"]),
     ("bibles", &[""]),
     ("settings", &[""]),
+    // The show keys, read: what a key does is kept with the settings.
+    ("keys", &[""]),
     ("groups", &[""]),
     ("displays", &[""]),
     ("decklink", &[""]),
@@ -615,6 +620,9 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // The room's code is on its screen for anyone to scan, and room phones are kept narrow,
         // so they get none of these.
         ("words" | "pick" | "show-picked", _) => Some(1),
+        // The show keys are the operator's, kept with the settings: made a command after room
+        // phones were given what they have, and none of it for them, not even the list.
+        ("keys", _) => Some(1),
         ("video", "level") => Some(2),
         ("video", _) => args.iter().position(|w| w.eq_ignore_ascii_case("--layer")).map(|at| at + 1),
         // The outputs send song words and notices off the box: set up by the admin, listed by all.
@@ -1585,6 +1593,33 @@ mod tests {
         assert_eq!(refusal_on_screen(Role::Buttons, &words("video mute on --layer announcements"), true), None);
     }
 
+    /// The show keys (Settings › Keys): a page with Control reads and sets them as it does the
+    /// settings; a device paired to run the show only reads them; a room phone and a program
+    /// paired to read get none of it.
+    #[test]
+    fn the_show_keys_are_set_by_control_read_by_buttons_and_no_room_phone() {
+        let sets = [
+            "keys set esc clear_slide",
+            "keys set space next",
+            "keys add b",
+            "keys remove b",
+            "keys reset",
+            "keys layout alternative",
+            "keys click double",
+        ];
+        for line in sets {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+            assert!(refusal(Role::Buttons, &words(line)).is_some(), "{line} for a paired device");
+            assert!(refusal(Role::Room, &words(line)).is_some(), "{line} for a room phone");
+            assert!(refusal(Role::Read, &words(line)).is_some(), "{line} for a program paired to read");
+        }
+        assert_eq!(refusal(Role::Control, &words("keys")), None);
+        assert_eq!(refusal(Role::Buttons, &words("KEYS")), None, "a paired device reads them");
+        assert!(refusal(Role::Room, &words("keys")).is_some(), "a room phone doesn't");
+        assert!(refusal(Role::Read, &words("keys")).is_some(), "nor a program paired to read");
+        assert!(refusal(Role::Control, &words("keys frobnicate")).is_some());
+    }
+
     /// The sound desk and the video switcher: a paired device (a Stream Deck or Companion, in
     /// the Buttons role) mutes and unmutes channels and reads how the desk stands, and so does a
     /// page; connecting to either, what may be sent, the rules, levels, scenes and soft keys
@@ -2447,6 +2482,8 @@ mod tests {
         ("bibles", &[]),
         ("screen", &["*"]),
         ("settings", &["set"]),
+        // The show keys: none for a room phone.
+        ("keys", &["*"]),
         ("groups", &[]),
         ("displays", &[]),
         ("decklink", &[]),

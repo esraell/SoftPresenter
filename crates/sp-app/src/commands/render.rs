@@ -395,7 +395,7 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line(
-                "audio play TRACK | audio pause | audio stop | audio volume 0-100 | audio mute on|off",
+                "audio play TRACK | audio pause [on|off] | audio stop | audio volume 0-100 | audio mute on|off",
                 &["audio.play", "audio.pause", "audio.stop", "audio.volume", "audio.mute"],
                 &[],
             ),
@@ -1245,8 +1245,29 @@ pub const SECTIONS: &[Section] = &[
                     "view=grid|words|table columns=1-12",
                     "language=auto|en|es|ru|uk|de (the app's own words)",
                     "room_name=NAME (on a screens-only copy's waiting screen)",
+                    "keys_on_buttons=on|off (a tag beside each button with its key)",
                 ],
             ),
+            line("keys", &["keys"], &["every show key and what it does, the key layout and the click"]),
+            line(
+                "keys set KEY ACTION",
+                &["keys.set"],
+                &["what a key does: keys set esc clear_slide (keys lists the keys", "and the actions)"],
+            ),
+            line(
+                "keys add KEY | keys remove KEY",
+                &["keys.add", "keys.remove"],
+                &["a key into the list, doing nothing until set | a key added,", "out of it"],
+            )
+            .at(36),
+            line("keys reset", &["keys.reset"], &["every key back to the layout's, and the keys added out"]),
+            line(
+                "keys layout standard|alternative",
+                &["keys.layout"],
+                &["the key layout: every row does what it says"],
+            )
+            .at(38),
+            line("keys click one|double", &["keys.click"], &["what puts a slide on screen with the pointer"]),
             line(
                 "view words [SONG]",
                 &["view.words"],
@@ -1652,10 +1673,10 @@ mod tests {
             }
         }
         // 213 command lines at dev.39, 46 the studio work added, 11 for the switcher's actions and
-        // `mixer link`, and the window's show moves made commands since, 6 for the outputs and 1 for
-        // pairing to read, less the one that gives the general names (`presentation …`), which
-        // names words, not a shape of its own.
-        assert_eq!(commands, 281, "the help's command lines");
+        // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
+        // pairing to read and 6 for the show keys, less the one that gives the general names
+        // (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(commands, 287, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

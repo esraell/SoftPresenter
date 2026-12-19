@@ -139,7 +139,6 @@ const FLIP: &str = "`object flip across|down` (K13)";
 const LAYOUTS: &str = "a command that makes, copies, deletes, renames and moves stage layouts (G6-G10)";
 const UPDATE: &str = "`update install|cancel`, and the yes to update at quit (U3-U5)";
 const NDI: &str = "`ndi install|update|cancel|remove`, with the licence's yes, at the computer (S39-S42)";
-const KEYS: &str = "`keys` and `key set KEY ACTION`: no command reads or sets the show keys (S47-S53)";
 const PICKED: &str = "what is picked in the window: commands name what they act on";
 const BROWSER: &str = "opens a page in this computer's browser";
 
@@ -270,11 +269,11 @@ routes! {
         Menu::Website => Settings, WindowOnly(BROWSER);
         Menu::ReportIssue => Settings, WindowOnly(BROWSER);
         Menu::WhatsNew => Settings, WindowOnly("this version's notes, for the operator to read");
-        Menu::KeysOnButtons => Settings,
-            Missing("a choice no command reads or sets: `settings set keys_on_buttons=` (S46)");
+        Menu::KeysOnButtons => Settings, Command("settings.set");
         // part: one batch and its playlist in the window; the command imports to a library (I1).
         Menu::Import => Import, Command("song.import");
-        Menu::KeysSheet => Settings, Missing(KEYS);
+        // part: the keys that run the show; the keys the app keeps and the menus' aren't listed (S53).
+        Menu::KeysSheet => Settings, Command("keys");
         Menu::CheckForUpdates => Updates, Command("update.check");
     }
 }

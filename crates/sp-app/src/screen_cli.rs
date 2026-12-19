@@ -780,7 +780,8 @@ impl crate::App {
     pub(crate) fn ctl_settings(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "settings | settings set transition=KIND[:SECONDS] media_transition=… copyright=never|first|last|every \
                      ccli_licence=NUMBER continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
-                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME";
+                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME \
+                     keys_on_buttons=on|off";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         if args.get(1).is_none() {
             let prefs = state.prefs();
@@ -809,6 +810,7 @@ impl crate::App {
                     "room name: {}",
                     if prefs.room_name.is_empty() { "(none: the computer's name)" } else { &prefs.room_name }
                 ),
+                format!("keys on buttons: {}", if prefs.keys_on_buttons { "on" } else { "off" }),
             ];
             let data = serde_json::to_value(&prefs).unwrap_or_default();
             return Ok(Reply::with(lines.join("\n"), data));
@@ -873,6 +875,13 @@ impl crate::App {
                     let on = on_off(key, value)?;
                     said.push(format!("end mark {}", if on { "on" } else { "off" }));
                     changes.push(Box::new(move |state| state.end_mark = on));
+                }
+                // Settings › Keys › Show keys on buttons (and the switch at the foot of the key
+                // list): a small tag beside each button with its key, all the time.
+                "keys_on_buttons" => {
+                    let on = on_off(key, value)?;
+                    said.push(format!("keys on buttons {}", if on { "on" } else { "off" }));
+                    changes.push(Box::new(move |state| state.keys_on_buttons = on));
                 }
                 "start_with" => {
                     return Err("What plays when SoftPresenter opens is a macro now: macro new NAME, macro add NAME \

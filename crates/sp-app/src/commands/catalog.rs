@@ -169,6 +169,13 @@ pub enum Kind {
     Deck,
     /// A SoftPresenter Room box attached to this computer.
     Room,
+    /// A key that runs the show (Settings › Keys), by its name or its cap: `esc`, `f5`, `b`.
+    ShowKey,
+    /// What a show key does: `clear_all`, `next`, `show_again`…
+    KeyAction,
+    /// A video input: an NDI source on the network, or a camera or capture card on this
+    /// computer, as `inputs` lists them.
+    Input,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,6 +431,7 @@ const REFERENCE: Param = Param::Name { key: "reference", of: Kind::Reference };
 const BIBLE: Param = Param::Name { key: "bible", of: Kind::Bible };
 const VOXLIVE_SCREEN: Param = Param::Name { key: "screen", of: Kind::VoxLiveScreen };
 const ON_OFF: Param = Param::Choice { key: "on", values: &["on", "off"] };
+const SHOW_KEY: Param = Param::Name { key: "key", of: Kind::ShowKey };
 const YES: Param = Param::Flag { word: "--yes" };
 const WAIT: Param = Param::Optional(&Param::Flag { word: "--wait" });
 const SECONDS: Param = Param::Number { key: "seconds", min: 0.0, max: f64::MAX, unit: Unit::Seconds };
@@ -638,6 +646,8 @@ const SETTINGS_KEYS: &[Key] = &[
     Key { key: "columns", value: Param::Number { key: "columns", min: 1.0, max: 12.0, unit: Unit::Count } },
     // The name a screens-only copy shows on its waiting screen.
     Key { key: "room_name", value: ANY_WORD },
+    // Settings › Keys › Show keys on buttons, and the switch at the foot of the key list.
+    Key { key: "keys_on_buttons", value: ON_OFF_VALUE },
 ];
 
 const BIBLE_OPTIONS_KEYS: &[Key] = &[
@@ -1292,7 +1302,11 @@ pub const CATALOG: &[Spec] = &[
         .finishes(Track)
         .says("Play a track.")
         .ex(&["audio play Prelude"]),
-    row("audio.pause", Media, &["audio", "pause"], Live, Everyone).says("Pause the track.").ex(&["audio pause"]),
+    // Bare, the play/pause button; `on` and `off` say which, and one already so changes nothing.
+    row("audio.pause", Media, &["audio", "pause"], Live, Everyone)
+        .params(&[Param::Optional(&ON_OFF)])
+        .says("Pause the track, or play it on: bare, as the play/pause button does.")
+        .ex(&["audio pause", "audio pause on", "audio pause off"]),
     row("audio.stop", Media, &["audio", "stop"], Live, Everyone).says("Stop the track.").ex(&["audio stop"]),
     row("audio.volume", Media, &["audio", "volume"], Live, Everyone)
         .params(&[PERCENT])
@@ -2532,6 +2546,40 @@ pub const CATALOG: &[Spec] = &[
         }])
         .says("The app's own language.")
         .ex(&["settings set language=de"]),
+    // Settings › Keys: what each key that runs the show does, through the table's own methods.
+    row("keys", Settings, &["keys"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("Every show key and what it does, the key layout and how a click shows a slide.")
+        .ex(&["keys"]),
+    row("keys.set", Settings, &["keys", "set"], Configure, NotButtons)
+        .since(UNRELEASED)
+        .params(&[SHOW_KEY, Param::Name { key: "action", of: Kind::KeyAction }])
+        .says("What a key that runs the show does.")
+        .ex(&["keys set esc clear_slide", "keys set space next"]),
+    row("keys.add", Settings, &["keys", "add"], Configure, NotButtons)
+        .since(UNRELEASED)
+        .params(&[SHOW_KEY])
+        .says("A key added to the list, doing nothing until it is set.")
+        .ex(&["keys add b"]),
+    row("keys.remove", Settings, &["keys", "remove"], Configure, NotButtons)
+        .since(UNRELEASED)
+        .params(&[SHOW_KEY])
+        .says("A key added, taken out of the list.")
+        .ex(&["keys remove b"]),
+    row("keys.reset", Settings, &["keys", "reset"], Configure, NotButtons)
+        .since(UNRELEASED)
+        .says("Every key back to what the key layout gives it, and the keys added out.")
+        .ex(&["keys reset"]),
+    row("keys.layout", Settings, &["keys", "layout"], Configure, NotButtons)
+        .since(UNRELEASED)
+        .params(&[Param::Choice { key: "layout", values: &["standard", "alternative"] }])
+        .says("The key layout: every row does what it gives it; the keys added stay.")
+        .ex(&["keys layout alternative", "keys layout standard"]),
+    row("keys.click", Settings, &["keys", "click"], Configure, NotButtons)
+        .since(UNRELEASED)
+        .params(&[Param::Choice { key: "click", values: &["one", "double"] }])
+        .says("What puts a slide on screen with the pointer: one click, or a double-click.")
+        .ex(&["keys click double"]),
     // Opened again, it puts the song's words in place of what the operator has typed there.
     row("view.words", Slides, &["view", "words"], Live, NotButtons)
         .params(&[Param::Optional(&SONG)])

@@ -29,6 +29,9 @@ use crate::commands::codes::{Code, Warning};
 use crate::host::Host;
 use crate::private_folder;
 
+// The keys that run the show (Settings › Keys), from the command line.
+mod show_keys;
+
 /// Changes when requests or replies change shape, so an older command line is told so. 2: a
 /// request may carry `mcp` (it comes from an AI assistant); an app from before refuses it, rather
 /// than carrying it out unchecked, as it would if it only ignored the field. 3: a request may
@@ -1563,8 +1566,8 @@ pub fn only_reads(args: &[String]) -> bool {
             (args.len(), word(1).as_str(), word(2).as_str()),
             (2, "status" | "level", _) | (4, "status", "--layer")
         ),
-        // The slide picked, alone.
-        "pick" => alone,
+        // The slide picked, alone; the show keys, alone.
+        "pick" | "keys" => alone,
         "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
         "canva" => alone || (args.len() == 2 && word(1) == "status"),
         "timelychurch" => alone || (args.len() == 2 && matches!(word(1).as_str(), "services" | "newer")),
@@ -1625,6 +1628,8 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         // What the video is doing and every video's level, and the slide picked, read; the
         // window shows them as they are.
         "video" | "pick" => !only_reads(args),
+        // The show keys, read; a change to them shows in Settings › Keys.
+        "keys" => !only_reads(args),
         _ => true,
     }
 }
@@ -1967,6 +1972,7 @@ const COMMANDS: &[&str] = &[
     "bibles",
     "screen",
     "settings",
+    "keys",
     "groups",
     "displays",
     "decklink",
@@ -2133,7 +2139,7 @@ Layers and controls
   macro startup NAME on|off    run it when SoftPresenter opens, or not
   macro run NAME
   announce SONG | announce media ITEM | announce media-playlist NAME | announce stop
-  audio play TRACK | audio pause | audio stop | audio volume 0-100 | audio mute on|off
+  audio play TRACK | audio pause [on|off] | audio stop | audio volume 0-100 | audio mute on|off
   audio next|previous | audio shuffle on|off | audio through on|off | audio crossfade SECONDS
   audio loop on|off            after the last track, the first again (Play through off: the same one)
   audio seek TIME              go to 1:23, 83 (seconds), +15 or -15 in the track playing or paused
@@ -2414,6 +2420,15 @@ Screens and settings
                                view=grid|words|table columns=1-12
                                language=auto|en|es|ru|uk|de (the app's own words)
                                room_name=NAME (on a screens-only copy's waiting screen)
+                               keys_on_buttons=on|off (a tag beside each button with its key)
+  keys                         every show key and what it does, the key layout and the click
+  keys set KEY ACTION          what a key does: keys set esc clear_slide (keys lists the keys
+                               and the actions)
+  keys add KEY | keys remove KEY    a key into the list, doing nothing until set | a key added,
+                               out of it
+  keys reset                   every key back to the layout's, and the keys added out
+  keys layout standard|alternative    the key layout: every row does what it says
+  keys click one|double        what puts a slide on screen with the pointer
   view words [SONG]            Edit Words: a song's words as text to change (view reflow too)
   help COMMAND                 the help for one command
 
@@ -2930,6 +2945,8 @@ impl crate::App {
             "words" => self.ctl_words(args),
             "pick" => self.ctl_pick(args),
             "show-picked" => self.ctl_show_picked(args),
+            // Settings › Keys: what each key that runs the show does.
+            "keys" => self.ctl_keys(args),
             "test" => self.ctl_test(args),
             "bibles" => self.ctl_bibles(),
             "screen" => self.ctl_screen(args),
@@ -5229,8 +5246,27 @@ impl crate::App {
                 let at = find("track", &names, &rest(args, 2))?;
                 (AudioRequest::Play(tracks[at].0), format!("Playing {}.", names[at]))
             }
-            Some("pause") => {
+            // Bare, the window's play/pause button; `on` and `off` say which, as a switch
+            // flipped to what it already is changes nothing.
+            Some("pause") if args.len() == 2 => {
                 (AudioRequest::TogglePause, "Paused the audio, or played it on if it was paused.".to_owned())
+            }
+            Some("pause") => {
+                let pause = match args.get(2).map(|word| word.to_lowercase()).as_deref() {
+                    Some("on") if args.len() == 3 => true,
+                    Some("off") if args.len() == 3 => false,
+                    _ => return Err("audio pause [on|off]".to_owned()),
+                };
+                let playing = state.audio_playing;
+                let id = playing.track.ok_or("No track is playing or paused.")?;
+                let name = state.audio.track(id).map_or_else(|| "The audio".to_owned(), |track| track.name.clone());
+                let data = serde_json::json!({"track": name, "paused": playing.paused});
+                match (pause, playing.paused) {
+                    (true, true) => return Ok(Reply::with(format!("{name} is paused already."), data)),
+                    (false, false) => return Ok(Reply::with(format!("{name} is playing already."), data)),
+                    (true, false) => (AudioRequest::TogglePause, format!("Paused {name}.")),
+                    (false, true) => (AudioRequest::TogglePause, format!("Playing {name} on.")),
+                }
             }
             Some("stop") => (AudioRequest::Stop, "Stopped the audio.".to_owned()),
             Some("seek") => {
@@ -6496,6 +6532,7 @@ mod tests {
             ("words", true),
             ("pick", false),
             ("show-picked", true),
+            ("keys", false),
             ("outputs", false),
             ("output", false),
         ];
@@ -6527,6 +6564,9 @@ mod tests {
             ("video level", false),
             ("video level 80", true),
             ("video play --layer announcements", true),
+            ("KEYS", false),
+            ("keys set esc clear_slide", true),
+            ("keys reset", true),
             ("a-command-not-made-yet", true),
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");
