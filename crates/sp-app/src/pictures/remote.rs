@@ -22,8 +22,10 @@
 //!   climbs out (`..`), read by the library's own code.
 //! - **Keeping:** in memory up to 64 MB of pixels, the pictures asked for longest ago let go
 //!   first; on disk in the data folder's `Cache/Pictures`, named by the SHA-256 of the address,
-//!   up to 256 MB, so a picture shows after a restart even with no network. A kept picture is
-//!   checked with its server (ETag, Last-Modified) when it is asked for a minute or more after
+//!   up to 256 MB with the notes kept beside them, so a picture shows after a restart even with
+//!   no network. What the disk holds is counted as pictures are written; the folder is listed
+//!   only when that count is past its room, or every [`RECOUNT_EVERY`] pictures. A kept picture
+//!   is checked with its server (ETag, Last-Modified) when it is asked for a minute or more after
 //!   the last check.
 //! - **Failing:** a fetch that fails is tried again on its own, twice as long after each try,
 //!   up to five minutes apart. A picture that was there stays until a new one comes.
@@ -115,7 +117,7 @@ pub struct Limits {
     pub shrink_to: u32,
     /// Bytes of pixels kept in memory.
     pub memory: usize,
-    /// Bytes of pictures kept on disk.
+    /// Bytes of pictures kept on disk, with their notes.
     pub disk: u64,
     /// A kept picture is checked with its server when asked for this long after the last check.
     pub fresh_for: Duration,
@@ -177,6 +179,9 @@ const MOST_ENTRIES: usize = 256;
 const ACCEPT: &str = "image/png, image/jpeg, image/webp, image/gif, image/bmp;q=0.9, */*;q=0.1";
 /// The longest ETag or Last-Modified kept to send back.
 const LONGEST_VALIDATOR: usize = 512;
+/// The folder on disk is listed again after this many pictures written, though the count kept
+/// says there is room: another copy of the app, or a person, may have changed it.
+const RECOUNT_EVERY: u32 = 64;
 
 /// Pictures named by values: asked for without waiting, fetched or read on worker threads, and
 /// kept. Dropping it stops its workers once they finish what they are doing.
@@ -200,6 +205,21 @@ struct Shared {
     work: Condvar,
     /// Held while a picture is decoded, so only one is at a time.
     decoding: Mutex<()>,
+    /// What the pictures on disk take; held while one is written, so the count follows.
+    disk: Mutex<DiskCount>,
+}
+
+/// What the pictures kept on disk take, counted as they are written.
+#[derive(Default)]
+struct DiskCount {
+    /// Bytes of the pictures and their notes: `None` until the folder is first listed, or after
+    /// a write that may have left it other than counted.
+    bytes: Option<u64>,
+    /// Pictures written since the folder was last listed.
+    writes: u32,
+    /// Times the folder was listed, for the tests.
+    #[cfg(test)]
+    listed: u32,
 }
 
 #[derive(Default)]
@@ -312,6 +332,7 @@ impl RemotePictures {
             state: Mutex::new(State::default()),
             work: Condvar::new(),
             decoding: Mutex::new(()),
+            disk: Mutex::new(DiskCount::default()),
         };
         RemotePictures { shared: Arc::new(shared) }
     }
@@ -642,7 +663,8 @@ impl Shared {
     }
 
     /// Keeps a picture's bytes on disk, each file written whole under another name and then
-    /// renamed, and lets the oldest go past the room allowed. Nothing is said if it can't be.
+    /// renamed, and lets the oldest go past the room allowed (counting each picture's note as
+    /// well as its bytes). Nothing is said if it can't be.
     fn keep_on_disk(&self, url: &str, allow_local: bool, bytes: &[u8], validators: &Validators) {
         let (Some(folder), Some((picture, about))) = (self.folder.as_ref(), self.disk_files(url, allow_local)) else {
             return;
@@ -653,14 +675,28 @@ impl Shared {
             let writing = path.with_extension("writing");
             std::fs::write(&writing, bytes).and_then(|()| std::fs::rename(&writing, path))
         };
-        if std::fs::create_dir_all(folder).is_err() || write(&picture, bytes).is_err() {
-            return;
-        }
-        if write(&about, &about_bytes).is_err() {
+        let length = |path: &Path| std::fs::symlink_metadata(path).map_or(0, |about| about.len());
+        let mut count = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let replaced = length(&picture) + length(&about);
+        let mut written = std::fs::create_dir_all(folder).is_ok() && write(&picture, bytes).is_ok();
+        if written && write(&about, &about_bytes).is_err() {
             let _ = std::fs::remove_file(&picture);
-            return;
+            written = false;
         }
-        trim_disk(folder, self.limits.disk);
+        count.writes += 1;
+        count.bytes = match count.bytes {
+            Some(total) if written => Some(total.saturating_sub(replaced) + (bytes.len() + about_bytes.len()) as u64),
+            _ => None,
+        };
+        let room = self.limits.disk;
+        if count.bytes.is_none_or(|total| total > room) || count.writes >= RECOUNT_EVERY {
+            count.bytes = Some(trim_disk(folder, room));
+            count.writes = 0;
+            #[cfg(test)]
+            {
+                count.listed += 1;
+            }
+        }
     }
 
     /// Marks a picture on disk as just used, so it is let go after the others.
@@ -694,27 +730,44 @@ fn size_of(picture: &Picture) -> usize {
     picture.width() as usize * picture.height() as usize * 4
 }
 
-/// Lets the pictures on disk used longest ago go until they take no more than `room`.
-fn trim_disk(folder: &Path, room: u64) {
-    let Ok(read) = std::fs::read_dir(folder) else { return };
-    let mut kept: Vec<(SystemTime, u64, PathBuf)> = read
-        .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|ending| ending == "picture"))
-        .filter_map(|entry| {
-            let about = entry.metadata().ok()?;
-            Some((about.modified().unwrap_or(SystemTime::UNIX_EPOCH), about.len(), entry.path()))
-        })
-        .collect();
-    let mut total: u64 = kept.iter().map(|(_, length, _)| length).sum();
-    kept.sort();
-    for (_, length, picture) in kept {
+/// The endings of the files a picture is kept in on disk: its bytes, its note, and either half
+/// written.
+const DISK_ENDINGS: [&str; 3] = ["picture", "json", "writing"];
+
+/// Lists the pictures on disk, each with its note (and anything of it left half-written), and
+/// lets those used longest ago go until they take no more than `room`. What they take after.
+fn trim_disk(folder: &Path, room: u64) -> u64 {
+    let Ok(read) = std::fs::read_dir(folder) else { return 0 };
+    // By the name a picture's files share: when the picture was last used (never, for a note
+    // left without its picture), and the bytes of all of them.
+    let mut kept: HashMap<std::ffi::OsString, (SystemTime, u64)> = HashMap::new();
+    for entry in read.flatten() {
+        let path = entry.path();
+        let (Some(stem), Some(ending)) = (path.file_stem(), path.extension().and_then(|ending| ending.to_str())) else {
+            continue;
+        };
+        let Some(about) = DISK_ENDINGS.contains(&ending).then(|| entry.metadata().ok()).flatten() else { continue };
+        let (used, length) = kept.entry(stem.to_owned()).or_insert((SystemTime::UNIX_EPOCH, 0));
+        *length += about.len();
+        if ending == "picture" {
+            *used = about.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        }
+    }
+    let mut total: u64 = kept.values().map(|(_, length)| length).sum();
+    let mut kept: Vec<_> = kept.into_iter().collect();
+    kept.sort_by_key(|(_, (used, _))| *used);
+    for (stem, (_, length)) in kept {
         if total <= room {
             break;
         }
-        let _ = std::fs::remove_file(&picture);
-        let _ = std::fs::remove_file(picture.with_extension("json"));
+        for ending in DISK_ENDINGS {
+            let mut name = stem.clone();
+            name.push(format!(".{ending}"));
+            let _ = std::fs::remove_file(folder.join(name));
+        }
         total = total.saturating_sub(length);
     }
+    total
 }
 
 /// A web address as ureq reads it, when it is one a picture may be fetched from: `http` or

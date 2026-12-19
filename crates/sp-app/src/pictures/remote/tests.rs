@@ -410,6 +410,62 @@ fn a_picture_kept_on_disk_shows_after_a_restart_with_its_server_down() {
     std::fs::remove_dir_all(&kept).unwrap();
 }
 
+/// The room on disk counts each picture's note as well as its bytes: here two pictures' bytes
+/// fit, but not with their notes (each names a long address), so the older goes.
+#[test]
+fn the_room_on_disk_counts_each_pictures_note_too() {
+    let server = serve(|_, _| Answer::Picture { bytes: png(2, 2, [9, 9, 9]), etag: None, last_modified: None });
+    let kept = folder("notes");
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let long = |name: &str| server.url(&format!("/{name}.png?{}", "q".repeat(1000)));
+    let first_url = long("first");
+    let picture_bytes = png(2, 2, [9, 9, 9]).len() as u64;
+    // Room for both pictures' bytes, and for one picture with its note, not two.
+    let limits = Limits { disk: 2 * picture_bytes + 1100, ..quick() };
+    let pictures = pictures(limits, Some(kept.clone()), &wakes);
+    ready(settled(&pictures, &PictureRef::Web(first_url.clone()), true));
+    let (first, first_note) = pictures.shared.disk_files(&first_url, true).unwrap();
+    let note = std::fs::metadata(&first_note).unwrap().len();
+    assert!(first.exists() && (1000..1100).contains(&note), "{note}");
+    std::fs::File::options()
+        .append(true)
+        .open(&first)
+        .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_secs(60)))
+        .unwrap();
+    let second_url = long("second");
+    ready(settled(&pictures, &PictureRef::Web(second_url.clone()), true));
+    let (second, second_note) = pictures.shared.disk_files(&second_url, true).unwrap();
+    let names: Vec<String> = std::fs::read_dir(&kept)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 2, "one picture and its note: {names:?}");
+    assert!(second.exists() && second_note.exists() && !first.exists());
+    drop(pictures);
+    std::fs::remove_dir_all(&kept).unwrap();
+}
+
+/// What the disk holds is counted as pictures are written: the folder is listed once, not at
+/// every picture kept, while there is room.
+#[test]
+fn the_folder_on_disk_is_listed_rarely_not_at_every_picture() {
+    let server = serve(|_, _| Answer::Picture { bytes: png(2, 2, [4, 4, 4]), etag: None, last_modified: None });
+    let kept = folder("listed");
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let pictures = pictures(quick(), Some(kept.clone()), &wakes);
+    for n in 0..10 {
+        ready(settled(&pictures, &PictureRef::Web(server.url(&format!("/{n}.png"))), true));
+    }
+    let count = pictures.shared.disk.lock().unwrap();
+    assert_eq!((count.listed, count.writes), (1, 9), "listed at the first picture only");
+    let on_disk: u64 = std::fs::read_dir(&kept).unwrap().flatten().map(|entry| entry.metadata().unwrap().len()).sum();
+    assert_eq!(count.bytes, Some(on_disk), "the count is what the files take");
+    drop(count);
+    drop(pictures);
+    std::fs::remove_dir_all(&kept).unwrap();
+}
+
 /// By default a web address may not reach this computer or its local network: refused before
 /// connecting, by name or by number, and after a redirect too.
 #[test]
