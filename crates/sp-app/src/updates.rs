@@ -1849,8 +1849,10 @@ impl crate::App {
         let live = !up.is_empty();
         // Update and Restart, or Clear and Restart with its Clear All done: the version goes in
         // now if the screens are clear (the public updater's below, in this same pass).
+        // (A state a testing aid shows goes by its own made-up screens too, as the row does.)
+        let row_up = staged().map_or(up, |staged| crate::on_screen::OnScreen::from_bits(up.bits() | staged.up.bits()));
         let updater = CHECKS.install.get().copied();
-        let restart = self.running.as_mut().and_then(|running| restart_now(&mut running.home_state, up, updater));
+        let restart = self.running.as_mut().and_then(|running| restart_now(&mut running.home_state, row_up, updater));
         let cleared = restart == Some(Restart::Cleared);
         if self.running.is_some()
             && let Some(outcome) = self.update_outcome.take()
