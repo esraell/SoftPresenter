@@ -780,8 +780,10 @@ struct Flips {
     flips: u64,
     flipped_at: Option<Instant>,
     /// When the last picture of the video whose pictures wait here was put out by its player,
-    /// and how long after the one before it (`plan::look_waits`).
-    came: Option<(Instant, Option<Duration>)>,
+    /// which of the video's it was (the first is 1), and how long after the one before it
+    /// came (`plan::look_waits`). Not of the second: the first goes out before the video's
+    /// sound starts, any time before the second.
+    came: Option<(Instant, u32, Option<Duration>)>,
     /// The look the screens' thread asked for that no commit has taken yet, with the video's
     /// picture it had in hand.
     wanted: Option<(Look, Option<Pic>)>,
@@ -1051,7 +1053,7 @@ impl Flips {
         if !self.waiting.is_of(feed) || !on_plane || !self.waiting.is_empty() {
             return None;
         }
-        plan::look_waits(self.flipped_at?.elapsed(), self.period, self.came.and_then(|(_, apart)| apart))
+        plan::look_waits(self.flipped_at?.elapsed(), self.period, self.came.and_then(|(.., apart)| apart))
     }
 
     /// The picture a commit of the video `feed` puts on the plane; `None` to leave the one
@@ -2380,7 +2382,9 @@ impl VideoTap {
         let picture = Pic { fb, size, hold, feed: Some(feed), due: Some(due), live: false };
         let now = Instant::now();
         let before = state.came.filter(|_| state.waiting.is_of(Some(feed)));
-        state.came = Some((now, before.map(|(at, _)| now.saturating_duration_since(at))));
+        let nth = before.map_or(1, |(_, nth, _)| nth.saturating_add(1));
+        let apart = before.filter(|_| nth > 2).map(|(at, ..)| now.saturating_duration_since(at));
+        state.came = Some((now, nth, apart));
         let Flips { waiting, wanted, shown, pass_over, crowded, .. } = &mut *state;
         let look = wanted.as_ref().map(|(look, _)| look).or(shown.as_ref());
         // (A picture of another size than the look places is left to the screens' thread,
