@@ -5,8 +5,8 @@
 //! - `auth`: the password (argon2id), the devices remembered, the guard against guessing.
 //! - `cert`: the certificate made on this computer, and its fingerprint.
 //! - `policy`: which of `sp`'s commands a page may send.
-//! - `hub`: the state pages are sent, in versioned parts.
-//! - `state`: what the app publishes into the hub, and the pictures it draws for pages.
+//! - `state`: what the app publishes into the show's state (`crate::showstate`, whose versioned
+//!   parts pages are sent), and the pictures it draws for pages.
 //! - `pane`: Settings › Remote Control.
 //! - `announce`: announcing itself on the network while it listens there, for programs to list.
 //!
@@ -19,7 +19,7 @@ pub mod announce;
 mod asks;
 pub mod auth;
 pub mod cert;
-pub mod hub;
+pub use crate::showstate::hub;
 pub mod name;
 pub mod pane;
 pub mod policy;
@@ -218,6 +218,9 @@ impl Default for Clock {
 /// server while it runs, and what is waiting for the main thread.
 pub struct Remote {
     store: Option<Arc<Mutex<auth::Store>>>,
+    /// The show's state for this run of the app, which the server reads (`crate::showstate`):
+    /// the same across every switch on and off.
+    engine: Arc<crate::showstate::Engine>,
     /// A quiet test copy, which listens on this computer only whatever is chosen
     /// ([`bind_address`]). Where it listens is decided each time it is switched on, from this
     /// and what is kept then.
@@ -304,23 +307,19 @@ pub const DRAW_AT_ONCE: usize = 3;
 /// The most slides waiting to be drawn; past that a page is told the app is busy.
 pub const MOST_WAITING_THUMBS: usize = 64;
 
-impl Default for Remote {
-    fn default() -> Remote {
-        Remote::open()
-    }
-}
-
 impl Remote {
-    /// Reads Remote Control's settings; nothing listens yet.
-    pub fn open() -> Remote {
-        Remote::with_store(folder().map(|folder| Arc::new(Mutex::new(auth::Store::open(&folder)))))
+    /// Reads Remote Control's settings; nothing listens yet. Its server reads the show's state
+    /// from `engine`.
+    pub fn open(engine: Arc<crate::showstate::Engine>) -> Remote {
+        Remote::with_store(folder().map(|folder| Arc::new(Mutex::new(auth::Store::open(&folder)))), engine)
     }
 
     /// Remote Control with these settings and devices (none without a data folder); nothing
     /// listens yet.
-    fn with_store(store: Option<Arc<Mutex<auth::Store>>>) -> Remote {
+    fn with_store(store: Option<Arc<Mutex<auth::Store>>>, engine: Arc<crate::showstate::Engine>) -> Remote {
         Remote {
             store,
+            engine,
             quiet: quiet(),
             here_only: false,
             announcer: None,
@@ -572,7 +571,7 @@ impl Remote {
                 );
             }
         }
-        let shared = server::Shared::new(store, Box::new(bridge()))?;
+        let shared = server::Shared::new(store, Box::new(bridge()), self.engine.clone());
         // The room's code drawn before a restart works on.
         if let Some(room) = self.room_kept.take() {
             shared.keep_room(room);
@@ -814,10 +813,10 @@ impl Remote {
     }
 
     /// Every device remembered: the pages signed in with the password, the programs paired (each
-    /// with its role), then the room phone.
+    /// with its role), the room phone, then the programs paired to read.
     pub fn devices(&self) -> Vec<auth::Device> {
         self.saved()
-            .map(|saved| saved.devices.into_iter().chain(saved.paired).chain(saved.room).collect())
+            .map(|saved| saved.devices.into_iter().chain(saved.paired).chain(saved.room).chain(saved.read).collect())
             .unwrap_or_default()
     }
 
@@ -1109,6 +1108,8 @@ impl Remote {
             }
             [] => Role::Buttons,
             ["--editing"] => Role::Control,
+            // A program that only reads: an overlay, a dashboard, a confidence screen.
+            ["--read"] => Role::Read,
             // Attaching this box to a main desk: only here, at the box (`sp`), never from a page.
             ["--main"] => Role::Main,
             _ => return Err(PAIR_USAGE.to_owned()),
@@ -1354,7 +1355,7 @@ fn bridge_through(waker: Option<crate::host::LoopWaker>) -> Bridge {
 }
 
 /// The words `sp remote pair` takes.
-const PAIR_USAGE: &str = "remote pair [--editing | --main] | remote pair off";
+const PAIR_USAGE: &str = "remote pair [--editing | --read | --main] | remote pair off";
 
 /// The words `sp remote listen` takes.
 const LISTEN_USAGE: &str = "remote listen this-computer | remote listen network";
@@ -1404,6 +1405,7 @@ fn role_sentence(role: Role) -> &'static str {
             "It runs the show and edits, but can't change settings, delete what is kept or quit the app.",
         ),
         Role::Main => t("remote.pair.main", "It drives this room's screens, and nothing else."),
+        Role::Read => t("remote.pair.read", "It only reads what is on the screens; it can't change anything."),
     }
 }
 
@@ -1616,7 +1618,8 @@ fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) 
         .map(|device| (device, false))
         .chain(saved.paired.iter().map(|device| (device, true)))
         .chain(saved.room.iter().map(|device| (device, false)))
-        .chain(saved.main.iter().map(|device| (device, true)));
+        .chain(saved.main.iter().map(|device| (device, true)))
+        .chain(saved.read.iter().map(|device| (device, true)));
     every
         .map(|(device, paired)| {
             let listed =
@@ -1624,6 +1627,7 @@ fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) 
             let line = match (paired, device.role) {
                 (_, Role::Room) => format!("{listed} {}", t("remote.device.room", "(room phone)")),
                 (_, Role::Main) => format!("{listed} {}", t("remote.device.main", "(main computer)")),
+                (_, Role::Read) => format!("{listed} {}", t("remote.device.reads_only", "(only reads)")),
                 (false, _) => listed,
                 (true, Role::Buttons) => format!("{listed} {}", t("remote.device.runs_the_show", "(runs the show)")),
                 (true, Role::Control) => format!("{listed} {}", t("remote.device.may_edit", "(may edit)")),
@@ -1658,7 +1662,7 @@ impl crate::App {
     }
 
     /// `remote [status] | on | off | port N | listen this-computer|network | password | forget
-    /// ID|all | disconnect N | pair [--editing] | pair off`: Remote Control from the command line
+    /// ID|all | disconnect N | pair [--editing | --read] | pair off`: Remote Control from the command line
     /// (never from a remote page: see `policy`). The password comes on the standard input (`sp`
     /// reads it, unshown at a terminal), never as an argument typed, and the log leaves it out;
     /// so does a pairing's code, said only in the reply to `pair`.
@@ -1730,7 +1734,7 @@ impl crate::App {
             "name" => return self.remote_name(&args[2..]),
             _ => {
                 return Err("remote [status] | on | off | port N | listen this-computer|network | password | forget \
-                            ID|all | disconnect N | pair [--editing] | pair off | room open|status|release | name \
+                            ID|all | disconnect N | pair [--editing | --read] | pair off | room open|status|release | name \
                             [status] | name csr NAME | name install FILE | name release"
                     .to_owned());
             }
@@ -2013,6 +2017,7 @@ impl crate::App {
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
+                        self.acting_device = Some(caller.device.clone());
                         self.run_control(el, &args, Some(&from), crate::By::Page(caller.name), true, move |answer| {
                             let _ = reply.send(reply_for_page(answer));
                         });
@@ -2349,7 +2354,7 @@ mod tests {
             let mut store = auth::Store::open(&folder);
             store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");
             store.saved.port = 0;
-            let mut remote = Remote::with_store(Some(Arc::new(Mutex::new(store))));
+            let mut remote = Remote::with_store(Some(Arc::new(Mutex::new(store))), crate::showstate::Engine::new());
             remote.quiet = true;
             Trial { remote, folder }
         }
@@ -2474,6 +2479,9 @@ mod tests {
         assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Control));
         // The words are read as sp writes them: any case.
         assert_eq!(trial.pair(&["--EDITING"]).expect("opened").data["role"], "control");
+        let read = trial.pair(&["--read"]).expect("opened");
+        assert_eq!(read.data["role"], "read");
+        assert!(read.text.contains("It only reads what is on the screens"), "{}", read.text);
 
         // Closed: its code lets nobody in.
         let closed = trial.pair(&["off"]).expect("closed");
@@ -2483,7 +2491,7 @@ mod tests {
         for words in [&["on"][..], &["--editing", "off"], &["off", "now"], &["--json"]] {
             assert_eq!(
                 trial.pair(words).expect_err("not a pair command"),
-                "remote pair [--editing | --main] | remote pair off"
+                "remote pair [--editing | --read | --main] | remote pair off"
             );
         }
         assert_eq!(trial.remote.pairing_left(), None, "nothing opened by those");
@@ -2740,7 +2748,10 @@ mod tests {
         if let Some(stopping) = trial.remote.stopping.take() {
             let _ = stopping.join();
         }
-        trial.remote = Remote::with_store(Some(Arc::new(Mutex::new(auth::Store::open(&trial.folder)))));
+        trial.remote = Remote::with_store(
+            Some(Arc::new(Mutex::new(auth::Store::open(&trial.folder)))),
+            crate::showstate::Engine::new(),
+        );
         trial.remote.quiet = false;
         trial.on_here();
         here(&trial, "the app opened again");

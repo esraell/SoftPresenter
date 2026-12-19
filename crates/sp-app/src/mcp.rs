@@ -122,6 +122,7 @@ impl crate::App {
             }
             Ok(kind) => {
                 self.keep_removed();
+                let acting = crate::showstate::act_as(crate::showstate::Who::Assistant);
                 self.history.by = crate::By::Assistant;
                 self.mcp_call = true;
                 let answer = if kind == policy::Kind::SetsUp {
@@ -133,9 +134,18 @@ impl crate::App {
                 // What it took out goes in the history now, before any later change.
                 self.keep_removed();
                 self.history.by = crate::By::Computer;
+                if kind != policy::Kind::Reads && !crate::control::only_reads(&request.args) {
+                    crate::showstate::command_done(&request.args, answer.ok);
+                }
+                drop(acting);
                 let changed = answer.ok && kind != policy::Kind::Reads;
                 // `source test` is the computer's alone (`policy`): never held for an assistant.
                 let answer = match self.source_test_due.take() {
+                    Some(_) => Reply::failed("That is done at the computer, never by an AI assistant."),
+                    None => answer,
+                };
+                // Nor `output test` (refused before it is due; never held here either way).
+                let answer = match self.output_test_due.take() {
                     Some(_) => Reply::failed("That is done at the computer, never by an AI assistant."),
                     None => answer,
                 };

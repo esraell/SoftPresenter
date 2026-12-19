@@ -17,7 +17,7 @@ use super::server::{Drawn, Rgba, Thumbed};
 use crate::i18n::Language;
 use crate::service::Services;
 
-/// The state is published at most this often while pages are connected.
+/// The state is published at most this often while anything reads it.
 pub const PUBLISH_EVERY: Duration = Duration::from_millis(50);
 /// The parts that change seldom (the library, the playlists, the media bin, the theme
 /// versions) at most this often.
@@ -393,6 +393,9 @@ impl crate::App {
             ("mixer", self.gear.mixer_part()),
             ("atem", self.gear.atem_part()),
         ];
+        // The flat set for overlays and button labels, from the parts just made.
+        let now = self.now_part(&parts);
+        parts.push(("now", now));
         if slow {
             parts.extend([
                 ("playlists", self.remote_playlists()),
@@ -409,6 +412,119 @@ impl crate::App {
                 (name, value.to_string())
             })
             .collect()
+    }
+
+    /// The `now` part: what is on screen and around it, flat, every key always there (`null` when
+    /// it has nothing), values plain words and numbers, for overlays and button labels that
+    /// read one field each. Made from the other parts as they are published (`parts`), plus the
+    /// few things no part says (the slide's group, label and text boxes; what Next shows), so it
+    /// never says other than they do. Like them it never ticks: a time running is when it
+    /// started (`…_started_at`, milliseconds since 1970), and what it had counted before.
+    ///
+    /// Keys: `song`, `song_id`, `item` (its number in the playlist in front), `item_uid`,
+    /// `slide`, `slides`, `group`, `label`, `words` (as the screens show them), `lines` (each text
+    /// box's words, its lines kept), `words_hidden`; `next_kind` (`slide`, `item`,
+    /// `playlist_end`, `continuous_off`), `next_song`, `next_slide`, `next_group`, `next_words`;
+    /// `media`, `media_started_at`, `media_duration_ms`; `audio`, `audio_started_at`; `message`,
+    /// `props`, `stage_message`; `audience_on`, `stage_on`; `timers` (by id: `name`,
+    /// `started_at`, `counted_ms`, `total_ms`) and `values` (by name: the words the screens show).
+    fn now_part(&self, parts: &[(&'static str, Value)]) -> Value {
+        let part = |name: &str| parts.iter().find(|(have, _)| *have == name).map_or(&Value::Null, |(_, value)| value);
+        let (live, media, audio, timers, values, playlist) =
+            (part("live"), part("media"), part("audio"), part("timers"), part("values"), part("playlist"));
+        let on = &live["live"];
+        let item = on["item"].as_u64();
+        let item_uid = item.and_then(|item| {
+            let items = playlist["items"].as_array()?;
+            let at = usize::try_from(item).ok()?.checked_sub(1)?;
+            (playlist["live_item"].as_u64() == Some(item)).then(|| items.get(at).map(|entry| entry["uid"].clone()))?
+        });
+        // The slide's own group, label and text boxes.
+        let slide = self.show.live().zip(self.show.live_slide()).and_then(|(at, (song, _))| song.slide(at.slide));
+        let group = slide.map(|(group, _)| group.name.trim()).filter(|name| !name.is_empty());
+        let label = slide.and_then(|(_, slide)| slide.label.as_deref());
+        let lines: Option<Vec<String>> =
+            slide.map(|(_, slide)| slide.texts().into_iter().map(|(_, text)| text).collect());
+        let words = if on["shown_words"].is_string() { &on["shown_words"] } else { &on["words"] };
+        // What Next would put on screen, as the line under the preview says it.
+        let (next_kind, next_song, next_slide, next_group, next_words) = match self.next_up() {
+            crate::running::NextUp::Slide { name, number } => {
+                let at = self.show.next_on_screen().filter(|at| at.slide + 1 == number);
+                let song = at.and_then(|at| self.show.presentations().get(at.presentation));
+                let words = at.zip(song).and_then(|(at, song)| song.slide(at.slide)).map(|(_, slide)| {
+                    slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
+                });
+                (json!("slide"), json!(song.map(|song| &song.title)), json!(number), json!(name), json!(words))
+            }
+            crate::running::NextUp::Item { title, slides } => {
+                (json!("item"), json!(title), json!(slides.then_some(1)), Value::Null, Value::Null)
+            }
+            crate::running::NextUp::PlaylistEnd => {
+                (json!("playlist_end"), Value::Null, Value::Null, Value::Null, Value::Null)
+            }
+            crate::running::NextUp::ContinuousOff => {
+                (json!("continuous_off"), Value::Null, Value::Null, Value::Null, Value::Null)
+            }
+            crate::running::NextUp::Nothing => (Value::Null, Value::Null, Value::Null, Value::Null, Value::Null),
+        };
+        let video = &media["video"];
+        let timers: Map<String, Value> = timers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|timer| {
+                let kind = &timer["kind"];
+                let total_ms = match kind["type"].as_str() {
+                    Some("countdown") => kind["seconds"].as_u64().map(|seconds| seconds * 1000),
+                    Some("elapsed") => kind["end"].as_u64().map(|end| end * 1000),
+                    _ => None,
+                };
+                let entry = json!({
+                    "name": timer["name"],
+                    "started_at": timer["started_at"],
+                    "counted_ms": timer["counted_ms"],
+                    "total_ms": total_ms,
+                });
+                Some((timer["id"].as_str()?.to_owned(), entry))
+            })
+            .collect();
+        let values: Map<String, Value> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["shown"].clone())))
+            .collect();
+        let stage = &live["stage_message"];
+        json!({
+            "song": on["song"],
+            "song_id": on["id"],
+            "item": item,
+            "item_uid": item_uid,
+            "slide": on["slide"],
+            "slides": on["slides"],
+            "group": group,
+            "label": label,
+            "words": words,
+            "lines": lines,
+            "words_hidden": self.show.words_hidden(),
+            "next_kind": next_kind,
+            "next_song": next_song,
+            "next_slide": next_slide,
+            "next_group": next_group,
+            "next_words": next_words,
+            "media": live["media"],
+            "media_started_at": video["started_at"],
+            "media_duration_ms": video["duration_ms"],
+            "audio": audio["track"],
+            "audio_started_at": audio["started_at"],
+            "message": live["message"],
+            "props": live["props"],
+            "stage_message": if stage["on"] == true { stage["text"].clone() } else { Value::Null },
+            "audience_on": live["audience_on"],
+            "stage_on": live["stage_on"],
+            "timers": timers,
+            "values": values,
+        })
     }
 
     fn remote_values(&self) -> Value {
@@ -717,7 +833,14 @@ impl crate::App {
     /// [`Cadence::next`]). Draws a few slides pages asked for, too, after the state: a slide can
     /// take a while to draw, and what happened shouldn't wait for it.
     pub(crate) fn tick_remote_state(&mut self, force: bool) -> Option<Instant> {
-        let state_at = self.publish_remote_state(if force { Pass::Connected } else { Pass::Loop });
+        // The timers' moments (`timer.zero`, `timer.overrun`) are said as they come; the loop is
+        // woken for the next only while something reads them.
+        let timers_at = self.running.as_ref().and_then(|running| {
+            let now = Instant::now();
+            self.timer_watch.look(&running.home_state.timers, now, crate::timers::seconds_into_day())
+        });
+        let timers_at = timers_at.filter(|_| self.show_state.subscribers() > 0);
+        let state_at = self.publish_state(if force { Pass::Connected } else { Pass::Loop });
         // Slides waiting to be drawn: a few each time round, so the window never waits long.
         for _ in 0..super::DRAW_AT_ONCE {
             let Some(request) = self.remote.thumbs_waiting.pop_front() else { break };
@@ -732,30 +855,34 @@ impl crate::App {
             }
         }
         let thumbs_at = (!self.remote.thumbs_waiting.is_empty()).then(|| Instant::now() + Duration::from_millis(5));
-        [state_at, thumbs_at].into_iter().flatten().min()
+        [state_at, thumbs_at, timers_at].into_iter().flatten().min()
     }
 
     /// Right after a command that may have changed something (from `sp`, a page, an AI
     /// assistant): its change goes to the pages now, not once the windows it asked to be drawn
     /// have been ([`Pass::Command`]).
     pub(crate) fn publish_remote_after_command(&mut self) {
-        self.publish_remote_state(Pass::Command);
+        self.publish_state(Pass::Command);
     }
 
-    /// Publishes the state for pages on this `pass`, if any are connected and [`Cadence::next`]
-    /// says so; says when to look again.
-    fn publish_remote_state(&mut self, pass: Pass) -> Option<Instant> {
+    /// Publishes the show's state (`crate::showstate`) on this `pass`, if anything reads it (a
+    /// page connected, an output) and [`Cadence::next`] says so; says when to look again. It runs
+    /// whether Remote Control is on or not: an output may read it with Remote Control off.
+    fn publish_state(&mut self, pass: Pass) -> Option<Instant> {
         let now = Instant::now();
-        let shared = self.remote.shared().cloned()?;
-        // What the server says (the sign-in page, refusals) follows the app's language, signed
-        // in or not.
         let language = crate::i18n::current();
-        shared.set_language(language);
-        // The room's name, which the join page shows to anyone and a room phone's page is told.
-        if let Some(running) = self.running.as_ref() {
-            shared.set_room_name(&running.home_state.room_name);
+        let shared = self.remote.shared().cloned();
+        if let Some(shared) = &shared {
+            // What the server says (the sign-in page, refusals) follows the app's language,
+            // signed in or not.
+            shared.set_language(language);
+            // The room's name, which the join page shows to anyone and a room phone's page is told.
+            if let Some(running) = self.running.as_ref() {
+                shared.set_room_name(&running.home_state.room_name);
+            }
         }
-        if shared.page_count() == 0 && pass != Pass::Connected {
+        let engine = self.show_state.clone();
+        if engine.subscribers() == 0 && pass != Pass::Connected {
             return None;
         }
         let language_changed = self.remote.published_language != Some(language);
@@ -770,7 +897,7 @@ impl crate::App {
         };
         self.refresh_playlist_song_titles();
         let parts = self.remote_parts(slow);
-        shared.publish(parts);
+        engine.publish(parts);
         self.remote.published = Some(now);
         self.remote.published_language = Some(language);
         if pass.settles() {
@@ -779,7 +906,7 @@ impl crate::App {
         if slow {
             self.remote.published_slow = Some(now);
             // The versions a picture may be asked for in (any other is drawn as usual).
-            if let Some(state) = self.running.as_ref().map(|r| &r.home_state) {
+            if let (Some(shared), Some(state)) = (&shared, self.running.as_ref().map(|r| &r.home_state)) {
                 shared.set_versions(state.versions.iter().map(|version| version.id));
             }
         }
@@ -887,7 +1014,7 @@ mod tests {
 
     #[test]
     fn parked_remote_thumbnails_rejoin_the_queue_after_their_last_picture() {
-        let mut remote = super::super::Remote::default();
+        let mut remote = super::super::Remote::open(crate::showstate::Engine::new());
         let request = || {
             let (reply, receive) = tokio::sync::oneshot::channel();
             let slide = Uuid::new_v4();
@@ -1130,7 +1257,7 @@ mod tests {
         let mut ahead: std::collections::VecDeque<(Duration, Came)> =
             came.iter().map(|(ms, came)| (Duration::from_millis(*ms), *came)).collect();
         let mut asked: Option<Duration> = None;
-        // The state looked at on a pass, as `App::publish_remote_state` does: when to look again.
+        // The state looked at on a pass, as `App::publish_state` does: when to look again.
         let mut look = |cadence: &mut Cadence, at: Duration, pass: Pass| {
             let now = start + at;
             match cadence.next(now, pass, false) {

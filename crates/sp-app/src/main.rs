@@ -94,6 +94,7 @@ mod no_graphics;
 mod notices;
 mod one_copy;
 mod output;
+mod outputs;
 mod outside;
 mod pack;
 mod pictures;
@@ -123,6 +124,7 @@ mod service;
 mod service_cli;
 mod setup;
 mod show_cli;
+mod showstate;
 mod slide_cli;
 mod song_ids;
 mod song_report;
@@ -459,14 +461,20 @@ fn copyright_line(
 /// Clear All alone, the message on the stage screens. Returns whether anything was showing.
 fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
     let mut cleared = false;
-    if matches!(command, Command::ClearAll) {
-        cleared |= std::mem::take(&mut state.stage_message_live);
+    if matches!(command, Command::ClearAll) && std::mem::take(&mut state.stage_message_live) {
+        showstate::stage_message(None);
+        cleared = true;
     }
-    if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Messages)) {
-        cleared |= state.message_live.take().is_some();
+    if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Messages))
+        && let Some((message, _)) = state.message_live.take()
+    {
+        showstate::overlay("message", false, message.id, &message.name);
+        cleared = true;
     }
     if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Props)) && !state.props_live.is_empty() {
-        state.props_live.clear();
+        for (prop, _) in state.props_live.drain(..) {
+            showstate::overlay("prop", false, prop.id, &prop.name);
+        }
         cleared = true;
     }
     cleared
@@ -502,12 +510,18 @@ fn overlay_update(
     now: Instant,
 ) -> Option<output::Overlay> {
     state.props_live.retain(|(prop, since)| {
-        prop.auto_clear.is_none_or(|after| now.saturating_duration_since(*since).as_secs() < u64::from(after))
+        let stays =
+            prop.auto_clear.is_none_or(|after| now.saturating_duration_since(*since).as_secs() < u64::from(after));
+        if !stays {
+            showstate::overlay_by("prop", false, prop.id, &prop.name, &showstate::Who::Clock);
+        }
+        stays
     });
     if let Some((message, since)) = state.message_live.as_ref()
         && let Some(after) = message.dismiss_after
         && now.saturating_duration_since(*since).as_secs() >= u64::from(after)
     {
+        showstate::overlay_by("message", false, message.id, &message.name, &showstate::Who::Clock);
         state.message_live = None;
     }
     // Compare before copying whole slides, since most wakes leave the overlay as it was.
@@ -694,8 +708,14 @@ fn ask_of_video(
     use home::VideoRequest;
     let before = live.settings;
     match request {
-        VideoRequest::TogglePause if player.playing() => player.pause(),
-        VideoRequest::TogglePause => player.play(),
+        VideoRequest::TogglePause if player.playing() => {
+            player.pause();
+            showstate::emit("media.paused", serde_json::json!({"name": live.name}));
+        }
+        VideoRequest::TogglePause => {
+            player.play();
+            showstate::emit("media.resumed", serde_json::json!({"name": live.name}));
+        }
         VideoRequest::Restart => {
             player.seek(live.bounds().0);
             player.play();
@@ -745,23 +765,33 @@ fn do_state_action(state: &mut home::HomeState, action: &sp_model::ShowAction, n
                 // Shown as it is now; shown again unchanged, the screens keep it as it is (they
                 // are sent only a change) and its time to leave by itself starts again.
                 if let Some(message) = state.messages.iter().find(|message| message.id == *id) {
+                    showstate::overlay("message", true, message.id, &message.name);
                     state.message_live = Some((message.clone(), now));
                 }
-            } else if state.message_live.as_ref().is_some_and(|(live, _)| live.id == *id) {
-                state.message_live = None;
+            } else if let Some((live, _)) = state.message_live.take_if(|(live, _)| live.id == *id) {
+                showstate::overlay("message", false, live.id, &live.name);
             }
         }
         ShowAction::Prop { id, show } => {
             if !*show {
-                state.props_live.retain(|(live, _)| live.id != *id);
+                state.props_live.retain(|(live, _)| {
+                    if live.id == *id {
+                        showstate::overlay("prop", false, live.id, &live.name);
+                    }
+                    live.id != *id
+                });
             } else if let Some(prop) = state.props.iter().find(|prop| prop.id == *id) {
                 match state.props_live.iter_mut().find(|(live, _)| live.id == *id) {
                     Some((live, since)) if *live != *prop => {
                         *live = prop.clone();
                         *since = now;
+                        showstate::overlay("prop", true, prop.id, &prop.name);
                     }
                     Some(_) => {}
-                    None => state.props_live.push((prop.clone(), now)),
+                    None => {
+                        state.props_live.push((prop.clone(), now));
+                        showstate::overlay("prop", true, prop.id, &prop.name);
+                    }
                 }
             }
         }
@@ -1054,6 +1084,8 @@ enum AppEvent {
     /// A live value source sent values, a picture a value names came, or a `source test`
     /// finished (see `live_feed`).
     LiveData,
+    /// An output had something to tell the window (see `outputs`).
+    Outputs,
     /// A file window or question the app showed was answered (see `dialogs`).
     Dialog(dialogs::Answered),
     /// Files were dropped on the window: sent with the first, so it comes once the system has
@@ -1098,6 +1130,7 @@ impl AppEvent {
             AppEvent::NdiFetch => "NdiFetch",
             AppEvent::DisplaysChanged => "DisplaysChanged",
             AppEvent::LiveData => "LiveData",
+            AppEvent::Outputs => "Outputs",
             AppEvent::Dialog(_) => "Dialog",
             AppEvent::FilesDropped => "FilesDropped",
             #[cfg(target_os = "linux")]
@@ -3890,6 +3923,12 @@ struct App {
     /// Set while `source test` runs, with the words after `test`, for `run_control` to hold its
     /// reply until the test's thread is done.
     source_test_due: Option<Vec<String>>,
+    /// Set while `output test` runs (the output's id, and who asked), for `run_control` to hold
+    /// its reply until the test's thread is done.
+    output_test_due: Option<(String, outputs::Asked)>,
+    /// Where what is on screen is sent as it changes (OSC, a folder of files, webhooks), once the
+    /// app is running (see `outputs`).
+    outputs: Option<outputs::Outputs>,
     /// AirPlay: the program that receives an iPhone's, iPad's or Mac's screen, while
     /// switched on.
     mirror: mirror::Mirror,
@@ -3898,6 +3937,13 @@ struct App {
     keep_awake: keep_awake::KeepAwake,
     /// Remote Control: the web page other devices run the show from, while switched on.
     remote: remote::Remote,
+    /// The show's state for readers outside the window (pages, programs, outputs): published
+    /// while any reads it (`showstate`).
+    show_state: Arc<showstate::Engine>,
+    /// The device of the page whose command is carried out next (`run_control`), for its events.
+    acting_device: Option<String>,
+    /// The timers' moments said as they come (`timer.zero`, `timer.overrun`).
+    timer_watch: showstate::TimerWatch,
     /// Whether Remote Control, left on, has been switched on again since the app opened.
     remote_started: bool,
     /// The Stream Decks plugged into this computer, and what their keys show and do.
@@ -4772,6 +4818,8 @@ impl App {
         let commands: Vec<Command> = commands.into_iter().flat_map(|command| self.continue_playlist(command)).collect();
         let commands = self.without_unavailable_media(commands);
         let live_before = self.show.live();
+        let audience_before = self.show.output_enabled();
+        let media_before = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.id);
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -4805,11 +4853,27 @@ impl App {
             if matches!(command, Command::First | Command::Last) && running.home_state.song_report_from.is_none() {
                 running.home_state.report_from_open_playlist_item(&self.show, self.show.selected());
             }
+            // A layer cleared is said as it is cleared, whatever was on it.
+            match command {
+                Command::ClearAll => showstate::emit("layer.cleared", serde_json::json!({"layer": "all"})),
+                Command::Clear(layer) => {
+                    let layer = format!("{layer:?}").to_lowercase();
+                    showstate::emit("layer.cleared", serde_json::json!({"layer": layer}));
+                }
+                _ => {}
+            }
             let changes = self.show.apply(command);
             reselected |= changes.reselected;
             output_changed |= changes.slides || changes.media || changes.output_enabled || changes.builds;
 
             any |= changes.slides || changes.media || changes.output_enabled || changes.selection || changes.builds;
+        }
+        if self.show.live() != live_before {
+            self.say_slide_changed(live_before);
+        }
+        self.say_media_started(media_before);
+        if self.show.output_enabled() != audience_before {
+            showstate::emit("audience.switched", serde_json::json!({"on": self.show.output_enabled()}));
         }
         // A slide going on screen takes the announcements off every screen that shows slides, until
         // they are started again (told to the screens before the slide, so it comes with the
@@ -7160,6 +7224,9 @@ impl App {
         }
         // What happens at the end is done once, as it comes: one chosen after is for the next.
         let ended_now = player.take_ended();
+        if ended_now && let Some(live) = running.home_state.video_live.as_ref() {
+            showstate::emit_by("media.ended", serde_json::json!({"name": live.name}), &showstate::Who::Clock);
+        }
         if let Some(live) = running.home_state.video_live.as_mut() {
             if !in_playlist
                 && ended_now
@@ -7332,11 +7399,22 @@ impl App {
                         control::AudioReply::note_outcome(&mut self.held_audio, track, Ok(()));
                     }
                     applog::event("audio", &format!("{} {said}", if followed { "follows on:" } else { "playing" }));
+                    // One that followed by itself is the clock's doing.
+                    let data = serde_json::json!({
+                        "id": track.to_string(), "name": name_of(&state.audio, track), "followed": followed,
+                    });
+                    if followed {
+                        showstate::emit_by("audio.track.started", data, &showstate::Who::Clock);
+                    } else {
+                        showstate::emit("audio.track.started", data);
+                    }
                     // Shuffle's order counts each track that begins.
                     state.audio.started(track, fresh);
                 }
                 audio::Event::Ended { track } => {
                     applog::event("audio", &format!("ended {}", name_of(&state.audio, track)));
+                    let data = serde_json::json!({"id": track.to_string(), "name": name_of(&state.audio, track)});
+                    showstate::emit_by("audio.track.ended", data, &showstate::Who::Clock);
                 }
                 audio::Event::Failed { track, problem, lined_up } => {
                     applog::event("audio", &format!("could not play {}: {problem}", name_of(&state.audio, track)));
@@ -7771,6 +7849,7 @@ impl App {
         wait_for_audio: bool,
         send: impl FnOnce(control::Reply) + 'static,
     ) {
+        let device = self.acting_device.take();
         if self.remote_call && !self.song_editing() {
             let command = args.first().map(|word| word.to_lowercase());
             if let Some(command @ ("undo" | "redo")) = command.as_deref()
@@ -7784,23 +7863,30 @@ impl App {
             }
         }
         self.keep_removed();
+        // What it makes happen is said as done by whoever sent it (`showstate`).
+        let acting = showstate::act_as(showstate::Who::of(&by, device.as_deref()));
         self.history.by = by;
         let reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
         self.history.by = By::Computer;
         let changed = reply.ok && !control::only_reads(args);
+        if !control::only_reads(args) {
+            showstate::command_done(args, reply.ok);
+        }
+        drop(acting);
         let audio = self.audio_reply_due.take();
         let capture = self.capture_reply_due.take();
         let attaching = self.room_attach_due.take();
         let test = self.source_test_due.take();
+        let output_test = self.output_test_due.take();
         if let Some(attaching) = attaching {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_room_attach(attaching, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
-        } else if audio.is_some() || capture.is_some() || test.is_some() {
+        } else if audio.is_some() || capture.is_some() || test.is_some() || output_test.is_some() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             let send = move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
@@ -7813,6 +7899,8 @@ impl App {
             } else if let (Some(words), Some(feed)) = (test, self.live_feed.as_mut()) {
                 // Its reply waits for the network while the window goes on.
                 feed.hold_test(&words, send);
+            } else if let (Some(due), Some(outputs)) = (output_test, self.outputs.as_mut()) {
+                outputs.hold_test(due, send);
             } else {
                 send(control::Reply::failed("The app isn't ready."));
             }
@@ -16553,6 +16641,11 @@ impl App {
         if refresh.status {
             self.remote.stir();
         }
+        // Said as the screens are sent it: at most 30 times a second, every value that changed
+        // since the last together.
+        if !refresh.changed.is_empty() {
+            showstate::emit("value.changed", serde_json::json!({"names": refresh.changed}));
+        }
         if let Some(shown) = refresh.shown {
             // The screens' pictures let go of the values' pictures no value shows any longer.
             sp_render::keep_value_pictures(&shown.picture_keys());
@@ -16711,6 +16804,10 @@ impl App {
         // No more values come in, and a `source test` still running is answered.
         if let Some(feed) = self.live_feed.as_mut() {
             feed.stop();
+        }
+        // Nor go out: the outputs stop, their settings saved.
+        if let Some(outputs) = self.outputs.as_mut() {
+            outputs.stop();
         }
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
@@ -17252,6 +17349,16 @@ impl App {
                     running.home_state.live_values.set_pictures(feed.pictures.clone());
                     self.live_feed = Some(feed);
                 }
+                // The outputs start with what was saved; they send once the show-state engine
+                // feeds them.
+                if let (Some(folder), Some(waker)) = (bible_store::data_dir(), self.waker.clone()) {
+                    let waker = std::sync::Mutex::new(waker);
+                    self.outputs = Some(outputs::Outputs::start(folder, move || {
+                        if let Ok(waker) = waker.lock() {
+                            let _ = waker.send_event(AppEvent::Outputs);
+                        }
+                    }));
+                }
                 let (messages, unread) = messages::load();
                 self.unread.extend(unread);
                 running.home_state.messages = messages;
@@ -17623,6 +17730,10 @@ impl App {
             }
             AppEvent::LiveData => {
                 self.take_live_data();
+                return;
+            }
+            AppEvent::Outputs => {
+                self.take_outputs();
                 return;
             }
             // Taken in when the loop next waits (`tick_canva`).
@@ -19055,7 +19166,9 @@ fn main() -> ExitCode {
     let (pack_tx, pack_rx) = std::sync::mpsc::channel();
     let (bible_tx, bible_rx) = std::sync::mpsc::channel();
     start_steps::mark("files noted");
-    let remote = remote::Remote::open();
+    // The show's state for readers outside the window, one for the run (`showstate`).
+    let show_state = showstate::for_run();
+    let remote = remote::Remote::open(show_state.clone());
     start_steps::mark("remote control read");
     // Commands from `softpresenter ctl` come in on the control socket. Without it (a copy on
     // another data folder named the same socket, say) the app runs as usual. It is set up on a thread of its own, so the window never
@@ -19175,9 +19288,14 @@ fn main() -> ExitCode {
         rooms: room::link::Rooms::default(),
         live_feed: None,
         source_test_due: None,
+        output_test_due: None,
+        outputs: None,
         mirror: mirror::Mirror::open(quiet_run),
         keep_awake: keep_awake::KeepAwake::for_this_run(quiet_run),
         remote,
+        show_state,
+        acting_device: None,
+        timer_watch: showstate::TimerWatch::default(),
         remote_started: false,
         streamdeck: streamdeck::StreamDecks::default(),
         remote_pages_seen: 0,

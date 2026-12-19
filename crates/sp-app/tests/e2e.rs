@@ -8344,6 +8344,16 @@ mod remote {
             })
         }
 
+        /// A program's WebSocket: its token as `Authorization: Bearer`, and no `Origin`.
+        pub fn socket_with_bearer(&self, token: &str) -> WebSocketStream<TlsStream<TcpStream>> {
+            self.runtime.block_on(async {
+                let stream = self.connect().await.expect("a TLS connection to the copy");
+                let mut request = format!("wss://{}/api/ws", self.host()).into_client_request().expect("request");
+                request.headers_mut().insert("Authorization", format!("Bearer {token}").parse().expect("header"));
+                tokio_tungstenite::client_async(request, stream).await.expect("the WebSocket").0
+            })
+        }
+
         pub fn send(&self, socket: &mut WebSocketStream<TlsStream<TcpStream>>, message: Value) {
             self.runtime.block_on(socket.send(Message::text(message.to_string()))).expect("sent");
         }
@@ -8419,6 +8429,30 @@ mod remote {
             panic!("no reply to {args:?}");
         }
 
+        /// An event stream opened with these headers: its head read, then each event as it
+        /// comes ([`Events::next`]).
+        pub fn events(&self, path: &str, headers: &[(&str, &str)]) -> (String, Events) {
+            self.runtime.block_on(async {
+                let mut stream = self.connect().await.expect("a TLS connection to the copy");
+                let mut request = format!("GET {path} HTTP/1.1\r\nHost: {}\r\n", self.host());
+                for (name, value) in headers {
+                    request.push_str(&format!("{name}: {value}\r\n"));
+                }
+                request.push_str("\r\n");
+                stream.write_all(request.as_bytes()).await.expect("sent");
+                stream.flush().await.expect("sent");
+                let mut events = Events { stream, got: String::new(), at: 0 };
+                let head = loop {
+                    if let Some(end) = events.got.find("\r\n\r\n") {
+                        events.at = end + 4;
+                        break events.got[..end].to_owned();
+                    }
+                    assert!(events.more().await, "no answer: {}", events.got);
+                };
+                (head, events)
+            })
+        }
+
         /// A program paired with `code` (one `sp remote pair` opened), as a Companion module
         /// pairs: its token.
         pub fn pair(&self, code: &str, name: &str) -> String {
@@ -8429,6 +8463,133 @@ mod remote {
             answer["token"].as_str().expect("a token").to_owned()
         }
     }
+
+    /// An event stream from the copy, read as a program reads it.
+    pub struct Events {
+        stream: TlsStream<TcpStream>,
+        got: String,
+        at: usize,
+    }
+
+    impl Events {
+        async fn more(&mut self) -> bool {
+            let mut buffer = [0u8; 16 * 1024];
+            match tokio::time::timeout(Duration::from_secs(20), self.stream.read(&mut buffer)).await {
+                Ok(Ok(read)) if read > 0 => {
+                    self.got.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                    true
+                }
+                _ => false,
+            }
+        }
+
+        /// The next event, whatever its type (beats and the chunks' sizes passed over): its type
+        /// and JSON.
+        pub fn next_any(&mut self, page: &Page) -> (String, Value) {
+            page.runtime.block_on(async {
+                loop {
+                    if let Some(start) = self.got[self.at..].find("event: ").map(|start| self.at + start)
+                        && let Some(end) = self.got[start..].find("\n\n")
+                    {
+                        let block = self.got[start..start + end].to_owned();
+                        self.at = start + end + 2;
+                        let field = |name: &str| {
+                            block.lines().find_map(|line| line.strip_prefix(name)).unwrap_or_default().to_owned()
+                        };
+                        return (field("event: "), serde_json::from_str(&field("data: ")).expect("JSON"));
+                    }
+                    assert!(self.more().await, "the stream ended: {}", &self.got[self.at..]);
+                }
+            })
+        }
+
+        /// The next event of this type, others passed over.
+        pub fn next(&mut self, page: &Page, kind: &str) -> Value {
+            loop {
+                let (got, json) = self.next_any(page);
+                if got == kind {
+                    return json;
+                }
+            }
+        }
+    }
+}
+
+/// A program paired to read asks what is on screen over plain HTTP with its bearer token, and
+/// follows the show as Server-Sent Events while it runs from `sp`; it may only read.
+#[test]
+fn a_program_paired_to_read_follows_the_show_over_http() {
+    const PASSWORD: &str = "a password for this test";
+    let Some(run) = Run::new("a_program_paired_to_read_follows_the_show_over_http") else { return };
+    let copy = run.start(&[]);
+    let words = song_text(&[("Verse 1", "Morning light on the hill"), ("Chorus", "We walk the quiet road")]);
+    copy.ok(&["song", "new", "Hill Road", "--words", &words]);
+    let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
+    assert!(set.ok, "{}", set.text);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let pairing = copy.ok(&["remote", "pair", "--read"]);
+    assert_eq!(pairing.data["role"], "read", "{pairing:?}");
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let token = page.pair(pairing.data["code"].as_str().expect("a code"), "Overlay");
+    let bearer = format!("Bearer {token}");
+    let listed = copy.ok(&["remote"]);
+    assert!(listed.text.contains("Overlay (only reads)"), "{}", listed.text);
+
+    copy.ok(&["go", "Hill Road"]);
+    let answer = page.http("GET", "/api/v1/now", &[("Authorization", &bearer)], "");
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(answer.header("etag").is_some());
+    let now: Value = serde_json::from_str(&answer.body).expect("JSON");
+    assert_eq!(now["api"], 1);
+    let on = &now["value"];
+    assert_eq!(
+        (on["song"].as_str(), on["slide"].as_u64(), on["slides"].as_u64()),
+        (Some("Hill Road"), Some(1), Some(2)),
+        "{on}"
+    );
+    assert_eq!(
+        (on["group"].as_str(), on["words"].as_str()),
+        (Some("Verse 1"), Some("Morning light on the hill")),
+        "{on}"
+    );
+    assert_eq!((on["next_kind"].as_str(), on["next_slide"].as_u64()), (Some("slide"), Some(2)), "{on}");
+
+    // Following the slides: `next` at the computer is said as it happens, by `sp`.
+    let (head, mut events) = page.events("/api/v1/events?parts=now&events=slide.*", &[("Authorization", &bearer)]);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let snapshot = events.next(&page, "snapshot");
+    assert_eq!((snapshot["you"]["role"].as_str(), snapshot["parts"]["now"]["slide"].as_u64()), (Some("read"), Some(1)));
+    copy.ok(&["next"]);
+    // The event and the change it made, in whichever order they come.
+    let (mut event, mut change) = (None, None);
+    while event.is_none() || change.is_none() {
+        match events.next_any(&page) {
+            (kind, json) if kind == "event" => event = Some(json),
+            (kind, json) if kind == "change" && json["parts"]["now"]["slide"] == 2 => change = Some(json),
+            _ => {}
+        }
+    }
+    let (event, change) = (event.unwrap(), change.unwrap());
+    assert_eq!((event["event"].as_str(), event["data"]["slide"].as_u64()), (Some("slide.changed"), Some(2)), "{event}");
+    assert_eq!(event["data"]["group"], "Chorus");
+    assert_eq!(event["by"]["kind"], "program");
+    assert_eq!(change["parts"]["now"]["words"], "We walk the quiet road", "{change}");
+
+    // It reads; anything else is refused before the app sees it.
+    let mut socket = page.socket_with_bearer(&token);
+    page.send(&mut socket, serde_json::json!({"type": "hello"}));
+    page.receive_type(&mut socket, "snapshot");
+    assert_eq!(page.command(&mut socket, 1, &["status"])["ok"], true);
+    let refused = page.command(&mut socket, 2, &["previous"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    copy.assert_live("Hill Road", 2);
+
+    let stopped = copy.quit();
+    stopped.assert_clean(&run);
+    assert!(!stopped.log.contains(&token), "the token is never in the log");
 }
 
 fn page_for_confirmation_test(copy: &Copy<'_>) -> (remote::Page, remote::Socket, String, String) {
@@ -9243,7 +9404,7 @@ fn remote_pair_opens_a_code_a_program_pairs_with_until_it_is_closed() {
     let closing = copy.ok(&["remote", "pair"]);
     assert_eq!(copy.ok(&["remote", "pair", "off"]).text, "Pairing is closed.");
     assert_eq!(pair(closing.data["code"].as_str().expect("the code"), "Too late").status, 409);
-    copy.refused(&["remote", "pair", "now"], "remote pair [--editing | --main] | remote pair off");
+    copy.refused(&["remote", "pair", "now"], "remote pair [--editing | --read | --main] | remote pair off");
 
     // Switched off and on again: the pairing open before is gone.
     let before = copy.ok(&["remote", "pair"]);
@@ -11505,6 +11666,68 @@ fn a_file_source_feeds_live_values_and_the_lower_third_shows_them() {
     copy.ok(&["source", "remove", "feed"]);
     assert!(copy.status()["sources"].as_array().is_some_and(Vec::is_empty));
     assert!(!run.log().contains(&feed_path), "the source's file stays out of the log");
+    copy.quit().assert_clean(&run);
+}
+
+/// Outputs through the app's own handler: an OSC output and a webhook are added (paused, so
+/// only the tests reach the listeners) and tested against listeners on this computer (the
+/// test's reply held until it is done), the webhook's
+/// secret is shown once and never listed, saved or logged, the webhook's key stays out of the
+/// list and the log, and both are kept for the next start.
+#[test]
+fn outputs_are_set_up_and_tested_through_the_command_line() {
+    use std::io::{BufRead, BufReader};
+    let Some(run) = Run::new("outputs_are_set_up_and_tested_through_the_command_line") else { return };
+    let osc = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    osc.set_read_timeout(Some(Duration::from_secs(10))).expect("a timeout");
+    let osc_port = osc.local_addr().expect("its address").port().to_string();
+    let hooks = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let hook_port = hooks.local_addr().expect("its address").port();
+    let (got, requests) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let Ok((stream, _)) = hooks.accept() else { return };
+        let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
+        let (mut head, mut line, mut length) = (String::new(), String::new(), 0usize);
+        while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+            head.push_str(&line);
+            line.clear();
+        }
+        let mut body = vec![0; length];
+        let _ = reader.read_exact(&mut body);
+        let mut stream = stream;
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = got.send(format!("{head}\n{}", String::from_utf8_lossy(&body)));
+    });
+    let key = "k3y0123456789abcdefghijklmnop";
+    let copy = run.start(&[]);
+    let added = copy.ok(&["output", "add", "osc", &format!("127.0.0.1:{osc_port}"), "--rate", "5", "--paused"]);
+    assert_eq!(added.data["id"], "osc-1", "{added:?}");
+    let hook = copy.ok(&["output", "add", "webhook", &format!("http://127.0.0.1:{hook_port}/hook/{key}"), "--paused"]);
+    let secret = hook.data["secret"].as_str().expect("the secret, shown once").to_owned();
+    assert!(secret.starts_with("spwh_"), "{secret}");
+    let tested = copy.ok(&["output", "test", "osc-1"]);
+    assert!(tested.text.contains("osc-1") && !tested.text.contains(&osc_port), "{}", tested.text);
+    let mut buffer = [0u8; 256];
+    let size = osc.recv(&mut buffer).expect("the test message");
+    assert!(buffer[..size].starts_with(b"/softpresenter/test\0"), "{:?}", &buffer[..size]);
+    let tested = copy.ok(&["output", "test", "webhook-1"]);
+    assert!(tested.text.starts_with("webhook-1 answered 204 in "), "{}", tested.text);
+    let request = requests.recv_timeout(Duration::from_secs(10)).expect("the webhook's request");
+    assert!(request.to_ascii_lowercase().contains("x-softpresenter-signature: t="), "{request}");
+    assert!(request.contains("\"event\":\"output.test\""), "{request}");
+    let listed = copy.ok(&["output", "list"]);
+    assert!(!listed.text.contains(&secret) && !listed.text.contains(key), "{}", listed.text);
+    assert_eq!(listed.data.as_array().map(Vec::len), Some(2), "{listed:?}");
+    copy.quit().assert_clean(&run);
+    let saved = std::fs::read_to_string(run.data.join("outputs.json")).expect("outputs.json");
+    assert!(!saved.contains(&secret), "the secret is in the system's store, not the file");
+    let log = run.log();
+    assert!(!log.contains(&secret) && !log.contains(key), "neither the secret nor the key is logged");
+    let copy = run.start(&[]);
+    assert_eq!(copy.ok(&["outputs"]).data.as_array().map(Vec::len), Some(2), "kept");
     copy.quit().assert_clean(&run);
 }
 

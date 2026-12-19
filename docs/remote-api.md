@@ -12,6 +12,10 @@ whole state as a **snapshot**, then each **change** with a **version** number; y
 **same commands as `sp`** ([cli.md](cli.md)) with a request id and get the **same replies**;
 slide pictures come from plain URLs; the live preview comes over the WebSocket as JPEGs.
 
+A program that only reads (an overlay, a dashboard, a confidence screen) can skip the WebSocket:
+pair it to read, then ask `GET /api/v1/now`, or follow `GET /api/v1/events` as Server-Sent Events
+([reading the show from a program](#reading-the-show-from-a-program)).
+
 - [Connecting](#connecting) ([this computer only](#this-computer-only),
   [finding the computer](#finding-the-computer)) ·
   [signing in](#signing-in-and-remembered-devices) ·
@@ -20,8 +24,11 @@ slide pictures come from plain URLs; the live preview comes over the WebSocket a
   [endpoints](#endpoints)
 - [The WebSocket](#the-websocket): [hello](#hello), [snapshot](#snapshot),
   [changes and versions](#changes-and-versions), [reconnecting](#reconnecting),
+  [choosing parts and events](#choosing-parts-and-events), [events](#events),
   [commands and replies](#commands-and-replies), [the live preview](#the-live-preview),
   [heartbeats](#heartbeats), [close codes](#close-codes)
+- [Reading the show from a program](#reading-the-show-from-a-program): [the Read role](#the-read-role),
+  [the state over HTTP](#the-state-over-http), [Server-Sent Events](#server-sent-events)
 - [The state, part by part](#the-state-part-by-part) · [built-in names](#built-in-names) ·
   [the app's language](#the-apps-language) · [times](#times)
 - [The page's own state: open item, picks, cue](#the-pages-own-state-open-item-picks-cue)
@@ -227,8 +234,10 @@ works until the device is forgotten.
   `sp remote pair off`, switching Remote Control off, a new port, a change of where it listens, a
   new certificate, a new password and Forget All close it too.
 - The program is kept in the **role chosen when the pairing was opened**, never one it asks
-  for: **Buttons** (`sp remote pair`, runs the show; [below](#what-buttons-may-send))
-  or **Control** (`sp remote pair --editing`, all a page signed in with the password may do).
+  for: **Buttons** (`sp remote pair`, runs the show; [below](#what-buttons-may-send)),
+  **Control** (`sp remote pair --editing`, all a page signed in with the password may do), or
+  **Read** (`sp remote pair --read`, reads and sends only the commands that read;
+  [below](#the-read-role)).
 - A SoftPresenter Room box also opens an attach for a **main computer** (`sp remote pair
   --main`, [cli.md](cli.md#rooms)). That role is for another SoftPresenter only: its token opens
   `/api/room`, the room link, and nothing else (no page, no `/api/ws`, every command refused); any
@@ -309,18 +318,25 @@ set**. The computer keeps only its SHA-256, as for a page.
 
 ### Connecting with the token
 
-Send the token back as the cookie a page carries, `Cookie: __Host-sp_device=<token>`, on every
-request, and open the WebSocket (`wss://HOST/api/ws`) with **`Origin: https://<host>`** too,
-`<host>` being the `Host` it connects to, port and all (`https://church-mac.local:4316`): the
-WebSocket refuses any other with `403`. Everything else is as for a page: `hello`, the snapshot,
-changes, commands and their replies, slide pictures. The snapshot's `you.role` says the role,
-`"buttons"` or `"control"`.
+Send the token back on every request as **`Authorization: Bearer <token>`**. A request with that
+header is read by it alone, never by a cookie beside it, and one that isn't a single bearer token
+lets nobody in (`401`). With it, the WebSocket (`wss://HOST/api/ws`) needs no `Origin`: no other
+site's page can send that header here.
+
+A program may instead send the token as the cookie a page carries,
+`Cookie: __Host-sp_device=<token>`. Then it opens the WebSocket with
+**`Origin: https://<host>`** too, `<host>` being the `Host` it connects to, port and all
+(`https://church-mac.local:4316`): with a cookie, the WebSocket refuses any other with `403`.
+
+Everything else is as for a page: `hello`, the snapshot, changes, events, commands and their
+replies, slide pictures. The snapshot's `you.role` says the role, `"buttons"`, `"control"` or
+`"read"`.
 
 A paired program is forgotten as any device is: Forget in Settings, `sp remote forget ID`, Forget
 All, or a **new password**, which forgets every device. Its WebSockets then close with `4401`:
 it can't sign in at `/login` (it has no password), so it says it must be paired again, and the
 operator opens a new pairing. Settings › Phone remote lists it among the devices remembered;
-`sp remote` does too, its name followed by "(runs the show)" or "(may edit)", and
+`sp remote` does too, its name followed by "(runs the show)", "(may edit)" or "(only reads)", and
 `sp remote --json` gives each device's `role` and whether it `paired`.
 
 ### What Buttons may send
@@ -364,6 +380,9 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   emptying one and the brightness (`deck set`, `deck clear`, `deck brightness`) are kept, so
   they need Control; a key's picture (`--picture`, a file on the computer) and which decks are
   used or left alone (`deck on`, `deck off`) are done at the computer, for every role.
+- **Outputs:** `outputs` and `output list` read them (each output's id, kind and state, never
+  where it sends). Adding, changing, pausing and removing one needs Control (OSC and webhooks),
+  or the computer (a files output, for every role).
 - **The window's own show-running switches**, open by name though they are remembered:
   `continuous on|off`, which layout a stage screen shows (`stage layout`), and the audio
   player's `shuffle`, `through`, `loop` and `crossfade`. They are flipped during a service,
@@ -508,6 +527,8 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     `video level` and any `video … --layer`. They became commands after room phones were given
     what they have, and room phones are kept narrow; `video play`, `pause`, `restart`, `seek` and
     `mute` on the media layer stay open;
+  - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song
+    words and notices off the box. `outputs` and `output list` stay open;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page.
 - **What it sees:** a room phone is sent the whole [snapshot](#snapshot), as any page is; the
@@ -523,13 +544,18 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
    changes.)
    Anything else is `421`. So a web page elsewhere that gets its own name pointed at the
    computer (DNS rebinding) is refused.
-2. **A signed-in device** (a page's cookie, or a paired program's token sent as that cookie),
-   for everything except `/login`, `/login.js`, `/style.css`, the interface fonts and their
-   licences, the `/next/` redirects, `/favicon.ico`, `POST /api/login`, `POST /api/pair`, and
-   the room's `/join/{code}`, `/join.js` and `POST /api/join`. Without a device, protected
-   endpoints answer `401` (or `303` to `/login` for `/`).
+2. **A signed-in device** (a page's cookie, or a paired program's token sent as
+   `Authorization: Bearer` or as that cookie), for everything except `/login`, `/login.js`,
+   `/style.css`, the interface fonts and their licences, the `/next/` redirects, `/favicon.ico`,
+   `POST /api/login`, `POST /api/pair`, and the room's `/join/{code}`, `/join.js` and
+   `POST /api/join`. Without a device, protected endpoints answer `401` (or `303` to `/login`
+   for `/`).
 3. **Origin** must be `https://` + that Host on `POST /api/login`, `POST /api/logout`,
-   `POST /api/join` and the WebSocket upgrade; otherwise `403`. `POST /api/pair` also takes none, as a program sends
+   `POST /api/join` and the WebSocket upgrade (unless its token came as `Authorization: Bearer`);
+   otherwise `403`. On `/api/v1/…`, a request with a page's cookie is refused (`403`) when its
+   `Origin` is another's, or its `Sec-Fetch-Site` says anything but `same-origin` or `none`; one
+   with a bearer token isn't asked. No answer carries an `Access-Control-*` header, so no other
+   site's page can read one. `POST /api/pair` also takes none, as a program sends
    it, but refuses any other (it carries no cookie to misuse, only a code). Sign-in and pairing
    also need `Content-Type: application/json` (a plain form is `415`). Together with
    SameSite=Strict, no other site's page can use a signed-in browser.
@@ -563,7 +589,9 @@ put it in with `textContent`, never `innerHTML`.
 | `GET /join/{code}`, `/join.js` | no (signed in: 303 to /) | The room's join page and its script; they spend nothing ([above](#rooms-the-qr-join-and-the-room-role)) |
 | `POST /api/join` | no | A phone joins the room with the code drawn at the computer ([above](#rooms-the-qr-join-and-the-room-role)) |
 | `POST /api/logout` | yes | Forget this device |
-| `GET /api/ws` | yes | The WebSocket (Origin checked) |
+| `GET /api/ws` | yes | The WebSocket (Origin checked, unless the token came as `Authorization: Bearer`) |
+| `GET /api/v1/state`, `/api/v1/state/{part}`, `/api/v1/now` | yes | The state, one part, the `now` part ([below](#the-state-over-http)) |
+| `GET /api/v1/events` | yes | The changes and the events as Server-Sent Events ([below](#server-sent-events)) |
 | `GET /thumb/{slide}/{version}/{look}.jpg` | yes | A slide's picture ([below](#slide-pictures)) |
 
 The page's files are in `crates/sp-app/src/remote/page/` (`index.html`, `app.js`, `style.css`,
@@ -608,22 +636,27 @@ pictures. The page sends at most 64 KB a message.
 
 The first thing to send, within 10 seconds:
 
-    {"type": "hello", "preview": true, "resume": {"epoch": "Hk3…", "version": 41}}
+    {"type": "hello", "preview": true, "parts": ["now", "timers"], "events": ["slide.*"],
+     "resume": {"epoch": "Hk3…", "version": 41, "seq": 120}}
 
-`preview` (optional) starts the live preview; `resume` (optional) is the epoch and version the
-page last had. The answer is a snapshot, or (resuming) a change with exactly what was missed.
+`preview` (optional) starts the live preview. `parts` and `events` (optional) choose what it is
+sent ([below](#choosing-parts-and-events)). `resume` (optional) is the epoch and version the page
+last had, and `seq`, the last event it had, to be sent the events it missed. The answer is a
+snapshot, or (resuming) a change with exactly what was missed.
 Commands can run and receive replies as soon as the WebSocket opens. The 10-second deadline
 for `hello` still applies, and state updates begin after it.
 
 ### snapshot
 
-    {"type": "snapshot", "epoch": "Hk3…", "version": 41, "now": 1795370000123,
+    {"type": "snapshot", "api": 1, "epoch": "Hk3…", "version": 41, "seq": 120, "now": 1795370000123,
      "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
      "parts": {"app": {…}, "live": {…}, "playlist": {…}, "playlists": […], "library": {…}, "bin": {…},
                "media": {…}, "audio": {…}, "timers": […], "messages": […], "props": […],
                "macros": […], "screens": {…}, "notices": […], "versions": {…}}}
 
-`now` is the server's clock in milliseconds since 1970 when it was sent ([times](#times)).
+`api` is the API's version, `1`; within it, fields are only ever added. `seq` is the number of the
+last [event](#events) so far (`0` before any); those after it come as they happen. `now` is the
+server's clock in milliseconds since 1970 when it was sent ([times](#times)).
 `you` is who this page is ([roles](#roles-and-who-you-are)). Its `room` is the room's name as
 the room's screen shows it (`sp settings set room_name=…`, or the computer's name until one is
 set): a room phone's page shows whose screens it runs.
@@ -634,7 +667,8 @@ set): a room phone's page shows whose screens it runs.
 
 Each change carries **whole parts** (replace the part, don't merge into it), only the parts
 that changed, and the version they changed at. Versions go up by one per change, counting from
-1 each time Remote Control is switched on, under a new **epoch** (a random word). Changes are
+1 each time the app starts, under a new **epoch** (a random word); switching Remote Control off
+and on keeps both. Changes are
 coalesced: about twenty a second at most, and one more for each command, and none while
 nothing changes. A command's change (the page's own, or one sent at the computer with `sp`) is
 sent as soon as the command has been carried out, whatever was sent just before it, and it and
@@ -661,11 +695,66 @@ Reconnect with `resume` set to the epoch and the last version applied:
 
 - same epoch, version not ahead: a `change` with every part that changed since (possibly
   `"parts": {}` when nothing did), with the current version;
-- another epoch (the app restarted, or Remote Control was switched off and on) or a version
-  ahead of the server's: a fresh `snapshot`.
+- another epoch (the app restarted) or a version ahead of the server's: a fresh `snapshot`.
+
+With `seq` too, the events it asked for that came after that one follow the change, in order,
+as long as every one of them is still kept (the last 1,024); otherwise it is sent a snapshot,
+and the events from then on.
 
 Reconnect after a growing pause (half a second, doubling, up to eight seconds), except after the
 close codes that say not to.
+
+### Choosing parts and events
+
+A page that asks for nothing is sent every part and no events, as the app's own page is. To
+choose, say `parts` and `events` in `hello`, or send at any time:
+
+    {"type": "subscribe", "parts": ["now", "timers"], "events": ["slide.*", "timer.*"]}
+
+- `parts`: up to 32 part names, each at most 32 bytes. Only those are in its snapshots and
+  changes (`[]` for none).
+- `events`: up to 32 patterns, each a name (`slide.changed`), the start of names and `.*`
+  (`timer.*`), or `*` for every event: small letters, dots and `_`, at most 64 characters
+  (`[]` for none).
+- One it leaves out stays as it was. The answer is a snapshot of the parts chosen. One that
+  can't be read is answered `{"type": "error", "text": …}`, and what was chosen before stays.
+
+### Events
+
+Something that happened, said once, as it happens:
+
+    {"type": "event", "seq": 121, "at": 1795370000123, "event": "slide.changed",
+     "data": {"song": "Amazing Grace", "item": 3, "slide": 2, "slides": 6, "group": "Verse 1", "label": null},
+     "by": {"kind": "page", "device": "Safari on an iPad"}}
+
+`seq` counts every event since the app started, from 1, whether this page asked for it or not.
+`at` is when, in milliseconds since 1970. `by` says who did it: `computer` (the operator at the
+window), `page` (with its device's name), `program` (`sp`), `assistant`, or `clock` (what follows
+by itself: a timer reaching zero, a video ending, the next track or announcement). The parts say
+how things stand; an event says that something happened, and who did it, which a part can't
+(the same slide shown again; a message put up and taken off between two changes).
+
+| Event | `data` |
+|---|---|
+| `slide.changed` | `song`, `item` (its number in the playlist, or `null`), `slide` (from 1; `null` when none is on screen), `slides`, `group`, `label` |
+| `item.changed` | `song`, `playlist`, `item`: another song or passage went on screen (said before its `slide.changed`) |
+| `layer.cleared` | `layer`: `all`, `slides`, `media`, `audio`, `announcements`, `props`, `messages` or `masks` |
+| `media.started` | `id`, `name`, `kind` (`video`, `picture` or `source`) |
+| `media.paused`, `media.resumed`, `media.ended` | `name` |
+| `audio.track.started` | `id`, `name`, `followed` (it came next by itself) |
+| `audio.track.ended` | `id`, `name` |
+| `message.shown`, `message.hidden`, `prop.shown`, `prop.hidden` | `id`, `name` |
+| `stage.message` | `shown`, `text` |
+| `timer.started`, `timer.stopped`, `timer.reset` | `id`, `name` |
+| `timer.zero`, `timer.overrun` | `id`, `name`: a running timer reached its end, or went past it while it may run over |
+| `audience.switched` | `on` |
+| `announcements.step` | `title` |
+| `notice.added` | `id`, `kind`, `text` |
+| `value.changed` | `names`: the live values whose words on screen changed |
+| `command.done` | `args_word` (the command's first word), `ok`, `code` (`null` for now): a command that may change something was carried out |
+
+Words are somebody's typing, as in the parts, and no event carries a file's path. The last
+1,024 events are kept for a reader that comes back.
 
 ### Commands and replies
 
@@ -723,6 +812,13 @@ Refused before they reach the app, with words saying so (read as the app would r
 - `song reload` without a song (reads every song again), and `status --wait`;
 - **Remote Control itself**: `remote …`; **TimelyChurch**: `timelychurch …`; **Check for
   Updates**: `update …` (it asks the internet from the computer);
+- **a files output**: `output add files FOLDER`, and `output set|remove|pause|resume|test` of a
+  files output (its id starts `files-`), which name a folder on the computer. A page signed in
+  with the password sets up OSC and webhooks (`output add osc|webhook …`), though not to an
+  address written as this computer (`localhost`, a loopback address), which is set up at the
+  computer; a device paired to run
+  the show, a room phone and an AI assistant only list them (`outputs`, `output list`), and their
+  list never says where an output sends;
 - **AirPlay**: `mirror …`, and the answer to "may this device show its screen?"
   (`notices answer N mirror:allow|mirror:deny`): a device is let onto the screens at the computer;
 - **the app's language**: `settings set language=…`;
@@ -850,6 +946,96 @@ browser answers pings by itself) for 45 seconds.
 | 1013 | Too many pages connected | try again later |
 | 4409 | Another phone joined the room: this room phone is forgotten | say so, and offer nothing to reconnect; the person scans the room's code to join again |
 | 4410 | The room was let go at the computer (`sp remote room release`): this room phone is forgotten | say so, and offer nothing to reconnect; the room's code is on its screen again |
+
+An event stream ([below](#server-sent-events)) ends with a `closed` event carrying the same
+`code` and `reason`.
+
+## Reading the show from a program
+
+An overlay, a dashboard or a confidence screen only reads. It can use the WebSocket as a page
+does, or plain HTTP: the state when it asks, or the changes and the events as they come, as
+Server-Sent Events. Either way its token goes as `Authorization: Bearer`
+([connecting with the token](#connecting-with-the-token)), on a connection whose key it has
+pinned ([pin the key first](#pin-the-key-first)).
+
+### The Read role
+
+Pair it at the computer with **`sp remote pair --read`** (the window has no control for it
+yet). It is kept in the role **Read** (`you.role` `"read"`; `sp remote` lists it as
+"(only reads)"), and forgotten as any device is. It reads the state, the events, the slide
+pictures and the live preview, and sends only the commands that read:
+
+- `help` and `status`;
+- the lists: `songs`, `playlists`, `playlist [NAME]`, `libraries`, `library list`, `media`,
+  `media-playlist [items NAME]`, `themes`, `screens`, `timers`, `values`, `value list`,
+  `sources`, `source [list]`, `messages`, `props`, `macros`, `groups`, `bibles`,
+  `version [list]`, `audio [playlists]` and `notices`;
+- a song's slides: `slides …`, `slide SONG N [--json]`, `slide item N SLIDE`;
+- `bible text …` and `bible search …`.
+
+Anything else, and `expect`, is refused in words before the app sees it ("A device paired to
+read can't use “next”: it only reads.").
+
+### The state over HTTP
+
+The key's fingerprint, made into the form curl pins (`sp remote pair` prints the fingerprint):
+
+    PIN=$(printf %s "$FINGERPRINT" | tr -d : | xxd -r -p | base64)
+    curl -k --pinnedpubkey "sha256//$PIN" -H "Authorization: Bearer $TOKEN" \
+      https://church-mac.local:4316/api/v1/now
+
+(`-k` only because nobody vouches for the certificate; the pin is the check.)
+
+- `GET /api/v1/state`: every part,
+  `{"api": 1, "epoch": "Hk3…", "version": 41, "now": 1795370000123, "parts": {…}}`.
+- `GET /api/v1/state/{part}`: one part,
+  `{"api": 1, "epoch": "Hk3…", "version": 41, "now": …, "part": "timers", "value": […]}`; `404`
+  for a part there isn't.
+- `GET /api/v1/now`: the same for the [`now` part](#the-state-part-by-part).
+- Each answer has `ETag: "<epoch>.<version>"` and `Cache-Control: no-store`. Send the tag back
+  as `If-None-Match` and, while nothing has changed, the answer is `304 Not Modified` with no
+  body, so a program asking every second costs almost nothing.
+- `HEAD` gives the headers alone; any other method is `405`.
+- While nothing else reads the state, the app publishes it for the request first (at most five
+  times a second, for every request together), so an answer is at most a moment old.
+
+### Server-Sent Events
+
+    curl -kN --pinnedpubkey "sha256//$PIN" -H "Authorization: Bearer $TOKEN" \
+      "https://church-mac.local:4316/api/v1/events?parts=now&events=slide.*,timer.*"
+
+    event: snapshot
+    id: Hk3….41.120
+    data: {"type":"snapshot","api":1,"epoch":"Hk3…","version":41,"seq":120,"now":…,"you":{…},"parts":{"now":{…}}}
+
+    event: change
+    id: Hk3….42.120
+    data: {"type":"change","version":42,"now":…,"parts":{"now":{…}}}
+
+    event: event
+    id: Hk3….42.121
+    data: {"type":"event","seq":121,"at":…,"event":"slide.changed","data":{…},"by":{…}}
+
+    : beat
+
+- `parts` and `events` in the query are as in [subscribe](#choosing-parts-and-events), separated
+  by commas (`%2C` and `%2A` are read as `,` and `*`). Left out, it is every part and no events.
+  A list that can't be read is `400`.
+- Each message is one line of JSON, the same as the WebSocket's, under `event: snapshot`,
+  `change` or `event`. Its `id` is `<epoch>.<version>.<seq>`: what this stream has sent so far.
+  Reconnecting with it as `Last-Event-ID` (a browser's `EventSource` does that by itself)
+  starts with what was missed: a `change`, then the events, while the epoch is the same and
+  every one of them is still kept; otherwise a snapshot.
+- A `: beat` comment comes every 15 seconds. None for 30 seconds means the connection is gone.
+- The stream ends with `event: closed`, `{"type": "closed", "code": 4401, "reason": "Signed out."}`,
+  when the device is forgotten (4401), the stream is disconnected at the computer (4000) or
+  Remote Control is switched off (1001), as the [close codes](#close-codes) say.
+- A stream counts as a page connected (Settings lists it, with Disconnect), within the pages'
+  [limits](#limits). A reader that stops taking what it is sent is let go once 8 messages wait
+  and 10 seconds more have passed.
+- In a browser, a page of this address can open `new EventSource("/api/v1/events?parts=now")`
+  with its cookie. No other site's page can read the stream, or any `/api/v1/` answer: none
+  carries an `Access-Control-*` header.
 
 ## The state, part by part
 
@@ -1103,6 +1289,39 @@ on a model without). Not connected, it is `{"connected": false, "status": "off"}
 
 **`versions`** — `{"versions": [{"id", "name"}], "on": {"id", "keep", "waiting"}}`.
 
+**`now`** — what is on screen and around it, flat, for an overlay or a button's label that reads
+one field each. Every key is always there (`null` when it has nothing), and the values are plain
+words and numbers. It is made from the other parts as they are published, so it never says
+other than they do, and like them it never ticks: a time running says when it started
+(milliseconds since 1970) and what it had counted before.
+
+    {"now": {"song": "Amazing Grace", "song_id": "…", "item": 3, "item_uid": "…",
+             "slide": 2, "slides": 6, "group": "Verse 1", "label": null,
+             "words": "Through many dangers, toils and snares", "lines": ["Through many dangers,\ntoils and snares"],
+             "words_hidden": false,
+             "next_kind": "slide", "next_song": "Amazing Grace", "next_slide": 3, "next_group": "Verse 2",
+             "next_words": "…",
+             "media": null, "media_started_at": null, "media_duration_ms": null,
+             "audio": null, "audio_started_at": null,
+             "message": null, "props": [], "stage_message": null,
+             "audience_on": true, "stage_on": true,
+             "timers": {"…": {"name": "Sermon", "started_at": 1795370000123, "counted_ms": 0, "total_ms": 1800000}},
+             "values": {"speaker": "Pastor Lee"}}}
+
+- `song`, `song_id`, `slide`, `slides`: as `live` says them. `item` is the item's number in the
+  playlist in front, `item_uid` the item's own id there, while it is the one on screen.
+- `group` and `label`: the slide's group and its label. `words`: the words as the screens show
+  them; `lines`: each text box's words, its lines kept; `words_hidden`: the words are hidden.
+- `next_kind` is what Next would do: `slide`, `item`, `playlist_end` or `continuous_off`
+  (`null` for nothing). `next_song`, `next_slide`, `next_group` and `next_words` say what it
+  would show, as far as it is known.
+- `media`, `message` and `props` as `live` has them; `media_started_at` and `media_duration_ms`
+  for a video; `audio` (the track) and `audio_started_at`; `stage_message`, the stage's message
+  while it is up.
+- `audience_on`, `stage_on`: whether those screens show anything.
+- `timers`, by id: `name`, `started_at` (`null` while stopped), `counted_ms` before that, and
+  `total_ms` for one with an end. `values`, by name: the words the screens show for it.
+
 ## Built-in names
 
 Some names are the app's, not the church's: the built-in theme ("Built-in"), and the first
@@ -1255,9 +1474,9 @@ The snapshot's `you` says this page's client number, its device's name and its *
 is its device's: `control` (everything above) for a page signed in with the password, and for a
 program paired with editing allowed; `buttons` for a program paired to run the show only
 ([what Buttons may send](#what-buttons-may-send)); `room` for the room phone ([what Room may
-send](#what-room-may-send)). The server refuses what a role doesn't allow
-before the app sees it, and the app asks again before carrying it out
-(`crates/sp-app/src/remote/policy.rs`), so a view-only role (step 2) is one more arm there.
+send](#what-room-may-send)); `read` for a program paired to read ([the Read role](#the-read-role)).
+The server refuses what a role doesn't allow before the app sees it, and the app asks again
+before carrying it out (`crates/sp-app/src/remote/policy.rs`).
 Settings › Phone remote lists the pages connected (device, address, since), with Disconnect.
 
 ## Limits
@@ -1267,9 +1486,11 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 | Connections | 64 at once; 16 from one address |
 | TLS handshake | 10 s |
 | Request headers | 10 s, 16 KB, 64 headers; HTTP/1.1 only |
-| A connection (not a WebSocket) | 2 minutes |
+| A connection (not a WebSocket) | 2 minutes; one carrying an event stream, as long as its reader keeps taking what it is sent (25 s without taking anything, and it is let go) |
 | Sign-in and pairing body | 4 KB |
-| Pages (WebSockets) | 16 at once; 4 from one device |
+| Pages (WebSockets and event streams) | 16 at once; 4 from one device |
+| Requests to `/api/v1/` | 10 a second per device (20 in a burst); past that `429` with `Retry-After: 1` |
+| An event stream's reader | 8 messages waiting, then 10 s, then let go |
 | A message from a page | 64 KB (more closes the socket) |
 | Messages from a page (any kind) | 20 a second, 40 in a burst; past that a command is refused with its id, and every other message is left unanswered |
 | Commands | 4 waiting per page; 40 a second (80 in a burst) from all pages together; 15 s for an answer |
@@ -1287,8 +1508,8 @@ Settings › Phone remote lists the pages connected (device, address, since), wi
 
 Who is who: the operator at the computer (trusted with everything); a person on the network
 with the password (trusted to run the show); a program paired at the computer, and anyone at
-its buttons (trusted with its role: to run the show, or with editing allowed as a page signed
-in is); the room phone, the last phone to open the room's address (trusted to run the
+its buttons (trusted with its role: to read, to run the show, or with editing allowed as a page
+signed in is); the room phone, the last phone to open the room's address (trusted to run the
 presentation and edit what is shown, but not with settings, deleting what is kept, or quitting); anyone else on the network; and web pages in any browser on the network (trusted with
 nothing).
 
@@ -1306,7 +1527,9 @@ nothing).
 | The room's code seen by people it isn't for: on a livestream (a camera may show the QR code on the wall), in a photo | The QR code is the room's only secret, and it lets in only a device that can reach the computer: only local-network addresses are answered, so a viewer of the stream can't use it. It works once (a new code is drawn as a phone joins), only while nothing is on the audience screens, for one room phone, which runs the presentation but can't change settings, delete what is kept or quit the app. A link preview or a browser fetching ahead can't spend it: only the join page's own POST does |
 | Guessing the room's code | About 40 random bits, with at most 10 wrong codes for each code drawn: the tenth from everywhere together draws a new code and refuses every room join for 30 s, and 10 a minute from one address refuse it for 5 minutes. Wrong codes also count with wrong passwords in the guard's waits, an address that must wait isn't checked, and the codes are compared in constant time; a code drawn before a new password or Forget All lets nobody in after |
 | A room phone changing settings, deleting what is kept on the box, or quitting the app | The Room role: Control's refusal first, then a list of those shapes, refused by their words; a test gives every command open to Control a decision for Room, so a new one is looked at for Room too. The role is the room list's, never chosen by the phone. Not seen for 12 hours, it is let in no more |
-| Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket and every POST; sign-in needs JSON |
+| A program paired to read, or anyone with its token, changing anything | The Read role: Control's refusal first, then only commands on a short list in shapes that change nothing, and never `expect`; the role is chosen at the computer, never by the program |
+| Another site's page using a signed-in browser (cross-site requests, cross-site WebSocket) | SameSite=Strict, HttpOnly cookie; `Origin` checked on the WebSocket (when the token is the cookie) and every POST; on `/api/v1/` a cookie request with another's `Origin` or a cross-site `Sec-Fetch-Site` is refused; no answer carries `Access-Control-*`, so none can be read from another site; sign-in needs JSON |
+| A bearer token taken from a program | It is the program's: Forget, Forget All or a new password revokes it. It is kept only as SHA-256, compared in constant time, and never logged |
 | DNS rebinding | `Host` must be the address the connection came in on |
 | Someone on the internet, if the computer is reachable from it (a forwarded port) | Only local-network addresses are answered |
 | Reading or writing the computer's files through the page | No path from a request is ever served; commands that name files or folders are refused for pages by their words, and again where each would open a file, whatever words got there (a title or name is then all words; the disk is never looked at for a page); pictures are found by id |
@@ -1318,7 +1541,7 @@ nothing).
 | Keys, sign-ins, the menu bar (Quit, Install Command Line Tool), Remote Control's own settings | Closed to pages |
 | Script injection into the page | Strict CSP (no inline script, no eval), `textContent` only, no framing |
 | Flooding the app or the server | The limits above; commands are carried out on the main thread one at a time as `sp`'s are, never blocking the screens' thread; pictures drawn a few per turn of the event loop; the preview read back on the server's own thread from the window's own textures |
-| A page left open forever | Heartbeats, and closing after 45 s of silence |
+| A page left open forever | Heartbeats, and closing after 45 s of silence; an event stream whose reader stops taking what it is sent is let go |
 
 **Needs checking at each church (for the owner):** "only the local network is answered" looks at
 the address a connection comes from. A router that forwards a port to the computer with its own
@@ -1384,10 +1607,9 @@ importer reads untrusted files).
 **8. Extend Undo.** Add history steps for renames, screens, settings, macro steps, and the Edit
 page's objects.
 
-**10. Roles.** A `view` role (state, pictures and the preview; only commands that read), signed
-in with a second password. Each device already keeps its role (`sp remote --json`'s
-`devices[].role`), chosen for a program when its pairing is opened; choosing one in Settings is
-still to come.
+**10. Roles.** The Read role is built, for a program paired at the computer
+([the Read role](#the-read-role)). Still to come: a page signing in to read with a second
+password, and choosing a device's role in Settings.
 
 **11. Settings the page draws from.** A `settings` part: key mappings (the Mac's
 no-function-key rule included), groups with their colours and keys, transitions, Continuous,

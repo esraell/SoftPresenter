@@ -4061,12 +4061,25 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The program is
   remembered as a device of its own, which runs the show: none of the commands it may send
   makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the
-  steps the operator gave it (a Canva sync, say); `sp remote pair --editing` lets it edit too.
+  steps the operator gave it (a Canva sync, say); `sp remote pair --editing` lets it edit too,
+  and `sp remote pair --read` pairs one that only reads (an overlay, a dashboard, a confidence
+  screen): it reads the state, the events and the pictures, and may send only the commands
+  that read. A paired program sends its token as `Authorization: Bearer`, with no `Origin`.
   The code works once; five wrong codes close the pairing, as do `sp remote pair off`,
   switching Remote Control off, a change of where it listens, a new password and Forget All.
   `sp remote` lists a paired program with what it may do, and it is forgotten as any device is.
   Settings has no Pair a Device window yet: it lists a paired program among the devices
   remembered.
+- **Read the show from a program**: a paired program (or a page of this address) asks
+  `GET /api/v1/now` for what is on screen, flat (the song, slide, group, words, what Next shows,
+  media, audio, messages, timers, live values), or `/api/v1/state` for every part, with an ETag
+  and `304` while nothing changed; or follows `GET /api/v1/events` for each change and event as
+  Server-Sent Events, taking up where it was after a drop. Events say what happened and who did
+  it: a slide or item changed, a layer cleared, media and audio started or ended, a message or
+  prop shown or hidden, a timer started, at zero or over, a notice, a live value, a command
+  carried out. A page over the WebSocket may ask for the same events and for only the parts it
+  wants ([remote-api.md](remote-api.md#reading-the-show-from-a-program)). No other site's page
+  can read any of it.
 - **This computer only**: `sp remote listen this-computer` keeps Remote Control listening on
   this computer alone (127.0.0.1), for a remote that runs on it, such as a button panel's
   plugin: no other device can connect. Kept through off and on and the next time the app opens;

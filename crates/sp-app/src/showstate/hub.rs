@@ -1,11 +1,13 @@
-//! The state remote pages are sent: named parts (what is on screen, the playlists, the timers, the live values…),
-//! each a piece of JSON, with a version number that goes up by one whenever any part changes.
+//! The show's state as readers are sent it: named parts (what is on screen, the playlists, the
+//! timers, the live values…), each a piece of JSON, with a version number that goes up by one
+//! whenever any part changes.
 //!
 //! A page is sent the whole state when it connects (a snapshot), then each change as the parts
 //! that changed. Each part remembers the version it last changed at, so a page that reconnects
 //! saying the version it had is sent exactly the parts that changed since, and nothing else.
-//! The versions count from 1 each time Remote Control is switched on, under a new `epoch` (a
-//! random word): a page from before, or from another start, is sent a snapshot instead.
+//! The versions count from 1 each time the app starts, under a new `epoch` (a random word): a
+//! page from another start is sent a snapshot instead. Remote Control switched off and on keeps
+//! them ([`super::Engine`] lives as long as the app).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -107,6 +109,11 @@ impl Hub {
     /// Every part, by name.
     pub fn all(&self) -> Vec<(String, Arc<str>)> {
         self.parts.iter().map(|(name, part)| (name.clone(), part.json.clone())).collect()
+    }
+
+    /// One part, by name, as published.
+    pub fn part(&self, name: &str) -> Option<Arc<str>> {
+        self.parts.get(name).map(|part| part.json.clone())
     }
 }
 

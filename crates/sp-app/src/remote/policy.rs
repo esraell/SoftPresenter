@@ -48,6 +48,10 @@ pub enum Role {
     /// own link, `/api/room`, and nothing else. Refused every command, and let in nowhere else
     /// (the server takes its token on `/api/room` only).
     Main,
+    /// A program that only reads (`sp remote pair --read`): an overlay, a dashboard, a
+    /// confidence screen. It reads the state, the events and the pictures, and sends only the
+    /// commands that read, of those Control may send ([`READ_OPEN`]).
+    Read,
 }
 
 impl Role {
@@ -57,9 +61,44 @@ impl Role {
             Role::Buttons => "buttons",
             Role::Room => "room",
             Role::Main => "main",
+            Role::Read => "read",
         }
     }
 }
+
+/// The first words of the commands a program paired to read may send, each only in the shapes
+/// that change nothing (`control::only_reads`), and only those Control may send: what is on
+/// screen (`status`), the lists, a song's slides (`slides`, `slide … --json`), the values and
+/// `help`. Nothing here asks the internet, starts a job or reads the computer's folders.
+pub const READ_OPEN: &[&str] = &[
+    "help",
+    "status",
+    "songs",
+    "slides",
+    "slide",
+    "playlists",
+    "playlist",
+    "libraries",
+    "library",
+    "media",
+    "media-playlist",
+    "themes",
+    "screens",
+    "timers",
+    "values",
+    "value",
+    "sources",
+    "source",
+    "messages",
+    "props",
+    "macros",
+    "groups",
+    "bibles",
+    "bible",
+    "version",
+    "audio",
+    "notices",
+];
 
 /// The first words of the commands open to Control. Every command `control.rs` knows is either
 /// here or in [`CLOSED`].
@@ -84,6 +123,7 @@ pub const OPEN: &[&str] = &[
     "timers",
     "values",
     "sources",
+    "outputs",
     "messages",
     "props",
     "macros",
@@ -109,6 +149,7 @@ pub const OPEN: &[&str] = &[
     "timer",
     "value",
     "source",
+    "output",
     "macro",
     "announce",
     "bible",
@@ -169,6 +210,11 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     // address or file it is given) is done at the computer.
     ("sources", &[""]),
     ("source", &["", "list"]),
+    // Where what is on screen is sent as it changes. A page signed in with the password (the
+    // admin) sets up OSC and webhooks; a files output names a folder on the computer, and is
+    // refused by its words below (the kind is the word after `add`, and an id names its kind).
+    ("outputs", &[""]),
+    ("output", &["", "list", "add", "set", "remove", "delete", "pause", "resume", "test"]),
     // A Stream Deck plugged into the computer: its pages and keys, and how bright they are. A
     // key's picture names a file on the computer (refused by its words below), and which decks
     // SoftPresenter uses or leaves to another program is chosen at the computer.
@@ -364,6 +410,9 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("values", &[""]),
     ("sources", &[""]),
     ("source", &["", "list"]),
+    // The outputs, listed; setting one up is the admin's or the computer's.
+    ("outputs", &[""]),
+    ("output", &["", "list"]),
     ("macro", &["run"]),
     ("announce", &["*"]),
     ("bible", &["REFERENCE", "text", "search", "history"]),
@@ -412,6 +461,8 @@ pub fn refusal(role: Role, args: &[String]) -> Option<String> {
         // may), then what stays with the admin, in Room's words.
         Role::Room => control_refusal(&args)
             .or_else(|| room_refuses(&args).map(|words| room_refused(&args[..words.min(args.len())].join(" ")))),
+        // Never more than Control, and then only what reads.
+        Role::Read => control_refusal(&args).or_else(|| read_refusal(&args)),
         // A main desk sends states on its own link, never a command.
         Role::Main => Some(
             t(
@@ -434,6 +485,22 @@ pub fn refusal_on_screen(role: Role, args: &[String], ndi_on_screen: bool) -> Op
         .any(|pair| pair[0].eq_ignore_ascii_case("--layer") && pair[1].to_lowercase().starts_with("announcement"));
     let mutes = word(0) == "video" && word(1) == "mute" && !announcements;
     (role == Role::Buttons && ndi_on_screen && mutes).then(|| buttons_refused(&args[..2].join(" ")))
+}
+
+/// Of what Control lets by, what a program paired to read may not send: anything but a command
+/// on [`READ_OPEN`] in a shape that only reads. Named by its first word.
+fn read_refusal(args: &[String]) -> Option<String> {
+    let first = args.first().map(|word| word.to_lowercase()).unwrap_or_default();
+    // `songs` lists them; its `report` and `find` are for the people who prepare.
+    let narrower = first != "songs" || args.len() == 1;
+    let reads = READ_OPEN.contains(&first.as_str()) && narrower && crate::control::only_reads(args);
+    (!reads).then(|| {
+        tf(
+            "remote.refused.read",
+            "A device paired to read can't use {command}: it only reads.",
+            &[("command", &quoted(args.first().map_or("", String::as_str)))],
+        )
+    })
 }
 
 /// What a room phone is told when a command is refused it, named by its words.
@@ -484,6 +551,8 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         ("words" | "pick" | "show-picked", _) => Some(1),
         ("video", "level") => Some(2),
         ("video", _) => args.iter().position(|w| w.eq_ignore_ascii_case("--layer")).map(|at| at + 1),
+        // The outputs send song words and notices off the box: set up by the admin, listed by all.
+        ("output", "add" | "set" | "remove" | "delete" | "pause" | "resume" | "test") => Some(2),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
@@ -594,6 +663,7 @@ pub enum AtComputer {
     TidyLibrary,
     FindSongs,
     DeckPicture,
+    OutputFiles,
 }
 
 impl AtComputer {
@@ -683,6 +753,10 @@ impl AtComputer {
                 "remote.at_computer.find_songs",
                 "Looking for songs on the computer is done at the computer, not from the remote page.",
             ),
+            AtComputer::OutputFiles => t(
+                "outputs.at_computer_files",
+                "A files output names a folder on the computer: it is set up there, not from the remote page.",
+            ),
         }
     }
 }
@@ -741,6 +815,30 @@ fn control_refusal(args: &[String]) -> Option<String> {
         ("menu", _) if args.len() > 1 => at_computer(AtComputer::MenuBar),
         // Files and folders on the computer: reading them in, following them.
         ("audio", "add") => at_computer(AtComputer::AudioTracks),
+        // A files output names a folder on the computer: added, changed, tried, paused and removed
+        // at the computer only. The kind is always the word after `add` (only `osc` and `webhook`
+        // are open), and an id always names its kind (`files-1`), as the handler reads them. A
+        // refusal quotes two words: the third may be an address with a key in it.
+        ("output", "add") => match crate::outputs::Kind::from_word(&word(2)) {
+            Some(crate::outputs::Kind::Osc | crate::outputs::Kind::Webhook) => None,
+            Some(crate::outputs::Kind::Files) => at_computer(AtComputer::OutputFiles),
+            None => Some(tf(
+                "remote.refused.command",
+                "The remote page can't use the command {command}.",
+                &[("command", &quoted(&args[..2].join(" ")))],
+            )),
+        },
+        ("output", "set" | "remove" | "delete" | "pause" | "resume" | "test") => {
+            match crate::outputs::kind_of_id(&word(2)) {
+                Some(crate::outputs::Kind::Osc | crate::outputs::Kind::Webhook) => None,
+                Some(crate::outputs::Kind::Files) => at_computer(AtComputer::OutputFiles),
+                None => Some(tf(
+                    "remote.refused.command",
+                    "The remote page can't use the command {command}.",
+                    &[("command", &quoted(&args[..2].join(" ")))],
+                )),
+            }
+        }
         // A key's picture is a file on the computer, wherever in the words it is named.
         ("deck", "set") if args.iter().any(|w| w.eq_ignore_ascii_case("--picture")) => {
             at_computer(AtComputer::DeckPicture)
@@ -1169,6 +1267,79 @@ mod tests {
         }
     }
 
+    /// The admin's page (Control) sets up OSC and webhooks; a files output, which names a folder
+    /// on the computer, is the computer's alone, however its words are written. A device paired
+    /// to run the show and a room phone list them and nothing more.
+    #[test]
+    fn the_admin_sets_up_osc_and_webhooks_and_a_files_output_stays_at_the_computer() {
+        for line in [
+            "outputs",
+            "output",
+            "output list",
+            "output add osc 192.168.1.20:8000 --rate 10",
+            "OUTPUT ADD WEBHOOK https://hooks.example.org/x",
+            "output set osc-1 rate=5",
+            "output set webhook-2 secret=new",
+            "output remove webhook-1",
+            "output delete osc-3",
+            "output pause OSC-1",
+            "output resume webhook-1",
+            "output test webhook-1",
+        ] {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+        }
+        for line in [
+            "output add files /srv/stream",
+            "output add FILES /etc",
+            "output set files-1 folder=/etc",
+            "output remove files-1",
+            "output delete FILES-2",
+            "output pause files-1",
+            "output resume files-1",
+            "output test files-1",
+        ] {
+            assert_eq!(
+                refusal(Role::Control, &words(line)).as_deref(),
+                Some(AtComputer::OutputFiles.words()),
+                "{line}"
+            );
+        }
+        // A refusal never repeats the word where the kind or id goes: it may be an address.
+        let refused = refusal(Role::Control, &words("output add https://hooks.example.org/KEY123")).unwrap_or_default();
+        assert!(!refused.contains("hooks.example.org"), "{refused}");
+        // Any other word where the kind or the id goes is refused, never let through.
+        for line in [
+            "output add file /etc",
+            "output add folder /etc",
+            "output add --paused files /etc",
+            "output add",
+            "output set /etc folder=/x",
+            "output set",
+            "output remove osc",
+            "output frobnicate osc-1",
+            "outputs list",
+        ] {
+            assert!(refusal(Role::Control, &words(line)).is_some(), "{line}");
+        }
+        for role in [Role::Buttons, Role::Room] {
+            for line in ["outputs", "output", "output list"] {
+                assert_eq!(refusal(role, &words(line)), None, "{line} for {role:?}");
+            }
+            for line in [
+                "output add osc 192.168.1.20:8000",
+                "output add webhook https://hooks.example.org/x",
+                "output set osc-1 rate=5",
+                "output remove webhook-1",
+                "output pause osc-1",
+                "output resume osc-1",
+                "output test webhook-1",
+            ] {
+                assert!(refusal(role, &words(line)).is_some(), "{line} for {role:?}");
+            }
+        }
+        assert!(refusal(Role::Main, &words("output list")).is_some());
+    }
+
     /// The library's songs can be listed from a page; looking through the computer's folders
     /// for songs, and bringing them in, can't.
     #[test]
@@ -1508,6 +1679,7 @@ mod tests {
         "library open all",
         "bible John 3:16",
         "bible text John 3:16",
+        "bible search grace",
         "bible search grace",
         "bible history",
         "song info Amazing",
@@ -1974,6 +2146,7 @@ mod tests {
         "bible John 3:16 --show",
         "bible text John 3:16",
         "bible search grace",
+        "bible search grace",
         "bible history",
         "continuous on",
         "view bible",
@@ -2119,6 +2292,9 @@ mod tests {
         "remote listen network",
         "remote forget all",
         "remote pair",
+        "remote pair --editing",
+        "remote pair --read",
+        "remote pair --main",
         "remote room open",
         "remote room release",
         "voxlive connect KEY",
@@ -2223,6 +2399,9 @@ mod tests {
         ("value", &["*"]),
         ("sources", &[]),
         ("source", &[]),
+        // The outputs: listed only; set up by the admin.
+        ("outputs", &[]),
+        ("output", &["add", "set", "remove", "delete", "pause", "resume", "test"]),
     ];
 
     #[test]
@@ -2313,6 +2492,144 @@ mod tests {
         assert!(by_control > 100 && by_buttons > 80, "only {by_control} and {by_buttons} lines");
     }
 
+    /// What a program paired to read may send: each a shape that only reads.
+    const READ_READS: &[&str] = &[
+        "help",
+        "status",
+        "songs",
+        "slides",
+        "slides Amazing",
+        "slides item 2",
+        "slides item 3",
+        "slide Grace 2",
+        "slide Grace 2 --json",
+        "slide 3 1",
+        "slide item 2 1",
+        "slide item 3 2",
+        "playlists",
+        "playlist",
+        "playlist 2",
+        "playlist list",
+        "playlist Sunday",
+        "libraries",
+        "library list",
+        "media",
+        "media-playlist",
+        "media-playlist items Walk-in",
+        "themes",
+        "screens",
+        "timers",
+        "values",
+        "value list",
+        "sources",
+        "source",
+        "source list",
+        "messages",
+        "props",
+        "macros",
+        "groups",
+        "bibles",
+        "bible text John 3:16",
+        "bible search grace",
+        "version",
+        "version list",
+        "audio",
+        "audio playlists",
+        "notices",
+    ];
+
+    /// What it may not: everything that changes the show or anything kept, and the reads that
+    /// ask the internet, start a job or look through the computer.
+    const READ_REFUSED: &[&str] = &[
+        "next",
+        "previous",
+        "clear",
+        "clear all",
+        "go 3",
+        "audience off",
+        "message show Welcome",
+        "prop show Logo",
+        "timer start Sermon",
+        "value set score 3",
+        "value next lyrics",
+        "value current lyrics 2",
+        "media show 1",
+        "media-playlist play Walk-in",
+        "playlist add Amazing Grace to Sunday",
+        "library 2",
+        "slide text Amazing Grace 1 Hello",
+        "notices seen",
+        "notices clear",
+        "audio play",
+        "bible John 3:16",
+        "version on Youth",
+        "macro run Start",
+        "undo",
+        "song new Hymn",
+        "search grace",
+        "songs report",
+        "songs find",
+        "job 1",
+        "displays",
+        "decklink",
+        "catalog search grace",
+        "songbooks",
+        "voxlive",
+        "canva",
+        "mixer",
+        "deck",
+        "remote off",
+        "remote pair --read",
+        "menu Quit",
+    ];
+
+    fn read(line: &str) -> Option<String> {
+        refusal(Role::Read, &words(line))
+    }
+
+    #[test]
+    fn a_program_paired_to_read_sends_only_what_reads() {
+        for line in READ_READS {
+            assert!(crate::control::only_reads(&words(line)), "{line} only reads");
+            assert_eq!(read(line), None, "{line} is open to Read");
+        }
+        for line in READ_REFUSED {
+            assert!(read(line).is_some(), "{line} is refused to Read");
+        }
+        for word in READ_OPEN {
+            assert!(OPEN.contains(word), "{word} is open to Read but not to Control");
+        }
+    }
+
+    /// Read sends no more than Control, and of every command line the tests here know, exactly
+    /// those in [`READ_READS`]: a shape opened to Read by a change elsewhere fails here first.
+    #[test]
+    fn read_is_never_more_than_control_and_only_what_is_listed() {
+        let lists = [
+            RUNNING_THE_SHOW,
+            FILES_KEYS_THE_MENU_AND_WAITS,
+            BUTTONS_RUN,
+            BUTTONS_KEEP,
+            ROOM_RUN,
+            ROOM_ADMIN,
+            ROOM_ADMIN_NO_PAGE_MAY,
+            READ_READS,
+            READ_REFUSED,
+        ];
+        let mut unlisted = Vec::new();
+        for line in lists.into_iter().flatten() {
+            if let Some(control) = refusal(Role::Control, &words(line)) {
+                assert_eq!(read(line), Some(control), "{line} is refused to Control, so to Read in its words");
+            }
+            match read(line) {
+                None if !READ_READS.contains(line) => unlisted.push(*line),
+                Some(_) => assert!(!READ_READS.contains(line), "{line} is in READ_READS but refused to Read"),
+                None => {}
+            }
+        }
+        assert!(unlisted.is_empty(), "open to Read but not in READ_READS: {unlisted:?}");
+    }
+
     /// Every command open to Control has a decision for Room in [`ROOM_DECISIONS`], and Room's own
     /// list refuses what that says and nothing else: a new command, or a shape of one, is looked at
     /// for Room before a room phone can use it, or loses it.
@@ -2374,9 +2691,13 @@ mod tests {
     #[test]
     fn a_role_is_kept_by_its_word() {
         assert_eq!(Role::default(), Role::Control);
-        for (role, word) in
-            [(Role::Control, "control"), (Role::Buttons, "buttons"), (Role::Room, "room"), (Role::Main, "main")]
-        {
+        for (role, word) in [
+            (Role::Control, "control"),
+            (Role::Buttons, "buttons"),
+            (Role::Room, "room"),
+            (Role::Main, "main"),
+            (Role::Read, "read"),
+        ] {
             assert_eq!(role.word(), word);
             assert_eq!(serde_json::to_string(&role).unwrap(), format!("\"{word}\""));
             assert_eq!(serde_json::from_str::<Role>(&format!("\"{word}\"")).unwrap(), role);

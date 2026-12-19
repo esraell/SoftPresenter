@@ -5,7 +5,7 @@
 //! It never touches the windows or the screens. Everything it asks of the app goes through the
 //! [`Backend`] (in the app, the event loop's proxy: a command is carried out on the main thread
 //! by the same handler `sp` reaches, and its reply comes back), and the state it sends is what
-//! the app publishes into the [`Hub`].
+//! the app publishes into the show's state ([`crate::showstate::Engine`]), which outlives it.
 //!
 //! What every request goes through, in order:
 //! 1. Connections: at most [`MOST_CONNECTIONS`], [`MOST_FROM_ONE_ADDRESS`] from one address; the
@@ -416,8 +416,9 @@ impl ThumbCache {
 /// What the server and the app share while Remote Control is on.
 pub struct Shared {
     pub store: Arc<Mutex<auth::Store>>,
-    hub: Mutex<Hub>,
-    hub_tx: watch::Sender<u64>,
+    /// The show's state, as the app publishes it: the same engine for the whole run, whatever
+    /// switches the server on and off.
+    pub engine: Arc<crate::showstate::Engine>,
     pages: Mutex<Vec<Connected>>,
     page_count: AtomicUsize,
     next_page: AtomicU64,
@@ -446,6 +447,10 @@ pub struct Shared {
     commands: Mutex<Bucket>,
     /// Connects by each device.
     connects: Mutex<HashMap<String, Bucket>>,
+    /// Requests to `/api/v1/` by each device.
+    reads: Mutex<HashMap<String, Bucket>>,
+    /// When the app was last asked to publish for a request to `/api/v1/` (`api::fresh`).
+    refreshed: Mutex<Option<Instant>>,
     /// The theme versions there are: a picture asked for in any other is drawn in the usual
     /// look, so made-up version ids can't make the app draw again and again.
     versions: Mutex<std::collections::HashSet<Uuid>>,
@@ -480,12 +485,14 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(store: Arc<Mutex<auth::Store>>, backend: Box<dyn Backend>) -> Result<Arc<Shared>, String> {
-        let epoch = auth::random_word(9)?;
-        Ok(Arc::new(Shared {
+    pub fn new(
+        store: Arc<Mutex<auth::Store>>,
+        backend: Box<dyn Backend>,
+        engine: Arc<crate::showstate::Engine>,
+    ) -> Arc<Shared> {
+        Arc::new(Shared {
             store,
-            hub: Mutex::new(Hub::new(epoch)),
-            hub_tx: watch::channel(0).0,
+            engine,
             pages: Mutex::new(Vec::new()),
             page_count: AtomicUsize::new(0),
             next_page: AtomicU64::new(1),
@@ -507,6 +514,8 @@ impl Shared {
             closing: watch::channel(false).0,
             commands: Mutex::new(Bucket::new(ALL_COMMANDS_A_SECOND, ALL_COMMANDS_A_SECOND * 2.0)),
             connects: Mutex::new(HashMap::new()),
+            reads: Mutex::new(HashMap::new()),
+            refreshed: Mutex::new(None),
             versions: Mutex::new(std::collections::HashSet::new()),
             local_name: Mutex::new(None),
             language: AtomicU8::new(0),
@@ -517,7 +526,7 @@ impl Shared {
             follow: Mutex::new(crate::room::follow::Follower::default()),
             main_link: Mutex::new(None),
             box_id: OnceLock::new(),
-        }))
+        })
     }
 
     /// The room's name as it is set now (from the app's main thread, on each pass).
@@ -552,24 +561,9 @@ impl Shared {
         crate::i18n::with_language(self.language(), words)
     }
 
-    /// Takes the state as it is now (from the app's main thread); pages are sent what changed.
-    pub fn publish<'a>(&self, parts: impl IntoIterator<Item = (&'a str, String)>) {
-        let version = {
-            let Ok(mut hub) = self.hub.lock() else { return };
-            if !hub.publish(parts) {
-                return;
-            }
-            hub.version()
-        };
-        self.hub_tx.send_replace(version);
-    }
-
     /// Checks against the state published by the app's main thread.
     pub fn check_expect(&self, expect: &Expect) -> Expectation {
-        match self.hub.lock() {
-            Ok(hub) => hub.check(expect),
-            Err(_) => Expectation::Moved(expect.parts.clone()),
-        }
+        self.engine.check(expect)
     }
 
     /// How many pages are connected now.
@@ -1134,8 +1128,11 @@ async fn serve(
             let _slot = slot;
             let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE_WITHIN, acceptor.accept(tcp)).await else { return };
             let conn = Conn { local, peer };
+            let streaming = Arc::new(api::Streaming::new());
+            let held = streaming.clone();
             let service = hyper::service::service_fn(move |mut request: Request<hyper::body::Incoming>| {
                 request.extensions_mut().insert(conn);
+                request.extensions_mut().insert(held.clone());
                 tower::ServiceExt::oneshot(router.clone(), request)
             });
             let mut http = hyper::server::conn::http1::Builder::new();
@@ -1145,7 +1142,16 @@ async fn serve(
                 .max_headers(64)
                 .keep_alive(true);
             let serving = http.serve_connection(hyper_util::rt::TokioIo::new(stream), service).with_upgrades();
-            let _ = tokio::time::timeout(LONGEST_CONNECTION, serving).await;
+            tokio::pin!(serving);
+            if tokio::time::timeout(LONGEST_CONNECTION, serving.as_mut()).await.is_err() {
+                // An event stream outlives the limit for as long as its reader keeps taking what
+                // it is sent; one that stops is let go, its connection with it.
+                while let Some(left) = streaming.left() {
+                    if tokio::time::timeout(left, serving.as_mut()).await.is_ok() {
+                        break;
+                    }
+                }
+            }
         });
     }
     // Every page is told Remote Control is switching off, and given a moment to hear it.
@@ -1176,6 +1182,10 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/join", any(join))
         .route("/api/ws", any(socket))
         .route("/api/room", any(room::link))
+        .route("/api/v1/state", any(api::state))
+        .route("/api/v1/state/{part}", any(api::state_part))
+        .route("/api/v1/now", any(api::now))
+        .route("/api/v1/events", any(api::events))
         .route("/thumb/{slide}/{version}/{file}", any(thumb))
         .fallback(not_found)
         .with_state(shared)
@@ -1190,6 +1200,10 @@ struct Gate {
     device: Option<(String, String, Role)>,
     /// The main desk, by id and name, when the request carried its token.
     main: Option<(String, String)>,
+    /// The request carried `Authorization` (a program's `Bearer` token), not a cookie. Another
+    /// site's page can't send that header here (nothing answers the browser's preflight for
+    /// it), so such a request needs no `Origin`.
+    bearer: bool,
 }
 
 /// Checks a request's `Host` against the address its connection came in on, and reads its
@@ -1226,7 +1240,13 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         _ => host,
     };
     let ip = conn.peer.ip();
-    let device = cookie(parts).and_then(|token| {
+    // A program's token comes in `Authorization: Bearer …`, a page's in its cookie. A request
+    // with that header is read by it alone, never by a cookie besides.
+    let (token, bearer) = match bearer_token(parts) {
+        Some(token) => (token, true),
+        None => (cookie(parts), false),
+    };
+    let device = token.and_then(|token| {
         let store = shared.store.lock().ok()?;
         store.device_of(&token).map(|d| (d.id.clone(), d.name.clone(), d.role))
     });
@@ -1241,7 +1261,7 @@ fn gate(shared: &Shared, parts: &Parts) -> Result<Gate, Box<Response<Body>>> {
         Some((id, name, Role::Main)) => (None, Some((id, name))),
         other => (other, None),
     };
-    Ok(Gate { host, ip, device, main })
+    Ok(Gate { host, ip, device, main, bearer })
 }
 
 /// Whether an address is on a local network: this computer, the private ranges (10/8,
@@ -1297,6 +1317,22 @@ fn origin_allowed(parts: &Parts, host: &str) -> bool {
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|origin| origin.eq_ignore_ascii_case(&format!("https://{host}")))
+}
+
+/// The token a program sends as `Authorization: Bearer TOKEN`: `None` without that header,
+/// `Some(None)` with one that isn't a single bearer token of a token's length.
+fn bearer_token(parts: &Parts) -> Option<Option<String>> {
+    let mut all = parts.headers.get_all(header::AUTHORIZATION).iter();
+    let value = all.next()?;
+    if all.next().is_some() {
+        return Some(None);
+    }
+    Some(value.to_str().ok().and_then(|value| {
+        let (scheme, token) = value.trim().split_once(' ')?;
+        let token = token.trim();
+        (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() && token.len() <= 128 && !token.contains(' '))
+            .then(|| token.to_owned())
+    }))
 }
 
 /// The device token in a request's cookies.
@@ -2518,7 +2554,9 @@ async fn socket(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let Some((device, name, role)) = gate.device else {
         return plain(StatusCode::UNAUTHORIZED, &host, "Sign in first.");
     };
-    if !origin_allowed(&parts, &host) {
+    // A page's cookie goes with any request its browser makes, so its Origin must be this page;
+    // a program's bearer token is sent only by that program.
+    if !gate.bearer && !origin_allowed(&parts, &host) {
         return plain(StatusCode::FORBIDDEN, &host, "Not from this page.");
     }
     if let Some(full) = full(&shared, &device) {
@@ -2574,11 +2612,13 @@ fn full(shared: &Shared, device: &str) -> Option<&'static str> {
     None
 }
 
-/// A page's place among those connected, given back when it goes.
+/// A page's place among those connected, given back when it goes. While it is there, the app
+/// publishes the state (it counts as a reader of the show's state).
 struct Registered {
     shared: Arc<Shared>,
     id: u64,
     watching: bool,
+    _reading: crate::showstate::Subscription,
 }
 
 impl Registered {
@@ -2625,7 +2665,8 @@ fn register(shared: &Arc<Shared>, caller: &Caller, kick: Arc<Kick>) -> Option<Re
     });
     shared.update_page_count(&pages);
     drop(pages);
-    let registered = Registered { shared: shared.clone(), id: caller.client, watching: false };
+    let registered =
+        Registered { shared: shared.clone(), id: caller.client, watching: false, _reading: shared.engine.subscribe() };
     // Listed first, then looked at: a device forgotten from here on is closed by the forget's
     // own sign-out; one forgotten since its connection was let in is caught now.
     if !shared.remembered(&caller.device) {
@@ -2675,23 +2716,34 @@ pub fn reply_message(id: &serde_json::Value, reply: &Reply) -> String {
     )
 }
 
-fn snapshot_message(hub: &Hub, caller: &Caller, room: &str) -> String {
+/// The whole state as the page asked for it (`wanted`: the parts it subscribed to, all with
+/// none), with `seq`: the last event before it.
+fn snapshot_message(hub: &Hub, caller: &Caller, room: &str, wanted: Option<&[String]>, seq: u64) -> String {
     // `room`: the room's name as its TV shows it, for a room phone's page to say whose screens
     // it runs.
     let you =
         serde_json::json!({"client": caller.client, "device": caller.name, "role": caller.role.word(), "room": room});
     format!(
-        "{{\"type\":\"snapshot\",\"epoch\":{},\"version\":{},\"now\":{},\"you\":{},\"parts\":{}}}",
+        "{{\"type\":\"snapshot\",\"api\":{},\"epoch\":{},\"version\":{},\"seq\":{seq},\"now\":{},\"you\":{},\"parts\":{}}}",
+        crate::showstate::API,
         serde_json::to_string(hub.epoch()).unwrap_or_default(),
         hub.version(),
         now_ms(),
         you,
-        hub::parts_object(&hub.all())
+        hub::parts_object(&only_wanted(hub.all(), wanted))
     )
 }
 
 fn change_message(version: u64, parts: &[(String, Arc<str>)]) -> String {
     format!("{{\"type\":\"change\",\"version\":{version},\"now\":{},\"parts\":{}}}", now_ms(), hub::parts_object(parts))
+}
+
+/// The parts a page subscribed to, of these (all of them when it didn't say).
+fn only_wanted(parts: Vec<(String, Arc<str>)>, wanted: Option<&[String]>) -> Vec<(String, Arc<str>)> {
+    match wanted {
+        None => parts,
+        Some(wanted) => parts.into_iter().filter(|(name, _)| wanted.iter().any(|want| want == name)).collect(),
+    }
 }
 
 fn error_message(text: &str) -> String {
@@ -2728,6 +2780,13 @@ impl ExpectLimit {
 struct PageState {
     epoch: String,
     version: Option<u64>,
+    /// The parts it subscribed to (`None`: all of them) and the events (none until it asks).
+    parts: Option<Vec<String>>,
+    events: crate::showstate::Patterns,
+    /// The last event it has been sent, or that came before its snapshot.
+    seq: u64,
+    /// Events after `seq` are to be sent now (it resumed, or subscribed).
+    events_due: bool,
     bucket: Bucket,
     expects: ExpectLimit,
     waiting: Arc<Semaphore>,
@@ -2748,13 +2807,18 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         close_with(&mut socket, code, reason).await;
         return;
     };
-    let mut changes = shared.hub_tx.subscribe();
+    let mut changes = shared.engine.versions();
     let mut frames = shared.preview_frame.subscribe();
     let mut closing = shared.closing.subscribe();
     let (replies_tx, mut replies) = mpsc::channel::<String>(32);
+    let mut seqs = shared.engine.seqs();
     let mut state = PageState {
         epoch: String::new(),
         version: None,
+        parts: None,
+        events: crate::showstate::Patterns::default(),
+        seq: shared.engine.seq(),
+        events_due: false,
         bucket: Bucket::new(COMMANDS_A_SECOND, COMMANDS_A_SECOND * 2.0),
         expects: ExpectLimit::default(),
         waiting: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
@@ -2816,6 +2880,9 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                         if !watched && registered.watching {
                             frames.mark_changed();
                         }
+                        if std::mem::take(&mut state.events_due) {
+                            seqs.mark_changed();
+                        }
                     }
                     Message::Binary(_) => {
                         // Counted as any message is; past the limit, not even answered.
@@ -2843,13 +2910,17 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     break;
                 }
                 let room = shared.room_name();
+                let seq = shared.engine.seq();
                 let out = {
-                    let Ok(hub) = shared.hub.lock() else { break };
+                    let hub = shared.engine.hub();
                     let had = state.version.unwrap_or(0);
-                    let out = match hub.since(&state.epoch, had) {
+                    let out = match hub.since(&state.epoch, had).map(|parts| only_wanted(parts, state.parts.as_deref())) {
                         Some(parts) if parts.is_empty() => None,
                         Some(parts) => Some(change_message(hub.version(), &parts)),
-                        None => Some(snapshot_message(&hub, &caller, &room)),
+                        None => {
+                            state.seq = seq;
+                            Some(snapshot_message(&hub, &caller, &room, state.parts.as_deref(), seq))
+                        }
                     };
                     state.version = Some(hub.version());
                     state.epoch = hub.epoch().to_owned();
@@ -2858,6 +2929,48 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                 if let Some(out) = out
                     && !say(&mut socket, Message::text(out)).await
                 {
+                    break;
+                }
+            }
+            changed = seqs.changed(), if state.version.is_some() => {
+                if changed.is_err() {
+                    break;
+                }
+                // Events it hasn't asked for move it on all the same.
+                if state.events.is_empty() {
+                    state.seq = shared.engine.seq();
+                    continue;
+                }
+                // Events are checked as changes are: a device forgotten is sent none.
+                if !shared.remembered(&caller.device) {
+                    close_with(&mut socket, close::SIGNED_OUT, "Signed out.").await;
+                    break;
+                }
+                let out = match shared.engine.events_since(state.seq) {
+                    Some(events) => {
+                        state.seq = events.last().map_or(state.seq, |event| event.seq);
+                        events.into_iter().filter(|event| state.events.matches(&event.name)).map(|event| event.json.to_string()).collect()
+                    }
+                    // More came than are kept since it was last sent one: it starts again from
+                    // a snapshot.
+                    None => {
+                        let room = shared.room_name();
+                        let seq = shared.engine.seq();
+                        let hub = shared.engine.hub();
+                        state.seq = seq;
+                        state.version = Some(hub.version());
+                        state.epoch = hub.epoch().to_owned();
+                        vec![snapshot_message(&hub, &caller, &room, state.parts.as_deref(), seq)]
+                    }
+                };
+                let mut gone = false;
+                for out in out {
+                    if !say(&mut socket, Message::text(out)).await {
+                        gone = true;
+                        break;
+                    }
+                }
+                if gone {
                     break;
                 }
             }
@@ -2893,6 +3006,28 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         }
     }
     let _ = started;
+}
+
+/// Takes the parts and events a page asks for (in its hello or a subscribe), leaving what it
+/// doesn't name as it was; what to answer when it can't be read.
+fn take_subscription(shared: &Shared, state: &mut PageState, message: &serde_json::Value) -> Option<String> {
+    let parts = message.get("parts").map(crate::showstate::read_parts);
+    let events = message.get("events").map(crate::showstate::Patterns::read);
+    if matches!(parts, Some(None)) || matches!(events, Some(None)) {
+        return Some(error_message(shared.said(|| {
+            t(
+                "remote.error.subscribe",
+                "Parts are a list of up to 32 part names, and events a list of up to 32 event names or families such as slide.*.",
+            )
+        })));
+    }
+    if let Some(Some(parts)) = parts {
+        state.parts = Some(parts);
+    }
+    if let Some(Some(events)) = events {
+        state.events = events;
+    }
+    None
 }
 
 fn parse_expect(value: &serde_json::Value) -> Option<Expect> {
@@ -2948,19 +3083,41 @@ async fn take_message(
             if let Some(on) = message.get("preview").and_then(serde_json::Value::as_bool) {
                 registered.watch(on);
             }
+            // What it wants may come with its hello, so a resume can send the events it missed.
+            if let Some(refused) = take_subscription(shared, state, &message) {
+                return Some(refused);
+            }
             // The app publishes the state as it is now, so the first snapshot is fresh; a hello
             // after that is answered from what was published (it is never more than a moment old).
             if state.version.is_none() {
                 let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
             }
-            let resume = message
-                .get("resume")
-                .and_then(|resume| Some((resume.get("epoch")?.as_str()?.to_owned(), resume.get("version")?.as_u64()?)));
+            let resume = message.get("resume").and_then(|resume| {
+                let seq = resume.get("seq").and_then(serde_json::Value::as_u64);
+                Some((resume.get("epoch")?.as_str()?.to_owned(), resume.get("version")?.as_u64()?, seq))
+            });
             let room = shared.room_name();
-            let hub = shared.hub.lock().ok()?;
-            let out = match resume.and_then(|(epoch, version)| hub.since(&epoch, version)) {
-                Some(parts) => change_message(hub.version(), &parts),
-                None => snapshot_message(&hub, caller, &room),
+            let seq = shared.engine.seq();
+            let hub = shared.engine.hub();
+            // Its parts since the version it had; and the events since the seq it had, when it
+            // says one, if they are all still kept (else it starts again from a snapshot).
+            let since = resume.and_then(|(epoch, version, had)| {
+                let parts = hub.since(&epoch, version)?;
+                match had {
+                    Some(had) => shared.engine.events_since(had).map(|_| (parts, had)),
+                    None => Some((parts, seq)),
+                }
+            });
+            let out = match since {
+                Some((parts, had)) => {
+                    state.seq = had;
+                    state.events_due = had < seq;
+                    change_message(hub.version(), &only_wanted(parts, state.parts.as_deref()))
+                }
+                None => {
+                    state.seq = seq;
+                    snapshot_message(&hub, caller, &room, state.parts.as_deref(), seq)
+                }
             };
             state.version = Some(hub.version());
             state.epoch = hub.epoch().to_owned();
@@ -2969,6 +3126,21 @@ async fn take_message(
         Some("preview") => {
             registered.watch(message.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false));
             None
+        }
+        Some("subscribe") => {
+            if let Some(refused) = take_subscription(shared, state, &message) {
+                return Some(refused);
+            }
+            // After its hello, it is sent the state again as it now asks for it, and the events
+            // from now on.
+            state.version?;
+            let room = shared.room_name();
+            let seq = shared.engine.seq();
+            let hub = shared.engine.hub();
+            state.seq = seq;
+            state.version = Some(hub.version());
+            state.epoch = hub.epoch().to_owned();
+            Some(snapshot_message(&hub, caller, &room, state.parts.as_deref(), seq))
         }
         Some("command") => {
             let id = message.get("id").cloned().unwrap_or(serde_json::Value::Null);
@@ -3013,6 +3185,12 @@ async fn take_message(
                     return Some(refused(shared.said(|| {
                         t("remote.refused.buttons_expect", "A device paired to run the show can't use expect.")
                     })));
+                }
+                // Nothing it may send changes anything, so it has nothing to expect.
+                Some(_) if caller.role == Role::Read => {
+                    return Some(refused(
+                        shared.said(|| t("remote.refused.read_expect", "A device paired to read can't use expect.")),
+                    ));
                 }
                 Some(value) => {
                     let Some(expect) = parse_expect(value) else {
@@ -3065,6 +3243,7 @@ async fn take_message(
     }
 }
 
+mod api;
 mod room;
 #[cfg(test)]
 mod tests;

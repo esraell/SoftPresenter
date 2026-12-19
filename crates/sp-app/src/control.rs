@@ -1196,6 +1196,8 @@ pub fn only_reads(args: &[String]) -> bool {
         "value" => args.len() == 2 && word(1) == "list",
         "sources" => alone,
         "source" => alone || (args.len() == 2 && word(1) == "list"),
+        "outputs" => alone,
+        "output" => alone || (args.len() == 2 && word(1) == "list"),
         "media" | "settings" | "menu" | "backdrop" => alone,
         "media-playlist" => alone || word(1) == "items",
         "version" => alone || (args.len() == 2 && word(1) == "list"),
@@ -1259,6 +1261,8 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         // Live value changes reach the linked boxes through the event loop's live value tick,
         // and so do the values sources set.
         "value" | "values" | "source" | "sources" => false,
+        // Nor do the outputs, which the window doesn't show.
+        "output" | "outputs" => false,
         // `songs` lists (`ctl_songs`); `songs find` looks for songs (a job the window shows), and
         // `songs report` saves one.
         "songs" => matches!(word(1).as_str(), "find" | "report"),
@@ -1281,6 +1285,18 @@ pub fn shown_args(args: &[String]) -> Vec<String> {
         let verb = args[1].chars().all(|c| c.is_ascii_alphabetic());
         let name = args.get(2).is_some_and(|word| !word.starts_with("--") && crate::sources::check_name(word).is_ok());
         let kept = if verb { 2 + usize::from(name) } else { 1 };
+        let dropped = args.len() > kept;
+        return args.iter().take(kept).cloned().chain(dropped.then(|| "…".to_owned())).collect();
+    }
+    // An output's address, folder and settings can hold a key (a webhook's address often does):
+    // only its verb and its kind or id are logged. A word where they go that is neither is left
+    // out with the rest.
+    if args.len() > 1 && (args[0].eq_ignore_ascii_case("output") || args[0].eq_ignore_ascii_case("outputs")) {
+        let verb = args[1].chars().all(|c| c.is_ascii_alphabetic());
+        let named = args.get(2).is_some_and(|word| {
+            crate::outputs::Kind::from_word(word).is_some() || crate::outputs::kind_of_id(word).is_some()
+        });
+        let kept = if verb { 2 + usize::from(named) } else { 1 };
         let dropped = args.len() > kept;
         return args.iter().take(kept).cloned().chain(dropped.then(|| "…".to_owned())).collect();
     }
@@ -1547,6 +1563,7 @@ const COMMANDS: &[&str] = &[
     "timers",
     "values",
     "sources",
+    "outputs",
     "messages",
     "props",
     "macros",
@@ -1572,6 +1589,7 @@ const COMMANDS: &[&str] = &[
     "timer",
     "value",
     "source",
+    "output",
     "macro",
     "announce",
     "bible",
@@ -1734,6 +1752,13 @@ Layers and controls
                                [--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}'
   source edit NAME [options] | source remove NAME | source pause|resume NAME
   source test NAME | source test NAME KIND ADDRESS [options]   (what it gives now; nothing changes)
+  outputs | output list        where what is on screen is sent as it changes: OSC, a folder of
+                               text files, webhooks
+  output add osc HOST:PORT [--keys KEY,…|all] [--rate N] [--events NAME,…|all|none] [--paused]
+  output add files FOLDER [--paused]    (at the computer only)
+  output add webhook URL [--events NAME,…|all] [--paused]    (its secret is shown once)
+  output set ID key=value… | output remove ID | output pause|resume ID
+  output test ID               sends one sample now and says what happened
   message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
@@ -2079,6 +2104,7 @@ Remote Control (a web page on the church's network that runs the show)
                                Pages connected in sp remote (its device stays remembered)
   remote pair [--editing]      a one-time code, for two minutes, a program types in to run the
                                show without the password (--editing: and edit, as a page may)
+  remote pair --read           the same, for a program that only reads (an overlay, a dashboard)
   remote pair --main           at a SoftPresenter Room box: a one-time code and the key check
                                for a main computer to type in sp room attach
   remote pair off              close the pairing open
@@ -2368,6 +2394,7 @@ impl crate::App {
         self.audio_reply_due = None;
         self.capture_reply_due = None;
         self.source_test_due = None;
+        self.output_test_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let (args, order_rev) = playlist_order_words(args);
         if let Some(rev) = order_rev {
@@ -2504,6 +2531,7 @@ impl crate::App {
                 reply
             }
             "source" | "sources" => self.ctl_source(args),
+            "output" | "outputs" => self.ctl_output(args),
             "macro" => self.ctl_macro(args),
             "announce" => self.ctl_announce(args),
             "bible" => self.ctl_bible(args),
@@ -2742,7 +2770,7 @@ impl crate::App {
     /// one of them: the one it was put on screen from, else the open one, else the first
     /// ([`crate::home::HomeState::item_on_screen`]). Nothing when no item was opened or put on
     /// screen (a song put on screen from the library).
-    fn live_item(&self) -> Option<(String, usize)> {
+    pub(crate) fn live_item(&self) -> Option<(String, usize)> {
         use crate::service::Item;
         let live = self.show.live()?.presentation;
         let state = &self.running.as_ref()?.home_state;
@@ -5793,6 +5821,27 @@ mod tests {
         assert_eq!(format!("{:?}", super::shown_args(&args)), r#"["voxlive", "connect", "…"]"#);
     }
 
+    /// An output's address, folder and settings can hold a key: only the verb and the kind or id
+    /// are logged.
+    #[test]
+    fn an_outputs_address_and_settings_stay_out_of_the_log() {
+        let shown = |line: &str| super::shown_args(&line.split(' ').map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(
+            shown("output add webhook https://hooks.example.org/KEY123 --events all"),
+            ["output", "add", "webhook", "…"]
+        );
+        assert_eq!(
+            shown("output set webhook-1 url=https://hooks.example.org/KEY123"),
+            ["output", "set", "webhook-1", "…"]
+        );
+        assert_eq!(shown("output set webhook-1 secret=new"), ["output", "set", "webhook-1", "…"]);
+        assert_eq!(shown("output add files /srv/stream"), ["output", "add", "files", "…"]);
+        assert_eq!(shown("output add https://hooks.example.org/KEY123"), ["output", "add", "…"]);
+        assert_eq!(shown("output https://hooks.example.org/KEY123"), ["output", "…"]);
+        assert_eq!(shown("output test osc-1"), ["output", "test", "osc-1"]);
+        assert_eq!(shown("output list"), ["output", "list"]);
+    }
+
     #[test]
     fn slide_web_logs_only_the_host_for_voxlive() {
         for (address, logged) in [
@@ -6026,6 +6075,8 @@ mod tests {
             ("words", true),
             ("pick", false),
             ("show-picked", true),
+            ("outputs", false),
+            ("output", false),
         ];
         for word in super::COMMANDS {
             assert!(each.iter().any(|(listed, _)| listed == word), "\"{word}\" isn't decided here");

@@ -642,6 +642,115 @@ of the log, and its file or address out of `status`.
 couldn't be set (a value not made with `value add`, say). A file named by its path alone is
 found from the terminal's folder.
 
+## Outputs
+
+An output sends what is on screen to another program as it changes: OSC to a lighting desk,
+a sound desk or show control; a folder of text files for a streaming program's "text from file"
+source or a scoreboard program; or a webhook, a signed JSON request for each event, to Node-RED,
+Home Assistant or a church's own system.
+
+| Command | Does |
+|---|---|
+| `outputs`, `output list` | Each output: its id, kind, where it sends and how it is doing |
+| `output add osc HOST:PORT [--keys KEY,…\|all] [--rate N] [--events NAME,…\|all\|none] [--paused]` | Sends OSC to a program on the local network |
+| `output add files FOLDER [--paused]` | Writes text files in a folder on this computer (made if it isn't there) |
+| `output add webhook URL [--events NAME,…\|all] [--paused]` | Sends each event as a signed POST. Its secret is shown once, in the reply |
+| `output set ID key=value…` | Changes its settings, all of them or none (below) |
+| `output remove ID` | Removes it (a webhook's secret is forgotten with it) |
+| `output pause ID`, `output resume ID` | A paused output sends nothing |
+| `output test ID` | Sends one sample now and says what happened (below) |
+
+An output's id is its kind and a number (`osc-1`, `files-1`, `webhook-2`), given when it is
+added. The settings `output set` takes:
+
+- OSC: `target=HOST:PORT`, `keys=KEY,…|all`, `rate=N`, `events=NAME,…|all|none`;
+- files: `folder=FOLDER`;
+- webhooks: `url=URL`, `events=NAME,…|all`, and `secret=new`, which makes a new secret in place of
+  the old one and shows it once.
+
+`--keys` names the parts of what is on screen an OSC output sends (all of them unless it is
+given): `song`, `song_id`, `item`, `item_uid`, `slide`, `slides`, `group`, `label`, `words`,
+`lines`, `words_hidden`, `next_kind`, `next_song`, `next_slide`, `next_group`, `next_words`,
+`media`, `media_started_at`, `media_duration_ms`, `audio`, `audio_started_at`, `message`, `props`,
+`stage_message`, `audience_on`, `stage_on`, `timers` and `values`. `--events` names the events
+sent, by name (`slide.changed`) or by the start of one (`timer.*`); all of them unless it is given.
+`--rate` is how many times a second an OSC output sends the timers while one runs: 1 to 30, 10
+unless it is given.
+
+**Where they may send.** OSC goes to the local network only: an address in the private ranges
+(10.x, 172.16–31.x, 192.168.x), link-local (169.254.x), the shared range some networks and VPNs
+use (100.64–127.x), this computer, or a name with no dot or ending `.local`, `.lan`, `.internal`
+or `.home.arpa`. A webhook's address is `https` anywhere, or `http` to the local network only, so
+song words and notices never cross the internet unencrypted. A user name and password can't be
+put in a webhook's address.
+
+**Who sets them up.** A files output names a folder on this computer, so it is added, changed,
+paused and removed at the computer only. OSC and webhooks are set up at the computer or from a
+[remote page](#remote-control) signed in with the password (or a program paired with editing
+allowed), though not to an address written as this computer (`localhost`, `127.0.0.1`), which is set up at the
+computer. A device paired only to run the show, a room phone and an AI assistant may list the
+outputs, and nothing more; their list has each output's id, kind and state, never where it
+sends. An output's address, folder and settings are left out of the log: only the command, and
+the kind or id, are written there.
+
+**What an OSC output sends.** Each part of what is on screen, when it changes, as
+`/softpresenter/now/KEY`: a string as `s`, a whole number as `i` (one too big for 32 bits, such
+as a time in milliseconds since 1970, as `s` of its digits), a fraction as `f`, true or false as
+`i` 1 or 0, nothing as `s` "", and a list (`lines`, `props`) as one argument for each entry. Each
+timer as `/softpresenter/timer/ID/name` (`s`), `…/elapsed_ms` and `…/left_ms` (a countdown) as
+`i`, and `…/running` (`i` 1 or 0); while one runs, its times are sent `--rate` times a second.
+Each live value as `/softpresenter/value/NAME`, `f` for a number and `s` for anything else. Each
+event as `/softpresenter/event/NAME`, with the event's JSON as `s`. A part of an address that
+isn't a letter, a digit or one of `-._~` is written `%XX` (`Offering total` becomes
+`Offering%20total`). What one change sends goes as one OSC bundle, or several of at most 1200
+bytes. An OSC output's name is looked up again every 30 seconds, and each address it gives must
+be on the local network.
+
+**What a files output writes.** `song.txt`, `slide.txt` (the slide's number), `group.txt`,
+`words.txt` (empty while the words are hidden), `next.txt` (the next slide's words, or the next
+song's name when there are none), `message.txt`, `timer-NAME.txt` for each timer (its time as
+the window shows it: what is left of a countdown, else the time counted), `value-NAME.txt` for
+each live value, and `now.json`, the whole set. Each is UTF-8 without a byte-order mark, with LF
+line ends. A file is written only when what it holds changes (a running timer's once a second),
+to a new file beside it that is then renamed over it, so a program reading it never sees half of
+one. A name in a file name keeps its letters, digits, `-` and `_` (anything else becomes `-`, so
+`Offering total` is `value-Offering-total.txt`), at most 60 characters; two that come out the
+same get `-2`, `-3`. A timer or value that goes away leaves its file empty: nothing in the folder
+is deleted, and nothing is written outside it.
+
+**What a webhook sends.** Each event it takes, as a `POST` with the body `{"id", "at", "event",
+"data", "by"}` (`id` is the same on each try of one event, and unique, so a receiver can drop a
+repeat) and the headers `Content-Type: application/json`, `X-SoftPresenter-Event: NAME` and
+`X-SoftPresenter-Signature: t=SECONDS,v1=HEX`. `HEX` is HMAC-SHA256, keyed with the whole secret
+the reply to `output add` showed (`spwh_…`), of `SECONDS`, a `.` and the body exactly as sent. A
+receiver should work out the same HMAC, compare the two in constant time, and refuse a request
+whose `SECONDS` (since 1970) is more than a few minutes from its own clock. Any 2xx answer is
+done. A 408, 425, 429 or 5xx, or a network failure, is tried again 1, 5 and 30 seconds later and
+then given up, said once in the window until one goes through; a redirect is never followed, and
+other answers are given up at once. Events wait for a webhook that is behind, at most 256 (past
+that the oldest are left out, and that is said once). What the address's name resolves to is
+checked as each request connects, on the addresses it connects to: an `http` webhook's must all
+be on the local network, and no webhook is sent to the address clouds answer their machines'
+questions on (`169.254.169.254` and the like), nor to an unspecified, multicast or broadcast
+address. No proxy is used.
+
+**`output test ID`** works on a paused output too, and its reply waits until the test is done.
+An OSC output is sent `/softpresenter/test "SoftPresenter"`; OSC never answers, so the reply says
+it was sent, or that nothing listens on that port when this computer is told so. A webhook is
+sent one signed `output.test` event, tried once, and the reply says what it answered and in how
+many milliseconds (never what it sent back). A files output's folder is made if it isn't there
+and a file is written in it and taken away again; a running files output also writes all its
+files again. The reply never says where the output sends.
+
+At most 16 outputs. They are kept in `outputs.json` in the data folder, which only the
+computer's user may read; a webhook's secret is never in it, but in the system's own store of
+secrets (the Keychain on a Mac, Credential Manager on Windows, the Secret Service on Linux, which
+must be running there to add a webhook). `output list --json` gives each output's `id`, `kind`,
+`target` (a webhook's address with what looks like a key hidden), `paused`, `state`
+(`paused`, `waiting`, `sending` or `trouble`), `state_text`, `trouble` (a code), `sent`,
+`dropped` and `last_sent_at` (milliseconds since 1970), and an OSC output's `keys` and `rate`
+and an OSC output's or webhook's `events`.
+
 ## Audio
 
 | Command | Does |
@@ -1840,6 +1949,7 @@ in [remote-api.md](remote-api.md).
 | `remote disconnect N` | Use the page number listed under Pages connected in `sp remote`. Closes that page's connection and removes it from the connected count before replying. Its device stays remembered (the page built in doesn't reconnect by itself after this) |
 | `remote pair` | Opens a pairing: a one-time code of six figures, for two minutes, that a program (a button panel's module or plugin) types in to run the show without the password, and the key fingerprint it is to pin. Running the show only: no command the program may send makes, deletes, renames, moves, edits or sets anything kept, though a macro it runs does the steps the operator gave it ([remote-api.md](remote-api.md#programs-pairing-and-the-buttons-role)). The code works once, five wrong codes close the pairing, and a pairing opened before closes the one open. The code is in this reply only, never in the log (`--json`: `code`, `seconds_left`, `role`, `fingerprint`). Refused while Remote Control is off: "Switch Remote Control on first: sp remote on." |
 | `remote pair --editing` | The same, for a program that may also edit, as a page signed in with the password may (`role` `control`) |
+| `remote pair --read` | The same, for a program that only reads: an overlay, a dashboard, a confidence screen (`role` `read`). It reads the state, the events and the pictures, over the WebSocket or plain HTTP with its token as `Authorization: Bearer`, and sends only the commands that read: `status`, the lists, `slides`, `slide … --json`, the values and `help`; anything else, and `expect`, is refused ("A device paired to read can't use …: it only reads."). Listed among the devices as `(only reads)` ([remote-api.md](remote-api.md#reading-the-show-from-a-program)) |
 | `remote pair --main` | At a SoftPresenter Room box: opens the attach for a main computer, the same code with the **key check**, the first 16 figures of the key's fingerprint in four groups (`3FA2-0B1C-9D4E-77AA`), both typed at the main in `sp room attach` ([Rooms](#rooms)). A box has one main computer: a new attach replaces the one before and closes its link. The main computer is listed among the devices as `(main computer)` (`role` `main`) and is forgotten as any device is. Its token opens `/api/room` only: no page, no command (`--json` adds `check`) |
 | `remote pair off` | Closes the pairing open: its code lets nobody in. Switching Remote Control off, a new port, a change of where it listens, a new certificate, a new password and Forget All close it too |
 | `remote room open` | Draws the room's code and says the address a phone opens to join the room with it, `https://ADDRESS:PORT/join/CODE` (the computer's address on the network as figures, the port it listens on, and a code of 8 letters and figures written `K7M2-Q9XW`, short enough to type and taken in any case, with or without the hyphen), for a QR code: the phone that opens it while nothing is on the audience screens becomes the **room phone**, which runs the presentation as a page signed in with the password does, but can't change settings (the screens' setup among them), delete what is kept on the box or quit the app ([remote-api.md](remote-api.md#what-room-may-send)). No password is typed on the phone. The code works once; a new one is drawn as a phone joins, and the phone before is forgotten (the last to scan runs the room). After 10 wrong codes a new one is drawn and joining waits 30 seconds. A copy that runs its screens only draws its code itself, and draws none while a phone holds the room (see `remote room status`). Opened again, it draws a new code in place of the one before. The code is in this reply only, never in the log (`--json`: `url`). Refused while Remote Control is off ("Switch Remote Control on first: sp remote on.") or listens on this computer only. Switching Remote Control off, listening on this computer only, a new password and Forget All close the code; a new certificate keeps it, and a new port keeps it with the address changed; quitting the app lets it go |

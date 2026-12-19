@@ -418,8 +418,8 @@ impl Removed {
                     true
                 } else {
                     let gone = take_again(&mut state.messages, |have| have.id == message.id).is_some();
-                    if state.message_live.as_ref().is_some_and(|(live, _)| live.id == message.id) {
-                        state.message_live = None;
+                    if state.message_live.take_if(|(live, _)| live.id == message.id).is_some() {
+                        crate::showstate::overlay("message", false, message.id, &message.name);
                     }
                     gone
                 };
@@ -689,8 +689,8 @@ impl HomeState {
     pub fn delete_message(&mut self, at: usize) -> Option<crate::messages::Message> {
         (at < self.messages.len()).then(|| {
             let message = self.messages.remove(at);
-            if self.message_live.as_ref().is_some_and(|(live, _)| live.id == message.id) {
-                self.message_live = None;
+            if self.message_live.take_if(|(live, _)| live.id == message.id).is_some() {
+                crate::showstate::overlay("message", false, message.id, &message.name);
             }
             self.messages_changed = true;
             self.removed.push(Removed::Message { at, message: message.clone() });
@@ -721,6 +721,9 @@ impl HomeState {
         let open = self.editing.as_ref().filter(|_| editing_props).map(|draft| draft.at.slide);
         let open_id = open.and_then(|open| self.props.get(open)).map(|prop| prop.id);
         let prop = self.props.remove(at);
+        if self.props_live.iter().any(|(live, _)| live.id == prop.id) {
+            crate::showstate::overlay("prop", false, prop.id, &prop.name);
+        }
         self.props_live.retain(|(live, _)| live.id != prop.id);
         self.props_changed = true;
         if editing_props {
