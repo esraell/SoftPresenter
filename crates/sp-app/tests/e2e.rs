@@ -4204,6 +4204,43 @@ fn a_song_from_text_runs_slide_by_slide_and_each_layer_clears() {
     assert!(!saved.contains("the day is new"), "{saved}");
 }
 
+/// The window's own show moves, as commands, each saying what it did, read back from `status`.
+#[test]
+fn the_windows_show_moves_run_from_the_command_line() {
+    let Some(run) = Run::new("the_windows_show_moves_run_from_the_command_line") else { return };
+    let words = song_text(&[
+        ("Verse 1", "Morning light on the hill"),
+        ("Chorus", "Sing out, the day is new"),
+        ("Ending", "Evening comes with gentle rain"),
+    ]);
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+
+    // Hide the Words keeps the slide up without its words; Show Again puts them back.
+    copy.refused(&["words", "hide"], "Nothing is on screen");
+    copy.ok(&["go", "Hill Road", "2"]);
+    let hidden = copy.ok(&["words", "hide"]);
+    assert!(hidden.text.contains("The words are hidden"), "{}", hidden.text);
+    let status = copy.status();
+    assert_eq!(status["words_hidden"], true, "{status}");
+    copy.assert_live("Hill Road", 2);
+    let back = copy.ok(&["words", "show"]);
+    assert!(back.text.contains("The words are back"), "{}", back.text);
+    assert_eq!(copy.status()["words_hidden"], false);
+    copy.assert_live("Hill Road", 2);
+    // With none hidden, Show Again brings back the slide the last clear took off.
+    copy.ok(&["clear", "slide"]);
+    assert_eq!(copy.live(), None);
+    let again = copy.ok(&["words", "show"]);
+    assert!(again.text.contains("Shown again"), "{}", again.text);
+    copy.assert_live("Hill Road", 2);
+    copy.refused(&["words", "frobnicate"], "words hide");
+
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp settings set end_mark=on|off` switches the end of a song's mark as Settings › Slides
 /// does: off until asked for, said by `sp settings`, kept between runs; and with a song's last
 /// slide up, switching it off and on again leaves the slide up and the copy quits cleanly.

@@ -150,6 +150,8 @@ pub fn kind_of(args: &[String]) -> Result<Kind, String> {
         // as the screens are. Nothing else of the desk is an assistant's.
         ("mixer", 3..) if matches!(word(1), "mute" | "unmute") && (2..count).all(name) => Some(Kind::Live),
         ("clear", 2) if LAYERS.contains(&word(1)) => Some(Kind::Live),
+        // The window's own show moves, each asked first as every change to the screens is.
+        ("words", 2) if matches!(word(1), "hide" | "show") => Some(Kind::Live),
         ("go", 2) if name(1) => Some(Kind::Live),
         ("go", 3) if name(1) && number(2) => Some(Kind::Live),
         ("playlist", 5) if word(1) == "go" && name(2) && word(3) == "in" && name(4) => Some(Kind::Live),
@@ -542,6 +544,8 @@ mod tests {
             (&["mixer", "status"], Kind::Reads),
             (&["mixer", "mute", "1"], Kind::Live),
             (&["mixer", "unmute", "1", "2", "ch3"], Kind::Live),
+            (&["words", "hide"], Kind::Live),
+            (&["words", "show"], Kind::Live),
         ];
         for (shape, kind) in cases {
             assert_eq!(kind_of(&words(shape)), Ok(*kind), "{shape:?}");
@@ -646,6 +650,8 @@ mod tests {
             &["bible", "install", "ASV", "--name", "x"],
             &["message", "show", "--text"],
             &["job", "x"],
+            &["words"],
+            &["words", "hide", "--yes"],
         ] {
             assert!(kind_of(&words(shape)).is_err(), "{shape:?} should be refused");
         }
@@ -750,6 +756,7 @@ mod tests {
             "message",
             "slides",
             "mixer",
+            "words",
         ];
         for word in known {
             if listed.contains(&word.as_str()) {

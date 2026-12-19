@@ -1551,6 +1551,7 @@ const COMMANDS: &[&str] = &[
     "go",
     "select",
     "clear",
+    "words",
     "audience",
     "stage",
     "identify",
@@ -1660,6 +1661,8 @@ Running the show
   go --aim ITEM [SLIDE] [--rev REV]      a slide of that item on screen (its first without
                                SLIDE), leaving the window's open item alone; REV refuses it if
                                the playlist changed since the page saw it
+  words hide | words show      the words off the slide on screen, its background and media
+                               kept | back on, or else the slide the last clear took off
   group NAME|LETTER [in SONG]  a group's first slide on screen (C for the chorus…)
   hotkey KEY                   the slide with that hot key on screen
   playlist go ITEM [SLIDE] [in PLAYLIST]   open a playlist item as a click does (and a slide
@@ -2491,6 +2494,8 @@ impl crate::App {
             "hotkey" => self.ctl_hotkey(args),
             "continuous" => self.ctl_continuous(args),
             "video" => self.ctl_video(args),
+            // The window's own show moves, carried out as their keys are.
+            "words" => self.ctl_words(args),
             "test" => self.ctl_test(args),
             "bibles" => self.ctl_bibles(),
             "screen" => self.ctl_screen(args),
@@ -2996,6 +3001,8 @@ impl crate::App {
                 })
             }),
             "next_slide": next,
+            // The words of the slide on screen hidden (Hide the Words), its background and media kept.
+            "words_hidden": self.show.words_hidden(),
             "media": media,
             "backdrop": backdrop.as_ref().map(|(name, missing)| serde_json::json!({"name": name, "missing": missing})),
             "media_ndi_source": ndi_source,
@@ -5992,6 +5999,7 @@ mod tests {
             ("mixer", false),
             ("atem", false),
             ("deck", false),
+            ("words", true),
         ];
         for word in super::COMMANDS {
             assert!(each.iter().any(|(listed, _)| listed == word), "\"{word}\" isn't decided here");
@@ -6013,6 +6021,7 @@ mod tests {
             ("songs report 2026-01-01 2026-12-31", true),
             ("next --aim 2", true),
             ("media", true),
+            ("words hide", true),
             ("a-command-not-made-yet", true),
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");

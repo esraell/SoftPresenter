@@ -335,6 +335,7 @@ each time with the token the last reply gave.
 | `group NAME\|LETTER [in SONG]` | A group's first slide on screen: `group chorus`, `group c`, `group "verse 2"` |
 | `hotkey KEY` | The slide with that hot key, in the song on screen (or shown) |
 | `select SONG` | Shows a song's slides in the window without putting anything on screen |
+| `words hide`, `words show` | The window's Hide the Words and Show Again keys, carried out as the keys are: `words hide` takes the words off the slide on screen and keeps its background and media ("Nothing is on screen" is refused); `words show` puts hidden words back, or with none hidden brings back the slide the last clear took off while its place still holds it. The reply says what changed ("The words are hidden; the background and media stay. On screen: …"); `status` has `words_hidden` |
 | `continuous on\|off` | Continuous: after a song's last slide, Next goes on to the playlist's next item |
 | `clear [LAYER]` | Clears `slide`, `media`, `props`, `messages`, `audio`, `announcements`, or `all` (the default), which takes the message on the stage screens off too |
 | `audience on\|off`, `stage on\|off` | The audience or stage screens (off hides their windows at once; NDI sends black, or all clear for a see-through screen) |

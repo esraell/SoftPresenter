@@ -97,6 +97,7 @@ pub const OPEN: &[&str] = &[
     "go",
     "select",
     "clear",
+    "words",
     "audience",
     "stage",
     "identify",
@@ -157,6 +158,8 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     // be sent to it, its rules, levels, scenes and soft keys are set at the computer; a toggle
     // is too, since a page can't know the mute it would turn round.
     ("mixer", &["", "status", "mute", "unmute"]),
+    // The window's Hide the Words and Show Again.
+    ("words", &["hide", "show"]),
     // What values hold, and which item of a list shows; making, changing and removing a value
     // is done at the computer.
     ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
@@ -321,6 +324,8 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("last", &[""]),
     ("go", &["*"]),
     ("select", &["*"]),
+    // The window's own show moves, nothing kept.
+    ("words", &["hide", "show"]),
     (
         "clear",
         &[
@@ -464,6 +469,10 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         ("value", _) => Some(1),
         // A Stream Deck plugged into the box is set up by the admin: none of it for a room phone.
         ("deck", _) => Some(1),
+        // The window's own show moves, made commands after room phones were given what they have.
+        // The room's code is on its screen for anyone to scan, and room phones are kept narrow,
+        // so they get none of these.
+        ("words", _) => Some(1),
         // Deleting what is kept on the box. A playlist of any kind, an item taken out of one, and
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
@@ -1284,6 +1293,26 @@ mod tests {
 
     fn buttons(line: &str) -> Option<String> {
         refusal(Role::Buttons, &words(line))
+    }
+
+    /// The window's own show moves made commands are open to the admin and a device paired to run
+    /// the show, and to no room phone.
+    #[test]
+    fn the_windows_show_moves_go_to_control_and_buttons_and_no_room_phone() {
+        let moves = [
+            "words hide",
+            "words show",
+            "WORDS Hide",
+        ];
+        for line in moves {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+            assert_eq!(refusal(Role::Buttons, &words(line)), None, "{line} for a paired device");
+            assert!(refusal(Role::Room, &words(line)).is_some(), "{line} is open to a room phone");
+        }
+        for line in ["words frobnicate", "words"] {
+            assert!(refusal(Role::Buttons, &words(line)).is_some(), "{line} for a paired device");
+        }
+        assert!(refusal(Role::Control, &words("words frobnicate")).is_some());
     }
 
     /// The sound desk and the video switcher: a paired device (a Stream Deck or Companion, in
@@ -2117,6 +2146,8 @@ mod tests {
         ("go", &[]),
         ("select", &[]),
         ("clear", &[]),
+        // The window's own show moves: none for a room phone.
+        ("words", &["*"]),
         ("audience", &[]),
         ("stage", &[]),
         ("identify", &[]),

@@ -728,6 +728,15 @@ pub const CATALOG: &[Spec] = &[
         ])
         .says("A slide of that item of the playlist in front on screen, leaving the window's open item alone.")
         .ex(&["go --aim 2", "go --aim 2 3"]),
+    // The window's Hide the Words and Show Again keys, carried out as the keys are.
+    row("words.hide", Show, &["words", "hide"], Live, Everyone)
+        .since(UNRELEASED)
+        .says("The words off the slide on screen; its background and media stay.")
+        .ex(&["words hide"]),
+    row("words.show", Show, &["words", "show"], Live, Everyone)
+        .since(UNRELEASED)
+        .says("The hidden words back on, or else the slide the last clear took off.")
+        .ex(&["words show"]),
     row("group", Show, &["group"], Live, Everyone)
         .params(&[
             Param::Name { key: "group", of: Kind::Group },

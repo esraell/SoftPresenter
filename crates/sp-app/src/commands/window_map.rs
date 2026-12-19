@@ -152,7 +152,7 @@ routes! {
         KeyAction::ClearProps => Show, Command("clear");
         KeyAction::ClearAudio => Show, Command("clear");
         KeyAction::ClearMessages => Show, Command("clear");
-        KeyAction::HideWords => Show, Missing("`hide words`: the words off, the background and media kept (R9)");
+        KeyAction::HideWords => Show, Command("words.hide");
         KeyAction::Next => Show, Command("next");
         KeyAction::Previous => Show, Command("previous");
         KeyAction::First => Show, Command("first");
@@ -160,7 +160,7 @@ routes! {
         // part: shows what the window picked; a command names the song and slide, and nothing
         // reads the pick (R15).
         KeyAction::ShowSelected => Show, Command("go");
-        KeyAction::ShowAgain => Show, Missing("`show again`: the hidden words, or what the last clear took off (R10)");
+        KeyAction::ShowAgain => Show, Command("words.show");
         // part: what the window has open; a passage is `bible REF --add` (R19).
         KeyAction::AddToPlaylist => Show, Command("playlist.add");
         // part: one item at a time (Y16).

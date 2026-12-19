@@ -7,6 +7,7 @@ use sp_engine::{Command, SlideRef};
 
 use crate::control::{Reply, find};
 use crate::home::VideoRequest;
+use crate::key_table::KeyAction;
 
 /// Whether a name typed on the command line means this name: the same letters whatever their
 /// case, in every alphabet (`припев` is `Припев`), ignoring spaces round either.
@@ -334,6 +335,44 @@ impl crate::App {
         // An end action (`end`, `loop`) is kept with the item: the reply says what will happen.
         let said = if let VideoRequest::EndAction(end) = request { self.video_end_said(end) } else { said };
         Ok(Reply::done(said))
+    }
+
+    /// `words hide|show`: the window's Hide the Words and Show Again, carried out as their keys
+    /// are (`key_action`). Hiding takes the words off the slide on screen and keeps its background
+    /// and media; Show Again puts hidden words back, or else the slide the last clear took off,
+    /// while its place still holds it. The reply says what changed, read back from the show.
+    pub(crate) fn ctl_words(&mut self, args: &[String]) -> Result<Reply, String> {
+        let usage = "words hide | words show";
+        let (live, hidden) = (self.show.live(), self.show.words_hidden());
+        match (args.get(1).map(|word| word.to_lowercase()).as_deref(), args.len()) {
+            (Some("hide"), 2) => {
+                if live.is_none() {
+                    return Err("Nothing is on screen: there are no words to hide.".to_owned());
+                }
+                if hidden {
+                    return Ok(Reply::done(format!("The words are hidden already. {}", self.live_words())));
+                }
+                self.key_action(KeyAction::HideWords);
+                if !self.show.words_hidden() {
+                    return Err("The words could not be hidden.".to_owned());
+                }
+                Ok(Reply::done(format!("The words are hidden; the background and media stay. {}", self.live_words())))
+            }
+            (Some("show"), 2) => {
+                self.key_action(KeyAction::ShowAgain);
+                let now = self.show.live();
+                if hidden && !self.show.words_hidden() {
+                    Ok(Reply::done(format!("The words are back. {}", self.live_words())))
+                } else if live.is_none() && now.is_some() {
+                    Ok(Reply::done(format!("Shown again. {}", self.live_words())))
+                } else if live.is_some() {
+                    Ok(Reply::done(format!("The words are on screen already. {}", self.live_words())))
+                } else {
+                    Err("Nothing to show again: no slide was taken off that can come back.".to_owned())
+                }
+            }
+            _ => Err(usage.to_owned()),
+        }
     }
 
     /// What `sp` says the video on the media layer will do at its end, once an end action has

@@ -66,6 +66,10 @@ SoftPresenter to switch a screen back on, change where it goes, or change its ot
 - Slides are numbered from 1; `read_song` shows a song's sections and slides, and
   `read_playlist` the playlist's items.
 
+## Hiding the words
+
+- `hide_words` takes the words off the slide on the screens and keeps its background and media
+  (for a prayer over a song's background); `show_words` puts them back.
 ## When something goes wrong
 
 - **A wrong slide went up:** say so at once, and offer the fix (`previous_slide`, or clearing

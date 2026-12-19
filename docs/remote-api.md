@@ -335,6 +335,7 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 - **Open:** what is going on (`status`, `help`, the lists, `slides`, a playlist's or a library's
   items by number, a song's info, arrangements and text, a Bible passage looked up, `search`,
   `catalog search`); running the show (`next`, `previous`, `first`, `last`, `go`, `select`, the
+  words hidden and shown again (`words hide|show`), the
   clears, `audience`, `identify`, `stage on|off|message`, `view service|show|edit|bible|themes`
   (a view switched to keeps what the operator has typed in Edit Words), showing and hiding a
   message or a prop, a timer's start, stop and reset, `macro run` (the macro's own steps,
@@ -878,7 +879,8 @@ ticks (`timers`, `audio`, `token`), plus:
 
     {"live": {"song": "River Song", "slide": 2, "slides": 6, "words": "…", "kind": "song|passage|voxlive|catalog",
               "id": "<song id>", "number": 4, "playlist": "Sunday", "item": 3},
-     "next_slide": 3, "media": "Waves.mp4", "media_ndi_source": null,
+     "next_slide": 3, "words_hidden": false,
+     "media": "Waves.mp4", "media_ndi_source": null,
      "backdrop": {"name": "Backdrop", "missing": false},
      "video": {"end_action": "stop", "starts_at": 0, "ends_at": 30, "volume": 100},
      "message": "Welcome", "props": ["Logo"],

@@ -459,6 +459,24 @@ pub const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "hide_words",
+        title: "Hide the words",
+        description: "Takes the words off the slide on the audience screens, keeping its background and media, as SoftPresenter's Hide the Words key does; show_words puts them back. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: true,
+        schema: nothing,
+    },
+    Tool {
+        name: "show_words",
+        title: "Show the words again",
+        description: "Puts the words hide_words took off back on the audience screens, as SoftPresenter's Show Again key does. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        need: Need::Asks,
+        screens: true,
+        idempotent: true,
+        schema: nothing,
+    },
+    Tool {
         name: "set_live_value",
         title: "Set a live value",
         description: "Sets an existing live value, or one part of it, such as fundraiser.raised or needs.current.text. Only when the person asks for it now. SoftPresenter asks them first.",
@@ -1453,6 +1471,45 @@ pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
                 commands: vec![words(&[command])],
             })
         }
+        "hide_words" | "show_words" => {
+            only(args, tool, &[])?;
+            let status = ask(app, tool.name, words(&["status"]))?;
+            let live = status.data.get("live").cloned().unwrap_or(Value::Null);
+            let hidden = status.data.get("words_hidden").and_then(Value::as_bool).unwrap_or(false);
+            let now = live.get("song").and_then(Value::as_str).map(|song| {
+                let slide = live.get("slide").and_then(Value::as_u64).unwrap_or_default();
+                let slides = live.get("slides").and_then(Value::as_u64).unwrap_or_default();
+                format!("On the screens now: {}, slide {slide} of {slides}.", quoted_name(song, 80))
+            });
+            let (question, command) = match (tool.name, &now, hidden) {
+                ("hide_words", None, _) => {
+                    return Err("Nothing is on the screens: there are no words to hide.".to_owned());
+                }
+                ("hide_words", Some(_), true) => return Err("The words are hidden already.".to_owned()),
+                ("hide_words", Some(now), false) => {
+                    (format!("Hide the words on the screens now (the background and media stay)? {now}"), "hide")
+                }
+                (_, Some(now), true) => (format!("Put the hidden words back on the screens now? {now}"), "show"),
+                (_, Some(_), false) => return Err("The words are on the screens already.".to_owned()),
+                // Show Again with no words hidden brings back what the last clear took off, which
+                // the status doesn't name: an assistant isn't asked a question it can't answer.
+                (_, None, _) => {
+                    return Err("Nothing is on the screens: there are no hidden words to put back.".to_owned());
+                }
+            };
+            let key = |name: &str| live.get(name).map(Value::to_string).unwrap_or_default();
+            Ok(Plan {
+                question,
+                binding: format!(
+                    "words|{command}|{hidden}|{}|{}|{}|{}",
+                    key("kind"),
+                    key("id"),
+                    key("song"),
+                    key("slide")
+                ),
+                commands: vec![words(&["words", command])],
+            })
+        }
         "clear_screens" => {
             only(args, tool, &["layer"])?;
             let layer = optional_word(args, "layer", 20)?.unwrap_or_else(|| "slide".to_owned()).to_lowercase();
@@ -1763,6 +1820,62 @@ mod tests {
         for (name, value) in [("speaker", "a".repeat(501)), ("speaker", "x\n".repeat(11)), ("a.b.c.d.e", "1".into())] {
             assert!(plan(tool, &args(name, &value), &Unreached).is_err(), "{name}");
         }
+    }
+
+    /// An app that answers each command it is sent from a table, and refuses any other.
+    struct Answers(Vec<(&'static str, Value)>);
+
+    impl App for Answers {
+        fn send(&self, args: &[String], _: &McpCall) -> Result<Reply, String> {
+            let line = args.join(" ");
+            Ok(match self.0.iter().find(|(asked, _)| *asked == line) {
+                Some((_, data)) => Reply::with("", data.clone()),
+                None => Reply::failed(format!("not answered: {line}")),
+            })
+        }
+    }
+
+    fn arguments(value: Value) -> Args {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    /// A tool's plan: its question, and its commands, each of which the assistant policy lets by
+    /// as a change to the screens.
+    fn planned(tool: &str, args: Value, app: &Answers) -> Result<Plan, String> {
+        let planned = plan(find(tool).unwrap(), &arguments(args), app)?;
+        for command in &planned.commands {
+            assert!(
+                matches!(crate::mcp::policy::kind_of(command), Ok(crate::mcp::policy::Kind::Live)),
+                "{tool}: {command:?} isn't a change to the screens the policy lets by"
+            );
+        }
+        Ok(planned)
+    }
+
+    const LIVE: &str = "status";
+
+    fn on_screen(hidden: bool) -> Value {
+        json!({"live": {"song": "River Song", "slide": 2, "slides": 6, "kind": "song", "id": "s-1"}, "words_hidden": hidden})
+    }
+
+    /// Hiding and showing the words: the question names the slide on the screens; with nothing
+    /// there, or nothing to do, it is refused before anyone is asked.
+    #[test]
+    fn the_words_are_hidden_and_shown_only_naming_the_slide_on_the_screens() {
+        let shown = Answers(vec![(LIVE, on_screen(false))]);
+        let hide = planned("hide_words", json!({}), &shown).unwrap();
+        assert!(hide.question.contains("River Song") && hide.question.contains("slide 2 of 6"), "{}", hide.question);
+        assert_eq!(hide.commands, vec![words(&["words", "hide"])]);
+        assert!(planned("show_words", json!({}), &shown).is_err(), "the words are on the screens already");
+        let hidden = Answers(vec![(LIVE, on_screen(true))]);
+        let show = planned("show_words", json!({}), &hidden).unwrap();
+        assert!(show.question.contains("River Song"), "{}", show.question);
+        assert_eq!(show.commands, vec![words(&["words", "show"])]);
+        assert!(planned("hide_words", json!({}), &hidden).is_err(), "hidden already");
+        let nothing = Answers(vec![(LIVE, json!({"live": null, "words_hidden": false}))]);
+        assert!(planned("hide_words", json!({}), &nothing).is_err());
+        assert!(planned("show_words", json!({}), &nothing).is_err(), "what a clear took off isn't named");
+        assert_ne!(hide.binding, planned("hide_words", json!({}), &Answers(vec![(LIVE, json!({"live": {"song": "Other", "slide": 1, "slides": 2, "kind": "song", "id": "s-2"}, "words_hidden": false}))])).unwrap().binding);
     }
 
     #[test]
