@@ -297,6 +297,14 @@ pub(crate) fn filled_announcement(
     }
 }
 
+/// Testing aid: `SOFTPRESENTER_TRACE_LIVE` also says on the standard error when a change of the
+/// live values came to the screens' thread and when the drawing that shows it was handed to the
+/// screens (on a display's planes: its commit made, shown at the display's next refresh).
+fn trace_values() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SOFTPRESENTER_TRACE_LIVE").is_some())
+}
+
 /// Whether a box of the slide's theme layout (not one of the slide's own) shows one of the live
 /// values that changed.
 fn layout_reads_values(slide: &Slide, theme: &Theme, next: Option<&Slide>, changed: &HashSet<String>) -> bool {
@@ -3251,6 +3259,8 @@ struct Output {
     overlay: Overlay,
     next_live_values: Option<crate::live_values::Shown>,
     live_values_after: Option<Instant>,
+    /// Testing aid (`trace_values`): when a change of the live values not yet drawn came.
+    values_came: Option<Instant>,
     /// The playing video's latest picture, and the texture on the GPU its pixels are sent
     /// into: one for each video, so the picture a fade starts from keeps the old video's.
     video_picture: Option<Picture>,
@@ -4173,6 +4183,7 @@ impl Output {
             overlay: Overlay { clock_12: true, ..Overlay::default() },
             next_live_values: None,
             live_values_after: None,
+            values_came: None,
             video_picture: None,
             video_texture: None,
             capture_pictures: HashMap::new(),
@@ -7258,7 +7269,9 @@ impl Output {
     fn draw_now(&mut self, new_picture: bool, which: Which<'_>) {
         if which == Which::All {
             // An ordinary frame can carry the latest value text without a second drawing.
-            let _ = self.take_live_value_changes();
+            if let Some(changed) = self.take_live_value_changes() {
+                self.trace_values_came(&changed);
+            }
         }
         if self.cuts_only {
             self.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
@@ -7464,6 +7477,10 @@ impl Output {
             self.left.clear();
         }
         self.end_round();
+        if let Some(came) = self.values_came.take() {
+            let (took, now) = (came.elapsed().as_secs_f64() * 1000.0, crate::live_values::now_ms());
+            eprintln!("trace live values: handed to the screens {took:.1} ms after they came, at {now} ms");
+        }
     }
 
     /// Paints one picture of the drawing under way, on clear for a see-through screen (else on
@@ -8015,6 +8032,16 @@ impl Output {
         Some(changed)
     }
 
+    /// Testing aid (`trace_values`): a change of the live values that a screen shows came, and
+    /// is to be drawn.
+    fn trace_values_came(&mut self, changed: &HashSet<String>) {
+        if trace_values() {
+            self.values_came.get_or_insert_with(Instant::now);
+            let now = crate::live_values::now_ms();
+            eprintln!("trace live values: {} changed came to the screens at {now} ms", changed.len());
+        }
+    }
+
     fn draw_live_value_changes(&mut self) -> bool {
         let Some(changed) = self.take_live_value_changes() else { return false };
         let frame = &self.frame;
@@ -8041,6 +8068,7 @@ impl Output {
         if screens.is_empty() && !audience && !stage {
             return false;
         }
+        self.trace_values_came(&changed);
         self.steady.retain(|steady| !(screens.contains(&steady.id) || (audience && steady.id == preview_screen)));
         self.draw_with(false, Which::Values { screens: &screens, audience, stage });
         true
