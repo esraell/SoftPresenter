@@ -44,6 +44,7 @@
   "outputs.trouble.folder": "не вдалося записати в теку",
   "outputs.trouble.network": "негаразд у мережі",
   "outputs.trouble.never": "на його адресу ніколи нічого не надсилається",
+  "outputs.trouble.this_computer": "його адреса — цей компʼютер, а вивід, налаштований зі сторінки пульта, сюди ніколи не надсилає",
   "outputs.trouble.not_found": "його адресу не знайдено в мережі",
   "outputs.trouble.not_local": "його адреса поза локальною мережею",
   "outputs.trouble.redirect": "він відповів перенаправленням, за яким не переходять",

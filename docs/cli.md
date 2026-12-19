@@ -686,8 +686,12 @@ it was paired for (a program paired with editing allowed, a Stream Deck plugin, 
 program paired to read), nor by a key of a Stream Deck plugged into the computer, whatever its
 layout's role ("A paired device or a Stream Deck key can't use …: outputs are set up at the
 computer, or from a page signed in with the password."). From a page, an output never sends to
-an address written as this computer (`localhost`, `127.0.0.1`): that is set up at the computer.
-Every one of them, and an AI assistant, may list the outputs, and nothing more; their list has each output's
+this computer itself: not to an address written so (`localhost`, `127.0.0.1`), nor to a name
+that resolves to a loopback address or one of this computer's own addresses. The name is looked
+up before the page's `output add` or `output set` is carried out (a name not found by then is
+let by), and again as each message is sent, so a name that changes its answer later is refused
+then (`trouble` `this_computer`). Sending to a program on this computer is set up at the
+computer. Every one of them, and an AI assistant, may list the outputs, and nothing more; their list has each output's
 id, kind and state, never where it sends. An output's address, folder and settings are left out of the log: only the command, and
 the kind or id, are written there.
 
@@ -744,7 +748,8 @@ At most 16 outputs. They are kept in `outputs.json` in the data folder, which on
 computer's user may read; a webhook's secret is never in it, but in the system's own store of
 secrets (the Keychain on a Mac, Credential Manager on Windows, the Secret Service on Linux, which
 must be running there to add a webhook). `output list --json` gives each output's `id`, `kind`,
-`target` (a webhook's address with what looks like a key hidden), `paused`, `state`
+`target` (a webhook's address with what looks like a key hidden), `from_page` (where it sends
+was chosen from a page, so it never sends to this computer), `paused`, `state`
 (`paused`, `waiting`, `sending` or `trouble`), `state_text`, `trouble` (a code), `sent`,
 `dropped` and `last_sent_at` (milliseconds since 1970), and an OSC output's `keys` and `rate`
 and an OSC output's or webhook's `events`.

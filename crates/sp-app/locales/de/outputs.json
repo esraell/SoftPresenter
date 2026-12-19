@@ -44,6 +44,7 @@
   "outputs.trouble.folder": "in den Ordner konnte nicht geschrieben werden",
   "outputs.trouble.network": "ein Netzwerkproblem",
   "outputs.trouble.never": "an seine Adresse wird nie etwas gesendet",
+  "outputs.trouble.this_computer": "seine Adresse ist dieser Computer, an den eine über die Fernsteuerungsseite eingerichtete Ausgabe nie sendet",
   "outputs.trouble.not_found": "seine Adresse wurde im Netzwerk nicht gefunden",
   "outputs.trouble.not_local": "seine Adresse liegt außerhalb des lokalen Netzwerks",
   "outputs.trouble.redirect": "es hat mit einer Weiterleitung geantwortet, der nicht gefolgt wird",

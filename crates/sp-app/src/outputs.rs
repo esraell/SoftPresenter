@@ -37,6 +37,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use serde_json::Value;
 
 use crate::control::Reply;
+pub use commands::{page_targets, refuse_page_target_here_within};
 use config::OutputConfig;
 pub use config::{Kind, kind_of_id};
 use run::{Counts, Ctx, Inbox, Status};

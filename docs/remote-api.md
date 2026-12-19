@@ -783,9 +783,10 @@ Refused before they reach the app, with words saying so (read as the app would r
   Updates**: `update …` (it asks the internet from the computer);
 - **a files output**: `output add files FOLDER`, and `output set|remove|pause|resume|test` of a
   files output (its id starts `files-`), which name a folder on the computer. A page signed in
-  with the password sets up OSC and webhooks (`output add osc|webhook …`), though not to an
-  address written as this computer (`localhost`, a loopback address), which is set up at the
-  computer; every device paired (whatever its role) and a Stream
+  with the password sets up OSC and webhooks (`output add osc|webhook …`), though never to
+  this computer itself: an address written so (`localhost`, a loopback address), or a name
+  that resolves to a loopback address or one of this computer's own addresses, checked before
+  the command is carried out and again as each message is sent. That is set up at the computer; every device paired (whatever its role) and a Stream
   Deck's key, a room phone and an AI assistant only list them (`outputs`, `output list`), and
   their list never says where an output sends;
 - **AirPlay**: `mirror …`, and the answer to "may this device show its screen?"

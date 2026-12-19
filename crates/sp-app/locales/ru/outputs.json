@@ -44,6 +44,7 @@
   "outputs.trouble.folder": "не удалось записать в папку",
   "outputs.trouble.network": "неполадка в сети",
   "outputs.trouble.never": "на его адрес никогда ничего не отправляется",
+  "outputs.trouble.this_computer": "его адрес — этот компьютер, а вывод, настроенный со страницы пульта, сюда никогда не отправляет",
   "outputs.trouble.not_found": "его адрес не найден в сети",
   "outputs.trouble.not_local": "его адрес вне локальной сети",
   "outputs.trouble.redirect": "он ответил перенаправлением, по которому не переходят",

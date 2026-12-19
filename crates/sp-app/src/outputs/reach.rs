@@ -13,8 +13,12 @@
 //!   computer's own address and its IPv6 /64).
 //! - **Anywhere else** (a webhook by `https`): any address not in the first list. The local
 //!   network is allowed too, since an `https` webhook may be the church's own server.
+//! - **Never this computer, for an output a remote page set up** (`judge_from_page`): a loopback
+//!   or unspecified address, however written, or one of this computer's own addresses. Its
+//!   services that listen only there are the computer's; set up at the computer, an output may
+//!   send there (Node-RED or a show program beside SoftPresenter).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 
 /// Why an address was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +27,8 @@ pub enum Refusal {
     Never,
     /// It is outside the local network, and the output sends there only.
     NotLocal,
+    /// It is this computer, and a remote page set the output up.
+    ThisComputer,
 }
 
 /// The IPv4 address an IPv6 one carries, mapped (`::ffff:a.b.c.d`) or behind NAT64
@@ -81,6 +87,43 @@ pub fn judge_all(ips: &[IpAddr], local_only: bool, is_local: impl Fn(IpAddr) -> 
         return Err(Refusal::NotLocal);
     }
     ips.iter().try_for_each(|ip| judge(*ip, local_only, &is_local))
+}
+
+/// Whether `ip` is this computer itself: a loopback or unspecified address, however written (an
+/// IPv4 one inside an IPv6 one too), or one of this computer's own addresses (the address it
+/// would send from to reach `ip` is `ip` itself).
+pub fn is_this_computer(ip: IpAddr) -> bool {
+    let ip = canonical(ip);
+    ip.is_loopback() || ip.is_unspecified() || route_source(ip) == Some(ip)
+}
+
+/// The address the system would send from to reach `peer`. Connecting a UDP socket only picks
+/// a route; nothing is sent.
+fn route_source(peer: IpAddr) -> Option<IpAddr> {
+    let any = match peer {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    };
+    let socket = UdpSocket::bind((any, 0)).ok()?;
+    socket.connect((peer, 9)).ok()?;
+    Some(canonical(socket.local_addr().ok()?.ip()))
+}
+
+/// What an output a remote page set up may send to, beside the rest: none of the addresses its
+/// name resolved to may be this computer (`is_here`, which is [`is_this_computer`], given here so
+/// tests can say what is here).
+pub fn judge_from_page(ips: &[IpAddr], is_here: impl Fn(IpAddr) -> bool) -> Result<(), Refusal> {
+    if ips.iter().any(|ip| is_here(*ip)) { Err(Refusal::ThisComputer) } else { Ok(()) }
+}
+
+/// Whether `host` resolves to this computer: what a remote page's `output add` or `output set`
+/// is checked for before it is carried out, on a thread of its own (it waits for the network).
+/// A name that isn't found is not: what it resolves to is judged again as each message is sent.
+pub fn resolves_here(host: &str, port: u16, is_here: impl Fn(IpAddr) -> bool) -> bool {
+    use std::net::ToSocketAddrs;
+    (host.trim_start_matches('[').trim_end_matches(']'), port)
+        .to_socket_addrs()
+        .is_ok_and(|mut found| found.any(|address| is_here(address.ip())))
 }
 
 /// The app's own judgement of what is local.
@@ -169,5 +212,27 @@ mod tests {
         assert_eq!(judge_all(&both, false, local), Ok(()));
         assert_eq!(judge_all(&[ip("8.8.8.8"), ip("169.254.169.254")], false, local), Err(Refusal::Never));
         assert_eq!(judge_all(&[], false, local), Err(Refusal::NotLocal));
+    }
+
+    #[test]
+    fn this_computer_is_its_loopback_and_its_own_addresses_however_written() {
+        for text in ["127.0.0.1", "127.9.9.9", "::1", "::ffff:127.0.0.1", "0.0.0.0", "::", "64:ff9b::7f00:1"] {
+            assert!(is_this_computer(ip(text)), "{text}");
+        }
+        for text in ["192.0.2.10", "8.8.8.8", "2001:db8::1"] {
+            assert!(!is_this_computer(ip(text)), "{text}");
+        }
+        // This computer's own address, where it has one on a network: the one it sends from.
+        if let Some(own) = route_source(ip("192.0.2.10")).filter(|own| !own.is_unspecified()) {
+            assert!(is_this_computer(own), "{own}");
+        }
+        // A page's output: refused if any address its name gives is here.
+        let here = |ip: IpAddr| ip == "192.168.1.5".parse::<IpAddr>().unwrap() || ip.is_loopback();
+        assert_eq!(judge_from_page(&[ip("192.168.1.20")], here), Ok(()));
+        assert_eq!(judge_from_page(&[ip("192.168.1.20"), ip("192.168.1.5")], here), Err(Refusal::ThisComputer));
+        assert_eq!(judge_from_page(&[ip("127.0.0.1")], here), Err(Refusal::ThisComputer));
+        // `localhost` is found on every computer, and is here.
+        assert!(resolves_here("localhost", 9000, is_this_computer));
+        assert!(!resolves_here("no-such-name.invalid", 9000, is_this_computer), "a name not found is not");
     }
 }

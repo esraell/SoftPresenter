@@ -44,6 +44,7 @@
   "outputs.trouble.folder": "no se pudo escribir en la carpeta",
   "outputs.trouble.network": "un problema de red",
   "outputs.trouble.never": "su dirección es una a la que nunca se envía nada",
+  "outputs.trouble.this_computer": "su dirección es este ordenador, al que nunca envía una salida configurada desde la página remota",
   "outputs.trouble.not_found": "su dirección no se encontró en la red",
   "outputs.trouble.not_local": "su dirección está fuera de la red local",
   "outputs.trouble.redirect": "respondió con una redirección, que no se sigue",

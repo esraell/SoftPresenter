@@ -215,6 +215,8 @@ pub enum Trouble {
     NotLocal,
     /// Its name resolves to an address no output sends to.
     Never,
+    /// Its name resolves to this computer, and a remote page set it up.
+    ThisComputer,
     /// Nothing listens there.
     Refused,
     /// The network or the address can't be reached.
@@ -242,6 +244,7 @@ impl Trouble {
             Trouble::NotFound => "not_found",
             Trouble::NotLocal => "not_local",
             Trouble::Never => "never",
+            Trouble::ThisComputer => "this_computer",
             Trouble::Refused => "refused",
             Trouble::Unreached => "unreached",
             Trouble::TimedOut => "timed_out",
@@ -260,6 +263,11 @@ impl Trouble {
             Trouble::NotFound => t("outputs.trouble.not_found", "its address wasn't found on the network").to_owned(),
             Trouble::NotLocal => t("outputs.trouble.not_local", "its address is outside the local network").to_owned(),
             Trouble::Never => t("outputs.trouble.never", "its address is one nothing is ever sent to").to_owned(),
+            Trouble::ThisComputer => t(
+                "outputs.trouble.this_computer",
+                "its address is this computer, which an output set up from the remote page never sends to",
+            )
+            .to_owned(),
             Trouble::Refused => t("outputs.trouble.refused", "nothing is listening there").to_owned(),
             Trouble::Unreached => t("outputs.trouble.unreached", "it can't be reached").to_owned(),
             Trouble::TimedOut => t("outputs.trouble.timed_out", "it didn't answer in time").to_owned(),
@@ -285,6 +293,7 @@ impl From<super::reach::Refusal> for Trouble {
         match refusal {
             super::reach::Refusal::Never => Trouble::Never,
             super::reach::Refusal::NotLocal => Trouble::NotLocal,
+            super::reach::Refusal::ThisComputer => Trouble::ThisComputer,
         }
     }
 }

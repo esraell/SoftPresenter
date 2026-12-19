@@ -17,7 +17,8 @@
 //! computer or its local network. Either way, what the name resolves to is judged as the request
 //! connects, on the very addresses it connects to (`reach`): `http` must resolve to the local
 //! network only, and neither may resolve to an address nothing is ever sent to (the clouds'
-//! metadata addresses, unspecified, multicast or broadcast). So a public name can't point `http`
+//! metadata addresses, unspecified, multicast or broadcast), nor, for a webhook a remote page set
+//! up, to this computer. So a public name can't point `http`
 //! at the local network unencrypted, nor a name on the network dodge the rule, nor a name change
 //! its answer between a check and the connection. No proxy is used.
 //!
@@ -81,6 +82,7 @@ impl std::fmt::Display for Refused {
         f.write_str(match self.0 {
             Refusal::Never => "an address nothing is sent to",
             Refusal::NotLocal => "an address outside the local network",
+            Refusal::ThisComputer => "this computer, for an output set up from a remote page",
         })
     }
 }
@@ -92,6 +94,8 @@ impl std::error::Error for Refused {}
 #[derive(Debug)]
 struct Judged {
     is_local: fn(IpAddr) -> bool,
+    /// Set up from a remote page: never sent to this computer (`reach::judge_from_page`).
+    from_page: bool,
 }
 
 impl Resolver for Judged {
@@ -108,13 +112,14 @@ impl Resolver for Judged {
         let found = DefaultResolver::default().resolve(uri, config, timeout)?;
         let ips: Vec<IpAddr> = found.iter().map(|address| address.ip()).collect();
         reach::judge_all(&ips, local_only, self.is_local)
+            .and_then(|()| if self.from_page { reach::judge_from_page(&ips, reach::is_this_computer) } else { Ok(()) })
             .map_err(|refusal| ureq::Error::Io(io::Error::new(io::ErrorKind::PermissionDenied, Refused(refusal))))?;
         Ok(found)
     }
 }
 
 /// The client: no redirects, no proxy, statuses handed back, each try within `timeout`.
-fn agent(timeout: Duration, is_local: fn(IpAddr) -> bool) -> ureq::Agent {
+fn agent(timeout: Duration, is_local: fn(IpAddr) -> bool, from_page: bool) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .https_only(false)
@@ -124,7 +129,7 @@ fn agent(timeout: Duration, is_local: fn(IpAddr) -> bool) -> ureq::Agent {
         .proxy(None)
         .user_agent("SoftPresenter")
         .build();
-    ureq::Agent::with_parts(config, DefaultConnector::default(), Judged { is_local })
+    ureq::Agent::with_parts(config, DefaultConnector::default(), Judged { is_local, from_page })
 }
 
 /// What kind of trouble a request's error is (its words are never kept: they can hold the
@@ -198,7 +203,7 @@ fn test_with(
     let event = json!({"type": "event", "seq": "test", "at": at, "event": "output.test",
         "data": {"output": config.id}, "by": {"kind": by}});
     let started = std::time::Instant::now();
-    let mut request = agent(TEST_TIMEOUT, is_local)
+    let mut request = agent(TEST_TIMEOUT, is_local, config.from_page)
         .post(url)
         .header("Content-Type", "application/json")
         .header("X-SoftPresenter-Event", "output.test");
@@ -225,7 +230,7 @@ fn run_with(ctx: Ctx, retries: &[Duration], is_local: fn(IpAddr) -> bool) {
         return;
     };
     let url = url.text();
-    let agent = agent(TIMEOUT, is_local);
+    let agent = agent(TIMEOUT, is_local, ctx.config.from_page);
     let run = run_id();
     let mut secret: Option<String> = None;
     while let Some((event, dropped)) = ctx.inbox.next_event() {
@@ -440,6 +445,11 @@ mod tests {
         assert_eq!(test(&config, &secrets, "page"), Err(Trouble::Status(500)), "tried once");
         let refused = test_with(&config, &secrets, "computer", |_| false);
         assert_eq!(refused, Err(Trouble::NotLocal));
+        // Set up from a remote page, by a name that is this computer: refused before it connects.
+        let mut from_page =
+            OutputConfig::new("webhook-1".into(), Kind::Webhook, format!("http://localhost:{port}/hook"));
+        from_page.from_page = true;
+        assert_eq!(test(&from_page, &secrets, "page"), Err(Trouble::ThisComputer));
         let _ = std::fs::remove_dir_all(folder);
     }
 
