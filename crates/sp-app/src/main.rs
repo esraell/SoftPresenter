@@ -30,6 +30,7 @@ mod cli_install;
 mod cli_timing;
 mod clock;
 mod close_button;
+mod commands;
 mod control;
 mod convert;
 mod deck;
