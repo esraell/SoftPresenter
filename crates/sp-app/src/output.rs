@@ -2416,6 +2416,8 @@ struct FadeDrawn {
     /// On a display's planes: how long after `asked` the fade's first step was on the display,
     /// by the display's own stamp of that refresh (`Output::first_step_shown`).
     first_shown: Option<Duration>,
+    /// And how long after `asked` that step was worked out for (`Output::step_lands_in`).
+    first_aimed: Option<Duration>,
     steps: u32,
     cached: bool,
     over: bool,
@@ -2443,10 +2445,19 @@ fn fade_plane_words(began: Option<(u64, u64)>, ended: Option<(u64, u64)>) -> Str
 
 /// What a fade's log line says of when its first step was on a display shown through its
 /// planes; nothing where no such display said.
-fn first_step_words(first_shown: Option<Duration>) -> String {
-    first_shown.map_or_else(String::new, |after| {
-        format!("; its first step was on the display {:.0} ms after it was asked for", after.as_secs_f64() * 1000.0)
-    })
+fn first_step_words(first_shown: Option<Duration>, first_aimed: Option<Duration>) -> String {
+    let ms = |after: Duration| after.as_secs_f64() * 1000.0;
+    match (first_shown, first_aimed) {
+        (None, _) => String::new(),
+        (Some(shown), None) => {
+            format!("; its first step was on the display {:.0} ms after it was asked for", ms(shown))
+        }
+        (Some(shown), Some(aimed)) => format!(
+            "; its first step was on the display {:.0} ms after it was asked for (worked out for {:.0} ms after)",
+            ms(shown),
+            ms(aimed)
+        ),
+    }
 }
 
 /// How a step of a screen's fade is shown.
@@ -4976,7 +4987,13 @@ fn fade_cache_wanted() -> bool {
 
 /// How far in a fade is, from 0 to 1, eased so it starts and ends gently.
 fn fade_amount(started: Instant, seconds: f32) -> f32 {
-    let t = (started.elapsed().as_secs_f32() / seconds.max(0.001)).clamp(0.0, 1.0);
+    fade_amount_in(started.elapsed(), Duration::ZERO, seconds)
+}
+
+/// How far in a fade that began `since` ago will be `ahead` from now: what a step that reaches
+/// its display only then is worked out for (`Output::step_lands_in`).
+fn fade_amount_in(since: Duration, ahead: Duration, seconds: f32) -> f32 {
+    let t = ((since + ahead).as_secs_f32() / seconds.max(0.001)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -8367,6 +8384,7 @@ impl Output {
             since: started,
             asked: self.drawing_asked,
             first_shown: None,
+            first_aimed: None,
             steps: 0,
             cached: false,
             over: false,
@@ -8435,6 +8453,21 @@ impl Output {
         let mut waited = false;
         for index in 0..self.targets.len() {
             let Some(mut fade) = self.targets[index].fade.take() else { continue };
+            // On a display's planes the step is worked out for the refresh it will be shown
+            // at, so each refresh shows the fade where its clock is then.
+            #[cfg(target_os = "linux")]
+            let amount = match self.step_lands_in(index) {
+                ahead if ahead.is_zero() => amount,
+                ahead => {
+                    if let Some(drawn) = self.fade_drawn.as_mut().filter(|drawn| drawn.since == started)
+                        && drawn.steps == 1
+                        && drawn.first_aimed.is_none()
+                    {
+                        drawn.first_aimed = Some((Instant::now() + ahead).saturating_duration_since(drawn.asked));
+                    }
+                    fade_amount_in(started.elapsed(), ahead, look.duration())
+                }
+            };
             if fade.waits_for_video && amount < 1.0 {
                 // (What the screen shows stays: the video before on its plane, under its slide.)
                 waited = true;
@@ -8572,7 +8605,7 @@ impl Output {
                 let on_planes = fade_plane_words(drawn.planes, self.plane_counts());
                 #[cfg(not(target_os = "linux"))]
                 let on_planes = fade_plane_words(drawn.planes, None);
-                let first = first_step_words(drawn.first_shown);
+                let first = first_step_words(drawn.first_shown, drawn.first_aimed);
                 crate::applog::event(
                     "output",
                     &format!(
@@ -9385,11 +9418,35 @@ mod tests {
         }
     }
 
+    /// A step that reaches its display later is worked out for then: further on than one
+    /// shown now, the same with nothing ahead, and whole once its landing is past the end.
+    #[test]
+    fn a_fades_step_is_worked_out_for_when_it_reaches_the_display() {
+        let ms = Duration::from_millis;
+        let now = |since: u64| fade_amount_in(ms(since), Duration::ZERO, 0.4);
+        assert_eq!(now(0), 0.0);
+        assert_eq!(now(200), 0.5);
+        assert_eq!(now(400), 1.0);
+        // Two refreshes at 23.976 a second ahead: where the fade's clock is then.
+        assert_eq!(fade_amount_in(ms(100), ms(83), 0.4), now(183));
+        assert!(fade_amount_in(ms(0), ms(42), 0.4) > 0.0, "the first refresh shows a step");
+        assert_eq!(fade_amount_in(ms(330), ms(83), 0.4), 1.0);
+        let mut before = 0.0;
+        for since in (0..=400).step_by(20) {
+            let amount = fade_amount_in(ms(since), ms(42), 0.4);
+            assert!(amount >= before && amount >= now(since));
+            before = amount;
+        }
+    }
+
     #[test]
     fn a_fades_log_line_says_when_its_first_step_was_on_the_display() {
-        assert_eq!(first_step_words(None), "");
-        let words = first_step_words(Some(Duration::from_micros(38_400)));
+        assert_eq!(first_step_words(None, None), "");
+        assert_eq!(first_step_words(None, Some(Duration::from_millis(3))), "");
+        let words = first_step_words(Some(Duration::from_micros(38_400)), None);
         assert_eq!(words, "; its first step was on the display 38 ms after it was asked for");
+        let words = first_step_words(Some(Duration::from_micros(38_400)), Some(Duration::from_micros(37_900)));
+        assert!(words.ends_with("38 ms after it was asked for (worked out for 38 ms after)"));
     }
 
     #[test]

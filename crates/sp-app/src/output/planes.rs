@@ -897,6 +897,21 @@ impl Output {
         counts
     }
 
+    /// How long from now until a step of a fade shown now on the screen at `index` is on its
+    /// display, at the soonest (`sp_kms::Screen::lands_in`): the step is worked out for that
+    /// moment. Nothing for a window, whose picture is shown as soon as the system takes it.
+    ///
+    /// A step was worked out for the moment its pass began, and reached the display two
+    /// refreshes later (its commit waits for the one before to reach the display, and is
+    /// shown at the refresh after): at 23.976 refreshes a second the whole fade ran 83 ms
+    /// behind its clock, and its first two refreshes showed the old picture all but whole.
+    pub(super) fn step_lands_in(&self, index: usize) -> Duration {
+        match &self.targets[index].onto {
+            Onto::Planes(planes) => planes.screen.lands_in().unwrap_or_default(),
+            Onto::Window(..) => Duration::ZERO,
+        }
+    }
+
     /// When the first step of the fade that began at `started` was on a display, by the
     /// display's own stamp of that refresh: asked once the fade's second step has been shown on
     /// one of the screens on planes among `stepped`. A commit is not made before the one before
