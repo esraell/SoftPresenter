@@ -2577,17 +2577,50 @@ struct StepFacts {
     /// (`fades_clear`), and the fade keeps its two sides as the pixels they show
     /// (`Output::steps_clear_on_planes`).
     clear_on_planes: bool,
+    /// The fade keeps its two pictures for the plane above a video on a plane of its own (two
+    /// slides over the video, or a fade in which the video comes or goes).
+    over_video: bool,
 }
 
 /// A see-through screen's fade is the planes' alphas wherever the planes can show it so. Until
 /// now every step of a see-through screen's fade was painted whole, also where its two sides
 /// were kept painted for the planes: 135 ms a step on a Raspberry Pi 5 at 1080p, so a dissolve
 /// of 0.4 s showed 4 pictures, the first of them 160 ms after the key.
+///
+/// Over a video on its own plane, a see-through screen's fade is stepped as a solid screen's
+/// is: its two pictures mixed into the plane above the video's.
 fn step_road(facts: StepFacts) -> StepRoad {
-    match (facts.see_through, facts.clear_on_planes) {
+    match (facts.see_through && !facts.over_video, facts.clear_on_planes) {
         (false, _) => StepRoad::Kept,
         (true, true) => StepRoad::Planes,
         (true, false) => StepRoad::Painted,
+    }
+}
+
+/// What decides whether a video is shown under a screen's slide as far as the screen being
+/// see-through goes (`under_clear`).
+#[derive(Clone, Copy)]
+struct UnderClear {
+    /// How the screen's colours are sent, for a see-through one.
+    see_through: Option<crate::screens::Alpha>,
+    /// The screen is shown through a display's planes.
+    on_planes: bool,
+    /// The screen's look covers some of its edges.
+    edges_covered: bool,
+    /// The frame's video is an announcement's that stands in for the media behind the slide.
+    stands_in: bool,
+}
+
+/// A solid screen shows the video behind its slide. A see-through one leaves the media behind
+/// the words out, so only an announcement's video that stands in for it is under its slide,
+/// and only on a display's planes with its colours sent multiplied by their alpha, which is how
+/// a plane shows them. Covered edges are cut clear from a see-through screen's whole picture,
+/// not from the slide's part alone: a screen with any is painted whole.
+fn under_clear(road: UnderClear) -> bool {
+    match road.see_through {
+        None => true,
+        Some(crate::screens::Alpha::Straight) => false,
+        Some(crate::screens::Alpha::Premultiplied) => road.on_planes && !road.edges_covered && road.stands_in,
     }
 }
 
@@ -5962,8 +5995,11 @@ impl Output {
         let content = self.content_for(id, frame);
         let screen = self.screen_layers(id);
         let content = if screen.see_through {
+            // (An announcement's video that stands in for what is behind the slide is the
+            // layer's own picture, which a see-through screen shows: it stays.)
+            let stands_in = self.stands_in(frame).is_some();
             let mut kept = std::mem::take(&mut self.plain_themes);
-            let content = see_through_content(content, |theme| plain_theme(&mut kept, theme));
+            let content = see_through_content(content, stands_in, |theme| plain_theme(&mut kept, theme));
             self.plain_themes = kept;
             content
         } else {
@@ -6018,7 +6054,26 @@ impl Output {
             && !self.dark.contains(&id)
             && !self.is_stage(id)
             && self.key_of(id).is_none()
-            && self.see_through(id).is_none()
+            && self.video_under_clear(id, frame)
+    }
+
+    /// Whether the video in `frame` is shown under the slide of the screen `id` as far as the
+    /// screen being see-through goes. A solid screen: yes. A see-through one leaves the media
+    /// behind the words out, so only an announcement's video that stands in for it
+    /// (`told_show`) is under its slide, and only on a display's planes with its colours sent
+    /// multiplied by their alpha: the planes then show the video as it is decoded, under the
+    /// slide painted on clear, and a key beside it white where the video is (`output/planes.rs`).
+    fn video_under_clear(&self, id: Uuid, frame: &Frame) -> bool {
+        #[cfg(target_os = "linux")]
+        let on_planes = self.targets.iter().any(|target| target.id == id && matches!(target.onto, Onto::Planes(_)));
+        #[cfg(not(target_os = "linux"))]
+        let on_planes = false;
+        under_clear(UnderClear {
+            see_through: self.see_through(id),
+            on_planes,
+            edges_covered: self.look_of(id).mask != [0.0; 4],
+            stands_in: self.stands_in(frame).is_some(),
+        })
     }
 
     /// Whether the slide a screen keeps over the playing video may hold a video of its own (one
@@ -8663,6 +8718,7 @@ impl Output {
     /// How a step of the fade under way on the screen at `index` is shown (`step_road`).
     fn step_road_of(&self, index: usize, fade: &Fade) -> StepRoad {
         let see_through = self.see_through(self.targets[index].id).is_some();
+        let over_video = fade.over.is_some() || fade.leaves.is_some();
         #[cfg(target_os = "linux")]
         let clear_on_planes = see_through && self.steps_clear_on_planes(index, fade);
         #[cfg(not(target_os = "linux"))]
@@ -8670,7 +8726,7 @@ impl Output {
             let _ = fade;
             false
         };
-        step_road(StepFacts { see_through, clear_on_planes })
+        step_road(StepFacts { see_through, clear_on_planes, over_video })
     }
 
     fn fade_step(&mut self) {
@@ -9388,10 +9444,14 @@ fn plain_theme(kept: &mut Vec<(Arc<Theme>, Arc<Theme>)>, theme: &Arc<Theme>) -> 
 /// the slide's own shapes and pictures (a lower third's bar, say), the props, the message, the
 /// copyright line, and the announcements' words. (A graphic meant to go over the camera belongs
 /// in a prop, which can hold a picture or a video with clear parts.)
-fn see_through_content(content: Content, mut plain: impl FnMut(&Arc<Theme>) -> Arc<Theme>) -> Content {
-    let (_media, slide, overlay, theme, announcement) = content;
+///
+/// `stands_in`: the content is an announcement's video in the place of the media
+/// (`Output::told_show`). That video is the Announcements layer's own, which a see-through
+/// screen shows, so it stays; the layer's black beside it does not.
+fn see_through_content(content: Content, stands_in: bool, mut plain: impl FnMut(&Arc<Theme>) -> Arc<Theme>) -> Content {
+    let (media, slide, overlay, theme, announcement) = content;
     let announcement = announcement.map(|shown| Announcement { theme: plain(&shown.theme), ..shown });
-    (None, slide, overlay, plain(&theme), announcement)
+    (media.filter(|_| stands_in), slide, overlay, plain(&theme), announcement)
 }
 
 /// Shows a painted picture in a screen's window: through a solid pass when `solid` asks (a
@@ -9665,14 +9725,55 @@ mod tests {
     fn a_keyed_see_through_screens_dissolve_is_stepped_by_the_planes_alphas() {
         assert_eq!(fades_clear(keyed_pair()), Ok(()));
         let step = |clear: Result<(), &str>, sides_kept: bool| {
-            step_road(StepFacts { see_through: true, clear_on_planes: clear.is_ok() && sides_kept })
+            step_road(StepFacts { see_through: true, clear_on_planes: clear.is_ok() && sides_kept, over_video: false })
         };
         assert_eq!(step(fades_clear(keyed_pair()), true), StepRoad::Planes);
         // With its sides not kept (a video plays), it is painted, as it was.
         assert_eq!(step(fades_clear(keyed_pair()), false), StepRoad::Painted);
         // A solid screen's fade goes on from what it keeps, whatever its planes do.
-        assert_eq!(step_road(StepFacts { see_through: false, clear_on_planes: false }), StepRoad::Kept);
-        assert_eq!(step_road(StepFacts { see_through: false, clear_on_planes: true }), StepRoad::Kept);
+        assert_eq!(
+            step_road(StepFacts { see_through: false, clear_on_planes: false, over_video: false }),
+            StepRoad::Kept
+        );
+        assert_eq!(
+            step_road(StepFacts { see_through: false, clear_on_planes: true, over_video: false }),
+            StepRoad::Kept
+        );
+    }
+
+    /// The defect: a video on a see-through screen was always painted into the slide, from
+    /// pixels FFmpeg converted, also where the computer's own decoder could have put its
+    /// pictures on a plane of the display. An announcement's video that stands in for the
+    /// media now goes onto the plane under such a screen's slide too.
+    #[test]
+    fn an_announcements_video_goes_under_a_see_through_screens_slide_on_a_displays_planes() {
+        use crate::screens::Alpha;
+        let pair = UnderClear {
+            see_through: Some(Alpha::Premultiplied),
+            on_planes: true,
+            edges_covered: false,
+            stands_in: true,
+        };
+        assert!(under_clear(pair));
+        // The media behind the words is left out by a see-through screen, as it was.
+        assert!(!under_clear(UnderClear { stands_in: false, ..pair }));
+        // A plane shows colours multiplied by their alpha only; a window has no planes; covered
+        // edges are cut from the whole picture.
+        assert!(!under_clear(UnderClear { see_through: Some(Alpha::Straight), ..pair }));
+        assert!(!under_clear(UnderClear { on_planes: false, ..pair }));
+        assert!(!under_clear(UnderClear { edges_covered: true, ..pair }));
+        // A solid screen shows the video behind its slide wherever it is shown.
+        let solid = UnderClear { see_through: None, on_planes: false, edges_covered: true, stands_in: false };
+        assert!(under_clear(solid));
+        // A fade over the video on its plane is stepped from the two pictures it keeps, mixed
+        // into the plane above the video's, see-through or not: never by the two planes'
+        // alphas (the lower one holds the video), and never painted whole.
+        for clear_on_planes in [false, true] {
+            for see_through in [false, true] {
+                let facts = StepFacts { see_through, clear_on_planes, over_video: true };
+                assert_eq!(step_road(facts), StepRoad::Kept);
+            }
+        }
     }
 
     /// Where the planes can't show a see-through screen's fade, each step is painted, and the
@@ -9681,7 +9782,10 @@ mod tests {
     fn a_see_through_fade_the_planes_cannot_show_is_painted_and_says_why() {
         let painted = |road: ClearRoad| {
             let why = fades_clear(road).expect_err("not on the planes");
-            assert_eq!(step_road(StepFacts { see_through: true, clear_on_planes: false }), StepRoad::Painted);
+            assert_eq!(
+                step_road(StepFacts { see_through: true, clear_on_planes: false, over_video: false }),
+                StepRoad::Painted
+            );
             why
         };
         let straight = ClearRoad { see_through: Some(crate::screens::Alpha::Straight), ..keyed_pair() };
@@ -11152,8 +11256,13 @@ mod tests {
         let shown = Announcement { slide: words.clone(), theme: own.clone(), video: None, on_slide_screens: true };
         let content: Content = (media, Some(words.clone()), Some(message.clone()), theme.clone(), Some(shown));
         let mut kept = Vec::new();
-        let (media, slide, over, plain, announcement) = see_through_content(content, |t| plain_theme(&mut kept, t));
+        let (media, slide, over, plain, announcement) =
+            see_through_content(content.clone(), false, |t| plain_theme(&mut kept, t));
         assert!(media.is_none(), "the media behind the words would hide the camera");
+        // An announcement's video that stands in for the media is the layer's own: it stays,
+        // without the layer's black beside it.
+        let (media, .., stood) = see_through_content(content, true, |t| plain_theme(&mut kept, t));
+        assert!(media.is_some() && stood.is_some_and(|stood| stood.theme.background.is_none()));
         assert!(plain.background.is_none() && plain.background_picture.is_none());
         assert_eq!(plain.templates, theme.templates, "the theme lays the words out as it did");
         let announced = announcement.expect("the announcements stay");

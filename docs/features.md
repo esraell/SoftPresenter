@@ -3481,7 +3481,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   1.5 ms and one blanking before a refresh until one blanking after it (2.8 ms in all at
   1080p60, 5 ms at 1080p23.976), so both take it at the same one. A Raspberry Pi 4 misses
   refreshes with three planes on each of two outputs above 1080p30, and is given one each
-  there (a fade is then painted); a Pi 5 keeps three each.
+  there (a fade is then painted); a Pi 5 keeps three each. A video on the Announcements layer
+  that fills the layer alone goes onto the fill's video plane as it is decoded, under whatever
+  is shown over the layer (a message, a prop) painted on clear, and the key's plane under its
+  mirror shows white where the video is, at the same plane alpha, set in the same commit: the
+  key is solid over the video's rectangle and clear beside a video fitted inside the screen.
+  A dissolve in which that video comes or goes fades the video's plane under the mix of the
+  two pictures on both outputs. The same holds for a see-through screen with no key. (A
+  see-through screen still leaves out the media behind the words. A video in a box on a
+  slide or in a prop, one with clear parts, covered edges, and a screen sent straight are
+  painted, as before.)
 - **A format for each display.** `sp screen set NAME mode=1080p23.98` drives that screen's
   display at that format on such a box, matched by the mode's exact pixel clock (23.976 is
   74.176 MHz, 24 is 74.25); `mode=auto` takes the mode the device asks for, and with none
@@ -3521,7 +3530,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   then: one that no screen would show from the display's memory is asked of FFmpeg as ready
   pixels, which the painter draws from as they are. A phone page's preview of such a screen is a small still put
   together from the video and the slide, twice a second at most. Anything the planes can't show
-  that way (a see-through screen or a key, a fade through white, the fade in which a video
+  that way (a see-through screen sent straight or a key shown by itself, a fade through white, the fade in which a video
   starts or stops, a video with a picture or a colour showing around it, slides painted on the
   GPU) is painted
   as for a window and then handed to the display whole, so the picture is the same; the log

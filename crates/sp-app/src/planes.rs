@@ -147,7 +147,8 @@ pub(crate) fn relending() -> bool {
 
 /// Whether a video fitted so, starting now, is to be read into the card's memory: there is
 /// such memory, and a screen would show the video from it. A video no screen would show so
-/// (it would lie over a picture or a colour, or the screens are see-through or keyed) is
+/// (it would lie over a picture or a colour, or the screens are sent straight or keyed from
+/// their painted pictures) is
 /// better asked of FFmpeg as ready pixels, which the painter draws from as they are.
 pub(crate) fn video_onto_planes(fit: sp_model::ImageFit) -> bool {
     let fitted = usize::from(matches!(fit, sp_model::ImageFit::Fit));
