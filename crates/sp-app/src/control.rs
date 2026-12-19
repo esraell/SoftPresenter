@@ -1225,10 +1225,13 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
 /// password given to `remote password` are left out, and a VoxLive live display's address
 /// anywhere in the words (it can start paid captions) is only its host.
 pub fn shown_args(args: &[String]) -> Vec<String> {
-    // A source's address, headers, subscription and JSON can hold a token: only its name is
-    // logged, whatever the verb (`sources add …`, mistyped, too).
-    if args.len() > 2 && (args[0].eq_ignore_ascii_case("source") || args[0].eq_ignore_ascii_case("sources")) {
-        let kept = if args[2].starts_with("--") { 2 } else { 3 };
+    // A source's address, headers, subscription and JSON can hold a token: only its verb and
+    // name are logged, whatever the verb (`sources add …`, mistyped, too). A word where they go
+    // that is no verb or name (an address given first) is left out with the rest.
+    if args.len() > 1 && (args[0].eq_ignore_ascii_case("source") || args[0].eq_ignore_ascii_case("sources")) {
+        let verb = args[1].chars().all(|c| c.is_ascii_alphabetic());
+        let name = args.get(2).is_some_and(|word| !word.starts_with("--") && crate::sources::check_name(word).is_ok());
+        let kept = if verb { 2 + usize::from(name) } else { 1 };
         let dropped = args.len() > kept;
         return args.iter().take(kept).cloned().chain(dropped.then(|| "…".to_owned())).collect();
     }
@@ -5661,6 +5664,12 @@ mod tests {
         );
         assert_eq!(shown(&["source", "remove", "feed"]), ["source", "remove", "feed"]);
         assert_eq!(shown(&["sources"]), ["sources"]);
+        // An address given where the name or the verb goes is left out too.
+        assert_eq!(shown(&["source", "add", secret, "fetch"]), ["source", "add", "…"]);
+        assert_eq!(shown(&["source", "test", secret]), ["source", "test", "…"]);
+        assert_eq!(shown(&["source", secret]), ["source", "…"]);
+        assert_eq!(shown(&["sources", secret, "fetch"]), ["sources", "…"]);
+        assert_eq!(shown(&["source", "list"]), ["source", "list"]);
     }
 
     #[test]
