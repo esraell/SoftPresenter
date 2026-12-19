@@ -987,10 +987,14 @@ connection (it takes only one), or `null`. `status` is one word: `off`, `connect
 `connected`, `refused`, `taken`, `silent`, `unreachable` or `lost`. `channels` are the desk's
 inputs by number, each with the `name` given in SoftPresenter (`null` for none; the desk's own
 names can't be read), `muted`, and `level_db`, its level in the main mix (`null` at −∞ or not
-read). A channel the desk never answered for is left out. `automations` says whether rules may
+read). A channel the desk never answered for is left out, except the second of a pair set as
+stereo-linked (`sp mixer link 7` for ch7+8), which is shown with its first's mute and level, as
+the desk has them; a mute sent for it goes to the first. `automations` says whether rules may
 mute and unmute by themselves. `["mixer", "status"]` replies with the same object as `data`,
-with more beside it. A mute sent is read back from the desk, and the part changes when the
-desk has answered; a mute changed on the desk itself changes it too.
+with more beside it. A mute sent changes the part as soon as it is sent. The desk is then
+asked for it again, a quarter of a second later and, while its answer differs, a few more
+times over about seven seconds; if it still differs, the part shows what the desk answered. A
+mute changed on the desk itself changes the part too.
 
 **`atem`** — the video switcher, if one is set up (`sp atem connect`); it is only read:
 

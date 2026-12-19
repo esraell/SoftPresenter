@@ -268,11 +268,12 @@ mod tests {
         text.split_whitespace().map(str::to_owned).collect()
     }
 
+    use crate::mixer::tests::QUICK_CONFIRM;
+
     /// The pretend desk's waits, with `answer` for how long it is given to answer each get.
     fn timing(answer: Duration) -> Timing {
         Timing {
             connect: Duration::from_secs(1),
-            tick: Duration::from_millis(2),
             answer,
             pace: Duration::ZERO,
             first_wait: Duration::from_millis(30),
@@ -280,6 +281,7 @@ mod tests {
             stable: Duration::from_secs(30),
             deadline: Duration::from_secs(1),
             check: Duration::from_millis(400),
+            confirm: QUICK_CONFIRM,
             heartbeat: None,
             silent: None,
         }
@@ -409,6 +411,30 @@ mod tests {
         );
     }
 
+    /// Left alone with the desk and the switcher connected, pages are told nothing, and the
+    /// mixer's worker sleeps. On 18 Dec the Room build on the Pi used about 11% of a core so;
+    /// with the switcher alone, 0.3%.
+    #[test]
+    fn left_alone_with_both_connected_nothing_changes() {
+        let desk = idle_desk();
+        let atem = switcher::Fake::start(switcher::studio(1));
+        let mut gear = gear(Duration::from_millis(300));
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
+        a_while(&mut gear);
+        let wakes = gear.mixer.wakes();
+        let end = Instant::now() + Duration::from_secs(1);
+        let mut changed = 0;
+        while Instant::now() < end {
+            changed += usize::from(gear.tick().changed);
+            std::thread::sleep(LISTEN_EVERY);
+        }
+        assert_eq!(changed, 0, "nothing changed, so pages are told nothing");
+        let woke = gear.mixer.wakes() - wakes;
+        assert!(woke <= 2, "the mixer's threads woke {woke} times in an idle second");
+    }
+
     #[test]
     fn the_rule_is_off_until_it_is_turned_on_and_stops_at_once() {
         let desk = idle_desk();
@@ -502,6 +528,9 @@ mod tests {
         assert!(until(&mut gear, |gear| gear.program() == Some(1)));
         atem.push(&[switcher::program(0, 2)]);
         assert!(until(&mut gear, |gear| gear.program() == Some(2)));
+        // The switcher's thread may have changed the camera after the rule last looked: one more
+        // look, as the window's next tick would take, before the desk is asked for.
+        gear.tick();
         gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
         assert!(until(&mut gear, |gear| gear.mixer.holds()));
         a_while(&mut gear);

@@ -1158,8 +1158,9 @@ pub fn only_reads(args: &[String]) -> bool {
         "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
         "canva" => alone || (args.len() == 2 && word(1) == "status"),
         "timelychurch" => alone || (args.len() == 2 && matches!(word(1).as_str(), "services" | "newer")),
-        // The desk and the switcher as they stand; `mixer follow` alone lists the rule's rows.
-        "mixer" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "follow")),
+        // The desk and the switcher as they stand; `mixer follow` and `mixer link` alone list the
+        // rule's rows and the stereo-linked pairs.
+        "mixer" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "follow" | "link")),
         "atem" => alone || (args.len() == 2 && matches!(word(1).as_str(), "status" | "check")),
         "catalog" => {
             alone || matches!(word(1).as_str(), "status" | "languages" | "search" | "list" | "newer" | "sizes")

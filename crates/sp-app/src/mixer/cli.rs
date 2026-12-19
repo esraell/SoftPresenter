@@ -11,7 +11,7 @@ use super::guard::Origin;
 use super::{Action, Channel, Connection, Fader, Key, LevelTo, PanTo, Row, Strip};
 use crate::control::Reply;
 
-const USAGE: &str = "mixer [status] | mixer connect [ADDRESS[:PORT]] | mixer disconnect --yes | mixer mute|unmute STRIP… | mixer toggle STRIP | mixer level STRIP [main|outN|fxN] DB|up|down|off | mixer pan STRIP main|outN left|right|centre|-100..100 | mixer softkey N [tap|press|release] | mixer scene N --yes | mixer allow mutes|levels|pan|softkeys|scenes|masters on|off | mixer automation on|off | mixer follow [INPUT unmute CHANNEL… [mute CHANNEL…] | INPUT off | clear] | mixer name STRIP [NAME]   (a STRIP is 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4, dca1–dca4, or a name given)";
+const USAGE: &str = "mixer [status] | mixer connect [ADDRESS[:PORT]] | mixer disconnect --yes | mixer mute|unmute STRIP… | mixer toggle STRIP | mixer level STRIP [main|outN|fxN] DB|up|down|off | mixer pan STRIP main|outN left|right|centre|-100..100 | mixer softkey N [tap|press|release] | mixer scene N --yes | mixer allow mutes|levels|pan|softkeys|scenes|masters on|off | mixer automation on|off | mixer follow [INPUT unmute CHANNEL… [mute CHANNEL…] | INPUT off | clear] | mixer name STRIP [NAME] | mixer link [STRIP [off]]   (a STRIP is 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4, dca1–dca4, or a name given)";
 
 const FOLLOW_USAGE: &str = "mixer follow | mixer follow INPUT unmute CHANNEL… [mute CHANNEL…] | mixer follow INPUT mute CHANNEL… | mixer follow INPUT off | mixer follow clear   (INPUT is the switcher's number for a camera; a CHANNEL is 1–16 or ch1, st1, usb, bt, fx1)";
 
@@ -71,6 +71,8 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
                         strip.key()
                     ));
                 }
+                // The second of a stereo-linked pair is its first, on the desk.
+                let strip = mixer.controlling(strip);
                 if !strips.contains(&strip) {
                     strips.push(strip);
                 }
@@ -178,6 +180,7 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
             }))
         }
         Some("follow") => follow(mixer, rest),
+        Some("link") => link(mixer, rest),
         Some("name") => {
             let Some((strip, name)) = rest.split_first() else { return Err(USAGE.to_owned()) };
             let strip = strip_of(mixer, strip)?;
@@ -197,6 +200,56 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
         }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// Stereo-linked pairs, read and set: `mixer link`, `mixer link 7` (ch7+8), `mixer link out1`,
+/// `mixer link 7 off`. The desk can't be asked which strips it has linked, and it answers and
+/// takes steps only for a pair's first, so a step for ch8 is sent to ch7 once the pair is set.
+fn link(mixer: &mut Connection, words: &[String]) -> Result<Reply, String> {
+    let usage = || {
+        "mixer link | mixer link STRIP | mixer link STRIP off   (a pair of inputs side by side, 7 for ch7+8, or outputs, out1 for out1+2)".to_owned()
+    };
+    let off = match words {
+        [] => return Ok(links(mixer)),
+        [_] => false,
+        [_, off] if off.eq_ignore_ascii_case("off") => true,
+        _ => return Err(usage()),
+    };
+    let strip = strip_of(mixer, &words[0])?;
+    let Some((first, second)) =
+        strip.pair().filter(|(first, second)| mixer.has_strip(*first) && mixer.has_strip(*second))
+    else {
+        return Err(format!(
+            "{} isn't one of a pair of inputs or outputs this mixer can link. {}",
+            strip.key(),
+            usage()
+        ));
+    };
+    match off {
+        true => mixer.settings.links.retain(|linked| *linked != first),
+        false if !mixer.settings.links.contains(&first) => mixer.settings.links.push(first),
+        false => {}
+    }
+    mixer.settings.links.sort();
+    mixer.save();
+    crate::applog::event(
+        "mixer",
+        &format!("{} and {} {}", first.key(), second.key(), if off { "not linked" } else { "linked" }),
+    );
+    Ok(links(mixer))
+}
+
+/// The stereo-linked pairs as they stand.
+fn links(mixer: &Connection) -> Reply {
+    let pairs: Vec<String> = mixer.settings.links.iter().map(|first| mixer.label(*first)).collect();
+    let text = match pairs.is_empty() {
+        true => "No stereo-linked pairs are set. sp mixer link 7 sets ch7+8, so a step for ch8 goes to ch7.".to_owned(),
+        false => {
+            format!("Stereo-linked: {}. A step for a pair's second channel is sent to its first.", pairs.join(", "))
+        }
+    };
+    let keys: Vec<String> = mixer.settings.links.iter().map(|first| first.key()).collect();
+    Reply::with(text, serde_json::json!({ "links": keys }))
 }
 
 /// The follow rule's rows for cameras, read and set: `mixer follow`, `mixer follow 1 unmute 1
@@ -341,11 +394,11 @@ fn send(mixer: &mut Connection, action: Action) -> Result<Reply, String> {
     Ok(Reply::with(text, serde_json::json!({ "sent": true })))
 }
 
-/// A strip as a reply shows it: `ch1` or `ch1 (Pastor)`.
+/// A strip as a reply shows it: `ch1`, `ch1 (Pastor)`, or `ch7+8` for a stereo-linked pair.
 fn shown(mixer: &Connection, strip: Strip) -> String {
     match mixer.name(strip) {
-        Some(name) => format!("{} ({name})", strip.key()),
-        None => strip.key(),
+        Some(name) => format!("{} ({name})", mixer.label(strip)),
+        None => mixer.label(strip),
     }
 }
 
@@ -367,6 +420,10 @@ fn status(mixer: &Connection, outside: bool) -> Reply {
     if mixer.holds() {
         let mut lines = Vec::new();
         for (strip, muted) in &mixer.state.mutes {
+            // A stereo-linked pair is one line, under its first.
+            if mixer.controlling(*strip) != *strip {
+                continue;
+            }
             let fader = Fader::of(*strip);
             let level = mixer.state.level(fader);
             let raw = mixer.state.level_raws.get(&fader).copied();
@@ -375,9 +432,10 @@ fn status(mixer: &Connection, outside: bool) -> Reply {
                 (Some(db), None) => value_words(super::Value::Level(db)),
                 (None, _) => String::new(),
             };
-            lines.push(format!("  {:<6}{:<9}{level_words}", strip.key(), if *muted { "muted" } else { "on" }));
+            lines.push(format!("  {:<7}{:<9}{level_words}", mixer.label(*strip), if *muted { "muted" } else { "on" }));
             strips.push(serde_json::json!({
                 "strip": strip.key(),
+                "linked": mixer.linked_with(*strip).map(Strip::key),
                 "name": mixer.name(*strip),
                 "muted": muted,
                 "level_db": level.filter(|db| db.is_finite()),
@@ -387,6 +445,31 @@ fn status(mixer: &Connection, outside: bool) -> Reply {
         if !lines.is_empty() {
             text.push('\n');
             text.push_str(&lines.join("\n"));
+        }
+        // The second of a pair that never answered, its first having answered: the desk links them
+        // so, it seems (ch8, ch10 and out2 on the studio's desk, 18 Dec).
+        let unlinked: Vec<(Strip, Strip)> = [Strip::Input as fn(u8) -> Strip, Strip::Out]
+            .iter()
+            .flat_map(|kind| (1..=16).map(kind))
+            .filter_map(Strip::pair)
+            .filter(|(first, second)| {
+                mixer.has_strip(*second)
+                    && !mixer.settings.links.contains(first)
+                    && mixer.state.muted(*first).is_some()
+                    && mixer.state.muted(*second).is_none()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !unlinked.is_empty() {
+            let named: Vec<String> = unlinked.iter().map(|(_, second)| second.key()).collect();
+            let commands: Vec<String> =
+                unlinked.iter().map(|(first, _)| format!("sp mixer link {}", first.key())).collect();
+            text.push_str(&format!(
+                "\nNot read: {} (the desk doesn't answer for the second of a stereo-linked pair; if linked: {}).",
+                named.join(", "),
+                commands.join(", ")
+            ));
         }
         text.push_str(&format!(
             "\nAutomations {}. Allowed: {}.",

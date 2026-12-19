@@ -515,6 +515,17 @@ impl Mixer for Cq {
     fn state(&self) -> &State {
         &self.state
     }
+
+    fn meaning(&self, param: Param, raw: u16) -> Value {
+        Cq::value(param, raw)
+    }
+
+    fn forget(&mut self) {
+        self.reader = Reader::default();
+        self.nrpn = Nrpn::default();
+        self.bank = false;
+        self.state = State::default();
+    }
 }
 
 #[cfg(test)]

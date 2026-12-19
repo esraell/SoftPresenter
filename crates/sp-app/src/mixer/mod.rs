@@ -37,7 +37,7 @@ pub mod midi;
 pub mod step;
 pub mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod worker;
 
 // The module's surface for the command handler, the window and the triggers table, which don't
@@ -115,6 +115,17 @@ impl Strip {
             "out" => Some(Strip::Out(n)),
             "mg" | "mgrp" => Some(Strip::MuteGroup(n)),
             "dca" => Some(Strip::Dca(n)),
+            _ => None,
+        }
+    }
+
+    /// The stereo pair it would be in, first and second: two inputs or two outputs side by side,
+    /// odd first (ch7 and ch8, out1 and out2), as a desk links them.
+    pub fn pair(self) -> Option<(Strip, Strip)> {
+        let first = |n: u8| if n % 2 == 1 { n } else { n - 1 };
+        match self {
+            Strip::Input(n) if (1..=254).contains(&n) => Some((Strip::Input(first(n)), Strip::Input(first(n) + 1))),
+            Strip::Out(n) if (1..=254).contains(&n) => Some((Strip::Out(first(n)), Strip::Out(first(n) + 1))),
             _ => None,
         }
     }
@@ -416,6 +427,10 @@ pub trait Mixer: Send {
     fn read(&mut self, bytes: &[u8]) -> Vec<Reading>;
     /// What the desk has said so far.
     fn state(&self) -> &State;
+    /// What a value's bits mean, as the desk would say them.
+    fn meaning(&self, param: Param, raw: u16) -> Value;
+    /// Forgets what the desk said, and any message half read, for a new connection.
+    fn forget(&mut self);
 
     /// The bytes of a step, all of them written at once. A toggle is never sent as one: a person's
     /// toggle has already become an explicit on or off ([`guard::check`]).

@@ -1514,10 +1514,14 @@ given an address, and both connect again when SoftPresenter starts.
 (Companion's own CQ connection, Allen & Heath's MIDI Control): turn theirs off first. On
 connecting, SoftPresenter reads every mute and level, which takes a few seconds, and sends
 nothing until it has. Nothing may be sent at all until its kind is allowed (`mixer allow`).
+A mute, level or pan sent is shown at once, then asked for again from the desk over the next
+few seconds (the desk takes a moment); if it never agrees, `the mixer didn't take` goes in the
+log and the desk's value is shown. `SOFTPRESENTER_TRACE_MIXER=1` logs every byte sent and read,
+for a test on a real desk.
 
 | Command | Does |
 |---|---|
-| `mixer`, `mixer status` | Who holds the desk's connection, and each strip's mute and level as last read (each level with the desk's own value for it). JSON: `connected`, `holder`, `status`, `automations`, `channels` (`n`, `name`, `muted`, `level_db`), and `strips`, `allow`, `follow` |
+| `mixer`, `mixer status` | Who holds the desk's connection, and each strip's mute and level as last read (each level with the desk's own value for it). JSON: `connected`, `holder`, `status`, `automations`, `channels` (`n`, `name`, `muted`, `level_db`), and `strips` (with `linked`, a stereo-linked pair's second), `allow`, `follow` |
 | `mixer connect [ADDRESS[:PORT]]` | Holds the desk's connection, now and at each start. An address on this network only; without one, the address kept |
 | `mixer disconnect --yes` | Lets the connection go for another program, and stays off. The address is kept |
 | `mixer mute STRIP…`, `mixer unmute STRIP…` | Mutes or unmutes one strip or several, together or not at all. A STRIP is an input's number (`1`) or `ch1`, `st1`, `usb`, `bt`, `fx1`, `main`, `out1`, `mg1`, `dca1`, or a name given with `mixer name` |
@@ -1531,6 +1535,7 @@ nothing until it has. Nothing may be sent at all until its kind is allowed (`mix
 | `mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]` | When the switcher's INPUT goes on program, unmute these channels and mute those. Replaces that input's row |
 | `mixer follow INPUT off`, `mixer follow clear` | Takes one camera's row away, or all of them |
 | `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read) |
+| `mixer link`, `mixer link STRIP [off]` | The stereo-linked pairs, set to match the desk (it can't be asked): `mixer link 7` for ch7+8, `mixer link out1` for out1+2. The desk answers and takes steps only for a pair's first, so a step for ch8 is sent to ch7, and status shows the pair as `ch7+8` |
 | `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording |
 | `atem connect ADDRESS` | Connects to it, now and at each start. It is only read unless a kind of action is allowed |
 | `atem off`, `atem on` | Connects to nothing, with the address kept; connects again |

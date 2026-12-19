@@ -11,11 +11,14 @@ use super::{
 };
 use crate::mixer::Channel;
 
+/// Quick read-backs: the pretend desk takes a step 40 ms after it hears it.
+pub(crate) const QUICK_CONFIRM: &[Duration] =
+    &[Duration::from_millis(100), Duration::from_millis(200), Duration::from_millis(400)];
+
 /// Quick waits, so each test takes moments.
 fn quick() -> Timing {
     Timing {
         connect: Duration::from_secs(1),
-        tick: Duration::from_millis(2),
         answer: Duration::from_millis(300),
         pace: Duration::ZERO,
         first_wait: Duration::from_millis(30),
@@ -23,6 +26,7 @@ fn quick() -> Timing {
         stable: Duration::from_secs(30),
         deadline: Duration::from_secs(1),
         check: Duration::from_millis(400),
+        confirm: QUICK_CONFIRM,
         heartbeat: None,
         silent: None,
     }
@@ -195,7 +199,7 @@ fn a_desk_that_says_a_step_back_is_known_as_us() {
     mixer.arm(true);
     assert!(mixer.act(Action::Mute { strip: ch(2), on: true }, Origin::Person).is_ok());
     assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.muted(ch(2)) == Some(true)));
-    std::thread::sleep(Duration::from_millis(50));
+    std::thread::sleep(Duration::from_millis(250));
     seen.extend(mixer.tick());
     let ch2: Vec<By> = seen
         .iter()
@@ -204,10 +208,298 @@ fn a_desk_that_says_a_step_back_is_known_as_us() {
             _ => None,
         })
         .collect();
-    assert_eq!(ch2.len(), 2, "the echo and the read-back's answer: {ch2:?}");
-    assert!(!ch2.contains(&By::Desk));
+    // What was sent, the echo, and the read-back's answer.
+    assert_eq!(ch2, vec![By::Us, By::Us, By::Answer]);
     // So a rule isn't held off as though the engineer had changed it.
     assert!(mixer.act(Action::Mute { strip: ch(2), on: false }, Origin::Automation { because: None }).is_ok());
+}
+
+/// What the window shows for an input's mute, as a page and Companion are told it.
+fn shown_muted(mixer: &Connection, n: u64) -> serde_json::Value {
+    mixer.part()["channels"]
+        .as_array()
+        .and_then(|channels| channels.iter().find(|channel| channel["n"] == n))
+        .map(|channel| channel["muted"].clone())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// Ticks for a while, keeping what was heard, and says whether `what` held at every tick.
+fn always(
+    mixer: &mut Connection,
+    seen: &mut Vec<Heard>,
+    how_long: Duration,
+    what: impl Fn(&Connection) -> bool,
+) -> bool {
+    let end = Instant::now() + how_long;
+    while Instant::now() < end {
+        seen.extend(mixer.tick());
+        if !what(mixer) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+/// 18 Dec, the studio: ch3 muted, `mixer unmute 3`, and the desk unmuted it, yet SoftPresenter
+/// said "muted" a second later and from then on; then `mixer mute 3`, and it said "on". The desk
+/// takes a set a moment after it hears it, answers a get sent right after the set with the old
+/// value, and never says a set made over MIDI back. What is shown must end at what the desk has.
+#[test]
+fn after_our_own_mute_the_state_ends_at_what_the_desk_has() {
+    let fake = Fake::start(Mode::Answer);
+    fake.set(0x00, 0x02, 0x00, 0x01); // ch3 muted
+    let (mut mixer, mut seen) = connected(&fake);
+    assert_eq!(shown_muted(&mixer, 3), serde_json::json!(true));
+    mixer.said.clear();
+    command(&mut mixer, &words("mixer unmute 3")).expect("unmute");
+    assert!(soon(|| fake.desk().values.get(&(0x00, 0x02)) == Some(&(0x00, 0x00))), "the desk took it");
+    // From a moment after the step, and for as long as nothing changes, it says what the desk has.
+    assert!(
+        until(&mut mixer, &mut seen, |mixer| shown_muted(mixer, 3) == serde_json::json!(false)),
+        "unmuted on the desk, shown {}",
+        shown_muted(&mixer, 3)
+    );
+    assert!(
+        always(&mut mixer, &mut seen, Duration::from_millis(1500), |mixer| shown_muted(mixer, 3)
+            == serde_json::json!(false)),
+        "unmuted on the desk, shown {} a while later",
+        shown_muted(&mixer, 3)
+    );
+    command(&mut mixer, &words("mixer mute 3")).expect("mute");
+    assert!(until(&mut mixer, &mut seen, |mixer| shown_muted(mixer, 3) == serde_json::json!(true)));
+    assert!(
+        always(&mut mixer, &mut seen, Duration::from_millis(1500), |mixer| shown_muted(mixer, 3)
+            == serde_json::json!(true)),
+        "muted on the desk, shown {} a while later",
+        shown_muted(&mixer, 3)
+    );
+    assert_eq!(fake.desk().values.get(&(0x00, 0x02)), Some(&(0x00, 0x01)));
+    assert!(
+        !mixer.said.iter().any(|said| matches!(said, Said::NotTaken(_) | Said::NoAnswer(_))),
+        "the desk took both: {:?}",
+        mixer.said
+    );
+}
+
+/// The follow rule's test on the studio's silent ch15 and ch16 (18 Dec): input 1 unmutes ch16 and
+/// mutes ch15, input 2 the other way round. The desk followed every cut at once; SoftPresenter
+/// said the opposite of what it had sent, every time. Cuts a second apart, as a person makes them.
+#[test]
+fn the_follow_rule_shows_what_it_sent_after_each_cut() {
+    let fake = Fake::start(Mode::Answer);
+    fake.set(0x00, 0x0E, 0x00, 0x01); // ch15 muted
+    fake.set(0x00, 0x0F, 0x00, 0x01); // ch16 muted
+    let (mut mixer, mut seen) = connected(&fake);
+    let mic = |n| Channel::new(ch(n)).expect("channel");
+    mixer.settings.follow = vec![Row::program(1, &[mic(16)], &[mic(15)]), Row::program(2, &[mic(15)], &[mic(16)])];
+    mixer.arm(true);
+    for (cut, program) in [1u16, 2, 1, 2].into_iter().enumerate() {
+        assert!(mixer.follow(program).iter().all(|(_, result)| result.is_ok()), "cut {cut}");
+        let (on, off) = if program == 1 { (16, 15) } else { (15, 16) };
+        let after = |mixer: &Connection| {
+            shown_muted(mixer, on) == serde_json::json!(false) && shown_muted(mixer, off) == serde_json::json!(true)
+        };
+        assert!(until(&mut mixer, &mut seen, after), "cut {cut} to input {program}");
+        assert!(
+            always(&mut mixer, &mut seen, Duration::from_millis(900), after),
+            "cut {cut} to input {program}: ch{on} shown {}, ch{off} shown {}",
+            shown_muted(&mixer, on),
+            shown_muted(&mixer, off)
+        );
+    }
+    let desk = fake.desk();
+    assert_eq!((desk.values.get(&(0x00, 0x0E)), desk.values.get(&(0x00, 0x0F))), (Some(&(0, 0)), Some(&(0, 1))));
+}
+
+/// The read on connecting keys each answer by the number inside it, so an answer that comes late
+/// (while the next value is asked for), one never sent, and answers in MIDI's shortest form
+/// (running status, the MSB left out) each land on their own channel.
+#[test]
+fn the_read_on_connecting_puts_each_answer_on_its_own_channel() {
+    let fake = Fake::start(Mode::Answer);
+    {
+        let mut desk = fake.desk();
+        desk.compact = true;
+        desk.never_answers = vec![(0x00, 0x07), (0x00, 0x09)]; // ch8 and ch10, linked
+        desk.late = vec![((0x00, 0x03), Duration::from_millis(150)), ((0x40, 0x05), Duration::from_millis(150))];
+    }
+    // The studio's desk as the owner saw it: ch1, ch2, ch4, ch5 and ch7 muted, levels apart.
+    for lsb in [0x00, 0x01, 0x03, 0x04, 0x06] {
+        fake.set(0x00, lsb, 0x00, 0x01);
+    }
+    for n in 0..16u8 {
+        fake.set(0x40, n, 0x20 + n, 0x00);
+    }
+    let mut mixer = Connection::with(None, Timing { answer: Duration::from_millis(100), ..quick() });
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    let mut seen = Vec::new();
+    assert!(until(&mut mixer, &mut seen, Connection::holds));
+    // The late answers come after the read has moved on; give them their time.
+    std::thread::sleep(Duration::from_millis(300));
+    seen.extend(mixer.tick());
+    for n in 1..=16u8 {
+        let muted = mixer.state.muted(ch(n));
+        match n {
+            8 | 10 => assert_eq!(muted, None, "ch{n} never answered"),
+            1 | 2 | 4 | 5 | 7 => assert_eq!(muted, Some(true), "ch{n}"),
+            _ => assert_eq!(muted, Some(false), "ch{n}"),
+        }
+        let raw = mixer.state.level_raws.get(&Fader::of(ch(n))).copied();
+        assert_eq!(raw, Some(u16::from(0x20 + n - 1) << 7), "ch{n}'s level");
+    }
+}
+
+/// A value read on one connection is never kept into the next: the desk may have changed since,
+/// and one it doesn't answer for on the new connection is not known.
+#[test]
+fn a_new_connection_keeps_nothing_from_the_last() {
+    let fake = Fake::start(Mode::Answer);
+    fake.set(0x00, 0x04, 0x00, 0x01); // ch5 muted
+    let (mut mixer, mut seen) = connected(&fake);
+    assert_eq!(mixer.state.muted(ch(5)), Some(true));
+    fake.desk().never_answers = vec![(0x00, 0x04)];
+    fake.desk().kick = true;
+    let snapshots = |seen: &[Heard]| seen.iter().filter(|heard| matches!(heard, Heard::Snapshot(_))).count();
+    let end = Instant::now() + Duration::from_secs(5);
+    while snapshots(&seen) < 2 && Instant::now() < end {
+        seen.extend(mixer.tick());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(snapshots(&seen), 2, "read again on the second connection");
+    assert!(until(&mut mixer, &mut seen, Connection::holds));
+    assert_eq!(mixer.state.muted(ch(5)), None, "not answered on this connection, so not known");
+    assert_eq!(shown_muted(&mixer, 5), serde_json::Value::Null);
+}
+
+/// Two steps on one channel, the second before the desk has answered for the first: what is
+/// shown ends at the second, and the first's answer (from before) is passed over.
+#[test]
+fn two_quick_steps_on_one_channel_end_at_the_second() {
+    let fake = Fake::start(Mode::Answer);
+    let (mut mixer, mut seen) = connected(&fake);
+    for on in [true, false, true] {
+        assert!(mixer.act(Action::Mute { strip: ch(6), on }, Origin::Person).is_ok());
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(soon(|| fake.desk().values.get(&(0x00, 0x05)) == Some(&(0x00, 0x01))));
+    assert!(always(&mut mixer, &mut seen, Duration::from_millis(1200), |mixer| mixer.state.muted(ch(6)) == Some(true)));
+    assert!(!mixer.said.iter().any(|said| matches!(said, Said::NotTaken(_))), "{:?}", mixer.said);
+}
+
+/// A step SoftPresenter itself just sent is not the engineer's: a rule's next step on the same
+/// channel isn't held off as though it were.
+#[test]
+fn our_own_step_never_holds_off_a_rule() {
+    let fake = Fake::start(Mode::Answer);
+    let (mut mixer, mut seen) = connected(&fake);
+    mixer.arm(true);
+    assert!(mixer.act(Action::Mute { strip: ch(2), on: true }, Origin::Person).is_ok());
+    assert!(always(&mut mixer, &mut seen, Duration::from_millis(400), |_| true));
+    assert!(!seen.iter().any(|heard| matches!(heard, Heard::Value { by: By::Desk, .. })), "{seen:?}");
+    assert_eq!(
+        mixer.act(Action::Mute { strip: ch(2), on: false }, Origin::Automation { because: None }).map(|_| ()),
+        Ok(())
+    );
+}
+
+/// The desk's own change while a step is being read back ends the read-back: it is the desk's
+/// value, and is shown.
+#[test]
+fn the_desks_change_during_a_read_back_wins() {
+    let fake = Fake::start(Mode::Answer);
+    let (mut mixer, mut seen) = connected(&fake);
+    fake.desk().takes = Duration::from_millis(5);
+    assert!(mixer.act(Action::Mute { strip: ch(9), on: true }, Origin::Person).is_ok());
+    std::thread::sleep(Duration::from_millis(20));
+    fake.change(0x00, 0x08, 0x00, 0x00); // unmuted on the desk at once
+    assert!(always(&mut mixer, &mut seen, Duration::from_millis(900), |_| true));
+    assert_eq!(mixer.state.muted(ch(9)), Some(false), "the engineer's change");
+    assert!(!mixer.said.iter().any(|said| matches!(said, Said::NotTaken(_))), "{:?}", mixer.said);
+}
+
+/// Left alone with a desk connected, the worker sleeps: it wakes for a step, for what the desk
+/// sends, or a time it keeps, and never on a clock of its own. Before 18 Dec it woke every
+/// `tick` (100 times a second on a desk), all day.
+#[test]
+fn left_alone_the_worker_sleeps() {
+    let fake = Fake::start(Mode::Answer);
+    let (mut mixer, mut seen) = connected(&fake);
+    std::thread::sleep(Duration::from_millis(100));
+    seen.extend(mixer.tick());
+    let before = mixer.wakes();
+    std::thread::sleep(Duration::from_secs(1));
+    let woke = mixer.wakes() - before;
+    // The thread reading the desk looks once a second whether its connection has ended.
+    assert!(woke <= 2, "woke {woke} times in an idle second");
+    seen.clear();
+    seen.extend(mixer.tick());
+    assert_eq!(seen, vec![], "nothing heard");
+
+    // With the desk's heartbeat, each 5 s: a get, its answer read, and the worker's two wakes.
+    let fake = Fake::start(Mode::Answer);
+    let mut mixer = Connection::with(
+        None,
+        Timing { heartbeat: Some(Duration::from_millis(250)), silent: Some(Duration::from_secs(16)), ..quick() },
+    );
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    let mut seen = Vec::new();
+    assert!(until(&mut mixer, &mut seen, Connection::holds));
+    let before = mixer.wakes();
+    std::thread::sleep(Duration::from_secs(1));
+    let woke = mixer.wakes() - before;
+    // Four heartbeats: each a timer wake, then the answer read and handed over (two wakes).
+    assert!((4..=16).contains(&woke), "woke {woke} times in a second with four heartbeats");
+}
+
+/// A stereo-linked pair (ch7+8, ch9+10 and out1+2 on the studio's desk): the desk answers for the
+/// first only, so a step for the second goes to the first, once; status shows the pair as one;
+/// the part shows the second as the first.
+#[test]
+fn a_stereo_linked_pair_is_one_channel() {
+    let fake = Fake::start(Mode::Answer);
+    fake.desk().never_answers = vec![(0x00, 0x07), (0x00, 0x09), (0x00, 0x46)]; // ch8, ch10, out2
+    fake.set(0x00, 0x06, 0x00, 0x01); // ch7 muted
+    let (mut mixer, mut seen) = connected(&fake);
+    let status = command(&mut mixer, &words("mixer status")).expect("status");
+    assert!(status.text.contains("Not read: ch8, ch10, out2"), "{}", status.text);
+    assert!(status.text.contains("sp mixer link ch7"), "{}", status.text);
+    assert_eq!(shown_muted(&mixer, 8), serde_json::Value::Null);
+
+    let reply = command(&mut mixer, &words("mixer link 8")).expect("link");
+    assert_eq!(reply.text, "Stereo-linked: ch7+8. A step for a pair's second channel is sent to its first.");
+    command(&mut mixer, &words("mixer link 9")).expect("link");
+    command(&mut mixer, &words("mixer link out1")).expect("link");
+    assert!(command(&mut mixer, &words("mixer link main")).is_err());
+    assert_eq!(mixer.settings.links, vec![ch(7), ch(9), Strip::Out(1)]);
+
+    let status = command(&mut mixer, &words("mixer status")).expect("status");
+    assert!(status.text.contains("ch7+8  muted"), "{}", status.text);
+    assert!(status.text.contains("out1+2"), "{}", status.text);
+    assert!(!status.text.contains("Not read"), "{}", status.text);
+    assert!(!status.text.lines().any(|line| line.trim_start().starts_with("ch8 ")), "{}", status.text);
+    // The part keeps one entry per input; the second shows the first's mute.
+    assert_eq!(shown_muted(&mixer, 8), serde_json::json!(true));
+    assert_eq!(mixer.part()["channels"].as_array().map(Vec::len), Some(16));
+
+    // `mixer unmute 8` and `mixer unmute 7 8` each send one step, to ch7.
+    let reply = command(&mut mixer, &words("mixer unmute 8")).expect("unmute");
+    assert_eq!(reply.text, "Unmuted ch7+8.");
+    assert!(soon(|| fake.changes() == vec![set(0x00, 0x06, false)]));
+    let reply = command(&mut mixer, &words("mixer mute 7 8 10")).expect("mute");
+    assert_eq!(reply.text, "Muted ch7+8, ch9+10.");
+    assert!(soon(|| fake.changes().len() == 3));
+    assert_eq!(fake.changes()[1..], [set(0x00, 0x06, true), set(0x00, 0x08, true)]);
+    assert!(until(&mut mixer, &mut seen, |mixer| shown_muted(mixer, 8) == serde_json::json!(true)
+        && shown_muted(mixer, 10) == serde_json::json!(true)));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(fake.changes().len(), 3, "nothing to ch8 or ch10: {:?}", fake.changes());
+
+    command(&mut mixer, &words("mixer link 7 off")).expect("off");
+    assert_eq!(mixer.settings.links, vec![ch(9), Strip::Out(1)]);
+    // Kept with the settings.
+    let reply = command(&mut mixer, &words("mixer link")).expect("list");
+    assert_eq!(reply.data["links"], serde_json::json!(["ch9", "out1"]));
 }
 
 #[test]
@@ -661,4 +953,40 @@ fn look(address: &str, listen: Duration) -> Vec<Status> {
     }
     mixer.disconnect();
     statuses
+}
+
+/// Measures, on Linux, how often the mixer's threads are woken in ten idle seconds with a desk's
+/// waits, from the kernel's count of each thread's context switches (18 Dec: the Room build on
+/// the Pi used about 11% of a core with the desk connected). Run with
+/// `cargo test -- --ignored --nocapture mixer::tests::idle_wakes_measured_on_linux`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a measurement, ten seconds long"]
+fn idle_wakes_measured_on_linux() {
+    let switches = || -> u64 {
+        let mut total = 0;
+        for task in std::fs::read_dir("/proc/self/task").expect("tasks").flatten() {
+            let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+            if !comm.starts_with("mixer") {
+                continue;
+            }
+            let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
+            total += status
+                .lines()
+                .filter(|line| line.contains("ctxt_switches"))
+                .filter_map(|line| line.split_whitespace().last()?.parse::<u64>().ok())
+                .sum::<u64>();
+        }
+        total
+    };
+    let fake = Fake::start(Mode::Answer);
+    let mut mixer = Connection::with(None, Timing::DESK);
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    let mut seen = Vec::new();
+    assert!(until(&mut mixer, &mut seen, Connection::holds));
+    std::thread::sleep(Duration::from_millis(500));
+    let before = switches();
+    std::thread::sleep(Duration::from_secs(10));
+    let after = switches();
+    eprintln!("MEASURED: the mixer's threads were switched in {} times in 10 idle seconds", after - before);
 }

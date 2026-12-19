@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -14,8 +14,8 @@ use serde_json::{Map, Value as Json, json};
 
 use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
-use super::worker::{self, By, Heard, Job, Status, Target, Timing};
-use super::{Action, Fader, Mixer, Param, State, Strip, Value, follow};
+use super::worker::{self, By, Heard, Input, Job, Status, Target, Timing, Wires};
+use super::{Action, Bus, Fader, Mixer, Param, State, Strip, Value, follow};
 
 /// Something to say in the window's notices.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,15 +31,19 @@ pub enum Said {
 
 /// The worker and its channels.
 struct Worker {
-    jobs: Sender<Job>,
+    jobs: Sender<Input>,
     heard: Receiver<Heard>,
     stop: Arc<AtomicBool>,
+    /// How many times its threads have woken.
+    wakes: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // Set first, then said: the worker sleeps until something comes.
         self.stop.store(true, Ordering::SeqCst);
+        let _ = self.jobs.send(Input::Stop);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -136,16 +140,18 @@ impl Connection {
         self.close();
         let mixer = super::mixer_for(&self.settings.model)
             .ok_or_else(|| "That mixer isn't one SoftPresenter knows.".to_owned())?;
-        let (jobs, jobs_in) = channel();
+        let (jobs, inputs) = channel();
         let (heard_out, heard) = channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let wakes = Arc::new(AtomicU64::new(0));
         let target = Target { host: self.settings.address.clone(), port: self.settings.port };
-        let (timing, stopping) = (self.timing, stop.clone());
+        let wires = Wires { inputs, feed: jobs.clone(), heard: heard_out, stop: stop.clone(), wakes: wakes.clone() };
+        let timing = self.timing;
         let thread = std::thread::Builder::new()
             .name("mixer".to_owned())
-            .spawn(move || worker::run(target, mixer, timing, jobs_in, heard_out, stopping))
+            .spawn(move || worker::run(target, mixer, timing, wires))
             .map_err(|_| "SoftPresenter couldn't start talking to the mixer.".to_owned())?;
-        self.worker = Some(Worker { jobs, heard, stop, thread: Some(thread) });
+        self.worker = Some(Worker { jobs, heard, stop, wakes, thread: Some(thread) });
         self.status = Status::Connecting;
         Ok(())
     }
@@ -237,10 +243,17 @@ impl Connection {
             armed: self.armed,
             state: &self.state,
         };
+        // A step for the second of a stereo-linked pair goes to the first, and goes once.
+        let mut linked: Vec<Action> = Vec::with_capacity(actions.len());
+        for action in actions.iter().map(|action| self.to_pair(*action)) {
+            if !linked.contains(&action) {
+                linked.push(action);
+            }
+        }
         let desk_changed = &self.desk_changed;
-        let mut checked = Vec::with_capacity(actions.len());
-        for action in actions {
-            checked.push(guard::check(*action, origin, &rules, |param| {
+        let mut checked = Vec::with_capacity(linked.len());
+        for action in linked {
+            checked.push(guard::check(action, origin, &rules, |param| {
                 desk_changed.get(&param).map(|at| now.saturating_duration_since(*at))
             })?);
         }
@@ -258,7 +271,7 @@ impl Connection {
             return Err(Refused::TooMany);
         }
         for job in jobs {
-            if worker.jobs.send(job).is_err() {
+            if worker.jobs.send(Input::Job(job)).is_err() {
                 return Err(Refused::NotConnected(Status::Lost));
             }
         }
@@ -301,23 +314,34 @@ impl Connection {
     /// `channels` are the desk's inputs whose mute was read on the connection held now, by
     /// number: one that never answered (the second of a linked pair doesn't) is left out, and
     /// with no connection held there are none, so nothing stale is ever shown as a mute.
-    /// `level_db` is the channel's level in the main mix (`null` at −∞ or not read). Never the
-    /// desk's address.
+    /// `level_db` is the channel's level in the main mix (`null` at −∞ or not read). The second
+    /// of a pair set as stereo-linked (`mixer link`) is shown with its first's mute and level,
+    /// as the desk has them. Never the desk's address.
     pub fn part(&self) -> Json {
         let holds = self.holds();
-        let channels: Vec<Json> = self
+        let mut inputs: Vec<Strip> = self
             .state
             .mutes
-            .iter()
+            .keys()
+            .copied()
+            .filter(|strip| matches!(strip, Strip::Input(_)))
+            .flat_map(|strip| [Some(strip), self.linked_with(strip)])
+            .flatten()
+            .collect();
+        inputs.sort();
+        inputs.dedup();
+        let channels: Vec<Json> = inputs
+            .into_iter()
             .filter(|_| holds)
-            .filter_map(|(strip, muted)| match strip {
-                Strip::Input(n) => Some(json!({
+            .filter_map(|strip| {
+                let Strip::Input(n) = strip else { return None };
+                let muted = self.muted(strip)?;
+                Some(json!({
                     "n": n,
-                    "name": self.name(*strip),
+                    "name": self.name(strip),
                     "muted": muted,
-                    "level_db": self.state.level(Fader::of(*strip)).filter(|db| db.is_finite()),
-                })),
-                _ => None,
+                    "level_db": self.level(Fader::of(strip)).filter(|db| db.is_finite()),
+                }))
             })
             .collect();
         json!({
@@ -360,12 +384,12 @@ impl Connection {
             .chain((1..=4).map(Strip::MuteGroup))
             .chain((1..=4).map(Strip::Dca));
         for strip in strips {
-            let muted = self.state.muted(strip).filter(|_| holds);
+            let muted = self.muted(strip).filter(|_| holds);
             let fader = match strip {
                 Strip::MuteGroup(_) => None,
                 _ => Some(Fader::of(strip)),
             };
-            let level = fader.and_then(|fader| self.state.level(fader)).filter(|_| holds);
+            let level = fader.and_then(|fader| self.level(fader)).filter(|_| holds);
             let mut part = Map::new();
             part.insert("muted".to_owned(), json!(muted));
             if fader.is_some() {
@@ -375,6 +399,80 @@ impl Connection {
             mixer.insert(strip.key(), Json::Object(part));
         }
         json!({ "mixer": mixer })
+    }
+
+    /// The strip a step for this one goes to: the first of a pair set as stereo-linked, for its
+    /// second (the desk answers for the first, and not the second); any other, itself.
+    pub fn controlling(&self, strip: Strip) -> Strip {
+        match strip.pair() {
+            Some((first, second)) if strip == second && self.settings.links.contains(&first) => first,
+            _ => strip,
+        }
+    }
+
+    /// The second of a stereo-linked pair, for its first.
+    pub fn linked_with(&self, strip: Strip) -> Option<Strip> {
+        match strip.pair() {
+            Some((first, second)) if strip == first && self.settings.links.contains(&first) => Some(second),
+            _ => None,
+        }
+    }
+
+    /// A strip as replies show it: `ch7`, or `ch7+8` for a stereo-linked pair.
+    pub fn label(&self, strip: Strip) -> String {
+        let strip = self.controlling(strip);
+        match (self.linked_with(strip), strip.pair()) {
+            (Some(_), Some((first, Strip::Input(n) | Strip::Out(n)))) => format!("{}+{n}", first.key()),
+            _ => strip.key(),
+        }
+    }
+
+    /// A strip's mute as last read: a stereo-linked pair's second has its first's.
+    pub fn muted(&self, strip: Strip) -> Option<bool> {
+        self.state.muted(self.controlling(strip))
+    }
+
+    /// A level as last read, the same way.
+    pub fn level(&self, fader: Fader) -> Option<f32> {
+        self.state.level(self.fader_to_pair(fader))
+    }
+
+    /// Whether this desk has the strip.
+    pub fn has_strip(&self, strip: Strip) -> bool {
+        self.encoder.mute(strip, true).is_some()
+    }
+
+    fn fader_to_pair(&self, fader: Fader) -> Fader {
+        let bus = |to: Bus| match to {
+            Bus::Out(n) => match self.controlling(Strip::Out(n)) {
+                Strip::Out(first) => Bus::Out(first),
+                _ => to,
+            },
+            other => other,
+        };
+        match fader {
+            Fader::Send { from, to } => Fader::Send { from: self.controlling(from), to: bus(to) },
+            Fader::Master(strip) => Fader::Master(self.controlling(strip)),
+            other => other,
+        }
+    }
+
+    /// A step as it is sent: one for the second of a stereo-linked pair goes to its first.
+    fn to_pair(&self, action: Action) -> Action {
+        match action {
+            Action::Mute { strip, on } => Action::Mute { strip: self.controlling(strip), on },
+            Action::ToggleMute(strip) => Action::ToggleMute(self.controlling(strip)),
+            Action::Level { fader, to } => Action::Level { fader: self.fader_to_pair(fader), to },
+            Action::Pan { fader, to } => Action::Pan { fader: self.fader_to_pair(fader), to },
+            other => other,
+        }
+    }
+
+    /// How many times the worker's threads have woken since it started (for the tests, which
+    /// look for a thread that wakes when nothing happens).
+    #[cfg(test)]
+    pub fn wakes(&self) -> u64 {
+        self.worker.as_ref().map_or(0, |worker| worker.wakes.load(Ordering::Relaxed))
     }
 
     /// Whether the worker has stopped (for tests).
