@@ -5,7 +5,16 @@ Versions are numbered 0.x until version 1, and until then things may still chang
 
 ## Unreleased
 
-Nothing yet.
+Update and Restart says what is on the screens and offers to clear them, instead of staying greyed. SoftPresenter also no longer closes at the start on older Windows PCs whose graphics are slow to get ready.
+
+### Fixed
+
+- **Update and Restart with something on screen.** Update and Restart in Settings › About was greyed while anything was on screen, and could stay grey after the screens were cleared or switched off. Now it says what is up ("A picture is on screen.") and asks once when pressed: Clear and Restart clears the screens and restarts, Cancel leaves them. A double-click never answers the question. Updates and NDI's installer go by the same list of what is on screen, and a web page loaded ahead for the next slide no longer counts.
+- **Installing NDI on Windows with something on screen.** Install NDI, Install Update and Download are no longer greyed while anything is on screen, since they only download. NDI's installer resets the computer's network settings, so it still never opens with something on screen, and Install asks to clear the screens first.
+- **No crash at the start on older Windows PCs.** On a PC whose graphics are slow to get ready, SoftPresenter could close seconds after it opened. Now it waits for them, and its log notes any long wait.
+- **Timers on the phone page after sleep.** After the computer slept, timers on the phone page and paired button panels were off by as long as it had slept, until SoftPresenter restarted. They now follow the computer's clock again.
+- **`sp` behind a silent program.** `sp` no longer waits behind a program that connected and said nothing.
+- **Connecting too often.** A device refused for connecting too often is told when to try again.
 
 ## 0.9.0-dev.39 — 18 December 2026 (development build)
 
