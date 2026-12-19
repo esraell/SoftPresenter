@@ -207,6 +207,22 @@ struct WithSound {
 /// How many of a video's first pictures the sync trace says one by one (its first second).
 const FIRST_SAID: u32 = 30;
 
+/// A new picture cut in on a display's planes, until its line in the log is said
+/// (`Output::say_cut_shown`).
+pub(super) struct CutShown {
+    /// The screen it was shown on, and the look's number there (`sp_kms::Screen::asked`).
+    screen: Uuid,
+    look: u64,
+    /// When the drawing that showed it was asked for (`Output::drawing_asked`).
+    asked: Instant,
+}
+
+/// How often the screens' thread, resting, looks for the display's answer to a cut.
+const CUT_LOOK_EVERY: Duration = Duration::from_millis(10);
+/// How long a cut's line in the log waits for the display's answer before it is never said
+/// (a commit is given up after six refreshes, and a tenth of a second at least).
+const CUT_SAID_MOST: Duration = Duration::from_secs(1);
+
 impl WithSound {
     /// Which of the video `feed`'s first [`FIRST_SAID`] pictures to reach the display this one
     /// is, counted from 1; `None` after those.
@@ -952,6 +968,67 @@ impl Output {
             Onto::Planes(planes) => planes.screen.flipped().1.filter(|at| *at > started),
             Onto::Window(..) => None,
         })
+    }
+
+    /// How many looks the display of the screen at `index` has been asked for, if it is shown
+    /// through its planes (`sp_kms::Screen::asked`): taken before a drawing, so that
+    /// `note_cut` can tell whether the drawing asked the display for anything.
+    pub(super) fn planes_asked(&self, index: usize) -> Option<u64> {
+        match &self.targets.get(index)?.onto {
+            Onto::Planes(planes) => Some(planes.screen.asked()),
+            Onto::Window(..) => None,
+        }
+    }
+
+    /// Notes a new picture just cut in (shown whole, with no fade) on the screen at `index`, if
+    /// that is on a display's planes and the drawing asked the display for a look (`before`:
+    /// [`Output::planes_asked`] before it); true if so. Its line in the log is said once the
+    /// display has said when it showed it (`say_cut_shown`); a cut before it whose line is
+    /// still owed is said now if it can be, else never. A drawing of the very picture the
+    /// display shows asks for nothing (`sp_kms::Screen::post`), and is no cut: the line of a
+    /// cut just before it, still waiting for its refresh, isn't lost to it.
+    pub(super) fn note_cut(&mut self, index: usize, before: Option<u64>) -> bool {
+        let Some(target) = self.targets.get(index) else { return false };
+        let Onto::Planes(planes) = &target.onto else { return false };
+        let look = planes.screen.asked();
+        if before.is_none_or(|before| look == before) {
+            return false;
+        }
+        let (screen, asked) = (target.id, self.drawing_asked);
+        self.say_cut_shown(true);
+        self.cut_shown = Some(CutShown { screen, look, asked });
+        true
+    }
+
+    /// Says in the log when the last cut on a display's planes was on the display, once the
+    /// display has said: how long after the drawing was asked for (the operator's key, as the
+    /// screens' thread heard of it) the display's own stamp of the refresh that showed it is,
+    /// and when the display was handed it. With `now`, or once it has waited [`CUT_SAID_MOST`],
+    /// a cut the display has not answered is never said.
+    pub(super) fn say_cut_shown(&mut self, now: bool) {
+        let Some(cut) = &self.cut_shown else { return };
+        let shown = self.targets.iter().find(|target| target.id == cut.screen).and_then(|target| match &target.onto {
+            Onto::Planes(planes) => planes.screen.asked_shown(cut.look),
+            Onto::Window(..) => None,
+        });
+        match shown.filter(|(made, _)| *made >= cut.asked) {
+            Some((made, at)) => {
+                let words = super::cut_shown_words(
+                    at.saturating_duration_since(cut.asked),
+                    made.saturating_duration_since(cut.asked),
+                );
+                crate::applog::event("output", &words);
+            }
+            None if !now && cut.asked.elapsed() < CUT_SAID_MOST => return,
+            None => {}
+        }
+        self.cut_shown = None;
+    }
+
+    /// How soon the screens' thread, resting, looks again for the display's answer to a cut
+    /// whose line in the log is owed (`say_cut_shown`).
+    pub(super) fn cut_said_in(&self) -> Option<Duration> {
+        self.cut_shown.as_ref().map(|_| CUT_LOOK_EVERY)
     }
 
     /// On a display's planes, a fade in which the video goes (it is taken off, it ends, or

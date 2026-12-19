@@ -782,6 +782,8 @@ struct Flips {
     /// The commits that reached the display, counted, and when the last of them did.
     flips: u64,
     flipped_at: Option<Instant>,
+    /// The last commit made reached the display (not given up as never answered).
+    reached_last: bool,
     /// When the last picture of the video whose pictures wait here was put out by its player,
     /// which of the video's it was (the first is 1), and how long after the one before it
     /// came (`plan::look_waits`). Not of the second: the first goes out before the video's
@@ -795,6 +797,8 @@ struct Flips {
     posted: u64,
     taken: u64,
     refused: Option<io::Error>,
+    /// When the display showed each of the last looks asked for (`Screen::asked_shown`).
+    asked_flips: plan::AskedFlips,
     /// The video's picture the lower plane shows (or will), and the one it stops showing when
     /// the commit in flight reaches the display.
     on_plane: Option<Pic>,
@@ -915,8 +919,10 @@ impl Flips {
         }
         self.on_glass = None;
         let fresh = std::mem::take(&mut self.fresh);
+        self.reached_last = at.is_some();
         if at.is_none() {
             self.held_up[3] += 1;
+            self.asked_flips.given_up(self.flips + 1);
         }
         if let Some(at) = at {
             if let Some(before) = self.flipped_at
@@ -930,6 +936,7 @@ impl Flips {
             }
             self.flips += 1;
             self.flipped_at = Some(at);
+            self.asked_flips.flipped(self.flips, at);
             if let (true, Some(picture)) = (fresh, &self.on_plane) {
                 self.video_reached += 1;
                 if let Some(due) = picture.due {
@@ -1028,6 +1035,10 @@ impl Flips {
         }
         let done = self.commit(card, look, picture);
         if asked {
+            // (The first commit sets the mode and waits for it: no flip says when it was shown.)
+            if let (Ok(()), Some(made)) = (&done, self.in_flight) {
+                self.asked_flips.committed(self.posted, self.flips + 1, made);
+            }
             self.taken = self.posted;
             self.refused = done.err();
         } else if let Err(e) = done {
@@ -1924,11 +1935,13 @@ impl Screen {
                 in_flight: None,
                 flips: 0,
                 flipped_at: None,
+                reached_last: false,
                 came: None,
                 wanted: None,
                 posted: 0,
                 taken: 0,
                 refused: None,
+                asked_flips: plan::AskedFlips::default(),
                 on_plane: None,
                 leaving: None,
                 kept: plan::Between::default(),
@@ -2025,6 +2038,21 @@ impl Screen {
         (state.flips, state.flipped_at)
     }
 
+    /// How many looks this screen has been asked for ([`Screen::show`] and the others): the
+    /// number of the last one, by which [`Screen::asked_shown`] knows it.
+    pub fn asked(&self) -> u64 {
+        self.stage.lock().posted
+    }
+
+    /// When the commit of the look asked for as number `asked` ([`Screen::asked`]) was made,
+    /// and when the look was on the display, by the display's own stamp of the refresh that
+    /// showed it. `None` until it is, and for a look no commit took (the first, which sets the
+    /// mode, too), one the display never answered, or one of more than the last few asked for
+    /// (`plan::ASKED_KEPT`).
+    pub fn asked_shown(&self, asked: u64) -> Option<(Instant, Instant)> {
+        self.stage.lock().asked_flips.shown(asked)
+    }
+
     /// When each of a video's pictures reached the display, since this was last asked (the
     /// last few hundred at most): for the sound to be timed by.
     pub fn take_reached(&self) -> Vec<Reached> {
@@ -2086,6 +2114,21 @@ impl Screen {
             if own && on_plane && state.wanted.is_none() && state.shown == Some(look) {
                 return Ok(());
             }
+        }
+        // The very whole picture the display shows, or is about to: asked for again (a whole
+        // drawing of the screens draws each of them, changed or not), its commit took the
+        // display's next refresh, and a new picture asked for within that refresh waited for
+        // it and was shown a refresh later.
+        let whole = matches!(look.bottom.0, Below::Whole(_)) && look.middle.is_none() && picture.is_none();
+        let reached = state.reached_last;
+        if plan::shown_already(
+            state.shown == Some(look),
+            whole,
+            state.wanted.is_some(),
+            state.in_flight.is_some(),
+            reached,
+        ) {
+            return Ok(());
         }
         state.posted += 1;
         let mine = state.posted;

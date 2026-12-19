@@ -612,6 +612,74 @@ impl<P> Between<P> {
     }
 }
 
+/// Whether a look asked for is the one the display shows already, or is about to, so that
+/// nothing is asked of the display and nothing waited for: the very look last committed
+/// (`same`), of whole pictures (`whole`; a video's pictures go on by themselves, and a look over
+/// one is asked as it comes), with no other look waiting for a commit (`waiting`), and whose
+/// commit is on its way to the display (`in_flight`) or reached it (`reached`). One given up as
+/// never answered is asked for again.
+///
+/// Asked for again, a look took the display's next refresh with its commit, and a new picture
+/// asked for within that refresh was shown a refresh later (a commit is not made before the one
+/// before it has reached the display): 42 ms at 23.976 refreshes a second.
+pub fn shown_already(same: bool, whole: bool, waiting: bool, in_flight: bool, reached: bool) -> bool {
+    same && whole && !waiting && (in_flight || reached)
+}
+
+/// How many of the looks asked for last [`AskedFlips`] keeps.
+pub const ASKED_KEPT: usize = 8;
+
+/// When the display showed the looks a screen was asked for: the last [`ASKED_KEPT`] whose
+/// commits were made, each by its number among the looks asked for, with the number its flip
+/// has among the display's flips, when its commit was made and, once its flip has come, the
+/// display's own stamp of it. What a cut's line in the log is timed by: the screens' thread
+/// reads it later, after other looks may have been asked for, and other commits made (a
+/// video's pictures go out by themselves).
+#[derive(Debug, Default)]
+pub struct AskedFlips {
+    kept: VecDeque<AskedFlip>,
+}
+
+#[derive(Debug)]
+struct AskedFlip {
+    asked: u64,
+    flip: u64,
+    made: std::time::Instant,
+    shown: Option<std::time::Instant>,
+}
+
+impl AskedFlips {
+    /// A commit was made at `made` for the look asked for as number `asked`: it reaches the
+    /// display as flip number `flip` (a commit is not made before the one before it has).
+    pub fn committed(&mut self, asked: u64, flip: u64, made: std::time::Instant) {
+        if self.kept.len() >= ASKED_KEPT {
+            self.kept.pop_front();
+        }
+        self.kept.push_back(AskedFlip { asked, flip, made, shown: None });
+    }
+
+    /// Flip number `flip` reached the display at `at`.
+    pub fn flipped(&mut self, flip: u64, at: std::time::Instant) {
+        for kept in self.kept.iter_mut().filter(|kept| kept.flip == flip) {
+            kept.shown = Some(at);
+        }
+    }
+
+    /// The commit that was to be flip number `flip` was given up (the display never said):
+    /// the next commit's flip has that number, and is not this look's.
+    pub fn given_up(&mut self, flip: u64) {
+        self.kept.retain(|kept| kept.flip != flip || kept.shown.is_some());
+    }
+
+    /// When the commit of the look asked for as number `asked` was made, and when the display
+    /// showed it: `None` until it has, and for a look no commit took, one given up, or one
+    /// asked for too long ago.
+    pub fn shown(&self, asked: u64) -> Option<(std::time::Instant, std::time::Instant)> {
+        let kept = self.kept.iter().find(|kept| kept.asked == asked)?;
+        Some((kept.made, kept.shown?))
+    }
+}
+
 /// The rows of a buffer a picture goes into: `w` pixels of four bytes in each of `h` rows
 /// that are `pitch` bytes apart, with red and blue changing places on the way in when the
 /// buffer's format asks for it (`swap`).
@@ -1151,6 +1219,51 @@ mod tests {
         }
         // (A display that gives no period is not divided by.)
         assert_eq!(lands_in_us(5, 0, false), 1);
+    }
+
+    #[test]
+    fn a_whole_picture_the_display_shows_already_is_not_asked_for_again() {
+        // On its way, or on the display: nothing to ask.
+        assert!(shown_already(true, true, false, true, false));
+        assert!(shown_already(true, true, false, false, true));
+        // Another look, a video's, one after another waiting, or one given up: asked for.
+        assert!(!shown_already(false, true, false, true, true));
+        assert!(!shown_already(true, false, false, true, true));
+        assert!(!shown_already(true, true, true, true, true));
+        assert!(!shown_already(true, true, false, false, false));
+    }
+
+    /// A look's stamp is the flip its own commit reached the display with, whatever was asked
+    /// for after it; a commit given up hands its flip's number on to the next, never its stamp.
+    #[test]
+    fn a_look_asked_for_is_stamped_by_the_flip_that_showed_it() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut asked = AskedFlips::default();
+        assert_eq!(asked.shown(1), None);
+        asked.committed(1, 10, at(5));
+        assert_eq!(asked.shown(1), None, "not on the display yet");
+        asked.flipped(10, at(42));
+        assert_eq!(asked.shown(1), Some((at(5), at(42))));
+        // Asked for after it: the first keeps its own stamp.
+        asked.committed(2, 11, at(43));
+        asked.flipped(11, at(84));
+        assert_eq!((asked.shown(1), asked.shown(2)), (Some((at(5), at(42))), Some((at(43), at(84)))));
+        // Given up: the next commit's flip has its number, and stamps only the next look.
+        asked.committed(3, 12, at(90));
+        asked.given_up(12);
+        asked.committed(4, 12, at(260));
+        asked.flipped(12, at(300));
+        assert_eq!((asked.shown(3), asked.shown(4)), (None, Some((at(260), at(300)))));
+        // (One no commit took has no stamp, and only the last few are kept.)
+        assert_eq!(asked.shown(99), None);
+        for number in 5..5 + ASKED_KEPT as u64 {
+            asked.committed(number, number + 8, at(400));
+            asked.flipped(number + 8, at(400 + number));
+        }
+        assert_eq!(asked.shown(1), None);
+        let last = 4 + ASKED_KEPT as u64;
+        assert_eq!(asked.shown(last), Some((at(400), at(400 + last))));
     }
 
     #[test]

@@ -2554,6 +2554,20 @@ fn first_step_words(first_shown: Option<Duration>, first_aimed: Option<Duration>
     }
 }
 
+/// What the log says of a new picture cut in on a display shown through its planes: how long
+/// after it was asked for it was on the display, by the display's own stamp of that refresh,
+/// and how long after it was asked for the display was handed it (the rest is the wait for the
+/// refresh).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn cut_shown_words(shown: Duration, handed: Duration) -> String {
+    let ms = |after: Duration| after.as_secs_f64() * 1000.0;
+    format!(
+        "A cut was on the display {:.0} ms after it was asked for (handed to the display {:.0} ms after)",
+        ms(shown),
+        ms(handed)
+    )
+}
+
 /// How a step of a screen's fade is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StepRoad {
@@ -3240,6 +3254,10 @@ struct Output {
     /// from that moment until the dissolve has taken it, or the drawing that follows did not fade.
     #[cfg(target_os = "linux")]
     left: Vec<planes::LeftWhole>,
+    /// On displays' planes: the last new picture cut in, until its line in the log, which
+    /// waits for the display to say when it showed it (`Output::say_cut_shown`).
+    #[cfg(target_os = "linux")]
+    cut_shown: Option<planes::CutShown>,
     /// On displays' planes: what the frame held behind the slide, while the video on the
     /// Announcements layer stands in for it (`Output::told_show`). `None` everywhere else.
     behind: Option<SetAside>,
@@ -4220,6 +4238,8 @@ impl Output {
             over_made: OverMade::default(),
             #[cfg(target_os = "linux")]
             left: Vec::new(),
+            #[cfg(target_os = "linux")]
+            cut_shown: None,
             behind: None,
             stand_in_waits: false,
             sent_added_at: None,
@@ -4385,6 +4405,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         // up is written to the log with where its time went.
         output.end_pass();
         output.held.begin(Instant::now(), output.totals());
+        // A cut whose line in the log waits for the display to say when it showed it.
+        #[cfg(target_os = "linux")]
+        output.say_cut_shown(false);
         // The GPU library lets go of what a finished drawing used (a bind group and a texture
         // view for every picture the renderer paints) only when the device is asked to look,
         // and nothing else asks: without this, each frame drawn left about a kilobyte behind,
@@ -7452,6 +7475,9 @@ impl Output {
         let mut order: Vec<usize> = (0..self.targets.len()).collect();
         order.sort_by_key(|&index| self.is_stage(self.targets[index].id));
         let mut clock_started = false;
+        // Whether a new picture cut in on a display's planes was noted for the log.
+        #[cfg(target_os = "linux")]
+        let mut cut_noted = false;
         for index in order {
             let (id, w, h) = {
                 let target = &self.targets[index];
@@ -7479,8 +7505,9 @@ impl Output {
             // keeps over the video on its plane keeps that slide: nothing is painted, and no
             // fade from the slide to itself is begun.
             #[cfg(target_os = "linux")]
+            let stands = which == Which::All && self.slide_stands_over_video(index, &frame, true);
+            #[cfg(target_os = "linux")]
             let fades = {
-                let stands = which == Which::All && self.slide_stands_over_video(index, &frame, true);
                 if let Some(kept) = stands.then(|| self.take_steady_before(id, w, h)).flatten() {
                     self.keep_steady(kept);
                 }
@@ -7561,7 +7588,17 @@ impl Output {
                 // from the one that was.
                 before => {
                     let draw = if laid { Draw::Laid(&scene) } else { Draw::Scene(&scene) };
+                    #[cfg(target_os = "linux")]
+                    let asked_before = self.planes_asked(index);
                     let painted = self.present_draw(index, draw);
+                    // (On a display's planes: a new picture cut in, for its line in the log
+                    // once the display says when it showed it; the first screen's only. A
+                    // drawing of what the display shows already asks the display for nothing,
+                    // and is no cut: `note_cut`.)
+                    #[cfg(target_os = "linux")]
+                    if painted && new_picture && which == Which::All && !stands && !cut_noted {
+                        cut_noted = self.note_cut(index, asked_before);
+                    }
                     self.targets[index].shown = if painted { Some(scene) } else { before };
                 }
             }
@@ -8930,7 +8967,15 @@ impl Output {
     /// X that couldn't be shown is to be tried again.
     fn look_again_in(&self, rested: bool) -> Option<Duration> {
         let for_memory = (!rested).then_some(GPU_LOOK_AGAIN);
-        [for_memory, self.draw_again_in(), self.close_again_in(), self.live_values_in()].into_iter().flatten().min()
+        // (On a display's planes, a cut's line in the log waits for the display's answer.)
+        #[cfg(target_os = "linux")]
+        let for_cut = self.cut_said_in();
+        #[cfg(not(target_os = "linux"))]
+        let for_cut = None;
+        [for_memory, self.draw_again_in(), self.close_again_in(), self.live_values_in(), for_cut]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// How long until a window's X that couldn't be shown is tried again, if one is to be.
@@ -9737,6 +9782,12 @@ mod tests {
         assert_eq!(words, "; its first step was on the display 38 ms after it was asked for");
         let words = first_step_words(Some(Duration::from_micros(38_400)), Some(Duration::from_micros(37_900)));
         assert!(words.ends_with("38 ms after it was asked for (worked out for 38 ms after)"));
+    }
+
+    #[test]
+    fn a_cuts_log_line_says_when_it_was_on_the_display_and_when_it_was_handed_over() {
+        let words = cut_shown_words(Duration::from_micros(51_600), Duration::from_micros(9_400));
+        assert_eq!(words, "A cut was on the display 52 ms after it was asked for (handed to the display 9 ms after)");
     }
 
     #[test]
