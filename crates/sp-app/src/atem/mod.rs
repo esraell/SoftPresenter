@@ -1,13 +1,16 @@
 //! Blackmagic ATEM switchers, over the network: SoftPresenter reads what the switcher is doing
-//! (its video standard, program and preview, keyers, macros, streaming and recording), checks
-//! that it is set up for our fill and key, and, where the operator switched it on, does things
-//! on it (a cut, a keyer on air, a macro). The design is in §12 of the live graphics plan and
+//! (its video standard, program and preview, keyers, macros, streaming and recording, and how
+//! each input's sound is set in its mixer), checks that it is set up for our fill and key, and,
+//! where the operator switched it on, does things on it (a cut, a keyer on air, a macro, an
+//! input's sound on or off). The design is in §12 of the live graphics plan and
 //! `docs/superpowers/specs/2026-11-26-automation-design.md`: the connection is made once, and
 //! it adds actions ([`Action`]) and triggers ([`Trigger`]) to the one engine.
 //!
 //! - **Our own client,** written from the open descriptions of the protocol (UDP port 9910):
 //!   `wire` is the bytes, `session` the conversation, `client` the thread, `state` what the
-//!   switcher says.
+//!   switcher says. The sound mixer's commands, classic and Fairlight, follow the layouts of the
+//!   open-source atem-connection library (github.com/Sofie-Automation/sofie-atem-connection at
+//!   de1156fb; the files are named in `state` and `action`).
 //! - **One connection per switcher.** A switcher has only a few client slots, shared with its
 //!   own software and with button panels. [`Atem`] holds at most one connection, says goodbye
 //!   before making another and when it is dropped, and backs off for a long time when the
@@ -44,10 +47,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use action::{Action, Switch, Switches};
-pub use checks::{FormatMatch, KeyerProblem, KeyerWanted, OnAir};
+pub use checks::{FillSound, FormatMatch, KeyerProblem, KeyerWanted, OnAir};
 pub use cli::command;
 pub use client::{Known, Log, Status};
-pub use state::{AtemState, Event};
+pub use state::{AtemState, Event, MixOption};
 pub use triggers::Trigger;
 
 use crate::i18n::t;
@@ -298,6 +301,11 @@ impl Atem {
         Ok(checks::on_air(&self.state()?, self.config.fill))
     }
 
+    /// How the sound sent with our fill is set in the switcher's mixer.
+    pub fn fill_sound(&self) -> Result<FillSound, String> {
+        Ok(checks::fill_sound(&self.state()?, self.config.fill))
+    }
+
     /// The actions to offer in an Add action menu now: those whose switch is on, for the
     /// inputs, keyers and macros this switcher has.
     pub fn offered_actions(&self) -> Vec<Action> {
@@ -324,6 +332,12 @@ impl Atem {
         }
         if state.recording.is_some() {
             offered.extend([true, false].map(|on| Action::Record { on }));
+        }
+        if let Some(audio) = &state.audio {
+            for (&input, channels) in &audio.inputs {
+                let offers = MixOption::ALL.into_iter().filter(|mix| channels.iter().all(|c| c.offers.contains(mix)));
+                offered.extend(offers.map(|mix| Action::AudioMix { input, mix }));
+            }
         }
         offered.retain(|action| self.config.allowed.has(action.switch()));
         offered

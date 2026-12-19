@@ -9371,6 +9371,7 @@ fn a_paired_device_mutes_the_sound_desk_through_the_app() {
         &["mixer", "toggle", "1"],
         &["atem"],
         &["atem", "connect", "127.0.0.1"],
+        &["atem", "audio", "7", "on"],
     ]
     .iter()
     .enumerate()

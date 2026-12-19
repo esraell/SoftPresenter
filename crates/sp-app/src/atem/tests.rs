@@ -7,7 +7,7 @@ use super::action::tests::{all_on, every_action};
 use super::client::Client;
 use super::fake::{self, Fake};
 use super::session::Timing;
-use super::state::{RecordState, StreamState};
+use super::state::{MixOption, Mixer, RecordState, StreamState};
 use super::*;
 
 /// Short waits, so a lost hello or a switcher gone away is noticed in a moment.
@@ -108,6 +108,19 @@ fn it_connects_through_lost_packets_and_reads_the_whole_state() {
     assert_eq!((recording.state, recording.error), (RecordState::Idle, state::RecordError::None));
     assert_eq!((recording.seconds_left, recording.iso), (Some(12_000), Some(true)));
     assert_eq!(recording.disks[&1].name, "Studio SSD");
+    let audio = state.audio.as_ref().unwrap();
+    assert_eq!(audio.mixer, Mixer::Fairlight);
+    assert_eq!(audio.inputs.keys().copied().collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7, 8, 1301, 1302]);
+    let sources = |input: u16| audio.inputs[&input].iter().map(|channel| channel.source).collect::<Vec<_>>();
+    assert_eq!((sources(1), sources(7)), (vec![-256, -255], vec![-65280]));
+    let fill = &audio.inputs[&7][0];
+    assert_eq!((fill.mix, fill.offers.as_slice(), fill.level), (Some(MixOption::Off), &MixOption::ALL[..], 0));
+    assert_eq!(audio.inputs[&2][0].level, -1200);
+    let microphone = &audio.inputs[&1301][0];
+    assert_eq!(
+        (microphone.mix, microphone.offers.as_slice()),
+        (Some(MixOption::On), &[MixOption::Off, MixOption::On][..])
+    );
 
     // The checks, on what it read.
     let format = checks::format_match(&state);
@@ -117,6 +130,7 @@ fn it_connects_through_lost_packets_and_reads_the_whole_state() {
     let wanted = KeyerWanted { keyer: 0, fill: 7, key: 8, premultiplied: true };
     assert_eq!(checks::keyer_check(&state, &wanted), []);
     assert!(!checks::on_air(&state, 7).is_on());
+    assert_eq!(checks::fill_sound(&state, 7), FillSound::Off);
 }
 
 #[test]
@@ -306,7 +320,9 @@ fn every_action_reaches_the_switcher_once_its_switch_is_on_even_through_a_lost_p
         client.act(action.clone());
     }
     wait("the actions", || fake.inner().received.len() >= actions.len());
-    let wanted: Vec<([u8; 4], Vec<u8>)> = actions.iter().map(|action| action.encode(Some((2, 30)))).collect();
+    let state = client.known().state;
+    let wanted: Vec<([u8; 4], Vec<u8>)> = actions.iter().flat_map(|action| action.encode(&state)).collect();
+    assert_eq!(wanted.len(), actions.len());
     assert_eq!(fake.inner().received, wanted, "each once and in order (their bytes are checked in `action`)");
     // Still never what has no switch.
     for name in NEVER_SENT {
@@ -473,6 +489,153 @@ fn the_commands_do_only_what_is_switched_on() {
     });
 }
 
+/// An input's sound, through `sp atem`'s own commands: listed as the mixer has it, refused while
+/// the audio switch is off, set once it is on (the bytes exactly, every channel of a split
+/// input), read back from what the switcher then says with nothing else of the input changed,
+/// and refused again once the switch is off.
+#[test]
+fn an_inputs_sound_is_set_only_with_its_switch_on_and_read_back() {
+    crate::i18n::with_language(crate::i18n::Language::English, || {
+        let fake = Fake::start(fake::studio(1));
+        let (mut atem, folder) = atem("audio", quiet());
+        assert!(cli::command(&mut atem, &args("atem audio")).unwrap_err().contains("isn't connected"));
+        cli::command(&mut atem, &args(&format!("atem connect {}", fake.address))).unwrap();
+        wait("the connection", || atem.known().is_some_and(|known| known.status == Status::Connected));
+
+        let listed = cli::command(&mut atem, &args("atem audio")).unwrap();
+        assert!(listed.text.starts_with("Sound mixer: Fairlight.\n"), "{}", listed.text);
+        assert!(
+            listed
+                .text
+                .contains("\nInput 1 (Camera 1): left off (muted), fader 0.0 dB; right off (muted), fader 0.0 dB.\n"),
+            "{}",
+            listed.text
+        );
+        assert!(listed.text.contains("\nInput 2 (Camera 2): off (muted), fader -12.0 dB.\n"), "{}", listed.text);
+        assert!(listed.text.contains("\nInput 7 (SP Fill): off (muted), fader 0.0 dB.\n"), "{}", listed.text);
+        assert!(listed.text.contains("\nInput 1301: on, fader 0.0 dB.\n"), "{}", listed.text);
+        assert!(listed.text.ends_with("is off in the ATEM\u{2019}s mixer, so the video sound sent with the fill doesn\u{2019}t go into the program."));
+        assert_eq!(listed.data["mixer"], "fairlight");
+        assert_eq!(listed.data["fill_sound"], "off");
+        assert_eq!(listed.data["inputs"][6]["input"], 7);
+        assert_eq!(listed.data["inputs"][6]["channels"][0]["mix"], "off");
+        assert_eq!(listed.data["inputs"][6]["channels"][0]["source"], -65280);
+        let status = cli::command(&mut atem, &args("atem")).unwrap();
+        assert!(
+            status.text.contains(
+                "\nSound mixer: Fairlight, 10 inputs (sp atem audio lists them). The sound of SP Fill (input 7) is off"
+            ),
+            "{}",
+            status.text
+        );
+
+        // The switch is off: refused, and nothing sent.
+        let refused = cli::command(&mut atem, &args("atem audio 7 on")).unwrap_err();
+        assert!(refused.contains("switch (audio) is off"), "{refused}");
+        assert!(atem.offered_actions().is_empty());
+
+        // Only the audio switch on: the one change goes, and comes back as the switcher tells it.
+        let allowed = cli::command(&mut atem, &args("atem allow audio")).unwrap();
+        assert!(allowed.text.ends_with("Allowed to do: audio."), "{}", allowed.text);
+        let sent = cli::command(&mut atem, &args("atem audio 7 on")).unwrap();
+        assert_eq!(sent.text, "Sent to the ATEM: audio 7 on.");
+        wait("the change", || !fake.inner().received.is_empty());
+        let mut fill_on = vec![0x01, 0x00, 0x00, 0x07, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00];
+        fill_on.extend_from_slice(&[0; 28]);
+        fill_on.extend_from_slice(&[0x02, 0, 0, 0]);
+        assert_eq!(fake.inner().received, [(*b"CFSP", fill_on)]);
+        let fill = |atem: &Atem| atem.known().unwrap().state.audio.unwrap().inputs[&7].clone();
+        wait("the read-back", || fill(&atem)[0].mix == Some(MixOption::On));
+        assert_eq!((fill(&atem)[0].level, fill(&atem)[0].source), (0, -65280));
+        assert_eq!(fake.inner().sound[&(7, -65280)], fake::Sound { takes: 7, mix: 2, fader: 0, gain: 0 });
+        let check = cli::command(&mut atem, &args("atem check")).unwrap();
+        assert!(check.text.ends_with("The sound of SP Fill (input 7) is on in the ATEM\u{2019}s mixer, so the video sound sent with the fill goes into the program."), "{}", check.text);
+        assert_eq!(check.data["fill_sound"], "on");
+        assert!(
+            cli::command(&mut atem, &args("atem audio"))
+                .unwrap()
+                .text
+                .contains("\nInput 7 (SP Fill): on, fader 0.0 dB.\n")
+        );
+
+        // Camera 2's fader and gain stay as they were: the mask names the mix option alone.
+        cli::command(&mut atem, &args("atem audio Camera 2 afv")).unwrap();
+        let camera = |atem: &Atem| atem.known().unwrap().state.audio.unwrap().inputs[&2][0].clone();
+        wait("camera 2", || camera(&atem).mix == Some(MixOption::Afv));
+        assert_eq!(camera(&atem).level, -1200);
+        assert_eq!(fake.inner().sound[&(2, -65280)], fake::Sound { takes: 7, mix: 4, fader: -1200, gain: 300 });
+        // A split input: both its channels.
+        cli::command(&mut atem, &args("atem audio 1 on")).unwrap();
+        wait("camera 1", || fake.inner().received.len() >= 4);
+        let channels: Vec<i64> = fake.inner().received[2..]
+            .iter()
+            .map(|(name, body)| {
+                assert_eq!(name, b"CFSP");
+                i64::from_be_bytes(body[8..16].try_into().unwrap())
+            })
+            .collect();
+        assert_eq!(channels, [-256, -255]);
+        wait("both channels", || {
+            atem.known().unwrap().state.audio.unwrap().inputs[&1].iter().all(|c| c.mix == Some(MixOption::On))
+        });
+        // What can't be: a microphone following a picture, an input the mixer hasn't.
+        assert!(cli::command(&mut atem, &args("atem audio 1301 afv")).unwrap_err().contains("can't be set to AFV"));
+        assert!(cli::command(&mut atem, &args("atem audio 99 on")).unwrap_err().contains("has no input 99"));
+        assert!(cli::command(&mut atem, &args("atem audio 7 loud")).is_err());
+        let offered: Vec<String> = atem.offered_actions().iter().map(Action::said).collect();
+        assert_eq!(offered.len(), 8 * 3 + 2 * 2, "each input's options, the microphones without AFV");
+        assert!(offered.contains(&"audio 7 on".to_owned()) && !offered.contains(&"audio 1301 afv".to_owned()));
+
+        // Off again: refused, and nothing more sent.
+        cli::command(&mut atem, &args("atem forbid audio")).unwrap();
+        assert!(cli::command(&mut atem, &args("atem audio 7 off")).unwrap_err().contains("switch (audio) is off"));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(fake.inner().received.len(), 4);
+        assert!(load(Some(&folder.join(FILE))).allowed.read_only());
+        let _ = std::fs::remove_dir_all(folder);
+    });
+}
+
+/// The classic mixer: one `CAMI`, and the `AMIP` that comes back, with the gain as it was.
+#[test]
+fn an_inputs_sound_on_the_classic_mixer() {
+    let classic = fake::Sound { takes: 0, mix: 0, fader: 0, gain: 16384 };
+    let dump = vec![
+        [
+            fake::version(2, 30),
+            fake::product("ATEM Television Studio HD", 0x05),
+            fake::mixer(true, 8),
+            fake::input(7, "SP Fill", "SPF"),
+            fake::classic_input(7, classic),
+            fake::classic_input(8, classic),
+            wire::command(b"InCm", &[1, 0, 0, 0]),
+        ]
+        .concat(),
+    ];
+    let fake = Fake::start(dump);
+    {
+        let mut inner = fake.inner();
+        inner.classic = true;
+        inner.sound = [((7, 0), classic), ((8, 0), classic)].into();
+    }
+    let mut switches = Switches::default();
+    switches.set(Switch::Audio, true);
+    let client = connected(&fake, switches.clone());
+    let state = client.known().state;
+    let audio = state.audio.as_ref().unwrap();
+    assert_eq!(audio.mixer, Mixer::Classic);
+    assert_eq!(audio.inputs[&7][0].mix, Some(MixOption::Off));
+    assert_eq!(audio.inputs[&7][0].level, -602, "16384 is half of 0 dB's 32768: -6.02 dB");
+    let action = Action::AudioMix { input: 7, mix: MixOption::On };
+    assert_eq!(action.refusal(&state, &switches), None);
+    client.act(action);
+    wait("the change", || !fake.inner().received.is_empty());
+    assert_eq!(fake.inner().received, [(*b"CAMI", vec![0x01, 0, 0, 7, 1, 0, 0x80, 0, 0, 0, 0, 0])]);
+    wait("the read-back", || client.known().state.audio.unwrap().inputs[&7][0].mix == Some(MixOption::On));
+    assert_eq!(client.known().state.audio.unwrap().inputs[&7][0].level, -602, "the gain is left as it was");
+    assert_eq!(fake.inner().sound[&(7, 0)], fake::Sound { takes: 0, mix: 1, fader: 0, gain: 16384 });
+}
+
 /// Reads a real switcher and prints what it says, for the first test on one. It runs only when
 /// asked for by name with `--ignored` and `SP_ATEM_PROBE=ADDRESS` set, **and only on the owner's
 /// word, with nothing on air**:
@@ -527,6 +690,16 @@ fn probe() {
     println!("macros: {:?}; {:?}", state.macros, state.macro_run);
     println!("streaming: {:?}", state.streaming);
     println!("recording: {:?}", state.recording);
+    match &state.audio {
+        Some(audio) => {
+            println!("sound mixer: {:?}", audio.mixer);
+            for (input, channels) in &audio.inputs {
+                println!("  sound of input {input}: {channels:?}");
+            }
+        }
+        None => println!("sound mixer: not said"),
+    }
+    println!("fill's sound (input 7): {:?}", checks::fill_sound(&state, 7));
     let wanted = KeyerWanted { keyer: 0, fill: 7, key: 8, premultiplied: true };
     println!("format warning: {:?}", format.warning());
     println!("keyer check (fill 7, key 8, premultiplied): {:?}", checks::keyer_check(&state, &wanted));
@@ -587,5 +760,93 @@ fn probe() {
         }
     }
     drop(client);
+    println!("goodbye said after {:.1} s", began.elapsed().as_secs_f64());
+}
+
+/// Sets one input's sound in a real switcher's mixer and reads it back, through `sp atem`'s own
+/// commands with a data folder of its own: `atem connect`, `atem audio`, `atem allow audio`,
+/// `atem audio INPUT OPTION`, `atem audio`, `atem forbid audio`, `atem disconnect`. The audio
+/// switch is the only one ever on, so nothing else can be sent. It runs only when asked for by
+/// name with `--ignored`, `SP_ATEM_PROBE=ADDRESS` and `SP_ATEM_PROBE_AUDIO="7 on"` set, **and
+/// only on the owner's word for that change**; it sends nothing while the switcher streams or
+/// records:
+///
+/// `SP_ATEM_PROBE=192.168.10.240 SP_ATEM_PROBE_AUDIO="7 on" cargo test -p sp-app atem::tests::probe_audio -- --ignored --nocapture`
+#[test]
+#[ignore = "changes a real switcher's sound: only on the owner's word for that change"]
+fn probe_audio() {
+    let (Ok(typed), Ok(change)) = (std::env::var("SP_ATEM_PROBE"), std::env::var("SP_ATEM_PROBE_AUDIO")) else {
+        return;
+    };
+    let change: Vec<&str> = change.split_whitespace().collect();
+    let [input, option] = change[..] else { panic!("SP_ATEM_PROBE_AUDIO is INPUT on|off|afv") };
+    let (input, wanted): (u16, MixOption) = (input.parse().unwrap(), MixOption::from_word(option).unwrap());
+    let began = Instant::now();
+    let folder = std::env::temp_dir().join(format!("sp-atem-probe-audio-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let log: Log = Arc::new(move |line: &str| println!("[{:7.3}] log: {line}", began.elapsed().as_secs_f64()));
+    let mut atem = Atem::new(Some(folder.join(FILE)), log);
+    let say = |atem: &mut Atem, words: &str| {
+        let reply = cli::command(atem, &args(words));
+        match &reply {
+            Ok(reply) => println!("$ sp {words}\n{}", reply.text),
+            Err(error) => println!("$ sp {words}\nrefused: {error}"),
+        }
+        reply
+    };
+    say(&mut atem, &format!("atem connect {typed}")).unwrap();
+    while atem.known().is_none_or(|known| known.status != Status::Connected) {
+        assert!(began.elapsed() < Duration::from_secs(15), "not connected: {:?}", atem.known().map(|k| k.status));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let before = atem.known().unwrap().state;
+    let channels = |state: &AtemState| state.audio.as_ref().and_then(|audio| audio.inputs.get(&input).cloned());
+    println!("input {input}'s sound before: {:?}", channels(&before));
+    say(&mut atem, "atem audio").unwrap();
+    let idle = before.streaming.as_ref().is_none_or(|streaming| streaming.state == StreamState::Idle)
+        && before.recording.as_ref().is_none_or(|recording| recording.state == RecordState::Idle);
+    if !idle {
+        println!("the switcher is streaming or recording: nothing sent");
+    } else if channels(&before).is_some_and(|all| all.iter().all(|channel| channel.mix == Some(wanted))) {
+        println!("input {input}'s sound is already {}: nothing sent", wanted.word());
+    } else {
+        say(&mut atem, "atem allow audio").unwrap();
+        let asked = Instant::now();
+        let sent = say(&mut atem, &format!("atem audio {input} {}", wanted.word()));
+        if sent.is_ok() {
+            let read_back = |atem: &Atem| {
+                channels(&atem.known().unwrap().state).is_some_and(|all| all.iter().all(|c| c.mix == Some(wanted)))
+            };
+            while !read_back(&atem) && asked.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!(
+                "read back as {}: {} after {:.0} ms",
+                wanted.word(),
+                read_back(&atem),
+                asked.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        say(&mut atem, "atem forbid audio").unwrap();
+    }
+    let after = atem.known().unwrap().state;
+    println!("input {input}'s sound after: {:?}", channels(&after));
+    say(&mut atem, "atem audio").unwrap();
+    // Everything else as it was: the input's sound put back as found, and the rest compared.
+    let mut unchanged = after.clone();
+    if let (Some(audio), Some(found)) = (unchanged.audio.as_mut(), channels(&before)) {
+        audio.inputs.insert(input, found);
+    }
+    let same = |name: &str, equal: bool| println!("{name} as before: {equal}");
+    same("program, preview and transitions", unchanged.mix_effects == before.mix_effects);
+    same("downstream keyers", unchanged.downstream_keyers == before.downstream_keyers);
+    same(
+        "streaming and recording",
+        (&unchanged.streaming, &unchanged.recording) == (&before.streaming, &before.recording),
+    );
+    same("the rest of the sound mixer", unchanged.audio == before.audio);
+    say(&mut atem, "atem disconnect").unwrap();
+    drop(atem);
+    let _ = std::fs::remove_dir_all(&folder);
     println!("goodbye said after {:.1} s", began.elapsed().as_secs_f64());
 }

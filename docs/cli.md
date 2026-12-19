@@ -1667,12 +1667,14 @@ for a test on a real desk.
 | `mixer follow INPUT off`, `mixer follow clear` | Takes one camera's row away, or all of them |
 | `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read) |
 | `mixer link`, `mixer link STRIP [off]` | The stereo-linked pairs, set to match the desk (it can't be asked): `mixer link 7` for ch7+8, `mixer link out1` for out1+2. The desk answers and takes steps only for a pair's first, so a step for ch8 is sent to ch7, and status shows the pair as `ch7+8` |
-| `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording |
+| `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording, and its sound mixer |
 | `atem connect ADDRESS` | Connects to it, now and at each start. It is only read unless a kind of action is allowed |
 | `atem off`, `atem on` | Connects to nothing, with the address kept; connects again |
 | `atem disconnect` | Disconnects and forgets the address |
-| `atem check` | Whether its video standard and its keyer suit SoftPresenter's fill and key |
+| `atem check` | Whether its video standard and its keyer suit SoftPresenter's fill and key, and whether the sound sent with the fill goes into the program (only On does: the fill is keyed, never on program, so AFV never opens) |
 | `atem allow SWITCH…\|all`, `atem forbid SWITCH…\|all` | Which kinds of action may be sent to it. None, as it comes |
+| `atem audio` | Each input's sound as its mixer (classic or Fairlight) has it: off (muted), on or AFV, and the fader; an input split into mono shows its left and right. JSON: `mixer`, `inputs` (`input`, `name`, `channels` with `source`, `mix`, `offers`, `level` in hundredths of a dB), `fill_sound` |
+| `atem audio INPUT on\|off\|afv` | Sets an input's sound in the switcher's mixer, every channel of it; the input by its number or name. Only with the `audio` switch on (`atem allow audio`). It changes nothing else of the input: not its gain, fader or balance. A microphone input can't be set to AFV |
 
 The follow rule, for two cameras and three mics:
 

@@ -1318,6 +1318,9 @@ mod tests {
             "atem cut",
             "atem stream start",
             "atem keyer fill 7 key 8",
+            "atem audio",
+            "atem audio 7 on",
+            "atem allow audio",
         ];
         for line in closed {
             for role in [Role::Buttons, Role::Control, Role::Room, Role::Main] {

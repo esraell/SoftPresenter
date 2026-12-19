@@ -271,6 +271,13 @@ fn atem_switch_words(switch: atem::Switch) -> (&'static str, &'static str) {
             t("integrations.atem.may.record", "Recording"),
             t("integrations.atem.may.record.what", "Start and stop the ATEM\u{2019}s recording."),
         ),
+        S::Audio => (
+            t("integrations.atem.may.audio", "Input sound"),
+            t(
+                "integrations.atem.may.audio.what",
+                "Turn an input\u{2019}s sound on or off in the ATEM\u{2019}s mixer, or set it to follow the video (AFV).",
+            ),
+        ),
     }
 }
 

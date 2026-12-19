@@ -15,12 +15,21 @@
 //! An action is written in words (`dsk 1 on`, `program 3`), the same for `sp atem …` and for a
 //! macro's step, with mix effects and keyers counted from 1 as the switcher's own software
 //! shows them.
+//!
+//! **An input's sound** (`audio 7 on`) is set in whichever mixer the switcher has, with the
+//! layouts the open-source atem-connection library writes
+//! (github.com/Sofie-Automation/sofie-atem-connection at de1156fb): on the classic mixer `CAMI`
+//! (`src/commands/Audio/AudioMixerInputCommand.ts`), and on the Fairlight mixer a `CFSP` for each
+//! of the input's channels (`src/commands/Fairlight/FairlightMixerSourceCommand.ts`). Each starts
+//! with a mask saying which of its settings are set; ours names the mix option alone, so the
+//! input's gain, fader, balance, delay and equaliser, whose places hold zeros, are left as they
+//! are.
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::state::{AtemState, RecordState, StreamState};
+use super::state::{AtemState, MixOption, Mixer, RecordState, StreamState};
 use crate::i18n::{t, tf};
 
 /// One thing done to the switcher. Mix effects and keyers count from 0 here, as on the wire.
@@ -86,6 +95,12 @@ pub enum Action {
     Record {
         on: bool,
     },
+    /// An input's sound in the switcher's mixer: off, on, or following the video. Every channel
+    /// of the input is set (both, when it is split into mono).
+    AudioMix {
+        input: u16,
+        mix: MixOption,
+    },
 }
 
 /// The switch a kind of action waits behind.
@@ -106,10 +121,11 @@ pub enum Switch {
     Label,
     Stream,
     Record,
+    Audio,
 }
 
 impl Switch {
-    pub const ALL: [Switch; 14] = [
+    pub const ALL: [Switch; 15] = [
         Switch::Cut,
         Switch::Auto,
         Switch::Program,
@@ -124,6 +140,7 @@ impl Switch {
         Switch::Label,
         Switch::Stream,
         Switch::Record,
+        Switch::Audio,
     ];
 
     /// The switch's word, for `sp atem allow …` and the settings file.
@@ -143,6 +160,7 @@ impl Switch {
             Switch::Label => "label",
             Switch::Stream => "stream",
             Switch::Record => "record",
+            Switch::Audio => "audio",
         }
     }
 
@@ -168,6 +186,7 @@ impl Switch {
             b"CInL" => Switch::Label,
             b"StrR" => Switch::Stream,
             b"RcTM" => Switch::Record,
+            b"CAMI" | b"CFSP" => Switch::Audio,
             _ => return None,
         })
     }
@@ -211,6 +230,28 @@ pub fn may_send(name: &[u8; 4], switches: &Switches) -> bool {
     READS.contains(&name) || Switch::of_command(name).is_some_and(|switch| switches.has(switch))
 }
 
+/// An input's sound set to `mix`: on the classic mixer one `CAMI` (mask 1, the mix option alone);
+/// on the Fairlight mixer a `CFSP` for each of the input's channels (mask 0x0100, the mix option
+/// alone), naming the channel by its number. The other places are as atem-connection fills them
+/// when they aren't set (the classic gain's 0 dB is 0x8000), and the mask leaves them unread.
+fn audio_mix(state: &AtemState, input: u16, mix: MixOption) -> Vec<([u8; 4], Vec<u8>)> {
+    let Some((mixer, channels)) = state.audio_of(input) else { return Vec::new() };
+    let [high, low] = input.to_be_bytes();
+    match mixer {
+        Mixer::Classic => vec![(*b"CAMI", vec![0x01, 0, high, low, mix.wire(mixer), 0, 0x80, 0, 0, 0, 0, 0])],
+        Mixer::Fairlight => channels
+            .iter()
+            .map(|channel| {
+                let mut body = vec![0u8; 48];
+                body[..4].copy_from_slice(&[0x01, 0x00, high, low]);
+                body[8..16].copy_from_slice(&channel.source.to_be_bytes());
+                body[44] = mix.wire(mixer);
+                (*b"CFSP", body)
+            })
+            .collect(),
+    }
+}
+
 /// Text cut to at most `most` bytes, at a whole letter.
 fn cut(text: &str, most: usize) -> &str {
     let mut end = text.len().min(most);
@@ -237,17 +278,21 @@ impl Action {
             Action::Label { .. } => Switch::Label,
             Action::Stream { .. } => Switch::Stream,
             Action::Record { .. } => Switch::Record,
+            Action::AudioMix { .. } => Switch::Audio,
         }
     }
 
-    /// The command's four letters and its body, as the switcher takes them. `version` is the
-    /// protocol's, which decides the keyer fade's layout.
-    pub fn encode(&self, version: Option<(u16, u16)>) -> ([u8; 4], Vec<u8>) {
+    /// The commands' four letters and bodies, as the switcher takes them, from what it said of
+    /// itself: its protocol's version decides the keyer fade's layout, and its mixer and the
+    /// input's channels the sound's. Nothing for an input's sound the switcher hasn't said
+    /// ([`Action::refusal`] says why).
+    pub fn encode(&self, state: &AtemState) -> Vec<([u8; 4], Vec<u8>)> {
         let source = |index: u8, input: u16| {
             let [high, low] = input.to_be_bytes();
             vec![index, 0, high, low]
         };
-        match self {
+        let one = match self {
+            Action::AudioMix { input, mix } => return audio_mix(state, *input, *mix),
             Action::Cut { me } => (*b"DCut", vec![*me, 0, 0, 0]),
             Action::Auto { me } => (*b"DAut", vec![*me, 0, 0, 0]),
             Action::Program { me, input } => (*b"CPgI", source(*me, *input)),
@@ -255,7 +300,7 @@ impl Action {
             Action::DskOnAir { keyer, on } => (*b"CDsL", vec![*keyer, u8::from(*on), 0, 0]),
             // From 2.29 the keyer follows a byte saying which of the next are set (none: the
             // fade goes whichever way the keyer isn't).
-            Action::DskAuto { keyer } if version.is_none_or(|version| version >= (2, 29)) => {
+            Action::DskAuto { keyer } if state.version.is_none_or(|version| version >= (2, 29)) => {
                 (*b"DDsA", vec![0, *keyer, 0, 0])
             }
             Action::DskAuto { keyer } => (*b"DDsA", vec![*keyer, 0, 0, 0]),
@@ -285,7 +330,8 @@ impl Action {
             }
             Action::Stream { on } => (*b"StrR", vec![u8::from(*on), 0, 0, 0]),
             Action::Record { on } => (*b"RcTM", vec![u8::from(*on), 0, 0, 0]),
-        }
+        };
+        vec![one]
     }
 
     /// Why the action can't be done now, as a sentence; `None` when it can.
@@ -396,6 +442,19 @@ impl Action {
                 }
                 Some(_) => None,
             },
+            Action::AudioMix { input, mix } => match state.audio_of(*input) {
+                None => Some(tf(
+                    "integrations.atem.refused.no_audio",
+                    "The ATEM's sound mixer has no input {number}.",
+                    &[("number", &input.to_string())],
+                )),
+                Some((_, channels)) if channels.iter().any(|channel| !channel.offers.contains(mix)) => Some(tf(
+                    "integrations.atem.refused.audio_option",
+                    "The sound of input {number} can't be set to {option} on the ATEM.",
+                    &[("number", &input.to_string()), ("option", &mix.word().to_uppercase())],
+                )),
+                Some(_) => None,
+            },
         }
     }
 
@@ -422,13 +481,14 @@ impl Action {
             Action::Label { input, name, short: None } => format!("label {input} {name}"),
             Action::Stream { on } => format!("stream {}", if *on { "start" } else { "stop" }),
             Action::Record { on } => format!("record {}", if *on { "start" } else { "stop" }),
+            Action::AudioMix { input, mix } => format!("audio {input} {}", mix.word()),
         }
     }
 
     /// Reads an action from its words. An input is its number on the switcher, or its name
     /// there; a macro its number (from 1) or its name. The error is how to write it.
     pub fn parse(words: &[&str], state: &AtemState) -> Result<Action, String> {
-        const USAGE: &str = "cut | auto | program INPUT | preview INPUT (each may end: me N) | dsk [N] on|off|auto | dsk [N] tie on|off | dsk [N] fill|key INPUT | dsk [N] premultiplied on|off | usk [N] on|off [me N] | macro run NAME|NUMBER | macro stop | label INPUT NAME [short ABCD] | stream start|stop | record start|stop";
+        const USAGE: &str = "cut | auto | program INPUT | preview INPUT (each may end: me N) | dsk [N] on|off|auto | dsk [N] tie on|off | dsk [N] fill|key INPUT | dsk [N] premultiplied on|off | usk [N] on|off [me N] | macro run NAME|NUMBER | macro stop | label INPUT NAME [short ABCD] | stream start|stop | record start|stop | audio INPUT on|off|afv";
         let usage = || USAGE.to_owned();
         let lower: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
         let mut rest: Vec<&str> = lower.iter().map(String::as_str).collect();
@@ -513,6 +573,11 @@ impl Action {
             ("stream", ["stop"]) => Ok(Action::Stream { on: false }),
             ("record", ["start"]) => Ok(Action::Record { on: true }),
             ("record", ["stop"]) => Ok(Action::Record { on: false }),
+            // The input may be named with spaces in it; the option is the last word.
+            ("audio", [typed @ .., option]) if !typed.is_empty() => {
+                let mix = MixOption::from_word(option).ok_or_else(usage)?;
+                Ok(Action::AudioMix { input: input(typed)?, mix })
+            }
             _ => Err(usage()),
         }
     }
@@ -521,7 +586,9 @@ impl Action {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::atem::state::{DownstreamKeyer, Input, Macro, MixEffect, Recording, Streaming, UpstreamKeyer};
+    use crate::atem::state::{
+        Audio, AudioChannel, DownstreamKeyer, Input, Macro, MixEffect, Recording, Streaming, UpstreamKeyer,
+    };
 
     /// Every kind of action, once.
     pub(crate) fn every_action() -> Vec<Action> {
@@ -543,6 +610,7 @@ pub(crate) mod tests {
             Action::Label { input: 7, name: "SP Fill".to_owned(), short: Some("SPF".to_owned()) },
             Action::Stream { on: true },
             Action::Record { on: false },
+            Action::AudioMix { input: 7, mix: MixOption::On },
         ]
     }
 
@@ -571,21 +639,107 @@ pub(crate) mod tests {
             (b"CInL", label),
             (b"StrR", vec![1, 0, 0, 0]),
             (b"RcTM", vec![0, 0, 0, 0]),
+            (b"CFSP", fairlight_mix(7, -65280, 2)),
         ];
         let actions = every_action();
         assert_eq!(actions.len(), wanted.len());
+        let state = AtemState { version: Some((2, 30)), ..studio() };
         for (action, (name, body)) in actions.iter().zip(wanted) {
-            assert_eq!(action.encode(Some((2, 30))), (*name, body), "{action:?}");
+            assert_eq!(action.encode(&state), [(*name, body)], "{action:?}");
         }
         // Before 2.29 the keyer's fade names the keyer first.
-        assert_eq!(Action::DskAuto { keyer: 1 }.encode(Some((2, 28))), (*b"DDsA", vec![1, 0, 0, 0]));
-        assert_eq!(Action::DskAuto { keyer: 1 }.encode(None), (*b"DDsA", vec![0, 1, 0, 0]));
+        let older = AtemState { version: Some((2, 28)), ..studio() };
+        assert_eq!(Action::DskAuto { keyer: 1 }.encode(&older), [(*b"DDsA", vec![1, 0, 0, 0])]);
+        let unsaid = AtemState { version: None, ..studio() };
+        assert_eq!(Action::DskAuto { keyer: 1 }.encode(&unsaid), [(*b"DDsA", vec![0, 1, 0, 0])]);
+    }
+
+    /// A `CFSP` as atem-connection writes it with only the mix option set: the mask 0x0100,
+    /// the input, the channel's number at 8, the option at 44, zeros elsewhere; 48 bytes.
+    fn fairlight_mix(input: u16, source: i64, option: u8) -> Vec<u8> {
+        let mut body = vec![0x01, 0x00];
+        body.extend_from_slice(&input.to_be_bytes());
+        body.extend_from_slice(&[0, 0, 0, 0]);
+        body.extend_from_slice(&source.to_be_bytes());
+        body.extend_from_slice(&[0; 28]);
+        body.push(option);
+        body.extend_from_slice(&[0, 0, 0]);
+        assert_eq!(body.len(), 48);
+        body
+    }
+
+    #[test]
+    fn an_inputs_sound_is_encoded_for_the_mixer_the_switcher_has() {
+        let state = studio();
+        let on = |input: u16, mix: MixOption| Action::AudioMix { input, mix }.encode(&state);
+        // Fairlight: on is 2, off 1, AFV 4; a stereo input is one channel, -65280.
+        assert_eq!(on(7, MixOption::On), [(*b"CFSP", fairlight_mix(7, -65280, 2))]);
+        assert_eq!(on(8, MixOption::Off), [(*b"CFSP", fairlight_mix(8, -65280, 1))]);
+        assert_eq!(on(7, MixOption::Afv), [(*b"CFSP", fairlight_mix(7, -65280, 4))]);
+        // Byte by byte, as it goes on the wire for `audio 7 on`.
+        assert_eq!(
+            on(7, MixOption::On)[0].1,
+            [
+                0x01, 0x00, 0x00, 0x07, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0, 0, 0
+            ]
+        );
+        // An input split into mono: both its channels, left (-256) then right (-255).
+        assert_eq!(
+            on(1, MixOption::Afv),
+            [(*b"CFSP", fairlight_mix(1, -256, 4)), (*b"CFSP", fairlight_mix(1, -255, 4))]
+        );
+        // The classic mixer: one `CAMI`, mask 1, off 0, on 1, AFV 2; the gain's place holds
+        // 0 dB (0x8000) as atem-connection leaves it, unread under the mask.
+        let mut classic = studio();
+        let channel = AudioChannel { source: 0, mix: Some(MixOption::Off), offers: MixOption::ALL.to_vec(), level: 0 };
+        classic.audio = Some(Audio { mixer: Mixer::Classic, inputs: [(7, vec![channel])].into() });
+        for (mix, byte) in [(MixOption::Off, 0), (MixOption::On, 1), (MixOption::Afv, 2)] {
+            assert_eq!(
+                Action::AudioMix { input: 7, mix }.encode(&classic),
+                [(*b"CAMI", vec![0x01, 0, 0, 7, byte, 0, 0x80, 0, 0, 0, 0, 0])]
+            );
+        }
+        // An input the mixer hasn't: nothing.
+        assert_eq!(on(99, MixOption::On), []);
+        let mut silent = studio();
+        silent.audio = None;
+        assert_eq!(Action::AudioMix { input: 7, mix: MixOption::On }.encode(&silent), []);
+    }
+
+    #[test]
+    fn an_inputs_sound_is_refused_with_its_switch_off_and_where_it_cant_be_set() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let state = studio();
+            let mut audio = Switches::default();
+            audio.set(Switch::Audio, true);
+            let fill_on = Action::AudioMix { input: 7, mix: MixOption::On };
+            let refused = fill_on.refusal(&state, &all_on_but(Switch::Audio)).unwrap();
+            assert!(refused.contains("switch (audio) is off"), "{refused}");
+            assert_eq!(fill_on.refusal(&state, &audio), None);
+            // The audio switch lets nothing else through.
+            for action in every_action().iter().filter(|action| action.switch() != Switch::Audio) {
+                assert!(action.refusal(&state, &audio).unwrap().contains("is off"), "{action:?}");
+            }
+            let refused = Action::AudioMix { input: 99, mix: MixOption::On }.refusal(&state, &audio).unwrap();
+            assert_eq!(refused, "The ATEM's sound mixer has no input 99.");
+            // A microphone can't follow a picture.
+            let refused = Action::AudioMix { input: 1301, mix: MixOption::Afv }.refusal(&state, &audio).unwrap();
+            assert_eq!(refused, "The sound of input 1301 can't be set to AFV on the ATEM.");
+            assert_eq!(Action::AudioMix { input: 1301, mix: MixOption::On }.refusal(&state, &audio), None);
+        });
+    }
+
+    pub(crate) fn all_on_but(off: Switch) -> Switches {
+        let mut switches = all_on();
+        switches.set(off, false);
+        switches
     }
 
     #[test]
     fn a_long_name_is_cut_at_a_whole_letter() {
         let action = Action::Label { input: 1, name: "Камера номер один".to_owned(), short: None };
-        let (_, body) = action.encode(None);
+        let body = action.encode(&AtemState::default()).remove(0).1;
         assert_eq!(body.len(), 32);
         assert_eq!(body[0], 1, "only the long name is set");
         assert_eq!(std::str::from_utf8(&body[4..24]).unwrap(), "Камера ном\0");
@@ -594,30 +748,46 @@ pub(crate) mod tests {
 
     #[test]
     fn the_gate_passes_only_what_a_switch_allows() {
+        let state = studio();
+        let names = |action: &Action| action.encode(&state).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         let mut switches = Switches::default();
         assert!(switches.read_only());
         for action in every_action() {
-            assert!(!may_send(&action.encode(None).0, &switches), "{action:?} with every switch off");
+            assert!(!names(&action).is_empty(), "{action:?}");
+            for name in names(&action) {
+                assert!(!may_send(&name, &switches), "{action:?} with every switch off");
+            }
         }
         for name in READS {
             assert!(may_send(name, &switches));
         }
+        // The classic mixer's command waits behind the same switch.
+        assert!(!may_send(b"CAMI", &switches));
         // With every switch on, what SoftPresenter never sends is still refused.
         for switch in Switch::ALL {
             switches.set(switch, true);
         }
         for action in every_action() {
-            assert!(may_send(&action.encode(None).0, &switches));
+            assert!(names(&action).iter().all(|name| may_send(name, &switches)));
         }
+        assert!(may_send(b"CAMI", &switches));
         for name in super::super::NEVER_SENT {
             assert!(!may_send(name, &switches), "{}", String::from_utf8_lossy(&name[..]));
         }
         // One switch lets its own commands through and no others.
         let mut one = Switches::default();
         one.set(Switch::DskSources, true);
-        let allowed: Vec<String> =
-            every_action().iter().filter(|action| may_send(&action.encode(None).0, &one)).map(Action::said).collect();
-        assert_eq!(allowed, ["dsk 1 fill 7", "dsk 2 key 8"]);
+        let passed = |switches: &Switches| -> Vec<String> {
+            every_action()
+                .iter()
+                .filter(|action| names(action).iter().any(|name| may_send(name, switches)))
+                .map(Action::said)
+                .collect()
+        };
+        assert_eq!(passed(&one), ["dsk 1 fill 7", "dsk 2 key 8"]);
+        let mut audio = Switches::default();
+        audio.set(Switch::Audio, true);
+        assert_eq!(passed(&audio), ["audio 7 on"]);
     }
 
     pub(crate) fn studio() -> AtemState {
@@ -636,6 +806,21 @@ pub(crate) mod tests {
         state.macros.insert(4, Macro { name: "Open the show".to_owned(), description: String::new() });
         state.streaming = Some(Streaming::default());
         state.recording = Some(Recording::default());
+        // The Fairlight mixer: camera 1 split into mono, the cameras and our fill and key in
+        // stereo, a microphone that takes no AFV.
+        let channel = |source: i64, offers: &[MixOption]| AudioChannel {
+            source,
+            mix: Some(MixOption::Off),
+            offers: offers.to_vec(),
+            level: 0,
+        };
+        let mut inputs = std::collections::BTreeMap::new();
+        inputs.insert(1, vec![channel(-256, &MixOption::ALL), channel(-255, &MixOption::ALL)]);
+        for input in [2, 7, 8] {
+            inputs.insert(input, vec![channel(-65280, &MixOption::ALL)]);
+        }
+        inputs.insert(1301, vec![channel(-65280, &[MixOption::Off, MixOption::On])]);
+        state.audio = Some(Audio { mixer: Mixer::Fairlight, inputs });
         state
     }
 
@@ -673,6 +858,9 @@ pub(crate) mod tests {
             ("label 8 SP Key", Action::Label { input: 8, name: "SP Key".to_owned(), short: None }),
             ("stream start", Action::Stream { on: true }),
             ("record stop", Action::Record { on: false }),
+            ("audio 7 on", Action::AudioMix { input: 7, mix: MixOption::On }),
+            ("audio 1301 off", Action::AudioMix { input: 1301, mix: MixOption::Off }),
+            ("audio 2 afv", Action::AudioMix { input: 2, mix: MixOption::Afv }),
         ] {
             assert_eq!(read(words), Ok(action.clone()), "{words}");
             assert_eq!(action.said(), words);
@@ -682,15 +870,31 @@ pub(crate) mod tests {
         assert_eq!(read("dsk fill spf"), Ok(Action::DskFill { keyer: 0, input: 7 }));
         assert_eq!(read("dsk on"), Ok(Action::DskOnAir { keyer: 0, on: true }));
         assert_eq!(read("macro run open the show"), Ok(Action::MacroRun { index: 4 }));
-        for wrong in
-            ["", "cut now", "dsk", "dsk 0 on", "program", "program Camera 9", "stream", "upload still", "video 8"]
-        {
+        assert_eq!(read("audio SP Fill ON"), Ok(Action::AudioMix { input: 7, mix: MixOption::On }));
+        for wrong in [
+            "",
+            "cut now",
+            "dsk",
+            "dsk 0 on",
+            "program",
+            "program Camera 9",
+            "stream",
+            "upload still",
+            "video 8",
+            "audio",
+            "audio 7",
+            "audio on",
+            "audio 7 loud",
+            "audio Camera 9 on",
+        ] {
             assert!(read(wrong).is_err(), "{wrong}");
         }
         // As a macro's step would keep it.
         let kept = serde_json::to_string(&Action::DskOnAir { keyer: 0, on: true }).unwrap();
         assert_eq!(kept, r#"{"atem":"dsk_on_air","keyer":0,"on":true}"#);
         assert_eq!(serde_json::from_str::<Action>(&kept).unwrap(), Action::DskOnAir { keyer: 0, on: true });
+        let kept = serde_json::to_string(&Action::AudioMix { input: 7, mix: MixOption::On }).unwrap();
+        assert_eq!(kept, r#"{"atem":"audio_mix","input":7,"mix":"on"}"#);
     }
 
     #[test]
