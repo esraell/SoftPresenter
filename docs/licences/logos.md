@@ -24,10 +24,10 @@ instead when one is taken away.
 ## Other companies' logos
 
 Each is kept exactly as its company provides it (the SVG or PNG as downloaded on 25 November
-2026). For an SVG, the window reads a PNG drawn from it at 96 × 96, unaltered in shape and
-colour, with `rsvg-convert -w 96 -h 96 NAME.svg -o NAME.png` (librsvg 2.62). The window shows
-each at two thirds of its tile, never recoloured or dimmed, and never alone as a button (every
-card's key has words).
+2026, or on the date its row gives). For an SVG, the window reads a PNG drawn from it at
+96 × 96, unaltered in shape and colour, with `rsvg-convert -w 96 -h 96 NAME.svg -o NAME.png`
+(librsvg 2.62). The window shows each at two thirds of its tile, never recoloured or dimmed, and
+never alone as a button (every card's key has words).
 
 | Logo | Files | Source | Terms |
 |---|---|---|---|
@@ -38,6 +38,11 @@ card's key has words).
 | NDI (Settings › Integrations) | `ndi.svg`, `ndi.png` | "NDI Logo Master - Light.svg" from "NDI Logo (Docs & Guides).zip", the logo package NDI offers on its brand pages, docs.ndi.video/brand/brand-elements/logo (as the design session read them on 28 November 2026 and recorded in its handoff/logos.md). The PNG is drawn from it 384 wide (`rsvg-convert -w 384 ndi.svg -o ndi.png`) | NDI's brand pages: the current logo only; the light logo on dark grounds; keep its safety margins (they are in the file, and the tile shows the whole file across its width); keep contrast; never alter it. NDI's SDK licence (clause 3f) allows NDI's trademarks only "to identify that the Product is compatible with NDI Products", with "special and clear notations … that the marks are NDI trademarks" (the card carries the trademark line), and nothing may "suggest sponsorship by NDI" |
 | Home Assistant (kept ready; no card shows it until SoftPresenter connects to Home Assistant) | `home-assistant.svg`, `home-assistant.png` | `home-assistant/logo/screen/logomark/HA-logomark-color.svg` from the Open Home Foundation's brand assets, github.com/OpenHomeFoundation/brand-assets, under contributors.home-assistant.io/brand/name-and-logo (as the design session read them on 28 November 2026 and recorded in its handoff/logos.md). The PNG is drawn from it at 96 × 96 | A trademark of the Open Home Foundation; commercial use needs their written permission ("not available for commercial use without express written permission", commercial being "anything designed to market or promote a product, software or service that is for sale"). SoftPresenter is free, so this is our reading that it's allowed; ask partner@openhomefoundation.org first if it's ever sold. For whoever builds the card: the logo sits in the same rounded tile as every other card's, at the usual two thirds of the tile. **That is the owner's decision** (28 November 2026: every integration card has the rounded box round its logo, and this one should too), against the foundation's guide, which says not to put the logomark in a square, a coloured shape or any other container; it is changed back on his request or the foundation's. Kept from the guide: the colour version on the dark ground; no shadow, no outline; clear space of at least a quarter of its height; the name always "Home Assistant" in full, never "HA", and no initials; no "Works with Home Assistant" claim or badge (that programme is for certified device makers) |
 | Worship Leader App (Settings › Integrations) | `worship-leader-app.png` | The logo in the header of its own site, <https://worshipleaderapp.com/images/worshipleader-note-white.png> (160 × 160) | **Used without the owner's approval.** Worship Leader App publishes no terms for its logo |
+| Stream Deck (Settings › Integrations) | `stream-deck.svg`, `stream-deck.png` | `svg/m/logo-stream-deck--color.svg` (3,258 bytes, SHA-256 `e7aacb1860b7fd81eb04f7ad8e60479026a8796058f96c688266692f9dc4fce5`) from Elgato's own icon set, <https://github.com/elgatosf/icons> at commit `c9fd1bb0a2a986cd2b1098ec09377b0fa17e7f5a`, downloaded on 19 December 2026 and renamed `stream-deck.svg`. The PNG is drawn from it at 96 × 96 | **Used without the owner's approval.** The file is copyright Corsair Memory Inc. under the MIT licence, whose notice is in [NOTICE.md](../../NOTICE.md); that licence covers the file, not the mark. Elgato's brand pages (<https://docs.elgato.com/guidelines/branding>) cover only how to write the names ("Stream Deck", two words), and its site's terms of use (Corsair's) reserve its marks. The colour version is used, as provided, because the plain one takes the text colour and would have to be recoloured. The tile shows it at the usual two thirds; it carries its own rounded square |
+
+Blackmagic Design offers no logo to download and publishes no terms for one, and Allen & Heath's
+terms of use say "you may not use our trade names, trademarks, service marks or logos" for
+anything not theirs, so the ATEM and mixer cards show initials.
 
 Gemini's icon is not here: Google offers its product icons only through an approval form behind
 a sign-in (its Partner Marketing Hub), so the Gemini tile shows its initials.

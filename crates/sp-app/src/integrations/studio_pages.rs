@@ -9,7 +9,7 @@ use egui::{Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 use super::{GOOD, lead, page_head, warn};
 use crate::home::settings::parts;
 use crate::i18n::{t, tf, tn};
-use crate::logos::Mark;
+use crate::logos::{Logo, Mark};
 use crate::quick_help::Hint;
 use crate::studio::{BUTTON, CARE, LINE, PANEL, TALLY, TEXT, TEXT_DIM, TEXT_FAINT, fixed, semibold};
 use crate::studio_cards::{AtemStatus, CheckOf, DeckView, Found, Page, View};
@@ -790,8 +790,7 @@ fn follow_card(ui: &mut egui::Ui, view: &mut View, asks: &mut Vec<Vec<String>>) 
 /// Settings › Integrations › Stream Deck: the decks plugged in, each with its switch; the keys
 /// as the deck shows them, at its own shape; whose pages they are; and how bright they are.
 fn deck_page(ui: &mut egui::Ui, view: &mut View) {
-    let name = Mark::initials_of(DECK);
-    if page_head(ui, Mark::Initials(&name), DECK, deck_state(view), deck_about()) {
+    if page_head(ui, Mark::Logo(Logo::StreamDeck), DECK, deck_state(view), deck_about()) {
         close(view);
         return;
     }

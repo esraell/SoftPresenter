@@ -247,8 +247,10 @@ fn list(
             key: open,
             soon: false,
         },
-        // A studio's gear: the video switcher, the sound mixer, and the keys on the desk. No
-        // maker's logo is drawn for them: initials, as for any service without one.
+        // A studio's gear: the video switcher, the sound mixer, and the keys on the desk. The
+        // switcher and the mixer show initials, as any service without a logo does: Blackmagic
+        // Design offers no logo to use, and Allen & Heath's terms forbid it. The Stream Deck card
+        // shows Stream Deck's logo from Elgato's own icon set (docs/licences/logos.md).
         Service {
             mark: Mark::Initials("A"),
             name: studio_pages::ATEM,
@@ -266,7 +268,7 @@ fn list(
             soon: false,
         },
         Service {
-            mark: Mark::Initials("SD"),
+            mark: Mark::Logo(Logo::StreamDeck),
             name: studio_pages::DECK,
             about: studio_pages::deck_about(),
             state: studio_pages::deck_state(gear),
