@@ -35,7 +35,10 @@ message is a document in the source's format. A quiet connection is pinged every
 that says nothing for 45 s is opened again.
 
 **file.** For programs that write their data into a file: scoreboards, streaming tools. A file
-that can't be read, half-written say, is tried again at the next look.
+that can't be read, half-written say, is tried again at the next look. It must be a plain file:
+a folder, a device or a pipe is refused, and so is a link put in the file's place, unless the
+path was a link when the source was added or its path last changed (then that link is
+followed).
 
 **Trouble.** A source that fails keeps its last values on screen: it sends nothing until it
 works again. It tries again after 1 s, then 2, 4, 8 and so on, up to 60 s. A stream that

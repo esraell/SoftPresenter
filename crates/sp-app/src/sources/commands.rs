@@ -145,6 +145,7 @@ fn add(sources: &Sources, words: &[String]) -> Result<Reply, String> {
             let kind = Kind::from_word(kind).ok_or_else(kind_problem)?;
             let mut config = SourceConfig::new(name, kind, url);
             Options::read(rest)?.apply(&mut config);
+            config.note_link();
             config
         }
         _ => return Err(usage()),
@@ -159,6 +160,7 @@ fn edit(sources: &Sources, words: &[String]) -> Result<Reply, String> {
     let mut config = sources
         .config(name)
         .ok_or_else(|| tf("sources.no_such", "There is no source named {name}.", &[("name", name)]))?;
+    let (kind, url, follow_link) = (config.kind, config.url.clone(), config.follow_link);
     match rest {
         [flag, text] if flag == "--json" => {
             let paused = config.paused;
@@ -166,6 +168,13 @@ fn edit(sources: &Sources, words: &[String]) -> Result<Reply, String> {
             config = SourceConfig { name, paused, ..from_json(text)? };
         }
         _ => Options::read(rest)?.apply(&mut config),
+    }
+    // A path given again is looked at again; one left as it was keeps what was noted of it
+    // (settings given as JSON had it looked at: a link put there since isn't chosen so).
+    if config.kind != kind || config.url != url {
+        config.note_link();
+    } else {
+        config.follow_link = follow_link;
     }
     let name = config.name.clone();
     sources.replace(config)?;
@@ -183,6 +192,7 @@ fn to_test(sources: &Sources, words: &[String]) -> Result<SourceConfig, String> 
             let kind = Kind::from_word(kind).ok_or_else(kind_problem)?;
             let mut config = SourceConfig::new(name, kind, url);
             Options::read(rest)?.apply(&mut config);
+            config.note_link();
             config
         }
         _ => return Err(usage()),
@@ -235,16 +245,18 @@ fn shown(value: &serde_json::Value) -> String {
     format!("{}…", text.chars().take(LONGEST_SHOWN).collect::<String>())
 }
 
-/// A source given whole as JSON. Its error says only where, never what it read (which may be
-/// a key).
+/// A source given whole as JSON, its path looked at as it is given ([`SourceConfig::note_link`]).
+/// Its error says only where, never what it read (which may be a key).
 fn from_json(text: &str) -> Result<SourceConfig, String> {
-    serde_json::from_str(text).map_err(|e| {
+    let mut config: SourceConfig = serde_json::from_str(text).map_err(|e| {
         tf(
             "sources.json",
             "The settings given couldn't be read (line {line}, column {column}).",
             &[("line", &e.line().to_string()), ("column", &e.column().to_string())],
         )
-    })
+    })?;
+    config.note_link();
+    Ok(config)
 }
 
 fn kind_problem() -> String {

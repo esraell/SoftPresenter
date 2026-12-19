@@ -194,6 +194,10 @@ pub struct SourceConfig {
     pub subscribe: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    /// For a file: its path was a link when it was given (added, or its path changed), so the
+    /// link was chosen and is followed. Otherwise a link put in the file's place is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_link: bool,
 }
 
 fn usual_interval() -> u64 {
@@ -220,7 +224,15 @@ impl SourceConfig {
             into: None,
             subscribe: None,
             paused: false,
+            follow_link: false,
         }
+    }
+
+    /// Notes whether its path is a link now, as it is given: a file source follows a link only
+    /// when its path was one then ([`SourceConfig::follow_link`]).
+    pub fn note_link(&mut self) {
+        self.follow_link = self.kind == Kind::File
+            && std::fs::symlink_metadata(&self.url).is_ok_and(|about| about.file_type().is_symlink());
     }
 
     /// Where the whole document goes when there is no mapping.

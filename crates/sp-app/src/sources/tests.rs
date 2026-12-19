@@ -419,6 +419,89 @@ fn a_file_is_read_again_when_it_changes() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A file source reads only a plain file, judged by the one handle it reads from: a link put in
+/// the file's place is never followed to what it names, and a pipe (which would be waited on for
+/// a writer for ever) or a folder is refused at once. A link given as the path was chosen, and
+/// is followed.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_file_source_reads_a_plain_file_never_a_link_put_in_its_place_or_a_pipe() {
+    let folder = temp_folder("plain-only");
+    let secret = folder.join("secret.json");
+    std::fs::write(&secret, br#"{"home": "s3cret"}"#).expect("written");
+    let path = folder.join("score.json");
+    let given = |path: &std::path::Path| {
+        let mut config = SourceConfig::new("score", Kind::File, path.to_str().expect("a path"));
+        config.note_link();
+        config
+    };
+    // On a thread of its own, so a read that waits for ever fails the test instead.
+    let tried = |config: SourceConfig| {
+        let (to, from) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = to.send(super::file::once(&config, Limits::USUAL).map(|tried| tried.batch));
+        });
+        from.recv_timeout(Duration::from_secs(5)).expect("an answer, without waiting")
+    };
+    std::fs::write(&path, br#"{"home": 1}"#).expect("written");
+    let plain = given(&path);
+    assert!(!plain.follow_link);
+    assert_eq!(tried(plain.clone()), Ok(vec![("score".to_owned(), json!({"home": 1}))]));
+    std::fs::remove_file(&path).expect("removed");
+    std::os::unix::fs::symlink(&secret, &path).expect("a link");
+    assert_eq!(tried(plain.clone()), Err(Trouble::NoFile), "a link put in its place");
+    std::fs::remove_file(&path).expect("removed");
+    assert!(std::process::Command::new("mkfifo").arg(&path).status().expect("mkfifo").success());
+    assert_eq!(tried(plain.clone()), Err(Trouble::NoFile), "a pipe");
+    std::fs::remove_file(&path).expect("removed");
+    std::fs::create_dir(&path).expect("a folder");
+    assert_eq!(tried(plain), Err(Trouble::NoFile), "a folder");
+    std::fs::remove_dir(&path).expect("removed");
+    std::os::unix::fs::symlink(&secret, &path).expect("a link");
+    let chosen = given(&path);
+    assert!(chosen.follow_link);
+    assert_eq!(tried(chosen), Ok(vec![("score".to_owned(), json!({"home": "s3cret"}))]), "a link chosen");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// `source add` and `source edit` note whether a file source's path is a link as it is given;
+/// an edit that leaves the path as it was keeps what was noted.
+#[cfg(unix)]
+#[test]
+fn a_link_given_as_a_file_sources_path_is_noted_as_chosen() {
+    let folder = temp_folder("link-noted");
+    let data = folder.join("data.json");
+    std::fs::write(&data, b"{}").expect("written");
+    let link = folder.join("current.json");
+    std::os::unix::fs::symlink(&data, &link).expect("a link");
+    let (sink, _seen) = recorder();
+    let sources = super::Sources::start(folder.clone(), sink);
+    let run = |words: &[&str]| {
+        let reply = super::command(&sources, &words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
+        assert!(reply.ok, "{}", reply.text);
+    };
+    let follows = |name: &str| sources.config(name).expect("the source").follow_link;
+    run(&["add", "linked", "file", link.to_str().expect("a path"), "--paused"]);
+    run(&["add", "plain", "file", data.to_str().expect("a path"), "--paused"]);
+    assert!(follows("linked") && !follows("plain"));
+    run(&["edit", "linked", "--into", "other"]);
+    assert!(follows("linked"), "kept");
+    run(&["edit", "linked", "--url", data.to_str().expect("a path")]);
+    assert!(!follows("linked"), "looked at again");
+    // A link put in a plain source's place later isn't chosen by an edit that leaves its path
+    // as it was, in either form.
+    std::fs::remove_file(&data).expect("removed");
+    std::fs::write(folder.join("other.json"), b"{}").expect("written");
+    std::os::unix::fs::symlink(folder.join("other.json"), &data).expect("a link");
+    run(&["edit", "plain", "--into", "elsewhere"]);
+    let same = json!({"name": "plain", "kind": "file", "url": data.to_str().expect("a path"), "into": "again"});
+    run(&["edit", "plain", "--json", &same.to_string()]);
+    assert!(!follows("plain"), "chosen by an edit that kept its path");
+    sources.wait_saved();
+    drop(sources);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn the_engine_adds_pauses_lists_and_removes_sources_and_keeps_them() {
     let folder = temp_folder("engine");
