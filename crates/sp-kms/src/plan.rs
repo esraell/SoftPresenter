@@ -904,6 +904,218 @@ impl<P> Waiting<P> {
     }
 }
 
+/// How long after they were put out a video's pictures reached the display, smoothed: the
+/// lower median of the first [`SMOOTHED_FIRST`], then each picture counted for a 32nd.
+#[derive(Clone, Debug, Default)]
+pub struct Smoothed {
+    value: Option<f64>,
+    first: Vec<f64>,
+}
+
+/// How many pictures' figures a [`Smoothed`] starts from, and how much later than it one
+/// picture counts at most, in seconds.
+const SMOOTHED_FIRST: usize = 8;
+const SMOOTHED_MOST_OVER: f64 = 0.010;
+
+impl Smoothed {
+    /// A picture reached the display `after` (seconds) it was put out; the smoothed figure
+    /// with it.
+    pub fn add(&mut self, after: f64) -> f64 {
+        let smoothed = if self.first.len() < SMOOTHED_FIRST {
+            self.first.push(after);
+            let mut sorted = self.first.clone();
+            sorted.sort_by(f64::total_cmp);
+            sorted[(sorted.len() - 1) / 2]
+        } else {
+            // About half a second of pictures at 60 a second. A picture that came much later
+            // than the rest was held on its way (the first of a video waits for the screens'
+            // thread to paint its start, some hundreds of ms on a Raspberry Pi 4); counted
+            // whole, it would put every picture of the next seconds out early for the sound.
+            let smoothed = self.value.unwrap_or(after);
+            smoothed + (after.min(smoothed + SMOOTHED_MOST_OVER) - smoothed) / 32.0
+        };
+        self.value = Some(smoothed);
+        smoothed
+    }
+
+    pub fn value(&self) -> Option<f64> {
+        self.value
+    }
+}
+
+/// How long before its sound is heard a video's picture is put out for a display, so that
+/// the refresh that shows it is the one nearest its sound.
+///
+/// A display shows a picture at its refreshes only, and the pictures that wait for it in
+/// their order, one for each refresh ([`Waiting`]). So where a video has a picture for every
+/// refresh (or every second one, every third), a picture put out a little earlier or later
+/// is shown by the same refresh: how long it was on its way says where it was put out in
+/// its refresh, not how long the way is. (Taken for the way's length and the pictures put
+/// out that much earlier, the figure grew by as much with them: it climbed for 11 seconds,
+/// until three pictures waited and one was passed over, fell for 5 while the display ran
+/// empty, and climbed again. A 23.976 fps video on a Raspberry Pi 5 at 1080p23.976 was shown
+/// a refresh too late, then a refresh too early, every 16 seconds.)
+///
+/// What putting pictures out earlier or later does not move there is where the display's
+/// refreshes lie against the sound: how long after its sound a picture reached the display,
+/// less whole refreshes. So while that holds steady, the lead is not measured but worked
+/// out: [`LEAD_OF_REFRESH`] of a refresh before the refresh that shows the pictures now. Only
+/// where they are shown more than half a refresh after their sound ([`LANDS_AFTER`]), or more
+/// than [`LANDS_BEFORE`] of one before it, does that change, by one whole refresh: the display is asked to pass a picture over, or the next
+/// picture is put out a refresh later and the display shows one twice.
+///
+/// Where the refreshes lie differently against each picture (a 24 fps video on a 60 Hz
+/// display), or the video has more pictures than the display has refreshes and some are
+/// passed over all the time (a 60 fps one on a 30 Hz display), a picture put out earlier is
+/// shown earlier on the whole, and the smoothed length of the way is the lead, as it was.
+#[derive(Clone, Debug, Default)]
+pub struct Lead {
+    way: Smoothed,
+    /// Where the refreshes lie against the sound, as a turn of a whole refresh: the smoothed
+    /// cosine and sine.
+    turn: (f64, f64),
+    /// With a picture for every refresh: how long after their sound the pictures reach the
+    /// display now, smoothed, in seconds; and how many in a row reached it at another refresh.
+    lands: Option<f64>,
+    elsewhere: u32,
+    lead: Option<f64>,
+    /// Goes up by [`CROWDED_BY`] with each picture shown after others were passed over for
+    /// want of room, and down by one with each shown after none was.
+    crowded: u32,
+    /// How many of the video's pictures have reached the display.
+    reached: u32,
+}
+
+/// What [`Lead::reached`] says: the lead for the pictures to come, in seconds, and whether
+/// the display passes the next picture over (it shows the video a refresh late).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Led {
+    pub lead: f64,
+    pub pass_over: bool,
+}
+
+/// How long before the refresh that shows it a picture is put out, in refreshes: half a
+/// refresh either way is left for a picture put out late or early, and an eighth more for the
+/// commit, which the display takes until shortly before a refresh.
+const LEAD_OF_REFRESH: f64 = 0.625;
+/// How long after its sound a picture is shown at most, and how long before it, in refreshes,
+/// before the video is moved a whole refresh. (Together more than one refresh, so that a
+/// video whose sound lies midway between two refreshes is not moved from one to the other and
+/// back; and rather before the sound than after it, where a picture is noticed less.)
+const LANDS_AFTER: f64 = 0.5;
+const LANDS_BEFORE: f64 = 0.6;
+/// The refreshes are taken to lie the same against every picture while the turn's smoothed
+/// length is over the first of these, from when it was over the second.
+const STEADY_FROM: f64 = 0.7;
+const STEADY_UNTIL: f64 = 0.4;
+/// How many pictures in a row are shown by another refresh than the ones before them until
+/// that is taken for where the video is shown now (one held up on its way is not).
+const ELSEWHERE: u32 = 4;
+/// The video has more pictures than the display has refreshes while [`Lead::crowded`] is this
+/// or more: two pictures shown after others were passed over, within a few. (One alone is two
+/// pictures that came between two refreshes while one waited: the player's clock and the
+/// display's are not one.)
+const CROWDED_BY: u32 = 3;
+const CROWDED: u32 = 6;
+
+/// How many of a video's first pictures keep the first lead ([`Lead::first`]) while they have
+/// not yet said that one comes for every refresh (nine say so at the soonest).
+const FIRST: u32 = 16;
+
+/// How long more a look the screens' thread asks for waits for the picture of a video that
+/// plays on the plane under it, `since_flip` after the display's last refresh (each of which
+/// lasts `period`); `None` when it is committed now.
+///
+/// Where a picture comes for every refresh, each is put out [`LEAD_OF_REFRESH`] of a refresh
+/// before its own, and goes to the display at once, the one before it having reached it. A
+/// look asked for in between (each step of a fade is) and committed as it came would take
+/// that refresh without the picture: the picture then waits for the next one, and so does
+/// every picture after it, a refresh behind their sound, until one is passed over (measured
+/// on a Raspberry Pi 4, 18 Dec 2026: the first twelve pictures of every video that faded in).
+/// So such a look waits for the picture and goes with it, in one commit; and no longer than
+/// a quarter of a refresh past the time the picture should have come by, which still
+/// reaches the same refresh. A video that stands still costs a look nothing but that wait.
+///
+/// `apart` is how long apart the video's last two pictures came, once two have: a look waits
+/// for no picture of a video whose pictures don't come one for each refresh (24 a second on
+/// a display of 60), since most refreshes have none, and waiting for it left a fade's steps
+/// less time to be painted in (measured on a Raspberry Pi 4 at 1080p60, 18 Dec 2026: a fade
+/// over such a video drew 14 to 18 steps where it draws 16 to 22).
+pub fn look_waits(
+    since_flip: std::time::Duration,
+    period: std::time::Duration,
+    apart: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    if apart.is_some_and(|apart| apart < period.mul_f64(0.75) || apart > period.mul_f64(1.25)) {
+        return None;
+    }
+    period.mul_f64(1.25 - LEAD_OF_REFRESH).checked_sub(since_flip).filter(|left| !left.is_zero())
+}
+
+impl Lead {
+    /// A picture reached the display `way` seconds after it was put out, `after_sound`
+    /// seconds after its sound was heard (less than 0: before; `None` where the sound's time
+    /// is not known), on a display whose refresh lasts `period` seconds; `crowded` says that
+    /// pictures before it were passed over because more came than the display had room for.
+    pub fn reached(&mut self, way: f64, after_sound: Option<f64>, period: f64, crowded: bool) -> Led {
+        let smoothed = self.way.add(way).max(0.0);
+        self.reached = self.reached.saturating_add(1);
+        self.crowded =
+            if crowded { (self.crowded + CROWDED_BY).min(CROWDED * 2) } else { self.crowded.saturating_sub(1) };
+        // A video's first pictures can't say yet whether one comes for every refresh: they keep
+        // the lead they were put out by (taken from their own way, it would follow itself, as
+        // said above, until the pictures say so).
+        let first = self.reached <= FIRST && self.crowded == 0 && period > 0.0;
+        let unsteady = if first { Lead::first(period) } else { smoothed };
+        let Some(after_sound) = after_sound.filter(|_| period > 0.0) else {
+            let lead = self.lead.filter(|_| self.lands.is_some()).unwrap_or(unsteady);
+            return Led { lead, pass_over: false };
+        };
+        let angle = after_sound / period * std::f64::consts::TAU;
+        self.turn.0 += (angle.cos() - self.turn.0) / 8.0;
+        self.turn.1 += (angle.sin() - self.turn.1) / 8.0;
+        let steadiness = self.turn.0.hypot(self.turn.1);
+        let bound = if self.lands.is_some() { STEADY_UNTIL } else { STEADY_FROM };
+        if steadiness < bound || self.crowded >= CROWDED {
+            (self.lands, self.elsewhere, self.lead) = (None, 0, None);
+            return Led { lead: unsteady, pass_over: false };
+        }
+        let mut lands = self.lands.unwrap_or(after_sound);
+        if (after_sound - lands).abs() <= period / 2.0 {
+            lands += (after_sound - lands) / 8.0;
+            self.elsewhere = 0;
+        } else {
+            self.elsewhere += 1;
+            if self.elsewhere > ELSEWHERE {
+                (lands, self.elsewhere) = (after_sound, 0);
+            }
+        }
+        let mut pass_over = false;
+        if lands > LANDS_AFTER * period {
+            lands -= period;
+            pass_over = true;
+        } else if lands < -LANDS_BEFORE * period {
+            lands += period;
+        }
+        self.lands = Some(lands);
+        let lead = (LEAD_OF_REFRESH * period - lands).max(0.0);
+        self.lead = Some(lead);
+        Led { lead, pass_over }
+    }
+
+    /// The lead before any picture has reached a display whose refresh lasts `period`
+    /// seconds, and for a video's first [`FIRST`] that do: for a video whose sound starts
+    /// with a refresh, as it does where it can.
+    pub fn first(period: f64) -> f64 {
+        LEAD_OF_REFRESH * period.max(0.0)
+    }
+
+    /// With a picture for every refresh: how long after their sound the pictures are shown.
+    pub fn lands(&self) -> Option<f64> {
+        self.lands
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1694,5 +1906,296 @@ mod tests {
         waiting.put(101, 8, shows_8, 2);
         assert!(waiting.is_of(Some(8)));
         assert_eq!((waiting.next(Some(7)), waiting.next(Some(8))), (None, Some(101)));
+    }
+
+    /// A display and a video's player, for [`Lead`]: the display's refreshes come every
+    /// `period`, it takes a commit until `commit` before one, and shows the pictures that wait
+    /// in their order, one for each refresh, two waiting at most (as `Flips` does). The player
+    /// puts a picture out `lead` before its sound is heard, by the lead it was last told
+    /// when it put the one before out, and `held(n)` seconds later than that. Gives, for
+    /// each picture shown, when it was (seconds) and how long after its sound; and how many
+    /// were passed over.
+    fn played(
+        period: f64,
+        between: f64,
+        sound_at: f64,
+        seconds: f64,
+        held: impl Fn(usize) -> f64,
+        lead: impl FnMut(f64, f64, bool) -> Led,
+    ) -> (Vec<(f64, f64)>, usize) {
+        played_from(0.0, period, between, sound_at, seconds, held, lead)
+    }
+
+    /// As [`played`], with the lead the player is told before any picture has reached the
+    /// display.
+    fn played_from(
+        first_lead: f64,
+        period: f64,
+        between: f64,
+        sound_at: f64,
+        seconds: f64,
+        held: impl Fn(usize) -> f64,
+        mut lead: impl FnMut(f64, f64, bool) -> Led,
+    ) -> (Vec<(f64, f64)>, usize) {
+        let commit = 0.0015;
+        let refresh_from = |at: f64| (at / period).ceil() * period;
+        let sound = |n: usize| 1.0 + sound_at + n as f64 * between;
+        let mut waiting = Waiting::<usize>::default();
+        let (mut in_flight, mut pass_over, mut passed_over, mut crowded) = (None::<(usize, f64)>, false, 0, false);
+        let mut put_out = Vec::<f64>::new();
+        let (mut told, mut next_lead) = (first_lead, first_lead);
+        let mut shown = Vec::new();
+        let mut now = 0.0f64;
+        while now < seconds {
+            let n = put_out.len();
+            let comes = (sound(n) - next_lead).max(put_out.last().copied().unwrap_or(0.0)) + held(n);
+            let flips = in_flight.map_or(f64::INFINITY, |(_, at)| at);
+            if flips <= comes {
+                now = flips;
+                let (picture, _) = in_flight.take().expect("a commit in flight");
+                let led = lead(now - put_out[picture], now - sound(picture), std::mem::take(&mut crowded));
+                told = led.lead;
+                pass_over |= led.pass_over;
+                shown.push((now, now - sound(picture)));
+            } else {
+                now = comes;
+                put_out.push(now);
+                // (The next picture's time to go out is worked out now, as the player does.)
+                next_lead = told;
+                if std::mem::take(&mut pass_over) {
+                    passed_over += 1;
+                } else {
+                    let over = waiting.put(n, 1, |_| true, 2);
+                    passed_over += over;
+                    crowded |= over > 0;
+                }
+            }
+            if in_flight.is_none()
+                && let Some(picture) = waiting.next(Some(1))
+            {
+                in_flight = Some((picture, refresh_from(now + commit)));
+            }
+        }
+        (shown, passed_over)
+    }
+
+    /// The least and the most of how long after their sound the pictures shown from `from`
+    /// seconds on were, and how many times that changed by more than a third of `period` from
+    /// one picture to the next.
+    fn spread(shown: &[(f64, f64)], from: f64, period: f64) -> (f64, f64, usize) {
+        let late: Vec<f64> = shown.iter().filter(|(at, _)| *at >= from).map(|(_, after)| *after).collect();
+        let least = late.iter().copied().fold(f64::INFINITY, f64::min);
+        let most = late.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (least, most, late.windows(2).filter(|pair| (pair[1] - pair[0]).abs() > period / 3.0).count())
+    }
+
+    /// A picture's small unevenness in going out, the same every run: up to `most` seconds.
+    fn uneven(n: usize, most: f64) -> f64 {
+        ((n as u64).wrapping_mul(2_654_435_761) >> 7) as f64 % 1000.0 / 1000.0 * most
+    }
+
+    #[test]
+    fn a_lead_taken_from_the_way_of_pictures_put_out_by_it_goes_round_and_round() {
+        // What was: the smoothed way alone. A 23.976 fps video at 1080p23.976 is shown a
+        // refresh late, then a refresh early, for as long as it plays.
+        let period = 1001.0 / 24000.0;
+        let mut way = Smoothed::default();
+        let (shown, passed_over) = played(
+            period,
+            period,
+            0.019,
+            120.0,
+            |_| 0.0,
+            |after, _, _| Led { lead: way.add(after).max(0.0), pass_over: false },
+        );
+        let (least, most, steps) = spread(&shown, 20.0, period);
+        assert!(most - least > period * 0.9, "{least} {most}");
+        assert!(steps >= 8, "{steps}");
+        assert!(passed_over >= 4, "{passed_over}");
+    }
+
+    #[test]
+    fn a_video_with_a_picture_for_every_refresh_is_shown_by_the_refresh_nearest_its_sound_and_stays() {
+        for period in [1001.0 / 24000.0, 1.0 / 30.0, 1.0 / 60.0] {
+            for step in 0..16 {
+                let sound_at = period * f64::from(step) / 16.0;
+                let mut lead = Lead::default();
+                let (shown, passed_over) = played(
+                    period,
+                    period,
+                    sound_at,
+                    150.0,
+                    |n| uneven(n, 0.002),
+                    |way, after, crowded| lead.reached(way, Some(after), period, crowded),
+                );
+                let (least, most, steps) = spread(&shown, 3.0, period);
+                assert!(most - least < 0.001, "{period} {step}: {least} {most}");
+                assert_eq!(steps, 0, "{period} {step}");
+                assert!(most <= period * 0.51 && least >= -period * 0.61, "{period} {step}: {least} {most}");
+                assert!(passed_over <= 1, "{period} {step}: {passed_over}");
+                assert!(lead.lands().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_video_at_half_the_displays_rate_is_shown_by_the_refresh_nearest_its_sound() {
+        let period = 1.0 / 60.0;
+        for step in 0..8 {
+            let mut lead = Lead::default();
+            let sound_at = period * f64::from(step) / 8.0;
+            let (shown, passed_over) = played(
+                period,
+                period * 2.0,
+                sound_at,
+                60.0,
+                |n| uneven(n, 0.002),
+                |way, after, crowded| lead.reached(way, Some(after), period, crowded),
+            );
+            let (least, most, steps) = spread(&shown, 3.0, period);
+            assert!(most - least < 0.001 && steps == 0, "{step}: {least} {most} {steps}");
+            assert!(most <= period * 0.51 && least >= -period * 0.61, "{step}: {least} {most}");
+            assert!(passed_over <= 1, "{step}: {passed_over}");
+        }
+    }
+
+    #[test]
+    fn a_look_over_a_playing_video_waits_for_its_picture_but_not_past_the_refresh() {
+        use std::time::Duration;
+        let (period, us) = (Duration::from_micros(41_708), Duration::from_micros);
+        // The picture comes 0.375 of a refresh after the last one (15.6 ms): the look waits
+        // until 0.625 of it (26.1 ms), 15.6 ms before the next.
+        assert_eq!(look_waits(us(0), period, None), Some(period.mul_f64(0.625)));
+        assert_eq!(look_waits(us(10_000), period, Some(us(41_000))), Some(period.mul_f64(0.625) - us(10_000)));
+        assert_eq!(look_waits(period.mul_f64(0.625), period, None), None);
+        assert_eq!(look_waits(us(30_000), period, None), None);
+        // A display that last refreshed long ago (nothing changes on it): at once.
+        assert_eq!(look_waits(Duration::from_secs(3), period, None), None);
+        // A video whose pictures don't come one for each refresh is not waited for: 24 a second
+        // on a display of 60, 60 a second on one of 30, one that stood still.
+        let sixty = Duration::from_micros(16_667);
+        assert_eq!(look_waits(us(0), sixty, Some(us(41_708))), None);
+        assert_eq!(look_waits(us(0), sixty * 2, Some(sixty)), None);
+        assert_eq!(look_waits(us(0), period, Some(Duration::from_secs(5))), None);
+        assert!(look_waits(us(0), sixty, Some(us(15_000))).is_some());
+    }
+
+    #[test]
+    fn a_video_whose_sound_starts_with_a_refresh_is_shown_with_it_from_the_first_picture() {
+        for period in [1001.0 / 24000.0, 1.0 / 30.0, 1.0 / 60.0] {
+            // The sound starts up to 3 ms from a refresh (the card's blocks are not that even).
+            for sound_at in [-0.003, 0.0, 0.003] {
+                // (The first picture's sound has no time: the player says none for it.)
+                let (mut lead, mut reached) = (Lead::default(), 0);
+                let (shown, passed_over) = played_from(
+                    Lead::first(period),
+                    period,
+                    period,
+                    // (The simulated sound begins a second in: at the first refresh from then.)
+                    (1.0 / period).ceil() * period - 1.0 + sound_at,
+                    30.0,
+                    |n| uneven(n, 0.002),
+                    |way, after, crowded| {
+                        reached += 1;
+                        lead.reached(way, (reached > 1).then_some(after), period, crowded)
+                    },
+                );
+                let (least, most, steps) = spread(&shown, 0.0, period);
+                assert!(least > -0.0031 - 1e-9 && most < 0.0031 + 1e-9, "{period} {sound_at}: {least} {most}");
+                assert_eq!((steps, passed_over), (0, 0), "{period} {sound_at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_video_held_up_for_a_moment_is_brought_back_to_its_refresh_by_one_picture_passed_over() {
+        let period = 1001.0 / 24000.0;
+        let mut lead = Lead::default();
+        // The 240th picture comes a refresh and a half late (the decoder, the disk).
+        let held = |n: usize| if n == 240 { period * 1.5 } else { 0.0 };
+        let (shown, passed_over) = played(period, period, 0.004, 40.0, held, |way, after, crowded| {
+            lead.reached(way, Some(after), period, crowded)
+        });
+        let (before, _, _) = spread(&shown[..200], 3.0, period);
+        let (least, most, _) = spread(&shown, 12.5, period);
+        assert!((least - before).abs() < 0.001 && (most - before).abs() < 0.001, "{before} {least} {most}");
+        assert!((1..=2).contains(&passed_over), "{passed_over}");
+    }
+
+    #[test]
+    fn a_video_a_little_slower_or_faster_than_the_display_is_moved_a_refresh_at_a_time() {
+        let period = 1.0 / 24.0;
+        for between in [1001.0 / 24000.0, 1.0 / 24.024] {
+            let mut lead = Lead::default();
+            let (shown, passed_over) = played(
+                period,
+                between,
+                0.0,
+                200.0,
+                |_| 0.0,
+                |way, after, crowded| lead.reached(way, Some(after), period, crowded),
+            );
+            let (least, most, steps) = spread(&shown, 3.0, period);
+            // A refresh's difference comes every 42 seconds: four or five in the time.
+            assert!(most <= period * 0.56 && least >= -period * 0.66, "{between}: {least} {most}");
+            assert!((3..=6).contains(&steps), "{between}: {steps}");
+            assert!(passed_over <= 6, "{between}: {passed_over}");
+        }
+    }
+
+    #[test]
+    fn where_the_refreshes_lie_differently_against_each_picture_the_lead_is_the_smoothed_way() {
+        // A 24 fps video on a 60 Hz display, a 60 fps one on a 24 Hz one, and one on a 30 Hz
+        // one (which shows every second picture, each as long after its sound as the last).
+        for (period, between) in [(1.0 / 60.0, 1.0 / 24.0), (1.0 / 24.0, 1.0 / 60.0), (1.0 / 30.0, 1.0 / 60.0)] {
+            let mut lead = Lead::default();
+            let (shown, _) = played(
+                period,
+                between,
+                0.003,
+                60.0,
+                |_| 0.0,
+                |way, after, crowded| lead.reached(way, Some(after), period, crowded),
+            );
+            assert_eq!(lead.lands(), None, "{period}");
+            let late: Vec<f64> = shown.iter().filter(|(at, _)| *at >= 10.0).map(|(_, after)| *after).collect();
+            // (As it was: with more pictures than refreshes, the ones shown have waited, and
+            // a longer wait counts for less than a shorter one in the smoothed way.)
+            let mean = late.iter().sum::<f64>() / late.len() as f64;
+            assert!(mean.abs() < period * 0.6, "{period}: {mean}");
+            let (least, most, _) = spread(&shown, 10.0, period);
+            assert!(most - least < period * 1.05, "{period}: {least} {most}");
+        }
+    }
+
+    #[test]
+    fn a_picture_held_on_its_way_hardly_moves_the_smoothed_way() {
+        // A video's start: its first picture waited 458 ms for the screens' thread, the rest
+        // reached the display 16 ms after they were put out.
+        let mut way = Smoothed::default();
+        assert_eq!(way.add(0.458), 0.458);
+        let mut smoothed = 0.0;
+        for _ in 0..SMOOTHED_FIRST {
+            smoothed = way.add(0.016);
+        }
+        assert_eq!(smoothed, 0.016, "the start's picture is left out at once");
+        // Later, another held one counts as 10 ms over at most; one sooner counts whole.
+        let after = way.add(0.300);
+        assert!((after - (0.016 + 0.010 / 32.0)).abs() < 1e-12, "{after}");
+        let sooner = way.add(0.008);
+        assert!(sooner < after && (sooner - (after + (0.008 - after) / 32.0)).abs() < 1e-12, "{sooner}");
+        assert_eq!(way.value(), Some(sooner));
+    }
+
+    #[test]
+    fn a_lead_with_no_time_of_the_sound_is_the_smoothed_way_after_the_first_pictures() {
+        let (mut lead, period) = (Lead::default(), 1.0 / 60.0);
+        for n in 0..40 {
+            let led = if n < FIRST { Lead::first(period) } else { 0.012 };
+            assert_eq!(lead.reached(0.012, None, period, false), Led { lead: led, pass_over: false }, "{n}");
+        }
+        // Pictures passed over for want of room end the first lead at once.
+        let mut lead = Lead::default();
+        assert_eq!(lead.reached(0.012, None, period, true).lead, 0.012);
     }
 }

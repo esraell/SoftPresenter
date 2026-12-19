@@ -53,8 +53,8 @@ static VIDEO_SHOWN_AFTER: AtomicU64 = AtomicU64::new(u64::MAX);
 static LIVE_SHOWN_AFTER: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// For the screens, where they know when each picture reached the display (a display's
-/// planes): how long after their time a video's pictures (or, with `live`, a live source's)
-/// reached it lately.
+/// planes): how long after their time a live source's pictures reached it lately (`live`),
+/// or how long before its sound a video's picture is put out to be shown with it.
 pub fn set_shown_after(live: bool, after: Duration) {
     let micros = u64::try_from(after.as_micros()).unwrap_or(u64::MAX - 1).min(u64::MAX - 1);
     if live { &LIVE_SHOWN_AFTER } else { &VIDEO_SHOWN_AFTER }.store(micros, Ordering::Relaxed);
@@ -65,6 +65,27 @@ pub fn set_shown_after(live: bool, after: Duration) {
 pub fn shown_after(live: bool) -> Option<Duration> {
     let micros = if live { &LIVE_SHOWN_AFTER } else { &VIDEO_SHOWN_AFTER }.load(Ordering::Relaxed);
     (micros != u64::MAX).then(|| Duration::from_micros(micros))
+}
+
+/// The videos (by their feeds) whose pictures the screens paint, the last few: see
+/// [`shown_painted`].
+static PAINTED: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+/// For the screens: a picture of the video `feed` was painted into a screen's picture, not
+/// shown by a display by itself (see [`crate::PictureSink::shown`]). Its sound does not wait
+/// for a display to say that it shows the video.
+pub fn shown_painted(feed: u64) {
+    let Ok(mut painted) = PAINTED.lock() else { return };
+    if !painted.contains(&feed) {
+        if painted.len() >= 8 {
+            painted.remove(0);
+        }
+        painted.push(feed);
+    }
+}
+
+pub(crate) fn is_shown_painted(feed: u64) -> bool {
+    PAINTED.lock().is_ok_and(|painted| painted.contains(&feed))
 }
 
 /// What each video playing (by its feed) last said of its pictures' way out, for the screens,
@@ -104,15 +125,18 @@ pub fn put_out_late(feed: u64) -> f64 {
     PUT_OUT.lock().ok().and_then(|kept| kept.iter().find(|(of, ..)| *of == feed).map(|kept| kept.1)).unwrap_or(0.0)
 }
 
-/// A video's player says, for the sync trace, how long after a picture's due instant (the one
-/// the screens are given with it) the sound of that place in the video is heard.
+/// A video's player says, with each picture, how long after the picture's due instant (the one
+/// the screens are given with it: when the clock reaches its time and its wait) the sound of
+/// that place in the video is heard.
 pub(crate) fn note_heard_after_due(feed: u64, seconds: f64) {
     put_out_of(feed, |kept| kept.2 = Some(seconds));
 }
 
-/// For the sync trace, where the screens know when each picture reached the display: how long
-/// after a picture's due instant its sound is heard, for the video `feed`, if its player said.
-/// A picture that reached the display that long after it was due is with its sound.
+/// For the screens, which know when each picture reached the display: how long after a
+/// picture's due instant its sound is heard, for the video `feed`, if its player said. A
+/// picture that reached the display that long after it was due is with its sound; by how far
+/// the others are from theirs, the screens say how long before its sound a picture is put out
+/// ([`set_shown_after`]).
 pub fn heard_after_due(feed: u64) -> Option<f64> {
     PUT_OUT.lock().ok()?.iter().find(|(of, ..)| *of == feed).and_then(|kept| kept.2)
 }

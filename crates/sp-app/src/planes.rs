@@ -194,6 +194,14 @@ impl sp_video::PictureSink for ToDisplays {
         });
         taken
     }
+
+    fn shown(&self, feed: u64) -> Option<Option<sp_video::Refreshes>> {
+        let shown = TAPS.lock().unwrap_or_else(PoisonError::into_inner).iter().find_map(|tap| tap.shown(feed))?;
+        Some(shown.map(|(last, period)| {
+            let lead = std::time::Duration::from_secs_f64(sp_kms::plan::Lead::first(period.as_secs_f64()));
+            sp_video::Refreshes { last, period, lead }
+        }))
+    }
 }
 
 /// The computer's own H.264 decoder (a Raspberry Pi 4's), for the videos whose pictures a
@@ -326,8 +334,8 @@ fn pair_standing(fill: Uuid) -> String {
 }
 
 /// A screen that fills a display: its place in the list of displays, the format its settings
-/// choose for it, whose key it shows (an audience screen's `Look::key_of`), and whether its
-/// see-through pictures' colours are sent straight.
+/// choose for it, whose key it shows (an audience screen's `Look::key_of`), whether its
+/// see-through pictures' colours are sent straight, and whether it is an audience screen.
 pub(crate) struct Wanted<'a> {
     pub(crate) id: Uuid,
     pub(crate) name: &'a str,
@@ -335,6 +343,44 @@ pub(crate) struct Wanted<'a> {
     pub(crate) format: sp_kms::plan::Format,
     pub(crate) key_of: Option<Uuid>,
     pub(crate) straight: bool,
+    pub(crate) audience: bool,
+}
+
+/// Which of the screens that fill displays the sound goes out with (its place among them), each
+/// given as whether it is a key and whether it is an audience screen: the first that is no key,
+/// an audience screen before a stage screen. A key's display never carries the sound: with a
+/// fill on one HDMI output and its key on the other, it goes with the fill.
+fn sound_with(screens: &[(bool, bool)]) -> Option<usize> {
+    let first = |audience: bool| screens.iter().position(|&(key, is_audience)| !key && is_audience == audience);
+    first(true).or_else(|| first(false))
+}
+
+/// Where the sound goes, in words for the log and `sp status`, with the name of the `screen` it
+/// goes with when it goes out of that screen's display.
+pub(crate) fn sound_words(way: &sp_video::sound::SoundWay, screen: Option<&str>) -> String {
+    let goes = sound_goes(way, screen);
+    match (&way.open, &way.device) {
+        (Some((device, rate, channels)), _) => format!("{goes}; open on {device} at {rate} Hz, {channels} channels"),
+        (None, Some(device)) => format!("{goes}; {device} when something plays"),
+        (None, None) => goes,
+    }
+}
+
+/// Where the sound goes, without what is open: for the log as it changes (an output open then
+/// is still on the card it moves from).
+pub(crate) fn sound_goes(way: &sp_video::sound::SoundWay, screen: Option<&str>) -> String {
+    match (&way.display, &way.card, &way.named_by) {
+        (_, _, Some(named)) => format!("ALSA's default, which {named} names"),
+        (Some(display), Some(card), None) => {
+            let with = screen.map(|name| format!(" with {name}")).unwrap_or_default();
+            format!("out of {display}{with}, through its own sound card ({card})")
+        }
+        (Some(display), None, None) => format!("ALSA's default ({display} has no sound card known here)"),
+        (None, _, None) if way.device.is_none() => {
+            "nowhere: only keys are on displays, and a key's display never carries the sound".to_owned()
+        }
+        (None, _, None) => "ALSA's default (no screen fills a display)".to_owned(),
+    }
 }
 
 /// The fills and their keys among screens that fill displays (each: its id, whose key it
@@ -387,6 +433,13 @@ pub(crate) struct Planes {
     trouble: applog::Lasting,
     /// The screens set to a window of their own, as last said: none is opened here.
     windowed: String,
+    /// The display the sound was last said to follow (none: ALSA's default), whether only keys
+    /// were on displays then (no card at all), and the screen it goes with; `None` before the
+    /// first look.
+    sound: Option<(Option<String>, bool, Option<Uuid>)>,
+    /// The keys among the screens on displays, as last looked: their displays never carry the
+    /// sound.
+    keys: Vec<Uuid>,
 }
 
 impl Planes {
@@ -414,6 +467,8 @@ impl Planes {
             listed: Vec::new(),
             trouble: applog::Lasting::default(),
             windowed: String::new(),
+            sound: None,
+            keys: Vec::new(),
         })
     }
 
@@ -572,6 +627,31 @@ impl Planes {
         None
     }
 
+    /// Whether a screen's display carries the sound, for `sp screens`: for the screen the sound
+    /// goes with, the ALSA device it opens and how it stands; for a key, that it never does.
+    /// `None` for any other screen.
+    pub(crate) fn sound_of(&self, id: Uuid) -> Option<(String, String)> {
+        if self.keys.contains(&id) {
+            return Some(("none".to_owned(), "no sound: a key's display never carries it".to_owned()));
+        }
+        let (_, _, with) = self.sound.as_ref()?;
+        if *with != Some(id) {
+            return None;
+        }
+        let way = sp_video::sound::sound_way();
+        let words = match (&way.card, &way.named_by) {
+            (_, Some(named)) => format!("its sound goes to ALSA's default, which {named} names"),
+            (Some(card), None) => format!("the sound goes out with it, through its display's own sound card ({card})"),
+            (None, None) => "its sound goes to ALSA's default: its display has no sound card known here".to_owned(),
+        };
+        Some((way.device.unwrap_or_else(|| "none".to_owned()), words))
+    }
+
+    /// The screen the sound goes with, as last looked.
+    pub(crate) fn sound_screen(&self) -> Option<Uuid> {
+        self.sound.as_ref().and_then(|(_, _, with)| *with)
+    }
+
     /// Brings the displays in line with the screens that fill one (`wanted`): a screen whose
     /// display has gone or changed, or that fills none any more, is let go; one with none yet
     /// is given its display. Each display is driven at the format its screen chooses, a key's
@@ -618,6 +698,22 @@ impl Planes {
             .filter(|(at, _)| !pairs.iter().any(|(_, key)| key == at))
             .map(|(at, screen)| (*screen, pairs.iter().find(|(fill, _)| *fill == at).map(|&(_, key)| there[key])))
             .collect();
+        // The sound goes out of the display of a fill (never its key's), or of the one screen.
+        let roles: Vec<(bool, bool)> = there.iter().map(|screen| (screen.key_of.is_some(), screen.audience)).collect();
+        let with = sound_with(&roles).map(|at| there[at]);
+        // With only keys on displays, none: ALSA's default may be a key's card.
+        let only_keys = with.is_none() && roles.iter().any(|&(key, _)| key);
+        let sound =
+            (with.and_then(display_of).map(|display| display.name.clone()), only_keys, with.map(|screen| screen.id));
+        if self.sound.as_ref() != Some(&sound) {
+            if self.sound.as_ref().map(|(display, only_keys, _)| (display, *only_keys)) != Some((&sound.0, sound.1))
+                && let Some(way) = sp_video::sound::follow_display(sound.0.as_deref(), sound.1)
+            {
+                applog::event("audio", &format!("The sound goes {}", sound_goes(&way, with.map(|screen| screen.name))));
+            }
+            self.sound = Some(sound);
+        }
+        self.keys = there.iter().filter(|screen| screen.key_of.is_some()).map(|screen| screen.id).collect();
         let mut let_go = false;
         self.shown.retain(|on| {
             let keep = should.iter().any(|(screen, key)| {
@@ -824,5 +920,67 @@ mod tests {
         // Both on one display is no pair of outputs; a fill has one key beside it, the first.
         assert_eq!(pairs(&[(stream, None, 0), (key, Some(stream), 0)]), []);
         assert_eq!(pairs(&[(stream, None, 0), (key, Some(stream), 1), (other, Some(stream), 2)]), [(0, 1)]);
+    }
+
+    /// The sound goes with the fill, never its key, in whichever order they are listed; with
+    /// the one screen there is; with an audience screen before a stage screen.
+    #[test]
+    fn the_sound_goes_with_a_fill_never_its_key() {
+        // (Each screen: whether it is a key, whether it is an audience screen.)
+        let (fill, key, stage) = ((false, true), (true, true), (false, false));
+        assert_eq!(sound_with(&[fill, key]), Some(0));
+        assert_eq!(sound_with(&[key, fill]), Some(1));
+        assert_eq!(sound_with(&[fill]), Some(0), "any single screen");
+        assert_eq!(sound_with(&[stage]), Some(0), "a stage screen alone too");
+        assert_eq!(sound_with(&[key]), None, "a key alone: none");
+        assert_eq!(sound_with(&[stage, fill]), Some(1), "an audience screen first");
+        assert_eq!(sound_with(&[stage, key, fill]), Some(2));
+        assert_eq!(sound_with(&[fill, fill]), Some(0), "two audience screens: the first");
+        assert_eq!(sound_with(&[]), None);
+    }
+
+    #[test]
+    fn where_the_sound_goes_is_said_with_why_and_what_is_open() {
+        let way = |display: Option<&str>, card: Option<&str>, named: Option<&str>, open: bool| {
+            let device = card.map_or("default".to_owned(), |card| format!("sysdefault:CARD={card}"));
+            sp_video::sound::SoundWay {
+                display: display.map(str::to_owned),
+                card: card.map(str::to_owned),
+                named_by: named.map(str::to_owned),
+                open: open.then(|| (device.clone(), 48_000, 2)),
+                device: Some(device),
+            }
+        };
+        assert_eq!(
+            sound_words(&way(Some("HDMI-A-1"), Some("vc4hdmi0"), None, true), Some("Stream")),
+            "out of HDMI-A-1 with Stream, through its own sound card (vc4hdmi0); open on sysdefault:CARD=vc4hdmi0 at \
+             48000 Hz, 2 channels"
+        );
+        assert_eq!(
+            sound_words(&way(Some("HDMI-A-2"), Some("vc4hdmi1"), None, false), None),
+            "out of HDMI-A-2, through its own sound card (vc4hdmi1); sysdefault:CARD=vc4hdmi1 when something plays"
+        );
+        assert_eq!(
+            sound_words(&way(Some("HDMI-A-2"), None, Some("ALSA_CARD=vc4hdmi0"), false), Some("Stream")),
+            "ALSA's default, which ALSA_CARD=vc4hdmi0 names; default when something plays"
+        );
+        assert_eq!(
+            sound_words(&way(Some("DSI-1"), None, None, false), Some("Stream")),
+            "ALSA's default (DSI-1 has no sound card known here); default when something plays"
+        );
+        assert_eq!(
+            sound_words(&way(None, None, None, false), Some("Stream")),
+            "ALSA's default (no screen fills a display); default when something plays"
+        );
+        // As it changes, the log says where it goes, not the card an output is still open on.
+        assert_eq!(
+            sound_goes(&way(Some("HDMI-A-2"), Some("vc4hdmi1"), None, true), Some("Stream")),
+            "out of HDMI-A-2 with Stream, through its own sound card (vc4hdmi1)"
+        );
+        let only_keys = sp_video::sound::SoundWay { device: None, ..way(None, None, None, false) };
+        assert_eq!(
+            sound_words(&only_keys, None),
+            "nowhere: only keys are on displays, and a key's display never carries the sound"
+        );
     }
 }

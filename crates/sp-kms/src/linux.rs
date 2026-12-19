@@ -37,6 +37,11 @@ const HEAR_EVERY: u8 = 50;
 /// the video on its plane (it is the first one shown if the display turns to the video).
 const KEPT_UNSHOWN: Duration = Duration::from_millis(500);
 
+/// For how long after a display's last refresh its next ones are said from it
+/// ([`VideoTap::shown`]): the display's clock and this program's part by some tens of
+/// millionths, a millisecond or two in this time.
+const REFRESH_KNOWN: Duration = Duration::from_secs(60);
+
 /// How many figures of when a video's pictures reached the display are kept until asked for.
 const REACHED_KEPT: usize = 256;
 
@@ -732,6 +737,9 @@ pub struct Reached {
     pub live: bool,
     /// The video it is a picture of, where its player named it ([`Video::feed`]).
     pub feed: Option<u64>,
+    /// Pictures that came before it were passed over because more waited than there is room
+    /// for: the video has more pictures than the display has refreshes.
+    pub crowded: bool,
 }
 
 /// A screen's commits: what its display shows, what is on its way there, and what waits to
@@ -771,6 +779,11 @@ struct Flips {
     /// The commits that reached the display, counted, and when the last of them did.
     flips: u64,
     flipped_at: Option<Instant>,
+    /// When the last picture of the video whose pictures wait here was put out by its player,
+    /// which of the video's it was (the first is 1), and how long after the one before it
+    /// came (`plan::look_waits`). Not of the second: the first goes out before the video's
+    /// sound starts, any time before the second.
+    came: Option<(Instant, u32, Option<Duration>)>,
     /// The look the screens' thread asked for that no commit has taken yet, with the video's
     /// picture it had in hand.
     wanted: Option<(Look, Option<Pic>)>,
@@ -791,6 +804,10 @@ struct Flips {
     /// The pictures a video's player has put out that no commit has taken yet
     /// ([`VideoTap::picture`]).
     waiting: plan::Waiting<Pic>,
+    /// The video whose next picture from its player is passed over ([`Screen::pass_over`]).
+    pass_over: Option<u64>,
+    /// Pictures were passed over for want of room since a picture last reached the display.
+    crowded: bool,
     /// The framebuffers made on the card's video buffers, each for the size of the picture
     /// the buffer last held here: (the buffer's number, the size, the framebuffer).
     video_fbs: Vec<(usize, (u32, u32), bool, framebuffer::Handle)>,
@@ -916,7 +933,9 @@ impl Flips {
                     if self.reached.len() >= REACHED_KEPT {
                         self.reached.pop_front();
                     }
-                    self.reached.push_back(Reached { due, at, live: picture.live, feed: picture.feed });
+                    let (live, feed) = (picture.live, picture.feed);
+                    let crowded = std::mem::take(&mut self.crowded);
+                    self.reached.push_back(Reached { due, at, live, feed, crowded });
                 }
             }
         }
@@ -992,6 +1011,11 @@ impl Flips {
                 None => return,
             },
         };
+        // (A look over a video that plays goes with the video's next picture.)
+        if asked && self.look_waits(&look).is_some() {
+            self.wanted = Some((look, in_hand));
+            return;
+        }
         let picture = match look.bottom.0 {
             Below::Video { feed, size, .. } => self.next_picture(feed, size, in_hand),
             Below::Whole(_) => None,
@@ -1018,6 +1042,18 @@ impl Flips {
         if matches!(self.shown, Some(Look { bottom: (Below::Whole(_), _), .. })) {
             self.waiting.keep_newest();
         }
+    }
+
+    /// How long more a look asked for waits for the next picture of the video it is shown
+    /// over (`plan::look_waits`): a video whose player puts its own pictures on the plane,
+    /// with one of them there and none waiting. `None` when it is committed now.
+    fn look_waits(&self, look: &Look) -> Option<Duration> {
+        let Below::Video { feed, size, .. } = look.bottom.0 else { return None };
+        let on_plane = self.on_plane.as_ref().is_some_and(|on| on.feed == feed && on.size == size);
+        if !self.waiting.is_of(feed) || !on_plane || !self.waiting.is_empty() {
+            return None;
+        }
+        plan::look_waits(self.flipped_at?.elapsed(), self.period, self.came.and_then(|(.., apart)| apart))
     }
 
     /// The picture a commit of the video `feed` puts on the plane; `None` to leave the one
@@ -1884,6 +1920,7 @@ impl Screen {
                 in_flight: None,
                 flips: 0,
                 flipped_at: None,
+                came: None,
                 wanted: None,
                 posted: 0,
                 taken: 0,
@@ -1893,6 +1930,8 @@ impl Screen {
                 kept: plan::Between::default(),
                 fresh: false,
                 waiting: plan::Waiting::default(),
+                pass_over: None,
+                crowded: false,
                 video_fbs: Vec::new(),
                 video_error: None,
                 reached: VecDeque::new(),
@@ -1970,6 +2009,18 @@ impl Screen {
         self.stage.lock().reached.drain(..).collect()
     }
 
+    /// How long one refresh of the display lasts.
+    pub fn period(&self) -> Duration {
+        self.period
+    }
+
+    /// The display shows the video `feed` a refresh after its sound (`plan::Lead`): the next
+    /// picture its player puts out is passed over, and the one after it is shown by the
+    /// refresh that would have shown this one.
+    pub fn pass_over(&self, feed: u64) {
+        self.stage.lock().pass_over = Some(feed);
+    }
+
     /// How many of videos' pictures have reached the display on the lower plane so far (each
     /// counted once, when the display said that it showed it), and how many that came for it
     /// did not (passed over for newer ones while the display was behind, or refused).
@@ -2032,7 +2083,11 @@ impl Screen {
                 state.taken = mine;
                 return Err(io::Error::from_raw_os_error(16));
             }
-            state = self.stage.changed.wait_timeout(state, left.min(wait)).unwrap_or_else(PoisonError::into_inner).0;
+            // (A look that waits for a video's picture is committed without it by this thread,
+            // when none came.)
+            let held = state.wanted.as_ref().and_then(|(look, _)| state.look_waits(look));
+            let wait = left.min(wait).min(held.unwrap_or(wait));
+            state = self.stage.changed.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0;
         }
         self.stage.changed.notify_all();
         state.refused.take().map_or(Ok(()), Err)
@@ -2325,17 +2380,48 @@ impl VideoTap {
         let Ok(fb) = state.video_fb(&card.0.node, buffer, size) else { return Some(false) };
         let hold = Hold::new(shown, buffer.index);
         let picture = Pic { fb, size, hold, feed: Some(feed), due: Some(due), live: false };
-        let Flips { waiting, wanted, shown, .. } = &mut *state;
+        let now = Instant::now();
+        let before = state.came.filter(|_| state.waiting.is_of(Some(feed)));
+        let nth = before.map_or(1, |(_, nth, _)| nth.saturating_add(1));
+        let apart = before.filter(|_| nth > 2).map(|(at, ..)| now.saturating_duration_since(at));
+        state.came = Some((now, nth, apart));
+        let Flips { waiting, wanted, shown, pass_over, crowded, .. } = &mut *state;
         let look = wanted.as_ref().map(|(look, _)| look).or(shown.as_ref());
         // (A picture of another size than the look places is left to the screens' thread,
         // which places it anew.)
         let follows = |feed: u64| matches!(look, Some(Look { bottom: (Below::Video { feed: Some(follows), size: placed, .. }, _), .. }) if *follows == feed && *placed == size);
         let followed = follows(feed);
-        let passed_over = waiting.put(picture, feed, follows, WAITING);
+        // (One asked to be passed over, of the video shown: another video's picture ends the
+        // asking.)
+        let passed_over = match pass_over.take() {
+            Some(asked) if asked == feed && followed => 1,
+            _ => {
+                let passed_over = waiting.put(picture, feed, follows, WAITING);
+                *crowded |= passed_over > 0;
+                passed_over
+            }
+        };
         state.video_missed += passed_over as u64;
         state.give_up_if_late(&card);
         state.pump(&card);
         Some(followed)
+    }
+}
+
+impl VideoTap {
+    /// Whether the screen's display has a picture of the video `feed` on its plane (one that
+    /// reached it); and with that, when the display's last refresh was and how long one
+    /// lasts, unless that refresh is too long ago to say the next ones from. For the video's
+    /// sound, which starts with a refresh.
+    pub fn shown(&self, feed: u64) -> Option<Option<(Instant, Duration)>> {
+        let stage = self.stage.upgrade()?;
+        let state = stage.lock();
+        let on_plane = state.on_plane.as_ref().is_some_and(|picture| picture.feed == Some(feed));
+        if !on_plane || (state.fresh && state.in_flight.is_some()) {
+            return None;
+        }
+        let refresh = state.flipped_at.filter(|at| at.elapsed() <= REFRESH_KNOWN);
+        Some(refresh.map(|at| (at, state.period)))
     }
 }
 

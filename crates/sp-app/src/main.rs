@@ -13576,6 +13576,7 @@ impl App {
                         straight: screen.kind == screens::Kind::Audience
                             && screen.look.key_of.is_none()
                             && screen.look.see_through == Some(screens::Alpha::Straight),
+                        audience: screen.kind == screens::Kind::Audience,
                     }),
                     _ => None,
                 })

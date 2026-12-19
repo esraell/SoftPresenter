@@ -101,16 +101,19 @@ fn plane_alpha(visible: f32) -> u16 {
     (visible.clamp(0.0, 1.0) * f32::from(sp_kms::plan::SOLID)).round() as u16
 }
 
-/// How long after they were due a video's pictures reached the display (a live source's after
-/// its sender stamped them), smoothed for the sound to be timed by (`sp_video::set_shown_after`),
+/// How long after they were put out a video's pictures reached the display (a live source's
+/// after its sender stamped them): for the sound to be timed by (`sp_video::set_shown_after`),
 /// and over each second for the sync trace.
 #[derive(Default)]
 struct Reached {
-    /// Smoothed, in seconds.
-    smoothed: Option<f64>,
-    /// The first [`REACHED_FIRST`] pictures' figures, whose lower median is the smoothed one
-    /// until there are so many.
-    first: Vec<f64>,
+    /// A live source's, smoothed: its sound waits that long.
+    smoothed: sp_kms::plan::Smoothed,
+    /// A video's: how long before its sound each picture is put out; and which video's
+    /// (each starts anew).
+    lead: sp_kms::plan::Lead,
+    lead_of: Option<u64>,
+    /// What the sound is timed by now, in seconds.
+    told: f64,
     /// The second's: how many, their sum, the least and the most, in seconds; and when it began.
     count: u32,
     sum: f64,
@@ -119,29 +122,30 @@ struct Reached {
     since: Option<Instant>,
 }
 
-/// How many pictures' figures the smoothed one starts from ([`Reached::add`]), and how much
-/// later than it one picture counts at most, in seconds.
-const REACHED_FIRST: usize = 8;
-const REACHED_MOST_OVER: f64 = 0.010;
-
 impl Reached {
     /// A picture reached the display `after` (seconds, less than 0 for one shown before it was
-    /// due) its time; the smoothed figure after it.
-    fn add(&mut self, after: f64) -> f64 {
-        let smoothed = if self.first.len() < REACHED_FIRST {
-            self.first.push(after);
-            let mut sorted = self.first.clone();
-            sorted.sort_by(f64::total_cmp);
-            sorted[(sorted.len() - 1) / 2]
+    /// due) it was put out, and a video's `after_sound` after its sound was heard, where its
+    /// player said when that is; on a display whose refresh lasts `period`, which passed
+    /// pictures before it over for want of room if `crowded`. What the sound is timed by after
+    /// it, and whether the display passes the video's next picture over.
+    fn add(
+        &mut self,
+        after: f64,
+        live: bool,
+        feed: Option<u64>,
+        after_sound: Option<f64>,
+        period: Duration,
+        crowded: bool,
+    ) -> sp_kms::plan::Led {
+        let led = if live {
+            sp_kms::plan::Led { lead: self.smoothed.add(after).max(0.0), pass_over: false }
         } else {
-            // About half a second of pictures at 60 a second. A picture that came much later
-            // than the rest was held on its way (the first of a video waits for the screens'
-            // thread to paint its start, some hundreds of ms on a Raspberry Pi 4); counted
-            // whole, it would put every picture of the next seconds out early for the sound.
-            let smoothed = self.smoothed.unwrap_or(after);
-            smoothed + (after.min(smoothed + REACHED_MOST_OVER) - smoothed) / 32.0
+            if self.lead_of != feed {
+                (self.lead, self.lead_of) = (sp_kms::plan::Lead::default(), feed);
+            }
+            self.lead.reached(after, after_sound, period.as_secs_f64(), crowded)
         };
-        self.smoothed = Some(smoothed);
+        self.told = led.lead;
         if self.count == 0 {
             (self.least, self.most) = (after, after);
         }
@@ -149,7 +153,7 @@ impl Reached {
         self.sum += after;
         self.least = self.least.min(after);
         self.most = self.most.max(after);
-        smoothed
+        led
     }
 
     /// The trace's line for the second, once a second; it starts the next.
@@ -159,15 +163,21 @@ impl Reached {
             return None;
         }
         let ms = |seconds: f64| seconds * 1000.0;
+        let timed = match self.lead.lands().filter(|_| !live) {
+            Some(lands) => format!(
+                "put out {:.1} ms before their sound, for the refresh {:.1} ms after it",
+                ms(self.told),
+                ms(lands)
+            ),
+            None => format!("smoothed {:.1}", ms(self.told)),
+        };
         let words = format!(
-            "sync picture on \"{name}\": {} pictures reached the display {:.1} ms after {} (least {:.1}, most {:.1}; smoothed \
-             {:.1})",
+            "sync picture on \"{name}\": {} pictures reached the display {:.1} ms after {} (least {:.1}, most {:.1}; {timed})",
             self.count,
             ms(self.sum / f64::from(self.count)),
             if live { "their sender stamped them" } else { "they were put out" },
             ms(self.least),
             ms(self.most),
-            ms(self.smoothed.unwrap_or(0.0)),
         );
         (self.count, self.sum, self.since) = (0, 0.0, Some(now));
         Some(words)
@@ -187,9 +197,26 @@ struct WithSound {
     least: f64,
     most: f64,
     since: Option<Instant>,
+    /// The video whose first pictures each get a line of their own, and how many have.
+    first_of: (u64, u32),
 }
 
+/// How many of a video's first pictures the sync trace says one by one (its first second).
+const FIRST_SAID: u32 = 30;
+
 impl WithSound {
+    /// Which of the video `feed`'s first [`FIRST_SAID`] pictures to reach the display this one
+    /// is, counted from 1; `None` after those.
+    fn first(&mut self, feed: u64) -> Option<u32> {
+        if self.first_of.0 != feed {
+            self.first_of = (feed, 0);
+        }
+        (self.first_of.1 < FIRST_SAID).then(|| {
+            self.first_of.1 += 1;
+            self.first_of.1
+        })
+    }
+
     /// A picture of the video `feed` reached the display `after` seconds after its sound was
     /// heard, at `now`; the line for the second before, once a second or when another video's
     /// pictures come.
@@ -1152,6 +1179,10 @@ impl Output {
             return;
         }
         let Some(frames) = self.frame.video.clone() else { return };
+        // (Painted: its sound waits for no display to show it by itself.)
+        if let Some(feed) = frames.feed() {
+            sp_video::shown_painted(feed);
+        }
         frames.lend_again();
         let Output { painter, device, queue, video_texture, video_room, held, .. } = self;
         let copying = Instant::now();
@@ -1240,12 +1271,39 @@ impl Output {
             };
             // (Less how late its player put it out: that is the decoder's time, not the display's.)
             let late = reached.feed.map_or(0.0, sp_video::put_out_late);
-            let smoothed = planes.reached.add(after - late);
-            sp_video::set_shown_after(reached.live, Duration::from_secs_f64(smoothed.max(0.0)));
+            // How long after its sound was heard: the video's player says how long after a
+            // picture's due instant its sound is.
+            let after_sound = reached.feed.and_then(sp_video::heard_after_due).map(|heard| after - heard);
+            let period = planes.screen.period();
+            let led =
+                planes.reached.add(after - late, reached.live, reached.feed, after_sound, period, reached.crowded);
+            sp_video::set_shown_after(reached.live, Duration::from_secs_f64(led.lead));
+            if let (true, Some(feed)) = (led.pass_over, reached.feed) {
+                planes.screen.pass_over(feed);
+                if sp_video::sync_tracing() {
+                    sp_video::trace_sync(format!(
+                        "sync picture on \"{}\": video {feed} is shown a refresh after its sound: one picture is passed over",
+                        target.name
+                    ));
+                }
+            }
             if sp_video::sync_tracing()
                 && let Some(feed) = reached.feed
-                && let Some(heard) = sp_video::heard_after_due(feed)
-                && let Some(words) = planes.with_sound.add(feed, after - heard, reached.at, &target.name)
+                && let Some(after_sound) = after_sound
+                && let Some(nth) = planes.with_sound.first(feed)
+            {
+                sp_video::trace_sync(format!(
+                    "sync at the display \"{}\": picture {nth} of video {feed} reached it {:.1} ms after its sound was \
+                     heard, {:.1} ms after it was put out",
+                    target.name,
+                    after_sound * 1000.0,
+                    (after - late) * 1000.0
+                ));
+            }
+            if sp_video::sync_tracing()
+                && let Some(feed) = reached.feed
+                && let Some(after_sound) = after_sound
+                && let Some(words) = planes.with_sound.add(feed, after_sound, reached.at, &target.name)
             {
                 sp_video::trace_sync(words);
             }
@@ -2565,9 +2623,10 @@ mod tests {
         let mut reached = Reached::default();
         let start = Instant::now();
         assert_eq!(reached.said(start, "Screen 1", true), None, "the second begins");
-        assert_eq!(reached.add(0.040), 0.040);
+        let period = Duration::from_millis(20);
+        assert_eq!(reached.add(0.040, true, None, None, period, false).lead, 0.040);
         // The first pictures: the lower median of those so far.
-        assert_eq!(reached.add(0.072), 0.040);
+        assert_eq!(reached.add(0.072, true, None, None, period, false).lead, 0.040);
         assert_eq!(reached.said(start + Duration::from_millis(500), "Screen 1", true), None);
         let words = reached.said(start + Duration::from_secs(1), "Screen 1", true).expect("a second gone");
         assert!(words.contains("2 pictures reached the display 56.0 ms after their sender stamped them"), "{words}");
@@ -2576,21 +2635,20 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_held_on_its_way_hardly_moves_when_pictures_reach_the_display() {
-        // A video's start: its first picture waited 458 ms for the screens' thread, the rest
-        // reached the display 16 ms after they were put out.
+    fn a_videos_pictures_are_put_out_before_their_sound_for_the_refresh_that_shows_them() {
+        // 23.976 pictures a second at 1080p23.976, each shown 12 ms after its sound.
+        let period = Duration::from_secs_f64(1001.0 / 24000.0);
         let mut reached = Reached::default();
-        assert_eq!(reached.add(0.458), 0.458);
-        let mut smoothed = 0.0;
-        for _ in 0..REACHED_FIRST {
-            smoothed = reached.add(0.016);
+        let start = Instant::now();
+        let mut led = sp_kms::plan::Led { lead: 0.0, pass_over: false };
+        for _ in 0..48 {
+            led = reached.add(0.020, false, Some(7), Some(0.012), period, false);
         }
-        assert_eq!(smoothed, 0.016, "the start's picture is left out at once");
-        // Later, another held one counts as 10 ms over at most; one sooner counts whole.
-        let after = reached.add(0.300);
-        assert!((after - (0.016 + 0.010 / 32.0)).abs() < 1e-12, "{after}");
-        let sooner = reached.add(0.008);
-        assert!(sooner < after && (sooner - (after + (0.008 - after) / 32.0)).abs() < 1e-12, "{sooner}");
+        // Five eighths of a refresh before the refresh, which is 12 ms after the sound.
+        assert!((led.lead - (0.625 * period.as_secs_f64() - 0.012)).abs() < 1e-9 && !led.pass_over, "{led:?}");
+        assert_eq!(reached.said(start, "Screen 1", false), None, "the second begins");
+        let words = reached.said(start + Duration::from_secs(1), "Screen 1", false).expect("a second gone");
+        assert!(words.contains("put out 14.1 ms before their sound, for the refresh 12.0 ms after it"), "{words}");
     }
 
     #[test]

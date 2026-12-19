@@ -7655,6 +7655,11 @@ impl Output {
                         sp_video::GpuNext::Unavailable => None,
                     }
                 });
+            // (A video that is painted: its sound waits for no display to show it by itself.)
+            #[cfg(target_os = "linux")]
+            if !stays && let Some(feed) = frames.feed() {
+                sp_video::shown_painted(feed);
+            }
             let mut by_copy = || {
                 frames.next_with(|lending| {
                     let began = Instant::now();

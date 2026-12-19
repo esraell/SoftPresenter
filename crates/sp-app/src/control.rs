@@ -2720,6 +2720,25 @@ impl crate::App {
         // Whether the system is asked to keep the display awake (while a screen is on), and how.
         let (kept_awake, kept_how) = self.keep_awake.status();
         lines.push(format!("Display kept awake: {} ({kept_how})", if kept_awake { "yes" } else { "no" }));
+        // On a box with no window system: where the sound goes (out of a fill's display, or
+        // ALSA's default, and why), and what is open.
+        #[cfg(target_os = "linux")]
+        let sound_out = self.planes.as_ref().map(|planes| {
+            let way = sp_video::sound::sound_way();
+            let screen = planes
+                .sound_screen()
+                .and_then(|id| state?.screens.iter().find(|screen| screen.id == id))
+                .map(|screen| screen.name.clone());
+            lines.push(format!("Sound: {}", crate::planes::sound_words(&way, screen.as_deref())));
+            serde_json::json!({
+                "display": way.display,
+                "screen": screen,
+                "card": way.card,
+                "named_by": way.named_by,
+                "device": way.device,
+                "open": way.open.map(|(device, rate, channels)| serde_json::json!({"device": device, "rate": rate, "channels": channels})),
+            })
+        });
         if let Some(selected) = &selected {
             lines.push(format!("Song shown in the window: {selected}"));
         }
@@ -2825,6 +2844,10 @@ impl crate::App {
         let mut data = data;
         if let Some(seconds) = media_seconds_left {
             data["media_seconds_left"] = seconds.into();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(sound_out) = sound_out {
+            data["sound_out"] = sound_out;
         }
         if let Some(words) = stage_message {
             data["stage_message"] = words.into();
@@ -3420,6 +3443,12 @@ impl crate::App {
         let on_planes = |id: sp_model::Uuid| self.planes.as_ref().and_then(|planes| planes.road(id));
         #[cfg(not(target_os = "linux"))]
         let on_planes = |_: sp_model::Uuid| None::<String>;
+        // On such a box: whether the screen's display carries the sound (the ALSA device it
+        // opens, or "none" for a key), and in words.
+        #[cfg(target_os = "linux")]
+        let sound_of = |id: sp_model::Uuid| self.planes.as_ref().and_then(|planes| planes.sound_of(id));
+        #[cfg(not(target_os = "linux"))]
+        let sound_of = |_: sp_model::Uuid| None::<(String, String)>;
         let lines: Vec<String> = state
             .screens
             .iter()
@@ -3434,6 +3463,9 @@ impl crate::App {
                 }
                 if let Some(road) = on_planes(screen.id) {
                     line.push_str(&format!("; {road}"));
+                }
+                if let Some((_, sound)) = sound_of(screen.id) {
+                    line.push_str(&format!("; {sound}"));
                 }
                 if let Some(background) = crate::screens::background_words(&state.screens, at) {
                     line.push_str(&format!("; {background}"));
@@ -3480,6 +3512,9 @@ impl crate::App {
                     // On a box with no window system: the mode its display is driven at, and
                     // how a key leaves beside its fill (or why not in the same commit).
                     "planes": on_planes(screen.id),
+                    // On such a box: the ALSA device the sound opens, for the screen it goes out
+                    // with ("none" for a key, whose display never carries it).
+                    "sound_out": sound_of(screen.id).map(|(device, _)| device),
                     "format_from": format.as_ref().map(|(_, from)| *from),
                     "format_words": format.map(|(words, _)| words),
                     "background": if see_through.is_some() { "see-through" } else { "solid" },
