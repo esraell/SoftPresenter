@@ -18735,10 +18735,6 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 
 #[cfg(test)]
 mod tests {
-    /// A wait for the OpenGL context over a second is a `[gpu]` problem a report keeps as it is
-    /// (`reports::scrub::problem_line`), the same for waits in the same range on the same thread
-    /// (so a report counts them as one), for the threads that draw and wherever the graphics
-    /// library was built; the log's event has the time and the place.
     /// A problem of a long wait for the OpenGL context is said once a minute at most for each
     /// thread and range, however the waits alternate.
     #[test]
@@ -18775,6 +18771,10 @@ mod tests {
         assert!(said.is_news(&elsewhere, at(120)));
     }
 
+    /// A wait for the OpenGL context over a second is a `[gpu]` problem a report keeps as it is
+    /// (`reports::scrub::problem_line`), the same for waits in the same range on the same thread
+    /// (so a report counts them as one), for the threads that draw and wherever the graphics
+    /// library was built; the log's event has the time and the place.
     #[test]
     fn a_long_wait_for_the_opengl_context_is_said_in_words_a_report_keeps() {
         use super::long_context_wait_words;
