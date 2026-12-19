@@ -9,27 +9,27 @@
 //! each look and each time a value is made or changed, as a source sends nothing new until its
 //! data changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::control::Reply;
 use crate::pictures::remote::RemotePictures;
 use crate::sources::{SourceState, Sources, ValueSink};
 
-/// Batches waiting for the app's thread at most; past that only each source's newest is kept
-/// (said once in the log), as a whole document's values are all its newest batch needs.
+/// Batches waiting for the app's thread at most, by count...
 const MOST_WAITING: usize = 256;
+/// ...and by about how many bytes they hold ([`weight_of`]). Past either, each source's older
+/// batches give way to its newest (said once in the log), as a whole document's values are all
+/// its newest batch needs.
+const MOST_WAITING_BYTES: usize = 32 * 1024 * 1024;
 
 /// The values a source's mapping picked, by path.
 type Values = Vec<(String, serde_json::Value)>;
 
 /// A source's name and the values its mapping picked.
 type Batch = (String, Values);
-
-/// Each source's newest batch that found the queue full.
-type Overflow = Arc<Mutex<HashMap<String, Values>>>;
 
 /// A `source test`'s number and its reply.
 type TestReply = (u64, Reply);
@@ -59,26 +59,81 @@ impl Wake {
     }
 }
 
-/// Where the sources' values go: queued for the app's thread.
+/// The sources' batches waiting for the app's thread, in the order they came, all in one line
+/// under one lock: taken whole, so a batch is never set after a newer one from its source.
+/// Held to [`MOST_WAITING`] batches and [`MOST_WAITING_BYTES`]: past either, only each source's
+/// newest batch stays. A source's newest is never let go, as a source doesn't send the same
+/// values twice; so past the bytes, at most one batch for each source waits.
+#[derive(Default)]
+struct Waiting {
+    batches: VecDeque<(Batch, usize)>,
+    /// What the batches waiting hold, by [`weight_of`].
+    bytes: usize,
+    /// It went past a bound since it was last taken.
+    full: bool,
+}
+
+impl Waiting {
+    /// Puts a batch at the end of the line. True the first time since the line was last taken
+    /// that it went past a bound, to say so once.
+    fn push(&mut self, batch: Batch) -> bool {
+        let weight = weight_of(&batch);
+        self.bytes += weight;
+        self.batches.push_back((batch, weight));
+        if self.batches.len() <= MOST_WAITING && self.bytes <= MOST_WAITING_BYTES {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        let mut newest: Vec<(Batch, usize)> = Vec::new();
+        for waiting in self.batches.drain(..).rev() {
+            if seen.insert(waiting.0.0.clone()) {
+                newest.push(waiting);
+            }
+        }
+        newest.reverse();
+        self.bytes = newest.iter().map(|(_, weight)| weight).sum();
+        self.batches = newest.into();
+        !std::mem::replace(&mut self.full, true)
+    }
+
+    /// Every batch waiting, in the order they came.
+    fn take(&mut self) -> Vec<Batch> {
+        self.bytes = 0;
+        self.full = false;
+        self.batches.drain(..).map(|(batch, _)| batch).collect()
+    }
+}
+
+/// About how many bytes a batch holds: its source's name, and each value's path, texts and the
+/// room each part of it takes.
+fn weight_of((source, values): &Batch) -> usize {
+    use serde_json::Value;
+    fn weight(value: &Value) -> usize {
+        std::mem::size_of::<Value>()
+            + match value {
+                Value::String(text) => text.len(),
+                Value::Array(items) => items.iter().map(weight).sum(),
+                Value::Object(fields) => fields.iter().map(|(name, value)| name.len() + weight(value)).sum(),
+                _ => 0,
+            }
+    }
+    source.len() + values.iter().map(|(path, value)| path.len() + weight(value)).sum::<usize>()
+}
+
+fn lock(waiting: &Mutex<Waiting>) -> MutexGuard<'_, Waiting> {
+    waiting.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Where the sources' values go: in line for the app's thread.
 struct Sink {
-    batches: SyncSender<Batch>,
-    /// Each source's newest batch that found the queue full, taken after the queue.
-    overflow: Overflow,
+    waiting: Arc<Mutex<Waiting>>,
     wake: Arc<Wake>,
-    full_said: AtomicBool,
 }
 
 impl ValueSink for Sink {
     fn set_many(&self, source: &str, batch: Values) {
-        match self.batches.try_send((source.to_owned(), batch)) {
-            Ok(()) => self.full_said.store(false, Ordering::Relaxed),
-            Err(TrySendError::Full((source, batch))) => {
-                if !self.full_said.swap(true, Ordering::Relaxed) {
-                    crate::applog::event("sources", &format!("{source}: values come faster than they are taken in"));
-                }
-                self.overflow.lock().unwrap_or_else(PoisonError::into_inner).insert(source, batch);
-            }
-            Err(TrySendError::Disconnected(_)) => return,
+        if lock(&self.waiting).push((source.to_owned(), batch)) {
+            crate::applog::event("sources", &format!("{source}: values come faster than they are taken in"));
         }
         self.wake.nudge();
     }
@@ -101,8 +156,7 @@ pub struct LiveFeed {
     pub sources: Sources,
     pub pictures: Arc<RemotePictures>,
     wake: Arc<Wake>,
-    batches: Receiver<Batch>,
-    overflow: Overflow,
+    waiting: Arc<Mutex<Waiting>>,
     /// Each source's last batch that couldn't be set, tried again until it can be or a newer
     /// one comes.
     unset: HashMap<String, Values>,
@@ -126,18 +180,15 @@ impl LiveFeed {
     /// waking the app through `wake`.
     pub fn start(folder: std::path::PathBuf, wake: Wake) -> LiveFeed {
         let wake = Arc::new(wake);
-        let (sender, batches) = std::sync::mpsc::sync_channel(MOST_WAITING);
-        let overflow = Arc::new(Mutex::new(HashMap::new()));
-        let sink =
-            Sink { batches: sender, overflow: overflow.clone(), wake: wake.clone(), full_said: AtomicBool::new(false) };
+        let waiting = Arc::new(Mutex::new(Waiting::default()));
+        let sink = Sink { waiting: waiting.clone(), wake: wake.clone() };
         let pictures_wake = wake.clone();
         let pictures = Arc::new(RemotePictures::new(move || pictures_wake.picture_came()));
         LiveFeed {
             sources: Sources::start(folder, Arc::new(sink)),
             pictures,
             wake,
-            batches,
-            overflow,
+            waiting,
             unset: HashMap::new(),
             test_replies: std::sync::mpsc::channel(),
             held: Vec::new(),
@@ -152,8 +203,7 @@ impl LiveFeed {
         self.wake.waiting.store(false, Ordering::Release);
         let pictures = self.wake.pictures.swap(false, Ordering::AcqRel);
         let mut batches: Vec<Batch> = self.unset.drain().collect();
-        batches.extend(self.batches.try_iter());
-        batches.extend(self.overflow.lock().unwrap_or_else(PoisonError::into_inner).drain());
+        batches.extend(lock(&self.waiting).take());
         // Nothing of a source removed since.
         batches.retain(|(source, _)| self.sources.config(source).is_some());
         self.set_errors.retain(|source, _| self.sources.config(source).is_some());
@@ -292,5 +342,78 @@ mod tests {
         assert!(reply.text.contains("giving") && reply.text.contains("feed"), "{}", reply.text);
         assert_eq!(reply.data["sources"][1]["set_error"], "fundraiser isn't a value");
         assert_eq!(reply.data["sources"], serde_json::Value::Array(status_of(&listed, &errors)));
+    }
+
+    fn numbered(source: &str, n: u64) -> Batch {
+        (source.to_owned(), vec![("n".to_owned(), serde_json::json!(n))])
+    }
+
+    fn numbers_of<'a>(batches: &'a [Batch], source: &'a str) -> impl Iterator<Item = u64> + 'a {
+        batches.iter().filter(move |(from, _)| from == source).map(|(_, values)| values[0].1.as_u64().unwrap())
+    }
+
+    /// Past its bound the line keeps each source's newest batch, in the order they came: one
+    /// source's flood never makes another's newest wait behind it or go.
+    #[test]
+    fn a_full_line_keeps_each_sources_newest_batch_in_order() {
+        let mut waiting = Waiting::default();
+        assert!(!waiting.push(numbered("quiet", 1)));
+        let said: Vec<bool> = (0..2 * MOST_WAITING as u64).map(|n| waiting.push(numbered("busy", n))).collect();
+        assert_eq!(said.iter().filter(|said| **said).count(), 1, "said once, not at each batch");
+        waiting.push(numbered("quiet", 2));
+        assert!(waiting.batches.len() <= MOST_WAITING);
+        let taken = waiting.take();
+        assert_eq!(numbers_of(&taken, "quiet").collect::<Vec<_>>(), [1, 2]);
+        let busy: Vec<u64> = numbers_of(&taken, "busy").collect();
+        assert!(busy.windows(2).all(|pair| pair[0] < pair[1]), "{busy:?}");
+        assert_eq!(busy.last(), Some(&(2 * MOST_WAITING as u64 - 1)));
+        assert!(waiting.take().is_empty());
+    }
+
+    /// Big batches are held by what they hold, not only by how many there are: past the bytes
+    /// allowed, only each source's newest waits.
+    #[test]
+    fn the_line_is_held_to_the_bytes_its_batches_hold() {
+        let mut waiting = Waiting::default();
+        let big = |source: &str, n: usize| {
+            let text = format!("{n}{}", "x".repeat(1024 * 1024));
+            (source.to_owned(), vec![("doc".to_owned(), serde_json::json!(text))])
+        };
+        for n in 0..3 * MOST_WAITING_BYTES / (1024 * 1024) {
+            for source in ["a", "b", "c"] {
+                waiting.push(big(source, n));
+                assert!(waiting.bytes <= MOST_WAITING_BYTES, "{}", waiting.bytes);
+            }
+        }
+        let taken = waiting.take();
+        let last = format!("{}", 3 * MOST_WAITING_BYTES / (1024 * 1024) - 1);
+        for source in ["a", "b", "c"] {
+            let newest = taken.iter().rev().find(|(from, _)| from == source).expect("its newest waits");
+            assert!(newest.1[0].1.as_str().unwrap().starts_with(&last), "{source}");
+        }
+    }
+
+    /// One source sending as fast as it can while the app's thread takes what came: no batch is
+    /// ever taken after a newer one from its source, and its newest is taken last. (With a queue
+    /// for the line and another for what found it full, a newer batch could slip into the
+    /// first while an older one waited in the second.)
+    #[test]
+    fn a_batch_is_never_taken_after_a_newer_one_from_its_source() {
+        const SENT: u64 = 100_000;
+        let waiting = Arc::new(Mutex::new(Waiting::default()));
+        let sink = Sink { waiting: waiting.clone(), wake: Arc::new(Wake::new(|| {})) };
+        let sending = std::thread::spawn(move || {
+            for n in 0..SENT {
+                sink.set_many("fast", numbered("fast", n).1);
+            }
+        });
+        let mut taken = Vec::new();
+        while !sending.is_finished() {
+            taken.extend(numbers_of(&lock(&waiting).take(), "fast").collect::<Vec<_>>());
+        }
+        sending.join().unwrap();
+        taken.extend(numbers_of(&lock(&waiting).take(), "fast").collect::<Vec<_>>());
+        assert!(taken.windows(2).all(|pair| pair[0] < pair[1]), "a batch came after a newer one");
+        assert_eq!(taken.last(), Some(&(SENT - 1)));
     }
 }
