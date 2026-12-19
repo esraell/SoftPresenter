@@ -985,6 +985,8 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
                 Some(text) => Reply::done(text),
                 None => Reply::failed(format!("No command {word}. sp help lists them all.")),
             },
+            // `sp help --json`: every command as data too (`commands::render`).
+            None if json => Reply::with(HELP.trim_end(), crate::commands::render::json()),
             None => Reply::done(HELP.trim_end()),
         }
     } else {

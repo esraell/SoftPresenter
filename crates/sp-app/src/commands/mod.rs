@@ -7,10 +7,11 @@
 //! the assistants' shapes in `mcp/policy.rs`) still decide; the table's tests compare each with
 //! it and name every disagreement in `catalog::KNOWN_DRIFT`, which shrinks as each is fixed.
 
-// Read by the catalog's own tests only, until the help, the parser and the policies are made from
-// it; most of its fields have no reader before then.
+// Read by the catalog's own tests and `sp help --json` only, until the help, the parser and the
+// policies are made from it; most of its fields have no reader before then.
 #![allow(dead_code)]
 
 pub mod catalog;
+pub mod render;
 #[cfg(test)]
 mod window_map;

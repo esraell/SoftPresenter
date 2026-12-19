@@ -1,0 +1,1568 @@
+//! The help, and `sp help --json`, from the catalog's rows.
+//!
+//! The help's words are kept here, in [`SECTIONS`]: a line for each command shape, or for a few
+//! shapes typed alike, each naming the rows it stands for. [`help`] lays them out as
+//! `control::HELP` is laid out, and a test holds the two equal until the hand-kept text gives way
+//! to this: then a command's help is in one place, beside its row's id. The words aren't made
+//! from the rows' `summary` and `params`: the help says more than a summary does, and its forms
+//! (`DB|up|down|off`, `[in PLAYLIST]`, `name=NEW`) more than the params say so far.
+//!
+//! [`json`] gives every row as data: its words, its typed params, what it does for policy, how it
+//! finishes, its examples and its help lines. The roles that may send each, and the codes a
+//! reply can carry, come once the policies and the replies are made from the table.
+
+use serde_json::{Value, json};
+
+use super::catalog::{CATALOG, Key, Param, Spec};
+
+/// The column a command's words about it start at, and the lines under it too.
+const ABOUT: usize = 31;
+/// The longest usage the words go beside at [`ABOUT`]: two spaces before it, two after.
+const SHORT: usize = ABOUT - 4;
+
+/// A part of the help under its heading.
+#[derive(Clone, Copy, Debug)]
+pub struct Section {
+    pub heading: &'static str,
+    pub lines: &'static [Line],
+}
+
+/// One entry of the help: a command as typed, what it does, and the rows it stands for.
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    /// The command as typed; where it goes on over more lines, a `\n` at each break, and the
+    /// rest under it at [`ABOUT`]. Empty: a blank line.
+    pub usage: &'static str,
+    /// The rows it stands for, by id; none for a note.
+    pub rows: &'static [&'static str],
+    /// What it does, in the lines the help breaks it into.
+    pub about: &'static [&'static str],
+    /// The column its first line of `about` starts at, beside the usage, where that isn't the
+    /// usual: [`ABOUT`] after a usage of [`SHORT`] characters or fewer, else the line under it.
+    /// 0 puts it under.
+    pub at: Option<usize>,
+}
+
+impl Line {
+    const fn at(self, column: usize) -> Line {
+        Line { at: Some(column), ..self }
+    }
+
+    /// The column the first line of `about` starts at; 0 when it goes under the usage.
+    fn about_at(&self) -> usize {
+        let first = self.usage.lines().next().unwrap_or_default().chars().count();
+        self.at.unwrap_or(if !self.about.is_empty() && first <= SHORT { ABOUT } else { 0 })
+    }
+}
+
+const fn line(usage: &'static str, rows: &'static [&'static str], about: &'static [&'static str]) -> Line {
+    Line { usage, rows, about, at: None }
+}
+
+/// A line of the help that is no command: how to type something, or a general name.
+const fn note(usage: &'static str, about: &'static [&'static str]) -> Line {
+    Line { usage, rows: &[], about, at: None }
+}
+
+const GAP: Line = Line { usage: "", rows: &[], about: &[], at: None };
+
+/// Above the first heading.
+const INTRO: &[&str] = &[
+    "sp COMMAND …   (the same as softpresenter COMMAND …; add --json for the reply as JSON)",
+    "sp             what is on screen; starts SoftPresenter first if it isn't running",
+];
+/// Under the last part, after a blank line.
+const OUTRO: &[&str] = &[
+    "Names can be typed in part (\"amazing\" finds \"Amazing Grace\"); a name that fits several",
+    "things lists them instead of guessing. Numbers are as the lists show them, from 1. A song can",
+    "also be named by its id, as song info and the JSON replies give it.",
+];
+
+/// The help's parts, each a heading and its lines, in the help's order.
+pub const SECTIONS: &[Section] = &[
+    Section {
+        heading: "What is going on",
+        lines: &[
+            line("status", &["status"], &["what is on screen, what is next, what is playing"]),
+            line(
+                "status --wait SECONDS [--since TOKEN]",
+                &["status.wait"],
+                &[
+                    "the same once something changes from TOKEN (status --json gives",
+                    "one; without it, from now), or when SECONDS (up to 30) are up",
+                ],
+            ),
+            line(
+                "songs | slides SONG | playlists | playlist [NAME] | media | themes | screens",
+                &["songs", "slides", "playlists", "playlist", "media", "themes", "screens"],
+                &[],
+            ),
+            line(
+                "timers | messages | props | macros | audio | menu",
+                &["timers", "messages", "props", "macros", "audio", "menu"],
+                &[],
+            ),
+            line(
+                "slides item N [in PLAYLIST]",
+                &["slides.item"],
+                &["the slides of a playlist's item N: a song, or a saved Bible passage"],
+            ),
+            line(
+                "slides SONG --full",
+                &["slides.full"],
+                &["every slide with its objects and looks (as slide SONG N), in one go"],
+            ),
+        ],
+    },
+    Section {
+        heading: "Running the show",
+        lines: &[
+            line("next | previous (or back) | first | last", &["next", "previous", "first", "last"], &[]),
+            line(
+                "next|previous --aim ITEM [--rev REV]",
+                &["next.aim", "previous.aim"],
+                &[
+                    "as if ITEM of the playlist in front were the open item,",
+                    "nothing picked (a remote page's); the window's own stay as they are",
+                ],
+            )
+            .at(41),
+            line(
+                "go --aim ITEM [SLIDE] [--rev REV]",
+                &["go.aim"],
+                &[
+                    "a slide of that item on screen (its first without",
+                    "SLIDE), leaving the window's open item alone; REV refuses it if",
+                    "the playlist changed since the page saw it",
+                ],
+            )
+            .at(41),
+            line("group NAME|LETTER [in SONG]", &["group"], &["a group's first slide on screen (C for the chorus…)"]),
+            line("hotkey KEY", &["hotkey"], &["the slide with that hot key on screen"]),
+            line(
+                "playlist go ITEM [SLIDE] [in PLAYLIST]",
+                &["playlist.go"],
+                &[
+                    "open a playlist item as a click does (and a slide",
+                    "on screen, a passage's too; 1 shows a picture or video, or",
+                    "plays a media playlist)",
+                ],
+            )
+            .at(43),
+            line(
+                "continuous on|off",
+                &["continuous"],
+                &["after a song's last slide, go on to the playlist's next item"],
+            ),
+            line(
+                "video status | video play|pause|restart | video seek SECONDS | video loop on|off | video mute on|off",
+                &[
+                    "video.status",
+                    "video.play",
+                    "video.pause",
+                    "video.restart",
+                    "video.seek",
+                    "video.loop",
+                    "video.mute",
+                ],
+                &[],
+            ),
+            line(
+                "video end stop|clear|loop|next | video starts-at|ends-at here|SECONDS|reset",
+                &["video.end", "video.starts-at", "video.ends-at"],
+                &[],
+            ),
+            line(
+                "media next|previous",
+                &["media.next", "media.previous"],
+                &["the next or previous picture or video behind the words"],
+            ),
+            line("media set ITEM scaling=fit|fill|stretch loop=on|off", &["media.set"], &[]),
+            line(
+                "stage message TEXT | stage message clear",
+                &["stage.message", "stage.message-clear"],
+                &["words for the stage screens only"],
+            )
+            .at(48),
+            line(
+                "stage layouts | stage layout SCREEN LAYOUT",
+                &["stage.layouts", "stage.layout"],
+                &["the stage layouts; which one a screen shows"],
+            )
+            .at(48),
+            line("stage objects LAYOUT", &["stage.objects"], &["a stage layout's objects, what each shows and where"]),
+            line(
+                "stage picture LAYOUT main|SCREEN|off",
+                &["stage.picture"],
+                &["a picture of what an audience screen shows, live"],
+            )
+            .at(41),
+            line(
+                "stage frame LAYOUT OBJECT x= y= w= h=",
+                &["stage.frame"],
+                &["where one of a stage layout's objects sits"],
+            )
+            .at(41),
+            line("test bars|grid|white|off", &["test"], &["a test pattern on the audience screens"]),
+            line("go SONG [SLIDE]", &["go"], &["put a slide on screen (SONG by name or number; SLIDE from 1)"]),
+            line("select SONG", &["select"], &["show a song's slides without putting anything on screen"]),
+            line("clear [all|slide|media|props|messages|audio|announcements]", &["clear"], &[]),
+            // Three commands on one line, each its own.
+            line(
+                "audience on|off              stage on|off           identify on|off",
+                &["audience", "stage", "identify"],
+                &[],
+            ),
+            line("view service|bible|edit|themes", &["view"], &[]),
+        ],
+    },
+    Section {
+        heading: "Layers and controls",
+        lines: &[
+            line(
+                "media show ITEM | media add FILE… | media samples | media delete ITEM --yes",
+                &["media.show", "media.add", "media.samples", "media.delete"],
+                &[],
+            ),
+            line("media move ITEM earlier|later | media move ITEM to N", &["media.move", "media.move-to"], &[]),
+            line("backdrop", &["backdrop"], &["the picture the screens show where they would be black"]),
+            line(
+                "backdrop set PICTURE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear",
+                &["backdrop.set", "backdrop.clear"],
+                &[],
+            ),
+            line(
+                "media-playlist play NAME | media-playlist stop",
+                &["media-playlist.play", "media-playlist.stop"],
+                &[],
+            ),
+            line("message show NAME | message hide", &["message.show", "message.hide"], &[]),
+            line("prop show NAME | prop hide NAME", &["prop.show", "prop.hide"], &[]),
+            line("timer start|stop|reset NAME", &["timer.start", "timer.stop", "timer.reset"], &[]),
+            line(
+                "timer new NAME countdown M:SS | to HH:MM | up [to M:SS]",
+                &["timer.new"],
+                &["(30 alone is 30 minutes)"],
+            )
+            .at(62),
+            line("timer set NAME countdown …|to …|up … | overrun on|off | name NEW", &["timer.set"], &[]),
+            line("timer rename OLD to NEW", &["timer.rename"], &[]),
+            line("timer delete NAME", &["timer.delete"], &[]),
+            line("values | value list", &["values", "value.list"], &[]),
+            line(
+                "value add NAME [kind=text|number|picture|record|list] [decimals=N] [grouping=on|off]
+[prefix=…] [suffix=…] [stale=SECONDS|off] [when_stale=keep|hide|text:…]
+[pictures=FIELD,…] [every=SECONDS|off]",
+                &["value.add"],
+                &[],
+            ),
+            line("value edit NAME key=value…", &["value.edit"], &["the same settings, and name=NEW"]),
+            line(
+                "value set PATH WORDS…",
+                &["value.set"],
+                &["PATH: NAME, NAME.FIELD, NAME.2, NAME.current.FIELD (a record or list: JSON)"],
+            ),
+            line(
+                "value set-many JSON",
+                &["value.set-many"],
+                &["one JSON object, each key a PATH: all of them or none"],
+            ),
+            line("value clear PATH", &["value.clear"], &[]),
+            line("value next|prev NAME | value current NAME N", &["value.next", "value.prev", "value.current"], &[]),
+            line("value remove NAME", &["value.remove"], &[]),
+            line("sources | source list", &["sources", "source.list"], &[]),
+            line(
+                "source add NAME fetch|sse|websocket|file ADDRESS [--format json|csv|xml|rss|text] [--every SECONDS]
+[--header 'Name: value'] [--secret-header 'Name: value'] [--map FROM=TO]
+[--on EVENT] [--into PATH] [--subscribe TEXT] [--paused] | add --json '{…}'",
+                &["source.add"],
+                &[],
+            ),
+            line(
+                "source edit NAME [options] | source remove NAME | source pause|resume NAME",
+                &["source.edit", "source.remove", "source.pause", "source.resume"],
+                &[],
+            ),
+            line(
+                "source test NAME | source test NAME KIND ADDRESS [options]",
+                &["source.test", "source.test-address"],
+                &["(what it gives now; nothing changes)"],
+            )
+            .at(63),
+            line(
+                "message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…",
+                &["message.new", "message.set"],
+                &[],
+            ),
+            line(
+                "message delete NAME | message show --text WORDS",
+                &["message.delete", "message.show-text"],
+                &["(words once, as Quick message)"],
+            )
+            .at(52),
+            line("prop new NAME [PICTURE] | prop delete NAME", &["prop.new", "prop.new-picture", "prop.delete"], &[]),
+            line(
+                "macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME",
+                &["macro.new", "macro.add", "macro.remove", "macro.delete"],
+                &[
+                    "steps: clear all|slide|media|props|messages, show|hide message",
+                    "NAME, show|hide prop NAME, start|stop|reset timer NAME,",
+                    "audience on|off, song SONG, media ITEM, announce SONG|media",
+                    "ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual",
+                ],
+            ),
+            line("macro step NAME N STEP", &["macro.step"], &["step N does STEP instead, at the same point"]),
+            line("macro move NAME N to M", &["macro.move"], &["step N becomes step M"]),
+            line("macro startup NAME on|off", &["macro.startup"], &["run it when SoftPresenter opens, or not"]),
+            line("macro run NAME", &["macro.run"], &[]),
+            line(
+                "announce SONG | announce media ITEM | announce media-playlist NAME | announce stop",
+                &["announce", "announce.media", "announce.media-playlist", "announce.stop"],
+                &[],
+            ),
+            line(
+                "audio play TRACK | audio pause | audio stop | audio volume 0-100 | audio mute on|off",
+                &["audio.play", "audio.pause", "audio.stop", "audio.volume", "audio.mute"],
+                &[],
+            ),
+            line(
+                "audio next|previous | audio shuffle on|off | audio through on|off | audio crossfade SECONDS",
+                &["audio.next", "audio.previous", "audio.shuffle", "audio.through", "audio.crossfade"],
+                &[],
+            ),
+            line(
+                "audio loop on|off",
+                &["audio.loop"],
+                &["after the last track, the first again (Play through off: the same one)"],
+            ),
+            line(
+                "audio seek TIME",
+                &["audio.seek"],
+                &["go to 1:23, 83 (seconds), +15 or -15 in the track playing or paused"],
+            ),
+            line(
+                "audio add FILE… [to PLAYLIST] | audio playlists | audio playlist new NAME | delete NAME",
+                &["audio.add", "audio.playlists", "audio.playlist.new", "audio.playlist.delete"],
+                &[],
+            ),
+            line(
+                "media-playlist new NAME | media-playlist add ITEM… to NAME | remove ITEM… from NAME",
+                &["media-playlist.new", "media-playlist.add", "media-playlist.remove"],
+                &[],
+            ),
+            line(
+                "media-playlist items NAME",
+                &["media-playlist.items"],
+                &["what is in it, what is off and how long each item is shown"],
+            ),
+            line(
+                "media-playlist off ITEM… in NAME | media-playlist on ITEM… in NAME",
+                &["media-playlist.off", "media-playlist.on"],
+                &["an item switched off is passed over when the playlist plays"],
+            ),
+            line(
+                "media-playlist seconds NAME N|usual",
+                &["media-playlist.seconds"],
+                &["how long it shows each picture (usual: 8)"],
+            )
+            .at(48),
+            line(
+                "media-playlist item-seconds ITEM… in NAME N|usual",
+                &["media-playlist.item-seconds"],
+                &["a picture's or video's own time in it"],
+            )
+            .at(54),
+            line(
+                "media-playlist follow NAME FOLDER|off | media-playlist delete NAME --yes",
+                &["media-playlist.follow", "media-playlist.follow-off", "media-playlist.delete"],
+                &[],
+            ),
+            line("voxlive", &["voxlive"], &["whether VoxLive is connected, and how many screens it has"]),
+            line("voxlive screens", &["voxlive.screens"], &["the church's VoxLive screens"]),
+            line(
+                "voxlive connect",
+                &["voxlive.connect"],
+                &[
+                    "connect with an API key read from the standard input",
+                    "(paste it, or pipe it in; never as an argument)",
+                ],
+            ),
+            line(
+                "voxlive show N|NAME",
+                &["voxlive.show"],
+                &["that VoxLive screen's captions on screen, in place of a verse"],
+            ),
+            line(
+                "voxlive look N|NAME [setting=value …]",
+                &["voxlive.look", "voxlive.look-set"],
+                &["a screen's look, or settings of it saved to VoxLive"],
+            )
+            .at(42),
+            line(
+                "voxlive refresh | voxlive disconnect --yes",
+                &["voxlive.refresh", "voxlive.disconnect"],
+                &["find the screens again | forget the key"],
+            )
+            .at(50),
+            line(
+                "canva | canva status",
+                &["canva"],
+                &[
+                    "Canva Sync: signed in or not, the presentation and its divider",
+                    "page, a sync under way, the last video made",
+                ],
+            ),
+            line(
+                "canva sync [--wait]",
+                &["canva.sync"],
+                &[
+                    "fetch a fresh announcements video from Canva now (a background",
+                    "job: add --wait to wait for it, which takes minutes)",
+                ],
+            ),
+            line(
+                "canva connect",
+                &["canva.connect"],
+                &[
+                    "sign in, with the integration's client ID and secret read from",
+                    "the standard input on one line (Canva's page opens in the browser)",
+                ],
+            ),
+            line("canva import", &["canva.import"], &["take over the old sync script's sign-in on this computer"]),
+            line(
+                "canva presentation LINK | canva pages | canva divider N",
+                &["canva.presentation", "canva.pages", "canva.divider"],
+                &["the presentation, its pages, and", "the divider page (the pages above it go in the video)"],
+            )
+            .at(63),
+            line("canva disconnect --yes", &["canva.disconnect"], &["forget the sign-in on this computer"]),
+            line(
+                "timelychurch",
+                &["timelychurch"],
+                &["whether TimelyChurch is connected, to which church, and when it", "last checked"],
+            ),
+            line(
+                "timelychurch connect",
+                &["timelychurch.connect"],
+                &[
+                    "connect with a pairing code read from the standard input (made in",
+                    "TimelyChurch under Worship › Setlists › Devices; never as an argument)",
+                ],
+            ),
+            line(
+                "timelychurch check | timelychurch services | timelychurch newer",
+                &["timelychurch.check", "timelychurch.services", "timelychurch.newer"],
+                &["check for changes now |", "the playlists made from its services | what is waiting"],
+            )
+            .at(70),
+            line(
+                "timelychurch use-newer SONG|PLAYLIST | timelychurch keep-mine SONG",
+                &["timelychurch.use-newer", "timelychurch.keep-mine"],
+                &["take TimelyChurch's newer", "version | keep yours"],
+            )
+            .at(71),
+            line(
+                "timelychurch disconnect --yes",
+                &["timelychurch.disconnect"],
+                &["forget the connection on this computer"],
+            )
+            .at(35),
+            line(
+                "mixer | mixer status",
+                &["mixer"],
+                &[
+                    "the sound desk (an Allen & Heath CQ): who holds its one control",
+                    "connection, and each channel's mute and level as last read",
+                ],
+            ),
+            line(
+                "mixer connect [ADDRESS[:PORT]]",
+                &["mixer.connect"],
+                &[
+                    "hold the desk's control connection, now and at each start (no",
+                    "other program can hold it meanwhile); every mute and level is read",
+                    "before anything is sent",
+                ],
+            )
+            .at(35),
+            line(
+                "mixer disconnect --yes",
+                &["mixer.disconnect"],
+                &["let the desk's connection go, and stay off (its address is kept)"],
+            ),
+            line(
+                "mixer mute STRIP… | mixer unmute STRIP…",
+                &["mixer.mute", "mixer.unmute"],
+                &[
+                    "one channel or several, sent together or not at",
+                    "all (a STRIP: 1–16 or ch1, st1, usb, bt, fx1, main, out1, mg1,",
+                    "dca1, or a name given with mixer name)",
+                ],
+            )
+            .at(45),
+            line("mixer toggle STRIP", &["mixer.toggle"], &["the other way round, for a mute that has been read"]),
+            line(
+                "mixer level STRIP [main|outN|fxN] DB|up|down|off",
+                &["mixer.level"],
+                &["a level, never above the ceiling"],
+            )
+            .at(56),
+            line("mixer pan STRIP main|outN left|right|centre|-100..100", &["mixer.pan"], &[]),
+            line("mixer softkey N [tap|press|release] | mixer scene N --yes", &["mixer.softkey", "mixer.scene"], &[]),
+            line(
+                "mixer allow mutes|levels|pan|softkeys|scenes|masters on|off",
+                &["mixer.allow"],
+                &["what may be sent to the desk", "at all (each is off until turned on)"],
+            )
+            .at(64),
+            line(
+                "mixer ceiling [DB]",
+                &["mixer.ceiling", "mixer.ceiling-set"],
+                &["the highest level ever sent to the desk (0 dB unless set)"],
+            ),
+            line(
+                "mixer automation on|off",
+                &["mixer.automation"],
+                &["whether rules may mute and unmute by themselves (kept)"],
+            ),
+            line("mixer follow", &["mixer.follow"], &["the follow rule: which camera opens which mics"]),
+            line(
+                "mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]",
+                &["mixer.follow-set"],
+                &["when the switcher's INPUT goes on", "program, unmute these channels and mute those"],
+            )
+            .at(56),
+            line(
+                "mixer follow INPUT off | mixer follow clear",
+                &["mixer.follow-off", "mixer.follow-clear"],
+                &["take a camera's row away | all of them"],
+            )
+            .at(49),
+            line("mixer name STRIP [NAME]", &["mixer.name"], &["a strip's name, as buttons and pages show it"]),
+            line(
+                "atem | atem status",
+                &["atem"],
+                &[
+                    "the video switcher (a Blackmagic ATEM): what is on program and",
+                    "preview, its keyers, and whether it streams and records",
+                ],
+            ),
+            line(
+                "atem connect ADDRESS",
+                &["atem.connect"],
+                &["connect to it, now and at each start; it is only read unless a", "kind of action is allowed"],
+            ),
+            line("atem off | atem on", &["atem.switch"], &["connect to nothing (its address is kept) | connect again"]),
+            line("atem disconnect", &["atem.disconnect"], &["disconnect and forget its address"]),
+            line("atem check", &["atem.check"], &["whether its video standard and keyer suit our fill and key"]),
+            line(
+                "atem allow SWITCH…|all | atem forbid SWITCH…|all",
+                &["atem.allow", "atem.forbid"],
+                &["which kinds of action may be sent"],
+            )
+            .at(55),
+            line("atem keyer [N] fill INPUT key INPUT [straight]", &["atem.keyer"], &["where our fill and key go"])
+                .at(56),
+            line(
+                "deck | deck list",
+                &["deck"],
+                &[
+                    "the Stream Decks plugged into this computer (those left alone",
+                    "too), and every page's keys with what each does",
+                ],
+            ),
+            line("deck page next|previous|NUMBER|NAME", &["deck.page"], &["turn the decks' page"]).at(41),
+            line(
+                "deck set PAGE KEY LABEL… [--color #RRGGBB] [--on prop NAME|item N] [--do COMMAND… [--then COMMAND…]] [--when-on COMMAND…]",
+                &["deck.set"],
+                &[
+                    "a key's words, its colour, what lights it and what a press does",
+                    "(and does while it is lit); the first key set makes the pages",
+                    "your own, and a page one past the last is a new page",
+                ],
+            ),
+            line(
+                "deck set PAGE KEY LABEL… --picture PICTURE",
+                &["deck.set-picture"],
+                &["a key with a picture (at the computer only)"],
+            )
+            .at(48),
+            line(
+                "deck clear PAGE KEY | deck clear",
+                &["deck.clear", "deck.clear-all"],
+                &["empty a key | the pages built from the show again"],
+            )
+            .at(38),
+            line("deck brightness PERCENT", &["deck.brightness"], &["how bright the keys are, 0 to 100"]),
+            line(
+                "deck on [SERIAL] | deck off [SERIAL]",
+                &["deck.switch"],
+                &[
+                    "use a deck | leave it alone, for another program such",
+                    "as Companion (kept; the serial may be left out with one deck)",
+                ],
+            )
+            .at(42),
+            line("bible REFERENCE [--show]", &["bible"], &["look a passage up (and put its first verse on screen)"]),
+            line(
+                "bible REFERENCE --add [to PLAYLIST]",
+                &["bible.add"],
+                &["look it up and put it in a playlist, with the page's rows", "and options, as Add to does"],
+            ),
+            line(
+                "bible text REFERENCE",
+                &["bible.text"],
+                &["a passage's verses in the page's translations, leaving the page", "as it is"],
+            ),
+            line("bible search WORDS", &["bible.search"], &["verses with those words, in the first translation"]),
+            line(
+                "bible rows [BIBLE…]",
+                &["bible.rows", "bible.rows-set"],
+                &["the translations shown (KJV RST …), first to last"],
+            ),
+            line(
+                "bible options [verses=on|off break=on|off translation=on|off reference=verse|passage|last|none]",
+                &["bible.options", "bible.options-set"],
+                &[],
+            ),
+            line("bible history", &["bible.history"], &["the passages looked up"]),
+            line(
+                "bible view [page|slides]",
+                &["bible.view", "bible.view-set"],
+                &["the chapter as a page to read, or the passage's slides"],
+            ),
+            line(
+                "bible books [keypad|lists]",
+                &["bible.books", "bible.books-set"],
+                &["the books as a keypad, or as lists"],
+            ),
+            line(
+                "bible language [auto|en|ru|uk|de|es] the language the operator reads the page in (never the slides)",
+                &["bible.language", "bible.language-set"],
+                &[],
+            ),
+            line(
+                "bibles | bible install NAME|FILE | bible remove NAME --yes",
+                &["bibles", "bible.install", "bible.install-file", "bible.remove"],
+                &[],
+            ),
+        ],
+    },
+    Section {
+        heading: "Presentations (songs among them), libraries and playlists",
+        lines: &[
+            note(
+                "presentation … | presentations",
+                &[
+                    "every `song …` command and `songs` by the general name: a song",
+                    "is a presentation with words to sing (`song …` works as before)",
+                ],
+            )
+            .at(35),
+            line(
+                "song new TITLE [FILE.txt]",
+                &["song.new", "song.new-file"],
+                &["a new presentation, its words from a song text file"],
+            ),
+            line(
+                "song new TITLE --words TEXT",
+                &["song.new-words"],
+                &["a new presentation, its words given as song text (one word, quoted)"],
+            ),
+            line("song new TITLE --blank", &["song.new-blank"], &["a new presentation of one blank slide"]),
+            line(
+                "song import FILE… | FOLDER…",
+                &["song.import"],
+                &[
+                    "import songs (text, lyric, ChordPro, rich text, Word, .pro,",
+                    ".proBundle, OpenLyrics .xml); a folder becomes a library of its name",
+                    "--as-written keeps the written layout without pairing languages",
+                ],
+            ),
+            line(
+                "songs report [--from DATE] [--to DATE] [--csv]",
+                &["songs.report"],
+                &["show song use totals for inclusive dates (YYYY-MM-DD)"],
+            ),
+            line(
+                "songs find [--in FOLDER]…",
+                &["songs.find"],
+                &[
+                    "look for songbooks, libraries and song files on this computer",
+                    "(Documents, Downloads, Desktop, SoftProjector's folder, and",
+                    "each FOLDER), as Settings › Song files does: lists each,",
+                    "numbered, with its songs new and already here. Nothing comes in",
+                ],
+            ),
+            line(
+                "songs find --import N…|NAME",
+                &["songs.find-import"],
+                &[
+                    "bring in the new songs of those numbered (or the one named),",
+                    "each into a library of its name; songs already here stay out",
+                ],
+            ),
+            line("libraries", &["libraries"], &["the libraries, with how many songs each has"]),
+            line("library NAME", &["library"], &["list a library's songs"]),
+            line("library open NAME | all", &["library.open"], &["show a library's songs, or all songs"]),
+            line("song delete SONG --yes", &["song.delete"], &[]),
+            line("playlist open NAME", &["playlist.open"], &[]),
+            line("playlist add SONG [to PLAYLIST]", &["playlist.add"], &["(VoxLive names the VoxLive item)"]).at(48),
+            line(
+                "playlist new NAME | playlist rename OLD to NEW | playlist delete NAME",
+                &["playlist.new", "playlist.rename", "playlist.delete"],
+                &[],
+            ),
+            line("playlist remove ITEM [from PLAYLIST]", &["playlist.remove"], &["(ITEM by number, title or uid)"])
+                .at(48),
+            line("playlist move ITEM to N [in PLAYLIST]", &["playlist.move"], &[]),
+            line("playlist move NAME|NUMBER PLACE|up|down", &["playlist.move-in-list"], &[]),
+            line("playlist header TEXT [at N] [in PLAYLIST]", &["playlist.header"], &[]),
+            line(
+                "playlist media ITEM [at N] [in PLAYLIST]",
+                &["playlist.media"],
+                &["a picture or video from the media bin"],
+            )
+            .at(48),
+            line(
+                "playlist media-playlist NAME [at N] [in PLAYLIST]",
+                &["playlist.media-playlist"],
+                &["a media playlist, to play round"],
+            )
+            .at(54),
+            line(
+                "playlist placeholder NAME [at N] [in PLAYLIST]",
+                &["playlist.placeholder"],
+                &["a place kept for something to come"],
+            )
+            .at(54),
+            line(
+                "playlist passage REFERENCE [at N] [in PLAYLIST]",
+                &["playlist.passage"],
+                &["a Bible passage, as bible --add keeps it,", "leaving the Bible page as it is"],
+            )
+            .at(54),
+            line("playlist fill PLACEHOLDER with SONG | with media ITEM [in PLAYLIST]", &["playlist.fill"], &[]),
+            line(
+                "library new NAME | library rename OLD to NEW | library delete NAME (songs stay)",
+                &["library.new", "library.rename", "library.delete"],
+                &[],
+            ),
+            line("playlist list | library list", &["playlist.list", "library.list"], &[]),
+            line("library move NAME|NUMBER PLACE|up|down", &["library.move"], &[]),
+            line(
+                "library add SONG… to LIBRARY | library remove SONG… from LIBRARY",
+                &["library.add", "library.remove"],
+                &[],
+            ),
+            line(
+                "library tidy [--apply] [--keep-numbers] [--titles-from FOLDER]",
+                &["library.tidy", "library.tidy-apply"],
+                &[
+                    "put songs' titles and words right,",
+                    "as an import does (lists every change; --apply makes them, keeping a",
+                    "copy of each file; FOLDER: where they were imported from, to name",
+                    "them after their files)",
+                ],
+            )
+            .at(67),
+            line("song rename SONG to TITLE | song duplicate SONG [as TITLE]", &["song.rename", "song.duplicate"], &[]),
+            line(
+                "song theme SONG THEME|main | song transition SONG KIND [SECONDS] | none",
+                &["song.theme", "song.transition"],
+                &[],
+            ),
+            line("song info SONG [artist=… author=… publisher=… year=… ccli=…]", &["song.info", "song.info-set"], &[]),
+            line("search WORDS", &["search"], &["songs with those words in their title or slides"]),
+            line(
+                "song arrangements SONG | song arrangement SONG use NAME|none",
+                &["song.arrangements", "song.arrangement.use"],
+                &[],
+            ),
+            line(
+                "song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME",
+                &["song.arrangement.set", "song.arrangement.delete"],
+                &[],
+            ),
+            line(
+                "song arrangement SONG chorus-after",
+                &["song.arrangement.chorus-after"],
+                &[
+                    "sing the chorus after each verse (made or brought up to",
+                    "date, and used), as the arrangement menu's Chorus After Each Verse",
+                ],
+            )
+            .at(39),
+        ],
+    },
+    Section {
+        heading: "Song catalog (free songs from Worship Leader App, kept apart from the library)",
+        lines: &[
+            line("catalog", &["catalog"], &["the languages downloaded: songs, sizes, when fetched and checked"]),
+            line(
+                "catalog search WORDS [--limit N]",
+                &["catalog.search"],
+                &[
+                    "songs of the catalog with those words in their title or",
+                    "first lines (not the ones already in the library), with keys",
+                ],
+            )
+            .at(37),
+            line("catalog list LANG [FROM [COUNT]]", &["catalog.list"], &["a language's songs in title order"]).at(37),
+            line(
+                "catalog add KEY [--second LANG]",
+                &["catalog.add"],
+                &[
+                    "put a song in the library (the library Worship Leader App),",
+                    "with its version in LANG under its words; KEY may be its start",
+                ],
+            )
+            .at(37),
+            line(
+                "catalog newer",
+                &["catalog.newer"],
+                &["songs of the library with a newer version waiting, or dropped"],
+            ),
+            line(
+                "catalog use-newer SONG | catalog keep-mine SONG",
+                &["catalog.use-newer", "catalog.keep-mine"],
+                &["take the newer version (Undo brings yours", "back), or keep yours and not be offered it again"],
+            )
+            .at(52),
+            line(
+                "catalog download LANG | catalog check | catalog remove LANG --yes",
+                &["catalog.download", "catalog.check", "catalog.remove"],
+                &[
+                    "fetch a language (a job: --wait waits), ask the source now",
+                    "whether the ones here changed, or take a language off this computer",
+                ],
+            ),
+            line(
+                "catalog sizes [LANG…] [--ask]",
+                &["catalog.sizes"],
+                &["songs, download size and room on disk, per language"],
+            )
+            .at(37),
+        ],
+    },
+    Section {
+        heading: "Free songbooks (shared by churches, downloaded from the page that shares them when installed)",
+        lines: &[
+            line("songbooks", &["songbooks"], &["every one offered: language, songs, size, installed or not"]),
+            line(
+                "songbook install NAME",
+                &["songbook.install"],
+                &[
+                    "download one and bring its songs into the library, in a library",
+                    "of its own (a job: --wait waits); NAME as songbooks lists it",
+                ],
+            ),
+            line(
+                "songbook remove NAME --yes",
+                &["songbook.remove"],
+                &[
+                    "take its songs back out (to the Trash), but those you changed",
+                    "and those a playlist or another library uses, which stay as yours",
+                ],
+            ),
+        ],
+    },
+    Section {
+        heading: "Themes",
+        lines: &[
+            line(
+                "themes | theme templates THEME | theme main THEME",
+                &["themes", "theme.templates", "theme.main"],
+                &[],
+            ),
+            line(
+                "theme duplicate THEME [as NAME] | theme rename THEME to NAME | theme delete THEME --yes",
+                &["theme.duplicate", "theme.rename", "theme.delete"],
+                &[],
+            ),
+            line(
+                "theme box THEME TEMPLATE BOX key=value…",
+                &["theme.box"],
+                &["a template box's look (slide style keys) and place", "(x= y= w= h=); quote names with spaces"],
+            )
+            .at(44),
+            line("theme template THEME TEMPLATE for=songs|bible|both|none", &["theme.template"], &[]),
+            line(
+                "version list",
+                &["version.list"],
+                &[
+                    "the theme versions (other templates for a moment in the service,",
+                    "such as the offering), the themes that have each, and the one on",
+                ],
+            ),
+            line(
+                "version add NAME to THEME [from TEMPLATE…]",
+                &["version.add"],
+                &[
+                    "give a theme a version, starting from copies of its templates",
+                    "(its song templates if none are named); the name another theme's",
+                    "version has makes it that version, so the screens switch together",
+                ],
+            ),
+            line("version rename OLD NEW | version remove NAME from THEME", &["version.rename", "version.remove"], &[]),
+            line(
+                "version use NAME [--keep] | version off",
+                &["version.use", "version.off"],
+                &[
+                    "every screen whose theme has it in that version, until the next",
+                    "item goes on screen (with --keep, until switched back); off is",
+                    "the usual look. With nothing on screen it waits for the next item",
+                ],
+            ),
+            line(
+                "version keep on|off",
+                &["version.keep"],
+                &["the version on stays after the next item, until switched back"],
+            ),
+            line(
+                "playlist item N show-with NAME|usual [--keep] [in PLAYLIST]",
+                &["playlist.item-show-with"],
+                &["a song or passage of a playlist goes on screen in that version", "(the song itself doesn't change)"],
+            ),
+            line(
+                "song text SONG [FILE]",
+                &["song.text", "song.text-file"],
+                &[
+                    "the song as song text, or its words replaced from a file (its",
+                    "slides keep their looks, labels and notes)",
+                ],
+            ),
+            line(
+                "song reload [SONG [--now]]",
+                &["song.reload", "song.reload-all"],
+                &[
+                    "read songs again from their files, if changed outside the app",
+                    "(all of them, and songs put in the Songs folder, with no SONG);",
+                    "one on screen or being edited waits unless --now",
+                ],
+            ),
+            line("song keep SONG", &["song.keep"], &["save SoftPresenter's version over a file changed outside it"]),
+            line(
+                "song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]",
+                &["song.export"],
+                &[
+                    "a song pack of the songs (and the playlist), with the themes",
+                    "they set, their pictures and videos, to open on another computer",
+                ],
+            ),
+            line(
+                "song import FILE.sppack [--skip|--replace|--keep-both]",
+                &["song.import-pack", "job"],
+                &[
+                    "a song pack's songs; ones already here are skipped unless told",
+                    "(a pack with videos goes on in the background: add --wait to",
+                    "wait for it, or ask with job N)",
+                ],
+            ),
+            line(
+                "song import FILE.pptx [--as slides|pictures]",
+                &["song.import-pptx"],
+                &[
+                    "a presentation as editable slides (read from the file, the usual",
+                    "way for .pptx), or as pictures of its slides (exact look; needs an",
+                    "app on this computer that opens it)",
+                ],
+            ),
+        ],
+    },
+    Section {
+        heading: "Changing a slide (each change is saved, can be undone, and shows on screen at once)",
+        lines: &[
+            line(
+                "slide SONG N [--json]",
+                &["slide"],
+                &["the slide's objects: words, place and look (* = the slide's own)"],
+            ),
+            line("slide item N SLIDE [in PLAYLIST]", &["slide.item"], &["the same for a slide of a playlist's item N"])
+                .at(37),
+            line(
+                "slide text SONG N [OBJECT] WORDS",
+                &["slide.text"],
+                &[
+                    "an object's words (\\n starts a new line); OBJECT is a number,",
+                    "name or role, the main text if left out",
+                ],
+            ),
+            line(
+                "slide style SONG N|all [OBJECT] key=value…",
+                &["slide.style", "slide.style.keys"],
+                &[
+                    "an object's look: size=90 font=… weight=bold italic=on",
+                    "color=#ffffff align=center …; key=reset, or reset alone, for the",
+                    "theme's look; `slide style keys` lists them all",
+                ],
+            ),
+            line(
+                "slide frame SONG N|all OBJECT x= y= w= h=",
+                &["slide.frame"],
+                &["where an object sits, in the slide's pixels (reset: the theme's)"],
+            ),
+            line(
+                "slide add SONG [after N] [group NAME] WORDS",
+                &["slide.add"],
+                &["a new slide (at the end unless after N)"],
+            )
+            .at(48),
+            line(
+                "slide delete SONG N | slide duplicate SONG N | slide move SONG N to M",
+                &["slide.delete", "slide.duplicate", "slide.move"],
+                &[],
+            ),
+            line(
+                "slide group SONG N NAME",
+                &["slide.group"],
+                &["slide N starts a group of that name (or renames its group)"],
+            ),
+            line("slide label SONG N LABEL|none | slide notes SONG N TEXT|none", &["slide.label", "slide.notes"], &[]),
+            line(
+                "slide enable SONG N | slide disable SONG N",
+                &["slide.enable", "slide.disable"],
+                &["(a disabled slide is passed over)"],
+            )
+            .at(49),
+            line(
+                "slide checked SONG N",
+                &["slide.checked"],
+                &["take the tag off a slide that came in from a presentation needing a look"],
+            ),
+            line(
+                "slide hotkey SONG N KEY|none | slide transition SONG N KIND [SECONDS] | none",
+                &["slide.hotkey", "slide.transition"],
+                &[],
+            ),
+            line(
+                "slide go-next SONG N SECONDS|none",
+                &["slide.go-next"],
+                &[
+                    "on to the next slide by itself after so long (on the",
+                    "Announcements layer, how long the slide is shown)",
+                ],
+            )
+            .at(38),
+            line(
+                "slide template SONG N TEMPLATE|auto | slide media SONG N MEDIA-ITEM|none",
+                &["slide.template", "slide.media"],
+                &[],
+            ),
+            line(
+                "slide macro SONG N MACRO|none | slide timer SONG N TIMER|none",
+                &["slide.macro", "slide.timer"],
+                &[
+                    "a macro the slide runs, or a timer it starts, when it goes on",
+                    "screen (MACRO off, TIMER off: only that one is taken off)",
+                ],
+            ),
+            line(
+                "slide web SONG N URL|off",
+                &["slide.web", "slide.web-off"],
+                &["a live web page on the slide (a box filling it, behind the", "words, if it has none)"],
+            ),
+            line(
+                "slide link SONG N|all OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [WHAT]",
+                &["slide.link"],
+                &[
+                    "what live values change on an object: a text box's {value.part}",
+                    "fields, a picture's picture, how much of a shape is drawn (a",
+                    "progress bar: raised / goal), whether it shows at all",
+                ],
+            ),
+            GAP,
+            note("Put a song name with spaces in quotes: slide style \"Blessed Assurance\" all size=90", &[]),
+        ],
+    },
+    Section {
+        heading: "Screens and settings",
+        lines: &[
+            line("screens", &["screens"], &["each screen and what it is doing"]),
+            line("displays", &["displays"], &["the displays connected now (names for screen add … on display)"]),
+            line("decklink", &["decklink"], &["the DeckLink outputs, their formats and keying (numbered)"]),
+            line(
+                "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
+                &["screen.add", "screen.add-ndi"],
+                &[],
+            ),
+            line(
+                "screen set SCREEN key=value… name= output=display:NAME|window|ndi:NAME|decklink:NAME|",
+                &["screen.set", "screen.set-ndi"],
+                &[
+                    "automatic|off mode=FORMAT (a DeckLink output's: 1080i59.94…)",
+                    "keyer=off|external|internal (a DeckLink card's keyer: keyed,",
+                    "see-through and premultiplied unless alpha= says; off, solid)",
+                    "kind=audience|stage layers=slides,media,… color=#RRGGBB",
+                    "edges=L,T,R,B theme=THEME|main layout=STAGE-LAYOUT",
+                    "background=solid|see-through alpha=straight|premultiplied",
+                    "key=SCREEN|none (shows that screen's key: white where solid)",
+                    "sound=on|off (an NDI screen sends what the app plays; on)",
+                    "voxlive=on|off (off: nothing in place of VoxLive's captions)",
+                ],
+            ),
+            line("screen SCREEN voxlive on|off", &["screen.voxlive"], &["the same, the short way"]).at(31),
+            line("screen delete SCREEN --yes", &["screen.delete"], &[]),
+            line("settings", &["settings"], &["the choices kept between runs"]),
+            line("groups", &["groups"], &["each group's colour, and the letter key that jumps to it"]),
+            line(
+                "settings set key=value…",
+                &["settings.set", "settings.set-language"],
+                &[
+                    "transition=KIND[:SECONDS] media_transition=… copyright=never|first|",
+                    "last|every ccli_licence=N start_audience=on|off continuous=on|off",
+                    "end_mark=on|off (a mark under a song's last slide as sung)",
+                    "start_with=nothing|media-playlist:NAME|announcements:SONG",
+                    "view=grid|words|table columns=1-12",
+                    "language=auto|en|es|ru|uk|de (the app's own words)",
+                    "room_name=NAME (on a screens-only copy's waiting screen)",
+                ],
+            ),
+            line(
+                "view words [SONG]",
+                &["view.words"],
+                &["Edit Words: a song's words as text to change (view reflow too)"],
+            ),
+            line("help COMMAND", &["help"], &["the help for one command"]),
+        ],
+    },
+    Section {
+        heading: "Undo",
+        lines: &[
+            line("undo", &["undo"], &["undo the last change to a song, whatever the window shows"]),
+            line("redo", &["redo"], &["do it again"]),
+        ],
+    },
+    Section {
+        heading: "Everything on the menu bar",
+        lines: &[
+            line("menu", &["menu"], &["list the menu items"]),
+            line("menu ITEM", &["menu.choose"], &["choose one, as a click on it does"]),
+        ],
+    },
+    Section {
+        heading: "The window",
+        lines: &[line(
+            "front",
+            &["front"],
+            &[
+                "bring it to the front, restored if it was minimised, as starting",
+                "SoftPresenter again while it runs does (a quiet copy's stays behind)",
+            ],
+        )],
+    },
+    Section {
+        heading: "Updates (asked only when told to; closed to remote pages and AI assistants)",
+        lines: &[
+            line("update [status]", &["update"], &["what the last check found, and when"]),
+            line(
+                "update check",
+                &["update.check"],
+                &[
+                    "ask now whether there is a newer version, and wait for the answer:",
+                    "the newest, or the newer version and its download page",
+                ],
+            ),
+        ],
+    },
+    Section {
+        heading: "Notices (the list under the status button)",
+        lines: &[
+            line(
+                "notices",
+                &["notices"],
+                &[
+                    "the entries: information, trouble and questions, each with its",
+                    "number, time and, for a question, the answers it takes",
+                ],
+            ),
+            line(
+                "notices answer N ANSWER",
+                &["notices.answer", "notices.answer-mirror"],
+                &[
+                    "answer question N with one of its answers (outside:reload,",
+                    "outside:keep, mirror:allow, mirror:deny, drop:add,",
+                    "drop:library), as its button does",
+                ],
+            ),
+            line(
+                "notices seen | notices clear",
+                &["notices.seen", "notices.clear"],
+                &[
+                    "mark every entry seen, as closing the list does | Clear All",
+                    "(a question stays until it is answered)",
+                ],
+            )
+            .at(31),
+        ],
+    },
+    Section {
+        heading: "Anonymous reports (Settings › About)",
+        lines: &[
+            line("reports", &["reports"], &["whether they are on, and how many have gone this run"]),
+            line("reports show", &["reports.show"], &["the next report, exactly as it would be sent"]),
+            line(
+                "reports on | reports off",
+                &["reports.switch"],
+                &["switch them (off stops at once and deletes what was waiting)"],
+            ),
+            line("reports reset-id", &["reports.reset-id"], &["a new random anonymous id"]),
+        ],
+    },
+    Section {
+        heading: "Remote Control (a web page on the church's network that runs the show)",
+        lines: &[
+            line(
+                "remote [status]",
+                &["remote"],
+                &[
+                    "on or off, the address to open, where it listens, the",
+                    "certificate's fingerprint, a pairing open, the pages connected",
+                    "and the devices remembered (a paired one with its role)",
+                ],
+            ),
+            line("remote on | remote off", &["remote.switch"], &["listen, or stop (every page's connection closes)"]),
+            line(
+                "remote password",
+                &["remote.password"],
+                &[
+                    "set the password, read from the standard input (unshown when",
+                    "typed); every device remembered is forgotten",
+                ],
+            ),
+            line("remote port N", &["remote.port"], &["the port (1024 up; 4316 unless changed)"]),
+            line(
+                "remote listen this-computer",
+                &["remote.listen"],
+                &[
+                    "listen on this computer only, for a remote that runs on it: no",
+                    "other device can connect (kept; the pages connected are closed)",
+                ],
+            ),
+            line(
+                "remote listen network",
+                &["remote.listen"],
+                &["listen on every network this computer is on (as it comes)"],
+            ),
+            line(
+                "remote forget ID|all",
+                &["remote.forget"],
+                &["forget a device: it signs in again, and its pages close now"],
+            ),
+            line(
+                "remote disconnect N",
+                &["remote.disconnect"],
+                &[
+                    "close page N's connection, using the page number listed under",
+                    "Pages connected in sp remote (its device stays remembered)",
+                ],
+            ),
+            line(
+                "remote pair [--editing]",
+                &["remote.pair"],
+                &[
+                    "a one-time code, for two minutes, a program types in to run the",
+                    "show without the password (--editing: and edit, as a page may)",
+                ],
+            ),
+            line(
+                "remote pair --main",
+                &["remote.pair-main"],
+                &[
+                    "at a SoftPresenter Room box: a one-time code and the key check",
+                    "for a main computer to type in sp room attach",
+                ],
+            ),
+            line("remote pair off", &["remote.pair-off"], &["close the pairing open"]),
+        ],
+    },
+    Section {
+        heading: "Rooms (SoftPresenter Room boxes this computer drives, slides only for now)",
+        lines: &[
+            line("room [list]", &["room"], &["each room attached: connected or not, what it last applied"]),
+            line(
+                "room attach ADDRESS:PORT --code NNNNNN --check XXXX-XXXX-XXXX-XXXX",
+                &["room.attach"],
+                &[
+                    "attach a box once, with the code and key check it shows; it",
+                    "follows this computer's screens whenever both are on",
+                ],
+            ),
+            line(
+                "room detach NAME",
+                &["room.detach"],
+                &["let a room go; the box forgets this computer if it is connected"],
+            ),
+        ],
+    },
+    Section {
+        heading: "AirPlay (an iPhone, iPad or Mac shows its screen in a box on a slide; unofficial)",
+        lines: &[
+            line(
+                "mirror [status]",
+                &["mirror"],
+                &["on or off, the name devices see, who is showing a screen, who", "is waiting for an answer"],
+            ),
+            line("mirror on | mirror off", &["mirror.switch"], &["start receiving, or stop (off until switched on)"]),
+            line("mirror name NAME", &["mirror.name"], &["the name devices see"]),
+            line("mirror ask on|off", &["mirror.ask"], &["ask before each device is let in (on unless changed)"]),
+            line(
+                "mirror allow [ID] | mirror deny [ID]",
+                &["mirror.allow", "mirror.deny"],
+                &["answer a device that is waiting"],
+            )
+            .at(41),
+            line("mirror stop", &["mirror.stop"], &["end the screen being shown now"]),
+        ],
+    },
+    Section {
+        heading: "AI assistants (answered by sp itself, without the app; docs/mcp.md)",
+        lines: &[
+            line("mcp", &["mcp"], &["the MCP server an assistant starts; not for typing"]),
+            line(
+                "mcp status",
+                &["mcp.status"],
+                &[
+                    "the two switches, and whether each assistant app found here has",
+                    "SoftPresenter (Claude Desktop, Claude Code, ChatGPT / Codex,",
+                    "Cursor, VS Code / GitHub Copilot, Antigravity, Grok Build)",
+                ],
+            ),
+            line(
+                "mcp connect APP [--replace]",
+                &["mcp.connect"],
+                &[
+                    "add SoftPresenter to an app, as the card's Add does: desktop, code,",
+                    "chatgpt, cursor, copilot, antigravity or grok (--replace points an",
+                    "entry that starts another program at this copy)",
+                ],
+            ),
+            line("mcp disconnect APP", &["mcp.disconnect"], &["take it out again"]),
+        ],
+    },
+];
+
+/// The help, as `sp help` prints it.
+pub fn help() -> String {
+    let mut text = String::new();
+    let mut say = |line: &str| {
+        text.push_str(line);
+        text.push('\n');
+    };
+    for line in INTRO {
+        say(line);
+    }
+    for section in SECTIONS {
+        say("");
+        say(section.heading);
+        for line in section.lines {
+            if line.usage.is_empty() {
+                say("");
+                continue;
+            }
+            let mut usage = line.usage.lines();
+            let first = usage.next().unwrap_or_default();
+            let mut about = line.about.iter();
+            let at = line.about_at();
+            match about.next() {
+                Some(words) if at > 0 => {
+                    let gap = at.saturating_sub(2 + first.chars().count()).max(1);
+                    say(&format!("  {first}{}{words}", " ".repeat(gap)));
+                }
+                Some(words) => {
+                    say(&format!("  {first}"));
+                    say(&format!("{}{words}", " ".repeat(ABOUT)));
+                }
+                None => say(&format!("  {first}")),
+            }
+            for more in usage.chain(about.copied()) {
+                say(&format!("{}{more}", " ".repeat(ABOUT)));
+            }
+        }
+    }
+    say("");
+    for line in OUTRO {
+        say(line);
+    }
+    text
+}
+
+/// The help's lines that stand for a row.
+pub fn lines_of(id: &str) -> impl Iterator<Item = &'static Line> + '_ {
+    SECTIONS.iter().flat_map(|section| section.lines).filter(move |line| line.rows.contains(&id))
+}
+
+/// Every row as data, for `sp help --json`.
+pub fn json() -> Value {
+    json!({
+        "version": 1,
+        "commands": CATALOG.iter().map(row).collect::<Vec<_>>(),
+    })
+}
+
+fn row(spec: &Spec) -> Value {
+    let help: Vec<Value> = lines_of(spec.id)
+        .map(|line| {
+            json!({
+                "usage": line.usage.lines().collect::<Vec<_>>().join(" "),
+                "about": line.about.join(" "),
+            })
+        })
+        .collect();
+    json!({
+        "id": spec.id,
+        "area": name(spec.area),
+        "words": spec.words,
+        "params": spec.params.iter().map(param).collect::<Vec<_>>(),
+        "access": name(spec.access),
+        "reach": name(spec.reach),
+        "undo": name(spec.undo),
+        "finishes": name(spec.finishes),
+        "touches": spec.touches.iter().map(|part| name(*part)).collect::<Vec<_>>(),
+        "summary": spec.summary.en,
+        "examples": spec.examples,
+        "since": spec.since,
+        "help": help,
+    })
+}
+
+fn param(given: &Param) -> Value {
+    match *given {
+        Param::Name { key, of } => json!({"type": "name", "key": key, "of": name(of)}),
+        Param::Number { key, min, max, unit } => json!({
+            "type": "number",
+            "key": key,
+            "min": limit(min),
+            "max": limit(max),
+            "unit": name(unit),
+        }),
+        Param::Choice { key, values } => json!({"type": "choice", "key": key, "values": values}),
+        Param::Settings { keys } => json!({
+            "type": "settings",
+            "keys": keys.iter().map(|Key { key, value }| json!({"key": key, "value": param(value)})).collect::<Vec<_>>(),
+        }),
+        Param::File { key, exists } => json!({"type": "file", "key": key, "exists": exists}),
+        Param::Secret { key } => json!({"type": "secret", "key": key}),
+        Param::Words { key, most } => {
+            json!({"type": "words", "key": key, "most": (most != usize::MAX).then_some(most)})
+        }
+        Param::Flag { word } => json!({"type": "flag", "word": word}),
+        Param::Optional(inner) => {
+            let mut value = param(inner);
+            if let Some(fields) = value.as_object_mut() {
+                fields.insert("optional".to_owned(), Value::Bool(true));
+            }
+            value
+        }
+    }
+}
+
+/// A number's limit; none where it has none.
+fn limit(value: f64) -> Option<f64> {
+    (value.is_finite() && value.abs() != f64::MAX).then_some(value)
+}
+
+/// A variant's name, in snake case: `NotButtons` is `not_buttons`.
+fn name(value: impl std::fmt::Debug) -> String {
+    let mut name = String::new();
+    for (at, c) in format!("{value:?}").chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if at > 0 {
+                name.push('_');
+            }
+            name.push(c.to_ascii_lowercase());
+        } else {
+            name.push(c);
+        }
+    }
+    name
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn the_help_is_control_help_to_the_letter() {
+        let made = help();
+        let kept = crate::control::HELP;
+        if made != kept {
+            let at = made.lines().zip(kept.lines()).position(|(made, kept)| made != kept);
+            let at = at.unwrap_or(made.lines().count().min(kept.lines().count()));
+            panic!(
+                "line {}: made “{}”, kept “{}”",
+                at + 1,
+                made.lines().nth(at).unwrap_or_default(),
+                kept.lines().nth(at).unwrap_or_default()
+            );
+        }
+    }
+
+    /// Each line names rows that are in the table, once each; each row is on a line; and the rows
+    /// come in the help's order, so that the help can be made by going down the table.
+    #[test]
+    fn every_line_has_its_rows_and_every_row_a_line_in_order() {
+        let mut order = Vec::new();
+        let mut commands = 0;
+        for line in SECTIONS.iter().flat_map(|section| section.lines) {
+            let ids: BTreeSet<_> = line.rows.iter().collect();
+            assert_eq!(ids.len(), line.rows.len(), "a row twice on “{}”", line.usage);
+            commands += usize::from(!line.rows.is_empty());
+            for id in line.rows {
+                assert!(CATALOG.iter().any(|spec| spec.id == *id), "the help names {id}, which has no row");
+                if !order.contains(id) {
+                    order.push(*id);
+                }
+            }
+        }
+        // 213 command lines at dev.39 and 46 the studio work added, less the one that gives the
+        // general names (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(commands, 258, "the help's command lines");
+        let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
+        assert_eq!(order, rows, "the rows, in the order the help first names them");
+    }
+
+    #[test]
+    fn json_gives_every_row_with_its_help() {
+        let json = json();
+        let commands = json["commands"].as_array().expect("commands");
+        assert_eq!(commands.len(), CATALOG.len());
+        for command in commands {
+            let id = command["id"].as_str().expect("an id");
+            assert!(!command["help"].as_array().expect("help").is_empty(), "{id} has no help line");
+            assert!(!command["examples"].as_array().expect("examples").is_empty(), "{id} has no example");
+        }
+        let level = commands.iter().find(|command| command["id"] == "mixer.level").expect("mixer.level");
+        assert_eq!(level["access"], "live");
+        assert_eq!(level["reach"], "admin");
+        assert_eq!(level["words"], json!(["mixer", "level"]));
+        assert_eq!(level["params"][0], json!({"type": "name", "key": "strip", "of": "strip"}));
+        assert_eq!(level["params"][1]["optional"], true);
+        assert_eq!(level["help"][0]["usage"], "mixer level STRIP [main|outN|fxN] DB|up|down|off");
+        let pair = commands.iter().find(|command| command["id"] == "remote.pair").expect("remote.pair");
+        assert_eq!(pair["reach"], "computer");
+        assert_eq!(pair["touches"], json!(["redraw"]));
+        // A usage the help breaks over three lines is one line here, and a limit that is none is
+        // left out.
+        let add = commands.iter().find(|command| command["id"] == "value.add").expect("value.add");
+        assert!(add["help"][0]["usage"].as_str().is_some_and(|usage| usage.ends_with("[every=SECONDS|off]")));
+        assert_eq!(add["help"][0]["about"], "");
+        let item = commands.iter().find(|command| command["id"] == "value.current").expect("value.current");
+        assert_eq!(item["params"][1]["max"], Value::Null);
+        assert_eq!(item["params"][1]["min"], 1.0);
+    }
+
+    /// The help's notes are the two lines that aren't commands.
+    #[test]
+    fn the_notes_are_the_lines_without_rows() {
+        let notes: Vec<_> = SECTIONS
+            .iter()
+            .flat_map(|section| section.lines)
+            .filter(|line| line.rows.is_empty() && !line.usage.is_empty())
+            .map(|line| line.usage)
+            .collect();
+        assert_eq!(notes.len(), 2, "{notes:?}");
+    }
+}
