@@ -11430,8 +11430,9 @@ fn a_file_source_feeds_live_values_and_the_lower_third_shows_them() {
     copy.quit().assert_clean(&run);
 }
 
-/// Outputs through the app's own handler: an OSC output and a webhook are added and tested
-/// against listeners on this computer (the test's reply held until it is done), the webhook's
+/// Outputs through the app's own handler: an OSC output and a webhook are added (paused, so
+/// only the tests reach the listeners) and tested against listeners on this computer (the
+/// test's reply held until it is done), the webhook's
 /// secret is shown once and never listed, saved or logged, the webhook's key stays out of the
 /// list and the log, and both are kept for the next start.
 #[test]
@@ -11463,9 +11464,9 @@ fn outputs_are_set_up_and_tested_through_the_command_line() {
     });
     let key = "k3y0123456789abcdefghijklmnop";
     let copy = run.start(&[]);
-    let added = copy.ok(&["output", "add", "osc", &format!("127.0.0.1:{osc_port}"), "--rate", "5"]);
+    let added = copy.ok(&["output", "add", "osc", &format!("127.0.0.1:{osc_port}"), "--rate", "5", "--paused"]);
     assert_eq!(added.data["id"], "osc-1", "{added:?}");
-    let hook = copy.ok(&["output", "add", "webhook", &format!("http://127.0.0.1:{hook_port}/hook/{key}")]);
+    let hook = copy.ok(&["output", "add", "webhook", &format!("http://127.0.0.1:{hook_port}/hook/{key}"), "--paused"]);
     let secret = hook.data["secret"].as_str().expect("the secret, shown once").to_owned();
     assert!(secret.starts_with("spwh_"), "{secret}");
     let tested = copy.ok(&["output", "test", "osc-1"]);

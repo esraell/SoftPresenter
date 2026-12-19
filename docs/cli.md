@@ -682,7 +682,7 @@ put in a webhook's address.
 **Who sets them up.** A files output names a folder on this computer, so it is added, changed,
 paused and removed at the computer only. OSC and webhooks are set up at the computer or from a
 [remote page](#remote-control) signed in with the password (or a program paired with editing
-allowed), though not to this computer itself (`localhost`, `127.0.0.1`), which is set up at the
+allowed), though not to an address written as this computer (`localhost`, `127.0.0.1`), which is set up at the
 computer. A device paired only to run the show, a room phone and an AI assistant may list the
 outputs, and nothing more; their list has each output's id, kind and state, never where it
 sends. An output's address, folder and settings are left out of the log: only the command, and

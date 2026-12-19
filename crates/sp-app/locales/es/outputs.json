@@ -6,7 +6,7 @@
   "outputs.changed": "Se cambió {id}.",
   "outputs.dropped": "La salida {id} se quedó atrás: se dejaron fuera los eventos más antiguos que esperaban.",
   "outputs.events_problem": "--events acepta all, o nombres de eventos separados por comas, como slide.changed,timer.* (una salida OSC acepta también none).",
-  "outputs.folder_problem": "Da la carpeta con su ruta completa, como /Users/Shared/stream-text.",
+  "outputs.folder_problem": "Da la carpeta con su ruta completa, desde la raíz del disco.",
   "outputs.keys_problem": "--keys acepta all, o claves separadas por comas: {keys}.",
   "outputs.kind.files": "archivos",
   "outputs.kind.osc": "OSC",

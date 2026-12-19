@@ -6,7 +6,7 @@
   "outputs.changed": "{id} wurde geändert.",
   "outputs.dropped": "Die Ausgabe {id} ist zurückgefallen: Die ältesten wartenden Ereignisse wurden ausgelassen.",
   "outputs.events_problem": "--events nimmt all oder durch Kommas getrennte Ereignisnamen, etwa slide.changed,timer.* (eine OSC-Ausgabe nimmt auch none).",
-  "outputs.folder_problem": "Gib den Ordner mit seinem vollständigen Pfad an, etwa /Users/Shared/stream-text.",
+  "outputs.folder_problem": "Gib den Ordner mit seinem vollständigen Pfad an, vom Stamm des Laufwerks aus.",
   "outputs.keys_problem": "--keys nimmt all oder durch Kommas getrennte Schlüssel: {keys}.",
   "outputs.kind.files": "Dateien",
   "outputs.kind.osc": "OSC",

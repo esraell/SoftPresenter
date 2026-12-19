@@ -5751,7 +5751,7 @@ mod tests {
             ["output", "set", "webhook-1", "…"]
         );
         assert_eq!(shown("output set webhook-1 secret=new"), ["output", "set", "webhook-1", "…"]);
-        assert_eq!(shown("output add files /Users/Shared/stream"), ["output", "add", "files", "…"]);
+        assert_eq!(shown("output add files /srv/stream"), ["output", "add", "files", "…"]);
         assert_eq!(shown("output add https://hooks.example.org/KEY123"), ["output", "add", "…"]);
         assert_eq!(shown("output https://hooks.example.org/KEY123"), ["output", "…"]);
         assert_eq!(shown("output test osc-1"), ["output", "test", "osc-1"]);

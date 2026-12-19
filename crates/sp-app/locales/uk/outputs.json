@@ -6,7 +6,7 @@
   "outputs.changed": "{id} змінено.",
   "outputs.dropped": "Вивід {id} відстав: найстаріші події, що чекали, пропущено.",
   "outputs.events_problem": "--events приймає all або назви подій через кому, наприклад slide.changed,timer.* (вивід OSC приймає й none).",
-  "outputs.folder_problem": "Вкажіть теку повним шляхом, наприклад /Users/Shared/stream-text.",
+  "outputs.folder_problem": "Вкажіть теку повним шляхом, від кореня диска.",
   "outputs.keys_problem": "--keys приймає all або ключі через кому: {keys}.",
   "outputs.kind.files": "файли",
   "outputs.kind.osc": "OSC",

@@ -1194,7 +1194,7 @@ mod tests {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
         }
         for line in [
-            "output add files /Users/Shared/stream",
+            "output add files /srv/stream",
             "output add FILES /etc",
             "output set files-1 folder=/etc",
             "output remove files-1",

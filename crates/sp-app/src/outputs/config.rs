@@ -293,8 +293,7 @@ pub fn folder(text: &str) -> Result<PathBuf, String> {
     if ok {
         Ok(path.to_path_buf())
     } else {
-        Err(t("outputs.folder_problem", "Give the folder by its full path, such as /Users/Shared/stream-text.")
-            .to_owned())
+        Err(t("outputs.folder_problem", "Give the folder by its full path, from the top of the disk.").to_owned())
     }
 }
 

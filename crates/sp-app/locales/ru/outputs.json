@@ -6,7 +6,7 @@
   "outputs.changed": "{id} изменён.",
   "outputs.dropped": "Вывод {id} отстал: самые старые ожидавшие события пропущены.",
   "outputs.events_problem": "--events принимает all или имена событий через запятую, например slide.changed,timer.* (вывод OSC принимает и none).",
-  "outputs.folder_problem": "Укажите папку полным путём, например /Users/Shared/stream-text.",
+  "outputs.folder_problem": "Укажите папку полным путём, от корня диска.",
   "outputs.keys_problem": "--keys принимает all или ключи через запятую: {keys}.",
   "outputs.kind.files": "файлы",
   "outputs.kind.osc": "OSC",
