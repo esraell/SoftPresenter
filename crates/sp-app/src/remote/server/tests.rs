@@ -887,6 +887,65 @@ fn switching_off_closes_every_page_and_stops_listening() {
 }
 
 #[test]
+fn signing_in_without_a_password_set_returns_conflict() {
+    let test = start_test("no-password");
+    test.shared.store.lock().unwrap().saved.password = None;
+    let answer = test.sign_in(PASSWORD);
+    assert_eq!(answer.status, 409, "{}", answer.text());
+    let reply = said(&answer);
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["text"], "No password is set: set one in Settings › Phone remote.");
+}
+
+#[test]
+fn credential_body_read_errors_are_bad_requests_unless_too_long() {
+    let test = start_test("credential-body");
+    let local = SocketAddr::from(([127, 0, 0, 1], test.port));
+    test.runtime.block_on(async {
+        for path in ["/api/login", "/api/pair"] {
+            let broken = Body::from_stream(futures_util::stream::iter([
+                Ok(Bytes::from_static(b"{")),
+                Err(std::io::Error::other("body read failed")),
+            ]));
+            for (body, status) in [
+                (broken, StatusCode::BAD_REQUEST),
+                (Body::from(vec![b' '; MOST_LOGIN_BYTES]), StatusCode::BAD_REQUEST),
+                (Body::from(vec![b' '; MOST_LOGIN_BYTES + 1]), StatusCode::PAYLOAD_TOO_LARGE),
+            ] {
+                let request = axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri(path)
+                    .header(header::HOST, test.host())
+                    .header(header::ORIGIN, test.origin())
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .extension(Conn { local, peer: local })
+                    .body(body)
+                    .expect("request");
+                let answer = tower::ServiceExt::oneshot(router(test.shared.clone()), request).await.expect("response");
+                assert_eq!(answer.status(), status, "{path}");
+            }
+        }
+    });
+}
+
+#[test]
+fn commands_work_before_hello() {
+    let test = start_test("before-hello");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let command = r#"{"type":"command","id":1,"args":["status"]}"#;
+        page.send(tungstenite::Message::text(command)).await.expect("sent");
+        let reply = next_json(&mut page).await;
+        assert_eq!(reply["type"], "reply");
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["reply"]["ok"], true);
+        assert_eq!(*test.fake.commands.lock().unwrap(), [vec!["status".to_owned()]]);
+        assert_eq!(test.fake.refreshed.load(Ordering::Acquire), 0);
+    });
+}
+
+#[test]
 fn limits_hold() {
     let test = start_test("limits");
     let token = test.token();
@@ -916,7 +975,11 @@ fn limits_hold() {
             next_json(&mut page).await;
             pages.push(page);
         }
-        assert!(test.socket(&token, Some(&test.origin())).await.is_err());
+        let Err(tungstenite::Error::Http(answer)) = test.socket(&token, Some(&test.origin())).await else {
+            panic!("expected an HTTP refusal for the extra page");
+        };
+        assert_eq!(answer.status().as_u16(), 503);
+        assert_eq!(answer.headers().get("retry-after").and_then(|h| h.to_str().ok()), Some("5"));
         // Commands past twenty a second (forty at once) are refused, not queued without end.
         let page = &mut pages[0];
         let mut refused = 0;
@@ -1447,7 +1510,7 @@ fn pairing_when_fifty_devices_are_remembered_is_refused_and_keeps_the_code() {
     }
     let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
     let full = test.pair(&code, "Companion");
-    assert_eq!(full.status, 503, "{}", full.text());
+    assert_eq!(full.status, 409, "{}", full.text());
     let text = said(&full)["text"].as_str().unwrap_or_default().to_owned();
     assert!(text.contains("devices are remembered already"), "{text}");
     assert!(test.paired().is_empty());
@@ -1568,7 +1631,7 @@ fn a_right_code_waiting_while_a_new_password_is_set_keeps_nothing() {
         store.set_password(hash).expect("set");
         shared.sign_out_all();
     });
-    assert_eq!(answer.status, 503, "{}", answer.text());
+    assert_eq!(answer.status, 409, "{}", answer.text());
     assert_eq!(said(&answer)["text"], WIPED);
     assert!(test.paired().is_empty(), "no device is kept");
     assert_eq!(test.pair(&code, "Companion").status, 409);
@@ -1581,7 +1644,7 @@ fn a_right_code_waiting_while_forget_all_wipes_the_store_keeps_nothing_and_close
     let test = start_test("pair-wiped-forget-all");
     let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
     let answer = pair_while_the_store_is_held(&test, &code, auth::Store::forget_all);
-    assert_eq!(answer.status, 503, "{}", answer.text());
+    assert_eq!(answer.status, 409, "{}", answer.text());
     assert_eq!(said(&answer)["text"], WIPED);
     assert!(test.paired().is_empty(), "no device is kept");
     let next = test.pair(&code, "Companion");
@@ -1621,14 +1684,11 @@ fn a_role_asked_for_in_the_body_is_not_taken() {
     assert_eq!(test.paired().iter().map(|d| d.role).collect::<Vec<_>>(), [Role::Buttons]);
 }
 
-// API audit, 18 Dec 2026 (softpresenter-dev/docs/2026-12-18-api-audit.md). Each test below is the
-// contract the fix should meet, ignored until the fix lands: run them with `--ignored` to see
-// the finding, and un-ignore each with its fix. The finding's number is in the test's name.
+// API audit, 18 Dec 2026 (softpresenter-dev/docs/2026-12-18-api-audit.md).
 
 /// A page or program that must wait is told for how long (`Retry-After`), as a sign-in that must
 /// wait is: a program can't count down from words.
 #[test]
-#[ignore = "API audit A3: 429 on the WebSocket upgrade has no Retry-After"]
 fn audit_a3_a_device_that_connected_too_often_is_told_when_to_try_again() {
     let test = start_test("audit-a3");
     let token = test.token();
@@ -1647,6 +1707,8 @@ fn audit_a3_a_device_that_connected_too_often_is_told_when_to_try_again() {
                         "a 429 without Retry-After: {:?}",
                         answer.headers()
                     );
+                    let seconds: u64 = answer.headers()["retry-after"].to_str().unwrap().parse().unwrap();
+                    assert!((1..=5).contains(&seconds), "retry after {seconds} seconds");
                     return;
                 }
                 Err(other) => panic!("{other}"),
@@ -1658,16 +1720,26 @@ fn audit_a3_a_device_that_connected_too_often_is_told_when_to_try_again() {
 
 /// A 405 names the methods the address takes (RFC 9110 §15.5.6: the server MUST send `Allow`).
 #[test]
-#[ignore = "API audit A4: 405 answers carry no Allow header"]
 fn audit_a4_a_wrong_method_is_told_which_one_is_right() {
     let test = start_test("audit-a4");
     let login = test.get("/api/login", None);
     assert_eq!(login.status, 405);
     assert_eq!(login.header("allow"), Some("POST"), "{:?}", login.headers);
+    for path in ["/api/pair", "/api/logout"] {
+        let answer = test.get(path, None);
+        assert_eq!(answer.status, 405);
+        assert_eq!(answer.header("allow"), Some("POST"), "{:?}", answer.headers);
+    }
     let token = test.token();
-    let page = test.runtime.block_on(test.http("DELETE", "/", &[("Cookie", &format!("{COOKIE}={token}"))], b""));
+    let cookie = format!("{COOKIE}={token}");
+    let page = test.runtime.block_on(test.http("DELETE", "/", &[("Cookie", &cookie)], b""));
     assert_eq!(page.status, 405);
     assert!(page.header("allow").is_some_and(|allow| allow.contains("GET")), "{:?}", page.headers);
+    assert_eq!(page.header("allow"), Some("GET, HEAD"));
+    let socket =
+        test.runtime.block_on(test.http("POST", "/api/ws", &[("Cookie", &cookie), ("Origin", &test.origin())], b""));
+    assert_eq!(socket.status, 405);
+    assert_eq!(socket.header("allow"), Some("GET"));
 }
 
 /// Every refusal says what kind of refusal it is in a word a program can match, whatever language
@@ -1708,7 +1780,6 @@ fn audit_a1_every_refusal_carries_a_code_beside_its_words() {
 /// A message past the limit closes the page with 1009 (message too big), so a program knows why
 /// and doesn't reconnect and send it again.
 #[test]
-#[ignore = "API audit A5: a message past the limit drops the connection without a close code"]
 fn audit_a5_a_message_past_the_limit_is_closed_as_too_big() {
     let test = start_test("audit-a5");
     let token = test.token();

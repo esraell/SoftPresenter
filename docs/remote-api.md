@@ -170,24 +170,34 @@ someone typing its address.
 
     {"password": "…"}
 
-- **Right:** `200 {"ok": true, "device": "Safari on an iPad"}` and a cookie:
-  `Set-Cookie: __Host-sp_device=<token>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000`.
-  The token is 256 random bits from the system's random source; the computer keeps only its
-  SHA-256, with the device's name (made from the browser's user agent: browser and system,
-  nothing more), when it was first and last seen, and its address. The page can't read the
-  cookie (HttpOnly); the browser sends it with the page's own requests only.
-- **Wrong:** `401 {"ok": false, "text": "That password isn't right."}`.
-- **Too many wrong:** after three wrong passwords in a row from one address, each must wait:
-  1 s, 2 s, 4 s… up to a minute; ten in a row shut the address out for 15 minutes; past 30
-  wrong passwords a minute from everywhere together, everyone waits out that minute. While an
-  address must wait, its password isn't even checked:
-  `429 {"ok": false, "text": "Too many wrong passwords. Try again in 4 s.", "wait": 4}` with
-  `Retry-After: 4`. A right password clears its address.
-- **No password set yet:** `503` with text saying to set one in Settings.
+| Status | When |
+|---|---|
+| `200` | Signed in with `{"ok": true, "device": "Safari on an iPad"}` and a cookie |
+| `400` | Body read failed or the body lacked valid JSON with a string `password` |
+| `401` | Wrong password, with JSON `{"ok": false, "text": "That password isn't right."}` |
+| `403` | Missing or wrong `Origin` |
+| `405` | Wrong method, with `Allow: POST` |
+| `409` | No password is set, with JSON text pointing to Settings › Phone remote |
+| `413` | Body over 4 KB |
+| `415` | Missing or wrong JSON content type |
+| `421` | Wrong `Host` |
+| `429` | Too many wrong tries, with `Retry-After` and JSON `{"ok": false, "text": "Too many wrong passwords. Try again in 4 s.", "wait": 4}` |
+| `503` | Password hashing is busy (`Retry-After: 2`), or the device could not be remembered (JSON with the reason) |
 
-Each `text` is in the app's language ([below](#the-apps-language)): in Spanish, `"Esa contraseña
-no es correcta."` and `"Demasiadas contraseñas incorrectas. Inténtalo de nuevo dentro de 4 s."`.
-Show it as it comes; `wait` is the seconds as a number, for a page that counts down itself.
+The cookie is
+`Set-Cookie: __Host-sp_device=<token>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000`.
+The token is 256 random bits from the system's random source. The computer keeps its SHA-256
+with the device's name (from the user agent's browser and system), when it was first and last
+seen, and its address. The browser sends the cookie with the page's own requests and keeps it
+out of reach of the page's scripts (HttpOnly).
+
+After three wrong passwords in a row from one address, further wrong tries bring waits of 1 s,
+2 s, 4 s and so on up to a minute. Ten in a row shut the address out for 15 minutes. Past 30
+wrong passwords in a minute from everywhere together, everyone waits out the minute. While an
+address must wait, its password isn't checked. A right password clears its address.
+
+Show the JSON `text` as it comes ([the app's language](#the-apps-language)). A page that counts
+down can use `wait`, the seconds as a number.
 
 `POST /api/logout` (same Origin rule) forgets this device: its pages close, and the cookie is
 cleared.
@@ -269,18 +279,18 @@ is either **plain text in English** (for the program's author) or **JSON in the 
 | Answer | Body | When |
 |---|---|---|
 | `421` | text: "This address isn't one SoftPresenter serves." | The `Host` isn't this server's ([rule 1](#the-rules-every-request-goes-through)) |
-| `405` | text: "Pair with POST." | Any other method (a browser's `OPTIONS` too: no cross-origin access is given) |
+| `405` | text: "Pair with POST." | Any other method, with `Allow: POST` |
 | `403` | text: "Not from this page." | An `Origin` that isn't `https://` + the Host: another page's, `null`, or unreadable |
 | `415` | text: "Send JSON." | No `Content-Type: application/json` |
 | `429` | JSON, "Too many wrong tries. Try again in 4 s.", with `"wait": 4` and `Retry-After: 4` | This address must wait, after wrong codes or wrong passwords (the guard counts them together); the code isn't even read |
 | `413` | text: "Too long." | A body over 4 KB |
-| `400` | text: `Send {"code": "…", "name": "…"}.` | Not that shape: the code is a string of its six figures, and `name` may be left out |
+| `400` | text: `Send {"code": "…", "name": "…"}.` | The body could not be read or has the wrong shape. The code is a string of its six figures, and `name` may be left out |
 | `409` | JSON, "No pairing is open: choose Pair a Device in SoftPresenter first." | None is open, or it was closed (above) |
 | `401` | JSON, "That code isn't right." | A wrong code, counted; from the fourth in a row, while the address must wait, a `429` instead |
 | `401` | JSON, "Too many wrong codes: the pairing has closed. Open it again in SoftPresenter." | The fifth wrong code, which closes the pairing (the next is `409`) |
 | `410` | JSON, "That code has run out: open Pair a Device again." | The two minutes are over, or the code was used (of two programs sending it at once, one pairs) |
-| `503` | JSON, "Devices were forgotten or the password changed while pairing: open Pair a Device again." | A new password or Forget All came between the code and the device being kept: nothing is kept, and the pairing closes |
-| `503` | JSON, "50 devices are remembered already. Forget one in Settings › Phone remote first.", or why the settings couldn't be written | Nothing is kept; the code works again for the time it has left |
+| `409` | JSON, "Devices were forgotten or the password changed while pairing: open Pair a Device again." | A new password or Forget All came between the code and the device being kept, so the pairing closes |
+| `409` | JSON, "50 devices are remembered already. Forget one in Settings › Phone remote first.", or why the settings couldn't be written | The device could not be kept. The code works again for the time it has left |
 | `503` | JSON, "Busy." | It can't be told whether the device was kept: the code stays spent, and the operator opens another |
 | `200` | JSON, `{"ok": true, "token": "…", "device": {"id": "Hk3aB9xQzT4w", "name": "Companion on studio-pc", "role": "buttons"}}` | Paired |
 
@@ -357,8 +367,9 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
    Anything else is `421`. So a web page elsewhere that gets its own name pointed at the
    computer (DNS rebinding) is refused.
 2. **A signed-in device** (a page's cookie, or a paired program's token sent as that cookie),
-   for everything except `/login`, `/login.js`, `/style.css`, the `/next/` redirects,
-   `/favicon.ico` and `POST /api/pair`: otherwise `401` (or `303` to `/login` for `/`).
+   for everything except `/login`, `/login.js`, `/style.css`, the interface fonts and their
+   licences, the `/next/` redirects, `/favicon.ico`, `POST /api/login` and `POST /api/pair`.
+   Without a device, protected endpoints answer `401` (or `303` to `/login` for `/`).
 3. **Origin** must be `https://` + that Host on `POST /api/login`, `POST /api/logout` and the
    WebSocket upgrade; otherwise `403`. `POST /api/pair` also takes none, as a program sends
    it, but refuses any other (it carries no cookie to misuse, only a code). Sign-in and pairing
@@ -386,7 +397,8 @@ put it in with `textContent`, never `innerHTML`.
 | `GET /login`, `/login.js`, `/style.css` | no | The sign-in page, its script, the style sheet |
 | `GET /app.js` | yes | The page's script |
 | `GET /fonts/SoftPresenterSans-{Regular,Bold,Italic,BoldItalic}.woff2`, `/fonts/OFL.txt` | yes (else 401) | The slide face, SoftPresenter Sans, and its licence; these names only |
-| `GET /next/`, `/next/app.js`, `/next/style.css`, `/next/fonts/…` (the same names as above) | no | `307` to the same file at `/` (the page used to be tried out under `/next/`; bookmarks still work). Any other name under `/next/` is `404`; the new address is never made from the request's text |
+| `GET /fonts/InterVariable.woff2`, `/fonts/JetBrainsMono-{Regular,Medium,Bold,ExtraBold}.woff2`, `/fonts/Inter-LICENSE.txt`, `/fonts/JetBrainsMono-OFL.txt` | no | The interface fonts and their licences, served before sign-in |
+| `GET /next/`, `/next/app.js`, `/next/style.css`, `/next/fonts/…` (the font and licence names above) | no | `307` to the matching address at `/` for older bookmarks. Other names under `/next/` are `404` |
 | `GET /favicon.ico` | no | 204 |
 | `POST /api/login` | no | Sign in (above) |
 | `POST /api/pair` | no | A program pairs with the code opened at the computer ([above](#post-apipair)) |
@@ -402,11 +414,10 @@ asks once whether it changed (304), and fetches the fonts once. The page names i
 style by relative address, and its fonts from the style sheet by `fonts/…`. The sign-in
 page's script posts to `/api/login` as above (the Sign In button stays disabled until the script
 runs), and its form is `method="post"`, so a Return pressed early can't send the password in the
-address. The sign-in page and the style sheet are open to anyone; the page, its script and the
-fonts are for a signed-in device only.
+address.
 
 **The language, before anything else comes.** The app writes the language its words are in
-(`en`, `es`, `ru` or `uk`, as [`app.language`](#the-apps-language)) into four files as it sends
+(`en`, `es`, `ru`, `uk` or `de`, as [`app.language`](#the-apps-language)) into four files as it sends
 them: `<html lang="en"` becomes `<html lang="es"` in `index.html` and `login.html`, and a line
 `window.SP_LANGUAGE = "es";` goes into `app.js` right after `window.SP_REMOTE = true;` and into
 `login.js` right after its `"use strict";` (so the sign-in page can speak the language before
@@ -421,6 +432,18 @@ One socket per page: `wss://HOST/api/ws`, opened with the cookie and the page's 
 browser does both by itself). Messages are JSON text, except the live preview's binary
 pictures. The page sends at most 64 KB a message.
 
+| Upgrade status | When |
+|---|---|
+| `101` | Switched to the WebSocket protocol |
+| `400` | Required WebSocket headers are missing or invalid |
+| `401` | Missing or unrecognised device token |
+| `403` | Missing or wrong `Origin` |
+| `405` | Wrong method, with `Allow: GET` |
+| `421` | Wrong `Host` |
+| `426` | The connection cannot be upgraded |
+| `429` | This device has connected too often. `Retry-After` gives the seconds until it can try again |
+| `503` | The server or this device has too many pages open, with `Retry-After: 5` |
+
 ### hello
 
 The first thing to send, within 10 seconds:
@@ -429,6 +452,8 @@ The first thing to send, within 10 seconds:
 
 `preview` (optional) starts the live preview; `resume` (optional) is the epoch and version the
 page last had. The answer is a snapshot, or (resuming) a change with exactly what was missed.
+Commands can run and receive replies as soon as the WebSocket opens. The 10-second deadline
+for `hello` still applies, and state updates begin after it.
 
 ### snapshot
 
@@ -658,6 +683,7 @@ browser answers pings by itself) for 45 seconds.
 | 4401 | Signed out: the device was forgotten, or the password changed | go to `/login` (a paired program: say it must be paired again) |
 | 4000 | Disconnected at the computer (Settings › Phone remote › Disconnect) | stay disconnected until the person asks to connect again |
 | 1001 | Remote Control was switched off | reconnect with the usual pauses |
+| 1009 | A message exceeded 64 KB | reduce the message size before retrying |
 | 4008 | Too slow to take what it was sent, silent too long, or no hello in time | reconnect and resume |
 | 1013 | Too many pages connected | try again later |
 
@@ -672,7 +698,7 @@ and quotation marks (its `locales/<language>/format.json`):
     {"app": {"language": "es",
              "format": {"decimal": ",", "group": ".", "group_from": 5, "quote_open": "“", "quote_close": "”"}}}
 
-`language` is `en`, `es`, `ru` or `uk`: the one chosen in Settings › Language, or, with
+`language` is `en`, `es`, `ru`, `uk` or `de`: the one chosen in Settings › Language, or, with
 the setting on Automatic, the computer's (English when the computer's isn't one of these); never
 `auto`. `group_from` is how many figures a whole number needs before it is grouped (Spanish writes
 1234 but 13.613; English 1,234). It is sent again, in the same change as every part whose words
@@ -697,8 +723,12 @@ ticks (`timers`, `audio`, `token`), plus:
 
     {"live": {"song": "River Song", "slide": 2, "slides": 6, "words": "…", "kind": "song|passage|voxlive|catalog",
               "id": "<song id>", "number": 4, "playlist": "Sunday", "item": 3},
-     "next_slide": 3, "media": "Waves.mp4", "message": "Welcome", "props": ["Logo"],
+     "next_slide": 3, "media": "Waves.mp4", "media_ndi_source": null,
+     "backdrop": {"name": "Backdrop", "missing": false},
+     "video": {"end_action": "stop", "starts_at": 0, "ends_at": 30, "volume": 100},
+     "message": "Welcome", "props": ["Logo"],
      "audience_on": true, "stage_on": true, "selected_song": "…", "announcements": "…",
+     "display_kept_awake": {"kept": true, "how": "…"},
      "media_playlist": "…", "playlist": {"name": "Sunday", "item": 3, "item_last_opened": "…", "listed": true},
      "continuous": false, "identify": false, "main_theme": "Built-in",
      "main_theme_built_in": true, "main_theme_label": "Incluido",
@@ -721,6 +751,14 @@ built-in theme under the name the app gave it has `main_theme_built_in: true` an
 window calls it otherwise, `main_theme_label` ([built-in names](#built-in-names)).
 `live.playlist` (the playlist in front) carries the same `name`, `built_in` and `label` as the
 `playlist` part.
+
+- `live.backdrop` is the configured backdrop's display name and whether its picture is missing,
+  or `null` when no backdrop is set.
+- `live.media_ndi_source` is the live media input's source name (a short name for a local
+  capture input), or `null` without such an input.
+- `live.display_kept_awake` gives the boolean `kept` and the app's description in `how`.
+- `live.video` gives the video end action, playable range in seconds and volume (0–100), or
+  `null` without a live video. The `media.video` part below also gives playback state and timing.
 
 **`playlist`** — the playlist in front: `{"name", "number", "rev", "live_item", "items": […]}`
 (and `built_in`, `label` for the untouched first playlist: [built-in names](#built-in-names)),
@@ -783,6 +821,7 @@ changes or an item leaves it.
     {"showing": {"id", "name"},
      "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms",
                "end_action", "starts_at", "ends_at", "volume"},
+     "ndi_muted": false,
      "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
 
@@ -792,6 +831,7 @@ to advance. It is null while the current item has no countdown.
 The video reports its playable range in seconds as `starts_at` and `ends_at`, and as `volume`
 the level (0–100) every video plays at (Settings › Sound, VOLUME under the preview). `end_action` is `stop`, `clear`, `loop` or `next`. It is null
 while a media playlist runs the video. `ends_at` can be null while the file opens.
+`media.ndi_muted` is the live NDI input's mute setting, or `null` without an NDI mute setting.
 
 **`audio`** — `{"track", "track_id", "playing", "paused", "length_ms", "started_at",
 "position_ms", "volume" (0–100), "mute", "shuffle", "through", "loop", "crossfade" (seconds)}`.
@@ -872,7 +912,7 @@ The page has its own words in its own tables; the app tells it which language to
 `window.SP_LANGUAGE` in the page's script before the first snapshot) and sends what it says
 itself in that language, as the window says it:
 
-- the sign-in answers (`401`, `429`, `503`);
+- the sign-in text for a wrong password, a missing password or too many attempts (`401`, `409`, `429`);
 - refusals (`ok: false`) the app has words for: those the policy gives (what is done at the
   computer: "Elegir en la barra de menús se hace en el ordenador, no desde la página remota.",
   a command closed to pages), the server's own (too many commands, busy, no answer in time, a

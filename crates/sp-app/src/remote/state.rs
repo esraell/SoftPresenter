@@ -154,8 +154,8 @@ pub enum Pass {
     /// Right after a command (from `sp`, a page, an AI assistant) that may have changed
     /// something: published now, whatever the pace. Commands are few, and someone waits for each
     /// one's change: a page may send twenty a second (forty in a burst) and all pages together
-    /// forty a second (eighty in a burst), and `sp`'s and an assistant's come one at a time over
-    /// the command socket, each answered before the next is read. The seldom-changing parts go
+    /// forty a second (eighty in a burst), and `sp` and assistants send one command per
+    /// connection. The seldom-changing parts go
     /// only when they are due, and what the loop does after it (the clocks it runs, what follows
     /// from the change) is still the loop's to publish.
     Command,
@@ -205,6 +205,11 @@ impl Cadence {
         }
         let backstop = self.published_slow.map_or(now, |at| at + SLOW_EVERY + PUBLISH_EVERY);
         if backstop <= now { Publish::Now { slow: true } } else { Publish::At(backstop) }
+    }
+
+    /// A wall clock step changes the timestamps in the state, so publish a full update at once.
+    fn next_with_clock(&self, now: Instant, pass: Pass, language_changed: bool, clock: &mut super::Clock) -> Publish {
+        if clock.follow_wall() { Publish::Now { slow: true } } else { self.next(now, pass, language_changed) }
     }
 }
 
@@ -627,7 +632,7 @@ impl crate::App {
         let now = Instant::now();
         let local = crate::when::now();
         let day = crate::when::seconds_into_day(local.time());
-        // The remote clock is monotonic. Allow for wall-clock adjustments since it was set.
+        // Allow for differences smaller than the remote clock's resync threshold.
         let adjustment = (local.timestamp().as_millisecond() - clock.ms(now) as i64 + 500).div_euclid(1000);
         let local_offset = i64::from(local.offset().seconds()) + adjustment;
         let form = state.clock.known();
@@ -740,7 +745,7 @@ impl crate::App {
             published_slow: self.remote.published_slow,
             stirred: self.remote.stirred,
         };
-        let slow = match cadence.next(now, pass, language_changed) {
+        let slow = match cadence.next_with_clock(now, pass, language_changed, &mut self.remote.clock) {
             Publish::Now { slow } => slow,
             Publish::At(at) => return Some(at),
         };
@@ -792,6 +797,27 @@ mod tests {
     use super::*;
     use crate::i18n::with_language;
     use crate::service::Item;
+
+    #[test]
+    fn a_wall_clock_step_forces_a_full_publish() {
+        let wall = super::super::Clock::new();
+        let mut clock = super::super::Clock { unix_ms: wall.unix_ms - 3_600_000, ..wall };
+        let cadence = Cadence { published: Some(wall.at), published_slow: Some(wall.at), stirred: false };
+        assert_eq!(cadence.next_with_clock(wall.at, Pass::Loop, false, &mut clock), Publish::Now { slow: true });
+        // A timer already running keeps its elapsed time after the wall clock advances an hour.
+        let started = wall.at - Duration::from_secs(10);
+        assert!(clock.ms(started).abs_diff(wall.unix_ms - 10_000) < 1_000);
+        assert!(matches!(cadence.next_with_clock(wall.at, Pass::Loop, false, &mut clock), Publish::At(_)));
+    }
+
+    #[test]
+    fn small_wall_clock_jitter_does_not_force_a_publish() {
+        let wall = super::super::Clock::new();
+        let mut clock = super::super::Clock { unix_ms: wall.unix_ms + 500, ..wall };
+        let cadence = Cadence { published: Some(wall.at), published_slow: Some(wall.at), stirred: false };
+        assert!(matches!(cadence.next_with_clock(wall.at, Pass::Loop, false, &mut clock), Publish::At(_)));
+        assert_eq!(clock.unix_ms, wall.unix_ms + 500);
+    }
 
     #[test]
     fn undo_part_names_whose_change_comes_next() {

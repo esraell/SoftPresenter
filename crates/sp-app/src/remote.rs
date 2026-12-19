@@ -163,6 +163,16 @@ impl Clock {
         Clock { at: Instant::now(), unix_ms: server::now_ms() }
     }
 
+    /// Resyncs after sleep or a wall clock adjustment, ignoring small differences.
+    pub fn follow_wall(&mut self) -> bool {
+        let wall = Self::new();
+        if self.ms(wall.at).abs_diff(wall.unix_ms) <= 1000 {
+            return false;
+        }
+        *self = wall;
+        true
+    }
+
     pub fn ms(&self, instant: Instant) -> u64 {
         match instant.checked_duration_since(self.at) {
             Some(after) => self.unix_ms + after.as_millis() as u64,
@@ -850,7 +860,7 @@ impl Remote {
 
 /// The folders a path written in words starts in. Only these are recognised inside words, so a
 /// song's own words ("C /E /G", "Medley /Part 1/ Part 2") are never cut.
-const PATH_ROOTS: [&str; 14] = [
+const PATH_ROOTS: &[&str] = &[
     "/Users/",
     "/home/",
     "/Volumes/",
@@ -863,20 +873,24 @@ const PATH_ROOTS: [&str; 14] = [
     "/mnt/",
     "/media/",
     "/root/",
+    "/srv/",
+    "/data/",
+    "/usr/",
+    "/etc/",
+    "/nix/",
     "file://",
     "\\\\",
 ];
 
 /// Whether a path written in words starts at `at`: a home, volume or system folder (`/Users/`,
-/// `file://`, a network share), or a drive letter (`C:\`), at the start of the words or after a
+/// `file://`, a network share), or a drive letter (`C:\` or `C:/`), at the start of the words or after a
 /// space, a bracket or a quote.
 fn path_starts(text: &str, at: usize) -> bool {
     let bytes = text.as_bytes();
     let before = at.checked_sub(1).map(|b| bytes[b]);
     let starts = before.is_none_or(|b| matches!(b, b' ' | b'\t' | b'\n' | b'(' | b'[' | b'"' | b'\'' | b'='));
     let rest = &text[at..];
-    let windows =
-        bytes[at].is_ascii_alphabetic() && bytes.get(at + 1) == Some(&b':') && bytes.get(at + 2) == Some(&b'\\');
+    let windows = drive_path(&bytes[at..]);
     // The stage's own description of a picture names its file whatever folder it is in.
     let picture = text[..at].ends_with("a picture (") && (bytes[at] == b'/' || windows);
     starts && (windows || picture || PATH_ROOTS.iter().any(|root| rest.starts_with(root)))
@@ -889,11 +903,12 @@ fn file_name(path: &str) -> &str {
 
 /// Whether a whole string is an absolute path (`/…` or `C:\…` with a folder and a name in it).
 fn is_whole_path(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let absolute = bytes.first() == Some(&b'/')
-        || text.starts_with("file://")
-        || (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\');
+    let absolute = text.starts_with('/') || text.starts_with("file://") || drive_path(text.as_bytes());
     absolute && !text.contains('\n') && text.matches(['/', '\\']).count() >= 2 && !text.starts_with("/thumb/")
+}
+
+fn drive_path(bytes: &[u8]) -> bool {
+    matches!(bytes, [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
 }
 
 /// Words with every absolute path that starts in a known folder cut to its file name, for what
@@ -2558,16 +2573,16 @@ mod tests {
         drop(held);
     }
 
-    // API audit, 18 Dec 2026 (softpresenter-dev/docs/2026-12-18-api-audit.md): the contract the fix
-    // should meet, ignored until it lands.
-
     /// A Windows path written with forward slashes (as an imported song file or a typed path may
     /// give it) is cut to its file name too: the user's name in it stays on the computer.
     #[test]
-    #[ignore = "API audit H3: forward-slash drive paths and some Unix roots are not cut"]
     fn audit_h3_every_absolute_path_is_cut_whatever_its_slashes_or_root() {
         assert_eq!(without_paths("Can't open C:/Users/Pat/Videos/a.mp4"), "Can't open a.mp4");
         assert_eq!(without_paths("Can't open /srv/church/Videos/a.mp4"), "Can't open a.mp4");
         assert_eq!(without_paths("Can't open /data/sp/a.mp4"), "Can't open a.mp4");
+        assert_eq!(without_paths("Can't open /usr/local/a.mp4"), "Can't open a.mp4");
+        assert_eq!(without_paths("Can't open /etc/sp/a.mp4"), "Can't open a.mp4");
+        assert_eq!(without_paths("Can't open /nix/store/a.mp4"), "Can't open a.mp4");
+        assert!(is_whole_path("C:/Videos/a.mp4"));
     }
 }
