@@ -244,6 +244,30 @@ pub struct McpCall {
     /// same log: words from another program, cleaned before they are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// A refusal `sp mcp` made itself (the person's No, a client that can't ask, `run_command`'s
+    /// own), for the assistants' log only: sent with the words [`McpRefusal::ARGS`], which no
+    /// handler takes, so an app that doesn't know this field refuses the request and carries out
+    /// nothing; the app that does only adds one refusal line (`mcp::audit::refusal_record`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<McpRefusal>,
+}
+
+/// A refusal made in `sp mcp`, told to the app for its log of what assistants do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpRefusal {
+    /// `refused_assistant`, `nothing_done` (the person said no) or `bad_request`.
+    pub code: String,
+    /// The command's words, as the log keeps any (`grant::AuditRecord::params_of`).
+    #[serde(default)]
+    pub words: Vec<String>,
+    /// Why, on one line.
+    #[serde(default)]
+    pub text: String,
+}
+
+impl McpRefusal {
+    /// The words such a request is sent with: never a command.
+    pub const ARGS: [&str; 2] = ["mcp", "refusal"];
 }
 
 /// One reply: whether it worked, what to tell the person, and the same as data for programs.

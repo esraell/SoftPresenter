@@ -888,6 +888,24 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
     assert_eq!(secret["ok"], false, "{secret}");
     let next = copy.raw(&json!({"v": 2, "args": ["next"], "mcp": mcp("run_command:next_slide", true)}));
     assert_eq!(next["ok"], false, "the screens switch is off: {next}");
+    // A refusal `sp mcp` made itself (here the person's No), told to the app for the log only:
+    // one refusal line, and nothing carried out, whatever its words.
+    let mut said_no = mcp("run_command", false);
+    said_no["refusal"] = json!({"code": "nothing_done", "words": ["playlist", "new", "Kept Out"], "text": "The person said no.\u{1b}[2J"});
+    let noted = copy.raw(&json!({"v": 2, "args": ["mcp", "refusal"], "mcp": said_no}));
+    assert_eq!(noted["ok"], true, "{noted}");
+    // Never with a command's words, nor with a code that isn't a refusal's.
+    let mut posing = mcp("run_command", false);
+    posing["refusal"] = json!({"code": "nothing_done", "words": []});
+    let refused = copy.raw(&json!({"v": 2, "args": ["playlist", "new", "Kept Out"], "mcp": posing}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    let mut done = mcp("run_command", false);
+    done["refusal"] = json!({"code": "ok", "words": ["playlist", "new", "Kept Out"]});
+    assert_eq!(copy.raw(&json!({"v": 2, "args": ["mcp", "refusal"], "mcp": done}))["ok"], false);
+    // Nor without the assistant's field: then it is no command at all.
+    assert_eq!(copy.raw(&json!({"v": 2, "args": ["mcp", "refusal"]}))["ok"], false);
+    let lists = copy.ok(&["playlists"]);
+    assert!(!lists.text().contains("Kept Out"), "nothing made: {lists:?}");
     copy.quit();
 
     let mut command = run.program();
@@ -897,7 +915,7 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
     assert!(!stdout.contains("hunter2-kept-out"), "{stdout}");
     let kept: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{e}: {stdout}"));
     let kept = kept.as_array().expect("a list of the records");
-    assert_eq!(kept.len(), 3, "a change and two refusals, not the reading: {kept:#?}");
+    assert_eq!(kept.len(), 4, "a change and three refusals, not the reading: {kept:#?}");
     let who = json!({"kind": "assistant", "id": "0a1b2c3d4e5f6071", "client": "Test Client"});
     assert_eq!(kept[0]["who"], who);
     assert_eq!(
@@ -913,6 +931,14 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
         (&json!("run_command:next_slide"), &json!("next"), &json!(true))
     );
     assert_ne!(kept[2]["code"], "ok");
+    assert_eq!(
+        (&kept[3]["tool"], &kept[3]["cmd"], &kept[3]["code"]),
+        (&json!("run_command"), &json!("playlist.new"), &json!("nothing_done"))
+    );
+    assert_eq!(kept[3]["params"], json!(["playlist", "new", "Kept Out"]));
+    assert!(kept[3].get("asked").is_none() && kept[3].get("checked").is_none(), "{:?}", kept[3]);
+    let reason = kept[3]["summary"].as_str().unwrap_or_default();
+    assert!(reason.starts_with("The person said no.") && !reason.chars().any(char::is_control), "{reason:?}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -925,7 +951,12 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
     let (status, stdout, _) = run_to_end(command, COMMAND_WITHIN);
     assert_eq!(status.and_then(|status| status.code()), Some(0));
     assert_eq!(stdout.lines().count(), 1, "{stdout}");
-    assert!(stdout.contains("Test Client 0a1b2c3d  run_command:next_slide  next  "), "{stdout}");
+    assert!(
+        stdout.contains(
+            "Test Client 0a1b2c3d  run_command  playlist new \"Kept Out\"  nothing_done: The person said no."
+        ),
+        "{stdout}"
+    );
     let mut command = run.program();
     command.args(["agents", "log", "--last", "0"]);
     assert_eq!(run_to_end(command, COMMAND_WITHIN).0.and_then(|status| status.code()), Some(2), "a usage mistake");

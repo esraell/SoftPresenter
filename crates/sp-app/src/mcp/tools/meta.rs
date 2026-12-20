@@ -505,7 +505,9 @@ pub(super) fn plan_as_typed(args: &Args) -> Result<Plan, String> {
 /// with the row it is and its data (`get_status`'s change token left out, as that tool leaves it).
 pub fn run_now(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
     if let Err(problem) = as_the_tools_check(words) {
-        return Answer::failed(problem);
+        let answer = Answer::failed(problem);
+        super::keep_refused_answer(app, tool.name, words, &answer);
+        return answer;
     }
     let call = McpCall { tool: tool.name.to_owned(), ..McpCall::default() };
     let reply = match app.send(words, &call) {
@@ -529,6 +531,14 @@ pub fn run_now(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
     Answer::with(reply.text, facts)
 }
 
+/// The fixed words of the row a structured `run_command` names by `id`, for the log of a refusal
+/// made before its words were made (a parameter that is a file or a secret): never its values.
+pub fn named_row_words(args: &Args) -> Option<Vec<String>> {
+    let id = args.get("id").and_then(Value::as_str)?;
+    let spec = CATALOG.iter().find(|spec| spec.id == id)?;
+    Some(spec.words.iter().map(|word| (*word).to_owned()).collect())
+}
+
 /// What the tools that make things check of their words, checked of the same command sent by
 /// `run_command`, so it makes nothing they wouldn't. A song is made only by `create_song`, which
 /// keeps every slide small enough to be shown whole in the question asked before it goes on the
@@ -548,10 +558,9 @@ pub(crate) fn as_the_tools_check(words: &[String]) -> Result<(), String> {
         }
     };
     if is(0, "song") && is(1, "new") {
-        return Err(bad(
-            "run_command doesn't make songs: use create_song, which keeps every slide small enough to be shown whole in the question asked before it goes on the screens."
-                .to_owned(),
-        ));
+        let why = "run_command doesn't make songs: use create_song, which keeps every slide small enough to be shown whole in the question asked before it goes on the screens.";
+        note(why, Code::RefusedAssistant, Value::Null);
+        return Err(why.to_owned());
     }
     if is(0, "playlist") && is(1, "new") {
         return line(2, "A playlist's name", 120);

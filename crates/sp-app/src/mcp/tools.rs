@@ -17,7 +17,7 @@ mod meta;
 pub(crate) use meta::row_for;
 #[cfg(test)]
 pub(crate) use meta::split_line;
-pub use meta::{Route, command_words, route, run_now};
+pub use meta::{Route, command_words, named_row_words, route, run_now};
 
 thread_local! {
     /// The last refusal this side met, by its words: the app's (its code and what an assistant may
@@ -92,6 +92,12 @@ pub const NOT_OPEN: &str = "SoftPresenter isn't open, so nothing can be read or 
 pub trait App {
     /// Sends the command; `Err` when the app can't be reached (not open, or not answering).
     fn send(&self, args: &[String], call: &McpCall) -> Result<Reply, String>;
+
+    /// Sends a note the app only keeps ([`keep_refusal`]), never waiting on it: with the app
+    /// closed, or busy, it is dropped and the assistant is answered as it would be anyway.
+    fn keep(&self, args: &[String], call: &McpCall) {
+        let _ = self.send(args, call);
+    }
 }
 
 /// The running app, through the control socket `sp` uses.
@@ -104,6 +110,44 @@ impl App for Socket {
             if problem.starts_with("SoftPresenter isn't running") { NOT_OPEN.to_owned() } else { problem }
         })
     }
+
+    fn keep(&self, args: &[String], call: &McpCall) {
+        // Stamped here: who sent it is this thread's to say.
+        let (args, call) = (args.to_vec(), stamped(call));
+        let _ = std::thread::Builder::new().name("assistants' log note".to_owned()).spawn(move || {
+            let _ = crate::control::send_as(crate::control::socket_path, &args, Some(&call));
+        });
+    }
+}
+
+/// Tells the app's log of what assistants do (`agent-actions.jsonl`) about a refusal made here,
+/// before anything reached the app: the person's No, a client that can't ask, `run_command`'s
+/// own. Never written from here (the data folder may be one this process mayn't open without
+/// asking); the app keeps the line, holding it to what any line holds (`mcp::audit`).
+pub fn keep_refusal(app: &dyn App, tool: &str, words: &[String], code: Code, why: &str) {
+    let refusal = crate::control::McpRefusal {
+        code: code.word().to_owned(),
+        words: words.iter().take(64).map(|word| word.chars().take(1000).collect()).collect(),
+        text: plain_line(why, 200),
+    };
+    let call = McpCall { tool: tool.to_owned(), refusal: Some(refusal), ..McpCall::default() };
+    app.keep(&crate::control::McpRefusal::ARGS.map(str::to_owned), &call);
+}
+
+/// [`keep_refusal`] for an answer refused here, with its code (`refused_assistant` unless it
+/// says another).
+pub fn keep_refused_answer(app: &dyn App, tool: &str, words: &[String], answer: &Answer) {
+    if !answer.error {
+        return;
+    }
+    let code = answer
+        .data
+        .as_ref()
+        .and_then(|data| data.get("code"))
+        .and_then(Value::as_str)
+        .and_then(Code::of_word)
+        .unwrap_or(Code::RefusedAssistant);
+    keep_refusal(app, tool, words, code, &answer.text);
 }
 
 /// Who sends this process's requests, as the app's log of assistants' actions names them: this

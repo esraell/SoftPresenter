@@ -107,6 +107,24 @@ impl crate::App {
         let call: McpCall = request.mcp.clone().unwrap_or_default();
         let tool = shown_tool(&call.tool);
         let switches = self.running.as_ref().map(|running| running.home_state.mcp.switches);
+        // A refusal `sp mcp` made itself, for the assistants' log: one refusal line is added,
+        // while assistants are let in, and nothing else is done. It comes only this way, on the
+        // control socket with an assistant's `mcp` field, which pages, keys and `run_command`
+        // never set.
+        if let Some(refusal) = &call.refusal {
+            let record = switches
+                .filter(|switches| switches.allowed)
+                .and_then(|_| audit::refusal_record(&call, refusal, &request.args, &tool));
+            let answer = match record {
+                Some(record) => {
+                    audit::keep(&record);
+                    Reply::done("Kept.")
+                }
+                None => Reply::refused(Code::RefusedAssistant, "Not kept."),
+            };
+            let _ = reply.send(answer);
+            return;
+        }
         let decided = match switches {
             Some(switches) => policy::decide(switches, &request.args, &call).map_err(|why| {
                 let code = policy::refusal_code(&why);

@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 
 use super::skills;
 use super::tools::{self, Answer, App, JobState, Need, Plan, Tool};
+use crate::commands::codes::Code;
 
 /// The revision served without a handshake.
 const MODERN: &str = "2026-07-28";
@@ -462,7 +463,18 @@ impl<A: App> Server<A> {
     ) -> Option<Value> {
         let words = match tools::command_words(arguments) {
             Ok(words) => words,
-            Err(problem) => return Some(Answer::failed(problem).result()),
+            Err(problem) => {
+                let answer = Answer::failed(problem);
+                // A parameter that is a file or a secret, refused before any words were made:
+                // the log names the command by its fixed words alone. Words that don't make a
+                // command aren't a refusal of anything.
+                let refused =
+                    answer.data.as_ref().and_then(|data| data.get("code")) == Some(&json!("refused_assistant"));
+                if let Some(fixed) = tools::named_row_words(arguments).filter(|_| refused) {
+                    tools::keep_refused_answer(&self.app, tool.name, &fixed, &answer);
+                }
+                return Some(answer.result());
+            }
         };
         match tools::route(words) {
             tools::Route::Now(words) => Some(tools::run_now(tool, &words, &self.app).result()),
@@ -502,7 +514,11 @@ impl<A: App> Server<A> {
             return Some(Answer::failed(problem).result());
         }
         if !context.form {
-            return Some(Answer::failed(cannot_ask(tool)).result());
+            let why = cannot_ask(tool);
+            for words in &plan.commands {
+                tools::keep_refusal(&self.app, tool.name, words, Code::RefusedAssistant, &why);
+            }
+            return Some(Answer::failed(why).result());
         }
         if context.modern {
             let Some(state) = self.seal.make(tool.name, &plan.binding) else {
@@ -541,6 +557,9 @@ impl<A: App> Server<A> {
         match asked {
             Asked::Yes => tools::carry_out(tool, plan, &self.app).result(),
             Asked::No => {
+                for words in &plan.commands {
+                    tools::keep_refusal(&self.app, tool.name, words, Code::NothingDone, "The person said no.");
+                }
                 Answer::done("The person said no, so nothing changed. Don't ask again unless they ask you to.").result()
             }
             Asked::Closed | Asked::Cancelled => {

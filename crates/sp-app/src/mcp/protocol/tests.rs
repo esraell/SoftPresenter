@@ -46,7 +46,13 @@ impl FakeApp {
 
     /// The commands carried out (not the checks).
     fn carried_out(&self) -> Vec<Vec<String>> {
-        self.sent.borrow().iter().filter(|(_, call)| !call.check).map(|(args, _)| args.clone()).collect()
+        // Neither a check nor a note for the log of a refusal (`refusals_noted`) carries anything out.
+        self.sent
+            .borrow()
+            .iter()
+            .filter(|(_, call)| !call.check && call.refusal.is_none())
+            .map(|(args, _)| args.clone())
+            .collect()
     }
 
     fn sent_any(&self, first: &str) -> bool {
@@ -800,6 +806,15 @@ fn an_older_client_is_asked_while_the_call_waits() {
     let (written, app) = talk(on(), &[init.clone(), call.clone(), no]);
     assert!(text_of(&written[2]).contains("said no"));
     assert!(!app.sent_any("go"));
+    // The app's log of what assistants do is told, with the words that weren't carried out.
+    assert_eq!(
+        refusals_noted(&app),
+        [(
+            "show_song".to_owned(),
+            "nothing_done".to_owned(),
+            vec!["go".to_owned(), SONG_ID.to_owned(), "1".to_owned()]
+        )]
+    );
 
     // The call cancelled while it was asked: no reply to it, nothing done.
     let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}});
@@ -813,6 +828,29 @@ fn an_older_client_is_asked_while_the_call_waits() {
     let (written, app) = talk(on(), &[plain, call]);
     assert!(text_of(&written[1]).contains("can't ask"));
     assert!(!app.sent_any("go"));
+    assert_eq!(
+        refusals_noted(&app),
+        [(
+            "show_song".to_owned(),
+            "refused_assistant".to_owned(),
+            vec!["go".to_owned(), SONG_ID.to_owned(), "1".to_owned()]
+        )]
+    );
+}
+
+/// The refusals `sp mcp` told the app's log of (tool, code, words), in order: each sent with the
+/// words no handler takes, never as answered yes or checked.
+fn refusals_noted(app: &FakeApp) -> Vec<(String, String, Vec<String>)> {
+    app.sent
+        .borrow()
+        .iter()
+        .filter_map(|(args, call)| {
+            let refusal = call.refusal.as_ref()?;
+            assert_eq!(args, &crate::control::McpRefusal::ARGS.map(str::to_owned), "{args:?}");
+            assert!(!call.asked && !call.check);
+            Some((call.tool.clone(), refusal.code.clone(), refusal.words.clone()))
+        })
+        .collect()
 }
 
 #[test]
@@ -1402,7 +1440,23 @@ fn run_command_makes_nothing_the_making_tools_would_not() {
     );
     assert_eq!(written[0]["result"]["isError"], true);
     assert!(text_of(&written[0]).contains("create_song"), "{}", text_of(&written[0]));
-    assert!(app.sent.borrow().is_empty(), "nothing sent");
+    let noted = refusals_noted(&app);
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    assert_eq!((noted[0].0.as_str(), noted[0].1.as_str()), ("run_command", "refused_assistant"));
+    assert_eq!(noted[0].2[..3], ["song", "new", "Hymn"]);
+    assert_eq!(app.sent.borrow().len(), 1, "nothing sent but the note for the log");
+    // A secret given in the structured form: the note names the command by its fixed words only.
+    let (written, app) =
+        talk(on(), &[run_command(1, json!({"id": "remote.password", "params": {"password": "hunter2-kept-out"}}))]);
+    assert_eq!(written[0]["result"]["isError"], true);
+    assert_eq!(
+        refusals_noted(&app),
+        [("run_command".to_owned(), "refused_assistant".to_owned(), vec!["remote".to_owned(), "password".to_owned()])]
+    );
+    assert!(!format!("{:?}", app.sent.borrow()).contains("hunter2"), "the secret is sent nowhere");
+    // Words that don't make a command are no refusal of anything: nothing noted.
+    let (_, app) = talk(on(), &[run_command(1, json!({"command": "go \"unclosed"}))]);
+    assert!(app.sent.borrow().is_empty());
     let (written, _) = talk(
         on(),
         &[meta_tool(

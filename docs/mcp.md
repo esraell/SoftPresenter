@@ -295,10 +295,12 @@ the two switches is logged too.
 
 Beside the app's log, `agent-actions.jsonl` in the data folder keeps a line, as JSON, for each
 request an assistant sent that changes something (done or not), and for each request the app
-refused, reads and checks included; what only reads isn't kept. What `sp mcp` turns down itself,
-before anything reaches the app (a client that can't ask questions, the person's No, a parameter
-that is a file or a secret, `run_command`'s own refusals of a song or a name too long, more than
-120 calls a minute), isn't in it. Each line has:
+refused, reads and checks included; what only reads isn't kept. What `sp mcp` turns down itself
+is kept too: the person's No (`nothing_done`), a client that can't ask questions, and
+`run_command`'s own refusals (a song, a name too long, a parameter that is a file or a secret,
+named by the command's fixed words alone). `sp mcp` writes nothing itself: it tells the running
+app, which adds the line, held to what every line holds; with the app closed the note is dropped
+and the assistant is answered as before. More than 120 calls a minute isn't kept. Each line has:
 
 | Field | Holds |
 |---|---|
@@ -385,7 +387,9 @@ answered by the app within a second or two.
 - Each tool call is one or a few `sp` commands, sent over the control socket as `sp` sends them,
   with an `mcp` field saying it comes from an assistant, which tool, and whether the person said
   yes, and, for [the assistants' log](#the-assistants-log), the `sp mcp` session's random id and
-  the assistant app's name. The socket's protocol version went from 1 to 2 with that field, so an older SoftPresenter
+  the assistant app's name. A refusal `sp mcp` made itself goes to the app the same way, with the
+  words `mcp refusal`, which no handler takes (an app that doesn't know the note refuses it and
+  does nothing), and a `refusal` field the app only turns into one refusal line. The socket's protocol version went from 1 to 2 with that field, so an older SoftPresenter
   still running refuses the server's requests rather than carrying them out unchecked.
 - At most 120 tool calls a minute; more are refused for a moment.
 - The server's own words (questions, refusals) are in English, as `sp`'s are.

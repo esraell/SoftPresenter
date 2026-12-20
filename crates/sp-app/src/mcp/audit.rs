@@ -25,7 +25,8 @@ use std::process::ExitCode;
 use serde_json::Value;
 
 use super::grant::{AuditRecord, SUMMARY_MOST, Who, WhoKind};
-use crate::control::{McpCall, Reply};
+use crate::commands::codes::Code;
+use crate::control::{McpCall, McpRefusal, Reply};
 
 /// The file's name in the data folder.
 pub const FILE: &str = "agent-actions.jsonl";
@@ -127,6 +128,33 @@ pub fn record(call: &McpCall, args: &[String], tool: &str, reply: &Reply) -> Aud
         record.changed = changed.clone();
     }
     record
+}
+
+/// The codes a refusal made in `sp mcp` may have: an assistant refused, the person's No, or words
+/// that don't make a command.
+const REFUSED_THERE: [Code; 3] = [Code::RefusedAssistant, Code::NothingDone, Code::BadRequest];
+
+/// The most words a refusal made in `sp mcp` keeps, before the log's own limits.
+const REFUSAL_WORDS_MOST: usize = 64;
+
+/// The line for a refusal `sp mcp` made itself ([`McpRefusal`]), or `None` when the request isn't
+/// one: sent with other words than [`McpRefusal::ARGS`], or with a code that isn't a refusal's.
+/// It is held to what any line holds: a refusal, never asked or checked, its words redacted and
+/// cut as every line's, its reason on one line, nothing changed.
+pub fn refusal_record(call: &McpCall, refusal: &McpRefusal, args: &[String], tool: &str) -> Option<AuditRecord> {
+    if args.len() != McpRefusal::ARGS.len() || args.iter().zip(McpRefusal::ARGS).any(|(given, fixed)| given != fixed) {
+        return None;
+    }
+    let code = Code::of_word(&refusal.code).filter(|code| REFUSED_THERE.contains(code))?;
+    let words: Vec<String> = refusal.words.iter().take(REFUSAL_WORDS_MOST).cloned().collect();
+    let unasked = McpCall {
+        tool: call.tool.clone(),
+        session_id: call.session_id.clone(),
+        client: call.client.clone(),
+        ..McpCall::default()
+    };
+    let reason = super::tools::plain_line(&refusal.text, SUMMARY_MOST);
+    Some(record(&unasked, &words, tool, &Reply::refused(code, reason)))
 }
 
 /// The last `most` lines of the log at `path`, oldest first: from the current file, and the
@@ -388,6 +416,71 @@ mod tests {
         assert!(!line.chars().any(char::is_control), "{line:?}");
         assert!(line.contains("Claude Code 0a1b2c3d  run_command  message show --text"), "{line}");
         assert!(line.ends_with("ok (after a yes): Showing the message."), "{line}");
+    }
+
+    /// A refusal `sp mcp` made itself adds one refusal line and nothing more: only sent with the
+    /// words no handler takes, only with a refusal's code, never asked or checked, its words and
+    /// reason held to what every line holds.
+    #[test]
+    fn a_refusal_from_the_assistants_server_is_held_to_a_refusal_line() {
+        let args = McpRefusal::ARGS.map(str::to_owned);
+        let call = McpCall {
+            tool: "show_song".to_owned(),
+            asked: true,
+            check: true,
+            session_id: Some("0a1b2c3d".to_owned()),
+            refusal: None,
+            ..McpCall::default()
+        };
+        let refusal = |code: &str, typed: &str, text: &str| McpRefusal {
+            code: code.to_owned(),
+            words: words(typed),
+            text: text.to_owned(),
+        };
+        let said_no = refusal("nothing_done", "go e698 2", "The person\u{1b}[2J said\nno.");
+        let kept = refusal_record(&call, &said_no, &args, "show_song").expect("a refusal line");
+        assert_eq!((kept.code.as_str(), kept.cmd.as_str()), ("nothing_done", "go"));
+        assert!(!kept.asked && !kept.checked, "never asked or checked, whatever the call says");
+        assert_eq!(kept.params, words("go e698 2"));
+        assert!(!kept.summary.chars().any(char::is_control), "{:?}", kept.summary);
+        assert!(kept.changed.is_null() && kept.undo.is_none());
+        assert_eq!(kept.who.id, "0a1b2c3d");
+        // Only with its own words: never a command's, which it would otherwise seem to be.
+        for other in [words("playlist new Sunday"), words("mcp"), words("mcp refusal extra"), vec![]] {
+            assert!(refusal_record(&call, &said_no, &other, "show_song").is_none(), "{other:?}");
+        }
+        // Only a refusal's code.
+        for code in ["ok", "failed", "changed", "held", "", "nothing_done "] {
+            assert!(refusal_record(&call, &refusal(code, "next", ""), &args, "x").is_none(), "{code:?}");
+        }
+        // Its words as every line's: no secret, a command the app doesn't have by its first word,
+        // at most 32 words of at most 200 characters, its reason on one line of at most 200.
+        let secret =
+            refusal_record(&call, &refusal("refused_assistant", "remote password hunter2", ""), &args, "x").unwrap();
+        assert!(!secret.line().contains("hunter2"), "{}", secret.line());
+        let unknown = refusal_record(&call, &refusal("bad_request", "frobnicate hunter2", ""), &args, "x").unwrap();
+        assert_eq!(unknown.params, ["frobnicate", "…"]);
+        let mut long = refusal("refused_assistant", "song new Hymn --words", &"w".repeat(5000));
+        long.words.push("x".repeat(5000));
+        long.words.extend((0..200).map(|n| n.to_string()));
+        let long = refusal_record(&call, &long, &args, "x").unwrap();
+        assert!(long.params.len() <= super::super::grant::WORDS_MOST + 1);
+        assert!(long.params.iter().all(|word| word.chars().count() <= super::super::grant::WORD_MOST + 1));
+        assert!(long.summary.chars().count() <= SUMMARY_MOST + 1);
+    }
+
+    /// The words a refusal from `sp mcp` comes with are no command anywhere: not the app's, not a
+    /// page's or a device's, not an assistant's, and `sp mcp refusal` is no command of `sp`'s.
+    #[test]
+    fn a_refusals_words_are_no_command() {
+        use crate::remote::policy::Role;
+        let args = McpRefusal::ARGS.map(str::to_owned);
+        assert!(crate::mcp::policy::kind_of(&args).is_err());
+        assert!(super::super::grant::never_kind(&args).is_some());
+        for role in [Role::Control, Role::Buttons, Role::Room, Role::Read, Role::Main] {
+            assert!(crate::remote::policy::refusal(role, &args).is_some(), "open to {role:?}");
+        }
+        assert!(crate::commands::catalog::CATALOG.iter().all(|spec| spec.words != ["mcp", "refusal"]));
     }
 
     /// `sp agents` is the computer's: no page, no device, no room phone and no assistant can send
