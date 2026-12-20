@@ -513,17 +513,22 @@ never holds up a certificate made again.
 Each command's row in the app's command list says whether a room phone may send it
 (`crates/sp-app/src/commands/policy.rs` decides, for every role; [commands.md](commands.md) lists
 each command with who may send it). Control's refusal comes first, so Room never does more than
-Control (what no page may send is refused in Control's words). Room phones are kept narrow: what
-runs the room's screens, and the editing they had. Room edits, which Buttons doesn't; Buttons
-reads a few things Room isn't sent (each screen's output, the displays).
+Control (what no page may send is refused in Control's words). A room phone runs the whole
+presentation and edits what is shown, as the owner decided (15 and 20 December 2026), but changes
+no setting and deletes nothing kept. Room edits, which Buttons doesn't; Buttons reads a few things
+Room isn't sent (each screen's output, the displays).
 
 - **Open:** everything people need for the presentation: songs, the Bible and playlists, shown
   and stepped through; media, the sound and video; messages and notices typed onto the screens;
   props, timers, stage messages; looks (versions), layers, `clear` of any one layer or all;
   `audience on|off`, `stage on|off` and the stage layouts; Continuous; and making and editing what
-  is shown: songs and their slides, playlists (a playlist deleted, an item taken out), messages,
-  props, timers, macros, themes' templates and versions, media playlists, a song taken out of a
-  library.
+  is shown: songs and their slides, playlists (a playlist deleted, an item taken out), messages
+  (their look too), props (renamed, copied, moved, given a picture or a time to clear), timers,
+  macros, themes' templates (added, copied, renamed, moved) and versions, the stage layouts
+  (made, copied, renamed, moved), the objects of a slide, a prop, a template or a stage layout
+  (`object add|set|duplicate|order|rename|hide|lock` and builds), media playlists, a song taken
+  out of a library. A web page box (`slide web`, `object add … web`, `object set … url=`) is made
+  at the computer only, as for every page.
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
   that." (in the app's language), the words up to the one that makes it the admin's:
   - **settings:** `settings set` (`settings reset` and the language are refused to every page;
@@ -535,8 +540,9 @@ reads a few things Room isn't sent (each screen's output, the displays).
     deleting). Connecting and disconnecting a service, and Remote Control itself (`remote …`, the
     room's code among it), are refused to every page;
   - **deleting what is kept on the box:** `song delete`, `media delete`, `bible remove`, `theme
-    delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`
-    (`library tidy`, `songbook remove` and `catalog remove` are refused to every page);
+    delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`,
+    `object delete`, `theme template delete`, `stage layout delete` (`library tidy`, `songbook
+    remove` and `catalog remove` are refused to every page);
   - **the sound desk:** every `mixer` command, its mutes too. The room's code is on its screen,
     so the mutes go only to a device paired to run the show and to a sign-in with the password;
   - **live values:** every `value` command (`value set`, `set-many`, `clear`, `next`, `prev`,

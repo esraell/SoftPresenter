@@ -67,8 +67,10 @@ pub struct Spec {
 /// What a row opens beside its `reach`, each closed unless the row says so.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Opens {
-    /// A room phone (anyone who scanned the room's code) may send it, as Control may. Room phones
-    /// are kept narrow: what runs the room's screens, and the editing they had.
+    /// A room phone (anyone who scanned the room's code) may send it, as Control may. A room
+    /// phone runs the whole presentation and edits what is shown (the owner, 15 and 20 Dec 2026),
+    /// but changes no setting, deletes nothing kept, and has none of the sound desk, the live
+    /// values or a Stream Deck.
     pub room: bool,
     /// A program paired to read may send it: it only reads, asks nothing of the internet, starts
     /// no job and reads none of the computer's folders.
@@ -1101,11 +1103,13 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["stage frame Lyrics 1 x=0 y=0 w=960 h=540"]),
     // The Stage editor's keys over its list of layouts.
     row("stage.layout-new", Stage, &["stage", "layout", "new"], Edit, NotButtons)
+        .room()
         .params(&[Param::Optional(&TITLE)])
         .since(UNRELEASED)
         .says("A stage layout, as the Stage editor's New makes it.")
         .ex(&["stage layout new", "stage layout new Band"]),
     row("stage.layout-duplicate", Stage, &["stage", "layout", "duplicate"], Edit, NotButtons)
+        .room()
         .params(&[LAYOUT, Param::Optional(&Param::Words { key: "as", most: usize::MAX })])
         .since(UNRELEASED)
         .says("A copy of a stage layout, after it.")
@@ -1117,11 +1121,13 @@ pub const CATALOG: &[Spec] = &[
         .says("Delete a stage layout at once, as the Stage editor does; undo puts it back.")
         .ex(&["stage layout delete Band"]),
     row("stage.layout-rename", Stage, &["stage", "layout", "rename"], Edit, NotButtons)
+        .room()
         .params(&[LAYOUT, NEW_NAME])
         .since(UNRELEASED)
         .says("Rename a stage layout.")
         .ex(&["stage layout rename Lyrics to Words"]),
     row("stage.layout-move", Stage, &["stage", "layout", "move"], Edit, NotButtons)
+        .room()
         .params(&[LAYOUT, Param::Words { key: "place", most: 1 }])
         .since(UNRELEASED)
         .says("Move a stage layout up or down the list, or to a place in it.")
@@ -1596,26 +1602,31 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["prop delete Logo"]),
     // The Props tab's Rename, Duplicate and settings, and the Edit view's list moves.
     row("prop.rename", Props, &["prop", "rename"], Edit, NotButtons)
+        .room()
         .params(&[PROP, NEW_NAME])
         .since(UNRELEASED)
         .says("Rename a prop.")
         .ex(&["prop rename Logo to Welcome"]),
     row("prop.duplicate", Props, &["prop", "duplicate"], Prepare, NotButtons)
+        .room()
         .params(&[PROP])
         .since(UNRELEASED)
         .says("A copy of a prop, after it.")
         .ex(&["prop duplicate Logo"]),
     row("prop.move", Props, &["prop", "move"], Edit, NotButtons)
+        .room()
         .params(&[PROP, Param::Words { key: "place", most: 1 }])
         .since(UNRELEASED)
         .says("Move a prop up or down the list, or to a place in it.")
         .ex(&["prop move Logo up", "prop move Logo 1"]),
     row("prop.set", Props, &["prop", "set"], Edit, NotButtons)
+        .room()
         .params(&[PROP, Param::Settings { keys: PROP_KEYS }])
         .since(UNRELEASED)
         .says("A prop's name, and whether it clears itself after a number of seconds.")
         .ex(&["prop set Logo clears=10", "prop set Logo name=Welcome clears=off"]),
     row("prop.set-picture", Props, &["prop", "set"], Edit, NotButtons)
+        .room()
         .params(&[PROP, Param::Settings { keys: &[Key { key: "picture", value: ANY_WORD }] }])
         .undo(Undoable)
         .since(UNRELEASED)
@@ -2931,6 +2942,7 @@ pub const CATALOG: &[Spec] = &[
     // The Theme Editor's keys over the templates shown: the usual ones, or with `in VERSION` a
     // version's.
     row("theme.template-add", Themes, &["theme", "template", "add"], Edit, NotButtons)
+        .room()
         .params(&[
             THEME,
             Param::Optional(&Param::Name { key: "after", of: Kind::Template }),
@@ -2941,6 +2953,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A template, as the Theme Editor's Add makes it: with the main box of the one it follows.")
         .ex(&["theme template add Classic", "theme template add Classic after Lyrics in Offering as Giving"]),
     row("theme.template-duplicate", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+        .room()
         .params(&[
             THEME,
             TEMPLATE,
@@ -2951,6 +2964,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A copy of a template, after it.")
         .ex(&["theme template duplicate Classic Lyrics", "theme template duplicate Classic Lyrics as Lyrics big"]),
     row("theme.template-copy-to", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+        .room()
         .params(&[THEME, TEMPLATE, Param::Name { key: "to", of: Kind::Version }])
         .since(UNRELEASED)
         .says("A copy of a usual template in one of the theme's versions, as the version's Add a Copy Of.")
@@ -2962,11 +2976,13 @@ pub const CATALOG: &[Spec] = &[
         .says("Delete a template at once, as the Theme Editor does; undo puts it back.")
         .ex(&["theme template delete Classic \"Lyrics copy\"", "theme template delete Classic Lyrics in Offering"]),
     row("theme.template-rename", Themes, &["theme", "template", "rename"], Edit, NotButtons)
+        .room()
         .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version }), NEW_NAME])
         .since(UNRELEASED)
         .says("Rename a template.")
         .ex(&["theme template rename Classic Lyrics to Words"]),
     row("theme.template-move", Themes, &["theme", "template", "move"], Edit, NotButtons)
+        .room()
         .params(&[
             THEME,
             TEMPLATE,
@@ -3320,6 +3336,7 @@ pub const CATALOG: &[Spec] = &[
         .says("The settings object set and object add take.")
         .ex(&["object keys"]),
     row("object.add", Slides, &["object", "add"], Edit, NotButtons)
+        .room()
         .params(&[
             TARGET,
             OBJECT_KIND,
@@ -3349,6 +3366,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A live web page box.")
         .ex(&["object add prop Welcome web example.org"]),
     row("object.set", Slides, &["object", "set"], Edit, NotButtons)
+        .room()
         .params(&[TARGET, OBJECT, ANY_SETTINGS])
         .undo(Undoable)
         .since(UNRELEASED)
@@ -3371,30 +3389,35 @@ pub const CATALOG: &[Spec] = &[
         .says("Delete an object.")
         .ex(&["object delete prop Welcome Bar"]),
     row("object.duplicate", Slides, &["object", "duplicate"], Edit, NotButtons)
+        .room()
         .params(&[TARGET, OBJECT])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("Make a copy of an object beside it.")
         .ex(&["object duplicate template Evening Lyrics Logo"]),
     row("object.order", Slides, &["object", "order"], Edit, NotButtons)
+        .room()
         .params(&[TARGET, OBJECT, Param::Words { key: "place", most: 1 }])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("Move an object up or down the stack, or to a place in it.")
         .ex(&["object order prop Welcome Bar front", "object order slide \"Amazing Grace\" 2 \"#3f2a\" 1"]),
     row("object.rename", Slides, &["object", "rename"], Edit, NotButtons)
+        .room()
         .params(&[TARGET, OBJECT, TITLE])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("Rename an object.")
         .ex(&["object rename stage Band 3 \"Big clock\""]),
     row("object.hide", Slides, &["object", "hide"], Edit, NotButtons)
+        .room()
         .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("Hide an object, or show it again.")
         .ex(&["object hide prop Welcome Bar", "object hide prop Welcome Bar off"]),
     row("object.lock", Slides, &["object", "lock"], Edit, NotButtons)
+        .room()
         .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
         .undo(Undoable)
         .since(UNRELEASED)
@@ -3410,6 +3433,7 @@ pub const CATALOG: &[Spec] = &[
         .says("How each object of a slide or a prop comes on and goes off, and the order clicks set them going.")
         .ex(&["object builds slide \"Amazing Grace\" 2", "object builds prop Welcome"]),
     row("object.build", Slides, &["object", "build"], Edit, NotButtons)
+        .room()
         .params(&[
             TARGET,
             OBJECT,
@@ -4093,15 +4117,17 @@ mod tests {
     }
 
     /// The objects of slides, props, templates and stage layouts are read on a room phone, a
-    /// Buttons page and a Read page, and changed only on a Control page (a web page box only at
-    /// the computer), never on a Buttons, Read or main desk's link or a room phone.
+    /// Buttons page and a Read page. They are changed on a Control page and a room phone (a room
+    /// phone runs the whole presentation and edits what is shown: the owner, 20 Dec 2026), never
+    /// on a Buttons, Read or main desk's link; a web page box only at the computer; and deleting
+    /// one, or linking one to a live value, is not a room phone's.
     #[test]
-    fn room_phones_and_buttons_read_objects_but_change_none() {
+    fn room_phones_edit_objects_and_buttons_only_read_them() {
         use crate::remote::policy::refusal;
         // And the editors' keys over their lists made commands with them: a theme's templates,
         // the stage layouts, the props.
         let lists = |id: &str| {
-            ["theme.template-", "stage.layout-", "prop.rename", "prop.duplicate", "prop.move", "prop.set"]
+            ["theme.template-", "stage.layout-", "prop.rename", "prop.duplicate", "prop.move", "prop.set", "prop.link"]
                 .iter()
                 .any(|start| id.starts_with(start))
         };
@@ -4115,11 +4141,13 @@ mod tests {
                     assert_eq!(refusal(Role::Buttons, &args), None, "{}: “{example}”", spec.id);
                     assert_eq!(refusal(Role::Read, &args), None, "{}: “{example}”", spec.id);
                 } else {
-                    assert!(refusal(Role::Room, &args).is_some(), "{}: “{example}” is open to a room phone", spec.id);
                     assert!(refusal(Role::Buttons, &args).is_some(), "{}: “{example}” is open to Buttons", spec.id);
                     assert!(refusal(Role::Read, &args).is_some(), "{}: “{example}” is open to Read", spec.id);
                     let control = refusal(Role::Control, &args);
                     assert_eq!(control.is_some(), spec.reach == Computer, "{}: “{example}”", spec.id);
+                    let kept_back = spec.reach == Computer || spec.access == Remove || spec.area == Values;
+                    let room = refusal(Role::Room, &args);
+                    assert_eq!(room.is_some(), kept_back, "{}: “{example}” for a room phone: {room:?}", spec.id);
                 }
                 checked += 1;
             }

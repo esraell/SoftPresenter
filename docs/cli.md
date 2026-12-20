@@ -575,7 +575,7 @@ playlists use the picture time for NDI items, including any time set for the ind
 |---|---|
 | `message show NAME`, `message hide [NAME]` | Shows a message over the slides, or takes it off: `message hide` takes off whatever message is up, as the typing field's Take off does, and `message hide NAME` that message only, as its card does (one that isn't up stays as it is, and the reply says so) |
 | `message show --text WORDS` | Shows words at once, using the same message as the typing field at the top of the Messages tab ("Quick message" when first made with the window in English). As the field shows them, the words go in a band at the foot of the screens and stay until taken off, whatever look or leave time that message was given. It keeps its name if renamed and is kept outside the tab’s Saved list. |
-| `message new NAME [WORDS]`, `message set NAME text=… leaves=SECONDS\|never name=… look=band\|box\|lower_third`, `message delete NAME` | Makes and changes messages (a message deleted goes at once; `sp undo` puts it back). `look=` is the Messages tab's Look: a band across the bottom, a box in the middle, or a lower third; a message on screen shows a new look when it is next shown. A room phone may change a message's words, name and time, not its look |
+| `message new NAME [WORDS]`, `message set NAME text=… leaves=SECONDS\|never name=… look=band\|box\|lower_third`, `message delete NAME` | Makes and changes messages (a message deleted goes at once; `sp undo` puts it back). `look=` is the Messages tab's Look: a band across the bottom, a box in the middle, or a lower third; a message on screen shows a new look when it is next shown. A room phone may change all of it |
 | `prop show NAME`, `prop hide NAME` | A prop (a logo, a lower third) over the show |
 | `prop new NAME [PICTURE]`, `prop delete NAME` | A prop showing a picture, or its name in words (deleted at once; `sp undo` puts it back) |
 | `prop rename NAME to NEW`, `prop duplicate NAME`, `prop move NAME up\|down\|N` | Renames a prop, copies it (after it, "… copy"), or moves it one place up or down the list, or to number N. A prop open in the editor stays open; a copy isn't opened |
@@ -1348,8 +1348,8 @@ next slide shown; a stage layout's at once. The reply says so when the change wa
 has `of`, `object` (as `object info` gives it, the one added for `add` and the copy for
 `duplicate`) and `changed` (`kind` `object`, its `id` and `name`, `deleted` for a delete).
 Making a web page box, or giving one an address, is for the computer only (a web page runs its
-own scripts on the screens); the other changes are open to Control pages and agents, not to
-Buttons pages or room phones.
+own scripts on the screens); the other changes are open to Control pages, room phones and
+agents, not to Buttons pages (a room phone deletes none).
 
     $ sp object list slide "River Song" 1
     River Song, slide 1, from the bottom up:
