@@ -66,6 +66,18 @@ pub fn quick_message(messages: &mut Vec<Message>) -> usize {
     messages.len() - 1
 }
 
+/// Words typed to show once, as the Messages tab's field shows them (and `message show --text`):
+/// kept in the message for them ([`quick_message`]), trimmed, in a band at the foot of the
+/// screens, staying until they are taken off. Returns that message's place.
+pub fn typed_message(messages: &mut Vec<Message>, words: &str) -> usize {
+    let at = quick_message(messages);
+    let message = &mut messages[at];
+    message.text = words.trim().to_owned();
+    message.look = Look::BottomBand;
+    message.dismiss_after = None;
+    at
+}
+
 /// The name every earlier version gave the message words shown once are kept as, which found it
 /// by that name. Only a file from before the mark is read for it (see [`adopt_quick_message`]).
 const QUICK_MESSAGE_BEFORE: &str = "Quick message";
@@ -232,6 +244,20 @@ fn to_save_at(path: std::path::PathBuf, messages: &[Message]) -> crate::writer::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_words_show_in_the_band_and_stay_whatever_look_the_message_had() {
+        let mut messages = Vec::new();
+        let at = quick_message(&mut messages);
+        messages[at].look = Look::Centre;
+        messages[at].dismiss_after = Some(10);
+        assert_eq!(typed_message(&mut messages, "  Parents to the nursery, please  "), at);
+        let message = &messages[at];
+        assert_eq!(message.text, "Parents to the nursery, please");
+        assert_eq!(message.look, Look::BottomBand);
+        assert_eq!(message.dismiss_after, None, "it stays until taken off");
+        assert_eq!(messages.len(), 1, "the same message, not another");
+    }
 
     #[test]
     fn a_messages_file_that_cant_be_read_is_kept_aside_and_never_saved_over() {

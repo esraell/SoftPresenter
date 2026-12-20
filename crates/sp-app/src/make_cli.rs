@@ -381,8 +381,8 @@ impl crate::App {
             return Err("message show --text WORDS".to_owned());
         }
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let at = crate::messages::quick_message(&mut state.messages);
-        state.messages[at].text = text.replace("\\n", "\n");
+        // As the Messages tab's field shows them: in the band, staying until taken off.
+        let at = crate::messages::typed_message(&mut state.messages, &text.replace("\\n", "\n"));
         state.messages_changed = true;
         let (id, name) = (state.messages[at].id, state.messages[at].name.clone());
         self.run_action(ShowAction::Message { id, show: true });

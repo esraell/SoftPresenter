@@ -557,6 +557,24 @@ fn timer_set_keeps_a_running_timer_running_given_a_new_length_as_the_window_does
     copy.quit();
 }
 
+/// §1.21: words shown with `message show --text` stay until taken off, as the Messages tab's
+/// field shows them, whatever leave time the message they are kept in was given.
+#[test]
+fn typed_words_stay_on_screen_until_taken_off_as_the_window_shows_them() {
+    let Some(run) = Run::new("typed_words_stay_on_screen_until_taken_off") else { return };
+    let copy = run.start();
+    copy.ok(&["message", "show", "--text", "Welcome"]);
+    copy.ok(&["message", "set", "Quick message", "leaves=10"]);
+    copy.ok(&["message", "show", "--text", "Parents to the nursery, please"]);
+    let messages = copy.ok(&["messages"]);
+    let quick = messages.data().as_array().into_iter().flatten().find(|one| one["quick"] == true).cloned();
+    let quick = quick.unwrap_or_else(|| panic!("no quick message in {}", messages.reply));
+    assert_eq!(quick["text"], "Parents to the nursery, please", "{quick}");
+    assert_eq!(quick["showing"], true, "{quick}");
+    assert!(quick["leaves_after"].is_null(), "typed words stay until taken off: {quick}");
+    copy.quit();
+}
+
 /// The window lets the main theme be deleted; the command refuses.
 #[test]
 fn today_the_command_refuses_to_delete_the_main_theme() {

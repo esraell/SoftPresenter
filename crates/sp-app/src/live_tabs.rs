@@ -969,11 +969,8 @@ fn typed_message(ui: &mut egui::Ui, state: &mut HomeState) {
             state.stage_message = words;
             state.stage_message_live = true;
         } else {
-            let at = crate::messages::quick_message(&mut state.messages);
-            let message = &mut state.messages[at];
-            message.text = words;
-            message.look = crate::messages::Look::BottomBand;
-            message.dismiss_after = None;
+            let at = crate::messages::typed_message(&mut state.messages, &words);
+            let message = &state.messages[at];
             crate::showstate::overlay("message", true, message.id, &message.name);
             state.message_live = Some((message.clone(), Instant::now()));
             state.messages_changed = true;
