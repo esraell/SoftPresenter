@@ -103,7 +103,7 @@ pub const AT_THE_COMPUTER: &str = "That is done at the computer, never by an AI 
 ///
 /// Files stay closed while the command runs, as at every level (`App::outside_call`).
 pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Code, String)> {
-    use crate::commands::catalog::{Access, Finishes, Param, Reach, Undo};
+    use crate::commands::catalog::{Access, Finishes, Param, Reach};
     use crate::commands::codes::Code;
     use crate::commands::policy::{Principal, allowed, row_open};
     use crate::remote::policy::{Role, Via};
@@ -115,6 +115,11 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
     // `undo` takes back only its session's change and empties Redo (`App::assistant_undo`).
     if word(0) == "redo" {
         return Err((Code::RefusedHere, REDO_IS_THE_PERSONS.to_owned()));
+    }
+    // What can't be undone is open only to wait on the window's question for it, whatever shape
+    // it comes in, a tool's own among them: asked before those go through.
+    if !undoable_or_asked(args) {
+        return Err((Code::RefusedHere, NOT_UNDOABLE.to_owned()));
     }
     if let Ok(kind) = kind_of(args) {
         return Ok(kind);
@@ -144,8 +149,7 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
     // as easily, so it is never taken from one. A command the window has a question for goes on,
     // to wait on the person's yes there (`App::window_yes`, after every other check); any other
     // stays at the computer.
-    let yes = args.iter().any(|word| word.trim().eq_ignore_ascii_case("--yes"));
-    if (yes || row.undo == Undo::Irreversible) && !crate::remote::asks::asks_in_window(args) {
+    if !undoable_or_asked(args) {
         return Err((Code::RefusedHere, NOT_UNDOABLE.to_owned()));
     }
     if row.finishes != Finishes::Now {
@@ -156,6 +160,18 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
         Access::Live => Kind::Live,
         _ => Kind::Prepares,
     })
+}
+
+/// Whether a command may go on under Full control as far as undo goes: it can be undone, or the
+/// window has a question for it, whose yes is then asked there (`confirm`). `--yes` is how a
+/// command that can't be undone is confirmed at the computer; an agent types it as easily, so
+/// it counts as a command that can't be undone, never as a yes.
+fn undoable_or_asked(args: &[String]) -> bool {
+    use crate::commands::catalog::Undo;
+    let yes = args.iter().any(|word| word.trim().eq_ignore_ascii_case("--yes"));
+    let irreversible =
+        crate::commands::resolve::resolve(args).is_some_and(|parsed| parsed.spec.undo == Undo::Irreversible);
+    !(yes || irreversible) || crate::remote::asks::asks_in_window(args)
 }
 
 /// Why an assistant's `redo` is refused under Full control.
@@ -453,8 +469,12 @@ mod tests {
                 let args = crate::commands::resolve::tests::received(row, example);
                 let decided = decide_full(&args);
                 let tools = kind_of(&args).is_ok() && super::super::grant::never_for_agents(&args).is_none();
-                // One that can't be undone is open only to wait on the window's question for it.
+                // One that can't be undone is open only to wait on the window's question for it,
+                // in a tool's own shape too.
                 let asked = crate::remote::asks::asks_in_window(&args);
+                if row.undo == Undo::Irreversible && !asked {
+                    assert!(decided.is_err(), "{}: {example} can't be undone, has no question, and is open", row.id);
+                }
                 let strict = row.reach == Reach::Computer
                     || (row.undo == Undo::Irreversible && !asked)
                     || row.finishes != Finishes::Now
@@ -476,15 +496,36 @@ mod tests {
 
     /// Under Full control a command that can't be undone is open only when SoftPresenter's window
     /// has a question for it, to wait on the person's yes there (`confirm`): every other such
-    /// row of the catalog stays refused, so none goes on with no question to ask.
+    /// row of the catalog stays refused, so none goes on with no question to ask. In every shape,
+    /// the tools' own among them (which `decide_full` takes as they are, `kind_of`), and with
+    /// `--yes` added to a command that can be undone.
     #[test]
     fn what_cant_be_undone_is_open_only_with_a_question_in_the_window() {
         use crate::commands::catalog::{CATALOG, Undo};
         let mut asked = Vec::new();
-        for row in CATALOG.iter().filter(|row| row.undo == Undo::Irreversible) {
+        let mut tools_shapes = 0;
+        // A tool's own shape for what can't be undone, with no question in the window: open
+        // before what can't be undone was asked about ahead of the tools' shapes, refused now.
+        let mut refused_tools_shapes = Vec::new();
+        for row in CATALOG.iter() {
             for example in row.examples {
-                let args = crate::commands::resolve::tests::received(row, example);
-                if decide_full(&args).is_ok() && kind_of(&args).is_err() {
+                let mut args = crate::commands::resolve::tests::received(row, example);
+                if row.undo != Undo::Irreversible {
+                    // `--yes` from an assistant is no yes: the same as a command that can't be
+                    // undone.
+                    if kind_of(&args).is_ok() {
+                        tools_shapes += 1;
+                    }
+                    args.push("--yes".to_owned());
+                    if !crate::remote::asks::asks_in_window(&args) {
+                        assert!(decide_full(&args).is_err(), "{}: {example} --yes is open with no question", row.id);
+                    }
+                    continue;
+                }
+                if kind_of(&args).is_ok() && !crate::remote::asks::asks_in_window(&args) {
+                    refused_tools_shapes.push(format!("{}: {example}", row.id));
+                }
+                if decide_full(&args).is_ok() {
                     assert!(
                         crate::remote::asks::asks_in_window(&args),
                         "{}: {example} is open with no question",
@@ -497,6 +538,8 @@ mod tests {
         for id in ["song.delete", "theme.delete", "media.delete", "screen.delete"] {
             assert!(asked.contains(&id), "{id} waits on the window's question: {asked:?}");
         }
+        assert!(tools_shapes > 20, "the tools' own shapes were looked at too: {tools_shapes}");
+        assert!(refused_tools_shapes.is_empty(), "no tool sends these any more: {refused_tools_shapes:#?}");
         // With `--yes` or without, and whatever the case of the words: the same question.
         for line in [&["song", "delete", "River", "--yes"][..], &["Song", "Delete", "River"]] {
             assert!(decide_full(&words(line)).is_ok(), "{line:?}");
