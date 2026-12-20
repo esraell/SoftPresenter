@@ -3906,6 +3906,8 @@ struct App {
     _control: std::sync::Arc<std::sync::Mutex<Option<control::Listening>>>,
     /// `status --wait`s held until something changes or their time is up.
     waiting: Vec<control::Waiter>,
+    /// `until`s from the command socket, held until each holds or its time is up.
+    untils: Vec<control::until::Held>,
     /// Replies to `audio play` (and `audio next`, `audio previous`) held until the track is
     /// heard or can't be played (`answer_audio`), while the window goes on.
     held_audio: Vec<control::AudioReply>,
@@ -8867,6 +8869,8 @@ impl App {
         if let Some((_, kept)) = self.jobs.iter_mut().find(|(have, _)| *have == job) {
             *kept = Some(result);
         }
+        // An `until job N` held for it is answered now.
+        self.answer_untils(false);
     }
 
     /// The Bibles window's Install from File…: the system's window for choosing a file, then
@@ -17083,6 +17087,7 @@ impl App {
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
         self.answer_audio(true);
         self.answer_capture(true);
+        self.answer_untils(true);
         self.tick_rooms(true);
         // Every file handed to the library's writer is written before the app goes (a big import
         // on a slow disk can take minutes), here in the event loop, so the window still answers.
@@ -17731,6 +17736,8 @@ impl App {
                 // A wait for a change, with nothing changed yet, is held and answered later
                 // (`answer_waiting`, from `about_to_wait`).
                 let Some(incoming) = self.hold_wait(incoming) else { return };
+                // An `until` that doesn't hold yet the same (`answer_untils`).
+                let Some(incoming) = self.hold_until(incoming) else { return };
                 let control::Incoming { request, reply } = incoming;
                 // A change sent with `if_rev` is done only if what it names is as it was read.
                 if let Some(refused) = self.refused_by_if_rev(request.if_rev.as_ref()) {
@@ -18533,6 +18540,8 @@ impl App {
         let retry_at = self.retries.next();
         // `status --wait`s held: answered now if anything changed, or their time is up.
         let waiting_at = self.answer_waiting();
+        // `until`s held: answered once each holds, or its time is up.
+        let untils_at = self.answer_untils(false);
         // Replies held for a track asked to play: sent once it is heard or can't be played.
         let audio_replies_at = self.answer_audio(false);
         let capture_replies_at = self.answer_capture(false);
@@ -18599,6 +18608,7 @@ impl App {
             (cycle_at, "a media playlist"),
             (folders_at, "media folders"),
             (waiting_at, "status waits"),
+            (untils_at, "until"),
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
             (rooms_at, "room attaches"),
@@ -19417,6 +19427,7 @@ fn main() -> ExitCode {
         update_outcome: None,
         ffmpeg_fetch: ffmpeg_fetch::Told::default(),
         waiting: Vec::new(),
+        untils: Vec::new(),
         held_audio: Vec::new(),
         audio_reply_due: None,
         held_capture: Vec::new(),

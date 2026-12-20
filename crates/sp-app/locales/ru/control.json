@@ -20,5 +20,7 @@
   "control.undo.deleted_back": "{kind} «{name}» на прежнем месте.",
   "control.undo.deleted_again": "Снова удалено «{name}» ({kind}).",
   "control.menu.nothing_done": "В меню выбрано {id}, но применить это было не к чему: ничего не изменилось.",
-  "control.if_rev.moved": "«{what}» изменилось с тех пор, как было прочитано, поэтому ничего не сделано. Прочитайте ещё раз и попробуйте снова."
+  "control.if_rev.moved": "«{what}» изменилось с тех пор, как было прочитано, поэтому ничего не сделано. Прочитайте ещё раз и попробуйте снова.",
+  "control.until.met": "{condition}: да, через {seconds} с.",
+  "control.until.timeout": "{condition}: не за {seconds} с."
 }

@@ -97,6 +97,16 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
+                "until job N | audio|video playing|paused|stopped|at SECONDS",
+                &["until"],
+                &[
+                    "| screen SCREEN good|starting|off|trouble",
+                    "| voxlive|timelychurch|canva|remote connected|disconnected",
+                    "[--timeout SECONDS]  answered once it is so, or refused as timeout",
+                    "(exit 7) when SECONDS (30 unless said, up to 60) are up",
+                ],
+            ),
+            line(
                 "songs | slides SONG | playlists | playlist [NAME] | media | themes | screens",
                 &["songs", "slides", "playlists", "playlist", "media", "themes", "screens"],
                 &[],
@@ -1857,9 +1867,9 @@ mod tests {
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
-        // in one step, 9 for the overlay pages and 1 for the lists with revisions, less the one that gives the general
-        // names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 318, "the help's command lines");
+        // in one step, 9 for the overlay pages, 1 for the lists with revisions and 1 for `until`, less the one that
+        // gives the general names (`presentation …`), which names words, not a shape of its own.
+        assert_eq!(commands, 319, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

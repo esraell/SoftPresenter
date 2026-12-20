@@ -788,6 +788,33 @@ fn exit_codes_follow_one_table() {
     copy.quit();
 }
 
+/// D4: `until` is answered by the app once its condition holds, or refused with `timeout` (exit 7)
+/// when its time is up, held meanwhile, so a script asks once; one that holds now is answered at
+/// once, and one naming nothing is `not_found`. (A job waited for this way is the `--wait`
+/// end-to-end test's, with a Bible's download.)
+#[test]
+fn until_is_answered_once_it_holds_or_refused_as_timeout() {
+    let Some(run) = Run::new("until_is_answered_once_it_holds_or_refused_as_timeout") else { return };
+    let copy = run.start();
+    let now = copy.ok(&["until", "remote", "off", "--timeout", "5"]);
+    assert_eq!((now.data()["met"].clone(), now.data()["waited_ms"].clone()), (json!(true), json!(0)), "{now:?}");
+    let asked = std::time::Instant::now();
+    let late = copy.sp(&["until", "voxlive", "connected", "--timeout", "1"]);
+    let took = asked.elapsed();
+    assert_eq!((late.reply["code"].as_str(), late.exit), (Some("timeout"), Some(7)), "§4.7: {late:?}");
+    assert_eq!(late.data()["met"], false, "{late:?}");
+    assert_eq!(late.data()["now"]["connected"], false, "{late:?}");
+    assert!(late.data()["waited_ms"].as_u64().is_some_and(|ms| ms >= 900), "held for its second: {late:?}");
+    assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(10), "answered after {took:?}");
+    let none = copy.sp(&["until", "job", "4242"]);
+    assert_eq!((none.reply["code"].as_str(), none.exit), (Some("not_found"), Some(3)), "{none:?}");
+    let screen = copy.sp(&["until", "screen", "No Such Screen", "good", "--timeout", "1"]);
+    assert_eq!(screen.reply["code"], "not_found", "{screen:?}");
+    let wrong = copy.sp(&["until", "audio", "louder"]);
+    assert_eq!((wrong.reply["code"].as_str(), wrong.exit), (Some("usage"), Some(2)), "{wrong:?}");
+    copy.quit();
+}
+
 /// §4.7: a word that is no command, typed with `--json` as a script types it, is answered in the
 /// envelope on the standard output, `unknown_command`, exit 2, and nothing on the standard error;
 /// with or without a copy running.

@@ -35,6 +35,7 @@ mod inputs;
 mod show_keys;
 // Each kept thing's revision, what a change made or changed, and `if_rev`.
 pub(crate) mod revs;
+pub(crate) mod until;
 
 /// Changes when requests or replies change shape, so an older command line is told so. 2: a
 /// request may carry `mcp` (it comes from an AI assistant); an app from before refuses it, rather
@@ -661,6 +662,8 @@ const MOST_WAITING_FOR_AUDIO: usize = 8;
 #[derive(Default)]
 struct WaitingReplies {
     status: Arc<AtomicUsize>,
+    /// `until`s held, counted apart from `status --wait`s.
+    until: Arc<AtomicUsize>,
     audio: Arc<AtomicUsize>,
     media: Arc<AtomicUsize>,
 }
@@ -802,6 +805,35 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                             Code::Busy,
                             format!(
                                 "{MOST_WAITING} connections are already waiting for a change; ask again in a moment, or without --wait."
+                            ),
+                        )
+                        .retry_after(BUSY_WAIT),
+                        None,
+                        None,
+                    )
+                }
+                // An `until`, as a wait for a change: the app answers when it holds or its time
+                // is up, and is given 15 seconds more past that.
+                _ if until::wait_of(&request.args).is_some_and(|wait| !wait.is_zero()) => {
+                    let wait = until::wait_of(&request.args).unwrap_or_default();
+                    if let Some(leaving) = Leaving::take(&waiting.until, MOST_WAITING) {
+                        let (deliver, echo) = (deliver.clone(), echo.clone());
+                        let _ = std::thread::Builder::new().name("control-until".to_owned()).spawn(move || {
+                            let _leaving = leaving;
+                            let (reply, unwritten, turn) =
+                                ask(&deliver, request, wait + Duration::from_secs(15), false, keyed);
+                            write_reply(&stream, with_id(reply, &echo));
+                            say_timing(timing, turn);
+                            drop(stream);
+                            drop(unwritten);
+                        });
+                        return;
+                    }
+                    (
+                        Reply::refused(
+                            Code::Busy,
+                            format!(
+                                "{MOST_WAITING} connections are already waiting with until; ask again in a moment."
                             ),
                         )
                         .retry_after(BUSY_WAIT),
@@ -1362,12 +1394,15 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         Some(job)
             if (wait || reply.data.get("wait").and_then(serde_json::Value::as_bool) == Some(true)) && reply.ok =>
         {
-            let mut asked = 0;
+            // One request the app answers when the job is done (`until job N`), asked again
+            // while it goes on. An app from before `until` answers with no job in its reply, and
+            // is asked about the job as before, less and less often.
+            let until = format!("until job {job} --timeout {}", until::MOST);
+            let until: Vec<String> = until.split(' ').map(str::to_owned).collect();
             loop {
-                std::thread::sleep(job_asked_after(asked));
-                asked += 1;
-                match send(&["job".to_owned(), job.to_string()]) {
-                    Ok(now) if now.data.get("done").and_then(serde_json::Value::as_bool) == Some(false) => {}
+                match send(&until) {
+                    Ok(now) if now.data.get("job").is_none() => break poll_job(job),
+                    Ok(now) if now.code.as_deref() == Some(Code::Timeout.word()) => {}
                     Ok(now) => break now,
                     Err(problem) => break unsent(problem),
                 }
@@ -1412,6 +1447,21 @@ pub(crate) fn unsent(problem: String) -> Reply {
         Code::Failed
     };
     Reply::refused(code, problem)
+}
+
+/// Asks the app about its job until it is done, as `--wait` did before `until`: for an app from
+/// before it.
+fn poll_job(job: u64) -> Reply {
+    let mut asked = 0;
+    loop {
+        std::thread::sleep(job_asked_after(asked));
+        asked += 1;
+        match send(&["job".to_owned(), job.to_string()]) {
+            Ok(now) if now.data.get("done").and_then(serde_json::Value::as_bool) == Some(false) => {}
+            Ok(now) => break now,
+            Err(problem) => break unsent(problem),
+        }
+    }
 }
 
 /// How long `--wait` waits before it asks the app about its job again, having asked `asked` times:
@@ -1575,7 +1625,7 @@ pub fn only_reads(args: &[String]) -> bool {
         "songs" => alone || word(1) == "report" || (word(1) == "find" && !args.iter().any(|w| w == "--import")),
         "" | "help" | "status" | "slides" | "playlists" | "libraries" | "themes" | "screens" | "timers"
         | "messages" | "props" | "macros" | "groups" | "displays" | "decklink" | "bibles" | "search" | "job"
-        | "songbooks" => true,
+        | "songbooks" | "until" => true,
         "values" => true,
         "value" => args.len() == 2 && word(1) == "list",
         "sources" => alone,
@@ -1643,7 +1693,7 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
     let word = |at: usize| args.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
     match word(0).as_str() {
         "" | "help" | "status" | "job" | "playlists" | "libraries" | "songbooks" | "themes" | "screens" | "timers"
-        | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" => false,
+        | "messages" | "props" | "macros" | "search" | "bibles" | "groups" | "displays" | "decklink" | "until" => false,
         // The sound desk and the video switcher aren't in the window: a key on a Stream Deck
         // muting a mic costs it no drawing. Nor does a deck's page turned from one of its keys;
         // Settings › Integrations draws itself again when what it shows of them changes
@@ -1934,6 +1984,7 @@ fn send_request(
     crate::cli_timing::mark("connected");
     // A wait for a change is answered when it is up at the latest.
     let waiting = wait_for(args).and_then(Result::ok).map_or(Duration::ZERO, |(wait, _)| wait);
+    let waiting = waiting.max(until::wait_of(args).unwrap_or_default());
     let within = most.map_or(Duration::from_secs(20) + waiting, |most| most.max(Duration::from_millis(100)));
     let _ = stream.set_read_timeout(Some(within));
     if most.is_some() {
@@ -2026,6 +2077,7 @@ const COMMANDS: &[&str] = &[
     "undo",
     "redo",
     "job",
+    "until",
     "search",
     "group",
     "hotkey",
@@ -2110,6 +2162,11 @@ What is going on
   status --wait SECONDS [--since TOKEN]
                                the same once something changes from TOKEN (status --json gives
                                one; without it, from now), or when SECONDS (up to 30) are up
+  until job N | audio|video playing|paused|stopped|at SECONDS
+                               | screen SCREEN good|starting|off|trouble
+                               | voxlive|timelychurch|canva|remote connected|disconnected
+                               [--timeout SECONDS]  answered once it is so, or refused as timeout
+                               (exit 7) when SECONDS (30 unless said, up to 60) are up
   songs | slides SONG | playlists | playlist [NAME] | media | themes | screens
   timers | messages | props | macros | audio | menu
   slides item N [in PLAYLIST]  the slides of a playlist's item N: a song, or a saved Bible passage
@@ -3081,6 +3138,7 @@ impl crate::App {
             "bible" => self.ctl_bible(args),
             "song" => self.ctl_song(args),
             "job" => self.ctl_job(args),
+            "until" => self.ctl_until(args),
             "search" => self.ctl_search(&rest(args, 1)),
             "group" => self.ctl_group(args),
             "hotkey" => self.ctl_hotkey(args),
@@ -6712,6 +6770,7 @@ mod tests {
             ("undo", true),
             ("redo", true),
             ("job", false),
+            ("until", false),
             ("search", false),
             ("group", true),
             ("hotkey", true),

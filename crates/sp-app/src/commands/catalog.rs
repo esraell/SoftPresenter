@@ -439,6 +439,7 @@ const YES: Param = Param::Flag { word: "--yes" };
 const WAIT: Param = Param::Optional(&Param::Flag { word: "--wait" });
 const SECONDS: Param = Param::Number { key: "seconds", min: 0.0, max: f64::MAX, unit: Unit::Seconds };
 const WAIT_SECONDS: Param = Param::Number { key: "--wait", min: 0.0, max: 30.0, unit: Unit::Seconds };
+const UNTIL_SECONDS: Param = Param::Number { key: "--timeout", min: 0.0, max: 60.0, unit: Unit::Seconds };
 const PERCENT: Param = Param::Number { key: "volume", min: 0.0, max: 100.0, unit: Unit::Percent };
 const PORT: Param = Param::Number { key: "port", min: 1024.0, max: 65535.0, unit: Unit::Port };
 const TEXT: Param = Param::Words { key: "text", most: usize::MAX };
@@ -727,6 +728,11 @@ pub const CATALOG: &[Spec] = &[
         .params(&[WAIT_SECONDS, Param::Optional(&Param::Name { key: "--since", of: Kind::Token })])
         .says("The same, once something changes, or when the seconds are up.")
         .ex(&["status --wait 5", "status --wait 5 --since 0123456789abcdef"]),
+    // Held as a status wait is, so a script asks once: for the command line, as a wait is.
+    row("until", Show, &["until"], Read, Admin)
+        .params(&[Param::Words { key: "condition", most: usize::MAX }, Param::Optional(&UNTIL_SECONDS)])
+        .says("Answered once a job is done, a track, video, screen or connection is as named, or refused with timeout.")
+        .ex(&["until job 3", "until audio at 30 --timeout 40", "until screen Main good", "until voxlive connected"]),
     row("songs", Songs, &["songs"], Read, Everyone).says("Every song in the library.").ex(&["songs"]),
     row("slides", Slides, &["slides"], Read, Everyone)
         .params(&[SONG])
