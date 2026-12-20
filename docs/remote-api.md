@@ -489,8 +489,8 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
   - **live values:** every `value` command (`value set`, `set-many`, `clear`, `next`, `prev`,
     `current`). What they hold goes on air, and the room's code is on its screen, so they go only
     to a device paired to run the show and to a sign-in with the password. `values`, `sources`
-    and `source list` stay open. For the same reason `prop link` (a prop's object made to follow
-    a value) is refused too; `slide link` is open, as editing a slide is;
+    and `source list` stay open. For the same reason `prop link` and `theme link` (an object made
+    to follow a value) are refused too; `slide link` is open, as editing a slide is;
   - **a Stream Deck plugged into the box:** every `deck` command, which the admin sets up;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
     every page.

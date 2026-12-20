@@ -605,9 +605,9 @@ whole list. `value set-many` answers with the paths that changed, and `value nex
 
 **Objects that follow values.** Besides a box's fields, a picture can show a picture value, a
 shape can be drawn to a share of its width (a progress bar), and any object can show only while
-a value holds something: `slide link` below sets each on a slide's object, and `prop link` on
-a prop's (a fundraiser's total and bar that stay up over every slide). A value with a picture
-changes as a
+a value holds something: `slide link` below sets each on a slide's object, `prop link` on a
+prop's (a fundraiser's total and bar that stay up over every slide) and `theme link` on a
+template's own. A value with a picture changes as a
 whole: while its new picture is coming, the screens keep what they showed of it, words and
 picture, so a testimonial never shows a new name with the last person's face. Pictures from a
 web address are fetched off the screens' thread, and never from this computer or its own
@@ -962,7 +962,7 @@ new songbook's library too, and Remove leaves it while another library uses it.
 | `slide go-next SONG N SECONDS\|none` | The slide goes on to the next by itself after that long (the menu's Go to Next); on the Announcements layer, how long the slide is shown (8 seconds with `none`) |
 | `slide transition SONG N KIND [SECONDS]\|none`, `slide template SONG N TEMPLATE\|auto`, `slide media SONG N ITEM\|none` | A slide's own transition, template, and the media it puts behind the words |
 | `slide macro SONG N MACRO\|none`, `slide timer SONG N TIMER\|none` | A macro the slide runs, or a timer it starts, when it goes on screen (what dropping the macro's or the timer's card on the slide does); one it has already stays as it is. `none` takes them all off, `MACRO off` or `TIMER off` only that one. `slide SONG N` lists them with its actions ("Run Macro: NAME", "Start Timer: NAME") |
-| `slide link SONG N\|all OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values an object follows. `fields`: a text box's `{PATH}` fields show the values. `picture PATH`: a picture shows that picture value, cut to its mask, and nothing while there is none. `fill PATH` or `fill PATH / PATH`: a shape is drawn to that share of its width (0 to 1, from its left, or its right when flipped), for a progress bar such as `fundraiser.raised / fundraiser.goal`. `show-when PATH`: the object shows only while that part of a value holds something (not empty, `false`, `0`, `no` or `off`). `off` takes them all off, or `off fill` one. `slide SONG N` lists them (`live values: …`; JSON `live_values`). `prop link` does the same for a prop's objects |
+| `slide link SONG N\|all OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values an object follows. `fields`: a text box's `{PATH}` fields show the values. `picture PATH`: a picture shows that picture value, cut to its mask, and nothing while there is none. `fill PATH` or `fill PATH / PATH`: a shape is drawn to that share of its width (0 to 1, from its left, or its right when flipped), for a progress bar such as `fundraiser.raised / fundraiser.goal`. `show-when PATH`: the object shows only while that part of a value holds something (not empty, `false`, `0`, `no` or `off`). `off` takes them all off, or `off fill` one. `slide SONG N` lists them (`live values: …`; JSON `live_values`). `prop link` and `theme link` do the same for a prop's objects and a template's own |
 | `slide web SONG N URL\|off` | A live web page on the slide: the address of its web page box, or a new box filling the slide, behind the words, if it has none (`off` takes it away). Only `https://` addresses (a bare name gets `https://` in front); `sp slide SONG N` lists the box as `Web page: URL`, and its JSON has `"kind": "web"` and `"url"`. Replies label VoxLive live displays and omit their addresses. In the object description's JSON, the label goes in `"page"` |
 | (an NDI source box) | `sp slide SONG N` lists an NDI source box as `NDI source: COMPUTER (Source)` (or `no source chosen`), and its JSON has `"kind": "ndi"`, `"source"`, `"scaling"` (`fit`, `fill`, `stretch`), `"quality"` (`full`, `light`) and `"sound"`. There is no command to add one: it is added in the editor (NDI Source), so it is also not available from the remote page |
 
@@ -1214,6 +1214,7 @@ listed, and the other rules alone name them.
 | `theme duplicate THEME [as NAME]`, `theme rename THEME to NAME`, `theme delete THEME --yes` | Copies, renames or deletes a theme (Built-in and the main theme stay) |
 | `theme box THEME TEMPLATE BOX key=value…` | A template box's look (the `slide style` keys) and place (`x= y= w= h=`) |
 | `theme template THEME TEMPLATE for=songs\|bible\|both\|none` | What a template is for (a theme has one Bible template) |
+| `theme link THEME TEMPLATE OBJECT fields\|picture PATH\|fill PATH [/ PATH]\|show-when PATH\|off [WHAT]` | What live values one of a template's own objects follows (its shapes, pictures and text; not the boxes for a slide's words, which take their words from each slide), in the same words as `slide link`. Every slide drawn with the template shows it, on every screen with that theme |
 
     $ sp theme templates Built-in
     Built-in

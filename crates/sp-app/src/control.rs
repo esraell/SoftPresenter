@@ -1863,6 +1863,10 @@ Themes
   theme box THEME TEMPLATE BOX key=value…   a template box's look (slide style keys) and place
                                (x= y= w= h=); quote names with spaces
   theme template THEME TEMPLATE for=songs|bible|both|none
+  theme link THEME TEMPLATE OBJECT fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [WHAT]
+                               what live values change on one of a template's own objects (its
+                               shapes, pictures and text, not the boxes for a slide's words), as
+                               slide link
   version list                 the theme versions (other templates for a moment in the service,
                                such as the offering), the themes that have each, and the one on
   version add NAME to THEME [from TEMPLATE…]

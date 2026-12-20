@@ -428,18 +428,15 @@ fn layout_layer(slide: &Slide, theme: &Theme, in_front: bool) -> Option<Slide> {
 
 fn layout_slide(slide: &Slide, theme: &Theme, in_front: Option<bool>) -> Option<Slide> {
     let template = theme.template_for(slide)?;
+    // An object that follows something is drawn as this drawing has it (`Slide::layout_filled`):
+    // its words filled in, or hidden by a live value, which is why hidden ones are left out after.
     let objects: Vec<Object> = template
         .objects
         .iter()
         .filter(|object| in_front.is_none_or(|front| template.in_front.contains(&object.id) == front))
         .filter(|object| !object.hidden && !slide.objects.iter().any(|own| own.id == object.id))
-        .map(|object| {
-            let mut object = object.clone();
-            if let Some((_, text)) = slide.layout_link_text.iter().find(|(id, _)| *id == object.id) {
-                object.set_text(text);
-            }
-            object
-        })
+        .map(|object| slide.layout_filled.iter().find(|filled| filled.id == object.id).unwrap_or(object).clone())
+        .filter(|object| !object.hidden)
         .collect();
     if objects.is_empty() {
         return None;
