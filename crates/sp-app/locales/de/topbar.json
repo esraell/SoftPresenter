@@ -15,6 +15,8 @@
   "topbar.quick_help.on": "Die Schnellhilfe ist an: Zeige auf etwas, um zu sehen, was es tut. Hiermit schaltest du sie aus. Für alle Tasten drücke ?",
   "topbar.screens.audience": "Saal",
   "topbar.screens.audience.hint": "Bildschirme im Saal ein- oder ausschalten",
+  "topbar.stop_assistants": "KI stoppen",
+  "topbar.stop_assistants.hint": "KI-Assistenten haben volle Kontrolle. Das beendet sie für alle auf einmal",
   "topbar.screens.stage": "Bühne",
   "topbar.screens.stage.hint": "Bildschirme auf der Bühne ein- oder ausschalten",
   "topbar.screens.on": "Ein",

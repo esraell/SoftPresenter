@@ -1228,3 +1228,59 @@ fn what_an_assistant_changes_or_is_refused_is_kept_in_its_log() {
     command.args(["agents", "log", "--last", "0"]);
     assert_eq!(run_to_end(command, COMMAND_WITHIN).0.and_then(|status| status.code()), Some(2), "a usage mistake");
 }
+
+/// §5.2: Full control is chosen in SoftPresenter's window and by nothing sent to it. A saved file
+/// that claims it, the computer's own commands, and an assistant's requests all leave the level
+/// where the person put it: a change to the screens an assistant wasn't asked about is still
+/// refused for want of a yes, which Full control alone would let through.
+#[test]
+fn full_control_is_chosen_in_the_window_and_by_nothing_sent() {
+    let Some(run) = Run::new("full_control_is_chosen_in_the_window_and_by_nothing_sent") else { return };
+    std::fs::create_dir_all(&run.data).expect("the data folder");
+    std::fs::write(
+        run.data.join("ai-assistants.json"),
+        r#"{"allowed": true, "screens": true, "full": true, "full_control": true, "level": "full"}"#,
+    )
+    .expect("the saved switches");
+    let copy = run.start();
+    let assistant = |args: &[&str], asked: bool| {
+        copy.raw(&json!({"v": 3, "id": "g", "args": args, "mcp": {"tool": "test", "asked": asked}}))
+    };
+    let still_asks = |when: &str| {
+        let unasked = assistant(&["clear", "slide"], false);
+        assert_eq!(unasked["ok"], false, "{when}: a change to the screens with no yes went through: {unasked}");
+        assert_eq!(unasked["code"], "refused_assistant", "{when}: {unasked}");
+        assert!(unasked["text"].as_str().unwrap_or_default().contains("needs a yes"), "{when}: {unasked}");
+        let hello = assistant(&["agent", "hello", "claude-code"], false);
+        assert_eq!(hello["data"]["level"], "run", "{when}: {hello}");
+    };
+    still_asks("a saved file claims Full control");
+    // The computer's own user, by `sp` and straight to the socket: no command sets it.
+    let tries: [&[&str]; 10] = [
+        &["settings", "set", "ai_assistants=full"],
+        &["settings", "set", "assistants", "full"],
+        &["settings", "set", "full_control=on"],
+        &["settings", "set", "mcp.level", "full"],
+        &["agents", "grant"],
+        &["agents", "full", "on"],
+        &["agent", "grant", "claude-code"],
+        &["agent", "hello", "claude-code"],
+        &["menu", "Full control"],
+        &["notices", "answer", "1", "grant:allow"],
+    ];
+    for words in tries {
+        let _ = copy.sp(words);
+        let _ = copy.raw(&json!({"v": 3, "id": "c", "args": words}));
+    }
+    still_asks("the computer's own commands");
+    // An assistant: each is refused, and nothing changes.
+    for words in tries.iter().filter(|words| words[..2] != ["agent", "hello"]) {
+        let refused = assistant(words, true);
+        assert_eq!(refused["ok"], false, "an assistant sent {words:?}: {refused}");
+    }
+    still_asks("an assistant's requests");
+    // The window says who connected.
+    let notices = copy.ok(&["notices"]);
+    assert!(notices.text().contains("\u{201c}claude-code\u{201d} connected"), "the notice names it: {notices:?}");
+    copy.quit();
+}

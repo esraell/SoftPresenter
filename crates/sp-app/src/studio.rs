@@ -1284,6 +1284,29 @@ fn screens_key(ui: &egui::Ui, bar: Rect, right: f32, id: &str, name: &str, on: b
     (response, rect.min.x)
 }
 
+/// The key that stops AI assistants, shown while they have full control: its words in capitals
+/// on a face tinted red, and no lamp (it does a thing; it isn't on or off). Its right edge goes at `right`. Returns the key's
+/// response and its left edge.
+fn stop_assistants_key(ui: &egui::Ui, bar: Rect, right: f32) -> (egui::Response, f32) {
+    const SIDE: f32 = 12.0;
+    let font = fixed_bold(11.0);
+    let words = t("topbar.stop_assistants", "Stop assistants").to_uppercase();
+    let words_wide = spaced(ui, &words, font.clone(), TEXT, 0.66).size().x;
+    let wide = SIDE + words_wide + SIDE;
+    let rect = Rect::from_min_size(pos2(right - wide, bar.center().y - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
+    let id = stop_assistants_id();
+    let response = ui.interact(rect, id, Sense::click());
+    let (hovered, down) = (response.hovered(), response.is_pointer_button_down_on());
+    kit::paint_bar_key(ui.painter(), rect, 9.0, false, Some((TALLY, 0.26, 1.0)), hovered, down);
+    paint_spaced(ui, pos2(rect.min.x + SIDE, rect.center().y), Align2::LEFT_CENTER, &words, font, TEXT, 0.66);
+    (response, rect.min.x)
+}
+
+/// The id of the top bar's Stop assistants key.
+pub fn stop_assistants_id() -> egui::Id {
+    egui::Id::unique("stop assistants key")
+}
+
 /// How tall every piece of the bar along the top is: the slider, the search, the clock and
 /// the keys stand on one line.
 pub const BAR_PIECE: f32 = 32.0;
@@ -1666,6 +1689,27 @@ fn toolbar_at(
             commands.push(Command::SetOutputEnabled(!on));
         }
 
+        // Stop assistants, left of Audience, only while AI assistants have full control (Settings
+        // › AI assistants): one press ends it for every assistant at once, as Revoke does there.
+        // Pressed by the pointer alone.
+        for words in state.mcp.take_withdrawn() {
+            state.notices.withdraw_warning(&words);
+        }
+        let left = if state.mcp.shows_full() {
+            let (response, left) = stop_assistants_key(ui, bar, left - 10.0);
+            let pressed = response.hint(t(
+                "topbar.stop_assistants.hint",
+                "AI assistants have full control. This ends it for every assistant at once",
+            ));
+            if clicked_by_pointer(&pressed) {
+                state.mcp.stop();
+                ui.ctx().request_repaint();
+            }
+            left
+        } else {
+            left
+        };
+
         // The NOTICES key, between the clock and Audience: always there and always as wide,
         // whatever it shows, so nothing moves when a notice comes or goes.
         let in_front = ui.input(|input| input.focused);
@@ -1709,9 +1753,11 @@ fn toolbar_at(
         // starts.
         let room = clock.min.x - 14.0 - (switch.max.x + 14.0);
         // The name is shown while the search has its least room beside it, and again where
-        // the search has no room even without it.
+        // the search has no room even without it; but with Stop assistants in the bar it stays
+        // away where the views would otherwise reach the clock (a long language).
         let (with_name, without) = if name_shown { (room, room + name_room) } else { (room - name_room, room) };
-        let name_fits = with_name >= FIND_LEAST || without < FIND_LEAST;
+        let reaches_clock = state.mcp.shows_full() && with_name < 0.0;
+        let name_fits = with_name >= FIND_LEAST || (without < FIND_LEAST && !reaches_clock);
         if name_fits != name_shown {
             ui.data_mut(|data| data.insert_temp(bar_name_id(), name_fits));
             ui.ctx().request_repaint();
@@ -13302,6 +13348,18 @@ pub mod tests {
                     if wide >= 1440.0 {
                         assert!(name_shown(&ctx), "{language:?}: a wide window shows the name");
                     }
+                }
+                // With Stop assistants in the bar too (AI assistants have full control), the
+                // search is still there.
+                let mut stopping = HomeState::default();
+                stopping.mcp.stage(crate::mcp::pane::Staged::Full);
+                for wide in [1440.0, 1280.0, 1100.0] {
+                    for time in [0.0, 0.1, 0.2] {
+                        toolbar_in(&ctx, &show, &mut stopping, time, wide);
+                    }
+                    let find =
+                        stopping.find_rect.unwrap_or_else(|| panic!("{language:?} at {wide}, stopping: no search"));
+                    assert!(find.width() >= FIND_LEAST, "{language:?} at {wide}, stopping: {find:?}");
                 }
                 // Too narrow for the search even alone, the name is back in its place.
                 for time in [0.5, 0.6, 0.7] {

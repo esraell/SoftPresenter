@@ -15,6 +15,8 @@
   "topbar.quick_help.on": "La ayuda rápida está activada: señala cualquier cosa para ver qué hace. Esto la desactiva. Para ver todas las teclas, pulsa ?",
   "topbar.screens.audience": "Público",
   "topbar.screens.audience.hint": "Pantallas del público: encender o apagar",
+  "topbar.stop_assistants": "Parar asistentes",
+  "topbar.stop_assistants.hint": "Los asistentes de IA tienen control total. Esto lo termina para todos a la vez",
   "topbar.screens.stage": "Escenario",
   "topbar.screens.stage.hint": "Pantallas del escenario: encender o apagar",
   "topbar.screens.on": "Sí",
