@@ -195,17 +195,16 @@ pub fn holds(condition: &Condition, seen: &Seen) -> bool {
     }
 }
 
-/// When to look at a held condition again: a job is looked at once something has happened (its
-/// end is an event); a track playing towards its point, when it would reach it; anything else
-/// every [`LOOK_EVERY`].
-fn look_again(condition: &Condition, seen: &Seen, now: Instant) -> Option<Instant> {
+/// When to look at a held condition again: a track playing towards its point, when it would
+/// reach it; anything else every [`LOOK_EVERY`]. (A job's end answers it at once, from
+/// `finish_job`; the look is a backstop for a job ended some other way.)
+fn look_again(condition: &Condition, seen: &Seen, now: Instant) -> Instant {
     match (condition, seen) {
-        (Condition::Job(_), _) => None,
         (
             Condition::Audio(Play::At(at)) | Condition::Video(Play::At(at)),
             Seen::Play { playing: true, seconds, .. },
-        ) if at > seconds => Some(now + Duration::from_secs_f64(at - seconds).min(LOOK_EVERY)),
-        _ => Some(now + LOOK_EVERY),
+        ) if at > seconds => now + Duration::from_secs_f64(at - seconds).min(LOOK_EVERY),
+        _ => now + LOOK_EVERY,
     }
 }
 
@@ -359,8 +358,7 @@ impl crate::App {
                     Some(self.until_reply(&held.asked, &seen, met, now.saturating_duration_since(held.from)))
                 }
                 Ok(seen) => {
-                    let again =
-                        look_again(&held.asked.condition, &seen, now).map_or(held.until, |at| at.min(held.until));
+                    let again = look_again(&held.asked.condition, &seen, now).min(held.until);
                     next = Some(next.map_or(again, |next| next.min(again)));
                     None
                 }
@@ -447,12 +445,12 @@ mod tests {
         let now = Instant::now();
         let at = |seconds| Seen::Play { loaded: true, playing: true, seconds };
         let condition = Condition::Audio(Play::At(10.0));
-        let soon = look_again(&condition, &at(9.9), now).expect("a look");
+        let soon = look_again(&condition, &at(9.9), now);
         assert!(soon <= now + Duration::from_millis(101) && soon >= now + Duration::from_millis(99));
-        assert_eq!(look_again(&condition, &at(2.0), now), Some(now + LOOK_EVERY));
-        assert_eq!(look_again(&Condition::Job(3), &Seen::Job(Some(false)), now), None);
+        assert_eq!(look_again(&condition, &at(2.0), now), now + LOOK_EVERY);
+        assert_eq!(look_again(&Condition::Job(3), &Seen::Job(Some(false)), now), now + LOOK_EVERY);
         let remote = Condition::Link { link: Link::Remote, up: true };
-        assert_eq!(look_again(&remote, &Seen::Up(false), now), Some(now + LOOK_EVERY));
+        assert_eq!(look_again(&remote, &Seen::Up(false), now), now + LOOK_EVERY);
     }
 
     #[test]

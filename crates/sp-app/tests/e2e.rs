@@ -9595,6 +9595,24 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
         listed_at <= made_version,
         "the playlists ({listed_at}) are in the version the reply gave ({made_version})"
     );
+    // A change that relies on a revision the playlist is no longer at is refused, and not done.
+    let stale = serde_json::json!({"type": "command", "id": 71, "args": ["playlist", "rename", "Page Made", "to", "Renamed"],
+        "if_rev": {"playlist:Page Made": "0"}});
+    page.send(&mut socket, stale);
+    let refused = loop {
+        let message = page.receive(&mut socket).unwrap_or_else(|code| panic!("closed ({code:?}) before the reply"));
+        if message["type"] == "reply" && message["id"] == 71 {
+            break message;
+        }
+    };
+    assert_eq!(
+        (refused["reply"]["ok"].as_bool(), refused["reply"]["code"].as_str()),
+        (Some(false), Some("changed")),
+        "{refused}"
+    );
+    assert_eq!(refused["reply"]["data"]["moved"], serde_json::json!(["playlist:Page Made"]), "{refused}");
+    let names = copy.ok(&["playlists"]).data;
+    assert!(names.to_string().contains("Page Made") && !names.to_string().contains("Renamed"), "nothing done: {names}");
 
     // Signing out forgets the device, closes its pages, and clears the cookie.
     let out = page.http("POST", "/api/logout", &[("Origin", &origin), ("Cookie", &with_cookie)], "");

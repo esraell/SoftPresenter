@@ -367,8 +367,9 @@ false. What holds already is answered at once (`waited_ms` 0), and `--timeout 0`
 `sp CMD --wait` waits for its job with `until job N`, asked again while the job goes on; with an
 app from before `until`, it asks `job N` as it did.
 
-`until` is for the command line. A page, a key or an assistant that sends it is answered at once,
-with what is so now, when its way in lets it through at all.
+`until` is for the command line. Remote pages and keys are refused it (they are sent each change
+as it happens); an assistant's is answered at once with what is so now, if its policy lets it
+through.
 
 ### Revisions and if-rev
 
