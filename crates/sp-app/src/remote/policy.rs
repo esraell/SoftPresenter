@@ -2524,6 +2524,12 @@ mod tests {
         "remote pair --main",
         "remote room open",
         "remote room release",
+        "remote overlays",
+        "remote overlays on",
+        "remote overlays port 4318",
+        "remote overlays pair",
+        "remote overlays logo /tmp/x.png",
+        "remote overlays custom example",
         "voxlive connect KEY",
         "voxlive disconnect --yes",
         "canva connect ID SECRET",
@@ -2633,6 +2639,29 @@ mod tests {
         ("outputs", &[]),
         ("output", &["add", "set", "remove", "delete", "pause", "resume", "test"]),
     ];
+
+    /// The overlay pages, their listener, their pairing, their corner mark and a person's own
+    /// pages are set at the computer: `refused_here` to every page and Stream Deck key, in every
+    /// role that sends commands, however it came in.
+    #[test]
+    fn the_overlay_pages_are_set_at_the_computer() {
+        for line in [
+            "remote overlays",
+            "remote overlays status",
+            "remote overlays off",
+            "remote overlays pair",
+            "remote overlays pair off",
+            "remote overlays logo off",
+            "remote overlays custom",
+        ] {
+            for role in [Role::Control, Role::Buttons, Role::Room, Role::Read] {
+                for via in [Via::Password, Via::Paired, Via::Deck] {
+                    let coded = refusal_by_coded(role, via, &words(line)).map(|(code, _)| code);
+                    assert_eq!(coded, Some(Code::RefusedHere), "{line}: {role:?} {via:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_room_phone_runs_the_whole_presentation() {

@@ -696,6 +696,8 @@ mod tests {
             ("remote pair", Never::WhoConnects),
             ("remote pair --editing", Never::WhoConnects),
             ("remote forget all", Never::WhoConnects),
+            ("remote overlays on", Never::WhoConnects),
+            ("remote overlays pair", Never::WhoConnects),
             ("mirror on", Never::WhoConnects),
             ("mirror off", Never::WhoConnects),
             ("mirror ask off", Never::WhoConnects),
