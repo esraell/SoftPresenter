@@ -4568,12 +4568,37 @@ impl crate::App {
                 Ok(Reply::done(format!("Showing the playlist {}.", names[at])))
             }
             Some("add") => {
-                // `playlist add SONG [to PLAYLIST]`, or the playlist in front.
+                // `playlist add SONG [at N] [to PLAYLIST]`, or the playlist in front, at its end.
                 let words = args.get(2..).unwrap_or_default();
-                let (song_words, list_words) = match words.iter().rposition(|w| w.eq_ignore_ascii_case("to")) {
-                    Some(at) => (words[..at].join(" "), Some(words[at + 1..].join(" "))),
-                    None => (words.join(" "), None),
+                let (song_part, list_part) = match words.iter().rposition(|w| w.eq_ignore_ascii_case("to")) {
+                    Some(at) => (&words[..at], Some(&words[at + 1..])),
+                    None => (words, None),
                 };
+                // "at N" (at the end of the song's words or of the playlist's) is a place only
+                // when a number follows and the words without it name something: a song called
+                // "Live at 5" is still that song.
+                let split_place = |part: &[String]| -> Option<(String, usize)> {
+                    let [head @ .., at, number] = part else { return None };
+                    if head.is_empty() || !at.eq_ignore_ascii_case("at") {
+                        return None;
+                    }
+                    Some((head.join(" "), number.parse().ok()?))
+                };
+                let mut place = None;
+                let mut song_words = song_part.join(" ");
+                if let Some((head, number)) = split_place(song_part)
+                    && (self.find_song(&head).is_ok() || self.find_song(&song_words).is_err())
+                {
+                    (song_words, place) = (head, Some(number));
+                }
+                let mut list_words = list_part.map(|part| part.join(" "));
+                if let Some(part) = list_part
+                    && place.is_none()
+                    && let Some((head, number)) = split_place(part)
+                    && find("playlist", &names, &part.join(" ")).is_err()
+                {
+                    (list_words, place) = (Some(head), Some(number));
+                }
                 // "VoxLive" names the VoxLive item, which isn't among the songs, once it has screens.
                 let voxlive = song_words.trim().eq_ignore_ascii_case("voxlive")
                     && self.show.presentations().get(self.voxlive_slot).is_some_and(|item| item.slide_count() > 0);
@@ -4599,10 +4624,26 @@ impl crate::App {
                     state.services.list.iter().position(|p| p.name == state.services.front().name).unwrap_or(0)
                 });
                 let into = names.get(at).cloned().unwrap_or_default();
-                // One the playlist has already goes in again, at the end (sung again later in the
-                // service): the reply says where both are, so a script run twice is noticed.
-                state.services.add_to(at, item.clone()).ok_or("No such playlist.")?;
-                Ok(Reply::done(added_words(&title, &into, &state.services.places_of(at, &item))))
+                // One the playlist has already goes in again, at the end or the place given
+                // (sung again later in the service): the reply says where both are, so a script
+                // run twice is noticed.
+                let count = state.services.list.get(at).ok_or("No such playlist.")?.items.len();
+                let went = match place {
+                    Some(place) if !(1..=count + 1).contains(&place) => {
+                        return Err(format!("{into} has {count} items; a song can go at 1 to {}.", count + 1));
+                    }
+                    Some(place) => {
+                        crate::service_cli::put_without_opening(state, at, place - 1, item.clone());
+                        place - 1
+                    }
+                    None => state.services.add_to(at, item.clone()).ok_or("No such playlist.")?,
+                };
+                let mut reply = Reply::done(added_words(&title, &into, &state.services.places_of(at, &item)));
+                let uid = state.services.list.get(at).and_then(|list| list.uids().get(went).copied());
+                reply.changed(serde_json::json!({
+                    "kind": "item", "id": uid, "title": title, "playlist": into, "number": went + 1, "made": true,
+                }));
+                Ok(reply)
             }
             // `playlist [NAME]`: the items of a playlist, or of the one in front.
             _ => {

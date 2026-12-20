@@ -8303,6 +8303,131 @@ fn a_thing_is_named_by_its_id_wherever_a_name_is_taken() {
     copy.quit().assert_clean(&run);
 }
 
+/// Several items of a playlist, slides of a song or media bin items at once: each found before
+/// anything changes (one that isn't there refuses them all, naming it, and nothing changes),
+/// changed together as one undo step, and each named, with its id, in the reply's
+/// `data.changed`. `playlist add … at N` puts a song at a place.
+#[test]
+fn several_items_slides_and_media_change_together_or_not_at_all() {
+    let Some(run) = Run::new("several_items_slides_and_media_change_together_or_not_at_all") else { return };
+    let mut pictures = Vec::new();
+    for (name, rgb) in [("Red", [200, 30, 30]), ("Green", [40, 160, 60]), ("Blue", [30, 90, 200])] {
+        let file = run.file(&format!("{name}.png"));
+        write_png(&file, rgb);
+        pictures.push(file.to_string_lossy().into_owned());
+    }
+    let copy = run.start(&[]);
+    for title in ["Alpha", "Beta", "Gamma", "Delta", "Omega"] {
+        copy.ok(&["song", "new", title, "--words", &format!("[Verse 1]\n{title} one")]);
+    }
+    copy.ok(&["playlist", "new", "Sunday"]);
+    for title in ["Alpha", "Beta", "Gamma", "Delta"] {
+        copy.ok(&["playlist", "add", title, "to", "Sunday"]);
+    }
+    let items = |copy: &Copy<'_>| copy.ok(&["playlist", "Sunday"]).data.as_array().cloned().unwrap_or_default();
+    let titles = |copy: &Copy<'_>| -> Vec<String> {
+        items(copy).iter().filter_map(|item| item["title"].as_str().map(str::to_owned)).collect()
+    };
+    let uids = |copy: &Copy<'_>| -> Vec<Value> { items(copy).iter().map(|item| item["uid"].clone()).collect() };
+
+    // `at N`, and a place past the end refused.
+    let added = copy.ok(&["playlist", "add", "Omega", "at", "2", "to", "Sunday"]);
+    assert_eq!(titles(&copy), ["Alpha", "Omega", "Beta", "Gamma", "Delta"]);
+    let made = &added.data["changed"][0];
+    assert_eq!(
+        (made["kind"].as_str(), made["number"].as_u64(), made["made"].as_bool()),
+        (Some("item"), Some(2), Some(true))
+    );
+    assert_eq!(made["id"], uids(&copy)[1]);
+    copy.refused(&["playlist", "add", "Omega", "at", "9", "to", "Sunday"], "a song can go at 1 to 6");
+    assert_eq!(titles(&copy).len(), 5);
+
+    // One that isn't there refuses them all, naming it, and nothing changes.
+    let refused = copy.refused(&["playlist", "remove", "1,3,9", "from", "Sunday"], "There is no item 9.");
+    assert_eq!((refused.code.as_deref(), refused.data["given"].as_str()), (Some("not_found"), Some("9")));
+    assert!(refused.text.contains("nothing was changed"), "{}", refused.text);
+    let refused =
+        copy.refused(&["playlist", "move", "2", "#ffffffff", "to", "1", "in", "Sunday"], "No item has the id");
+    assert_eq!(refused.code.as_deref(), Some("not_found"));
+    copy.refused(&["playlist", "remove", "4-7", "from", "Sunday"], "There is no item 4-7");
+    assert_eq!(titles(&copy), ["Alpha", "Omega", "Beta", "Gamma", "Delta"]);
+
+    // Several moved go together, in their order, the first to the place given.
+    let before = uids(&copy);
+    let moved = copy.ok(&["playlist", "move", "4,2", "to", "1", "in", "Sunday"]);
+    assert_eq!(titles(&copy), ["Omega", "Gamma", "Alpha", "Beta", "Delta"]);
+    let changed = moved.data["changed"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        changed.iter().map(|item| item["id"].clone()).collect::<Vec<_>>(),
+        [before[1].clone(), before[3].clone()]
+    );
+    assert_eq!(changed[1]["number"], 2);
+    copy.refused(&["playlist", "move", "1,2", "to", "5", "in", "Sunday"], "go at 1 to 4");
+
+    // Several taken out, by numbers and an id: one undo step puts them all back.
+    let delta = id_start(&uids(&copy)[4]);
+    let removed = copy.ok(&["playlist", "remove", "1-2", &delta, "from", "Sunday"]);
+    assert_eq!(titles(&copy), ["Alpha", "Beta"]);
+    let changed = removed.data["changed"].as_array().cloned().unwrap_or_default();
+    assert_eq!(changed.len(), 3, "{changed:?}");
+    assert!(changed.iter().all(|item| item["removed"] == true && item["kind"] == "item"), "{changed:?}");
+    copy.ok(&["undo"]);
+    assert_eq!(titles(&copy), ["Omega", "Gamma", "Alpha", "Beta", "Delta"]);
+    // One is as it always was.
+    let one = copy.ok(&["playlist", "remove", "Gamma", "from", "Sunday"]);
+    assert_eq!(one.text, "Took Gamma out of Sunday.");
+
+    // Slides.
+    let five = "[Verse 1]\nOne\n\n[Verse 2]\nTwo\n\n[Verse 3]\nThree\n\n[Verse 4]\nFour\n\n[Verse 5]\nFive";
+    copy.ok(&["song", "new", "Hill", "--words", five]);
+    let slides = |copy: &Copy<'_>| copy.ok(&["slides", "Hill"]).data.as_array().cloned().unwrap_or_default();
+    let words = |copy: &Copy<'_>| -> Vec<String> {
+        slides(copy).iter().filter_map(|slide| slide["words"].as_str().map(str::to_owned)).collect()
+    };
+    let refused = copy.refused(&["slide", "delete", "Hill", "2,7"], "There is no slide 7.");
+    assert_eq!(refused.code.as_deref(), Some("not_found"));
+    copy.refused(&["slide", "move", "Hill", "1-2", "to", "5"], "go at 1 to 4");
+    assert_eq!(words(&copy), ["One", "Two", "Three", "Four", "Five"]);
+    let moved = copy.ok(&["slide", "move", "Hill", "5,4", "to", "1"]);
+    assert_eq!(words(&copy), ["Four", "Five", "One", "Two", "Three"]);
+    assert_eq!(moved.data["changed"][1]["number"], 2);
+    let first = slides(&copy)[0]["id"].clone();
+    let copied = copy.ok(&["slide", "duplicate", "Hill", "1-2"]);
+    assert_eq!(words(&copy), ["Four", "Five", "Four", "Five", "One", "Two", "Three"]);
+    let made = &copied.data["changed"][0];
+    assert_eq!((made["copy_of"].clone(), made["number"].as_u64()), (first, Some(3)));
+    assert_eq!(made["id"], slides(&copy)[2]["id"]);
+    let last = id_start(&slides(&copy)[6]["id"]);
+    let deleted = copy.ok(&["slide", "delete", "Hill", "3", "4", &last]);
+    assert_eq!(words(&copy), ["Four", "Five", "One", "Two"]);
+    assert_eq!(deleted.data["changed"].as_array().map(Vec::len), Some(3));
+    // Each was one step.
+    copy.ok(&["undo"]);
+    assert_eq!(words(&copy).len(), 7);
+    copy.ok(&["undo"]);
+    assert_eq!(words(&copy), ["Four", "Five", "One", "Two", "Three"]);
+    copy.ok(&["undo"]);
+    assert_eq!(words(&copy), ["One", "Two", "Three", "Four", "Five"]);
+
+    // Media bin items: --yes first; one not there deletes none.
+    let mut add = vec!["media", "add"];
+    add.extend(pictures.iter().map(String::as_str));
+    copy.ok(&add);
+    copy.refused(&["media", "delete", "1,3"], "Add --yes");
+    let refused = copy.refused(&["media", "delete", "1,4", "--yes"], "There is no media item 4.");
+    assert_eq!(refused.code.as_deref(), Some("not_found"));
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Red.png", "Green.png", "Blue.png"]));
+    let ids = copy.ok(&["media", "--ids"]).data;
+    let gone = copy.ok(&["media", "delete", "1", &id_start(&ids["media"][2]["id"]), "--yes"]);
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Green.png"]));
+    let changed = gone.data["changed"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        changed.iter().map(|item| item["id"].clone()).collect::<Vec<_>>(),
+        [ids["media"][0]["id"].clone(), ids["media"][2]["id"].clone()]
+    );
+    copy.quit().assert_clean(&run);
+}
+
 /// `sp search` with a hymn's number lists that song first, then the songs whose numbers begin
 /// with it in number order, then the other matches; of two songs with the same number, the one
 /// in the library shown first. Each keeps its number in `sp songs`.
