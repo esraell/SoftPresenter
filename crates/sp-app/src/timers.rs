@@ -93,6 +93,21 @@ impl Timer {
         }
     }
 
+    /// Takes a new kind or length, as the timer's settings in the window give it (and `timer
+    /// set`): with the same kind it keeps running, or keeps what it has counted (a countdown given
+    /// a new length goes on from where it is); another kind, or another time of day for a
+    /// countdown to one while it is stopped, starts it again from the beginning, stopped. Returns
+    /// whether it started again.
+    pub fn set_kind(&mut self, kind: Kind, seconds_into_day: u32) -> bool {
+        let reset = std::mem::discriminant(&kind) != std::mem::discriminant(&self.kind)
+            || (kind != self.kind && matches!(kind, Kind::CountdownTo { .. }) && !self.running());
+        self.kind = kind;
+        if reset {
+            self.reset(seconds_into_day);
+        }
+        reset
+    }
+
     fn say(&self, event: &str) {
         crate::showstate::emit(event, serde_json::json!({"id": self.id.to_string(), "name": self.name}));
     }
@@ -289,6 +304,27 @@ fn to_save_at(path: std::path::PathBuf, timers: &[Timer]) -> crate::writer::Save
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_length_keeps_a_timer_running_and_another_kind_starts_it_again() {
+        let t0 = Instant::now();
+        let mut timer = Timer { kind: Kind::Countdown { seconds: 1800 }, ..Timer::new("Sermon".to_owned()) };
+        timer.start(t0);
+        assert!(!timer.set_kind(Kind::Countdown { seconds: 1200 }, 0), "the same kind, a new length");
+        assert!(timer.running(), "it keeps running");
+        assert_eq!(timer.kind, Kind::Countdown { seconds: 1200 });
+        assert!(timer.set_kind(Kind::Elapsed { start: 0, end: None }, 0), "another kind");
+        assert!(!timer.running(), "another kind starts again, stopped");
+        // A countdown to a time of day: another time keeps it running while it runs, and starts
+        // it again while it is stopped.
+        let to = |hour| Kind::CountdownTo { hour, minute: 0, second: 0 };
+        timer.set_kind(to(10), 0);
+        timer.start(t0);
+        assert!(!timer.set_kind(to(11), 0) && timer.running());
+        timer.stop(t0, 0);
+        assert!(timer.set_kind(to(12), 0));
+        assert!(!timer.set_kind(to(12), 0), "the same time again changes nothing");
+    }
 
     #[test]
     fn timer_formats_show_the_chosen_parts_at_each_boundary() {

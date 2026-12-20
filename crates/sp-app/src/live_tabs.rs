@@ -433,15 +433,9 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         }
         if let Some((kind, overrun, renamed)) = shown.fold {
             let timer = &mut state.timers[index];
-            let kind_changed = kind != timer.kind;
-            if kind_changed || overrun != timer.allow_overrun {
-                let reset = std::mem::discriminant(&kind) != std::mem::discriminant(&timer.kind)
-                    || (kind_changed && matches!(kind, timers::Kind::CountdownTo { .. }) && !timer.running());
-                timer.kind = kind;
+            if kind != timer.kind || overrun != timer.allow_overrun {
+                timer.set_kind(kind, day);
                 timer.allow_overrun = overrun;
-                if reset {
-                    timer.reset(day);
-                }
                 state.timers_changed = true;
                 ui.ctx().request_repaint();
             }

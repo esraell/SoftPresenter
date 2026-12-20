@@ -270,11 +270,18 @@ impl crate::App {
                 state.rename_timer(index, &new)?;
                 format!("is now called {}", new.trim())
             }
+            // As the timer's settings in the window: a new length keeps it running.
             _ => {
                 let kind = parse_kind(rest, &form)?;
-                state.timers[index].kind = kind;
-                state.timers[index].reset(crate::timers::seconds_into_day());
-                kind_words(&kind, state.clock.known())
+                let timer = &mut state.timers[index];
+                let was_running = timer.running();
+                let again = timer.set_kind(kind, crate::timers::seconds_into_day());
+                let said = kind_words(&kind, state.clock.known());
+                match (was_running, again) {
+                    (true, false) => format!("{said}, and keeps running"),
+                    (true, true) => format!("{said}, stopped at its start"),
+                    (false, _) => said,
+                }
             }
         };
         state.timers_changed = true;

@@ -62,7 +62,6 @@ const SOCKET_PATH_MOST: usize = 100;
 const STALE_STYLE_KEYS: &str = "§1.21 the help is stale: `slide style keys`";
 const STALE_SETTINGS_HELP: &str = "§1.21 the help is stale: `settings set`";
 const CCLI_LICENCE: &str = "§1.21 CCLI licence";
-const TIMER_LENGTH: &str = "§1.21 changing a timer's kind or length";
 const MAIN_THEME: &str = "§1.21 deleting the main theme";
 const DUPLICATED_FROM_PLAYLIST: &str = "§1.21 duplicating a song from a playlist";
 const AUDIO_PREVIOUS: &str = "§1.21 `audio previous`";
@@ -539,20 +538,22 @@ fn today_the_command_takes_a_ccli_licence_of_digits_only() {
     copy.quit();
 }
 
-/// The window keeps a timer running when its length changes; `timer set` resets and stops it,
-/// even with the same kind.
+/// §1.21: `timer set` changes a timer as its settings in the window do: a new length keeps it
+/// running; another kind starts it again, stopped.
 #[test]
-fn today_timer_set_stops_a_running_timer_given_a_new_length() {
-    let Some(run) = Run::new("today_timer_set_stops_a_running_timer_given_a_new_length") else { return };
-    let why = pinned(TIMER_LENGTH);
+fn timer_set_keeps_a_running_timer_running_given_a_new_length_as_the_window_does() {
+    let Some(run) = Run::new("timer_set_keeps_a_running_timer_running_given_a_new_length") else { return };
     let copy = run.start();
     copy.ok(&["timer", "new", "Sermon", "countdown", "30:00"]);
     copy.ok(&["timer", "start", "Sermon"]);
-    let running = timer(&copy, "Sermon");
-    assert_eq!(running["running"], true, "the timer runs: {running}");
-    copy.ok(&["timer", "set", "Sermon", "countdown", "20:00"]);
+    let set = copy.ok(&["timer", "set", "Sermon", "countdown", "20:00"]);
+    assert!(set.text().contains("keeps running"), "{set:?}");
     let after = timer(&copy, "Sermon");
-    assert_eq!(after["running"], false, "{why}: the same kind, a new length, and it stopped: {after}");
+    assert_eq!(after["running"], true, "the same kind, a new length, and it runs on: {after}");
+    let set = copy.ok(&["timer", "set", "Sermon", "up"]);
+    assert!(set.text().contains("stopped at its start"), "{set:?}");
+    let after = timer(&copy, "Sermon");
+    assert_eq!(after["running"], false, "another kind starts it again, stopped: {after}");
     copy.quit();
 }
 
