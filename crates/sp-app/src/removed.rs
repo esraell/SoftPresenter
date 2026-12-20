@@ -119,6 +119,14 @@ pub enum Removed {
         was: Box<sp_model::Slide>,
         now: Box<sp_model::Slide>,
     },
+    /// A change too, made by `object …` to the objects of a prop, a stage layout or a theme's
+    /// template (a song's slide is in the song's own history): what they were and what they
+    /// are now, so one Undo puts them back (and Redo makes the change again), while they are
+    /// still as the step left them. `name` is the prop's, the layout's or the template's.
+    Objects {
+        name: String,
+        of: Box<ObjectsOf>,
+    },
     /// A change too: the Backdrop given another picture, or taken away, with the one before
     /// and the one after (none: black). Each one's own copy of its picture is kept until the
     /// app quits (`backdrop.rs`), so either can come back.
@@ -126,6 +134,39 @@ pub enum Removed {
         was: Option<Box<crate::backdrop::Backdrop>>,
         now: Option<Box<crate::backdrop::Backdrop>>,
     },
+}
+
+/// What `Removed::Objects` changed the objects of, with them before and after.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ObjectsOf {
+    Prop {
+        prop: Uuid,
+        was: Box<sp_model::Slide>,
+        now: Box<sp_model::Slide>,
+    },
+    StageLayout {
+        layout: Uuid,
+        was: Box<ThemeTemplate>,
+        now: Box<ThemeTemplate>,
+    },
+    /// A theme's template (by the theme's id), of its usual templates (`set` `None`) or a
+    /// version's.
+    Template {
+        theme: Uuid,
+        set: Option<Uuid>,
+        was: Box<ThemeTemplate>,
+        now: Box<ThemeTemplate>,
+    },
+}
+
+impl ObjectsOf {
+    fn kind(&self) -> &'static str {
+        match self {
+            ObjectsOf::Prop { .. } => "prop",
+            ObjectsOf::StageLayout { .. } => "stage layout",
+            ObjectsOf::Template { .. } => "template",
+        }
+    }
 }
 
 /// Puts `thing` back at `at` in `list` (at its end if the list has since grown shorter).
@@ -175,6 +216,7 @@ impl Removed {
             Removed::Message { message, .. } => ("message", &message.name),
             Removed::Prop { prop, .. } => ("prop", &prop.name),
             Removed::PropDesign { name, .. } => ("prop", name),
+            Removed::Objects { name, of } => (of.kind(), name),
             Removed::Backdrop { was, now } => {
                 ("backdrop", now.as_ref().or(was.as_ref()).map_or("", |backdrop| backdrop.name.as_str()))
             }
@@ -199,6 +241,7 @@ impl Removed {
     /// (`App::redo_theme_removed`), not [`redo`](Self::redo).
     pub fn in_a_theme(&self) -> bool {
         matches!(self, Removed::Template { .. } | Removed::Version { .. })
+            || matches!(self, Removed::Objects { of, .. } if matches!(**of, ObjectsOf::Template { .. }))
     }
 
     /// What the history can take back or do again.
@@ -212,6 +255,11 @@ impl Removed {
                 tf("notices.undo.label.prop_picture", "a picture change to the prop {name}", &[("name", name)])
             }
             Removed::Backdrop { .. } => t("notices.undo.label.backdrop", "a change to the backdrop").to_owned(),
+            Removed::Objects { name, of } => tf(
+                "notices.undo.label.objects",
+                "a change to the objects of the {kind} {name}",
+                &[("kind", kind_shown(of.kind())), ("name", name)],
+            ),
             _ => {
                 let (kind, name) = self.named();
                 tf(
@@ -260,6 +308,14 @@ impl Removed {
                 )
             } else {
                 tf("control.undo.prop_again", "Gave the prop {name} the picture chosen again.", &[("name", name)])
+            };
+        }
+        if let Removed::Objects { name, of } = self {
+            let args = [("kind", kind_shown(of.kind())), ("name", name.as_str())];
+            return if back {
+                tf("control.undo.objects_back", "Put the objects of the {kind} {name} back as they were.", &args)
+            } else {
+                tf("control.undo.objects_again", "Made the change to the objects of the {kind} {name} again.", &args)
             };
         }
         if let Removed::Backdrop { was, now } = self {
@@ -526,6 +582,7 @@ impl Removed {
                 state.backdrop_missing = false;
                 true
             }
+            Removed::Objects { of, .. } => redo_objects(state, of, back),
             // The app keeps the themes, and puts these back itself (see `redo_in_theme`).
             Removed::Template { .. } | Removed::Version { .. } | Removed::Samples(_) | Removed::Import(_) => false,
         }
@@ -560,8 +617,58 @@ impl Removed {
                 (Some(version.id), 0)
             }
             (Removed::Version { version, .. }, false) if theme.remove_version(version.id) => (None, 0),
+            (Removed::Objects { of, .. }, back) => {
+                let ObjectsOf::Template { set, was, now, .. } = &**of else { return None };
+                // Only while it is as the step left it: a later change isn't undone with it.
+                let (from, to) = if back { (now, was) } else { (was, now) };
+                let templates = theme.set_mut(*set)?;
+                let at = templates.iter().position(|have| have.id == from.id && *have == **from)?;
+                templates[at] = (**to).clone();
+                (*set, at)
+            }
             _ => return None,
         })
+    }
+}
+
+/// Puts a prop's or a stage layout's objects back as they were (`back`), or as the change left
+/// them (a redo), only while they are as the step left them; an editor open on it shows them as
+/// they now are. A template's are put back by the app (`redo_in_theme`).
+fn redo_objects(state: &mut HomeState, of: &ObjectsOf, back: bool) -> bool {
+    match of {
+        ObjectsOf::Prop { prop, was, now } => {
+            let (from, to) = if back { (now, was) } else { (was, now) };
+            let Some(at) = state.props.iter().position(|have| have.id == *prop) else { return false };
+            if state.props[at].slide != **from {
+                return false;
+            }
+            state.props[at].slide = (**to).clone();
+            state.props_changed = true;
+            let open_there = state
+                .editing
+                .as_ref()
+                .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
+            if open_there {
+                state.editing = crate::studio::prop_draft(state, at);
+            }
+            true
+        }
+        ObjectsOf::StageLayout { layout, was, now } => {
+            let (from, to) = if back { (now, was) } else { (was, now) };
+            let Some(at) = state.stage_layouts.iter().position(|have| have.id == *layout) else { return false };
+            if state.stage_layouts[at] != **from {
+                return false;
+            }
+            state.stage_layouts[at] = (**to).clone();
+            state.stage_layouts_changed = true;
+            let open_there =
+                state.editing.as_ref().is_some_and(|d| crate::stage_editor::is_stage(d) && d.at.slide == at);
+            if open_there {
+                state.editing = crate::stage_editor::draft(state, at);
+            }
+            true
+        }
+        ObjectsOf::Template { .. } => false,
     }
 }
 
@@ -767,6 +874,63 @@ impl HomeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change `object …` made to a prop's or a stage layout's objects is one step: Undo puts
+    /// them back and Redo makes it again, only while they are as the step left them; a theme's
+    /// template is put back by the app.
+    #[test]
+    fn a_change_to_the_objects_of_a_prop_or_a_stage_layout_is_one_step() {
+        let mut state = three_of_each();
+        let prop = state.props[1].id;
+        let was = state.props[1].slide.clone();
+        let now = sp_model::Slide::new(vec![sp_model::Object::shape(sp_model::Shape::Star)]);
+        state.props[1].slide = now.clone();
+        let of = Box::new(ObjectsOf::Prop { prop, was: Box::new(was.clone()), now: Box::new(now.clone()) });
+        let step = Removed::Objects { name: "Two".to_owned(), of };
+        assert!(!step.in_a_theme());
+        assert_eq!(step.at_computer(), None, "a page that may change objects may undo it");
+        assert_eq!(step.label(), "a change to the objects of the prop Two");
+        assert!(step.redo(&mut state, true));
+        assert_eq!(state.props[1].slide, was);
+        assert!(state.props_changed);
+        assert_eq!(step.said(true), "Put the objects of the prop Two back as they were.");
+        assert!(step.redo(&mut state, false));
+        assert_eq!(state.props[1].slide, now);
+        assert_eq!(step.said(false), "Made the change to the objects of the prop Two again.");
+        // Changed since, it is left as it is.
+        state.props[1].slide = sp_model::Slide::new(Vec::new());
+        assert!(!step.redo(&mut state, true));
+        assert!(state.props[1].slide.objects.is_empty());
+        assert_eq!(step.changed_since(), "The prop Two has changed since, so that can't be undone.");
+
+        let layout = crate::stage::new_layout("Band".to_owned());
+        let mut moved = layout.clone();
+        moved.name = "Moved".to_owned();
+        state.stage_layouts = vec![moved.clone()];
+        let of = Box::new(ObjectsOf::StageLayout {
+            layout: layout.id,
+            was: Box::new(layout.clone()),
+            now: Box::new(moved.clone()),
+        });
+        let step = Removed::Objects { name: layout.name.clone(), of };
+        assert!(step.redo(&mut state, true));
+        assert_eq!(state.stage_layouts[0], layout);
+        assert!(state.stage_layouts_changed);
+        assert!(!step.redo(&mut state, true), "already put back");
+        assert!(step.redo(&mut state, false));
+        assert_eq!(state.stage_layouts[0], moved);
+
+        let template = crate::stage::new_layout("Band".to_owned());
+        let of = Box::new(ObjectsOf::Template {
+            theme: sp_model::Uuid::from_u128(9),
+            set: None,
+            was: Box::new(template.clone()),
+            now: Box::new(template),
+        });
+        let step = Removed::Objects { name: "Lyrics".to_owned(), of };
+        assert!(step.in_a_theme());
+        assert!(!step.redo(&mut state, true), "the app puts a template back");
+    }
 
     /// A window with three of everything a delete here covers, each named One, Two, Three.
     fn three_of_each() -> HomeState {

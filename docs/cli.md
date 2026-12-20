@@ -428,6 +428,9 @@ unchecked.
 | `stage objects LAYOUT` | A stage layout's objects, back first as they are drawn: each one's number, name, what it shows (an item such as the clock, words of its own, a shape, a picture, or a screen's picture) and where it is |
 | `stage picture LAYOUT main\|SCREEN\|off` | A picture of what an audience screen shows, live, on a stage layout: the layout's screen picture shows `main` (the first audience screen, whichever that is) or the audience screen named, kept by its id so renaming it changes nothing; a layout with none gets one at the top right. `off` takes the layout's screen pictures away. A stage screen is never shown |
 | `stage frame LAYOUT OBJECT x= y= w= h=` | Where one of a stage layout's objects sits, in the stage's pixels (1920 × 1080). OBJECT is its number in `stage objects` or its name |
+| `stage layout new [NAME]`, `stage layout duplicate LAYOUT [as NAME]` | A stage layout, as the Stage editor's New makes it ("Layout N", as the first built-in layout), or a copy of one after it ("… copy"). A layout open in the editor stays open; the new one isn't opened |
+| `stage layout delete LAYOUT` | Deletes a stage layout at once, as the editor's Delete (it asks nothing): `sp undo` puts it back. The last one stays; stage screens that showed it show the first layout |
+| `stage layout rename LAYOUT to NAME`, `stage layout move LAYOUT up\|down\|N` | Renames a stage layout; moves it one place up or down the list, or to number N. A screen called one of these words is reached by its number in `stage layout SCREEN LAYOUT` |
 | `test bars\|grid\|white\|off` | A test pattern on the audience screens |
 | `view service\|bible\|edit\|themes`, `view words [SONG]` | Switches the window's view (`show`, the Service view's old name, still works; `themes` is the Edit view on the themes; `edit` is the Edit view on a song's slides); `view words` opens Edit Words, the song's words as text (`view reflow`, its old word, still works) |
 
@@ -546,9 +549,11 @@ playlists use the picture time for NDI items, including any time set for the ind
 |---|---|
 | `message show NAME`, `message hide [NAME]` | Shows a message over the slides, or takes it off: `message hide` takes off whatever message is up, as the typing field's Take off does, and `message hide NAME` that message only, as its card does (one that isn't up stays as it is, and the reply says so) |
 | `message show --text WORDS` | Shows words at once, using the same message as the typing field at the top of the Messages tab ("Quick message" when first made with the window in English). As the field shows them, the words go in a band at the foot of the screens and stay until taken off, whatever look or leave time that message was given. It keeps its name if renamed and is kept outside the tab’s Saved list. |
-| `message new NAME [WORDS]`, `message set NAME text=… leaves=SECONDS\|never name=…`, `message delete NAME` | Makes and changes messages (a message deleted goes at once; `sp undo` puts it back) |
+| `message new NAME [WORDS]`, `message set NAME text=… leaves=SECONDS\|never name=… look=band\|box\|lower_third`, `message delete NAME` | Makes and changes messages (a message deleted goes at once; `sp undo` puts it back). `look=` is the Messages tab's Look: a band across the bottom, a box in the middle, or a lower third; a message on screen shows a new look when it is next shown. A room phone may change a message's words, name and time, not its look |
 | `prop show NAME`, `prop hide NAME` | A prop (a logo, a lower third) over the show |
 | `prop new NAME [PICTURE]`, `prop delete NAME` | A prop showing a picture, or its name in words (deleted at once; `sp undo` puts it back) |
+| `prop rename NAME to NEW`, `prop duplicate NAME`, `prop move NAME up\|down\|N` | Renames a prop, copies it (after it, "… copy"), or moves it one place up or down the list, or to number N. A prop open in the editor stays open; a copy isn't opened |
+| `prop set NAME key=value…` | The Props tab's settings: `name=`, `clears=SECONDS\|on\|off` (Clears itself; `on` is 30 seconds, as the switch starts) and `picture=ITEM`, a picture of the media bin that becomes all the prop shows (one step for `sp undo`, as the tab's Picture is). Nothing changes when one setting is wrong; a prop on screen shows the change when it is next shown. Its objects are changed with `object … prop NAME` |
 | `timer start\|stop\|reset NAME` | A timer |
 | `timer new NAME countdown M:SS \| to HH:MM \| up [to M:SS]` | A timer counting down from a length (`30` alone is 30 minutes), down to a time of day (`23:00` or `11:00 pm`), or up. Replies show the target in the app computer's clock format |
 | `timer set NAME countdown …\|to …\|up …\|overrun on\|off\|name NEW`, `timer rename OLD to NEW`, `timer delete NAME` | Changes a timer, or deletes it (at once; `sp undo` puts it back). As its settings in the window: a new length keeps it running, and another kind starts it again, stopped. A new name goes into every message that shows the timer, in the same change; a name another timer has is refused |
@@ -1267,6 +1272,78 @@ The settings `slide style keys` lists (`theme box` takes the same):
 A picture slide (from a PDF or a presentation brought in as pictures) has a picture object and no words: `slide` lists
 it and `slide frame` moves it, while `slide text` and `slide style` say "The slide has no words."
 
+## Objects on a slide, a prop, a template or a stage layout
+
+`object` reaches the objects of the four things the editors edit, each named the same way
+(TARGET), each name one word (quoted, spaces and all):
+
+- `slide SONG N`: a song's slide;
+- `prop PROP`: a prop;
+- `template THEME TEMPLATE`: one of a theme's templates;
+- `stage LAYOUT`: a stage layout.
+
+OBJECT is one of its objects: its number (from 1, the bottom one, as `slide SONG N` numbers
+them), its name, its role (`main` is the main words), or its id as `#` and its first 4 or more
+characters, or the whole id with or without `#`. Quote a `#ID`: a shell takes `#` for the start of
+a comment. A name that fits several objects (a copy keeps its name) is refused with the code
+`ambiguous`, and its JSON lists each that fits (`data.candidates`: `id`, `name`, `kind`,
+`number`). A name that fits none is `not_found` and lists the objects there are. `slide text`,
+`slide style`, `slide frame` and `slide link` find their OBJECT the same way.
+
+| Command | Does |
+|---|---|
+| `object list TARGET` | Its objects from the bottom up: number, name, kind (`text`, `linked`, `shape`, `media`, `web`, `ndi`, `airplay`, `screen`), box, hidden or locked, and the start of its id. Its JSON: `of` (`kind`, `name`) and `objects`, each with `number`, `id`, `name`, `kind`, `role`, `box` (`x`, `y`, `w`, `h`, and `own`: false where it follows its theme's place), `hidden` and `locked` |
+| `object info TARGET OBJECT` | One object: the same, with what it shows and each box setting that isn't the usual; its JSON adds `settings`, everything the object keeps (a VoxLive display's address left out) |
+| `object keys` | The settings `object set` and `object add` take |
+| `object add TARGET KIND [WHAT] [key=value…]` | An object, made as the editor's Add menu makes it, then given the settings: `text [WORDS]`, `shape [SHAPE]` (a rectangle when none is named), `media ITEM` (a picture or video from the media bin), `web URL` (at the computer only, as `slide web`), `ndi [SOURCE]`, `airplay`, or `linked WHAT`, one of Add › Linked Text's choices there (`Clock`, `Slide Notes`, a timer by its name…; the stage's for a stage layout, a template's own for a template). A text box added to a template holds the main words if no box does (on a Bible template, then the reference), or else is fixed text, as the Theme Editor settles it |
+| `object set TARGET OBJECT key=value…` | Changes an object as the inspector's tabs do: its box (`x`, `y`, `w`, `h`, `rotation`, `opacity`, `flip_h`, `flip_v`, `name`, `hidden`, `locked`), fill (`behind`, a shape's `fill`, `gradient`, `gradient_to`, `gradient_angle`), outline (`stroke`, `stroke_color`) and shadow (`box_shadow`, `box_shadow_color`, `_opacity`, `_angle`, `_offset`, `_blur`); a text box's `text` and every `slide style` key; a shape's `shape` and a rectangle's `corners`; a picture's `fit`; a web page box's `url` (at the computer only); an NDI box's `source`, `scaling`, `quality` and `sound`; and builds (`build_in`, `build_in_side`, `_seconds`, `_delay`, `_start`, `_paragraphs`, and the same for `build_out`; on a slide or a prop only, as the inspector's Animation tab is). Nothing is changed when one setting is wrong |
+| `object delete TARGET OBJECT` | Deletes it |
+| `object duplicate TARGET OBJECT` | A copy beside it, as Cmd-D makes one; the copy keeps the name |
+| `object order TARGET OBJECT front\|forward\|backward\|bottom\|N` | Bring to Front, Bring Forward, Send Backward, Send to Back (`bottom` or `back`), or number N from the bottom. On a template its boxes for words stay above (or below) its shapes, as the Theme Editor keeps them |
+| `object rename TARGET OBJECT NAME` | Renames it (a box named after its role keeps following it) |
+| `object hide TARGET OBJECT [on\|off]`, `object lock TARGET OBJECT [on\|off]` | Hides it from the screens or shows it again; locks it, so a click on the canvas leaves it, or unlocks it |
+| `object set TARGET OBJECT shows=…` | What a text box shows, as its Shows row and the rows under it do in every editor: `shows=own` (its own words) or `shows=WHAT`, one of Add › Linked Text's choices by name as `object add … linked` takes them (`Clock`, `Date`, `Slide Notes`, `Timer: Sermon`…); then `timer_format=automatic\|hms\|ms\|minutes\|seconds` for a timer, `clock_hours=automatic\|12\|24` and `clock_seconds=on\|off` for the time, `notes_lines=0-40` (0 for all) for the notes, and `songs=all\|main\|translation`, `bible=all\|main` for the next slide's words. Each only where the box has that row: a template's box that holds the slide's words shows nothing else; a stage layout's item (the clock, the words now…) shows what it is made for, its words now choose their words with `songs=` and `bible=`, and its Timer item which timer (`shows=Sermon`) |
+| `object builds TARGET` | A slide's or a prop's builds, as the inspector's Animation tab shows them: each object with one, how it comes on and goes off ("Fly In from left, on a click of Next, over 0.6 s"), then the Click order, the order clicks of Next set them going (each build in that waits for a click, one for each paragraph of one that comes a paragraph at a time, from the bottom object up, then each build out). Its JSON: `objects` (as `object list` gives them, with `build_in` and `build_out`: `effect`, `side` for `fly`, `seconds`, `delay`, `start` `slide` or `click`, and `paragraphs` coming in; `null` for none) and `clicks` (`step`, the object's `number`, `id` and `name`, `build` `in` or `out`, `effect`). The order follows the objects' order: `object order` changes it |
+| `object build TARGET OBJECT in\|out [none\|dissolve\|fly\|zoom] [key=value…]` | How an object comes on (`in`) or goes off (`out`), as the Animation tab's two rows set it: the effect (a new one starts with the usual settings, a change keeps the ones there; `none` takes it off), then `side=left\|right\|top\|bottom` (for `fly`), `seconds=0-10`, `delay=0-30`, and coming in `start=slide\|click` and, for a text box, `paragraphs=on\|off`. With no effect, the build there takes the settings. A build out always waits for a click. Builds are for a slide's and a prop's objects; a template's and a stage layout's have none, and are refused |
+
+A template's boxes for words have ids that stay the same from one command to the next. `slide
+SONG N` and `stage objects LAYOUT` give each object's `id` in their JSON too.
+
+Each change is made with the editor's own steps and is one step for `sp undo`: a song's slide in
+the song's history (as `slide text`), a prop, a template or a stage layout in the app's one
+history (`sp undo` says "Put the objects of the prop Welcome back as they were."), each undone
+only while it is as the change left it. A change reaches the screens as the editor's does: a
+song's slide on screen changes there only with Live Edit on (otherwise when it is next shown); a
+prop on screen when it is next shown; a template's change, while a slide is on screen, from the
+next slide shown; a stage layout's at once. The reply says so when the change waits. Its JSON
+has `of`, `object` (as `object info` gives it, the one added for `add` and the copy for
+`duplicate`) and `changed` (`kind` `object`, its `id` and `name`, `deleted` for a delete).
+Making a web page box, or giving one an address, is for the computer only (a web page runs its
+own scripts on the screens); the other changes are open to Control pages and agents, not to
+Buttons pages or room phones.
+
+    $ sp object list slide "River Song" 1
+    River Song, slide 1, from the bottom up:
+     1. Main (text) at x=120 y=170 w=1680 h=400  #6f0b2c41
+     2. Translation (text) at x=120 y=610 w=1680 h=320  #c2d95e07
+    $ sp object info prop Welcome Bar
+    the prop Welcome:
+     3. Bar (shape) at x=660 y=340 w=600 h=400  #55556666
+        shape Rectangle, fill #c00000
+    $ sp object add prop Welcome shape star fill=#ffd400 x=80 y=80 w=200 h=200
+    the prop Welcome: Star added (shape), fill #ffd400, at x=80 y=80 w=200 h=200.
+    $ sp object order prop Welcome Star bottom
+    the prop Welcome: Star is number 1 of 2 from the bottom.
+    $ sp undo
+    Put the objects of the prop Welcome back as they were. The original change was made from the command line.
+    $ sp object build prop Welcome Star in fly side=left start=click
+    the prop Welcome: Star build in Fly In, build in From Left, build in on a click.
+    $ sp object builds prop Welcome
+    the prop Welcome, the objects with builds:
+     2. Star: comes on: Fly In from left, on a click of Next, over 0.6 s; goes off: stays until the slide changes.
+    Click order:
+     1. Star: Fly In (in)
+
 ## Playlists and libraries
 
 | Command | Does |
@@ -1438,11 +1515,24 @@ listed, and the other rules alone name them.
 
 | Command | Does |
 |---|---|
-| `themes`, `theme templates THEME` | The themes; a theme's templates, what each is for, and their boxes (font, size, place) |
+| `themes`, `theme templates THEME` | The themes; a theme's templates, what each is for, and their boxes (font, size, place); then each version's templates (JSON `versions`: `name`, `templates`) |
 | `theme main THEME` | The theme songs and Bible slides use unless they set their own |
 | `theme duplicate THEME [as NAME]`, `theme rename THEME to NAME`, `theme delete THEME --yes` | Copies, renames or deletes a theme (Built-in stays; the main theme may go, as in the window, and presentations and Bible slides then use the built-in theme) |
 | `theme box THEME TEMPLATE BOX key=value…` | A template box's look (the `slide style` keys) and place (`x= y= w= h=`) |
 | `theme template THEME TEMPLATE for=songs\|bible\|both\|none` | What a template is for (a theme has one Bible template; `for=bible` takes it off songs, as the Theme Editor's Used For › Bible does, and `for=both` keeps it for songs too). Another Bible template for the main theme points the Bible page's translations at its boxes, as choosing one in Bible Options does |
+| `theme template add THEME [after TEMPLATE] [in VERSION] [as NAME]` | A template, as the Theme Editor's Add makes it, after the one named (the last if none is): with that one's main box only, called "Template N", by hand among the usual templates and for songs in a version |
+| `theme template duplicate THEME TEMPLATE [in VERSION] [as NAME]` | A copy of a template after it, called "… copy", as the editor's Duplicate |
+| `theme template duplicate THEME TEMPLATE to VERSION` | A copy of one of the usual templates in one of the theme's versions, as the version's Add a Copy Of |
+| `theme template delete THEME TEMPLATE [in VERSION]` | Deletes a template at once, as the editor's Delete (it asks nothing): `sp undo` puts it back. A theme keeps one usual template; a version's last takes the version out of the theme (undo puts both back). Bible slides that used it use the template that suits them best |
+| `theme template rename THEME TEMPLATE [in VERSION] to NAME`, `theme template move THEME TEMPLATE [in VERSION] up\|down\|N` | Renames a template; moves it one place up or down the list, or to number N |
+
+With `in VERSION` these work on one of the theme's versions' templates (`theme templates` lists
+them). A Theme Editor open on the theme keeps the template it has open; while a slide is on
+screen, the screens show the change from the next slide shown, as the editor's changes do. Each
+reply's JSON has `theme`, `version`, `template` (`name`, `number`, `id`) and `templates`, the
+names in order. A theme called one of the verbs is reached by `theme template THEME TEMPLATE
+for=…` as before. Adding, copying, renaming and moving are set back by another command, as in
+the editor; only a delete is undone.
 
     $ sp theme templates Built-in
     Built-in
@@ -1460,6 +1550,12 @@ listed, and the other rules alone name them.
     Copied Built-in as Evening.
     $ sp theme box Evening "One language" main size=90 color=#ffcc00 y=600 h=400
     Evening, One language, Main: size 90, color #ffcc00, at x=120 y=600 w=1680 h=400.
+    $ sp theme template duplicate Evening "One language" as Big
+    Added a copy, the template Big, number 3.
+    $ sp theme template move Evening Big 1
+    Big is number 1 of 5 now.
+    $ sp theme template delete Evening Big
+    Deleted the template Big. Undo puts it back.
     $ sp theme main Evening
     Evening is the main theme: songs that don't set their own use it.
     $ sp theme delete Built-in --yes
@@ -1501,8 +1597,9 @@ and the copyright line keep their look.
     $ sp version off
     The screens show the usual look.
 
-A version's templates are changed in Edit › Themes; `theme templates` and `theme box` work on
-the usual ones.
+A version's templates are added, copied, deleted, renamed and moved with `theme template … in
+VERSION` (above), and their objects changed in Edit › Themes; `theme box` and `object … template`
+work on the usual ones.
 
 ## Screens and settings
 
@@ -2450,7 +2547,7 @@ A word that is no command, with `--json`, is answered the same way: `unknown_com
 |---|---|
 | `status` | `token`, for [`--wait --since`](#waiting-for-a-change) (with `--wait`, also `changed`: the parts that changed since the token); `live` (null when nothing is on screen): `song`, `slide`, `slides`, `words`, `kind` (`song`, `passage`, `voxlive`, or `catalog` for a song of the song catalog shown from the find box and not in the library), the song's `id` and its `number` in `sp songs` (null for a passage or a catalog song), and the `playlist` and `item` number it was opened from (null when it wasn't); `next_slide` (the number of the slide after the one on screen in its song, null at its end; what Next will do is in the reply's words), `words_hidden` (the slide on screen without its words: `words hide`), `picked` (the slide picked for Enter, as `pick` gives it, null with none), `media`, `message`, `props`, `announcements`, `media_playlist`, `timers` (each `name`, `kind`, `shows`, `running`), `audio` (`track`, `paused`, `seconds`, `length`, `volume`, `through`, `shuffle`, `loop`), `playlist` (`name`, `item_last_opened` and its number `item`, `listed`), `audience_on`, `stage_on`, `display_kept_awake` (`kept`, and `how` in words), `continuous`, `identify`, `main_theme`, `selected_song`; on a box with no window system also `sound_out`: `display` (the connector the sound follows, null with no screen on a display), `screen` (the screen on it), `card` (that display's own sound card, null when ALSA's default is used), `named_by` (what in the box's own settings names a card instead: `ALSA_CARD=…`, `/etc/asound.conf`…), `device` (the ALSA device opened, null while only keys are on displays) and `open` (`device`, `rate`, `channels`, null while nothing plays), with a "Sound:" line in the text |
 | `playlists`, `media`, `themes`, `audio` | An array of names, in their numbered order |
-| `messages` | An object for each, in their numbered order: `[{"name": "Parking", "text": "Car park full", "showing": false, "leaves_after": 30}]` (`text` with tokens such as `{timer:Sermon}` as written; `leaves_after` in seconds, null when it stays until cleared) |
+| `messages` | An object for each, in their numbered order: `[{"name": "Parking", "text": "Car park full", "showing": false, "leaves_after": 30, "look": "band"}]` (`text` with tokens such as `{timer:Sermon}` as written; `leaves_after` in seconds, null when it stays until cleared; `look` `band`, `box`, `lower_third`, or for a look saved before, `top_band` or `caption`) |
 | `timers` | An object for each, in their numbered order: `name`, `kind`, `shows` (what it shows now), `running` |
 | `props` | An object for each, in their numbered order: `name`, `on` (on the screens now), `clears_after` (seconds, null when it stays until cleared) |
 | `macros` | An object for each, in their numbered order: `name`, `steps` (what it does, in words), `runs_when_opening` |
@@ -2518,11 +2615,9 @@ has `data.param` (`not_found`); one that fits several things has `data.candidate
 
 These need the window for now; some can be reached with `sp menu`.
 
-- Adding or deleting objects on a slide (text boxes, shapes, pictures, videos), builds, and the
-  inspector's fills, gradients and shadow details beyond the `slide style` keys.
-- A stage layout's objects other than its screen picture (adding, deleting and
-  restyling them; `stage frame` moves any of them), and making, renaming or deleting stage
-  layouts.
+- Several objects at once (`object` changes one at a time), aligning them, and copying a look
+  from one to another.
+- Making, renaming or deleting stage layouts.
 - A slide's other actions (clearing a layer, a message, a prop, stopping or resetting a
   timer, another song, the audience screens; `slide media` sets only the media, `slide timer`
   only a timer's Start, `slide macro` the macros it runs), and its "goes on after" time.
@@ -2530,7 +2625,6 @@ These need the window for now; some can be reached with `sp menu`.
 - Which boxes each Bible row's verse and reference go in (`bible rows` chooses the Bibles; a row
   keeps the boxes it has, and one added takes its place's where they are free).
 - Removing a track from an audio playlist.
-- A prop's contents beyond its picture or name.
 
 ## How it works, and who can use it
 

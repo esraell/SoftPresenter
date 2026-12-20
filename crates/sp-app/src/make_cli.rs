@@ -332,7 +332,7 @@ impl crate::App {
     }
 
     fn message_set(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "message set NAME text=WORDS | leaves=SECONDS|never | name=NEW   (quote a setting with spaces)";
+        let usage = "message set NAME text=WORDS | leaves=SECONDS|never | name=NEW | look=band|box|lower_third   (quote a setting with spaces)";
         let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
         let index = self.with_named("message", &words[..at].join(" "), |state| {
             state.messages.iter().map(|m| m.name.clone()).collect()
@@ -369,11 +369,24 @@ impl crate::App {
                     message.name = value.trim().to_owned();
                     said.push(format!("now called {}", value.trim()));
                 }
-                other => return Err(format!("{other} isn't a message setting: text, leaves, name.")),
+                // The Messages tab's Look: the three it offers (a look saved before stays until
+                // another is chosen).
+                "look" => {
+                    message.look = crate::messages::look_named(value)
+                        .ok_or_else(|| format!("look is band, box or lower_third, not {value}."))?;
+                    said.push(format!("look {}", crate::messages::look_word(message.look)));
+                }
+                other => return Err(format!("{other} isn't a message setting: text, leaves, name, look.")),
             }
         }
         state.messages_changed = true;
-        Ok(Reply::done(format!("The message {was}: {}.", said.join(", "))))
+        let mut text = format!("The message {was}: {}.", said.join(", "));
+        let id = state.messages[index].id;
+        let looked = words[at..].iter().any(|w| w.to_lowercase().starts_with("look="));
+        if looked && state.message_live.as_ref().is_some_and(|(live, _)| live.id == id) {
+            text.push_str(" It is on screen: it shows the new look when it is next shown.");
+        }
+        Ok(Reply::done(text))
     }
 
     fn message_quick(&mut self, text: &str) -> Result<Reply, String> {
@@ -389,12 +402,15 @@ impl crate::App {
         Ok(Reply::done(format!("Showing \u{201c}{}\u{201d} (kept as the message {name}).", text.trim())))
     }
 
-    /// `prop new NAME [PICTURE]`, `prop delete NAME`; `None` for another word.
+    /// `prop new NAME [PICTURE]`, `prop delete NAME`, `prop rename|duplicate|move|set …`;
+    /// `None` for another word.
     pub(crate) fn ctl_prop_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
         let result = match word.as_str() {
             "new" => self.prop_new(words),
+            "rename" | "duplicate" | "move" => self.prop_list_change(&word, words),
+            "set" => self.prop_set(words),
             // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
             "delete" => {
                 let (_, name) = wants_yes(words);
@@ -408,6 +424,175 @@ impl crate::App {
             _ => return None,
         };
         Some(result)
+    }
+
+    /// The prop the words name, at its place in the list.
+    fn prop_named(&self, typed: &str) -> Result<usize, String> {
+        self.with_named("prop", typed, |state| state.props.iter().map(|p| p.name.clone()).collect())
+    }
+
+    /// `prop rename PROP to NAME`, `prop duplicate PROP`, `prop move PROP up|down|N`: the Props
+    /// tab's Rename and Duplicate and the Edit view's list moves, through the window's own steps
+    /// (`carry_out_prop_ask`). The prop open in the editor stays open, wherever it went; a copy
+    /// isn't opened.
+    fn prop_list_change(&mut self, verb: &str, words: &[String]) -> Result<Reply, String> {
+        use crate::live_tabs::PropAsk;
+        let usage = match verb {
+            "rename" => "prop rename PROP to NAME",
+            "duplicate" => "prop duplicate PROP",
+            _ => "prop move PROP up|down|N",
+        };
+        let (typed, last) = match verb {
+            "rename" => match split_at_word(words, "to") {
+                (prop, Some(name)) if !prop.is_empty() && !name.trim().is_empty() => (prop.join(" "), name),
+                _ => return Err(usage.to_owned()),
+            },
+            "move" => match words.split_last() {
+                Some((place, prop)) if !prop.is_empty() => (prop.join(" "), place.to_lowercase()),
+                _ => return Err(usage.to_owned()),
+            },
+            _ if !words.is_empty() => (words.join(" "), String::new()),
+            _ => return Err(usage.to_owned()),
+        };
+        let at = self.prop_named(&typed)?;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let open = state.editing.as_ref().filter(|draft| draft.at.presentation == crate::props::PROP_SLOT);
+        let open_id = open.and_then(|draft| state.props.get(draft.at.slide)).map(|prop| prop.id);
+        let (was, count) = (state.props[at].name.clone(), state.props.len());
+        let (said, changed) = match verb {
+            "rename" => {
+                let name = last.trim().to_owned();
+                if name == was {
+                    return Ok(Reply::done(format!("The prop is called {name} already.")));
+                }
+                // As the Props tab's Name row: the name typed, kept.
+                state.props[at].name.clone_from(&name);
+                state.props_changed = true;
+                (format!("Renamed the prop {was} to {name}."), at)
+            }
+            "duplicate" => {
+                let made =
+                    crate::live_tabs::carry_out_prop_ask(state, at, PropAsk::Duplicate).ok_or("That prop is gone.")?;
+                (format!("Made a copy of {was}: {}, number {}.", state.props[made].name, made + 1), made)
+            }
+            _ => {
+                let to = match last.as_str() {
+                    "up" => at.checked_sub(1),
+                    "down" => (at + 1 < count).then_some(at + 1),
+                    number => match number.parse::<usize>() {
+                        Ok(n) if (1..=count).contains(&n) => Some(n - 1),
+                        _ => return Err(usage.to_owned()),
+                    },
+                };
+                let Some(to) = to.filter(|to| *to != at) else {
+                    return Ok(Reply::done(format!("{was} is number {} of {count} already.", at + 1)));
+                };
+                // One place at a time, as the list's ↑ and ↓ move it.
+                let mut now = at;
+                while now != to {
+                    let up = to < now;
+                    now = crate::live_tabs::carry_out_prop_ask(state, now, PropAsk::Move(up))
+                        .ok_or("That prop is gone.")?;
+                }
+                (format!("{was} is number {} of {count} now.", to + 1), to)
+            }
+        };
+        // The prop open in the editor, wherever it went: its draft goes with it.
+        if let Some(kept) = open_id.and_then(|id| state.props.iter().position(|prop| prop.id == id))
+            && let Some(draft) = state.editing.as_mut()
+        {
+            draft.at.slide = kept;
+        }
+        let props: Vec<String> = state.props.iter().map(|prop| prop.name.clone()).collect();
+        let prop = &state.props[changed];
+        let data = serde_json::json!({
+            "prop": {"name": prop.name, "number": changed + 1, "id": prop.id.to_string()},
+            "props": props,
+        });
+        Ok(Reply::with(said, data))
+    }
+
+    /// `prop set PROP key=value…`: the Props tab's settings for a prop: `name=`, `clears=SECONDS|off`
+    /// (Clears itself; `on` is the switch's 30 seconds) and `picture=ITEM`, a picture of the media
+    /// bin that becomes all the prop shows (one step for undo, as the tab's Picture is). Nothing is
+    /// changed when one setting is wrong. A prop on screen shows the change when it is next shown.
+    fn prop_set(&mut self, words: &[String]) -> Result<Reply, String> {
+        let usage = "prop set PROP name=NAME | clears=SECONDS|on|off | picture=ITEM   (quote a setting with spaces)";
+        let at =
+            words.iter().position(|w| crate::commands::objects::is_setting(w)).filter(|at| *at > 0).ok_or(usage)?;
+        let index = self.prop_named(&words[..at].join(" "))?;
+        // Read and checked first, so a wrong one changes nothing.
+        let mut name = None;
+        let mut clears = None;
+        let mut picture = None;
+        for setting in &words[at..] {
+            let (key, value) = setting.split_once('=').ok_or(usage)?;
+            match key.to_lowercase().as_str() {
+                "name" if !value.trim().is_empty() => name = Some(value.trim().to_owned()),
+                "clears" | "clears_after" => {
+                    clears = Some(match value.trim().to_lowercase().as_str() {
+                        "off" | "never" | "no" => None,
+                        // The switch turned on starts at 30 seconds, as the tab's does.
+                        "on" | "yes" => Some(30),
+                        seconds => Some(
+                            seconds
+                                .parse::<u32>()
+                                .ok()
+                                .filter(|s| *s > 0)
+                                .ok_or_else(|| format!("clears is a number of seconds, on or off, not {value}."))?,
+                        ),
+                    });
+                }
+                "picture" if !value.trim().is_empty() => {
+                    let media = self.show.media();
+                    let item = crate::control::find_media(media, value.trim())?;
+                    if crate::media::is_video(&media[item].path) {
+                        return Err(format!("{} is a video: a prop's picture is a picture.", media[item].name));
+                    }
+                    picture = Some(crate::images::import_from_bin(&media[item])?);
+                }
+                other => return Err(format!("{other} isn't a prop setting: name, clears, picture.")),
+            }
+        }
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let prop = state.props.get_mut(index).ok_or("That prop is gone.")?;
+        let was = prop.name.clone();
+        let mut said = Vec::new();
+        if let Some(name) = name {
+            said.push(format!("now called {name}"));
+            prop.name = name;
+        }
+        if let Some(clears) = clears {
+            prop.auto_clear = clears;
+            said.push(clears.map_or("stays until it is hidden".to_owned(), |s| format!("clears itself after {s} s")));
+        }
+        let id = prop.id;
+        if let Some(picture) = picture {
+            // A picture chosen is one step for Undo, as the tab's Picture is.
+            let was_slide = std::mem::replace(&mut prop.slide, sp_model::Slide::new(vec![picture.object()]));
+            let (name, now) = (prop.name.clone(), prop.slide.clone());
+            state.removed.push(crate::removed::Removed::PropDesign {
+                prop: id,
+                name,
+                was: Box::new(was_slide),
+                now: Box::new(now),
+            });
+            said.push("shows the picture".to_owned());
+            // The editor open on it opens it again as it now is.
+            let open_there = state
+                .editing
+                .as_ref()
+                .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == index);
+            if open_there {
+                state.editing = crate::studio::prop_draft(state, index);
+            }
+        }
+        state.props_changed = true;
+        let mut text = format!("The prop {was}: {}.", said.join(", "));
+        if state.props_live.iter().any(|(shown, _)| shown.id == id) {
+            text.push_str(" It is on screen: it shows the change when it is next shown.");
+        }
+        Ok(Reply::done(text))
     }
 
     fn prop_new(&mut self, words: &[String]) -> Result<Reply, String> {

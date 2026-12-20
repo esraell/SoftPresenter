@@ -7,6 +7,105 @@ use sp_model::{Arrangement, Role, Uuid};
 
 use crate::control::{Reply, find, numbered};
 
+/// The Theme Editor's keys over a theme's templates, as `theme template VERB …` names them.
+pub const TEMPLATE_VERBS: &[&str] = &["add", "duplicate", "delete", "rename", "move"];
+
+/// The verb of `theme template VERB …`, when the words are that shape: not `theme template THEME
+/// TEMPLATE for=…`, which always has its `for=` (so a theme called Add is still reached by it).
+/// The handler and the remote pages' policy both read the shape here.
+pub fn template_verb(args: &[String]) -> Option<&'static str> {
+    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    if word(0) != "theme" || word(1) != "template" {
+        return None;
+    }
+    if args.iter().skip(3).any(|w| w.to_lowercase().starts_with("for=")) {
+        return None;
+    }
+    let verb = word(2);
+    TEMPLATE_VERBS.iter().copied().find(|have| *have == verb)
+}
+
+/// What `theme template VERB …` takes, after the verb.
+fn template_usage(verb: &str) -> String {
+    let rest = match verb {
+        "add" => "THEME [after TEMPLATE] [in VERSION] [as NAME]",
+        "duplicate" => "THEME TEMPLATE [in VERSION] [as NAME] | theme template duplicate THEME TEMPLATE to VERSION",
+        "delete" => "THEME TEMPLATE [in VERSION]",
+        "rename" => "THEME TEMPLATE [in VERSION] to NAME",
+        _ => "THEME TEMPLATE [in VERSION] up|down|N",
+    };
+    format!("theme template {verb} {rest}")
+}
+
+/// The words of `theme template VERB …` after the verb, read: the theme, the template (all but
+/// `add`), and what follows them.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TemplateWords {
+    theme: String,
+    template: Option<String>,
+    /// `in VERSION`: one of the theme's versions, whose templates these are.
+    version: Option<String>,
+    /// `after TEMPLATE`, for `add`.
+    after: Option<String>,
+    /// `as NAME` (`add`, `duplicate`) or `to NAME` (`rename`).
+    name: Option<String>,
+    /// `to VERSION`, for `duplicate`: the version's Add a Copy Of.
+    to_version: Option<String>,
+    /// `up`, `down` or a number, for `move`.
+    place: Option<String>,
+}
+
+fn template_words(verb: &str, words: &[String]) -> Result<TemplateWords, String> {
+    let usage = || template_usage(verb);
+    let (theme, mut rest) = words.split_first().ok_or_else(usage)?;
+    let mut read = TemplateWords { theme: theme.clone(), ..TemplateWords::default() };
+    if verb != "add" {
+        let (template, more) = rest.split_first().ok_or_else(usage)?;
+        read.template = Some(template.clone());
+        rest = more;
+    }
+    while let Some((key, more)) = rest.split_first() {
+        let next = more.first().cloned();
+        match (key.to_lowercase().as_str(), next) {
+            ("in", Some(version)) if read.version.is_none() => {
+                read.version = Some(version);
+                rest = &more[1..];
+            }
+            ("after", Some(template)) if verb == "add" && read.after.is_none() => {
+                read.after = Some(template);
+                rest = &more[1..];
+            }
+            ("as", Some(_)) if matches!(verb, "add" | "duplicate") => {
+                read.name = Some(more.join(" "));
+                rest = &[];
+            }
+            ("to", Some(_)) if verb == "rename" => {
+                read.name = Some(more.join(" "));
+                rest = &[];
+            }
+            ("to", Some(_)) if verb == "duplicate" => {
+                read.to_version = Some(more.join(" "));
+                rest = &[];
+            }
+            _ if verb == "move" && read.place.is_none() => {
+                read.place = Some(key.to_lowercase());
+                rest = more;
+            }
+            _ => return Err(usage()),
+        }
+    }
+    let wanted = match verb {
+        "rename" => read.name.is_some(),
+        "move" => read.place.is_some(),
+        "duplicate" => !(read.to_version.is_some() && (read.version.is_some() || read.name.is_some())),
+        _ => true,
+    };
+    if !wanted || read.name.as_ref().is_some_and(|name| name.trim().is_empty()) {
+        return Err(usage());
+    }
+    Ok(read)
+}
+
 fn on_off(value: &str) -> Result<bool, String> {
     match value.to_lowercase().as_str() {
         "on" | "yes" | "true" => Ok(true),
@@ -417,7 +516,8 @@ impl crate::App {
     /// `theme templates|main|duplicate|rename|delete|box|template …`.
     pub(crate) fn ctl_theme(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "theme templates THEME | theme main THEME | theme duplicate THEME [as NAME] | theme rename THEME to NAME | \
-                     theme delete THEME --yes | theme box THEME TEMPLATE BOX key=value… | theme template THEME TEMPLATE for=songs|bible|both|none";
+                     theme delete THEME --yes | theme box THEME TEMPLATE BOX key=value… | theme template THEME TEMPLATE for=songs|bible|both|none | \
+                     theme template add|duplicate|delete|rename|move THEME …";
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         let words = args.get(2..).unwrap_or_default();
         let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
@@ -428,13 +528,14 @@ impl crate::App {
                 let theme = &self.themes[at];
                 let mut lines = vec![theme.name.clone()];
                 let mut data = Vec::new();
+                let used_for = |template: &sp_model::ThemeTemplate| match (template.songs, template.bible) {
+                    (true, true) => "songs and Bible",
+                    (true, false) => "songs",
+                    (false, true) => "Bible",
+                    (false, false) => "neither",
+                };
                 for (number, template) in theme.templates.iter().enumerate() {
-                    let used = match (template.songs, template.bible) {
-                        (true, true) => "songs and Bible",
-                        (true, false) => "songs",
-                        (false, true) => "Bible",
-                        (false, false) => "neither",
-                    };
+                    let used = used_for(template);
                     lines.push(format!("  {}. {} (for {used})", number + 1, template.name));
                     let mut boxes = Vec::new();
                     for (n, look) in template.boxes.iter().enumerate() {
@@ -453,9 +554,20 @@ impl crate::App {
                     }
                     data.push(serde_json::json!({"name": template.name, "songs": template.songs, "bible": template.bible, "boxes": boxes}));
                 }
+                // Each version's own templates, as the Theme Editor's switch shows them.
+                let mut versions = Vec::new();
+                for version in theme.versions.iter().filter(|version| !version.templates.is_empty()) {
+                    lines.push(format!("  The version {}:", version.name));
+                    let mut templates = Vec::new();
+                    for (number, template) in version.templates.iter().enumerate() {
+                        lines.push(format!("    {}. {} (for {})", number + 1, template.name, used_for(template)));
+                        templates.push(serde_json::json!({"name": template.name, "songs": template.songs, "bible": template.bible}));
+                    }
+                    versions.push(serde_json::json!({"name": version.name, "templates": templates}));
+                }
                 Ok(Reply::with(
                     lines.join("\n"),
-                    serde_json::json!({"theme": theme.name, "main": at == self.songs_theme, "templates": data}),
+                    serde_json::json!({"theme": theme.name, "main": at == self.songs_theme, "templates": data, "versions": versions}),
                 ))
             }
             "main" => {
@@ -530,7 +642,10 @@ impl crate::App {
                 Ok(Reply::done(format!("Deleted the theme {}.", names[at])))
             }
             "box" => self.theme_box(words),
-            "template" => self.theme_template(words),
+            "template" => match template_verb(args) {
+                Some(verb) => self.template_change(verb, words.get(1..).unwrap_or_default()),
+                None => self.theme_template(words),
+            },
             _ => Err(usage.to_owned()),
         }
     }
@@ -547,7 +662,7 @@ impl crate::App {
     }
 
     /// The template of a theme a name (or number) stands for.
-    fn template_of(&self, theme: usize, typed: &str) -> Result<usize, String> {
+    pub(crate) fn template_of(&self, theme: usize, typed: &str) -> Result<usize, String> {
         let names: Vec<String> = self.themes[theme].templates.iter().map(|t| t.name.clone()).collect();
         find("template", &names, typed)
             .map_err(|problem| format!("{problem} {} has: {}.", self.themes[theme].name, names.join(", ")))
@@ -636,6 +751,157 @@ impl crate::App {
             self.refresh_output();
         }
         Ok(Reply::done(format!("{}, {name}: for {wanted}.", names[at])))
+    }
+
+    /// One of a theme's versions, by its name (or number among the theme's).
+    fn version_in(&self, theme: usize, typed: &str) -> Result<Uuid, String> {
+        let versions: Vec<&sp_model::ThemeVersion> =
+            self.themes[theme].versions.iter().filter(|version| !version.templates.is_empty()).collect();
+        let name = &self.themes[theme].name;
+        if versions.is_empty() {
+            return Err(format!("{name} has no versions (version add NAME to THEME gives it one)."));
+        }
+        let names: Vec<String> = versions.iter().map(|version| version.name.clone()).collect();
+        let at = find("version", &names, typed)
+            .map_err(|problem| format!("{problem} {name}'s versions: {}.", names.join(", ")))?;
+        Ok(versions[at].id)
+    }
+
+    /// `theme template add|duplicate|delete|rename|move …`: the Theme Editor's keys over the
+    /// templates shown (Add, Duplicate, Delete, ↑ and ↓, a drag, Rename…), on a theme's usual
+    /// templates or, with `in VERSION`, a version's; and a version's Add a Copy Of (`duplicate …
+    /// to VERSION`). Each through the editor's own steps: Delete at once, Undo putting it back,
+    /// as the editor's; the others as the editor makes them, with nothing to undo. A Theme
+    /// Editor open on the theme keeps its template open; while a slide is on screen, the
+    /// screens show the change from the next slide shown.
+    fn template_change(&mut self, verb: &str, words: &[String]) -> Result<Reply, String> {
+        // The editor asks nothing before any of these: a `--yes` is let by.
+        let words: Vec<String> = words.iter().filter(|w| *w != "--yes").cloned().collect();
+        let read = template_words(verb, &words)?;
+        let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let at = find("theme", &names, &read.theme)?;
+        let set = read.version.as_deref().map(|typed| self.version_in(at, typed)).transpose()?;
+        let in_version = set
+            .and_then(|id| self.themes[at].versions.iter().find(|version| version.id == id))
+            .map(|version| format!(" in the version {}", version.name))
+            .unwrap_or_default();
+        let shown: Vec<String> = self.themes[at].set(set).iter().map(|t| t.name.clone()).collect();
+        let template_at = |typed: &str| {
+            find("template", &shown, typed)
+                .map_err(|problem| format!("{problem} {}{in_version} has: {}.", names[at], shown.join(", ")))
+        };
+        let template = read.template.as_deref().map(template_at).transpose()?;
+        // A version's Add a Copy Of, as the version's sheet makes it.
+        if let (Some(version), Some(from)) = (read.to_version.as_deref(), template) {
+            let version = self.version_in(at, version)?;
+            let said = self.version_ask(crate::versions::Ask::AddCopy { theme: at, version, from })?;
+            let templates = self.template_names(at, Some(version));
+            return Ok(Reply::with(said, serde_json::json!({"theme": names[at], "templates": templates})));
+        }
+        // What a Theme Editor open on this theme shows, to keep it open where it was.
+        let open = self.running.as_ref().and_then(|running| running.home_state.theme_edit.as_ref()).and_then(|edit| {
+            (edit.index == at).then(|| (edit.version, edit.open_template().map(|t| t.id), edit.template))
+        });
+        let bible_id = |theme: &sp_model::Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
+        let bible_before = bible_id(&self.themes[at]);
+        let theme = &mut self.themes[at];
+        let (said, changed_at, live_matters) = match verb {
+            "add" | "duplicate" => {
+                let after = match read.after.as_deref() {
+                    Some(typed) => template_at(typed)?,
+                    None => template.unwrap_or(shown.len().saturating_sub(1)),
+                };
+                let added = crate::home::add_template_to(theme, set, after, verb == "duplicate")
+                    .ok_or("That version is gone.")?;
+                let template = &mut theme.set_mut(set).ok_or("That version is gone.")?[added];
+                if let Some(name) = read.name.as_deref() {
+                    template.name = name.trim().to_owned();
+                }
+                let made = if verb == "add" { "Added" } else { "Added a copy," };
+                (format!("{made} the template {}{in_version}, number {}.", template.name, added + 1), Some(added), true)
+            }
+            "delete" => {
+                let doomed = template.unwrap_or_default();
+                let removed = crate::home::take_template_out(theme, set, doomed)
+                    .ok_or_else(|| format!("{} has one usual template, which stays: a theme needs one.", names[at]))?;
+                let version_gone = matches!(&removed, crate::removed::Removed::Template { version: Some(_), .. });
+                self.with_state(|state| state.removed.push(removed));
+                let gone =
+                    if version_gone { " It was the version's last: the version is gone from the theme." } else { "" };
+                (format!("Deleted the template {}{in_version}.{gone} Undo puts it back.", shown[doomed]), None, true)
+            }
+            "rename" => {
+                let doomed = template.unwrap_or_default();
+                let name = read.name.as_deref().unwrap_or_default().trim().to_owned();
+                let renamed = &mut theme.set_mut(set).ok_or("That version is gone.")?[doomed];
+                // A name retyped as the window shows it changes nothing (a built-in template keeps
+                // the name the app gave it, shown in each language), as the editor's rename.
+                if crate::theme_store::shown_name(renamed) == name {
+                    return Ok(Reply::done(format!("The template is called {name} already.")));
+                }
+                renamed.name = name.clone();
+                (format!("Renamed the template {}{in_version} to {name}.", shown[doomed]), Some(doomed), false)
+            }
+            _ => {
+                let from = template.unwrap_or_default();
+                let count = shown.len();
+                let to = match read.place.as_deref().unwrap_or_default() {
+                    "up" => from.checked_sub(1),
+                    "down" => (from + 1 < count).then_some(from + 1),
+                    number => match number.parse::<usize>() {
+                        Ok(n) if (1..=count).contains(&n) => Some(n - 1),
+                        _ => return Err(template_usage(verb)),
+                    },
+                };
+                let Some(to) = to.filter(|to| *to != from) else {
+                    return Ok(Reply::done(format!("{} is number {} of {count} already.", shown[from], from + 1)));
+                };
+                let templates = theme.set_mut(set).ok_or("That version is gone.")?;
+                let moved = templates.remove(from);
+                templates.insert(to, moved);
+                (format!("{} is number {} of {count}{in_version} now.", shown[from], to + 1), Some(to), true)
+            }
+        };
+        // The editor open on the theme keeps the template it had open, wherever it went; one
+        // deleted, the one before it, as the editor's Delete.
+        let show = open.map(|(version, id, was)| {
+            let theme = &self.themes[at];
+            let version = version.filter(|id| theme.has_version(*id));
+            let templates = theme.set(version);
+            let kept = id.and_then(|id| templates.iter().position(|t| t.id == id));
+            (version, kept.unwrap_or(was.saturating_sub(1)).min(templates.len().saturating_sub(1)))
+        });
+        let live = live_matters && self.show.live().is_some();
+        self.versions_saved(&[at], show);
+        // In the main theme, another template for Bible slides points the translations at its
+        // boxes, as when one is chosen (as the editor's changes do).
+        if at == self.songs_theme
+            && bible_id(&self.themes[at]) != bible_before
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.bible.assign_boxes();
+        }
+        let mut text = said;
+        if live {
+            text.push_str(" A slide is on screen: the screens show the change from the next slide shown.");
+        }
+        let templates = self.template_names(at, set.filter(|id| self.themes[at].has_version(*id)));
+        let template = changed_at.and_then(|place| {
+            let found = self.themes[at].set(set).get(place)?;
+            Some(serde_json::json!({"name": found.name, "number": place + 1, "id": found.id.to_string()}))
+        });
+        let version = set.filter(|id| self.themes[at].has_version(*id)).and_then(|id| {
+            self.themes[at].versions.iter().find(|version| version.id == id).map(|version| version.name.clone())
+        });
+        Ok(Reply::with(
+            text,
+            serde_json::json!({"theme": names[at], "version": version, "template": template, "templates": templates}),
+        ))
+    }
+
+    /// The names of one of a theme's sets of templates, in order.
+    fn template_names(&self, theme: usize, set: Option<Uuid>) -> Vec<String> {
+        self.themes[theme].set(set).iter().map(|t| t.name.clone()).collect()
     }
 
     /// `song arrangements SONG`, `song arrangement SONG use NAME|none`, `song arrangement SONG
@@ -788,5 +1054,54 @@ mod tests {
         assert!(lines[1..].iter().all(|line| line.starts_with("  ") && !line.starts_with("   ")));
         // Nothing to download: nothing said.
         assert!(offered_lines(&[], |_| false).is_empty());
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    /// `theme template VERB …` is told from `theme template THEME TEMPLATE for=…` by its `for=`,
+    /// so a theme called Add is still reached by the old shape; and its words are read as the
+    /// usage says, a wrong shape refused with the usage.
+    #[test]
+    fn a_template_change_is_told_from_a_templates_use_and_read() {
+        assert_eq!(template_verb(&words("theme template add Classic")), Some("add"));
+        assert_eq!(template_verb(&words("THEME Template MOVE Classic Lyrics up")), Some("move"));
+        assert_eq!(template_verb(&words("theme template Add Lyrics for=songs")), None);
+        assert_eq!(template_verb(&words("theme template Classic Lyrics for=both")), None);
+        assert_eq!(template_verb(&words("theme templates add")), None);
+        let read = template_words("add", &words("Classic after Lyrics in Offering as Big words")).expect("add");
+        assert_eq!(
+            read,
+            TemplateWords {
+                theme: "Classic".into(),
+                after: Some("Lyrics".into()),
+                version: Some("Offering".into()),
+                name: Some("Big words".into()),
+                ..TemplateWords::default()
+            }
+        );
+        let copy = template_words("duplicate", &words("Classic Lyrics to Offering")).expect("a copy to a version");
+        assert_eq!(copy.to_version.as_deref(), Some("Offering"));
+        assert_eq!(
+            template_words("move", &words("Classic Lyrics in Offering 2")).expect("move").place.as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            template_words("rename", &words("Classic Lyrics to Words")).expect("rename").name.as_deref(),
+            Some("Words")
+        );
+        for (verb, line) in [
+            ("rename", "Classic Lyrics"),
+            ("move", "Classic Lyrics"),
+            ("move", "Classic Lyrics up down"),
+            ("delete", "Classic"),
+            ("delete", "Classic Lyrics extra"),
+            ("add", "Classic after"),
+            ("duplicate", "Classic Lyrics in Offering to Evening"),
+        ] {
+            let refused = template_words(verb, &words(line)).expect_err(line);
+            assert!(refused.starts_with(&format!("theme template {verb} ")), "{verb} {line}: {refused}");
+        }
     }
 }

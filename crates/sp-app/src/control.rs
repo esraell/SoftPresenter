@@ -2067,6 +2067,11 @@ Running the show
   stage objects LAYOUT         a stage layout's objects, what each shows and where
   stage picture LAYOUT main|SCREEN|off   a picture of what an audience screen shows, live
   stage frame LAYOUT OBJECT x= y= w= h=  where one of a stage layout's objects sits
+  stage layout new [NAME] | stage layout duplicate LAYOUT [as NAME]
+                               the Stage editor's New (Layout N, as the first built-in one) and
+                               Duplicate (a copy after it)
+  stage layout delete LAYOUT   at once, as the editor's Delete; undo puts it back
+  stage layout rename LAYOUT to NAME | stage layout move LAYOUT up|down|N
   test bars|grid|white|off     a test pattern on the audience screens
   go SONG [SLIDE]              put a slide on screen (SONG by name or number; SLIDE from 1)
   select SONG                  show a song's slides without putting anything on screen
@@ -2116,8 +2121,13 @@ Layers and controls
   output set ID key=value… | output remove ID | output pause|resume ID
   output test ID               sends one sample now and says what happened
   message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…
+                               look=band|box|lower_third too, as the Messages tab's Look
   message delete NAME | message show --text WORDS   (words once, as Quick message)
   prop new NAME [PICTURE] | prop delete NAME
+  prop rename NAME to NEW | prop duplicate NAME | prop move NAME up|down|N
+  prop set NAME name=… clears=SECONDS|on|off picture=ITEM
+                               the Props tab's settings: Clears itself, and a picture from
+                               the media bin (undo takes a picture back)
   macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME
                                steps: clear all|slide|media|props|messages|audio|announcements,
                                show|hide message NAME, show|hide prop NAME, start|stop|reset timer
@@ -2336,6 +2346,17 @@ Themes
   theme box THEME TEMPLATE BOX key=value…   a template box's look (slide style keys) and place
                                (x= y= w= h=); quote names with spaces
   theme template THEME TEMPLATE for=songs|bible|both|none
+  theme template add THEME [after TEMPLATE] [in VERSION] [as NAME]
+                               the Theme Editor's Add: a template with the main box of the one
+                               it follows (the last if none is named), in a version with in
+  theme template duplicate THEME TEMPLATE [in VERSION] [as NAME|to VERSION]
+                               a copy after it; to VERSION, a copy of a usual template in that
+                               version, as the version's Add a Copy Of
+  theme template delete THEME TEMPLATE [in VERSION]
+                               at once, as the editor's Delete; undo puts it back (a version's
+                               last template takes the version with it)
+  theme template rename THEME TEMPLATE [in VERSION] to NAME
+  theme template move THEME TEMPLATE [in VERSION] up|down|N
   version list                 the theme versions (other templates for a moment in the service,
                                such as the offering), the themes that have each, and the one on
   version add NAME to THEME [from TEMPLATE…]
@@ -2405,6 +2426,34 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
                                progress bar: raised / goal), whether it shows at all
 
   Put a song name with spaces in quotes: slide style \"Blessed Assurance\" all size=90
+
+Objects on a slide, a prop, a template or a stage layout (each change is one step for undo)
+  object list TARGET           its objects from the bottom up, each with its number, name,
+                               kind, box and #ID; TARGET is slide SONG N, prop PROP,
+                               template THEME TEMPLATE or stage LAYOUT
+  object info TARGET OBJECT    one object and every setting it keeps; OBJECT is its number,
+                               name, role or #ID (quoted: \"#3f2a\")
+  object keys                  the settings object set and object add take
+  object add TARGET KIND [WHAT] [key=value…]
+                               an object, as the editor's Add menu makes it: text [WORDS],
+                               shape [SHAPE], media ITEM (from the media bin), web URL (at the
+                               computer only), ndi [SOURCE], airplay or linked WHAT (Clock…)
+  object set TARGET OBJECT key=value…
+                               an object's box, words and look, shape, media, web page (url=,
+                               at the computer only), NDI source and builds, as the inspector
+                               sets them
+  object delete TARGET OBJECT | object duplicate TARGET OBJECT
+  object order TARGET OBJECT front|forward|backward|bottom|N
+                               the editor's Bring to Front, Bring Forward, Send Backward, Send
+                               to Back, or number N from the bottom
+  object rename TARGET OBJECT NAME
+  object hide TARGET OBJECT [on|off] | object lock TARGET OBJECT [on|off]
+  object builds TARGET         how each object of a slide or a prop comes on and goes off,
+                               and the order clicks of Next set them going
+  object build TARGET OBJECT in|out [none|dissolve|fly|zoom] [key=value…]
+                               how an object of a slide or a prop comes on or goes off, as the
+                               Animation tab sets it: side=left|right|top|bottom seconds=0-10
+                               delay=0-30 start=slide|click paragraphs=on|off
 
 Screens and settings
   screens                      each screen and what it is doing
@@ -2884,6 +2933,7 @@ impl crate::App {
             }
             "slides" => self.ctl_slides(args),
             "slide" => self.ctl_slide(args),
+            "object" => self.ctl_object(args),
             "playlists" => Ok(self.ctl_playlists(args.get(1).is_some_and(|word| word == "--rev"))),
             "libraries" => Ok(self.ctl_libraries()),
             "library" => self.ctl_library(args),
@@ -2962,7 +3012,8 @@ impl crate::App {
             }),
             "stage" if self.ctl_stage_more_applies(args) => self.ctl_stage_more(args).unwrap_or_else(|| {
                 Err("stage on|off | stage message TEXT|clear | stage layout SCREEN LAYOUT | stage objects LAYOUT | \
-                     stage picture LAYOUT main|SCREEN|off | stage frame LAYOUT OBJECT x= y= w= h="
+                     stage picture LAYOUT main|SCREEN|off | stage frame LAYOUT OBJECT x= y= w= h= | \
+                     stage layout new|duplicate|delete|rename|move …"
                     .to_owned())
             }),
             "stage" => on_off(args.get(1)).map(|on| {
@@ -3887,6 +3938,7 @@ impl crate::App {
                     "text": m.text,
                     "showing": live == Some(m.id),
                     "leaves_after": m.dismiss_after,
+                    "look": crate::messages::look_word(m.look),
                     "quick": m.quick,
                 })
             })
@@ -6624,6 +6676,7 @@ mod tests {
             ("songs", false),
             ("slides", true),
             ("slide", true),
+            ("object", true),
             ("playlists", false),
             ("libraries", false),
             ("library", true),
@@ -6739,6 +6792,13 @@ mod tests {
             ("media input add Camera", true),
             ("ndi status", false),
             ("NDI Status", false),
+            ("object list prop Welcome", false),
+            ("OBJECT INFO stage Band 2", false),
+            ("object keys", false),
+            ("object builds prop Welcome", false),
+            ("object build prop Welcome Sun in dissolve", true),
+            ("object add prop Welcome text Hello", true),
+            ("Object Hide prop Welcome Bar off", true),
             ("a-command-not-made-yet", true),
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");

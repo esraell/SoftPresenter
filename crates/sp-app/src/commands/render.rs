@@ -276,6 +276,21 @@ pub const SECTIONS: &[Section] = &[
                 &["where one of a stage layout's objects sits"],
             )
             .at(41),
+            line(
+                "stage layout new [NAME] | stage layout duplicate LAYOUT [as NAME]",
+                &["stage.layout-new", "stage.layout-duplicate"],
+                &["the Stage editor's New (Layout N, as the first built-in one) and", "Duplicate (a copy after it)"],
+            ),
+            line(
+                "stage layout delete LAYOUT",
+                &["stage.layout-delete"],
+                &["at once, as the editor's Delete; undo puts it back"],
+            ),
+            line(
+                "stage layout rename LAYOUT to NAME | stage layout move LAYOUT up|down|N",
+                &["stage.layout-rename", "stage.layout-move"],
+                &[],
+            ),
             line("test bars|grid|white|off", &["test"], &["a test pattern on the audience screens"]),
             line("go SONG [SLIDE]", &["go"], &["put a slide on screen (SONG by name or number; SLIDE from 1)"]),
             line("select SONG", &["select"], &["show a song's slides without putting anything on screen"]),
@@ -403,7 +418,7 @@ pub const SECTIONS: &[Section] = &[
             line(
                 "message new NAME [WORDS] | message set NAME text=… leaves=SECONDS|never name=…",
                 &["message.new", "message.set"],
-                &[],
+                &["look=band|box|lower_third too, as the Messages tab's Look"],
             ),
             line(
                 "message delete NAME | message show --text WORDS",
@@ -412,6 +427,19 @@ pub const SECTIONS: &[Section] = &[
             )
             .at(52),
             line("prop new NAME [PICTURE] | prop delete NAME", &["prop.new", "prop.new-picture", "prop.delete"], &[]),
+            line(
+                "prop rename NAME to NEW | prop duplicate NAME | prop move NAME up|down|N",
+                &["prop.rename", "prop.duplicate", "prop.move"],
+                &[],
+            ),
+            line(
+                "prop set NAME name=… clears=SECONDS|on|off picture=ITEM",
+                &["prop.set", "prop.set-picture"],
+                &[
+                    "the Props tab's settings: Clears itself, and a picture from",
+                    "the media bin (undo takes a picture back)",
+                ],
+            ),
             line(
                 "macro new NAME | macro add NAME STEP [then STEP…] | macro remove NAME N | macro delete NAME",
                 &["macro.new", "macro.add", "macro.remove", "macro.delete"],
@@ -1116,6 +1144,32 @@ pub const SECTIONS: &[Section] = &[
             .at(44),
             line("theme template THEME TEMPLATE for=songs|bible|both|none", &["theme.template"], &[]),
             line(
+                "theme template add THEME [after TEMPLATE] [in VERSION] [as NAME]",
+                &["theme.template-add"],
+                &[
+                    "the Theme Editor's Add: a template with the main box of the one",
+                    "it follows (the last if none is named), in a version with in",
+                ],
+            ),
+            line(
+                "theme template duplicate THEME TEMPLATE [in VERSION] [as NAME|to VERSION]",
+                &["theme.template-duplicate", "theme.template-copy-to"],
+                &[
+                    "a copy after it; to VERSION, a copy of a usual template in that",
+                    "version, as the version's Add a Copy Of",
+                ],
+            ),
+            line(
+                "theme template delete THEME TEMPLATE [in VERSION]",
+                &["theme.template-delete"],
+                &[
+                    "at once, as the editor's Delete; undo puts it back (a version's",
+                    "last template takes the version with it)",
+                ],
+            ),
+            line("theme template rename THEME TEMPLATE [in VERSION] to NAME", &["theme.template-rename"], &[]),
+            line("theme template move THEME TEMPLATE [in VERSION] up|down|N", &["theme.template-move"], &[]),
+            line(
                 "version list",
                 &["version.list"],
                 &[
@@ -1309,6 +1363,83 @@ pub const SECTIONS: &[Section] = &[
             ),
             GAP,
             note("Put a song name with spaces in quotes: slide style \"Blessed Assurance\" all size=90", &[]),
+        ],
+    },
+    Section {
+        heading: "Objects on a slide, a prop, a template or a stage layout (each change is one step for undo)",
+        lines: &[
+            line(
+                "object list TARGET",
+                &["object.list"],
+                &[
+                    "its objects from the bottom up, each with its number, name,",
+                    "kind, box and #ID; TARGET is slide SONG N, prop PROP,",
+                    "template THEME TEMPLATE or stage LAYOUT",
+                ],
+            ),
+            line(
+                "object info TARGET OBJECT",
+                &["object.info"],
+                &[
+                    "one object and every setting it keeps; OBJECT is its number,",
+                    "name, role or #ID (quoted: \"#3f2a\")",
+                ],
+            ),
+            line("object keys", &["object.keys"], &["the settings object set and object add take"]),
+            line(
+                "object add TARGET KIND [WHAT] [key=value…]",
+                &["object.add", "object.add-web"],
+                &[
+                    "an object, as the editor's Add menu makes it: text [WORDS],",
+                    "shape [SHAPE], media ITEM (from the media bin), web URL (at the",
+                    "computer only), ndi [SOURCE], airplay or linked WHAT (Clock…)",
+                ],
+            ),
+            line(
+                "object set TARGET OBJECT key=value…",
+                &["object.set", "object.set-url"],
+                &[
+                    "an object's box, words and look, shape, media, web page (url=,",
+                    "at the computer only), NDI source and builds, as the inspector",
+                    "sets them",
+                ],
+            ),
+            line(
+                "object delete TARGET OBJECT | object duplicate TARGET OBJECT",
+                &["object.delete", "object.duplicate"],
+                &[],
+            ),
+            line(
+                "object order TARGET OBJECT front|forward|backward|bottom|N",
+                &["object.order"],
+                &[
+                    "the editor's Bring to Front, Bring Forward, Send Backward, Send",
+                    "to Back, or number N from the bottom",
+                ],
+            ),
+            line("object rename TARGET OBJECT NAME", &["object.rename"], &[]),
+            line(
+                "object hide TARGET OBJECT [on|off] | object lock TARGET OBJECT [on|off]",
+                &["object.hide", "object.lock"],
+                &[],
+            ),
+            line(
+                "object builds TARGET",
+                &["object.builds"],
+                &[
+                    "how each object of a slide or a prop comes on and goes off,",
+                    "and the order clicks of Next set them going",
+                ],
+            ),
+            line(
+                "object build TARGET OBJECT in|out [none|dissolve|fly|zoom] [key=value…]",
+                &["object.build"],
+                &[
+                    "how an object of a slide or a prop comes on or goes off, as the",
+                    "Animation tab sets it: side=left|right|top|bottom seconds=0-10",
+                    "delay=0-30 start=slide|click paragraphs=on|off",
+                ],
+            ),
         ],
     },
     Section {
@@ -2007,9 +2138,12 @@ mod tests {
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
-        // in one step, 9 for the overlay pages, 1 for the lists with revisions, 1 for `until` and 1 for `agents log`,
-        // less the one that gives the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 320, "the help's command lines");
+        // in one step, 9 for the overlay pages and 9 for the objects of a slide, a prop, a template
+        // or a stage layout, 2 for their builds, 5 for a theme's templates, 3 for the stage
+        // layouts and 2 for props, 1 for the lists with revisions, 1 for `until` and 1 for `agents
+        // log`, less the one that gives the general names (`presentation …`), which names words,
+        // not a shape of its own.
+        assert_eq!(commands, 341, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

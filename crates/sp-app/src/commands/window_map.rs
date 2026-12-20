@@ -129,15 +129,10 @@ const VIEW_TAB: &str = "`view` opens no tab of the right column: `view timers|me
 const VIEW_SETTINGS: &str = "`view settings PAGE`: Settings opens only through `menu Settings`, at the page left (S1)";
 const VIEW_EDITOR: &str = "`view stage|props`, at the one named; `view` opens only the slides' and themes' (G4, K39)";
 const CLIPBOARD: &str = "the clipboard: `slide copy|cut|paste` across songs, and the same for objects (D8, K24, E37)";
-const ADD_OBJECT: &str = "`object add KIND`: a text box, shape, picture, web page, NDI or AirPlay box (K31-K37)";
 const SIZE_STEP: &str = "a step bigger or smaller: `slide style … size=` is absolute (E11)";
 const CASE: &str = "`object case upper|lower|capital` on the words picked; `slide text` only retypes them (E41)";
 const STYLE_COPY: &str = "`object copy-style|paste-style`: `slide style` names each key (E36, F7)";
-const STACK: &str = "`object order forward|back|front|bottom` (K16-K18)";
-const LOCK: &str = "`object lock|unlock`, one object at a time (K23)";
 const ALIGN: &str = "`object align left|centre|right|top|middle|bottom` (K10)";
-const FLIP: &str = "`object flip across|down` (K13)";
-const LAYOUTS: &str = "a command that makes, copies, deletes, renames and moves stage layouts (G6-G10)";
 const NDI: &str = "`ndi install|update|cancel|remove`, with the licence's yes, at the computer (S39-S42)";
 const PICKED: &str = "what is picked in the window: commands name what they act on";
 const BROWSER: &str = "opens a page in this computer's browser";
@@ -194,10 +189,10 @@ routes! {
         Menu::Cut => Slides, Missing(CLIPBOARD);
         Menu::Copy => Slides, Missing(CLIPBOARD);
         Menu::Paste => Slides, Missing(CLIPBOARD);
-        Menu::Duplicate => Slides,
-            Missing("Cmd-D on the focus: songs and slides have theirs; an object needs `object duplicate` (K20)");
-        Menu::Delete => Slides,
-            Missing("Delete on the focus: songs and slides have theirs; an object needs `object delete` (K21)");
+        // part: Cmd-D and Delete act on the focus; songs and slides have their own (K20, K21).
+        Menu::Duplicate => Slides, Command("object.duplicate");
+        // part: as Duplicate (K21).
+        Menu::Delete => Slides, Command("object.delete");
         Menu::SelectAll => Slides, WindowOnly(PICKED);
         Menu::DeselectAll => Slides, WindowOnly(PICKED);
         // part: songs only; `bible search` and `catalog search` for the rest of the find box (L5).
@@ -217,19 +212,21 @@ routes! {
         Menu::Capitalize => Slides, Missing(CASE);
         Menu::CopyStyle => Slides, Missing(STYLE_COPY);
         Menu::PasteStyle => Slides, Missing(STYLE_COPY);
-        Menu::BringForward => Slides, Missing(STACK);
-        Menu::BringToFront => Slides, Missing(STACK);
-        Menu::SendBackward => Slides, Missing(STACK);
-        Menu::SendToBack => Slides, Missing(STACK);
-        Menu::Lock => Slides, Missing(LOCK);
-        Menu::UnlockAll => Slides, Missing(LOCK);
-        Menu::InsertText => Slides, Missing(ADD_OBJECT);
+        Menu::BringForward => Slides, Command("object.order");
+        Menu::BringToFront => Slides, Command("object.order");
+        Menu::SendBackward => Slides, Command("object.order");
+        Menu::SendToBack => Slides, Command("object.order");
+        Menu::Lock => Slides, Command("object.lock");
+        // part: one object at a time (K23).
+        Menu::UnlockAll => Slides, Command("object.lock");
+        Menu::InsertText => Slides, Command("object.add");
         Menu::AlignObjects(_) => Slides, Missing(ALIGN);
-        Menu::Flip(_) => Slides, Missing(FLIP);
+        Menu::Flip(_) => Slides, Command("object.set");
         Menu::NewWindowedOutput => Screens, Command("screen.add");
         Menu::PasteMatchStyle => Slides, Missing(CLIPBOARD);
-        Menu::InsertPicture => Slides, Missing(ADD_OBJECT);
-        Menu::InsertShape(_) => Slides, Missing(ADD_OBJECT);
+        // A picture or video from the media bin; a file on the computer goes in the bin first.
+        Menu::InsertPicture => Slides, Command("object.add");
+        Menu::InsertShape(_) => Slides, Command("object.add");
         Menu::ShowView => Show, Command("view");
         Menu::EditView => Show, Command("view");
         Menu::BibleView => Show, Command("view");
@@ -315,17 +312,18 @@ routes! {
         EditRequest::Capitalize => Slides, Missing(CASE);
         EditRequest::CopyStyle => Slides, Missing(STYLE_COPY);
         EditRequest::PasteStyle => Slides, Missing(STYLE_COPY);
-        EditRequest::BringForward => Slides, Missing(STACK);
-        EditRequest::BringToFront => Slides, Missing(STACK);
-        EditRequest::SendBackward => Slides, Missing(STACK);
-        EditRequest::SendToBack => Slides, Missing(STACK);
-        EditRequest::Lock => Slides, Missing(LOCK);
-        EditRequest::UnlockAll => Slides, Missing(LOCK);
+        EditRequest::BringForward => Slides, Command("object.order");
+        EditRequest::BringToFront => Slides, Command("object.order");
+        EditRequest::SendBackward => Slides, Command("object.order");
+        EditRequest::SendToBack => Slides, Command("object.order");
+        EditRequest::Lock => Slides, Command("object.lock");
+        // part: one object at a time (K23).
+        EditRequest::UnlockAll => Slides, Command("object.lock");
         EditRequest::DeselectAll => Slides, WindowOnly(PICKED);
-        EditRequest::AddText => Slides, Missing(ADD_OBJECT);
-        EditRequest::AddShape(_) => Slides, Missing(ADD_OBJECT);
+        EditRequest::AddText => Slides, Command("object.add");
+        EditRequest::AddShape(_) => Slides, Command("object.add");
         EditRequest::AlignObjects(_) => Slides, Missing(ALIGN);
-        EditRequest::Flip(_) => Slides, Missing(FLIP);
+        EditRequest::Flip(_) => Slides, Command("object.set");
     }
 }
 
@@ -489,15 +487,13 @@ routes! {
 routes! {
     /// The editor's Add bar.
     of_add, add_arm, ADD_ARMS: AddKind {
-        AddKind::Text => Slides, Missing(ADD_OBJECT);
-        AddKind::Shape => Slides, Missing(ADD_OBJECT);
-        AddKind::Picture => Slides, Missing(ADD_OBJECT);
-        // part: one box filling a song's slide (K35).
-        AddKind::Web => Slides, Command("slide.web");
-        AddKind::Ndi => Slides, Missing(ADD_OBJECT);
-        AddKind::Mirror => Slides, Missing(ADD_OBJECT);
-        AddKind::Linked => Values,
-            Missing("`object add linked KIND`: the clock, a timer, the title, the next slide… (V1, G15)");
+        AddKind::Text => Slides, Command("object.add");
+        AddKind::Shape => Slides, Command("object.add");
+        AddKind::Picture => Slides, Command("object.add");
+        AddKind::Web => Slides, Command("object.add-web");
+        AddKind::Ndi => Slides, Command("object.add");
+        AddKind::Mirror => Slides, Command("object.add");
+        AddKind::Linked => Values, Command("object.add");
         AddKind::WordsBox => Themes,
             Missing("`theme box add THEME TEMPLATE WORDS`: `theme box` finds the boxes there (T13)");
         // part: only while the layout has no picture (G11).
@@ -509,11 +505,11 @@ routes! {
     /// The Stage editor's list of layouts.
     of_stage_list, stage_list_arm, STAGE_LIST_ARMS: ListRequest {
         ListRequest::Open(_) => Stage, Missing(VIEW_EDITOR);
-        ListRequest::New => Stage, Missing(LAYOUTS);
-        ListRequest::Duplicate(_) => Stage, Missing(LAYOUTS);
-        ListRequest::Delete(_) => Stage, Missing(LAYOUTS);
-        ListRequest::Move(..) => Stage, Missing(LAYOUTS);
-        ListRequest::MoveTo(..) => Stage, Missing(LAYOUTS);
+        ListRequest::New => Stage, Command("stage.layout-new");
+        ListRequest::Duplicate(_) => Stage, Command("stage.layout-duplicate");
+        ListRequest::Delete(_) => Stage, Command("stage.layout-delete");
+        ListRequest::Move(..) => Stage, Command("stage.layout-move");
+        ListRequest::MoveTo(..) => Stage, Command("stage.layout-move");
     }
 }
 
@@ -608,13 +604,14 @@ routes! {
     of_prop, prop_arm, PROP_ARMS: PropAsk {
         PropAsk::Show(true) => Props, Command("prop.show");
         PropAsk::Show(false) => Props, Command("prop.hide");
-        PropAsk::Edit => Props, Missing("a prop's objects: the `slide` commands reach song slides only (props 3)");
-        PropAsk::Rename => Props, Missing("`prop rename NAME to NEW` (props 6)");
-        PropAsk::Duplicate => Props, Missing("`prop duplicate NAME` (props 4)");
-        PropAsk::AutoClear(_) => Props, Missing("`prop set NAME clears=N|never`: `props` reads it (props 8)");
+        // part: the editor opened on the prop; its objects are `object … prop PROP`.
+        PropAsk::Edit => Props, Command("object.set");
+        PropAsk::Rename => Props, Command("prop.rename");
+        PropAsk::Duplicate => Props, Command("prop.duplicate");
+        PropAsk::AutoClear(_) => Props, Command("prop.set");
         PropAsk::Delete => Props, Command("prop.delete");
         PropAsk::New => Props, Command("prop.new");
-        PropAsk::Move(_) => Props, Missing("`prop move NAME up|down` (props 9)");
+        PropAsk::Move(_) => Props, Command("prop.move");
     }
 }
 
@@ -638,7 +635,7 @@ routes! {
         VersionAsk::Use { version: None, .. } => Themes, Command("version.off");
         VersionAsk::Keep(_) => Themes, Command("version.keep");
         VersionAsk::Add { .. } => Themes, Command("version.add");
-        VersionAsk::AddCopy { .. } => Themes, Missing("`version copy THEME TEMPLATE to VERSION` (T23)");
+        VersionAsk::AddCopy { .. } => Themes, Command("theme.template-copy-to");
         VersionAsk::Rename { .. } => Themes, Command("version.rename");
         VersionAsk::Remove { .. } => Themes, Command("version.remove");
     }

@@ -470,6 +470,13 @@ const VIDEO_LAYER: Param = Param::Optional(&Param::Choice { key: "--layer", valu
 const SLIDES: Param = Param::Name { key: "slide", of: Kind::Slide };
 const OBJECT: Param = Param::Name { key: "object", of: Kind::Object };
 const OPT_OBJECT: Param = Param::Optional(&OBJECT);
+/// What `object …` reaches the objects of: `slide SONG N`, `prop PROP`, `template THEME TEMPLATE`
+/// or `stage LAYOUT`, each name one word (quoted, spaces and all).
+const TARGET: Param = Param::Words { key: "target", most: 3 };
+/// The kinds `object add` makes, as the editors' Add menu has them (a web page box is its own
+/// row: at the computer only).
+const OBJECT_KIND: Param =
+    Param::Choice { key: "kind", values: &["text", "shape", "media", "ndi", "airplay", "linked"] };
 const LIBRARY: Param = Param::Name { key: "library", of: Kind::Library };
 const THEME: Param = Param::Name { key: "theme", of: Kind::Theme };
 const TEMPLATE: Param = Param::Name { key: "template", of: Kind::Template };
@@ -769,6 +776,20 @@ const MESSAGE_KEYS: &[Key] = &[
     Key { key: "text", value: ANY_WORD },
     Key { key: "leaves", value: ANY_WORD },
     Key { key: "name", value: ANY_WORD },
+    Key { key: "look", value: Param::Choice { key: "look", values: &["band", "box", "lower_third"] } },
+];
+
+/// A prop's settings in the Props tab (its picture has a row of its own: it can be undone).
+const PROP_KEYS: &[Key] =
+    &[Key { key: "name", value: ANY_WORD }, Key { key: "clears", value: Param::Words { key: "clears", most: 1 } }];
+
+/// A build's settings, after `object build … in|out [EFFECT]`, as the Animation tab has them.
+const BUILD_KEYS: &[Key] = &[
+    Key { key: "side", value: Param::Choice { key: "side", values: &["left", "right", "top", "bottom"] } },
+    Key { key: "seconds", value: Param::Number { key: "seconds", min: 0.0, max: 10.0, unit: Unit::Seconds } },
+    Key { key: "delay", value: Param::Number { key: "delay", min: 0.0, max: 30.0, unit: Unit::Seconds } },
+    Key { key: "start", value: Param::Choice { key: "start", values: &["slide", "click"] } },
+    Key { key: "paragraphs", value: ON_OFF_VALUE },
 ];
 
 /// A live value's settings (`live_values::options`); `name=` with `value edit` only.
@@ -1065,6 +1086,33 @@ pub const CATALOG: &[Spec] = &[
         .params(&[LAYOUT, OBJECT, FRAME])
         .says("Where one of a stage layout's objects sits.")
         .ex(&["stage frame Lyrics 1 x=0 y=0 w=960 h=540"]),
+    // The Stage editor's keys over its list of layouts.
+    row("stage.layout-new", Stage, &["stage", "layout", "new"], Edit, NotButtons)
+        .params(&[Param::Optional(&TITLE)])
+        .since(UNRELEASED)
+        .says("A stage layout, as the Stage editor's New makes it.")
+        .ex(&["stage layout new", "stage layout new Band"]),
+    row("stage.layout-duplicate", Stage, &["stage", "layout", "duplicate"], Edit, NotButtons)
+        .params(&[LAYOUT, Param::Optional(&Param::Words { key: "as", most: usize::MAX })])
+        .since(UNRELEASED)
+        .says("A copy of a stage layout, after it.")
+        .ex(&["stage layout duplicate Lyrics", "stage layout duplicate Lyrics as Band"]),
+    row("stage.layout-delete", Stage, &["stage", "layout", "delete"], Remove, NotButtons)
+        .params(&[LAYOUT])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Delete a stage layout at once, as the Stage editor does; undo puts it back.")
+        .ex(&["stage layout delete Band"]),
+    row("stage.layout-rename", Stage, &["stage", "layout", "rename"], Edit, NotButtons)
+        .params(&[LAYOUT, NEW_NAME])
+        .since(UNRELEASED)
+        .says("Rename a stage layout.")
+        .ex(&["stage layout rename Lyrics to Words"]),
+    row("stage.layout-move", Stage, &["stage", "layout", "move"], Edit, NotButtons)
+        .params(&[LAYOUT, Param::Words { key: "to", most: 1 }])
+        .since(UNRELEASED)
+        .says("Move a stage layout up or down the list, or to a place in it.")
+        .ex(&["stage layout move Band up", "stage layout move Band 1"]),
     row("test", Screens, &["test"], Live, Everyone)
         .room()
         .params(&[Param::Choice {
@@ -1505,8 +1553,8 @@ pub const CATALOG: &[Spec] = &[
     row("message.set", Messages, &["message", "set"], Edit, NotButtons)
         .room()
         .params(&[MESSAGE, Param::Settings { keys: MESSAGE_KEYS }])
-        .says("A message's words, how long it stays, or its name.")
-        .ex(&["message set Welcome text=Hello leaves=10"]),
+        .says("A message's words, how long it stays, its name, or its look.")
+        .ex(&["message set Welcome text=Hello leaves=10", "message set Welcome look=lower_third"]),
     row("message.delete", Messages, &["message", "delete"], Remove, NotButtons)
         .params(&[MESSAGE])
         .undo(Undoable)
@@ -1532,6 +1580,33 @@ pub const CATALOG: &[Spec] = &[
         .undo(Undoable)
         .says("Delete a prop.")
         .ex(&["prop delete Logo"]),
+    // The Props tab's Rename, Duplicate and settings, and the Edit view's list moves.
+    row("prop.rename", Props, &["prop", "rename"], Edit, NotButtons)
+        .params(&[PROP, NEW_NAME])
+        .since(UNRELEASED)
+        .says("Rename a prop.")
+        .ex(&["prop rename Logo to Welcome"]),
+    row("prop.duplicate", Props, &["prop", "duplicate"], Prepare, NotButtons)
+        .params(&[PROP])
+        .since(UNRELEASED)
+        .says("A copy of a prop, after it.")
+        .ex(&["prop duplicate Logo"]),
+    row("prop.move", Props, &["prop", "move"], Edit, NotButtons)
+        .params(&[PROP, Param::Words { key: "to", most: 1 }])
+        .since(UNRELEASED)
+        .says("Move a prop up or down the list, or to a place in it.")
+        .ex(&["prop move Logo up", "prop move Logo 1"]),
+    row("prop.set", Props, &["prop", "set"], Edit, NotButtons)
+        .params(&[PROP, Param::Settings { keys: PROP_KEYS }])
+        .since(UNRELEASED)
+        .says("A prop's name, and whether it clears itself after a number of seconds.")
+        .ex(&["prop set Logo clears=10", "prop set Logo name=Welcome clears=off"]),
+    row("prop.set-picture", Props, &["prop", "set"], Edit, NotButtons)
+        .params(&[PROP, Param::Settings { keys: &[Key { key: "picture", value: ANY_WORD }] }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("A picture from the media bin, which becomes all the prop shows.")
+        .ex(&["prop set Logo picture=\"Welcome.png\""]),
     row("macro.new", Macros, &["macro", "new"], Prepare, NotButtons)
         .room()
         .params(&[MACRO])
@@ -2803,6 +2878,54 @@ pub const CATALOG: &[Spec] = &[
         .params(&[THEME, TEMPLATE, Param::Choice { key: "for", values: &["songs", "bible", "both", "none"] }])
         .says("Whether a template is used for songs, for the Bible, both, or neither.")
         .ex(&["theme template Classic Lyrics for=songs"]),
+    // The Theme Editor's keys over the templates shown: the usual ones, or with `in VERSION` a
+    // version's.
+    row("theme.template-add", Themes, &["theme", "template", "add"], Edit, NotButtons)
+        .params(&[
+            THEME,
+            Param::Optional(&Param::Name { key: "after", of: Kind::Template }),
+            Param::Optional(&Param::Name { key: "in", of: Kind::Version }),
+            Param::Optional(&Param::Words { key: "as", most: usize::MAX }),
+        ])
+        .since(UNRELEASED)
+        .says("A template, as the Theme Editor's Add makes it: with the main box of the one it follows.")
+        .ex(&["theme template add Classic", "theme template add Classic after Lyrics in Offering as Giving"]),
+    row("theme.template-duplicate", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+        .params(&[
+            THEME,
+            TEMPLATE,
+            Param::Optional(&Param::Name { key: "in", of: Kind::Version }),
+            Param::Optional(&Param::Words { key: "as", most: usize::MAX }),
+        ])
+        .since(UNRELEASED)
+        .says("A copy of a template, after it.")
+        .ex(&["theme template duplicate Classic Lyrics", "theme template duplicate Classic Lyrics as Lyrics big"]),
+    row("theme.template-copy-to", Themes, &["theme", "template", "duplicate"], Edit, NotButtons)
+        .params(&[THEME, TEMPLATE, Param::Name { key: "to", of: Kind::Version }])
+        .since(UNRELEASED)
+        .says("A copy of a usual template in one of the theme's versions, as the version's Add a Copy Of.")
+        .ex(&["theme template duplicate Classic Lyrics to Offering"]),
+    row("theme.template-delete", Themes, &["theme", "template", "delete"], Remove, NotButtons)
+        .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version })])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Delete a template at once, as the Theme Editor does; undo puts it back.")
+        .ex(&["theme template delete Classic \"Lyrics copy\"", "theme template delete Classic Lyrics in Offering"]),
+    row("theme.template-rename", Themes, &["theme", "template", "rename"], Edit, NotButtons)
+        .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version }), NEW_NAME])
+        .since(UNRELEASED)
+        .says("Rename a template.")
+        .ex(&["theme template rename Classic Lyrics to Words"]),
+    row("theme.template-move", Themes, &["theme", "template", "move"], Edit, NotButtons)
+        .params(&[
+            THEME,
+            TEMPLATE,
+            Param::Optional(&Param::Name { key: "in", of: Kind::Version }),
+            Param::Words { key: "to", most: 1 },
+        ])
+        .since(UNRELEASED)
+        .says("Move a template up or down the list, or to a place in it.")
+        .ex(&["theme template move Classic Lyrics up", "theme template move Classic Lyrics in Offering 1"]),
     row("version.list", Themes, &["version", "list"], Read, Everyone)
         .read()
         .room()
@@ -3105,6 +3228,125 @@ pub const CATALOG: &[Spec] = &[
             "slide link Fundraiser 1 Bar fill fundraiser.raised / fundraiser.goal",
             "slide link Fundraiser all Photo picture testimonial.photo",
             "slide link Fundraiser 1 Bar off",
+        ]),
+    // The objects of a song's slide, a prop, a theme's template or a stage layout, each named by
+    // its number, name, role or id (`commands::objects`).
+    row("object.list", Slides, &["object", "list"], Read, Everyone)
+        .room()
+        .params(&[TARGET])
+        .since(UNRELEASED)
+        .says("The objects of a slide, a prop, a template or a stage layout, with their ids.")
+        .ex(&[
+            "object list slide \"Amazing Grace\" 2",
+            "object list prop Welcome",
+            "object list template Evening Lyrics",
+            "object list stage Band",
+        ]),
+    row("object.info", Slides, &["object", "info"], Read, Everyone)
+        .room()
+        .params(&[TARGET, OBJECT])
+        .since(UNRELEASED)
+        .says("One object and every setting it keeps.")
+        .ex(&["object info prop Welcome Title", "object info slide \"Amazing Grace\" 2 \"#3f2a9c1d\""]),
+    row("object.keys", Slides, &["object", "keys"], Read, Everyone)
+        .room()
+        .since(UNRELEASED)
+        .says("The settings object set and object add take.")
+        .ex(&["object keys"]),
+    row("object.add", Slides, &["object", "add"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT_KIND, Param::Optional(&Param::Words { key: "what", most: usize::MAX }), ANY_SETTINGS])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("An object, as the editor's Add menu makes it: text, a shape, media, NDI, AirPlay or linked text.")
+        .ex(&[
+            "object add slide \"Amazing Grace\" 2 text \"Welcome\" size=80",
+            "object add prop Welcome shape star fill=#c00000 x=100 y=100",
+            "object add prop Welcome media \"Welcome.png\"",
+            "object add template Evening Lyrics linked Clock",
+            "object add stage Band ndi \"STREAM-PC (Camera 1)\"",
+        ]),
+    // A web page runs its own scripts on the screens: put up at the computer only.
+    row("object.add-web", Slides, &["object", "add"], Edit, Computer)
+        .params(&[TARGET, Param::Flag { word: "web" }, Param::Words { key: "url", most: 1 }, ANY_SETTINGS])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("A live web page box.")
+        .ex(&["object add prop Welcome web example.org"]),
+    row("object.set", Slides, &["object", "set"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, ANY_SETTINGS])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("An object's settings, as the inspector's tabs have them.")
+        .ex(&[
+            "object set prop Welcome Bar fill=#c00000 corners=20 x=100",
+            "object set slide \"Amazing Grace\" 2 main size=90 build_in=dissolve",
+            "object set stage Band Clock opacity=80 box_shadow=on",
+        ]),
+    row("object.set-url", Slides, &["object", "set"], Edit, Computer)
+        .params(&[TARGET, OBJECT, Param::Settings { keys: &[Key { key: "url", value: ANY_WORD }] }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("A web page box's address.")
+        .ex(&["object set prop Welcome \"Web page\" url=example.org"]),
+    row("object.delete", Slides, &["object", "delete"], Remove, NotButtons)
+        .params(&[TARGET, OBJECT])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Delete an object.")
+        .ex(&["object delete prop Welcome Bar"]),
+    row("object.duplicate", Slides, &["object", "duplicate"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Make a copy of an object beside it.")
+        .ex(&["object duplicate template Evening Lyrics Logo"]),
+    row("object.order", Slides, &["object", "order"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, Param::Words { key: "to", most: 1 }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Move an object up or down the stack, or to a place in it.")
+        .ex(&["object order prop Welcome Bar front", "object order slide \"Amazing Grace\" 2 \"#3f2a\" 1"]),
+    row("object.rename", Slides, &["object", "rename"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, TITLE])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Rename an object.")
+        .ex(&["object rename stage Band 3 \"Big clock\""]),
+    row("object.hide", Slides, &["object", "hide"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Hide an object, or show it again.")
+        .ex(&["object hide prop Welcome Bar", "object hide prop Welcome Bar off"]),
+    row("object.lock", Slides, &["object", "lock"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Lock an object so a click on the slide leaves it, or unlock it.")
+        .ex(&["object lock template Evening Lyrics Logo", "object lock template Evening Lyrics Logo off"]),
+    // The inspector's Animation tab, which slides and props have (a template's and a stage
+    // layout's objects have no builds): its Click order, read, and its two rows.
+    row("object.builds", Slides, &["object", "builds"], Read, Everyone)
+        .room()
+        .params(&[TARGET])
+        .since(UNRELEASED)
+        .says("How each object of a slide or a prop comes on and goes off, and the order clicks set them going.")
+        .ex(&["object builds slide \"Amazing Grace\" 2", "object builds prop Welcome"]),
+    row("object.build", Slides, &["object", "build"], Edit, NotButtons)
+        .params(&[
+            TARGET,
+            OBJECT,
+            Param::Choice { key: "build", values: &["in", "out"] },
+            Param::Optional(&Param::Choice { key: "effect", values: &["none", "dissolve", "fly", "zoom"] }),
+            Param::Settings { keys: BUILD_KEYS },
+        ])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("How an object of a slide or a prop comes on or goes off, as the Animation tab sets it.")
+        .ex(&[
+            "object build prop Welcome Sun in fly side=left seconds=1 start=click",
+            "object build slide \"Amazing Grace\" 2 main out dissolve",
+            "object build prop Welcome Sun in delay=0.5",
         ]),
     // Screens and settings.
     row("displays", Screens, &["displays"], Read, Everyone).says("The displays connected now.").ex(&["displays"]),
@@ -3749,6 +3991,41 @@ mod tests {
             }
         }
         assert!(checked >= 16, "{checked} examples");
+    }
+
+    /// The objects of slides, props, templates and stage layouts are read on a room phone, a
+    /// Buttons page and a Read page, and changed only on a Control page (a web page box only at
+    /// the computer), never on a Buttons, Read or main desk's link or a room phone.
+    #[test]
+    fn room_phones_and_buttons_read_objects_but_change_none() {
+        use crate::remote::policy::refusal;
+        // And the editors' keys over their lists made commands with them: a theme's templates,
+        // the stage layouts, the props.
+        let lists = |id: &str| {
+            ["theme.template-", "stage.layout-", "prop.rename", "prop.duplicate", "prop.move", "prop.set"]
+                .iter()
+                .any(|start| id.starts_with(start))
+        };
+        let mut checked = 0;
+        for spec in CATALOG.iter().filter(|spec| spec.words[0] == "object" || lists(spec.id)) {
+            for example in spec.examples {
+                let args = received(spec, example);
+                assert!(refusal(Role::Main, &args).is_some(), "{}: “{example}”", spec.id);
+                if spec.access == Read {
+                    assert_eq!(refusal(Role::Room, &args), None, "{}: “{example}”", spec.id);
+                    assert_eq!(refusal(Role::Buttons, &args), None, "{}: “{example}”", spec.id);
+                    assert_eq!(refusal(Role::Read, &args), None, "{}: “{example}”", spec.id);
+                } else {
+                    assert!(refusal(Role::Room, &args).is_some(), "{}: “{example}” is open to a room phone", spec.id);
+                    assert!(refusal(Role::Buttons, &args).is_some(), "{}: “{example}” is open to Buttons", spec.id);
+                    assert!(refusal(Role::Read, &args).is_some(), "{}: “{example}” is open to Read", spec.id);
+                    let control = refusal(Role::Control, &args);
+                    assert_eq!(control.is_some(), spec.reach == Computer, "{}: “{example}”", spec.id);
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 40, "{checked} examples");
     }
 
     #[test]

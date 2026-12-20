@@ -4225,6 +4225,311 @@ fn a_song_from_text_runs_slide_by_slide_and_each_layer_clears() {
     assert!(!saved.contains("the day is new"), "{saved}");
 }
 
+/// The objects of a prop, a stage layout, a theme's template and a song's slide, made and
+/// changed from the command line as the editors make and change them: each change one step for
+/// undo, and reaching the screens as the editor's changes do (a slide on screen only once it is
+/// shown again, while Live Edit is off).
+#[test]
+fn objects_are_made_changed_and_undone_from_the_command_line() {
+    let Some(run) = Run::new("objects_are_made_changed_and_undone_from_the_command_line") else { return };
+    let picture = run.file("Logo.png");
+    write_png(&picture, [200, 30, 30]);
+    let copy = run.start(&[]);
+    let count = |target: &[&str]| -> usize {
+        let mut words = vec!["object", "list"];
+        words.extend_from_slice(target);
+        copy.ok(&words).data["objects"].as_array().map_or(0, Vec::len)
+    };
+    let info = |target: &[&str], object: &str| -> Value {
+        let mut words = vec!["object", "info"];
+        words.extend_from_slice(target);
+        words.push(object);
+        copy.ok(&words).data
+    };
+
+    // A prop: a star made with its settings, put at the bottom, renamed and hidden.
+    copy.ok(&["prop", "new", "Welcome"]);
+    let prop = ["prop", "Welcome"];
+    let at_first = count(&prop);
+    let added = copy.ok(&[
+        "object",
+        "add",
+        "prop",
+        "Welcome",
+        "shape",
+        "star",
+        "fill=#ffd400",
+        "x=80",
+        "y=80",
+        "w=200",
+        "h=200",
+    ]);
+    say(&format!("object add: {}", added.text));
+    let star = &added.data["object"];
+    assert_eq!(star["kind"], "shape", "{:?}", added.data);
+    assert_eq!(star["box"], serde_json::json!({"x": 80.0, "y": 80.0, "w": 200.0, "h": 200.0, "own": true}));
+    assert_eq!(added.data["changed"][0]["made"], true, "{:?}", added.data);
+    let id = format!("#{}", &star["id"].as_str().expect("its id")[..8]);
+    assert_eq!(count(&prop), at_first + 1);
+    let ordered = copy.ok(&["object", "order", "prop", "Welcome", &id, "bottom"]);
+    say(&format!("object order: {}", ordered.text));
+    assert_eq!(info(&prop, &id)["number"], 1);
+    copy.ok(&["object", "rename", "prop", "Welcome", &id, "Sun"]);
+    copy.ok(&["object", "hide", "prop", "Welcome", "Sun"]);
+    assert_eq!(info(&prop, "Sun")["hidden"], true);
+    assert!(copy.ok(&["object", "hide", "prop", "Welcome", "Sun"]).text.contains("nothing changed"));
+    copy.refused(&["object", "set", "prop", "Welcome", "Sun", "corners=10"], "Only a rectangle");
+    // Two called the same are told apart by number or id.
+    copy.ok(&["object", "duplicate", "prop", "Welcome", "Sun"]);
+    let twice = copy.sp(&["object", "info", "prop", "Welcome", "Sun"]);
+    assert!(!twice.ok && twice.text.contains("2 objects called Sun"), "{}", twice.text);
+    assert_eq!(twice.data["candidates"].as_array().map(Vec::len), Some(2), "{:?}", twice.data);
+    // Each change is one step for undo, the last first.
+    let undone = copy.ok(&["undo"]);
+    assert!(undone.text.starts_with("Put the objects of the prop Welcome back as they were."), "{}", undone.text);
+    assert_eq!(info(&prop, "Sun")["hidden"], true, "the copy is gone, the one hidden stays");
+    copy.ok(&["undo"]);
+    assert_eq!(info(&prop, "Sun")["hidden"], false);
+    copy.ok(&["undo"]);
+    copy.refused(&["object", "info", "prop", "Welcome", "Sun"], "has no object called Sun");
+    copy.ok(&["undo"]);
+    copy.ok(&["undo"]);
+    assert_eq!(count(&prop), at_first, "the star made is undone too");
+    copy.ok(&["redo"]);
+    assert_eq!(count(&prop), at_first + 1);
+    // A picture from the media bin.
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    let media = copy.ok(&["object", "add", "prop", "Welcome", "media", "Logo.png", "fit=fill"]);
+    assert_eq!(media.data["object"]["kind"], "media", "{:?}", media.data);
+
+    // A stage layout: a box linked to the clock, moved, at once; undone.
+    let stage = ["stage", "Words Only"];
+    let on_stage = count(&stage);
+    let clock = copy.ok(&["object", "add", "stage", "Words Only", "linked", "Clock", "x=40", "y=40"]);
+    assert_eq!(clock.data["object"]["kind"], "linked", "{:?}", clock.data);
+    let objects = copy.ok(&["stage", "objects", "Words Only"]).data;
+    assert_eq!(objects.as_array().map(Vec::len), Some(on_stage + 1), "stage objects sees it: {objects}");
+    copy.ok(&["undo"]);
+    assert_eq!(count(&stage), on_stage);
+
+    // A theme's template: a shape made and given a fill, held off a slide on screen.
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    let template = ["template", "Evening", "One language"];
+    let in_template = count(&template);
+    let words_box = info(&template, "main")["id"].as_str().expect("the main box's id").to_owned();
+    assert_eq!(info(&template, "main")["id"], words_box.as_str(), "a template's box keeps its id");
+    copy.ok(&["object", "add", "template", "Evening", "One language", "shape", "fill=#202020"]);
+    assert_eq!(count(&template), in_template + 1);
+    assert_eq!(info(&template, &format!("#{words_box}"))["role"], "primary", "found by its id after the change");
+    copy.ok(&["undo"]);
+    assert_eq!(count(&template), in_template);
+
+    // A song's slide on screen, with Live Edit off: the screens keep the words until it is shown
+    // again.
+    copy.ok(&["song", "new", "Hill Road", "--words", "[Verse 1]\nMorning light\n\n[Verse 2]\nEvening star"]);
+    copy.ok(&["go", "Hill Road", "1"]);
+    let held = copy.ok(&["object", "set", "slide", "Hill Road", "1", "main", "text=Sing out"]);
+    assert!(held.text.contains("Live Edit is off"), "{}", held.text);
+    assert_eq!(copy.status()["live"]["words"], "Morning light", "held off the screens");
+    assert!(copy.ok(&["slide", "Hill Road", "1"]).text.contains("Sing out"), "but in the song");
+    copy.ok(&["go", "Hill Road", "1"]);
+    assert_eq!(copy.status()["live"]["words"], "Sing out", "shown again, it shows the change");
+    copy.ok(&["undo"]);
+    assert!(copy.ok(&["slide", "Hill Road", "1"]).text.contains("Morning light"), "one step for undo");
+
+    copy.quit().assert_clean(&run);
+}
+
+/// The build tab, the Theme Editor's and the Stage editor's lists, and the Props tab's settings,
+/// from the command line, each through the editor's own steps: one step for undo where the
+/// editor's is, and reaching the screens as the editor's changes do.
+#[test]
+fn builds_templates_stage_layouts_and_props_from_the_command_line() {
+    let Some(run) = Run::new("builds_templates_stage_layouts_and_props_from_the_command_line") else { return };
+    let copy = run.start(&[]);
+
+    // Builds: a prop's star flies in on a click of Next; one step for undo. A stage layout's
+    // objects have none, as the inspector has no Animation tab there.
+    copy.ok(&["prop", "new", "Welcome"]);
+    copy.ok(&["object", "add", "prop", "Welcome", "shape", "star", "name=Sun"]);
+    let built = copy.ok(&["object", "build", "prop", "Welcome", "Sun", "in", "fly", "side=left", "start=click"]);
+    say(&format!("object build: {}", built.text));
+    let builds = copy.ok(&["object", "builds", "prop", "Welcome"]);
+    say(&format!("object builds: {}", builds.text));
+    assert_eq!(builds.data["clicks"][0]["name"], "Sun", "{:?}", builds.data);
+    assert_eq!(builds.data["objects"][0]["build_in"]["side"], "left", "{:?}", builds.data);
+    assert_eq!(builds.data["objects"][0]["build_in"]["start"], "click");
+    copy.ok(&["object", "build", "prop", "Welcome", "Sun", "in", "seconds=2"]);
+    assert_eq!(copy.ok(&["object", "builds", "prop", "Welcome"]).data["objects"][0]["build_in"]["seconds"], 2.0);
+    copy.ok(&["undo"]);
+    copy.ok(&["undo"]);
+    let none = copy.ok(&["object", "builds", "prop", "Welcome"]);
+    assert!(none.text.contains("No builds wait for a click"), "{}", none.text);
+    copy.refused(&["object", "build", "stage", "Words Only", "1", "in", "dissolve"], "has no builds");
+    copy.refused(&["object", "set", "stage", "Words Only", "1", "build_in=dissolve"], "has no builds");
+    copy.refused(&["object", "builds", "stage", "Words Only"], "has no builds");
+
+    // A theme's templates, as the Theme Editor's keys change them; a delete is one step for undo.
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    let names = |reply: &Reply| -> Vec<String> {
+        reply.data["templates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| t.as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let added = copy.ok(&["theme", "template", "add", "Evening"]);
+    say(&format!("theme template add: {}", added.text));
+    let new_name = added.data["template"]["name"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(names(&added).last(), Some(&new_name), "added after the last: {:?}", added.data);
+    let copied = copy.ok(&["theme", "template", "duplicate", "Evening", "One language", "as", "Big"]);
+    say(&format!("theme template duplicate: {}", copied.text));
+    assert_eq!(copied.data["template"]["number"], 3, "{:?}", copied.data);
+    let moved = copy.ok(&["theme", "template", "move", "Evening", "Big", "1"]);
+    say(&format!("theme template move: {}", moved.text));
+    assert_eq!(names(&moved)[0], "Big");
+    copy.ok(&["theme", "template", "rename", "Evening", "Big", "to", "Bigger"]);
+    let deleted = copy.ok(&["theme", "template", "delete", "Evening", "Bigger"]);
+    say(&format!("theme template delete: {}", deleted.text));
+    assert!(!names(&deleted).contains(&"Bigger".to_owned()), "{:?}", deleted.data);
+    copy.ok(&["undo"]);
+    let back = copy.ok(&["theme", "templates", "Evening"]);
+    assert_eq!(back.data["templates"][0]["name"], "Bigger", "undo puts it back where it was: {}", back.text);
+    copy.refused(&["theme", "template", "move", "Evening", "Bigger"], "theme template move THEME TEMPLATE");
+    copy.refused(&["theme", "template", "rename", "Evening", "Nowhere", "to", "X"], "No template");
+    // A version's templates: a copy of a usual one added to it, and its last deleted taking the
+    // version with it, undo putting both back.
+    copy.ok(&["version", "add", "Offering", "to", "Evening", "from", "One language"]);
+    let to_version = copy.ok(&["theme", "template", "duplicate", "Evening", "Two languages", "to", "Offering"]);
+    say(&format!("theme template duplicate … to: {}", to_version.text));
+    let versions = copy.ok(&["theme", "templates", "Evening"]);
+    assert_eq!(versions.data["versions"][0]["templates"].as_array().map(Vec::len), Some(2), "{}", versions.text);
+    copy.ok(&["theme", "template", "delete", "Evening", "Two languages", "in", "Offering"]);
+    let last = copy.ok(&["theme", "template", "delete", "Evening", "1", "in", "Offering"]);
+    say(&format!("a version's last: {}", last.text));
+    assert!(last.text.contains("the version is gone"), "{}", last.text);
+    assert!(copy.ok(&["theme", "templates", "Evening"]).data["versions"].as_array().is_some_and(Vec::is_empty));
+    copy.ok(&["undo"]);
+    let again = copy.ok(&["theme", "templates", "Evening"]);
+    assert_eq!(again.data["versions"][0]["name"], "Offering", "{}", again.text);
+    copy.refused(&["theme", "template", "add", "Evening", "in", "Christmas"], "Christmas");
+
+    // Stage layouts, as the Stage editor's keys change its list; a delete is one step for undo.
+    let layouts = |reply: &Reply| -> Vec<String> {
+        reply.data["layouts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| l.as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let made = copy.ok(&["stage", "layout", "new", "Band"]);
+    say(&format!("stage layout new: {}", made.text));
+    assert_eq!(layouts(&made).last().map(String::as_str), Some("Band"), "{:?}", made.data);
+    let copied = copy.ok(&["stage", "layout", "duplicate", "Words Only", "as", "Quiet"]);
+    say(&format!("stage layout duplicate: {}", copied.text));
+    let quiet_at = layouts(&copied).iter().position(|name| name == "Quiet").expect("the copy");
+    assert_eq!(layouts(&copied)[quiet_at - 1], "Words Only", "a copy goes after its original");
+    copy.ok(&["stage", "layout", "rename", "Quiet", "to", "Calm"]);
+    let moved = copy.ok(&["stage", "layout", "move", "Calm", "1"]);
+    assert_eq!(layouts(&moved)[0], "Calm", "{:?}", moved.data);
+    let deleted = copy.ok(&["stage", "layout", "delete", "Calm"]);
+    say(&format!("stage layout delete: {}", deleted.text));
+    assert!(!layouts(&deleted).contains(&"Calm".to_owned()));
+    copy.ok(&["undo"]);
+    let back = copy.ok(&["stage", "layouts"]);
+    assert!(back.text.contains("Calm"), "undo puts it back: {}", back.text);
+    copy.refused(&["stage", "layout", "move", "Calm", "sideways"], "stage layout move LAYOUT");
+    // Choosing a stage screen's layout is as it was.
+    copy.refused(&["stage", "layout", "Nowhere", "Calm"], "screen");
+
+    // What a stage layout's boxes show: a box linked to the clock, in 24-hour time with seconds;
+    // the words now choosing their words; a Timer item only which timer.
+    let added = copy.ok(&["object", "add", "stage", "Band", "text", "Later"]);
+    let id = format!("#{}", added.data["object"]["id"].as_str().unwrap_or_default());
+    let linked = copy.ok(&["object", "set", "stage", "Band", &id, "shows=Clock", "clock_hours=24", "clock_seconds=on"]);
+    say(&format!("object set shows=: {}", linked.text));
+    let info = copy.ok(&["object", "info", "stage", "Band", &id]);
+    let settings = info.data.to_string();
+    assert!(settings.contains("twenty_four_hour"), "{settings}");
+    copy.refused(&["object", "set", "stage", "Band", &id, "timer_format=ms"], "a timer");
+    copy.ok(&["object", "set", "stage", "Band", "now", "songs=main"]);
+    copy.refused(&["object", "set", "stage", "Band", "now", "shows=Clock"], "stage item");
+    copy.refused(&["object", "set", "stage", "Band", "timer", "shows=Clock"], "Shows:");
+    copy.ok(&["undo"]);
+    copy.ok(&["undo"]);
+    let unlinked = copy.ok(&["object", "info", "stage", "Band", &id]);
+    assert!(!unlinked.data.to_string().contains("twenty_four_hour"), "undone: {}", unlinked.text);
+    // A stage Timer item's timer and format, kept with the layout.
+    copy.ok(&["timer", "new", "Sermon", "countdown", "5"]);
+    copy.ok(&["object", "set", "stage", "Band", "timer", "shows=Sermon", "timer_format=ms"]);
+    let timer = copy.ok(&["object", "info", "stage", "Band", "timer"]).data.to_string();
+    assert!(timer.contains("minutes_seconds"), "{timer}");
+
+    // Props, as the Props tab's Rename, Duplicate and settings and the list's moves change them.
+    copy.ok(&["prop", "new", "Logo"]);
+    let copied = copy.ok(&["prop", "duplicate", "Welcome"]);
+    say(&format!("prop duplicate: {}", copied.text));
+    let names = |reply: &Reply| -> Vec<String> {
+        reply.data["props"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| p.as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(names(&copied)[1], copied.data["prop"]["name"].as_str().unwrap_or_default(), "{:?}", copied.data);
+    let moved = copy.ok(&["prop", "move", "Logo", "1"]);
+    assert_eq!(names(&moved)[0], "Logo", "{:?}", moved.data);
+    copy.ok(&["prop", "rename", "Logo", "to", "Crest"]);
+    let set = copy.ok(&["prop", "set", "Crest", "clears=12"]);
+    say(&format!("prop set: {}", set.text));
+    let props = copy.ok(&["props"]);
+    let crest = props.data.as_array().and_then(|all| all.iter().find(|p| p["name"] == "Crest")).cloned();
+    assert_eq!(crest.map(|p| p["clears_after"].clone()), Some(serde_json::json!(12)), "{:?}", props.data);
+    copy.refused(&["prop", "set", "Crest", "clears=soon"], "clears is a number");
+    copy.refused(&["prop", "set", "Crest", "picture=Nothing.png"], "Nothing.png");
+    let picture = run.file("Crest.png");
+    std::fs::create_dir_all(picture.parent().expect("a folder")).expect("the files folder");
+    write_png(&picture, [200, 40, 40]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    let pictured = copy.ok(&["prop", "set", "Crest", "picture=Crest.png"]);
+    say(&format!("prop set picture=: {}", pictured.text));
+    assert!(copy.ok(&["object", "list", "prop", "Crest"]).text.contains("media"), "the prop shows the picture");
+    copy.ok(&["undo"]);
+    assert!(!copy.ok(&["object", "list", "prop", "Crest"]).text.contains("media"), "one step for undo");
+
+    // A message's look, as the Messages tab's Look sets it.
+    copy.ok(&["message", "new", "Parking", "Car park full"]);
+    copy.ok(&["message", "set", "Parking", "look=lower_third"]);
+    let messages = copy.ok(&["messages"]);
+    let parking = messages.data.as_array().and_then(|all| all.iter().find(|m| m["name"] == "Parking")).cloned();
+    assert_eq!(parking.map(|m| m["look"].clone()), Some(serde_json::json!("lower_third")), "{:?}", messages.data);
+    copy.refused(&["message", "set", "Parking", "look=sideways"], "look is band, box or lower_third");
+
+    // On air: with a slide on screen a template change waits for the next slide, as the Theme
+    // Editor's do; a prop and a message on screen show a change when they are next shown.
+    copy.ok(&["song", "new", "Hill Road", "--words", "[Verse 1]\nMorning light\n\n[Verse 2]\nEvening star"]);
+    copy.ok(&["theme", "main", "Evening"]);
+    copy.ok(&["go", "Hill Road"]);
+    let words_before = copy.status()["live"]["words"].clone();
+    let held = copy.ok(&["theme", "template", "add", "Evening"]);
+    say(&format!("on air, theme template add: {}", held.text));
+    assert!(held.text.contains("A slide is on screen"), "{}", held.text);
+    assert_eq!(copy.status()["live"]["words"], words_before, "the slide on screen stays as it was");
+    copy.ok(&["prop", "show", "Crest"]);
+    let pictured = copy.ok(&["prop", "set", "Crest", "picture=Crest.png"]);
+    say(&format!("on air, prop set picture=: {}", pictured.text));
+    assert!(pictured.text.contains("It is on screen"), "{}", pictured.text);
+    copy.ok(&["message", "show", "Parking"]);
+    let looked = copy.ok(&["message", "set", "Parking", "look=box"]);
+    say(&format!("on air, message set look=: {}", looked.text));
+    assert!(looked.text.contains("It is on screen"), "{}", looked.text);
+
+    copy.quit().assert_clean(&run);
+}
+
 /// The video inputs from the command line: listed as Add a video input lists them, and the
 /// bin's input tiles made, given another input (on the screens too), renamed and muted, each by
 /// the window's own request.

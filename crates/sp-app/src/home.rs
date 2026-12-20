@@ -5534,28 +5534,7 @@ fn edit_view(
             // A theme's layout: the theme is remade from it, and the app takes the theme.
             Some(edit) => {
                 if let Some(template) = edit.open_template_mut() {
-                    // What a box added in the editor holds is settled once, here, and never
-                    // from its name: Main or Reference when the template has room, or else
-                    // fixed text. Undo and Redo put back what was, settled as it was then.
-                    let stepped = draft.stepped;
-                    if !stepped {
-                        crate::editor::settle_boxes(template, &before, &mut draft.slide);
-                    }
-                    // A layout's shapes, pictures, videos and fixed text are drawn behind the
-                    // words on its slides or in front of them, so the editor keeps each behind
-                    // all its boxes for words or in front of them all; a new one starts behind
-                    // them, but for fixed text, which starts in front (behind them it could not
-                    // be picked on the slide). Undo and Redo put back what was.
-                    let known: Vec<sp_model::Uuid> = template.objects.iter().map(|object| object.id).collect();
-                    let fixed_text: Vec<sp_model::Uuid> = draft
-                        .slide
-                        .objects
-                        .iter()
-                        .filter(|object| sp_model::ThemeTemplate::is_fixed_text(object))
-                        .map(|object| object.id)
-                        .collect();
-                    draft.keep_layers(|id| !stepped && !known.contains(&id) && !fixed_text.contains(&id));
-                    *template = template.with_slide(&draft.slide);
+                    *template = crate::editor::template_from_draft(template, &before, draft);
                     edit.changed = true;
                 }
             }
@@ -9290,16 +9269,8 @@ fn confirm_delete_theme(ui: &mut egui::Ui, state: &mut HomeState) {
 /// template that suits them best instead.
 fn delete_template(state: &mut HomeState, template: usize) {
     let Some(edit) = state.theme_edit.as_mut() else { return };
-    let Some(doomed) = edit.templates().get(template).cloned() else { return };
-    // The version, as it was, when this is its last template.
-    let version = edit.version.and_then(|id| {
-        let at = edit.theme.versions.iter().position(|have| have.id == id)?;
-        let version = &edit.theme.versions[at];
-        (version.templates.len() == 1).then(|| (at, version.clone()))
-    });
-    let (theme, set) = (edit.theme.id, edit.version);
-    if edit.theme.remove_template_in(edit.version, template) {
-        state.removed.push(crate::removed::Removed::Template { theme, set, at: template, template: doomed, version });
+    if let Some(removed) = take_template_out(&mut edit.theme, edit.version, template) {
+        state.removed.push(removed);
         let Some(edit) = state.theme_edit.as_mut() else { return };
         edit.changed = true;
         // The template being edited stays open. If it was the one deleted, the one before it
@@ -9316,6 +9287,31 @@ fn delete_template(state: &mut HomeState, template: usize) {
         }
         state.note_deleted_in_editor();
     }
+}
+
+/// Takes one of a theme's templates (the usual ones, `set` `None`, or a version's) out at once,
+/// as the Theme Editor's Delete does, and gives what the one history keeps to put it back: with
+/// the version, as it was, when it was the version's last. `None` when it can't go: a theme's
+/// only usual template, or one it hasn't.
+pub(crate) fn take_template_out(
+    theme: &mut sp_model::Theme,
+    set: Option<sp_model::Uuid>,
+    at: usize,
+) -> Option<crate::removed::Removed> {
+    let doomed = theme.set(set).get(at).cloned()?;
+    let version = set.and_then(|id| {
+        let place = theme.versions.iter().position(|have| have.id == id)?;
+        let version = &theme.versions[place];
+        (version.templates.len() == 1).then(|| (place, version.clone()))
+    });
+    let id = theme.id;
+    theme.remove_template_in(set, at).then_some(crate::removed::Removed::Template {
+        theme: id,
+        set,
+        at,
+        template: doomed,
+        version,
+    })
 }
 
 /// Asks whether to delete something Undo can't bring back, as a macOS alert does: its note,
@@ -9719,11 +9715,30 @@ fn template_actions(ui: &mut egui::Ui, state: &mut HomeState, delete: bool) {
 fn add_template_shown(state: &mut HomeState, copy: bool) {
     let Some(edit) = state.theme_edit.as_mut() else { return };
     let (set, after) = (edit.version, edit.template);
-    let original =
-        edit.templates().get(after).map(|t| crate::theme_store::shown_name(t).into_owned()).unwrap_or_default();
-    let names: Vec<String> = edit.templates().iter().map(|t| crate::theme_store::shown_name(t).into_owned()).collect();
-    let Some(at) = edit.theme.add_template_in(set, after) else { return };
-    let Some(added) = edit.theme.set_mut(set).and_then(|templates| templates.get_mut(at)) else { return };
+    let Some(at) = add_template_to(&mut edit.theme, set, after, copy) else { return };
+    let name = edit.templates().get(at).map(|added| added.name.clone()).unwrap_or_default();
+    edit.changed = true;
+    state.editing = edit.show(set, at);
+    state.renaming_template = Some((at, name));
+    state.rename_started = true;
+}
+
+/// Adds a template to one of a theme's sets (the usual ones, `set` `None`, or a version's) after
+/// the one at `after`, as the Theme Editor's Add and Duplicate make it: with `copy` a copy of
+/// that one, called "… copy"; otherwise "Template N" with that one's main box only, for songs in
+/// a version and by hand among the usual templates (so it takes no song's slides until it is
+/// told to). Returns its place in the set; `None` for a version the theme hasn't.
+pub(crate) fn add_template_to(
+    theme: &mut sp_model::Theme,
+    set: Option<sp_model::Uuid>,
+    after: usize,
+    copy: bool,
+) -> Option<usize> {
+    let shown = theme.set(set);
+    let original = shown.get(after).map(|t| crate::theme_store::shown_name(t).into_owned()).unwrap_or_default();
+    let names: Vec<String> = shown.iter().map(|t| crate::theme_store::shown_name(t).into_owned()).collect();
+    let at = theme.add_template_in(set, after)?;
+    let added = theme.set_mut(set)?.get_mut(at)?;
     if copy {
         added.name =
             unused_name(&tf("themes.template.copy_name", "{original} copy", &[("original", &original)]), &names);
@@ -9735,11 +9750,7 @@ fn add_template_shown(state: &mut HomeState, copy: bool) {
         added.objects.clear();
         added.songs = set.is_some();
     }
-    let name = added.name.clone();
-    edit.changed = true;
-    state.editing = edit.show(set, at);
-    state.renaming_template = Some((at, name));
-    state.rename_started = true;
+    Some(at)
 }
 
 /// Moves the open template one place up or down among those shown.

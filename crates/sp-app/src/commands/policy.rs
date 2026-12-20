@@ -218,9 +218,13 @@ fn page(role: Role, via: Via, spec: &Spec, parsed: &Parsed) -> Result<(), Refusa
             let direction = matches!(spec.id, "song.transition" | "slide.transition")
                 && crate::service_cli::direction_typed(parsed.rest())
                     .map_or(true, |(_, direction)| direction.is_some());
+            // A message's look, the Messages tab's Look: its words, name and how long it stays
+            // are a room phone's, its look is a setting.
+            let look = spec.id == "message.set" && words.iter().skip(2).any(|w| w.to_lowercase().starts_with("look="));
             match layer {
                 Some(at) if row_open(role, spec) => Some(Why::Room(words[..=at].join(" "))),
                 _ if !row_open(role, spec) || direction => Some(Why::Room(name_for(role, spec, words))),
+                _ if look => Some(Why::Room(format!("{} look=", words[..2].join(" ")))),
                 _ => None,
             }
         }
@@ -271,7 +275,7 @@ fn at_computer(spec: &Spec, words: &[String]) -> Why {
         "library.tidy" | "library.tidy-apply" => at(At::TidyLibrary),
         "song.text-file" => Why::OneWordSong,
         "song.new-file" | "prop.new-picture" => Why::OneWordName(spec.words.join(" ")),
-        "slide.web" => at(At::WebPage),
+        "slide.web" | "object.add-web" | "object.set-url" => at(At::WebPage),
         "screen.add-ndi" | "screen.set-ndi" => at(At::Ndi),
         "notices.answer-mirror" => Why::Mirror,
         "notices.answer-keychain" => Why::Keychain,

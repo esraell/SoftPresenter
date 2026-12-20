@@ -4297,6 +4297,22 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   and item open, the continuous playlist, Identify and the main theme; `timers`, `messages`, `props` and `macros` list each
   with its state, and `slide SONG N` and `slides` show what a slide sets for itself (off, label,
   hot key, transition, template, actions, notes).
+- The objects of a song's slide, a prop, a theme's template or a stage layout, from the command
+  line and the remote page: `object list TARGET` lists them from the bottom up with each one's
+  number, id, name, kind and box, and `object info TARGET OBJECT` gives one with every setting
+  it keeps. An object is named by its number, name, role or `#ID`; a name several objects share
+  is refused as ambiguous, with each that fits and its id. `object add` makes any kind the
+  editor's Add menu has (text, a shape, a picture or video from the media bin, a web page at the
+  computer, NDI, AirPlay, linked text), `object set` changes what the inspector's tabs change
+  (box, fill, outline, shadow, words and their look, shape, media, NDI and builds), and `object
+  delete|duplicate|order|rename|hide|lock` do what the editor's do. `object builds` reads a slide's
+  or a prop's builds and their click order as the Animation tab shows them, and `object build`
+  sets how an object comes on or goes off as its two rows do. `object set … shows=` links a text
+  box as its Shows row does (the clock, a timer, the notes, the next slide…), with the rows
+  under it (a timer's format, 12- or 24-hour time, the notes' lines, which words), a stage
+  layout's items included. `stage layout new|duplicate|delete|rename|move` do what the Stage
+  editor's list does. A change to objects is one step for undo, as a deleted layout is, and
+  each reaches the screens as the editor's changes do.
 - Reading a playlist from the command line, for a script or a control page: `slides item N [in
   PLAYLIST]` lists an item's slides, a saved Bible passage's too (made as opening it would make
   them, leaving the Bible page as it is), `slide item N SLIDE` shows one of them, and `--full`
@@ -4306,8 +4322,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   playlist item it came from. A song can be named by its id wherever a song is named.
 - Making things from the command line: timers (`timer new NAME countdown 5:00 | to 10:30 | up
   [to M:SS]`, `timer set`, `timer rename OLD to NEW`, `timer delete`), messages (`message new`, `message set NAME text=…
-  leaves=…`, `message delete`, and `message show --text WORDS` for words shown once), props
-  (`prop new NAME [PICTURE]`, `prop delete`), macros (`macro new`, `macro add NAME STEP then
+  leaves=… look=…`, `message delete`, and `message show --text WORDS` for words shown once), props
+  (`prop new NAME [PICTURE]`, `prop delete`, `prop rename|duplicate|move`, `prop set NAME
+  name=… clears=… picture=ITEM`), macros (`macro new`, `macro add NAME STEP then
   STEP…` in the slide-action words, `macro step NAME N STEP` to change a step where it is,
   `macro move NAME N to M`, `macro remove`, `macro delete`), audio (`audio add FILE…
   [to PLAYLIST]`, `audio playlist new|delete|use|rename`, `audio track move|rename|remove`, `audio next|previous`, `audio shuffle|through|loop
@@ -4324,7 +4341,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   rows [BIBLE…]`, `bible options key=value…`, `bible history`, `bibles` (installed and to
   download), `bible install NAME|FILE [--name --short --language]` (a Bible file in any of the formats above), `bible remove NAME --yes`; `theme templates THEME`, `theme
   main THEME`, `theme duplicate|rename|delete`, `theme box THEME TEMPLATE BOX key=value…` (the
-  slide style keys and x= y= w= h=), `theme template THEME TEMPLATE for=songs|bible|both|none`;
+  slide style keys and x= y= w= h=), `theme template THEME TEMPLATE for=songs|bible|both|none`,
+  `theme template add|duplicate|delete|rename|move THEME …` (the Theme Editor's keys over the
+  templates, a version's with `in VERSION`, and a version's Add a Copy Of with `duplicate …
+  to VERSION`; a delete is undone as the editor's);
   `song arrangements SONG`, `song arrangement SONG use NAME|none`, `set NAME GROUP…`, `delete
   NAME`.
 - Screens and settings from the command line: `screen add audience|stage NAME [on display
