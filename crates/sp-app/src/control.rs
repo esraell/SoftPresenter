@@ -1585,6 +1585,10 @@ pub fn only_reads(args: &[String]) -> bool {
         "catalog" => {
             alone || matches!(word(1).as_str(), "status" | "languages" | "search" | "list" | "newer" | "sizes")
         }
+        // Where the overlay pages are, and the person's own pages listed.
+        "remote" if word(1) == "overlays" => {
+            args.len() == 2 || (args.len() == 3 && matches!(word(2).as_str(), "status" | "custom"))
+        }
         "remote" | "mirror" | "update" => alone || (args.len() == 2 && word(1) == "status"),
         "room" => alone || (args.len() == 2 && word(1) == "list"),
         "notices" => alone,
@@ -2557,6 +2561,20 @@ Remote Control (a web page on the church's network that runs the show)
   remote pair --main           at a SoftPresenter Room box: a one-time code and the key check
                                for a main computer to type in sp room attach
   remote pair off              close the pairing open
+  remote overlays [status]     where the overlay pages for a streaming program are, on this
+                               computer and over Remote Control, and how many read now
+  remote overlays on | remote overlays off
+                               their own listener: plain HTTP on 127.0.0.1 only, for a program
+                               on this computer, with no password (kept; off unless switched on)
+  remote overlays port N       the listener's port (1024 up; 4317 unless changed)
+  remote overlays pair         a one-time code, for two minutes, for a browser source on
+                               another computer to type in its page; it only reads
+  remote overlays pair off     close the overlay's pairing
+  remote overlays logo FILE    the corner mark's picture: a PNG, JPEG or WebP of 2 MB at most
+  remote overlays logo off     take the corner mark's picture away
+  remote overlays custom       where your own overlay pages go, and those there, with addresses
+  remote overlays custom example
+                               write an example page there to start from (never over a file)
 
 Rooms (SoftPresenter Room boxes this computer drives, slides only for now)
   room [list]                  each room attached: connected or not, what it last applied
@@ -6965,6 +6983,8 @@ mod tests {
             "settings",
             "menu",
             "voxlive screens",
+            "remote overlays",
+            "remote overlays custom",
             "help song",
             "bible text John 3:16",
             "bible search valley",
@@ -6985,6 +7005,8 @@ mod tests {
             "settings set columns=4",
             "menu Quit",
             "voxlive connect",
+            "remote overlays on",
+            "remote overlays custom example",
             "go River 2",
             "next",
             "bible John 3:16",

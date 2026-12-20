@@ -1552,6 +1552,52 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line("remote pair off", &["remote.pair-off"], &["close the pairing open"]),
+            line(
+                "remote overlays [status]",
+                &["remote.overlays"],
+                &[
+                    "where the overlay pages for a streaming program are, on this",
+                    "computer and over Remote Control, and how many read now",
+                ],
+            ),
+            line(
+                "remote overlays on | remote overlays off",
+                &["remote.overlays-switch"],
+                &[
+                    "their own listener: plain HTTP on 127.0.0.1 only, for a program",
+                    "on this computer, with no password (kept; off unless switched on)",
+                ],
+            ),
+            line(
+                "remote overlays port N",
+                &["remote.overlays-port"],
+                &["the listener's port (1024 up; 4317 unless changed)"],
+            ),
+            line(
+                "remote overlays pair",
+                &["remote.overlays-pair"],
+                &[
+                    "a one-time code, for two minutes, for a browser source on",
+                    "another computer to type in its page; it only reads",
+                ],
+            ),
+            line("remote overlays pair off", &["remote.overlays-pair-off"], &["close the overlay's pairing"]),
+            line(
+                "remote overlays logo FILE",
+                &["remote.overlays-logo"],
+                &["the corner mark's picture: a PNG, JPEG or WebP of 2 MB at most"],
+            ),
+            line("remote overlays logo off", &["remote.overlays-logo-off"], &["take the corner mark's picture away"]),
+            line(
+                "remote overlays custom",
+                &["remote.overlays-custom"],
+                &["where your own overlay pages go, and those there, with addresses"],
+            ),
+            line(
+                "remote overlays custom example",
+                &["remote.overlays-example"],
+                &["write an example page there to start from (never over a file)"],
+            ),
         ],
     },
     Section {
@@ -1798,10 +1844,10 @@ mod tests {
         // 213 command lines at dev.39, 46 the studio work added, 11 for the switcher's actions and
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
-        // upkeep (updates, retries, a new certificate), 1 for a song's loop and 6 for making things
-        // in one step, less the one that gives the general names (`presentation …`), which names
+        // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
+        // in one step and 9 for the overlay pages, less the one that gives the general names (`presentation …`), which names
         // words, not a shape of its own.
-        assert_eq!(commands, 308, "the help's command lines");
+        assert_eq!(commands, 317, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

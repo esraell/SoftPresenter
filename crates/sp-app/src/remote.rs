@@ -1775,8 +1775,8 @@ impl crate::App {
             _ => {
                 return Err("remote [status] | on | off | port N | listen this-computer|network | password | forget \
                             ID|all | disconnect N | certificate new | pair [--editing | --read] | pair off | \
-                            overlays [on|off|port N|pair|logo FILE] | room open|status|release | name [status] | \
-                            name csr NAME | name install FILE | name release"
+                            overlays [status|on|off|port N|pair [off]|logo FILE|off|custom [example]] | \
+                            room open|status|release | name [status] | name csr NAME | name install FILE | name release"
                     .to_owned());
             }
         };

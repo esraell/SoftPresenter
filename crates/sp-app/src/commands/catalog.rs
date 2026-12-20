@@ -2906,6 +2906,50 @@ pub const CATALOG: &[Spec] = &[
     row("remote.pair-off", Remote, &["remote", "pair", "off"], Configure, Computer)
         .says("Close the pairing open.")
         .ex(&["remote pair off"]),
+    // The overlay pages for a streaming program's browser source: their own listener on this
+    // computer (plain HTTP on 127.0.0.1, no password), set at the computer, and a pairing to read
+    // for one on another computer, as `remote.pair-read` is.
+    row("remote.overlays", Remote, &["remote", "overlays"], Read, Admin)
+        .since(UNRELEASED)
+        .says("Where the overlay pages are, on this computer and over Remote Control, and how many read now.")
+        .ex(&["remote overlays", "remote overlays status"]),
+    row("remote.overlays-switch", Remote, &["remote", "overlays"], Configure, Computer)
+        .params(&[ON_OFF])
+        .finishes(Connection)
+        .since(UNRELEASED)
+        .says("Switch the overlay pages' own listener on this computer on or off; kept across restarts.")
+        .ex(&["remote overlays on", "remote overlays off"]),
+    row("remote.overlays-port", Remote, &["remote", "overlays", "port"], Configure, Computer)
+        .params(&[PORT])
+        .since(UNRELEASED)
+        .says("The port the overlay pages' listener uses on this computer.")
+        .ex(&["remote overlays port 4317"]),
+    row("remote.overlays-pair", Remote, &["remote", "overlays", "pair"], Configure, Computer)
+        .since(UNRELEASED)
+        .says("A one-time code, for two minutes, for a browser source on another computer; it only reads.")
+        .ex(&["remote overlays pair"]),
+    row("remote.overlays-pair-off", Remote, &["remote", "overlays", "pair", "off"], Configure, Computer)
+        .since(UNRELEASED)
+        .says("Close the pairing opened for an overlay.")
+        .ex(&["remote overlays pair off"]),
+    row("remote.overlays-logo", Remote, &["remote", "overlays", "logo"], Configure, Computer)
+        .params(&[Param::File { key: "picture", exists: true }])
+        .since(UNRELEASED)
+        .says("The picture the corner mark shows: a PNG, JPEG or WebP of 2 MB at most, copied in.")
+        .ex(&["remote overlays logo /Users/Shared/logo.png"]),
+    row("remote.overlays-logo-off", Remote, &["remote", "overlays", "logo", "off"], Configure, Computer)
+        .undo(Irreversible)
+        .since(UNRELEASED)
+        .says("Take the corner mark's picture away.")
+        .ex(&["remote overlays logo off"]),
+    row("remote.overlays-custom", Remote, &["remote", "overlays", "custom"], Read, Admin)
+        .since(UNRELEASED)
+        .says("Where your own overlay pages go, and those there, each with its address.")
+        .ex(&["remote overlays custom"]),
+    row("remote.overlays-example", Remote, &["remote", "overlays", "custom", "example"], Configure, Computer)
+        .since(UNRELEASED)
+        .says("Write a small example page among your own overlay pages to start from, never over a file.")
+        .ex(&["remote overlays custom example"]),
     // SoftPresenter Room boxes this computer drives: attached and let go at the computer
     // (`CLOSED`).
     row("room", Remote, &["room"], Read, Admin)
@@ -3081,6 +3125,8 @@ pub const KNOWN_DRIFT: &[(&str, &str, &str)] = &[
     ("playlist", "redraws_after", READ_REDRAWN),
     ("playlist.list", "redraws_after", READ_REDRAWN),
     ("remote", "redraws_after", READ_REDRAWN),
+    ("remote.overlays", "redraws_after", READ_REDRAWN),
+    ("remote.overlays-custom", "redraws_after", READ_REDRAWN),
     ("reports", "redraws_after", READ_REDRAWN),
     ("reports.show", "redraws_after", READ_REDRAWN),
     ("room", "redraws_after", READ_REDRAWN),

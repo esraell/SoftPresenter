@@ -73,6 +73,7 @@ use crate::menubar::Action as Menu;
 use crate::mirror::Request as MirrorRequest;
 use crate::ndi_download::row::Act as NdiAct;
 use crate::remote::Request as RemoteRequest;
+use crate::remote::overlays::Ask as OverlaysAsk;
 use crate::setup::SetupRequest;
 use crate::songbooks::Ask as CatalogAsk;
 use crate::stage_editor::ListRequest;
@@ -527,6 +528,10 @@ routes! {
         RemoteRequest::ForgetAll => Remote, Command("remote.forget");
         RemoteRequest::Disconnect(_) => Remote, Command("remote.disconnect");
         RemoteRequest::NewCertificate => Remote, Command("remote.certificate-new");
+        // The Overlays card: the listener on this computer, and a browser source's pairing.
+        RemoteRequest::Overlays(OverlaysAsk::Local(_)) => Remote, Command("remote.overlays-switch");
+        RemoteRequest::Overlays(OverlaysAsk::Pair(true)) => Remote, Command("remote.overlays-pair");
+        RemoteRequest::Overlays(OverlaysAsk::Pair(false)) => Remote, Command("remote.overlays-pair-off");
     }
 }
 
@@ -997,6 +1002,9 @@ mod tests {
             R::ForgetAll,
             R::Disconnect(1),
             R::NewCertificate,
+            R::Overlays(OverlaysAsk::Local(true)),
+            R::Overlays(OverlaysAsk::Pair(true)),
+            R::Overlays(OverlaysAsk::Pair(false)),
         ]
     }
 
