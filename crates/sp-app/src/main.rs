@@ -972,6 +972,16 @@ impl ShowHistory {
         }
     }
 
+    /// The song the last step changed, when whoever makes changes now made that step too: a
+    /// change folded into the step before it (a drag, a name typed) is folded only into its own
+    /// maker's, so undoing one assistant session's changes never takes a person's with them.
+    fn peek_own(&self) -> Option<usize> {
+        match self.undo.last() {
+            Some((ShowStep::Song(index, _), _, by)) if *by == self.by => Some(*index),
+            _ => None,
+        }
+    }
+
     /// Whether the next undo (or redo) puts back something deleted (or deletes it again).
     fn removed_next(&self, redo: bool) -> bool {
         self.peek_removed(redo).is_some()
@@ -9477,7 +9487,7 @@ impl App {
         // Dragging the duration or turning the direction of the song's own transition is one
         // step to undo, not one for each frame of the drag.
         let same_kind = matches!((song.transition, transition), (Some(was), Some(now)) if was.kind == now.kind);
-        if !(same_kind && self.history.peek(false) == Some(index)) {
+        if !(same_kind && self.history.peek_own() == Some(index)) {
             self.history.remember(index, song.clone());
         }
         let changed = sp_model::Presentation { transition, ..(*song).clone() };
@@ -9525,7 +9535,7 @@ impl App {
                 && a.arrangements.len() == b.arrangements.len()
                 && a.arrangements.iter().zip(&b.arrangements).all(|(x, y)| x.id == y.id && x.groups == y.groups)
         };
-        let renaming = only_named(&changed, &song) && self.history.peek(false) == Some(index);
+        let renaming = only_named(&changed, &song) && self.history.peek_own() == Some(index);
         if !renaming {
             self.history.remember(index, song);
         }

@@ -207,7 +207,7 @@ impl crate::App {
         }
         // Right before it is carried out (or said to be allowed): under Full control the grant,
         // the never-list, Hold and the session's rate (`grant::Grants::admit`, a check taking
-        // nothing from the rate); below it, Hold, for a change to the screens.
+        // nothing from the rate); below it, Hold, for a command that changes what is up (`Kind::Live`).
         let mut retry_after_ms = None;
         let decided = decided.and_then(|kind| {
             let live = kind == policy::Kind::Live;

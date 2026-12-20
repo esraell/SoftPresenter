@@ -441,11 +441,12 @@ mod tests {
         assert!(opened > 50, "Full control opens only {opened} examples beyond the tools' own");
     }
 
-    /// Hold and the rate are asked of every change to the screens by its kind: each row the
-    /// catalog says changes them is, under Full control, `Kind::Live` or refused, never a kind
-    /// that would slip past them.
+    /// Hold and the rate are asked of every command that changes what is up by its kind: each
+    /// row the catalog marks `Live` is, under Full control, `Kind::Live` or refused, never a kind
+    /// that would slip past them. (An `Edit` row that changes what is showing, such as a slide's
+    /// words, is not held: the screens follow the edit as they do the computer's.)
     #[test]
-    fn every_change_to_the_screens_is_live_under_full_control() {
+    fn every_live_row_is_live_under_full_control() {
         use crate::commands::catalog::{Access, CATALOG};
         let mut live = 0;
         for row in CATALOG.iter().filter(|row| row.access == Access::Live) {

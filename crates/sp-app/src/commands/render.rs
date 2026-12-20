@@ -1872,7 +1872,10 @@ pub const SECTIONS: &[Section] = &[
             line(
                 "agents hold on|off",
                 &["agents.hold"],
-                &["refuse every change to the screens from AI assistants, or not;", "editing and reading go on"],
+                &[
+                    "refuse assistants' commands that change what is up (go, next,",
+                    "clear, show), or not; editing and reading go on",
+                ],
             ),
             line(
                 "agents stop",

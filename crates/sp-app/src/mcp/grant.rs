@@ -14,8 +14,8 @@
 //!   isn't built: `remote pair --agent` says so). Every session expires, each can be revoked,
 //!   Stop assistants revokes them all, and none outlives the app (nothing here is saved).
 //! - [`never_for_agents`]: the commands no agent may send, at any level of access.
-//! - [`LiveRate`]: at most 5 changes to the screens in any second, per agent.
-//! - [`Hold`]: the operator's switch that refuses every change to the screens from every agent.
+//! - [`LiveRate`]: at most 5 commands that change what is up (`Live` rows) in any second, per agent.
+//! - [`Hold`]: the operator's switch that refuses those commands from every agent.
 //! - [`AuditRecord`]: one line of `agent-actions.jsonl` for each request an agent sends, with its
 //!   secrets left out.
 //!
@@ -36,8 +36,10 @@
 //! - `mcp_control` takes who sent a request from [`Grants::session`] alone; while Full control is
 //!   the choice it asks [`Grants::admit`] right before carrying a request out, with `live` from
 //!   the policy's decision (`Kind::Live`, which is every row the catalog marks `Live`), and writes
-//!   an [`AuditRecord`] for every request, refused or not. Hold refuses a change to the screens
-//!   at every level; the rate is asked under Full control, where no yes paces it.
+//!   an [`AuditRecord`] for every request, refused or not. Hold refuses those `Live` commands
+//!   at every level; the rate is asked under Full control, where no yes paces it. Neither covers
+//!   an edit to what is showing (an `Edit` row, such as a slide's words), which reaches the
+//!   screens as it does from the computer.
 //! - [`never_for_agents`] is asked for every assistant tier, whatever else lets a request
 //!   through; quitting ends everything, as nothing here is saved.
 //! - Not decided by words, so for the handlers: no `ctl_*` handler calls the NDI or FFmpeg
@@ -635,8 +637,9 @@ fn no_grant() -> Refusal {
 // ---------------------------------------------------------------------------------------------
 // The rate of changes to the screens, and Hold
 
-/// At most [`LIVE_PER_SECOND`] changes to the screens in any one second, by one agent: the
-/// times of the last few let through. A stuck loop can't strobe the room.
+/// At most [`LIVE_PER_SECOND`] commands that change what is up (`Live` rows) in any one second,
+/// by one agent: the times of the last few let through. A stuck loop can't step or flash the
+/// screens faster than that.
 #[derive(Debug, Default)]
 pub struct LiveRate {
     recent: std::collections::VecDeque<Instant>,
@@ -673,9 +676,10 @@ impl LiveRate {
     }
 }
 
-/// Hold: while on, every change to the screens from every agent is refused, at every level;
-/// editing and reading go on, so an agent can prepare during a service without touching the
-/// screens. Turned on and off at the computer, by `sp agents hold on|off` (a key for it in the top
+/// Hold: while on, every command from every agent that puts something on the screens, moves on
+/// or takes something off (the catalog's `Live` rows, `Kind::Live`) is refused, at every level.
+/// Editing and reading go on, so an agent can prepare during a service; an edit to what is
+/// showing (a slide's words) still reaches the screens, as it does from the computer. Turned on and off at the computer, by `sp agents hold on|off` (a key for it in the top
 /// bar, and on a Stream Deck, are the design session's to draw); kept in memory, so off after a
 /// quit.
 #[derive(Debug, Default)]
@@ -702,7 +706,7 @@ impl Hold {
         self.since.map(|_| {
             Refusal::new(
                 Code::Held,
-                "Agents are on hold: the screens change only from the computer until the operator releases Hold. Editing and reading go on.",
+                "AI assistants are on hold: they can't put anything on the screens, move on or take anything off until the operator releases Hold. Editing and reading go on.",
             )
         })
     }

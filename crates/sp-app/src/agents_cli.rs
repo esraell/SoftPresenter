@@ -56,7 +56,7 @@ impl crate::App {
         let mut lines = vec![
             format!("AI assistants: {}.", level_words(level)),
             if held {
-                "Hold is on: changes to the screens from AI assistants are refused (sp agents hold off).".to_owned()
+                "Hold is on: AI assistants can't put anything on the screens, move on or take anything off (sp agents hold off).".to_owned()
             } else {
                 "Hold is off.".to_owned()
             },
@@ -98,10 +98,12 @@ impl crate::App {
         running.home_window.request_redraw();
         let text = match (on, changed) {
             (true, true) => {
-                "AI assistants are on hold: their changes to the screens are refused until sp agents hold off. Editing and reading go on."
+                "AI assistants are on hold: they can't put anything on the screens, move on or take anything off until sp agents hold off. Editing and reading go on."
             }
             (true, false) => "AI assistants are on hold already.",
-            (false, true) => "Hold is off: AI assistants may change the screens again, as their level allows.",
+            (false, true) => {
+                "Hold is off: AI assistants may change what is on the screens again, as their level allows."
+            }
             (false, false) => "AI assistants weren't on hold.",
         };
         Ok(Reply::with(text, json!({"hold": on, "changed": changed})))
@@ -146,14 +148,22 @@ impl crate::App {
         let presentations: Vec<_> = self.show.presentations().iter().map(|song| song.id).collect();
         let plan = self.history.plan_undo_by(&session, |index| presentations.get(index).copied());
         let mut undone = Vec::new();
-        let mut stopped = plan.stopped.clone();
+        // Where it stopped, and why when the step itself couldn't be taken back (else: someone
+        // else changed the same kind of thing after it).
+        let (mut stopped, mut why) = (plan.stopped.clone(), None);
+        let mut taken = false;
         for when in plan.take {
             let Some(back) = self.history.lift(when) else { break };
             let label = self.history.undo.last().map(|(step, _, _)| label_of(step)).unwrap_or_default();
             match self.step_show(false) {
-                Some(Ok(())) => undone.push(label),
-                Some(Err(why)) => {
-                    stopped = Some(why);
+                Some(Ok(())) => {
+                    taken = true;
+                    undone.push(label);
+                }
+                // Taken all the same, as Undo takes a step it can't carry out.
+                Some(Err(said)) => {
+                    taken = true;
+                    (stopped, why) = (Some(label), Some(said));
                     break;
                 }
                 None => {
@@ -163,23 +173,30 @@ impl crate::App {
                 }
             }
         }
+        // The history's order was changed under the steps taken; Redo would follow it no more.
+        if taken {
+            self.history.clear_redo();
+            if let Some(running) = self.running.as_ref() {
+                running.home_window.request_redraw();
+            }
+        }
+        let reason = |at: &str| match &why {
+            Some(said) => format!("{at}: {said}"),
+            None => format!("{at}: someone else changed the same kind of thing since, so it and older changes stay."),
+        };
+        let data = json!({"session": session, "undone": undone, "stopped": stopped, "why": why});
         if undone.is_empty() {
             let text = match &stopped {
-                Some(at) => format!("Nothing undone: {at} was changed by someone else since, so it is left as it is."),
+                Some(at) => format!("Nothing undone. Stopped at {}", reason(at)),
                 None => "Nothing undone: the history keeps no change by that session.".to_owned(),
             };
-            return Ok(refused_with(Code::NothingDone, text, json!({"session": session, "stopped": stopped})));
-        }
-        // The history's order was changed under the steps taken; Redo would follow it no more.
-        self.history.clear_redo();
-        if let Some(running) = self.running.as_ref() {
-            running.home_window.request_redraw();
+            return Ok(refused_with(Code::NothingDone, text, data));
         }
         let mut text = format!("Undid {} of session {session}: {}.", count(undone.len()), undone.join("; "));
         if let Some(at) = &stopped {
-            text.push_str(&format!(" Stopped at {at}: someone else changed it since, so it and older changes stay."));
+            text.push_str(&format!(" Stopped at {}", reason(at)));
         }
-        Ok(Reply::with(text, json!({"session": session, "undone": undone, "stopped": stopped})))
+        Ok(Reply::with(text, data))
     }
 }
 
@@ -461,6 +478,20 @@ mod tests {
         history.put_back(lifted);
         assert_eq!(history.undo.iter().map(|(_, when, _)| *when).collect::<Vec<_>>(), vec![0, 1]);
         assert!(history.lift(7).is_none());
+    }
+
+    /// A change is folded into the step before it only when the same maker made that step: a
+    /// person's drag never joins an assistant's step, to be undone with it.
+    #[test]
+    fn a_change_is_folded_only_into_its_own_makers_step() {
+        let mut history = history(vec![(ShowStep::Song(0, song("River")), agent("aaaa000000000001"))]);
+        assert_eq!(history.peek_own(), None, "the window's change is the computer's");
+        history.by = agent("aaaa000000000001");
+        assert_eq!(history.peek_own(), Some(0));
+        history.by = agent("bbbb000000000002");
+        assert_eq!(history.peek_own(), None, "another session's");
+        let history = self::history(vec![(ShowStep::Removed(Box::new(timer("A"))), By::Computer)]);
+        assert_eq!(history.peek_own(), None, "not a song's step");
     }
 
     /// A request that named no session is no session's: never listed, never undone by one.

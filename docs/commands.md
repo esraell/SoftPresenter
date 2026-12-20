@@ -480,7 +480,7 @@ its number but not its name, say, or a transition with no direction.
 | `mcp disconnect` | `mcp disconnect code` | Take SoftPresenter out of an assistant app. | Computer | The app or the computer |
 | `agents log` | `agents log` | What AI assistants changed, and what they were refused, from the data folder's log. | Computer | Nothing |
 | `agents` | `agents` | AI assistants: the level, Hold, the sessions now, and whose changes the history keeps. | Computer | Nothing |
-| `agents hold` | `agents hold on` | Refuse every change to the screens from AI assistants, or let them again. | Computer | A setting |
+| `agents hold` | `agents hold on` | Refuse AI assistants' commands that put something on the screens, move on or take it off, or not. | Computer | A setting |
 | `agents stop` | `agents stop` | End full control for every AI assistant, as Stop assistants does. | Computer | A setting |
 | `agents undo` | `agents undo 0a1b2c3d4e5f6071` | Take back one assistant session's changes, newest first, as far as nobody changed the same things since. | Computer | Something kept; nothing takes it back |
 

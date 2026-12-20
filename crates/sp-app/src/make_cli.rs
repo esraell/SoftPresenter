@@ -757,6 +757,9 @@ impl crate::App {
                 let (_, name) = wants_yes(words);
                 self.with_named("macro", &name.join(" "), |state| state.macros.iter().map(|m| m.name.clone()).collect())
                     .and_then(|at| {
+                        if let Some(kept) = self.startup_macro_kept(at) {
+                            return Ok(kept);
+                        }
                         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
                         let gone = state.delete_macro(at).ok_or("That macro is gone.")?;
                         Ok(Reply::done(format!("Deleted the macro {}.", gone.name)))
@@ -767,11 +770,11 @@ impl crate::App {
         Some(result)
     }
 
-    /// An AI assistant's change to the steps of a macro that runs when SoftPresenter opens, refused:
-    /// those steps would run at the next start, after the assistant's grant has ended, with no
-    /// Hold or rate to stop them (as `macro startup` is on agents' never-list, `mcp::grant`). The
-    /// person sets them at the computer; an assistant may still delete such a macro (Undo puts it
-    /// back), or change one that doesn't run then.
+    /// An AI assistant's change to a macro that runs when SoftPresenter opens, refused: its steps,
+    /// or deleting it, would change what happens at the next start, after the assistant's grant
+    /// has ended (and Undo with it), with no Hold or rate to stop it (as `macro startup` is on
+    /// agents' never-list, `mcp::grant`). The person sets it at the computer; an assistant may
+    /// change a macro that doesn't run then.
     fn startup_macro_kept(&self, at: usize) -> Option<Reply> {
         let made = self.running.as_ref()?.home_state.macros.get(at)?;
         (self.mcp_call && made.on_startup).then(|| {

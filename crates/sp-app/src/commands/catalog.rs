@@ -3812,7 +3812,7 @@ pub const CATALOG: &[Spec] = &[
     row("agents.hold", Settings, &["agents", "hold"], Configure, Computer)
         .since(UNRELEASED)
         .params(&[ON_OFF])
-        .says("Refuse every change to the screens from AI assistants, or let them again.")
+        .says("Refuse AI assistants' commands that put something on the screens, move on or take it off, or not.")
         .ex(&["agents hold on", "agents hold off"]),
     row("agents.stop", Settings, &["agents", "stop"], Configure, Computer)
         .since(UNRELEASED)

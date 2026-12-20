@@ -53,7 +53,7 @@ pub struct View {
     /// draws ([`View::give_full_control`]): no command, page, assistant or saved file reaches it,
     /// and it is over when the app quits.
     grants: super::grant::Grants,
-    /// Hold: changes to the screens from every assistant refused (`sp agents hold on|off`), in
+    /// Hold: every assistant's commands that change what is up refused (`sp agents hold on|off`), in
     /// memory only.
     hold: super::grant::Hold,
     /// The sessions the window has been told hold Full control, by id, since it was chosen.
@@ -168,7 +168,6 @@ impl View {
     /// The switches as last saved, both off when nothing was.
     pub fn load() -> View {
         let mut view = View { switches: Switches::load(), ..View::default() };
-        #[cfg(debug_assertions)]
         view.answer_for_a_test_copy();
         view
     }
@@ -176,12 +175,12 @@ impl View {
     /// The question that chooses Full control, answered Give full control as the copy starts, in
     /// a test copy with `SOFTPRESENTER_FULL_CONTROL_TEST` set, for the agent contract's tests of
     /// what a session under Full control may do (a test has no pointer to click with). Only in a
-    /// build with debug assertions (what `cargo test` builds; never a release, a development
-    /// build or a pre-release), and only in a test copy (`testing_aids::set` asks for
-    /// `SOFTPRESENTER_DATA` first). Everywhere else the question's key, clicked, is the one way.
-    #[cfg(debug_assertions)]
+    /// build with debug assertions (what `cargo test` builds; in a release, a development build or
+    /// a pre-release `cfg!` is false where it is compiled, and nothing is asked), and only in a
+    /// test copy (`testing_aids::set` asks for `SOFTPRESENTER_DATA` first). Everywhere else the
+    /// question's key, clicked, is the one way.
     fn answer_for_a_test_copy(&mut self) {
-        if crate::testing_aids::set("SOFTPRESENTER_FULL_CONTROL_TEST") {
+        if cfg!(debug_assertions) && crate::testing_aids::set("SOFTPRESENTER_FULL_CONTROL_TEST") {
             crate::applog::event("mcp", "Testing aid: Full control chosen as the test copy started");
             self.give_full_control();
         }
@@ -327,7 +326,7 @@ impl View {
         self.grants.admit(super::grant::Caller::Session(token), args, live, count, &self.hold, now)
     }
 
-    /// Hold's refusal of a change to the screens, while Hold is on: for an assistant at every
+    /// Hold's refusal of a command that changes what is up (`Kind::Live`), while Hold is on: for an assistant at every
     /// level.
     pub fn hold_refusal(&self) -> Option<Refusal> {
         self.hold.refusal()
@@ -1364,11 +1363,17 @@ mod tests {
         let before = &pane[..answer];
         let at = before.rfind("fn answer_for_a_test_copy(").expect("in its own function");
         assert!(!before[at..].contains("\n    fn "), "inside it");
-        assert!(before[at..].contains("testing_aids::set(\"SOFTPRESENTER_FULL_CONTROL_TEST\")"), "behind the switch");
-        assert!(before[..at].trim_end().ends_with("#[cfg(debug_assertions)]"), "in a debug build only");
+        assert!(
+            before[at..]
+                .contains("if cfg!(debug_assertions) && crate::testing_aids::set(\"SOFTPRESENTER_FULL_CONTROL_TEST\")"),
+            "behind the switch, in a debug build only"
+        );
         assert_eq!(pane.matches("answer_for_a_test_copy()").count(), 1, "asked from one place");
         let asked = pane.find("view.answer_for_a_test_copy()").expect("asked as the card is loaded");
-        assert!(pane[..asked].trim_end().ends_with("#[cfg(debug_assertions)]"), "in a debug build only");
+        assert!(
+            pane[..asked].rfind("fn ").is_some_and(|at| pane[at..].starts_with("fn load()")),
+            "as the card is loaded"
+        );
         assert!(crate::testing_aids::TEST_COPY_ONLY.contains(&"SOFTPRESENTER_FULL_CONTROL_TEST"));
         for (name, file) in [
             ("mcp.rs", include_str!("../mcp.rs")),

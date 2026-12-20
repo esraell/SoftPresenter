@@ -1428,6 +1428,8 @@ fn an_assistants_session_is_its_token_and_a_forged_hello_is_another() {
         "{kept:#?}"
     );
     assert!(!stdout.contains(&token) && !stdout.contains(&forged), "no token in the log");
+    let log = run.log();
+    assert!(!log.contains(&token) && !log.contains(&forged), "no token in SoftPresenter.log");
 }
 
 /// §5.6: Hold, set at the computer, refuses every change to the screens from every assistant at
@@ -1501,6 +1503,7 @@ fn what_runs_when_softpresenter_opens_is_set_at_the_computer_not_by_an_assistant
         &["macro", "add", "Start", "clear", "all"],
         &["macro", "step", "Start", "1", "clear", "all"],
         &["macro", "remove", "Start", "1"],
+        &["macro", "delete", "Start"],
     ] {
         let refused = assistant(&copy, Some(&token), "run_command", words);
         assert_eq!((&refused["ok"], &refused["code"]), (&json!(false), &json!("refused_here")), "{words:?}: {refused}");
@@ -1544,6 +1547,7 @@ fn undo_by_session_takes_back_that_sessions_changes_and_leaves_everyone_elses() 
     copy.ok(&["message", "new", "M1", "Hello"]);
     copy.ok(&["playlist", "new", "P1"]);
     copy.ok(&["playlist", "new", "P2"]);
+    copy.ok(&["song", "new", "River", "--words", "The river flows"]);
     let (a, id_a) = hello(&copy, "claude-code");
     let (b, id_b) = hello(&copy, "codex");
     let done = |token: &str, words: &[&str]| {
@@ -1554,6 +1558,8 @@ fn undo_by_session_takes_back_that_sessions_changes_and_leaves_everyone_elses() 
     copy.ok(&["message", "delete", "M1"]);
     done(&b, &["playlist", "delete", "P2"]);
     done(&a, &["playlist", "delete", "P1"]);
+    done(&a, &["slide", "text", "River", "1", "Downstream"]);
+    assert_eq!(words_of(&copy, "River", 1), "Downstream");
     let status = copy.ok(&["agents"]);
     let steps = |id: &str| {
         status.data()["history"]
@@ -1563,10 +1569,13 @@ fn undo_by_session_takes_back_that_sessions_changes_and_leaves_everyone_elses() 
             .find(|one| one["session"] == id)
             .map(|one| one["steps"].clone())
     };
-    assert_eq!((steps(&id_a), steps(&id_b)), (Some(json!(2)), Some(json!(1))), "{status:?}");
+    assert_eq!((steps(&id_a), steps(&id_b)), (Some(json!(3)), Some(json!(1))), "{status:?}");
     let undone = copy.ok(&["agents", "undo", &id_a[..6]]);
     assert_eq!(undone.data()["session"], id_a.as_str());
-    assert_eq!(undone.data()["undone"].as_array().map(Vec::len), Some(2), "{undone:?}");
+    assert_eq!(undone.data()["undone"].as_array().map(Vec::len), Some(3), "{undone:?}");
+    assert_eq!(words_of(&copy, "River", 1), "The river flows", "A's change to the song taken back");
+    let redo = copy.sp(&["redo"]);
+    assert!(!redo.ok() && redo.text().contains("nothing to redo"), "Redo is emptied after it: {redo:?}");
     assert!(names(&copy, "timers").contains(&"T1".to_owned()), "A's deletion taken back");
     let playlists = names(&copy, "playlists");
     assert!(playlists.contains(&"P1".to_owned()) && !playlists.contains(&"P2".to_owned()), "B's left: {playlists:?}");
