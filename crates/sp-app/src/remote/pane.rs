@@ -45,6 +45,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
     password_card(ui, view);
     connected_card(ui, view);
     devices_card(ui, view);
+    super::overlays::card(ui, view);
 }
 
 /// Remote Control: Turn on Remote Control (greyed, saying why, until a password is set); while
@@ -507,9 +508,67 @@ mod tests {
         assert!(!has(&words, "Open"), "no address while off");
         // The port and the certificate are folded away.
         assert!(has(&words, "Port and certificate") && !has(&words, "Port"));
-        // The key takes no clicks until there is a password, as before.
-        click(&ctx, &mut view, "Off");
+        // The key takes no clicks until there is a password, as before (the first Off: the
+        // Overlays card under it has one of its own).
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        let at = words.iter().find(|(said, _)| said == "Off").map(|(_, rect)| rect.center()).expect("Off");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        drawn(&ctx, &mut view, 740.0, vec![egui::Event::PointerMoved(at), press(true)]);
+        drawn(&ctx, &mut view, 740.0, vec![press(false)]);
         assert_eq!(view.request, None);
+    }
+
+    #[test]
+    fn the_overlays_card_switches_the_pages_on_for_this_computer_and_pairs_a_browser_source() {
+        use super::super::overlays::{Ask, CardView};
+        let ctx = crate::studio::tests::styled();
+        // Off, with Remote Control off: its switch, and how another computer comes in.
+        let mut view = view();
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        for said in
+            ["Overlays", "On this computer", "For a browser source on another computer, turn on Remote Control above."]
+        {
+            assert!(has(&words, said), "{said}");
+        }
+        assert!(!has(&words, "Pair an Overlay") && !has(&words, "Open"));
+        click(&ctx, &mut view, "Off");
+        assert_eq!(view.request, Some(Request::Overlays(Ask::Local(true))));
+        // On, with Remote Control on: the address of the list with Copy, and the pairing.
+        let mut view = View {
+            overlays: CardView {
+                local: true,
+                address: Some("http://127.0.0.1:4317/overlay/".to_owned()),
+                remote: Some("https://church-mac.local:4316/overlay/".to_owned()),
+                pairing: None,
+            },
+            ..busy()
+        };
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        assert!(has(&words, "http://127.0.0.1:4317/overlay/") && has(&words, "On another computer"));
+        click(&ctx, &mut view, "Pair an Overlay");
+        assert_eq!(view.request, Some(Request::Overlays(Ask::Pair(true))));
+        // A pairing open: its code, said on the page, and Close.
+        view.overlays.pairing = Some(("482913".to_owned(), 97));
+        view.request = None;
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        assert!(has(&words, "Code 482913") && !has(&words, "Pair an Overlay"));
+        click(&ctx, &mut view, "Close");
+        assert_eq!(view.request, Some(Request::Overlays(Ask::Pair(false))));
+        // In every language it fits the narrowest page, the address whole.
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let drawn = drawn(&ctx, &mut view, 490.0, vec![]);
+                for (words, rect) in drawn.iter().filter(|(w, _)| !w.is_empty()) {
+                    assert!(rect.max.x <= 490.5, "{language:?}: \u{201c}{words}\u{201d} ends at {}", rect.max.x);
+                }
+                assert!(has(&drawn, "http://127.0.0.1:4317/overlay/"), "{language:?}");
+            });
+        }
     }
 
     #[test]

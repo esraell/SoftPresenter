@@ -3315,3 +3315,6 @@ fn a_room_phone_is_never_sent_the_outputs_or_integrations_parts_and_every_other_
         });
     }
 }
+
+/// The overlay pages over Remote Control: who is given them, and how a browser source pairs.
+mod overlays;

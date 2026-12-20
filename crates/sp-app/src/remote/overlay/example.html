@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>My overlay</title>
+<style>
+  html, body { margin: 0; background: transparent; }
+  #box { position: fixed; left: 5vw; bottom: 8vh; padding: 1.2vw 2vw; border-radius: 0.8vw;
+         background: rgba(11, 13, 17, 0.82); color: #fff; font: 700 3.4vw system-ui, sans-serif;
+         opacity: 0; transition: opacity 400ms ease; }
+  #box.on { opacity: 1; }
+  #label { display: block; font-size: 1.1vw; letter-spacing: 0.12em; text-transform: uppercase; color: #ffc400; }
+</style>
+<div id="box"><span id="label"></span><span id="words"></span></div>
+<script>
+  // Shows one live value by its name: /overlay/custom/example/?value=Building%20fund
+  // (without ?value=, the first there is). Change anything: this file is yours.
+  const name = new URLSearchParams(location.search).get("value");
+  const box = document.getElementById("box");
+  let shown = null;
+  function show(now) {
+    const values = now.values || {};            // by name: the words the screens show
+    const key = name || Object.keys(values)[0]; // now.value_numbers[key]: the number itself
+    const text = key && values[key] != null ? String(values[key]) : ""; // now.value_data[key]: a record's fields
+    if (text === shown) return;
+    shown = text;
+    box.classList.remove("on");                 // fade out, change the words, fade in
+    setTimeout(() => {
+      document.getElementById("label").textContent = key || "";
+      document.getElementById("words").textContent = text;
+      box.classList.toggle("on", text !== "");
+    }, 400);
+  }
+  const stream = new EventSource("/overlay/events"); // it reconnects by itself
+  stream.addEventListener("snapshot", (event) => show(JSON.parse(event.data).parts.now));
+  stream.onerror = () => { shown = null; box.classList.remove("on"); }; // nothing while the app is away
+</script>

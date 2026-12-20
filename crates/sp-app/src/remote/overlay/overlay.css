@@ -1,0 +1,268 @@
+/* The overlay pages: what SoftPresenter shows, drawn for a streaming program's browser source.
+   Transparent everywhere but the cards. Every length is in rem, and 1rem is one hundredth of the
+   picture's width (19.2px at 1920 × 1080), so a source of any size shows the same picture.
+   The query's choices arrive as custom properties set by overlay.js; nothing here is inline. */
+
+@font-face { font-family: 'SoftPresenter Sans'; src: url('/overlay/fonts/SoftPresenterSans-Regular.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: 'SoftPresenter Sans'; src: url('/overlay/fonts/SoftPresenterSans-Bold.woff2') format('woff2'); font-weight: 700; font-style: normal; font-display: block; }
+@font-face { font-family: 'SoftPresenter Sans'; src: url('/overlay/fonts/SoftPresenterSans-Italic.woff2') format('woff2'); font-weight: 400; font-style: italic; font-display: block; }
+@font-face { font-family: 'SP UI'; src: url('/overlay/fonts/InterVariable.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: block; }
+@font-face { font-family: 'SP Mono'; src: url('/overlay/fonts/JetBrainsMono-Medium.woff2') format('woff2'); font-weight: 400 500; font-style: normal; font-display: block; }
+@font-face { font-family: 'SP Mono'; src: url('/overlay/fonts/JetBrainsMono-Bold.woff2') format('woff2'); font-weight: 600 900; font-style: normal; font-display: block; }
+
+:root {
+  /* One hundredth of a 16:9 picture's width, whatever shape the source is. */
+  font-size: calc(min(100vw, 177.7778vh) / 100);
+  --color: #ffffff;
+  --dim: rgba(255, 255, 255, 0.72);
+  --plate: rgba(11, 13, 17, 0.8);
+  --accent: #ffc400;
+  --warn: #ff5a4d;
+  --fade: 400ms;
+  --size: 1;
+  --safe: 5;
+  --face: 'SoftPresenter Sans', 'SP UI', system-ui, sans-serif;
+  --ui: 'SP UI', system-ui, sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--color);
+  font-family: var(--face);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  cursor: none;
+  user-select: none;
+}
+
+/* For lining a page up in an ordinary browser (?backdrop=1): never in a source. */
+html.backdrop body {
+  background:
+    radial-gradient(120% 90% at 22% 18%, #7a5a3c 0%, transparent 55%),
+    radial-gradient(90% 80% at 82% 30%, #2f4b66 0%, transparent 60%),
+    linear-gradient(180deg, #1b2230 0%, #0d1017 100%);
+}
+
+/* A layer: the whole picture less the safe margin, its cards set at one of nine places. */
+.ov {
+  position: fixed;
+  inset: calc(var(--safe) * 1vh) calc(var(--safe) * 1vw);
+  display: grid;
+  grid-template: 1fr / 1fr;
+  place-items: end center;
+  pointer-events: none;
+  font-size: calc(1rem * var(--size));
+  transition: opacity var(--fade) ease;
+}
+.ov.away { opacity: 0; }
+.ov.pos-top-left { place-items: start start; }
+.ov.pos-top { place-items: start center; }
+.ov.pos-top-right { place-items: start end; }
+.ov.pos-left { place-items: center start; }
+.ov.pos-center { place-items: center center; }
+.ov.pos-right { place-items: center end; }
+.ov.pos-bottom-left { place-items: end start; }
+.ov.pos-bottom { place-items: end center; }
+.ov.pos-bottom-right { place-items: end end; }
+
+/* Cards of one layer share one cell, so one fades out where the next fades in: nothing moves. */
+.card {
+  grid-area: 1 / 1;
+  max-width: 100%;
+  opacity: 0;
+  transform: translateY(0.5em);
+  transition: opacity var(--fade) ease, transform var(--fade) cubic-bezier(0.2, 0.7, 0.2, 1);
+  will-change: opacity, transform;
+}
+.card.in { opacity: 1; transform: none; }
+.card.out { opacity: 0; transform: none; }
+.pos-top .card, .pos-top-left .card, .pos-top-right .card { transform: translateY(-0.5em); }
+.pos-top .card.in, .pos-top-left .card.in, .pos-top-right .card.in,
+.pos-top .card.out, .pos-top-left .card.out, .pos-top-right .card.out { transform: none; }
+
+/* The plate words sit on: dark glass, an accent edge, a soft shadow that lifts it off any video. */
+.plate {
+  position: relative;
+  background: var(--plate);
+  border-radius: 0.55em;
+  padding: 0.85em 1.5em 0.9em 1.75em;
+  box-shadow:
+    0 0.9em 2.4em rgba(0, 0, 0, 0.38),
+    0 0.1em 0.3em rgba(0, 0, 0, 0.3),
+    inset 0 0 0 0.06em rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+.plate::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0.3em;
+  background: var(--accent);
+}
+.no-plate .plate { background: none; box-shadow: none; padding: 0; overflow: visible; }
+.no-plate .plate::before { display: none; }
+.no-plate .card { text-shadow: 0 0 0.35em rgba(0, 0, 0, 0.9), 0 0.08em 0.9em rgba(0, 0, 0, 0.75), 0 0.04em 0.08em rgba(0, 0, 0, 0.9); }
+
+.label {
+  font-family: var(--ui);
+  font-weight: 700;
+  font-size: 0.86em;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+  line-height: 1.2;
+}
+
+/* Words: the slide's lines as a lower third, or the whole picture's (style=full). */
+.ov-words { font-size: calc(2.5rem * var(--size)); }
+.ov-words .card { max-width: 82rem; }
+.ov-words .text {
+  font-weight: 700;
+  line-height: 1.24;
+  text-align: center;
+  white-space: pre-line;
+  text-wrap: balance;
+  overflow-wrap: break-word;
+}
+.ov-words.align-left .text { text-align: left; }
+.ov-words.align-right .text { text-align: right; }
+.ov-words .plate { padding: 0.5em 1.1em 0.56em 1.22em; }
+.ov-words.style-full { font-size: calc(4.1rem * var(--size)); }
+.ov-words.style-full .card { max-width: 90rem; }
+.upper .text, .upper .title { text-transform: uppercase; letter-spacing: 0.02em; }
+
+/* Song: the title, and who wrote it. */
+.ov-song { font-size: calc(1.15rem * var(--size)); place-items: end start; }
+.ov-song .card { max-width: 56rem; }
+.ov-song .title { font-weight: 700; font-size: 1.9em; line-height: 1.15; text-wrap: balance; }
+.ov-song .credits { margin-top: 0.32em; font-family: var(--ui); font-weight: 500; font-size: 0.98em; line-height: 1.3; color: var(--dim); }
+
+/* Next: what Next would show. */
+.ov-next { font-size: calc(1.15rem * var(--size)); place-items: start end; }
+.ov-next .card { max-width: 44rem; }
+.ov-next .head { display: flex; gap: 0.9em; align-items: baseline; }
+.ov-next .group { font-family: var(--ui); font-weight: 600; font-size: 0.86em; letter-spacing: 0.04em; color: var(--dim); }
+.ov-next .text { margin-top: 0.3em; font-weight: 700; font-size: 1.45em; line-height: 1.25; white-space: pre-line; text-wrap: balance; }
+
+/* A timer: its figures, steady in their places, over a line that fills as it runs. */
+.ov-timer { font-size: calc(1.15rem * var(--size)); place-items: end end; }
+.ov-timer .plate { padding: 0.75em 1.5em 1em 1.75em; min-width: 13em; }
+.ov-timer .figures {
+  font-family: var(--ui);
+  font-weight: 700;
+  font-size: 4em;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'zero' 0, 'ss01' 0;
+  white-space: nowrap;
+}
+.ov-timer .label + .figures { margin-top: 0.14em; }
+.ov-timer .over .figures { color: var(--warn); }
+.ov-timer .track { position: absolute; inset: auto 0 0 0; height: 0.24em; background: rgba(255, 255, 255, 0.12); }
+.ov-timer .fill { height: 100%; width: 100%; background: var(--accent); transform-origin: 0 50%; transform: scaleX(0); transition: transform 250ms linear; }
+.ov-timer .over .fill { background: var(--warn); }
+.font-mono .figures, .font-mono .number { font-family: 'SP Mono', ui-monospace, monospace; letter-spacing: -0.03em; }
+
+/* A live value: a number, a bar toward a goal, or a line of words. */
+.ov-value { font-size: calc(1.15rem * var(--size)); place-items: end start; }
+.ov-value .card { max-width: 60rem; }
+.ov-value .number { font-family: var(--ui); font-weight: 700; font-size: 3.6em; line-height: 1.05; font-variant-numeric: tabular-nums; margin-top: 0.1em; white-space: nowrap; }
+.ov-value .words { font-weight: 700; font-size: 1.7em; line-height: 1.25; white-space: pre-line; text-wrap: balance; margin-top: 0.2em; }
+.ov-value .label:only-child, .ov-value .words:first-child, .ov-value .number:first-child { margin-top: 0; }
+.ov-value.style-bar .plate { width: 36em; max-width: 100%; padding-bottom: 1.05em; }
+.ov-value .row { display: flex; align-items: baseline; justify-content: space-between; gap: 1.5em; margin-top: 0.2em; }
+.ov-value.style-bar .number { font-size: 2.7em; margin-top: 0; }
+.ov-value .goal { font-family: var(--ui); font-weight: 500; font-size: 1em; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ov-value .bar { margin-top: 0.7em; height: 0.72em; border-radius: 0.36em; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+.ov-value .bar .fill { height: 100%; width: 100%; border-radius: 0.36em; background: var(--accent); transform-origin: 0 50%; transform: scaleX(0); transition: transform 700ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+
+/* The message on the screens. */
+.ov-message { font-size: calc(1.9rem * var(--size)); place-items: start center; }
+.ov-message .card { max-width: 76rem; }
+.ov-message .text { font-weight: 700; line-height: 1.25; text-align: center; white-space: pre-line; text-wrap: balance; }
+
+/* The corner mark: the picture chosen at the computer, or a word. */
+.ov-bug { font-size: calc(1.15rem * var(--size)); place-items: start end; }
+.ov-bug img { display: block; max-width: 15em; max-height: 6.5em; filter: drop-shadow(0 0.25em 0.8em rgba(0, 0, 0, 0.45)); }
+.ov-bug .word {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55em;
+  font-family: var(--ui);
+  font-weight: 800;
+  font-size: 1.05em;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  padding: 0.5em 0.95em 0.5em 0.85em;
+  border-radius: 0.4em;
+  background: var(--plate);
+  box-shadow: 0 0.5em 1.4em rgba(0, 0, 0, 0.35), inset 0 0 0 0.06em rgba(255, 255, 255, 0.07);
+}
+.ov-bug .word::before { content: ''; width: 0.62em; height: 0.62em; border-radius: 50%; background: var(--accent); }
+
+.font-inter { --face: 'SP UI', system-ui, sans-serif; }
+.font-mono { --face: 'SP Mono', ui-monospace, monospace; }
+.ov[class*='font-'] { font-family: var(--face); }
+
+/* The page that pairs a browser source, and the list of pages: ordinary pages, not overlays. */
+html.plain, html.plain body { overflow: auto; cursor: auto; user-select: text; }
+html.plain { font-size: 16px; }
+html.plain body { background: #0c0c0c; color: #f3f3ef; font-family: var(--ui); line-height: 1.45; }
+html.pairing body { background: transparent; display: grid; place-items: center; }
+.pair {
+  width: min(30rem, 92vw);
+  padding: 1.6rem 1.8rem 1.7rem;
+  border-radius: 0.9rem;
+  background: #191919;
+  box-shadow: 0 1.2rem 3rem rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  transition: opacity 600ms ease;
+}
+.pair.gone { opacity: 0; pointer-events: none; }
+.pair h1, .list h1 { margin: 0 0 0.5rem; font-size: 1.25rem; font-weight: 700; }
+.pair p, .list p { margin: 0 0 1rem; color: #b9b9b2; font-size: 0.95rem; }
+.pair form { display: flex; gap: 0.6rem; }
+.pair input {
+  flex: 1;
+  min-width: 0;
+  font: 600 1.5rem 'SP Mono', ui-monospace, monospace;
+  letter-spacing: 0.3em;
+  text-align: center;
+  padding: 0.55rem 0.4rem;
+  color: #f3f3ef;
+  background: #232323;
+  border: 1px solid #3a3a3a;
+  border-radius: 0.5rem;
+  outline: none;
+}
+.pair input:focus { border-color: #b9b9b2; }
+button {
+  font: 600 0.95rem var(--ui);
+  color: #0c0c0c;
+  background: #f3f3ef;
+  border: 0;
+  border-radius: 0.5rem;
+  padding: 0.55rem 1.1rem;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.45; cursor: default; }
+button.quiet { color: #f3f3ef; background: #2e2e2e; }
+.pair .said { min-height: 1.4rem; margin: 0.8rem 0 0; color: #ffc400; font-size: 0.9rem; }
+
+.list { max-width: 60rem; margin: 0 auto; padding: 2.2rem 1.5rem 4rem; }
+.list h2 { margin: 2rem 0 0.6rem; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #8f8f88; }
+.list .item { display: grid; grid-template-columns: 11rem 1fr auto auto; gap: 0.75rem; align-items: center; padding: 0.6rem 0.9rem; background: #191919; border-radius: 0.6rem; margin-bottom: 0.4rem; }
+.list .item b { font-weight: 600; }
+.list .item span { display: block; color: #8f8f88; font-size: 0.82rem; }
+.list .item input { width: 100%; min-width: 0; font: 500 0.85rem 'SP Mono', ui-monospace, monospace; color: #f3f3ef; background: #232323; border: 1px solid #333; border-radius: 0.4rem; padding: 0.45rem 0.6rem; }
+.list .item a { color: #f3f3ef; font-size: 0.9rem; }
+.list table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.list td { padding: 0.4rem 0.8rem 0.4rem 0; vertical-align: top; border-top: 1px solid #232323; color: #b9b9b2; }
+.list td:first-child { white-space: nowrap; color: #f3f3ef; font-family: 'SP Mono', ui-monospace, monospace; font-size: 0.85rem; }
+@media (max-width: 720px) { .list .item { grid-template-columns: 1fr auto; } .list .item input { grid-column: 1 / -1; } }

@@ -423,13 +423,16 @@ impl crate::App {
     /// never says other than they do. Like them it never ticks: a time running is when it
     /// started (`…_started_at`, milliseconds since 1970), and what it had counted before.
     ///
-    /// Keys: `song`, `song_id`, `item` (its number in the playlist in front), `item_uid`,
+    /// Keys: `song`, `song_id`, `song_credits` (who wrote it and who holds it, as one line), `item` (its number in the playlist in front), `item_uid`,
     /// `slide`, `slides`, `group`, `label`, `words` (as the screens show them), `lines` (each text
     /// box's words, its lines kept), `words_hidden`; `next_kind` (`slide`, `item`,
     /// `playlist_end`, `continuous_off`), `next_song`, `next_slide`, `next_group`, `next_words`;
     /// `media`, `media_started_at`, `media_duration_ms`; `audio`, `audio_started_at`; `message`,
-    /// `props`, `stage_message`; `audience_on`, `stage_on`; `timers` (by id: `name`,
-    /// `started_at`, `counted_ms`, `total_ms`) and `values` (by name: the words the screens show).
+    /// `message_text` (its words, tokens as written), `props`, `stage_message`; `audience_on`,
+    /// `stage_on`; `timers` (by id: `name`, `started_at`, `counted_ms`, `total_ms`, and `kind`,
+    /// `overrun`, `held_seconds`, `local_offset_seconds` as the `timers` part has them), `values`
+    /// (by name: the words the screens show), `value_numbers` (by name: a number's own value)
+    /// and `value_data` (by name: what it holds as JSON, a record's fields or a list's item).
     fn now_part(&self, parts: &[(&'static str, Value)]) -> Value {
         let part = |name: &str| parts.iter().find(|(have, _)| *have == name).map_or(&Value::Null, |(_, value)| value);
         let (live, media, audio, timers, values, playlist) =
@@ -486,9 +489,29 @@ impl crate::App {
                     "started_at": timer["started_at"],
                     "counted_ms": timer["counted_ms"],
                     "total_ms": total_ms,
+                    "kind": kind,
+                    "overrun": timer["overrun"],
+                    "held_seconds": timer["held_seconds"],
+                    "local_offset_seconds": timer["local_offset_seconds"],
                 });
                 Some((timer["id"].as_str()?.to_owned(), entry))
             })
+            .collect();
+        // A value that is a number, as the number itself, beside the words the screens show for it.
+        let value_numbers: Map<String, Value> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|value| value["value"].is_number() && !value["shown"].is_null())
+            .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["value"].clone())))
+            .collect();
+        // What each value holds, as JSON: a record's fields, a list's current item.
+        let value_data: Map<String, Value> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|value| !value["value"].is_null())
+            .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["value"].clone())))
             .collect();
         let values: Map<String, Value> = values
             .as_array()
@@ -496,10 +519,17 @@ impl crate::App {
             .flatten()
             .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["shown"].clone())))
             .collect();
+        let song_credits = self.show.live_slide().and_then(|(song, _)| super::overlays::song_credits(&song.copyright));
+        let message_text = self
+            .running
+            .as_ref()
+            .and_then(|running| running.home_state.message_live.as_ref())
+            .map(|(message, _)| message.text.as_str());
         let stage = &live["stage_message"];
         json!({
             "song": on["song"],
             "song_id": on["id"],
+            "song_credits": song_credits,
             "item": item,
             "item_uid": item_uid,
             "slide": on["slide"],
@@ -520,12 +550,15 @@ impl crate::App {
             "audio": audio["track"],
             "audio_started_at": audio["started_at"],
             "message": live["message"],
+            "message_text": message_text,
             "props": live["props"],
             "stage_message": if stage["on"] == true { stage["text"].clone() } else { Value::Null },
             "audience_on": live["audience_on"],
             "stage_on": live["stage_on"],
             "timers": timers,
             "values": values,
+            "value_numbers": value_numbers,
+            "value_data": value_data,
         })
     }
 

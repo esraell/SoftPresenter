@@ -21,6 +21,7 @@ pub mod auth;
 pub mod cert;
 pub use crate::showstate::hub;
 pub mod name;
+pub mod overlays;
 pub mod pane;
 pub mod policy;
 pub mod server;
@@ -314,6 +315,8 @@ pub struct Remote {
     port_problem: Option<String>,
     /// Why the public certificate kept can't be used, when one is kept that can't.
     name_problem: Option<String>,
+    /// The overlay pages' own listener on this computer, and what is kept of it.
+    pub overlays: overlays::Overlays,
 }
 
 /// How many wrong passwords or pairing codes in the hour are said in the notices.
@@ -343,7 +346,9 @@ impl Remote {
     /// Remote Control with these settings and devices (none without a data folder); nothing
     /// listens yet.
     fn with_store(store: Option<Arc<Mutex<auth::Store>>>, engine: Arc<crate::showstate::Engine>) -> Remote {
+        let folder = store.as_ref().and_then(|store| store.lock().ok().map(|store| store.folder().to_owned()));
         Remote {
+            overlays: overlays::Overlays::open(folder),
             store,
             engine,
             quiet: quiet(),
@@ -1757,14 +1762,16 @@ impl crate::App {
             }
             // Its own reply: the code, and the fingerprint to pin.
             "pair" => return self.remote.pair(&args[2..]),
+            // Its own reply: where the overlay pages are, or the code for a browser source.
+            "overlays" => return self.remote_overlays(&args[2..]),
             // Its own reply: the address with the room's code, or the room phone.
             "room" => return self.remote_room(&args[2..]),
             // Its own reply: a request, a certificate installed or released, or the name's line.
             "name" => return self.remote_name(&args[2..]),
             _ => {
                 return Err("remote [status] | on | off | port N | listen this-computer|network | password | forget \
-                            ID|all | disconnect N | pair [--editing | --read] | pair off | room open|status|release | name \
-                            [status] | name csr NAME | name install FILE | name release"
+                            ID|all | disconnect N | pair [--editing | --read] | pair off | overlays [on|off|port N|pair|logo FILE] | \
+                            room open|status|release | name [status] | name csr NAME | name install FILE | name release"
                     .to_owned());
             }
         };
@@ -2095,6 +2102,7 @@ impl crate::App {
                 self.remote.problem = Some(problem.clone());
                 crate::applog::problem("remote", &format!("Could not switch Remote Control on: {problem}"));
             }
+            self.overlays_start_as_kept();
         }
         let asked = self.running.as_mut().and_then(|r| r.home_state.remote.request.take());
         if let Some(asked) = asked {
@@ -2125,6 +2133,7 @@ impl crate::App {
                     self.remote.disconnect(page);
                     Ok(None)
                 }
+                Request::Overlays(ask) => self.overlays_asked(ask),
                 Request::NewCertificate => {
                     let bridge = self.remote_bridge();
                     let made = self
@@ -2188,9 +2197,15 @@ impl crate::App {
             let (has_password, hashing, devices, pages) =
                 (self.remote.has_password(), self.remote.hashing(), self.remote.devices(), self.remote.pages());
             let password_short = self.remote.password_short();
+            let overlays = self.remote.overlays_view();
             if let Some(running) = self.running.as_mut() {
                 let view = &mut running.home_state.remote;
-                let changed = view.on != on || view.pages != pages || view.devices != devices || view.wrong != wrong;
+                let changed = view.on != on
+                    || view.pages != pages
+                    || view.devices != devices
+                    || view.wrong != wrong
+                    || view.overlays != overlays;
+                view.overlays = overlays;
                 view.wrong = wrong;
                 view.on = on;
                 if view.port.is_empty() || changed {
@@ -2264,6 +2279,8 @@ pub struct View {
     /// What to tell the operator: a problem, or how a change went.
     pub said: Option<(String, bool)>,
     pub request: Option<Request>,
+    /// The overlay pages, as their card shows them.
+    pub overlays: overlays::CardView,
 }
 
 /// What Settings › Remote Control asks of the app.
@@ -2276,6 +2293,8 @@ pub enum Request {
     ForgetAll,
     Disconnect(u64),
     NewCertificate,
+    /// What the Overlays card asked.
+    Overlays(overlays::Ask),
 }
 
 #[cfg(test)]

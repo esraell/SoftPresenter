@@ -1190,6 +1190,11 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/api/v1/now", any(api::now))
         .route("/api/v1/events", any(api::events))
         .route("/thumb/{slide}/{version}/{file}", any(thumb))
+        .route("/overlay", any(overlays::at))
+        .route("/overlay/", any(overlays::at))
+        .route("/overlay/{page}", any(overlays::at))
+        .route("/overlay/{page}/{name}", any(overlays::at))
+        .route("/api/overlay/pair", any(overlays::pair))
         .fallback(not_found)
         .with_state(shared)
 }
@@ -1739,6 +1744,14 @@ struct PairBody {
 /// sends no `Origin`, so none is taken here; another page's is refused. Wrong codes are counted
 /// by the guard that counts wrong passwords.
 async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<Body> {
+    pair_as(shared, request, false).await
+}
+
+/// [`pair`], or with `browser` the overlay pages' own (`overlays::pair`): a browser source's
+/// page sends the code, so the `Origin` must be there and this server's; only a pairing opened
+/// to read is taken (any other is left open, its code unspent); and the token goes back as the
+/// cookie a page carries, never in the body.
+async fn pair_as(shared: Arc<Shared>, request: Request, browser: bool) -> Response<Body> {
     let (parts, body) = request.into_parts();
     let gate = match gate(&shared, &parts) {
         Ok(gate) => gate,
@@ -1762,7 +1775,7 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     }
     // A browser always says which page sends a POST; only this server's own is let by. Whatever
     // is there and isn't that (an `Origin` that can't be read, or `null`) is refused too.
-    if parts.headers.contains_key(header::ORIGIN) && !origin_allowed(&parts, host) {
+    if (browser || parts.headers.contains_key(header::ORIGIN)) && !origin_allowed(&parts, host) {
         return plain(StatusCode::FORBIDDEN, host, "Not from this page.");
     }
     if !is_json(&parts) {
@@ -1793,6 +1806,20 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
             shared.said(|| t("remote.pair.none", "No pairing is open: choose Pair a Device in SoftPresenter first."));
         return refuse(StatusCode::CONFLICT, text);
     }
+    // A browser is given only what reads: a pairing opened for anything else isn't tried here,
+    // so its code is neither spent nor counted wrong.
+    let not_to_read = || {
+        let text = shared.said(|| {
+            t(
+                "remote.overlays.pair.not_read",
+                "The pairing open isn't for an overlay: choose Pair an Overlay in SoftPresenter first.",
+            )
+        });
+        refuse(StatusCode::CONFLICT, text)
+    };
+    if browser && shared.pairing_left().is_some_and(|(role, _)| role != Role::Read) {
+        return not_to_read();
+    }
     let pass = match shared.try_pairing(&code, gate.ip, now) {
         auth::PairTry::Right(pass) => pass,
         auth::PairTry::Wrong { closed: true } => {
@@ -1815,6 +1842,11 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
         }
     };
     let role = pass.role();
+    // Another pairing was opened between the look above and the try: put back as it was.
+    if browser && role != Role::Read {
+        shared.unspend_pairing(&code);
+        return not_to_read();
+    }
     // The name the program chose, made fit to keep, show and log before anything is done with it.
     let name = shared.said(|| auth::program_name(&name));
     let busy = shared.said(|| t("remote.busy", "Busy.")).to_owned();
@@ -1851,6 +1883,15 @@ async fn pair(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     })
     .await;
     match remembered {
+        Ok(Ok((token, id))) if browser => {
+            let device = serde_json::json!({"id": id, "name": name, "role": role.word()});
+            let mut answer = json(StatusCode::OK, host, serde_json::json!({"ok": true, "device": device}));
+            let cookie = format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000");
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                answer.headers_mut().insert(header::SET_COOKIE, value);
+            }
+            answer
+        }
         Ok(Ok((token, id))) => json(
             StatusCode::OK,
             host,
@@ -3323,6 +3364,7 @@ async fn take_message(
 }
 
 mod api;
+pub mod overlays;
 mod room;
 #[cfg(test)]
 mod tests;
