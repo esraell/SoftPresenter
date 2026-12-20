@@ -230,15 +230,18 @@ screens now).
 
 ### Every command: run_command
 
-`list_commands`, `describe_command` and `run_command` reach every command the assistants' list
-lets by, not only those with a tool of their own. They are made from the command catalog, so a
+`list_commands`, `describe_command` and `run_command` reach the commands the assistants' list
+lets by, not only those with a tool of their own (a song is still made with `create_song`). They are made from the command catalog, so a
 command added to `sp` and to the list shows up without a new tool. `run_command` keeps every rule
 the tools keep:
 
 - **What reads or makes something** (`songs`, `playlist new Sunday`, `song new …`) is sent as it
   is, never marked as answered yes; the app checks it against the switches and the list, exactly
-  as it checks a tool's command. A reply's change token (`status`'s) is left out, as `get_status`
-  leaves it out.
+  as it checks a tool's command. It is held to the checks of the tool that makes the same thing:
+  a song is made only with `create_song`, whose slides are always short enough to be shown whole
+  in the question asked before one goes on the screens, and a playlist's or an item's name is one
+  line, as `create_playlist` and `add_to_playlist` take it. A reply's change token (`status`'s)
+  is left out, as `get_status` leaves it out.
 - **What changes the screens or takes something out** is asked about and carried out by the tool
   that does it: `run_command` with `go "River Song" 2` asks `show_song`'s question, bound to the
   song's id and the slide's words, and carries out `show_song`'s command, as a call to
@@ -294,7 +297,8 @@ Beside the app's log, `agent-actions.jsonl` in the data folder keeps a line, as 
 request an assistant sent that changes something (done or not), and for each request the app
 refused, reads and checks included; what only reads isn't kept. What `sp mcp` turns down itself,
 before anything reaches the app (a client that can't ask questions, the person's No, a parameter
-that is a file or a secret, more than 120 calls a minute), isn't in it. Each line has:
+that is a file or a secret, `run_command`'s own refusals of a song or a name too long, more than
+120 calls a minute), isn't in it. Each line has:
 
 | Field | Holds |
 |---|---|

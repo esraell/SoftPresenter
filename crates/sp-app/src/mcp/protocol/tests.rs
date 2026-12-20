@@ -1389,3 +1389,45 @@ fn list_and_describe_say_what_the_level_opens() {
     assert_eq!(unknown["isError"], true);
     assert_eq!(unknown["structuredContent"]["code"], "bad_request");
 }
+
+/// What the tools that make things refuse, run_command refuses too, before sending anything: a
+/// song only comes from create_song, whose slides always fit the question whole, and a playlist's
+/// name is one line of at most 120 characters, as create_playlist takes it.
+#[test]
+fn run_command_makes_nothing_the_making_tools_would_not() {
+    let hidden = format!("Welcome {}", "and more words past what a question shows ".repeat(40));
+    let (written, app) = talk(
+        on(),
+        &[run_command(1, json!({"words": ["song", "new", "Hymn", "--words", format!("[Verse 1]\n{hidden}")]}))],
+    );
+    assert_eq!(written[0]["result"]["isError"], true);
+    assert!(text_of(&written[0]).contains("create_song"), "{}", text_of(&written[0]));
+    assert!(app.sent.borrow().is_empty(), "nothing sent");
+    let (written, _) = talk(
+        on(),
+        &[meta_tool(
+            1,
+            "create_song",
+            json!({"title": "Hymn", "sections": [{"name": "Verse 1", "slides": [{"lines": [hidden]}]}]}),
+        )],
+    );
+    assert_eq!(written[0]["result"]["isError"], true, "create_song refuses it as well");
+    for (name, refused) in [("x".repeat(120), false), ("x".repeat(121), true), ("Two\nlines".to_owned(), true)] {
+        let (written, app) = talk(reading_only(), &[run_command(1, json!({"words": ["playlist", "new", name]}))]);
+        assert_eq!(
+            app.sent_any("playlist"),
+            !refused,
+            "{name:?}: sent as create_playlist would send it, or not at all"
+        );
+        if refused {
+            assert!(text_of(&written[0]).contains("A playlist's name is"), "{}", text_of(&written[0]));
+        }
+    }
+    let (written, _) = talk(on(), &[meta_tool(1, "describe_command", json!({"id": "song.new-words"}))]);
+    let assistants = &written[0]["result"]["structuredContent"]["assistants"];
+    assert_eq!(assistants["may_now"], false, "{assistants}");
+    assert!(assistants["why_not"].as_str().is_some_and(|why| why.contains("create_song")), "{assistants}");
+    let (written, _) = talk(on(), &[meta_tool(1, "list_commands", json!({"query": "song"}))]);
+    let listed = written[0]["result"]["structuredContent"]["commands"].as_array().cloned().unwrap_or_default();
+    assert!(listed.iter().all(|command| command["id"] != "song.new-words"), "{listed:?}");
+}

@@ -504,6 +504,9 @@ pub(super) fn plan_as_typed(args: &Args) -> Result<Plan, String> {
 /// Sends a command that needs no yes as it is, never marked as answered yes: the app's answer,
 /// with the row it is and its data (`get_status`'s change token left out, as that tool leaves it).
 pub fn run_now(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
+    if let Err(problem) = as_the_tools_check(words) {
+        return Answer::failed(problem);
+    }
     let call = McpCall { tool: tool.name.to_owned(), ..McpCall::default() };
     let reply = match app.send(words, &call) {
         Ok(reply) => reply,
@@ -524,6 +527,40 @@ pub fn run_now(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
         facts["warnings"] = json!(reply.warnings.iter().map(|warned| warned.code.as_str()).collect::<Vec<_>>());
     }
     Answer::with(reply.text, facts)
+}
+
+/// What the tools that make things check of their words, checked of the same command sent by
+/// `run_command`, so it makes nothing they wouldn't. A song is made only by `create_song`, which
+/// keeps every slide small enough to be shown whole in the question asked before it goes on the
+/// screens (`song new`'s words could hold a slide whose end the question cuts off); a playlist's
+/// name and an item's are one line, as `create_playlist` and `add_to_playlist` take them.
+pub(crate) fn as_the_tools_check(words: &[String]) -> Result<(), String> {
+    let word = |at: usize| words.get(at).map_or("", |word| word.trim());
+    let is = |at: usize, of: &str| word(at).eq_ignore_ascii_case(of);
+    let line = |at: usize, what: &str, most: usize| {
+        let text = word(at);
+        if text.chars().any(char::is_control) {
+            Err(bad(format!("{what} is one line of words.")))
+        } else if text.chars().count() > most {
+            Err(bad(format!("{what} is at most {most} characters.")))
+        } else {
+            Ok(())
+        }
+    };
+    if is(0, "song") && is(1, "new") {
+        return Err(bad(
+            "run_command doesn't make songs: use create_song, which keeps every slide small enough to be shown whole in the question asked before it goes on the screens."
+                .to_owned(),
+        ));
+    }
+    if is(0, "playlist") && is(1, "new") {
+        return line(2, "A playlist's name", 120);
+    }
+    if is(0, "playlist") && ["add", "header", "media", "placeholder", "passage"].iter().any(|verb| is(1, verb)) {
+        line(2, "An item", 200)?;
+        return line(4, "A playlist's name", 120);
+    }
+    Ok(())
 }
 
 /// The level the person chose, as the app says it: its answer to `status` checked (never carried
@@ -554,6 +591,7 @@ fn open_forms(spec: &Spec, switches: Switches) -> Vec<Open> {
         .iter()
         .filter_map(|example| {
             let words = split_line(example).ok()?;
+            as_the_tools_check(&words).ok()?;
             let kind = policy::decide(switches, &words, &yes).ok()?;
             let asks = policy::decide(switches, &words, &unasked).is_err();
             Some(Open { example, kind, asks })
@@ -712,7 +750,7 @@ pub(super) fn describe_command(args: &Args, app: &dyn App, tool: &str) -> Result
                 .examples
                 .first()
                 .and_then(|example| split_line(example).ok())
-                .and_then(|words| policy::kind_of(&words).err())
+                .and_then(|words| policy::kind_of(&words).err().or_else(|| as_the_tools_check(&words).err()))
                 .unwrap_or_else(|| "Only the forms SoftPresenter opens to assistants are theirs.".to_owned());
             (format!("Not an assistant's: {why}"), json!({"may_now": false, "why_not": why}))
         }
