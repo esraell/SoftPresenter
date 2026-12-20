@@ -12,6 +12,8 @@
   "control.undo.prop_before": "Se restauró lo que mostraba el gráfico {name} antes de elegir su imagen.",
   "control.undo.prop_again": "Se volvió a poner la imagen elegida en el gráfico {name}.",
   "control.undo.backdrop_again": "{name} vuelve a ser el telón de fondo.",
+  "control.undo.objects_back": "Los objetos de {name} ({kind}) volvieron a quedar como estaban.",
+  "control.undo.objects_again": "Se volvió a hacer el cambio en los objetos de {name} ({kind}).",
   "control.undo.no_backdrop_again": "Ya no hay telón de fondo. Las pantallas quedan en negro cuando no se muestra nada.",
   "control.undo.samples_away": "Se quitaron los fondos de muestra.",
   "control.undo.samples_back": "Se restauraron los fondos de muestra.",

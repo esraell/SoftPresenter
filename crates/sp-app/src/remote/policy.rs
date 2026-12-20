@@ -227,8 +227,9 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("mixer", &["", "status", "mute", "unmute"]),
     // The window's Hide the Words and Show Again.
     ("words", &["hide", "show"]),
-    // The objects of a slide, a prop, a template or a stage layout, listed and read.
-    ("object", &["list", "info"]),
+    // The objects of a slide, a prop, a template or a stage layout: listed, read and changed as
+    // the editors change them (a web page box only at the computer: `control_refusal`).
+    ("object", &["list", "info", "keys", "add", "set", "delete", "duplicate", "order", "rename", "hide", "lock"]),
     // What values hold, and which item of a list shows; making, changing and removing a value
     // is done at the computer.
     ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
@@ -351,8 +352,9 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     // A slide's objects, of a playlist's item or of a song by its number: a song named could be
     // one of the words that change a slide.
     ("slide", &["item", "#"]),
-    // The objects of a slide, a prop, a template or a stage layout, listed and read.
-    ("object", &["list", "info"]),
+    // The objects of a slide, a prop, a template or a stage layout, listed and read; changing
+    // them keeps something.
+    ("object", &["list", "info", "keys"]),
     ("playlists", &["", "--rev"]),
     ("libraries", &[""]),
     // A library's songs by its number, or shown in the window.
@@ -669,6 +671,10 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // a song taken out of a library (it stays on the box) are the presentation's, and stay open.
         ("song" | "media" | "theme" | "library" | "prop" | "message" | "timer" | "macro", "delete")
         | ("bible", "remove") => Some(2),
+        // The objects of slides, props, templates and stage layouts: made commands after room
+        // phones were given what they have, and changing them is none of theirs. Listing and
+        // reading them stay open.
+        ("object", "add" | "set" | "delete" | "duplicate" | "order" | "rename" | "hide" | "lock") => Some(2),
         _ => None,
     }
 }
@@ -989,6 +995,10 @@ fn control_refusal(args: &[String]) -> Option<String> {
                 .last()
                 .is_some_and(|word| word.eq_ignore_ascii_case("off") || word.eq_ignore_ascii_case("none")) =>
         {
+            at_computer(AtComputer::WebPage)
+        }
+        // The same for a web page box made or given an address by `object`.
+        ("object", "add" | "set") if crate::commands::objects::asks_for_a_web_page(args) => {
             at_computer(AtComputer::WebPage)
         }
         // NDI sends a screen to anyone on the network who asks, with no password: turned on at
@@ -2576,7 +2586,7 @@ mod tests {
         ("songs", &[]),
         ("slides", &[]),
         ("slide", &[]),
-        ("object", &[]),
+        ("object", &["add", "set", "delete", "duplicate", "order", "rename", "hide", "lock"]),
         ("playlists", &[]),
         ("libraries", &[]),
         ("library", &["delete"]),

@@ -90,9 +90,13 @@ pub fn asks_for_a_web_page(args: &[String]) -> bool {
         return false;
     }
     let Some(target) = args.get(2..).and_then(Target::words_in) else { return false };
+    // An address is a setting whose key `set` reads as `url`, read here exactly as `set` reads
+    // it (` URL =x` too).
+    let gives_an_address =
+        || args.iter().skip(2 + target).any(|w| w.split_once('=').is_some_and(|(key, _)| plain(key) == "url"));
     match word(1).as_str() {
-        "add" => word(2 + target) == "web",
-        "set" => args.iter().skip(2 + target).any(|w| w.to_lowercase().replace('-', "_").starts_with("url=")),
+        "add" => word(2 + target) == "web" || gives_an_address(),
+        "set" => gives_an_address(),
         _ => false,
     }
 }
@@ -352,6 +356,368 @@ pub fn settings(object: &Object) -> Value {
     serde_json::to_value(kept).unwrap_or_default()
 }
 
+/// The keys `object set` takes beyond `slide style`'s (which a text box takes too), as the
+/// inspector's tabs have them: the box's, then each kind's, then its builds.
+pub const SET_KEYS: &str = "\
+Settings for object set and object add (key=value):
+  box       x= y= w= h=   rotation=-360-360   opacity=0-100   flip_h=on|off   flip_v=on|off
+            behind=#RRGGBB[AA]|none (a shape's fill= too)   gradient=none|linear|radial
+            gradient_to=#RRGGBB   gradient_angle=0-360   stroke=0-100|off   stroke_color=#RRGGBB
+            box_shadow=on|off   box_shadow_color=   box_shadow_opacity=0-100
+            box_shadow_angle=0-360   box_shadow_offset=0-200   box_shadow_blur=0-200
+            name=NAME   hidden=on|off   locked=on|off
+  text      text=WORDS (\\n starts a new line), and every slide style key (sp slide style keys)
+  shape     shape=rectangle|rounded_rect|ellipse|triangle|right_triangle|rhombus|polygon|star|
+            double_arrow|arrow   corners=0-100 (a rectangle's)
+  media     fit=fit|fill|stretch
+  web       url=ADDRESS (at the computer only)
+  ndi       source=NAME   scaling=fit|fill|stretch   quality=full|light   sound=on|off
+  airplay   scaling=fit|fill|stretch
+  builds    build_in=none|dissolve|fly|zoom   build_in_side=left|right|top|bottom
+            build_in_seconds=0-10   build_in_delay=0-30   build_in_start=slide|click
+            build_in_paragraphs=on|off   build_out=none|dissolve|fly|zoom   build_out_side=…
+            build_out_seconds=0-10   build_out_delay=0-30
+";
+
+/// The width a box's outline starts at, switched on with no width given (the inspector's).
+const BOX_OUTLINE: f32 = 4.0;
+
+/// The shadow a box starts with, switched on (the inspector's): 75 % black, down and right.
+const BOX_SHADOW: sp_model::Shadow =
+    sp_model::Shadow { color: sp_model::Rgba::BLACK, opacity: 0.75, angle: 315.0, offset: 5.0, blur: 5.0 };
+
+/// Whether a word is a setting (`key=value`, the key a plain word), not words to show.
+pub fn is_setting(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(key, _)| {
+        !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    })
+}
+
+fn number(key: &str, value: &str, low: f32, high: f32) -> Result<f32, String> {
+    match value.trim().parse::<f32>() {
+        Ok(n) if n.is_finite() && (low..=high).contains(&n) => Ok(n),
+        _ => Err(format!("{key} goes from {low} to {high}, not {value}.")),
+    }
+}
+
+fn on_off(key: &str, value: &str) -> Result<bool, String> {
+    match value.trim().to_lowercase().as_str() {
+        "on" | "yes" | "true" => Ok(true),
+        "off" | "no" | "false" => Ok(false),
+        _ => Err(format!("{key} is on or off, not {value}.")),
+    }
+}
+
+fn colour(key: &str, value: &str) -> Result<sp_model::Rgba, String> {
+    crate::slide_cli::parse_color(value).ok_or_else(|| format!("{key} is a colour written #RRGGBB, not {value}."))
+}
+
+fn colour_or_none(key: &str, value: &str) -> Result<Option<sp_model::Rgba>, String> {
+    if matches!(value.trim().to_lowercase().as_str(), "none" | "off" | "reset") {
+        return Ok(None);
+    }
+    colour(key, value).map(Some)
+}
+
+fn plain(word: &str) -> String {
+    word.trim().to_lowercase().replace(['-', ' '], "_")
+}
+
+/// A shape by its name (`right_triangle`, `Right Triangle`).
+pub fn shape_named(typed: &str) -> Option<sp_model::Shape> {
+    sp_model::Shape::ALL.into_iter().find(|shape| plain(shape.name()) == plain(typed))
+}
+
+fn fit_named(key: &str, value: &str) -> Result<sp_model::ImageFit, String> {
+    sp_model::ImageFit::ALL
+        .into_iter()
+        .find(|fit| plain(fit.name()) == plain(value))
+        .ok_or_else(|| format!("{key} is fit, fill or stretch, not {value}."))
+}
+
+fn effect_named(key: &str, value: &str) -> Result<Option<sp_model::BuildEffect>, String> {
+    match plain(value).as_str() {
+        "none" | "off" => Ok(None),
+        "dissolve" => Ok(Some(sp_model::BuildEffect::Dissolve)),
+        "fly" => Ok(Some(sp_model::BuildEffect::Fly)),
+        "zoom" => Ok(Some(sp_model::BuildEffect::Zoom)),
+        _ => Err(format!("{key} is none, dissolve, fly or zoom, not {value}.")),
+    }
+}
+
+fn side_named(key: &str, value: &str) -> Result<sp_model::Direction, String> {
+    use sp_model::Direction;
+    match plain(value).trim_start_matches("from_") {
+        "left" => Ok(Direction::FromLeft),
+        "right" => Ok(Direction::FromRight),
+        "top" => Ok(Direction::FromTop),
+        "bottom" => Ok(Direction::FromBottom),
+        _ => Err(format!("{key} is left, right, top or bottom, not {value}.")),
+    }
+}
+
+/// A build key (`build_in…`, `build_out…`), as the inspector's Build tab sets it: an effect
+/// chosen starts with the usual settings, or keeps the ones there; a build out always waits for
+/// a click. `None` for a key that is no build's.
+fn set_build(object: &mut Object, key: &str, value: &str) -> Option<Result<String, String>> {
+    let (coming_in, rest) = match (key.strip_prefix("build_in"), key.strip_prefix("build_out")) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => return None,
+    };
+    let is_text = matches!(object.kind, ObjectKind::Text { .. });
+    let slot = if coming_in { &mut object.build_in } else { &mut object.build_out };
+    let which = if coming_in { "build in" } else { "build out" };
+    if rest.is_empty() {
+        return Some(effect_named(key, value).map(|effect| {
+            *slot = effect.map(|effect| {
+                let was = slot.unwrap_or(sp_model::Build::of(effect));
+                sp_model::Build { effect, on_click: !coming_in || (slot.is_some() && was.on_click), ..was }
+            });
+            match effect {
+                Some(effect) => format!("{which} {}", effect.name(coming_in)),
+                None => format!("no {which}"),
+            }
+        }));
+    }
+    let Some(build) = slot.as_mut() else {
+        return Some(Err(format!("{key}: choose its effect first (build_{}=dissolve|fly|zoom).", &which[6..])));
+    };
+    Some((|| {
+        Ok(match rest {
+            "_side" => {
+                build.direction = side_named(key, value)?;
+                format!("{which} {}", build.direction.name())
+            }
+            "_seconds" => {
+                build.seconds = number(key, value, 0.0, 10.0)?;
+                format!("{which} {} s", build.seconds)
+            }
+            "_delay" => {
+                build.delay = number(key, value, 0.0, 30.0)?;
+                format!("{which} after {} s", build.delay)
+            }
+            "_start" if coming_in => {
+                build.on_click = match plain(value).as_str() {
+                    "click" | "on_click" => true,
+                    "slide" | "with_slide" => false,
+                    _ => return Err(format!("{key} is slide or click, not {value}.")),
+                };
+                format!("{which} {}", if build.on_click { "on a click" } else { "with the slide" })
+            }
+            "_paragraphs" if coming_in && is_text => {
+                build.by_paragraph = on_off(key, value)?;
+                format!("{which} by paragraph {}", if build.by_paragraph { "on" } else { "off" })
+            }
+            _ => return Err(format!("{key} isn't a setting of a build. See: sp object keys")),
+        })
+    })())
+}
+
+/// Changes an object's settings as the inspector's tabs change them (see [`SET_KEYS`]), and says
+/// each change. `place` is where it sits now, for a box that follows its theme's place.
+pub fn set(object: &mut Object, place: SlideRect, settings: &[String]) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    let mut frame = Vec::new();
+    let mut style = Vec::new();
+    let is_text = matches!(object.kind, ObjectKind::Text { .. });
+    for setting in settings {
+        let Some((key, value)) = setting.split_once('=') else {
+            // `reset` alone: the words' look goes back to the theme's.
+            if is_text {
+                style.push(setting.clone());
+                continue;
+            }
+            return Err(format!("{setting}: write each setting as key=value. See: sp object keys"));
+        };
+        let key = plain(key);
+        if let Some(done) = set_build(object, &key, value) {
+            said.push(done?);
+            continue;
+        }
+        let kind = kind_word(object);
+        match (key.as_str(), &mut object.kind) {
+            ("x" | "y" | "w" | "h" | "width" | "height", _) => frame.push(setting.clone()),
+            ("name", _) => {
+                let name = value.trim();
+                if name.is_empty() {
+                    return Err("An object's name can't be empty.".to_owned());
+                }
+                object.name = crate::editor::typed_object_name(object, name);
+                said.push(format!("named {name}"));
+            }
+            ("rotation", _) => {
+                object.rotation = number(&key, value, -360.0, 360.0)?;
+                said.push(format!("turned {}°", object.rotation));
+            }
+            ("opacity", _) => {
+                object.opacity = number(&key, value, 0.0, 100.0)? / 100.0;
+                said.push(format!("opacity {:.0}%", object.opacity * 100.0));
+            }
+            ("behind", _) | ("fill", ObjectKind::Shape { .. }) => {
+                object.fill = colour_or_none(&key, value)?;
+                said.push(format!("{key} {}", if object.fill.is_some() { value.trim() } else { "none" }));
+            }
+            ("gradient", _) => {
+                let kind = match plain(value).as_str() {
+                    "none" | "off" => sp_model::GradientKind::None,
+                    "linear" => sp_model::GradientKind::Linear,
+                    "radial" => sp_model::GradientKind::Radial,
+                    _ => return Err(format!("gradient is none, linear or radial, not {value}.")),
+                };
+                object.gradient = (kind != sp_model::GradientKind::None)
+                    .then(|| sp_model::Gradient { kind, ..object.gradient.unwrap_or_default() });
+                said.push(format!("gradient {}", plain(value)));
+            }
+            ("gradient_to" | "gradient_angle", _) => {
+                let mut gradient = object.gradient.unwrap_or(sp_model::Gradient {
+                    kind: sp_model::GradientKind::Linear,
+                    ..sp_model::Gradient::default()
+                });
+                if key == "gradient_to" {
+                    gradient.to = colour(&key, value)?;
+                } else {
+                    gradient.angle = number(&key, value, 0.0, 360.0)?;
+                }
+                object.gradient = Some(gradient);
+                said.push(format!("{key} {}", value.trim()));
+            }
+            ("stroke", _) => {
+                let width = if matches!(plain(value).as_str(), "off" | "none") {
+                    0.0
+                } else {
+                    number(&key, value, 0.0, 100.0)?
+                };
+                let color = object.stroke.map_or(sp_model::Rgba::WHITE, |stroke| stroke.color);
+                object.stroke = (width > 0.0).then_some(sp_model::StrokeLook { width, color });
+                said.push(if width > 0.0 { format!("stroke {width}") } else { "no stroke".to_owned() });
+            }
+            ("stroke_color" | "stroke_colour", _) => {
+                let width = object.stroke.map_or(BOX_OUTLINE, |stroke| stroke.width);
+                object.stroke = Some(sp_model::StrokeLook { width, color: colour(&key, value)? });
+                said.push(format!("stroke colour {}", value.trim()));
+            }
+            ("box_shadow", _) => {
+                object.shadow = on_off(&key, value)?.then(|| object.shadow.unwrap_or(BOX_SHADOW));
+                said.push(format!("box shadow {}", if object.shadow.is_some() { "on" } else { "off" }));
+            }
+            (
+                "box_shadow_color" | "box_shadow_colour" | "box_shadow_opacity" | "box_shadow_angle"
+                | "box_shadow_offset" | "box_shadow_blur",
+                _,
+            ) => {
+                let mut shadow = object.shadow.unwrap_or(BOX_SHADOW);
+                match key.as_str() {
+                    "box_shadow_opacity" => shadow.opacity = number(&key, value, 0.0, 100.0)? / 100.0,
+                    "box_shadow_angle" => shadow.angle = number(&key, value, 0.0, 360.0)?,
+                    "box_shadow_offset" => shadow.offset = number(&key, value, 0.0, 200.0)?,
+                    "box_shadow_blur" => shadow.blur = number(&key, value, 0.0, 200.0)?,
+                    _ => shadow.color = colour(&key, value)?,
+                }
+                object.shadow = Some(shadow);
+                said.push(format!("{} {}", key.replace('_', " "), value.trim()));
+            }
+            ("flip_h", _) => {
+                object.flip_h = on_off(&key, value)?;
+                said.push(format!("flipped across {}", if object.flip_h { "on" } else { "off" }));
+            }
+            ("flip_v", _) => {
+                object.flip_v = on_off(&key, value)?;
+                said.push(format!("flipped down {}", if object.flip_v { "on" } else { "off" }));
+            }
+            ("hidden", _) => {
+                object.hidden = on_off(&key, value)?;
+                said.push((if object.hidden { "hidden" } else { "shown" }).to_owned());
+            }
+            ("locked", _) => {
+                object.locked = on_off(&key, value)?;
+                said.push((if object.locked { "locked" } else { "unlocked" }).to_owned());
+            }
+            ("text" | "words", ObjectKind::Text { text, spans, .. }) if object.link.is_none() => {
+                let words = value.replace("\\n", "\n");
+                sp_model::edit_text(text, spans, 0, usize::MAX, &words);
+                said.push(format!("says \"{}\"", words.replace('\n', " / ")));
+            }
+            ("shape", ObjectKind::Shape { shape, .. }) => {
+                let was = *shape;
+                let to = shape_named(value).ok_or_else(|| {
+                    let names: Vec<String> = sp_model::Shape::ALL.iter().map(|shape| plain(shape.name())).collect();
+                    format!("shape is one of {}, not {value}.", names.join(", "))
+                })?;
+                object.kind.set_shape(to);
+                crate::inspector::follow_shape_name(object, was);
+                said.push(format!("shape {}", to.name()));
+            }
+            ("corners", ObjectKind::Shape { shape, .. }) => {
+                if !shape.is_rectangle() {
+                    return Err("Only a rectangle has corners to round.".to_owned());
+                }
+                let share = number(&key, value, 0.0, 100.0)? / 100.0;
+                object.kind.set_corner(share * sp_model::Shape::CORNER_MOST);
+                said.push(format!("corners {}%", value.trim()));
+            }
+            ("fit", ObjectKind::Image { fit, .. }) => {
+                *fit = fit_named(&key, value)?;
+                said.push(format!("fits {}", fit.name()));
+            }
+            ("url", ObjectKind::Web { url }) => {
+                let address = crate::service_cli::slide_web_address(value);
+                if let Some(refused) = crate::service_cli::slide_web_refused(&address) {
+                    return Err(refused);
+                }
+                said.push(match crate::slide_cli::costly_web_label(&address) {
+                    Some(label) => format!("shows {label}"),
+                    None => format!("shows the web page {address}"),
+                });
+                *url = address;
+            }
+            ("source", ObjectKind::Ndi { source, .. }) => {
+                *source = value.trim().to_owned();
+                said.push(format!("source {}", value.trim()));
+            }
+            ("scaling", ObjectKind::Ndi { scaling, .. } | ObjectKind::Mirror { scaling }) => {
+                *scaling = fit_named(&key, value)?;
+                said.push(format!("fits {}", scaling.name()));
+            }
+            ("quality", ObjectKind::Ndi { quality, .. }) => {
+                *quality = match plain(value).as_str() {
+                    "full" => sp_model::NdiQuality::Full,
+                    "light" => sp_model::NdiQuality::Light,
+                    _ => return Err(format!("quality is full or light, not {value}.")),
+                };
+                said.push(format!("{} quality", quality.name()));
+            }
+            ("sound", ObjectKind::Ndi { sound, .. }) => {
+                *sound = on_off(&key, value)?;
+                said.push(format!("sound {}", if *sound { "on" } else { "off" }));
+            }
+            (_, ObjectKind::Text { .. }) => style.push(setting.clone()),
+            _ => return Err(format!("{key} isn't a setting of a {kind} object. See: sp object keys")),
+        }
+    }
+    if !frame.is_empty() {
+        let at = crate::slide_cli::set_frame(object.frame.unwrap_or(place), &frame)?;
+        object.frame = Some(at);
+        said.push(format!("at x={:.0} y={:.0} w={:.0} h={:.0}", at.x, at.y, at.w, at.h));
+    }
+    if !style.is_empty() {
+        if object.link.is_some() && style.iter().any(|setting| plain(setting).starts_with("text=")) {
+            return Err("A linked box shows what it is linked to: it has no words of its own to set.".to_owned());
+        }
+        let ObjectKind::Text { style: look, .. } = &mut object.kind else { unreachable!("only text objects") };
+        said.extend(crate::slide_cli::apply_settings(look, &style)?);
+    }
+    Ok(said)
+}
+
+/// The place in the editors' Objects list (front first: how many rows are above it, before it
+/// moves) that takes an object to number `to` (from 1, the bottom one), from where it is.
+pub fn slot_for(count: usize, from: usize, to: usize) -> usize {
+    let row_from = count - 1 - from;
+    let row_to = count - to.clamp(1, count);
+    if row_to > row_from { row_to + 1 } else { row_to }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,5 +850,98 @@ mod tests {
         assert!(!asks(&["object", "set", "prop", "Welcome", "Title", "text=url=web"]));
         assert!(!asks(&["object", "add", "slide", "Welcome"]));
         assert!(!asks(&["slide", "web", "Welcome", "1", "example.org"]));
+        // Every way of writing the key that `set` takes as `url` is asked for here too.
+        for typed in ["url=example.org", "URL=example.org", " url=example.org", "url =example.org", "Url\t=example.org"]
+        {
+            assert!(asks(&["object", "set", "prop", "Welcome", "Page", typed]), "{typed:?}");
+            assert!(asks(&["object", "add", "prop", "Welcome", "ndi", typed]), "{typed:?}");
+            let mut page = Object::shape(sp_model::Shape::Rectangle);
+            page.kind = ObjectKind::Web { url: String::new() };
+            let place = SlideRect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 };
+            assert!(set(&mut page, place, &words(&[typed])).is_ok(), "{typed:?}");
+            assert_eq!(page.kind, ObjectKind::Web { url: "https://example.org".to_owned() }, "{typed:?}");
+        }
+        // And what `set` takes as another key isn't.
+        for typed in ["urls=example.org", "x=10", "text=url=example.org", "my_url=example.org"] {
+            assert!(!asks(&["object", "set", "prop", "Welcome", "Page", typed]), "{typed:?}");
+        }
+    }
+
+    /// `object set` changes what the inspector's tabs change, each by its key, and says each.
+    #[test]
+    fn settings_change_an_object_as_the_inspector_does() {
+        let place = SlideRect { x: 100.0, y: 100.0, w: 400.0, h: 300.0 };
+        let mut bar = Object::shape(Shape::Rectangle);
+        let own = bar.frame.expect("a shape has its own box");
+        let said = set(
+            &mut bar,
+            place,
+            &words(&[
+                "fill=#c00000",
+                "corners=50",
+                "x=10",
+                "w=800",
+                "rotation=15",
+                "opacity=80",
+                "box_shadow=on",
+                "stroke_color=#ffffff",
+                "build_in=dissolve",
+                "build_in_seconds=2",
+            ]),
+        )
+        .expect("each is a setting of a shape");
+        assert_eq!(bar.fill, crate::slide_cli::parse_color("#c00000"));
+        assert_eq!(bar.frame, Some(SlideRect { x: 10.0, w: 800.0, ..own }), "the rest of its box kept");
+        // A box that follows its theme's place takes it as its own, then the change.
+        let mut follows = Object::text(Role::primary(), "Hello");
+        set(&mut follows, place, &words(&["y=40"])).expect("a place");
+        assert_eq!(follows.frame, Some(SlideRect { y: 40.0, ..place }));
+        assert_eq!(bar.rotation, 15.0);
+        assert!((bar.opacity - 0.8).abs() < 1e-6);
+        assert_eq!(bar.shadow, Some(BOX_SHADOW), "a shadow switched on starts as the inspector's does");
+        assert_eq!(bar.stroke.map(|stroke| stroke.width), Some(BOX_OUTLINE));
+        let build = bar.build_in.expect("a build in");
+        assert_eq!((build.effect, build.seconds, build.on_click), (sp_model::BuildEffect::Dissolve, 2.0, false));
+        assert!(said.iter().any(|line| line == "corners 50%"), "{said:?}");
+        // A star has no corners, and a shape no address (`object set` then keeps nothing: the
+        // draft it changed is thrown away).
+        assert!(set(&mut bar.clone(), place, &words(&["shape=star", "corners=10"])).is_err());
+        let mut star = Object::shape(Shape::Star);
+        assert!(set(&mut star, place, &words(&["corners=10"])).unwrap_err().contains("Only a rectangle"));
+        assert!(
+            set(&mut star, place, &words(&["url=example.org"])).unwrap_err().contains("isn't a setting of a shape")
+        );
+        assert!(
+            set(&mut star, place, &words(&["build_out_seconds=2"])).unwrap_err().contains("choose its effect first")
+        );
+        assert_eq!(set(&mut bar.clone(), place, &words(&["shape=ellipse"])).map(|said| said.len()), Ok(1));
+        // A text box: its words, and every slide style key.
+        let mut title = Object::text(Role::primary(), "Hello");
+        set(&mut title, place, &words(&["text=Good\\nmorning", "size=90", "align=left"]))
+            .expect("a text box's settings");
+        let ObjectKind::Text { text, style, .. } = &title.kind else { unreachable!() };
+        assert_eq!(text, "Good\nmorning");
+        assert_eq!(style.size, Some(90.0));
+        assert!(set(&mut title, place, &words(&["size=nine"])).is_err());
+    }
+
+    /// A place in the editors' Objects list (front first, counted before the move) that takes an
+    /// object to each number from the bottom, from each place, as `move_in_stack` moves it.
+    #[test]
+    fn an_object_goes_to_the_number_asked_for() {
+        let count = 5;
+        for from in 0..count {
+            for to in 1..=count {
+                let slot = slot_for(count, from, to);
+                // `move_in_stack`'s own steps, on the list front first.
+                let mut list: Vec<usize> = (0..count).rev().collect();
+                let row = list.iter().position(|&at| at == from).expect("there");
+                let moved_to = if slot > row { slot - 1 } else { slot }.min(count - 1);
+                let object = list.remove(row);
+                list.insert(moved_to, object);
+                list.reverse();
+                assert_eq!(list.iter().position(|&at| at == from), Some(to - 1), "from {from} to number {to}");
+            }
+        }
     }
 }

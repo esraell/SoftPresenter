@@ -416,6 +416,37 @@ pub fn fixed_text_label() -> &'static str {
     t("editor.role.fixed_text", "Fixed text")
 }
 
+/// A theme's template remade from a draft of it, as the Theme Editor remakes it after each
+/// change (and `object …` after each of its changes): `before` is the draft's slide before the
+/// change.
+pub fn template_from_draft(
+    template: &sp_model::ThemeTemplate,
+    before: &Slide,
+    draft: &mut EditDraft,
+) -> sp_model::ThemeTemplate {
+    // What a box added in the editor holds is settled once, here, and never from its name: Main
+    // or Reference when the template has room, or else fixed text. Undo and Redo put back what
+    // was, settled as it was then.
+    let stepped = draft.stepped;
+    if !stepped {
+        settle_boxes(template, before, &mut draft.slide);
+    }
+    // A layout's shapes, pictures, videos and fixed text are drawn behind the words on its
+    // slides or in front of them, so the editor keeps each behind all its boxes for words or in
+    // front of them all; a new one starts behind them, but for fixed text, which starts in front
+    // (behind them it could not be picked on the slide). Undo and Redo put back what was.
+    let known: Vec<Uuid> = template.objects.iter().map(|object| object.id).collect();
+    let fixed_text: Vec<Uuid> = draft
+        .slide
+        .objects
+        .iter()
+        .filter(|object| sp_model::ThemeTemplate::is_fixed_text(object))
+        .map(|object| object.id)
+        .collect();
+    draft.keep_layers(|id| !stepped && !known.contains(&id) && !fixed_text.contains(&id));
+    template.with_slide(&draft.slide)
+}
+
 /// Settles what the text boxes of a template's slide hold after a change in the Theme Editor,
 /// `before` being the slide as it was. No role is ever made from a box's name.
 ///

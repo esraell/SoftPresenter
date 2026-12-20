@@ -12,6 +12,8 @@
   "control.undo.prop_before": "Das Requisit „{name}“ sieht wieder so aus wie vor der Bildauswahl.",
   "control.undo.prop_again": "Das Requisit „{name}“ zeigt wieder das ausgewählte Bild.",
   "control.undo.backdrop_again": "„{name}“ ist wieder der Hintergrund.",
+  "control.undo.objects_back": "Die Objekte von „{name}“ ({kind}) sind wieder wie vorher.",
+  "control.undo.objects_again": "Die Änderung an den Objekten von „{name}“ ({kind}) wurde erneut vorgenommen.",
   "control.undo.no_backdrop_again": "Es gibt wieder keinen Hintergrund. Die Bildschirme bleiben schwarz, wenn nichts gezeigt wird.",
   "control.undo.samples_away": "Die Beispielhintergründe wurden entfernt.",
   "control.undo.samples_back": "Die Beispielhintergründe wurden wiederhergestellt.",

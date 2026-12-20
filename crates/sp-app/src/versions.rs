@@ -396,8 +396,15 @@ impl crate::App {
     /// theme is gone or has changed so much that it can't be.
     pub(crate) fn redo_theme_removed(&mut self, removed: &crate::removed::Removed, back: bool) -> bool {
         use crate::removed::Removed;
-        let (Removed::Template { theme, .. } | Removed::Version { theme, .. }) = removed else { return false };
-        let Some(index) = self.themes.iter().position(|have| have.id == *theme) else { return false };
+        let theme = match removed {
+            Removed::Template { theme, .. } | Removed::Version { theme, .. } => *theme,
+            Removed::Objects { of, .. } => match &**of {
+                crate::removed::ObjectsOf::Template { theme, .. } => *theme,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let Some(index) = self.themes.iter().position(|have| have.id == theme) else { return false };
         let Some(show) = removed.redo_in_theme(&mut self.themes[index], back) else { return false };
         // A template for Bible slides put back in the main theme takes the translations back.
         let bible =
@@ -412,7 +419,7 @@ impl crate::App {
     /// After versions changed in these themes (by their places): each is saved, the Theme
     /// Editor's copy of one brought up to date (showing `show`, a set and a template of it, when
     /// given), and everything drawn with them drawn again.
-    fn versions_saved(&mut self, changed: &[usize], show: Option<(Option<Uuid>, usize)>) {
+    pub(crate) fn versions_saved(&mut self, changed: &[usize], show: Option<(Option<Uuid>, usize)>) {
         for at in changed {
             self.hold_theme_for_output(*at);
             if !self.themes_unsaved.contains(at) {

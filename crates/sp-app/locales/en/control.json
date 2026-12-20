@@ -16,6 +16,8 @@
   "control.undo.prop_before": "Put back what the prop {name} showed before its picture was chosen.",
   "control.undo.prop_again": "Gave the prop {name} the picture chosen again.",
   "control.undo.backdrop_again": "{name} is the backdrop again.",
+  "control.undo.objects_back": "Put the objects of the {kind} {name} back as they were.",
+  "control.undo.objects_again": "Made the change to the objects of the {kind} {name} again.",
   "control.undo.no_backdrop_again": "No backdrop again: the screens are black when nothing is showing.",
   "control.undo.samples_away": "Took the sample backgrounds away.",
   "control.undo.samples_back": "Put the sample backgrounds back.",

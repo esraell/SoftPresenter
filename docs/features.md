@@ -4301,7 +4301,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   line and the remote page: `object list TARGET` lists them from the bottom up with each one's
   number, id, name, kind and box, and `object info TARGET OBJECT` gives one with every setting
   it keeps. An object is named by its number, name, role or `#ID`; a name several objects share
-  is refused as ambiguous, with each that fits and its id.
+  is refused as ambiguous, with each that fits and its id. `object add` makes any kind the
+  editor's Add menu has (text, a shape, a picture or video from the media bin, a web page at the
+  computer, NDI, AirPlay, linked text), `object set` changes what the inspector's tabs change
+  (box, fill, outline, shadow, words and their look, shape, media, NDI and builds), and `object
+  delete|duplicate|order|rename|hide|lock` do what the editor's do. Each is one step for undo and
+  reaches the screens as the editor's changes do.
 - Reading a playlist from the command line, for a script or a control page: `slides item N [in
   PLAYLIST]` lists an item's slides, a saved Bible passage's too (made as opening it would make
   them, leaving the Bible page as it is), `slide item N SLIDE` shows one of them, and `--full`

@@ -1286,7 +1286,7 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section {
-        heading: "Objects on a slide, a prop, a template or a stage layout",
+        heading: "Objects on a slide, a prop, a template or a stage layout (each change is one step for undo)",
         lines: &[
             line(
                 "object list TARGET",
@@ -1304,6 +1304,44 @@ pub const SECTIONS: &[Section] = &[
                     "one object and every setting it keeps; OBJECT is its number,",
                     "name, role or #ID (quoted: \"#3f2a\")",
                 ],
+            ),
+            line("object keys", &["object.keys"], &["the settings object set and object add take"]),
+            line(
+                "object add TARGET KIND [WHAT] [key=value…]",
+                &["object.add", "object.add-web"],
+                &[
+                    "an object, as the editor's Add menu makes it: text [WORDS],",
+                    "shape [SHAPE], media ITEM (from the media bin), web URL (at the",
+                    "computer only), ndi [SOURCE], airplay or linked WHAT (Clock…)",
+                ],
+            ),
+            line(
+                "object set TARGET OBJECT key=value…",
+                &["object.set", "object.set-url"],
+                &[
+                    "an object's box, words and look, shape, media, web page (url=,",
+                    "at the computer only), NDI source and builds, as the inspector",
+                    "sets them",
+                ],
+            ),
+            line(
+                "object delete TARGET OBJECT | object duplicate TARGET OBJECT",
+                &["object.delete", "object.duplicate"],
+                &[],
+            ),
+            line(
+                "object order TARGET OBJECT front|forward|backward|bottom|N",
+                &["object.order"],
+                &[
+                    "the editor's Bring to Front, Bring Forward, Send Backward, Send",
+                    "to Back, or number N from the bottom",
+                ],
+            ),
+            line("object rename TARGET OBJECT NAME", &["object.rename"], &[]),
+            line(
+                "object hide TARGET OBJECT [on|off] | object lock TARGET OBJECT [on|off]",
+                &["object.hide", "object.lock"],
+                &[],
             ),
         ],
     },
@@ -1867,10 +1905,10 @@ mod tests {
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
-        // in one step, 9 for the overlay pages and 2 for the objects of a slide, a prop, a template
+        // in one step, 9 for the overlay pages and 9 for the objects of a slide, a prop, a template
         // or a stage layout, less the one that gives the general names (`presentation …`), which
         // names words, not a shape of its own.
-        assert_eq!(commands, 319, "the help's command lines");
+        assert_eq!(commands, 326, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

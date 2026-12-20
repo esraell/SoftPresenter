@@ -566,6 +566,7 @@
   "notices.undo.label.samples": "додавання зразків фонів",
   "notices.undo.label.prop_picture": "зміна зображення в накладці «{name}»",
   "notices.undo.label.backdrop": "зміна заставки",
+  "notices.undo.label.objects": "зміна об’єктів «{name}» ({kind})",
   "notices.undo.label.deleted": "{name} ({kind}, видалення)",
   "notices.keychain.denied_one": "macOS не дала SoftPresenter прочитати збережений вхід для {name}. Нічого не втрачено. Натисніть «Повторити» і, коли macOS запитає, виберіть «Дозволяти завжди» та введіть пароль цього Mac.",
   "notices.keychain.denied_many": "macOS не дала SoftPresenter прочитати збережені входи: {names}. Нічого не втрачено. Натисніть «Повторити» і, коли macOS запитає, виберіть «Дозволяти завжди» та введіть пароль цього Mac. Вона запитає по одному разу для кожного.",

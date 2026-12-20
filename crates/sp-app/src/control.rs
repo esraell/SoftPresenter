@@ -1603,8 +1603,8 @@ pub fn only_reads(args: &[String]) -> bool {
         // `slide SONG N` (whatever the song is called: `slide_cli::reads_a_slide`) and `slide
         // item N SLIDE …`, not `slide text …`.
         "slide" => word(1) == "item" || crate::slide_cli::reads_a_slide(args),
-        // `object list …` and `object info …`, not a change.
-        "object" => matches!(word(1).as_str(), "list" | "info"),
+        // `object list …`, `object info …` and `object keys`, not a change.
+        "object" => matches!(word(1).as_str(), "list" | "info" | "keys"),
         _ => false,
     }
 }
@@ -2458,12 +2458,27 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
 
   Put a song name with spaces in quotes: slide style \"Blessed Assurance\" all size=90
 
-Objects on a slide, a prop, a template or a stage layout
+Objects on a slide, a prop, a template or a stage layout (each change is one step for undo)
   object list TARGET           its objects from the bottom up, each with its number, name,
                                kind, box and #ID; TARGET is slide SONG N, prop PROP,
                                template THEME TEMPLATE or stage LAYOUT
   object info TARGET OBJECT    one object and every setting it keeps; OBJECT is its number,
                                name, role or #ID (quoted: \"#3f2a\")
+  object keys                  the settings object set and object add take
+  object add TARGET KIND [WHAT] [key=value…]
+                               an object, as the editor's Add menu makes it: text [WORDS],
+                               shape [SHAPE], media ITEM (from the media bin), web URL (at the
+                               computer only), ndi [SOURCE], airplay or linked WHAT (Clock…)
+  object set TARGET OBJECT key=value…
+                               an object's box, words and look, shape, media, web page (url=,
+                               at the computer only), NDI source and builds, as the inspector
+                               sets them
+  object delete TARGET OBJECT | object duplicate TARGET OBJECT
+  object order TARGET OBJECT front|forward|backward|bottom|N
+                               the editor's Bring to Front, Bring Forward, Send Backward, Send
+                               to Back, or number N from the bottom
+  object rename TARGET OBJECT NAME
+  object hide TARGET OBJECT [on|off] | object lock TARGET OBJECT [on|off]
 
 Screens and settings
   screens                      each screen and what it is doing
@@ -6721,6 +6736,9 @@ mod tests {
             ("NDI Status", false),
             ("object list prop Welcome", false),
             ("OBJECT INFO stage Band 2", false),
+            ("object keys", false),
+            ("object add prop Welcome text Hello", true),
+            ("Object Hide prop Welcome Bar off", true),
             ("a-command-not-made-yet", true),
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");

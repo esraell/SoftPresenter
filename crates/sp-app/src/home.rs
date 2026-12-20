@@ -5490,28 +5490,7 @@ fn edit_view(
             // A theme's layout: the theme is remade from it, and the app takes the theme.
             Some(edit) => {
                 if let Some(template) = edit.open_template_mut() {
-                    // What a box added in the editor holds is settled once, here, and never
-                    // from its name: Main or Reference when the template has room, or else
-                    // fixed text. Undo and Redo put back what was, settled as it was then.
-                    let stepped = draft.stepped;
-                    if !stepped {
-                        crate::editor::settle_boxes(template, &before, &mut draft.slide);
-                    }
-                    // A layout's shapes, pictures, videos and fixed text are drawn behind the
-                    // words on its slides or in front of them, so the editor keeps each behind
-                    // all its boxes for words or in front of them all; a new one starts behind
-                    // them, but for fixed text, which starts in front (behind them it could not
-                    // be picked on the slide). Undo and Redo put back what was.
-                    let known: Vec<sp_model::Uuid> = template.objects.iter().map(|object| object.id).collect();
-                    let fixed_text: Vec<sp_model::Uuid> = draft
-                        .slide
-                        .objects
-                        .iter()
-                        .filter(|object| sp_model::ThemeTemplate::is_fixed_text(object))
-                        .map(|object| object.id)
-                        .collect();
-                    draft.keep_layers(|id| !stepped && !known.contains(&id) && !fixed_text.contains(&id));
-                    *template = template.with_slide(&draft.slide);
+                    *template = crate::editor::template_from_draft(template, &before, draft);
                     edit.changed = true;
                 }
             }

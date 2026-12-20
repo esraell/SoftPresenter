@@ -1215,9 +1215,30 @@ a comment. A name that fits several objects (a copy keeps its name) is refused w
 |---|---|
 | `object list TARGET` | Its objects from the bottom up: number, name, kind (`text`, `linked`, `shape`, `media`, `web`, `ndi`, `airplay`, `screen`), box, hidden or locked, and the start of its id. Its JSON: `of` (`kind`, `name`) and `objects`, each with `number`, `id`, `name`, `kind`, `role`, `box` (`x`, `y`, `w`, `h`, and `own`: false where it follows its theme's place), `hidden` and `locked` |
 | `object info TARGET OBJECT` | One object: the same, with what it shows and each box setting that isn't the usual; its JSON adds `settings`, everything the object keeps (a VoxLive display's address left out) |
+| `object keys` | The settings `object set` and `object add` take |
+| `object add TARGET KIND [WHAT] [key=value…]` | An object, made as the editor's Add menu makes it, then given the settings: `text [WORDS]`, `shape [SHAPE]` (a rectangle when none is named), `media ITEM` (a picture or video from the media bin), `web URL` (at the computer only, as `slide web`), `ndi [SOURCE]`, `airplay`, or `linked WHAT`, one of Add › Linked Text's choices there (`Clock`, `Slide Notes`, a timer by its name…; the stage's for a stage layout, a template's own for a template). A text box added to a template holds the main words if no box does (on a Bible template, then the reference), or else is fixed text, as the Theme Editor settles it |
+| `object set TARGET OBJECT key=value…` | Changes an object as the inspector's tabs do: its box (`x`, `y`, `w`, `h`, `rotation`, `opacity`, `flip_h`, `flip_v`, `name`, `hidden`, `locked`), fill (`behind`, a shape's `fill`, `gradient`, `gradient_to`, `gradient_angle`), outline (`stroke`, `stroke_color`) and shadow (`box_shadow`, `box_shadow_color`, `_opacity`, `_angle`, `_offset`, `_blur`); a text box's `text` and every `slide style` key; a shape's `shape` and a rectangle's `corners`; a picture's `fit`; a web page box's `url` (at the computer only); an NDI box's `source`, `scaling`, `quality` and `sound`; and builds (`build_in`, `build_in_side`, `_seconds`, `_delay`, `_start`, `_paragraphs`, and the same for `build_out`). Nothing is changed when one setting is wrong |
+| `object delete TARGET OBJECT` | Deletes it |
+| `object duplicate TARGET OBJECT` | A copy beside it, as Cmd-D makes one; the copy keeps the name |
+| `object order TARGET OBJECT front\|forward\|backward\|bottom\|N` | Bring to Front, Bring Forward, Send Backward, Send to Back (`bottom` or `back`), or number N from the bottom. On a template its boxes for words stay above (or below) its shapes, as the Theme Editor keeps them |
+| `object rename TARGET OBJECT NAME` | Renames it (a box named after its role keeps following it) |
+| `object hide TARGET OBJECT [on\|off]`, `object lock TARGET OBJECT [on\|off]` | Hides it from the screens or shows it again; locks it, so a click on the canvas leaves it, or unlocks it |
 
 A template's boxes for words have ids that stay the same from one command to the next. `slide
 SONG N` and `stage objects LAYOUT` give each object's `id` in their JSON too.
+
+Each change is made with the editor's own steps and is one step for `sp undo`: a song's slide in
+the song's history (as `slide text`), a prop, a template or a stage layout in the app's one
+history (`sp undo` says "Put the objects of the prop Welcome back as they were."), each undone
+only while it is as the change left it. A change reaches the screens as the editor's does: a
+song's slide on screen changes there only with Live Edit on (otherwise when it is next shown); a
+prop on screen when it is next shown; a template's change, while a slide is on screen, from the
+next slide shown; a stage layout's at once. The reply says so when the change waits. Its JSON
+has `of`, `object` (as `object info` gives it, the one added for `add` and the copy for
+`duplicate`) and `changed` (`kind` `object`, its `id` and `name`, `deleted` for a delete).
+Making a web page box, or giving one an address, is for the computer only (a web page runs its
+own scripts on the screens); the other changes are open to Control pages and agents, not to
+Buttons pages or room phones.
 
     $ sp object list slide "River Song" 1
     River Song, slide 1, from the bottom up:
@@ -1227,6 +1248,12 @@ SONG N` and `stage objects LAYOUT` give each object's `id` in their JSON too.
     the prop Welcome:
      3. Bar (shape) at x=660 y=340 w=600 h=400  #55556666
         shape Rectangle, fill #c00000
+    $ sp object add prop Welcome shape star fill=#ffd400 x=80 y=80 w=200 h=200
+    the prop Welcome: Star added (shape), fill #ffd400, at x=80 y=80 w=200 h=200.
+    $ sp object order prop Welcome Star bottom
+    the prop Welcome: Star is number 1 of 2 from the bottom.
+    $ sp undo
+    Put the objects of the prop Welcome back as they were. The original change was made from the command line.
 
 ## Playlists and libraries
 
@@ -2471,11 +2498,9 @@ has `data.param` (`not_found`); one that fits several things has `data.candidate
 
 These need the window for now; some can be reached with `sp menu`.
 
-- Adding or deleting objects on a slide (text boxes, shapes, pictures, videos), builds, and the
-  inspector's fills, gradients and shadow details beyond the `slide style` keys.
-- A stage layout's objects other than its screen picture (adding, deleting and
-  restyling them; `stage frame` moves any of them), and making, renaming or deleting stage
-  layouts.
+- Several objects at once (`object` changes one at a time), aligning them, and copying a look
+  from one to another.
+- Making, renaming or deleting stage layouts.
 - A slide's other actions (clearing a layer, a message, a prop, stopping or resetting a
   timer, another song, the audience screens; `slide media` sets only the media, `slide timer`
   only a timer's Start, `slide macro` the macros it runs), and its "goes on after" time.
@@ -2483,7 +2508,6 @@ These need the window for now; some can be reached with `sp menu`.
 - Which boxes each Bible row's verse and reference go in (`bible rows` chooses the Bibles; the
   boxes follow the theme).
 - Removing a track from an audio playlist.
-- A prop's contents beyond its picture or name.
 
 ## How it works, and who can use it
 

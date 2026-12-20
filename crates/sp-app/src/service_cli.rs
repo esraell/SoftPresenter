@@ -1405,7 +1405,7 @@ pub(crate) fn slide_web_address(address: &str) -> String {
 /// What `sp slide web` says of an address no web page box may show, and why; `None` for one it
 /// may. A VoxLive live display's address, or one with a name and password in it, is given by
 /// its host only.
-fn slide_web_refused(address: &str) -> Option<String> {
+pub(crate) fn slide_web_refused(address: &str) -> Option<String> {
     if sp_video::web::allowed(address) {
         return None;
     }

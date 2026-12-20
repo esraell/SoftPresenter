@@ -12,6 +12,8 @@
   "control.undo.prop_before": "Накладка «{name}» знову показує те, що було до вибору зображення.",
   "control.undo.prop_again": "У накладці «{name}» знову вибране зображення.",
   "control.undo.backdrop_again": "«{name}» знову слугує заставкою.",
+  "control.undo.objects_back": "Об’єкти «{name}» ({kind}) знову такі, як були.",
+  "control.undo.objects_again": "Зміну об’єктів «{name}» ({kind}) зроблено знову.",
   "control.undo.no_backdrop_again": "Заставки знову немає. Коли нічого не показується, екрани чорні.",
   "control.undo.samples_away": "Зразки фонів прибрано.",
   "control.undo.samples_back": "Зразки фонів повернуто.",

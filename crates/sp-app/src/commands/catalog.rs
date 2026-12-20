@@ -415,6 +415,10 @@ const OPT_OBJECT: Param = Param::Optional(&OBJECT);
 /// What `object …` reaches the objects of: `slide SONG N`, `prop PROP`, `template THEME TEMPLATE`
 /// or `stage LAYOUT`, each name one word (quoted, spaces and all).
 const TARGET: Param = Param::Words { key: "target", most: 3 };
+/// The kinds `object add` makes, as the editors' Add menu has them (a web page box is its own
+/// row: at the computer only).
+const OBJECT_KIND: Param =
+    Param::Choice { key: "kind", values: &["text", "shape", "media", "ndi", "airplay", "linked"] };
 const LIBRARY: Param = Param::Name { key: "library", of: Kind::Library };
 const THEME: Param = Param::Name { key: "theme", of: Kind::Theme };
 const TEMPLATE: Param = Param::Name { key: "template", of: Kind::Template };
@@ -2666,6 +2670,81 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("One object and every setting it keeps.")
         .ex(&["object info prop Welcome Title", "object info slide \"Amazing Grace\" 2 \"#3f2a9c1d\""]),
+    row("object.keys", Slides, &["object", "keys"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("The settings object set and object add take.")
+        .ex(&["object keys"]),
+    row("object.add", Slides, &["object", "add"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT_KIND, Param::Optional(&Param::Words { key: "what", most: usize::MAX }), ANY_SETTINGS])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("An object, as the editor's Add menu makes it: text, a shape, media, NDI, AirPlay or linked text.")
+        .ex(&[
+            "object add slide \"Amazing Grace\" 2 text \"Welcome\" size=80",
+            "object add prop Welcome shape star fill=#c00000 x=100 y=100",
+            "object add prop Welcome media \"Welcome.png\"",
+            "object add template Evening Lyrics linked Clock",
+            "object add stage Band ndi \"STREAM-PC (Camera 1)\"",
+        ]),
+    // A web page runs its own scripts on the screens: put up at the computer only.
+    row("object.add-web", Slides, &["object", "add"], Edit, Computer)
+        .params(&[TARGET, Param::Flag { word: "web" }, Param::Words { key: "url", most: 1 }, ANY_SETTINGS])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("A live web page box.")
+        .ex(&["object add prop Welcome web example.org"]),
+    row("object.set", Slides, &["object", "set"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, ANY_SETTINGS])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("An object's settings, as the inspector's tabs have them.")
+        .ex(&[
+            "object set prop Welcome Bar fill=#c00000 corners=20 x=100",
+            "object set slide \"Amazing Grace\" 2 main size=90 build_in=dissolve",
+            "object set stage Band Clock opacity=80 box_shadow=on",
+        ]),
+    row("object.set-url", Slides, &["object", "set"], Edit, Computer)
+        .params(&[TARGET, OBJECT, Param::Settings { keys: &[Key { key: "url", value: ANY_WORD }] }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("A web page box's address.")
+        .ex(&["object set prop Welcome \"Web page\" url=example.org"]),
+    row("object.delete", Slides, &["object", "delete"], Remove, NotButtons)
+        .params(&[TARGET, OBJECT])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Delete an object.")
+        .ex(&["object delete prop Welcome Bar"]),
+    row("object.duplicate", Slides, &["object", "duplicate"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Make a copy of an object beside it.")
+        .ex(&["object duplicate template Evening Lyrics Logo"]),
+    row("object.order", Slides, &["object", "order"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, Param::Words { key: "to", most: 1 }])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Move an object up or down the stack, or to a place in it.")
+        .ex(&["object order prop Welcome Bar front", "object order slide \"Amazing Grace\" 2 \"#3f2a\" 1"]),
+    row("object.rename", Slides, &["object", "rename"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, TITLE])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Rename an object.")
+        .ex(&["object rename stage Band 3 \"Big clock\""]),
+    row("object.hide", Slides, &["object", "hide"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Hide an object, or show it again.")
+        .ex(&["object hide prop Welcome Bar", "object hide prop Welcome Bar off"]),
+    row("object.lock", Slides, &["object", "lock"], Edit, NotButtons)
+        .params(&[TARGET, OBJECT, Param::Optional(&ON_OFF)])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Lock an object so a click on the slide leaves it, or unlock it.")
+        .ex(&["object lock template Evening Lyrics Logo", "object lock template Evening Lyrics Logo off"]),
     // Screens and settings.
     row("displays", Screens, &["displays"], Read, Everyone).says("The displays connected now.").ex(&["displays"]),
     row("decklink", Screens, &["decklink"], Read, Everyone)
@@ -3437,6 +3516,34 @@ mod tests {
             }
         }
         assert!(checked >= 16, "{checked} examples");
+    }
+
+    /// The objects of slides, props, templates and stage layouts are read on a room phone, a
+    /// Buttons page and a Read page, and changed only on a Control page (a web page box only at
+    /// the computer), never on a Buttons, Read or main desk's link or a room phone.
+    #[test]
+    fn room_phones_and_buttons_read_objects_but_change_none() {
+        use crate::remote::policy::refusal;
+        let mut checked = 0;
+        for spec in CATALOG.iter().filter(|spec| spec.words[0] == "object") {
+            for example in spec.examples {
+                let args = received(spec, example);
+                assert!(refusal(Role::Main, &args).is_some(), "{}: “{example}”", spec.id);
+                if spec.access == Read {
+                    assert_eq!(refusal(Role::Room, &args), None, "{}: “{example}”", spec.id);
+                    assert_eq!(refusal(Role::Buttons, &args), None, "{}: “{example}”", spec.id);
+                    assert_eq!(refusal(Role::Read, &args), None, "{}: “{example}”", spec.id);
+                } else {
+                    assert!(refusal(Role::Room, &args).is_some(), "{}: “{example}” is open to a room phone", spec.id);
+                    assert!(refusal(Role::Buttons, &args).is_some(), "{}: “{example}” is open to Buttons", spec.id);
+                    assert!(refusal(Role::Read, &args).is_some(), "{}: “{example}” is open to Read", spec.id);
+                    let control = refusal(Role::Control, &args);
+                    assert_eq!(control.is_some(), spec.reach == Computer, "{}: “{example}”", spec.id);
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 20, "{checked} examples");
     }
 
     #[test]
