@@ -158,6 +158,21 @@ fn fits(spec: &Spec, rest: &[String]) -> bool {
             words == rest
         });
     }
+    // A row that takes only switches (`playlists --rev`) takes no other word, but those of its
+    // examples (`song reload all`), in any order: `playlists zzz` and `playlists --json` are no
+    // row.
+    let switch = |param: &Param| match *param {
+        Param::Flag { word } | Param::Optional(&Param::Flag { word }) => Some(word),
+        _ => None,
+    };
+    if !spec.params.is_empty() && spec.params.iter().all(|param| switch(param).is_some()) {
+        return rest.iter().all(|typed| {
+            spec.params.iter().any(|param| switch(param) == Some(typed.as_str()))
+                || spec.examples.iter().any(|example| {
+                    example.split_whitespace().skip(spec.words.len()).any(|word| word.eq_ignore_ascii_case(typed))
+                })
+        });
+    }
     let choices = match spec.params.first() {
         Some(&Param::Choice { key, values } | &Param::Optional(&Param::Choice { key, values }))
             if !key.starts_with('-') =>

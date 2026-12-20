@@ -28,6 +28,7 @@ its number but not its name, say, or a transition with no direction.
 |---|---|---|---|---|
 | `status` | `status` | What is on screen, what is next, and what is playing. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
 | `status` | `status --wait 5` | The same, once something changes, or when the seconds are up. | Computer | Nothing |
+| `until` | `until job 3` | Answered once a job is done, a track, video, screen or connection is as named, or refused with timeout. | Computer | Nothing |
 | `next` | `next` | The next slide on screen. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
 | `previous` | `previous` | The slide before on screen. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
 | `first` | `first` | The open item's first slide on screen. | Computer, Control, Buttons, Room | What is on screen or playing |
@@ -84,7 +85,7 @@ its number but not its name, say, or a transition with no direction.
 | `library tidy` | `library tidy` | List the changes that would put songs' titles and words right. | Computer | Nothing |
 | `library tidy` | `library tidy --apply` | Put songs' titles and words right, keeping a copy of each file. | Computer | Something kept |
 | `song rename` | `song rename "Morning Song" to "Evening Song"` | Rename a song. | Computer, Control, Room | Something kept; undo takes it back |
-| `song duplicate` | `song duplicate "Amazing Grace"` | Make a copy of a song. | Computer, Control, Room | Adds something new |
+| `song duplicate` | `song duplicate "Amazing Grace"` | Make a copy of a song, and put it in a playlist too: just after the song there, or at a place. | Computer, Control, Room | Adds something new |
 | `song theme` | `song theme "Amazing Grace" Classic` | The theme a song shows in, or the main one. | Computer, Control, Room | Something kept; undo takes it back |
 | `song transition` | `song transition "Amazing Grace" fade 1` | How a song's slides change, or none. | Computer, Control, Room (some shapes) | Something kept; undo takes it back |
 | `song info` | `song info "Amazing Grace"` | A song's details: artist, author, publisher, year, CCLI number. | Computer, Control, Buttons, Room, Assistants | Nothing |
@@ -147,7 +148,7 @@ its number but not its name, say, or a transition with no direction.
 
 | Command | For example | What it does | Who may send it | What it changes |
 |---|---|---|---|---|
-| `playlists` | `playlists` | The playlists. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
+| `playlists` | `playlists` | The playlists; with --rev, each one's revision and the order's. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
 | `playlist` | `playlist` | A playlist's items: the one in front, or the one named. | Computer, Control, Buttons (some shapes), Room, Read, Assistants | Nothing |
 | `playlist open` | `playlist open Sunday` | Show a playlist in the window. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `playlist add` | `playlist add "Amazing Grace"` | Add a song to a playlist. | Computer, Control, Room, Assistants | Adds something new |
@@ -242,7 +243,7 @@ its number but not its name, say, or a transition with no direction.
 
 | Command | For example | What it does | Who may send it | What it changes |
 |---|---|---|---|---|
-| `themes` | `themes` | The themes. | Computer, Control, Buttons, Room, Read | Nothing |
+| `themes` | `themes` | The themes; with --rev, each one's id and revision. | Computer, Control, Buttons, Room, Read | Nothing |
 | `theme templates` | `theme templates Classic` | A theme's templates. | Computer, Control, Buttons, Room | Nothing |
 | `theme main` | `theme main Classic` | The main theme. | Computer, Control | A setting |
 | `theme duplicate` | `theme duplicate Classic` | Make a copy of a theme. | Computer, Control, Room | Adds something new |
@@ -293,7 +294,7 @@ its number but not its name, say, or a transition with no direction.
 |---|---|---|---|---|
 | `messages` | `messages` | The messages. | Computer, Control, Buttons, Room, Read, Assistants | Nothing |
 | `message show` | `message show Welcome` | Show a message. | Computer, Control, Buttons, Room, Assistants | What is on screen or playing |
-| `message hide` | `message hide` | Take the messages off. | Computer, Control, Buttons, Room | What is on screen or playing |
+| `message hide` | `message hide` | Take the message that is up off, or that message only. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `message new` | `message new Welcome "Welcome, friends"` | A new message. | Computer, Control, Room | Adds something new |
 | `message set` | `message set Welcome text=Hello leaves=10` | A message's words, how long it stays, or its name. | Computer, Control, Room | Something kept |
 | `message delete` | `message delete Welcome` | Delete a message. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
