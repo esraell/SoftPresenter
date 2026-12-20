@@ -77,9 +77,15 @@ const GLOBAL: u32 = code(b"glob");
 const KEEP_RUNNING: Duration = Duration::from_secs(1);
 /// How often the thread looks for the output's first cycle.
 const LOOK_EVERY: Duration = Duration::from_millis(10);
-/// How often the thread, still waiting, asks again which output macOS sends sound to: the
-/// operator may choose another while a video waits.
+/// How often the thread, with no cycle for that long, asks again which output macOS sends sound
+/// to: the operator may choose another while a video waits, also after the first one ran and
+/// stopped.
 const ASK_OUTPUT_EVERY: Duration = Duration::from_secs(1);
+/// A start that waited this long before it failed is an output that can't start yet (a display
+/// asleep, on a macOS that says so after its wait), not one that can't be asked: the check tries
+/// again after [`ASK_OUTPUT_EVERY`], and the videos go on waiting rather than play at once into
+/// the wait that freezes the window.
+const START_STUCK: Duration = Duration::from_secs(1);
 
 /// The output's cycles, counted by every check's callback: any cycle says the output runs.
 static CYCLES: AtomicU64 = AtomicU64::new(0);
@@ -247,20 +253,39 @@ struct Started {
     id: Option<IoProc>,
 }
 
+/// Why a start failed.
+#[derive(Debug, PartialEq)]
+enum Failed {
+    /// It can't be asked: the videos play as they always did.
+    Refused(String),
+    /// It waited, then failed: it can't start yet, and is tried again.
+    Stuck,
+}
+
+/// What a failed start was: refused at once, or stuck (see [`START_STUCK`]).
+fn failed(status: Status, took: Duration) -> Failed {
+    if took >= START_STUCK {
+        Failed::Stuck
+    } else {
+        Failed::Refused(format!("the sound output refused to start (status {status})"))
+    }
+}
+
 impl Started {
     /// Starts it. This may wait: 10 s on a display asleep.
-    fn start(device: ObjectId) -> Result<Started, String> {
+    fn start(device: ObjectId) -> Result<Started, Failed> {
         let mut id: Option<IoProc> = None;
         // SAFETY: a callback of the type asked for, which uses no client data; `id` is written.
         let status = unsafe { AudioDeviceCreateIOProcID(device, silence, std::ptr::null_mut(), &mut id) };
         if status != 0 || id.is_none() {
-            return Err(format!("the sound output refused to be started (status {status})"));
+            return Err(Failed::Refused(format!("the sound output refused to be started (status {status})")));
         }
         let started = Started { device, id };
+        let began = Instant::now();
         // SAFETY: the callback made above, on its device.
         let status = unsafe { AudioDeviceStart(device, id) };
         if status != 0 {
-            return Err(format!("the sound output refused to start (status {status})"));
+            return Err(failed(status, began.elapsed()));
         }
         Ok(started)
     }
@@ -286,40 +311,53 @@ fn check() {
     }
 }
 
+/// Whether to ask again which output macOS sends sound to, at `now`: when no cycle has come for
+/// [`ASK_OUTPUT_EVERY`] (since `last_cycle`, or since the output was started), at most that
+/// often (`asked`). So an output that ran and then stopped is let go for the one the operator
+/// chooses, as one that never ran is.
+fn ask_output_again(last_cycle: Instant, asked: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last_cycle) >= ASK_OUTPUT_EVERY
+        && now.saturating_duration_since(asked) >= ASK_OUTPUT_EVERY
+}
+
 fn watch() -> Result<(), String> {
+    let mut first = None;
     loop {
         let device = default_output()?;
         let name = name_of(device);
         shared().name.clone_from(&name);
         // Started even when it runs already, for another program: its first cycle then comes at
         // once, and the time it is seen running goes on being said while the thread lasts.
-        let started = Started::start(device)?;
-        let (mut seen, mut first, mut asked_output) = (CYCLES.load(Ordering::Relaxed), None, Instant::now());
+        let started = match Started::start(device) {
+            Ok(started) => Some(started),
+            Err(Failed::Refused(why)) => return Err(why),
+            Err(Failed::Stuck) => None,
+        };
+        let (mut seen, mut last_cycle, mut asked) = (CYCLES.load(Ordering::Relaxed), Instant::now(), Instant::now());
         loop {
             let now = Instant::now();
             let cycles = CYCLES.load(Ordering::Relaxed);
             let mut shared = shared();
-            if cycles != seen {
+            if started.is_some() && cycles != seen {
                 seen = cycles;
+                last_cycle = now;
                 first.get_or_insert(now);
                 shared.ran_at = Some(now);
             }
             if !shared.keep_on(first, now) {
-                drop(shared);
-                drop(started);
                 return Ok(());
             }
             drop(shared);
-            // Still not running: another output chosen meanwhile is checked instead.
-            if first.is_none() && now.saturating_duration_since(asked_output) >= ASK_OUTPUT_EVERY {
-                asked_output = now;
-                if default_output().is_ok_and(|now_output| now_output != device) {
+            // No cycle for a while: another output chosen meanwhile is checked instead, and a
+            // start that got stuck is tried again.
+            if ask_output_again(last_cycle, asked, now) {
+                asked = now;
+                if started.is_none() || default_output().is_ok_and(|now_output| now_output != device) {
                     break;
                 }
             }
             std::thread::sleep(LOOK_EVERY);
         }
-        drop(started);
     }
 }
 
@@ -346,6 +384,37 @@ mod tests {
         assert_eq!(shared.answer(asked, asked), Answer::Waiting(Duration::ZERO));
         shared.unknown = Some((asked + Duration::from_millis(5), "none".to_owned()));
         assert_eq!(shared.answer(asked, asked), Answer::CantTell("none".to_owned()));
+    }
+
+    /// With no cycle for a second, which output macOS sends sound to is asked again (at most once
+    /// a second), also after the output ran and then stopped: a video waiting on an output that
+    /// stopped goes on to the one the operator chooses.
+    #[test]
+    fn the_output_is_asked_again_whenever_no_cycle_has_come_for_a_second() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // Never ran: asked again a second after it was started, then each second.
+        assert!(!ask_output_again(start, start, at(900)));
+        assert!(ask_output_again(start, start, at(1_000)));
+        assert!(!ask_output_again(start, at(1_000), at(1_500)));
+        assert!(ask_output_again(start, at(1_000), at(2_000)));
+        // Running: never asked while its cycles come.
+        assert!(!ask_output_again(at(59_990), at(1_000), at(60_000)));
+        // Ran, then stopped: asked again a second after its last cycle.
+        assert!(!ask_output_again(at(60_000), at(1_000), at(60_500)));
+        assert!(ask_output_again(at(60_000), at(1_000), at(61_000)));
+    }
+
+    /// A start refused at once means the output can't be asked: the videos play as before. One
+    /// that waited before it failed is an output that can't start yet: the videos go on waiting.
+    #[test]
+    fn a_start_that_waited_before_it_failed_is_stuck_not_refused() {
+        assert_eq!(
+            failed(-50, Duration::from_millis(3)),
+            Failed::Refused("the sound output refused to start (status -50)".to_owned())
+        );
+        assert_eq!(failed(1_852_797_029, Duration::from_secs(10)), Failed::Stuck);
+        assert_eq!(failed(1_852_797_029, START_STUCK), Failed::Stuck);
     }
 
     /// The thread goes on while any video waits and a moment after the output first ran, and
