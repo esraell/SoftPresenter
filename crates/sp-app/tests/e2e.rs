@@ -4689,6 +4689,215 @@ fn the_show_keys_are_read_and_set_from_the_command_line() {
     assert_eq!(prefs["keys_on_buttons"], true, "{prefs}");
 }
 
+/// The live moves answer word for word as they always have, in each shape and each refusal:
+/// whether done, the code, the words, an end reached (`data.at_end`) and nothing kept named as
+/// changed (`data.changed`), and what is on screen after each. A move that becomes a plan then
+/// that plan carried out must answer exactly so: this is held to the answers of the build before.
+#[test]
+fn the_live_moves_answer_as_they_always_have() {
+    let Some(run) = Run::new("the_live_moves_answer_as_they_always_have") else { return };
+    let copy = run.start(&[]);
+    let alpha = song_text(&[("Verse 1", "Alpha one"), ("Bridge", "Alpha bridge"), ("Ending", "Alpha end")]);
+    copy.ok(&["song", "new", "Alpha Hymn", "--words", &alpha]);
+    let beta = song_text(&[("Verse 1", "Beta one"), ("Ending", "Beta end")]);
+    copy.ok(&["song", "new", "Beta Song", "--words", &beta]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "add", "Alpha Hymn", "to", "Sunday"]);
+    copy.ok(&["playlist", "header", "Welcome", "in", "Sunday"]);
+    copy.ok(&["playlist", "add", "Beta Song", "to", "Sunday"]);
+    let rev = copy.ok(&["playlists", "--rev"]).data["playlists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|list| list["name"] == "Sunday")
+        .and_then(|list| list["rev"].as_str().map(str::to_owned))
+        .expect("Sunday's rev");
+    let commands: &[&[&str]] = &[
+        &["next", "zzz"],
+        &["prev", "zzz"],
+        &["back", "zzz"],
+        &["first", "--aim", "2"],
+        &["last", "zzz"],
+        &["next", "--aim"],
+        &["next", "--rev", "00"],
+        &["clear", "zzz"],
+        &["words"],
+        &["words", "hide"],
+        &["words", "show"],
+        &["words", "hide", "now"],
+        &["pick", "zzz"],
+        &["go"],
+        &["select"],
+        &["audience"],
+        &["audience", "maybe"],
+        &["stage"],
+        &["continuous"],
+        &["continuous", "maybe"],
+        &["view"],
+        &["view", "zzz"],
+        &["hotkey"],
+        &["hotkey", "Q"],
+        &["hotkey", "QQ"],
+        &["go", "No Such Song"],
+        &["go", "Alpha Hymn", "9"],
+        &["go", "Alpha Hymn", "2"],
+        &["next"],
+        &["next"],
+        &["previous"],
+        &["words", "hide"],
+        &["words", "hide"],
+        &["words", "show"],
+        &["words", "show"],
+        &["clear", "slide"],
+        &["words", "show"],
+        &["first"],
+        &["last"],
+        &["clear", "Slide"],
+        &["next"],
+        &["clear"],
+        &["next"],
+        &["playlist", "go", "1"],
+        &["next"],
+        &["next", "--aim", "3"],
+        &["previous", "--aim", "1", "--rev", "0000"],
+        &["previous", "--aim", "1", "--rev", &rev],
+        &["continuous", "off"],
+        &["last"],
+        &["next"],
+        &["continuous", "on"],
+        &["next"],
+        &["prev"],
+        &["back"],
+        &["audience", "off"],
+        &["audience", "on"],
+        &["stage", "off"],
+        &["stage", "on"],
+        &["view", "bible"],
+        &["view", "service"],
+        &["select", "Beta Song"],
+        &["first"],
+        &["announce", "stop"],
+        &["show-picked"],
+        &["clear", "all"],
+        &["next"],
+        &["next"],
+        &["playlist", "go", "1"],
+        &["next"],
+        &["previous"],
+        &["next", "--aim", "2"],
+        &["select", "Alpha Hymn"],
+        &["show-picked"],
+        &["words", "hide"],
+        &["clear", "all"],
+        &["words", "show"],
+    ];
+    let mut said = Vec::new();
+    for words in commands {
+        let reply = copy.sp(words);
+        // The playlist's rev changes from run to run (its items' keys hold ids).
+        let mut line = format!("{} => ", words.join(" ").replace(&rev, "REV"));
+        match (&reply.ok, &reply.code) {
+            (true, _) => line.push_str("ok"),
+            (false, code) => line.push_str(code.as_deref().unwrap_or("refused")),
+        }
+        line.push_str(&format!(": {}", reply.text));
+        if reply.data["at_end"] == true {
+            line.push_str(" [at end]");
+        }
+        if reply.data.get("changed").is_some() {
+            line.push_str(&format!(" [changed {}]", reply.data["changed"]));
+        }
+        let live = copy.live().map_or("nothing".to_owned(), |(song, slide)| format!("{song} {slide}"));
+        line.push_str(&format!(" | on screen: {live}"));
+        said.push(line);
+    }
+    let expected: &[&str] = &[
+        "next zzz => usage: next [--aim ITEM [--rev REV]] | on screen: nothing",
+        "prev zzz => usage: prev [--aim ITEM [--rev REV]] | on screen: nothing",
+        "back zzz => usage: back [--aim ITEM [--rev REV]] | on screen: nothing",
+        "first --aim 2 => usage: first | on screen: nothing",
+        "last zzz => usage: last | on screen: nothing",
+        "next --aim => failed: --aim ITEM: the item's number in the playlist in front | on screen: nothing",
+        "next --rev 00 => failed: --rev goes with --aim ITEM. | on screen: nothing",
+        "clear zzz => failed: Clear what? “zzz” isn't a layer. | on screen: nothing",
+        "words => usage: words hide | words show | on screen: nothing",
+        "words hide => failed: Nothing is on screen: there are no words to hide. | on screen: nothing",
+        "words show => failed: Nothing to show again: no slide was taken off that can come back. | on screen: nothing",
+        "words hide now => usage: words hide | words show | on screen: nothing",
+        "pick zzz => usage: pick | pick SLIDE | pick next|previous | on screen: nothing",
+        "go => usage: Which song? | on screen: nothing",
+        "select => usage: Which song? | on screen: nothing",
+        "audience => failed: Say on or off. | on screen: nothing",
+        "audience maybe => failed: Say on or off. | on screen: nothing",
+        "stage => failed: Say on or off. | on screen: nothing",
+        "continuous => failed: Say on or off. | on screen: nothing",
+        "continuous maybe => failed: Say on or off. | on screen: nothing",
+        "view => failed: Which view: service, bible, edit or themes? | on screen: nothing",
+        "view zzz => failed: Which view: service, bible, edit or themes? | on screen: nothing",
+        "hotkey => usage: hotkey KEY   (one letter or digit) | on screen: nothing",
+        "hotkey Q => failed: No slide of the song shown has the hot key Q. | on screen: nothing",
+        "hotkey QQ => usage: hotkey KEY   (one letter or digit) | on screen: nothing",
+        "go No Such Song => not_found: No song called “No Such Song”. | on screen: nothing",
+        "go Alpha Hymn 9 => failed: Alpha Hymn has 3 slides; there is no slide 9. | on screen: nothing",
+        "go Alpha Hymn 2 => ok: On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "next => ok: On screen: Alpha Hymn, slide 3 of 3 (Ending). | on screen: Alpha Hymn 3",
+        "next => ok: That is the last slide of Alpha Hymn, and Continuous is off. On screen: Alpha Hymn, slide 3 of 3 (Ending). [at end] | on screen: Alpha Hymn 3",
+        "previous => ok: On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "words hide => ok: The words are hidden; the background and media stay. On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "words hide => ok: The words are hidden already. On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "words show => ok: The words are back. On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "words show => ok: The words are on screen already. On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "clear slide => ok: Cleared slide. | on screen: nothing",
+        "words show => ok: Shown again. On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "first => ok: On screen: Alpha Hymn, slide 1 of 3 (Verse 1). | on screen: Alpha Hymn 1",
+        "last => ok: On screen: Alpha Hymn, slide 3 of 3 (Ending). | on screen: Alpha Hymn 3",
+        "clear Slide => ok: Cleared Slide. | on screen: nothing",
+        "next => ok: That is the last slide of Alpha Hymn, and Continuous is off. Nothing is on screen. [at end] | on screen: nothing",
+        "clear => ok: Cleared all. | on screen: nothing",
+        "next => ok: That is the last slide of Alpha Hymn, and Continuous is off. Nothing is on screen. [at end] | on screen: nothing",
+        "playlist go 1 => ok: Opened Alpha Hymn. | on screen: nothing",
+        "next => ok: That is the last slide of Alpha Hymn, and Continuous is off. Nothing is on screen. [at end] | on screen: nothing",
+        "next --aim 3 => ok: On screen: Beta Song, slide 1 of 2 (Verse 1). | on screen: Beta Song 1",
+        "previous --aim 1 --rev 0000 => failed: Sunday has changed since it was last looked at; look again and try once more. | on screen: Beta Song 1",
+        "previous --aim 1 --rev REV => ok: On screen: Alpha Hymn, slide 1 of 3 (Verse 1). | on screen: Alpha Hymn 1",
+        "continuous off => ok: Continuous off: Next stops at a song's last slide. | on screen: Alpha Hymn 1",
+        "last => ok: On screen: Alpha Hymn, slide 3 of 3 (Ending). | on screen: Alpha Hymn 3",
+        "next => ok: That is the last slide of Alpha Hymn, and Continuous is off. On screen: Alpha Hymn, slide 3 of 3 (Ending). [at end] | on screen: Alpha Hymn 3",
+        "continuous on => ok: Continuous on: after a song's last slide, Next goes on to the playlist's next item. | on screen: Alpha Hymn 3",
+        "next => ok: On screen: Beta Song, slide 1 of 2 (Verse 1). | on screen: Beta Song 1",
+        "prev => ok: On screen: Alpha Hymn, slide 3 of 3 (Ending). | on screen: Alpha Hymn 3",
+        "back => ok: On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "audience off => ok: The audience screens are off. | on screen: Alpha Hymn 2",
+        "audience on => ok: The audience screens are on. | on screen: Alpha Hymn 2",
+        "stage off => ok: The stage screens are off. | on screen: Alpha Hymn 2",
+        "stage on => ok: The stage screens are on. | on screen: Alpha Hymn 2",
+        "view bible => ok: Switching to the Bible view. | on screen: Alpha Hymn 2",
+        "view service => ok: Switching to the Service view. | on screen: Alpha Hymn 2",
+        "select Beta Song => ok: Showing Beta Song's slides. | on screen: Alpha Hymn 2",
+        "first => ok: On screen: Beta Song, slide 1 of 2 (Verse 1). | on screen: Beta Song 1",
+        "announce stop => ok: The Announcements layer is clear. | on screen: Beta Song 1",
+        "show-picked => ok: Started item 3, Beta Song. On screen: Beta Song, slide 1 of 2 (Verse 1). | on screen: Beta Song 1",
+        "clear all => ok: Cleared all. | on screen: nothing",
+        "next => ok: On screen: Beta Song, slide 2 of 2 (Ending). | on screen: Beta Song 2",
+        "next => ok: That is the last slide of the playlist. On screen: Beta Song, slide 2 of 2 (Ending). [at end] | on screen: Beta Song 2",
+        "playlist go 1 => ok: Opened Alpha Hymn. | on screen: Beta Song 2",
+        "next => ok: On screen: Alpha Hymn, slide 1 of 3 (Verse 1). | on screen: Alpha Hymn 1",
+        "previous => ok: That is the first slide of the playlist. On screen: Alpha Hymn, slide 1 of 3 (Verse 1). [at end] | on screen: Alpha Hymn 1",
+        "next --aim 2 => ok: On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "select Alpha Hymn => ok: Showing Alpha Hymn's slides. | on screen: Alpha Hymn 2",
+        "show-picked => failed: Nothing is picked, and nothing is open to put on screen. | on screen: Alpha Hymn 2",
+        "words hide => ok: The words are hidden; the background and media stay. On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+        "clear all => ok: Cleared all. | on screen: nothing",
+        "words show => ok: Shown again. On screen: Alpha Hymn, slide 2 of 3 (Bridge). | on screen: Alpha Hymn 2",
+    ];
+    if said != expected {
+        let lines: Vec<String> = said.iter().map(|line| format!("        {line:?},")).collect();
+        panic!("the live moves answered:\n{}{}", lines.join("\n"), run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// The window's own show moves, as commands, each saying what it did, read back from `status`.
 #[test]
 fn the_windows_show_moves_run_from_the_command_line() {
