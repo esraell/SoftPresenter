@@ -26,9 +26,7 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGPDFBox,
     CGPDFDocument, CGPDFPage, kCGColorSpaceSRGB,
 };
-use objc2_core_media::{
-    CMFormatDescription, CMTime, CMTimebase, kCMFormatDescriptionExtension_ContainsAlphaChannel, kCMTimeZero,
-};
+use objc2_core_media::{CMFormatDescription, CMTime, kCMFormatDescriptionExtension_ContainsAlphaChannel, kCMTimeZero};
 use objc2_core_video::{
     CVGetCurrentHostTime, CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
     CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
@@ -312,10 +310,10 @@ impl Opening {
 }
 
 /// A video playing, with its sound. It lives on the main thread, and nothing it does there
-/// waits on the sound's output: where the video is comes from the item's clock, its length from
-/// the file, read on the thread that opened it, and whether it plays from what it was asked. A
-/// video with sound is made only once the output is seen running, and told to play again after
-/// a pause only then too (see [`OutputWait`]).
+/// waits on the sound's output: where the video is comes from its video output (as its
+/// pictures' times do), its length from the file, read on the thread that opened it, and
+/// whether it plays from what it was asked. A video with sound is made only once the output is
+/// seen running, and told to play again after a pause only then too (see [`OutputWait`]).
 pub struct Player {
     player: Retained<AVPlayer>,
     item: Retained<AVPlayerItem>,
@@ -334,10 +332,7 @@ pub struct Player {
     range: Arc<Mutex<crate::PlaybackRange>>,
     /// Its sound, tapped for the screens that send sound, when there are any (see `tap`).
     sound: Option<tap::Tapped>,
-    /// The item's clock, which says where the video is without asking the player (the player's
-    /// own answer waits on its queue, which a sound output that won't start holds for 25 s).
-    clock: Option<Retained<CMTimebase>>,
-    /// A seek the clock may not show yet (see [`place`]).
+    /// A seek the video output may not show yet (see [`place`]).
     seeking: Option<Seeking>,
     /// Its length, read with the file.
     length: Option<f64>,
@@ -365,15 +360,15 @@ struct Seeking {
     at: Instant,
 }
 
-/// How near a seek's time the item's clock must read for the seek to have reached it.
+/// How near a seek's time the video output must read for the seek to have reached it.
 const SEEK_NEAR: f64 = 0.05;
 
-/// A seek the clock still doesn't show after this long is taken to have gone where the clock
+/// A seek the video output still doesn't show after this long is taken to have gone where it
 /// says (a time past the end, say, which the player cuts to the end).
 const SEEK_LANDS_WITHIN: Duration = Duration::from_secs(2);
 
-/// Where a video is, from what its clock reads (`clock`), with a seek asked for that may not
-/// have reached the clock yet: the seek's time until the clock reads near it (or as far past it
+/// Where a video is, from what its video output reads (`clock`), with a seek asked for that may
+/// not have reached it yet: the seek's time until it reads near it (or as far past it
 /// as the video can have played since), for at most [`SEEK_LANDS_WITHIN`]. So the time is never
 /// the old one just after a seek, which at the end of a looping video would send it round
 /// again and again.
@@ -508,8 +503,6 @@ impl Player {
         // At the end the player stays where it is, so it can be looped or left on its last picture.
         // SAFETY: a plain setter on a live object.
         unsafe { player.setActionAtItemEnd(AVPlayerActionAtItemEnd::None) };
-        // SAFETY: a plain getter on a live object, asked before it has been told to play.
-        let clock = unsafe { item.timebase() };
         let zero_copy = Arc::new(AtomicBool::new(zero_copy));
         Ok(Player {
             player,
@@ -524,7 +517,6 @@ impl Player {
             ended: false,
             range: Arc::default(),
             sound,
-            clock,
             seeking: None,
             length,
             has_sound,
@@ -636,21 +628,16 @@ impl Player {
         }
     }
 
-    /// How far in it is, in seconds: from the item's clock, never from the player itself (see
-    /// its `clock`), with a seek that hasn't reached the clock yet taken into account.
+    /// How far in it is, in seconds: the time its video output says for now, the one the screens
+    /// take its pictures at, never the player's own answer (which waits on the player's queue, held
+    /// 25 s by a sound output that won't start); with a seek that hasn't reached it yet taken into
+    /// account. The output follows the item's clock wherever the item puts it.
     pub fn position(&self) -> f64 {
-        let clock = match &self.clock {
-            // SAFETY: a timebase may be read from any thread, and reading it waits on nothing
-            // the player holds (the sound's tap reads the same one on the system's sound thread).
-            Some(clock) => seconds(unsafe { clock.time() }),
-            None => {
-                // The time the screens take pictures at, which waits on nothing either.
-                let host = i64::try_from(CVGetCurrentHostTime()).unwrap_or(i64::MAX);
-                // SAFETY: a video output may be asked from any thread; these are plain values.
-                seconds(unsafe { self.output.itemTimeForMachAbsoluteTime(host) })
-            }
-        };
-        place(clock.unwrap_or(0.0).max(0.0), self.seeking, Instant::now())
+        let host = i64::try_from(CVGetCurrentHostTime()).unwrap_or(i64::MAX);
+        // SAFETY: a video output may be asked from any thread (the screens ask it on theirs);
+        // these are plain values.
+        let time = seconds(unsafe { self.output.itemTimeForMachAbsoluteTime(host) });
+        place(time.unwrap_or(0.0).max(0.0), self.seeking, Instant::now())
     }
 
     /// How long it is, once that is known: read with its file.
