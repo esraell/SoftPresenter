@@ -4219,6 +4219,57 @@ fn a_song_from_text_runs_slide_by_slide_and_each_layer_clears() {
     assert!(!saved.contains("the day is new"), "{saved}");
 }
 
+/// The video inputs from the command line: listed as Add a video input lists them, and the
+/// bin's input tiles made, given another input (on the screens too), renamed and muted, each by
+/// the window's own request.
+#[test]
+fn video_inputs_are_listed_and_their_tiles_made_and_changed_from_the_command_line() {
+    let Some(run) = Run::new("video_inputs_are_listed_and_their_tiles_made_and_changed_from_the_command_line") else {
+        return;
+    };
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)|PC (Wide)")]);
+    let inputs = copy.ok(&["inputs"]);
+    assert!(inputs.text.contains("1. Lectern (NDI \u{b7} PC)"), "{}", inputs.text);
+    assert_eq!(inputs.data["inputs"][1]["source"], "PC (Wide)", "{:?}", inputs.data);
+    assert_eq!(inputs.data["inputs"][1]["kind"], "ndi");
+    copy.refused(&["inputs", "now"], "inputs");
+
+    let added = copy.ok(&["media", "input", "add", "Lectern"]);
+    assert_eq!(added.text, "Added the video input PC (Lectern) to the media bin as Lectern (number 1).");
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Lectern"]));
+    assert!(copy.ok(&["inputs"]).text.contains("in the media bin as Lectern"));
+    copy.refused(&["media", "input", "add", "Pulpit"], "No input called");
+    copy.refused(&["media", "input", "add"], "media input add INPUT");
+
+    // A name given stays when the input changes; left out, it is the input's own again.
+    let renamed = copy.ok(&["media", "input", "rename", "Lectern", "to", "Pulpit cam"]);
+    assert_eq!(renamed.text, "Lectern is called Pulpit cam now.");
+    copy.ok(&["media", "show", "Pulpit cam"]);
+    assert_eq!(copy.status()["media_ndi_source"], "PC (Lectern)");
+    let set = copy.ok(&["media", "input", "set", "Pulpit cam", "to", "2"]);
+    assert_eq!(set.text, "Pulpit cam shows PC (Wide) now.");
+    assert_eq!(copy.status()["media_ndi_source"], "PC (Wide)", "the screens follow");
+    assert!(copy.ok(&["media", "input", "set", "1", "to", "Wide"]).text.ends_with("already."));
+    assert_eq!(copy.ok(&["media", "input", "rename", "Pulpit cam"]).text, "Pulpit cam is called Wide now.");
+
+    let muted = copy.ok(&["media", "input", "mute", "Wide", "on"]);
+    assert_eq!(muted.text, "Wide\u{2019}s sound is muted now.");
+    assert!(copy.ok(&["media", "input", "mute", "Wide", "on"]).text.ends_with("already."));
+    copy.refused(&["media", "input", "mute", "Wide", "maybe"], "media input add INPUT");
+
+    // A second tile for an input in the bin, as a click on its card makes.
+    let again = copy.ok(&["media", "input", "add", "Wide"]);
+    assert!(
+        again.text.ends_with("It was in the bin already, as Wide: there is one tile more for it now."),
+        "{}",
+        again.text
+    );
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+    let bin = std::fs::read_to_string(run.data.join("media.json")).expect("the bin's file");
+    assert_eq!(bin.matches("PC (Wide)").count(), 2, "both tiles kept: {bin}");
+}
+
 /// Settings › Keys from the command line: each change said, read back by `keys`, and kept with
 /// the settings as one made in the window is; the audio's pause as a switch.
 #[test]
@@ -4427,6 +4478,17 @@ fn sp_switches_a_screens_voxlive_captions() {
     copy.refused(&["screen", "set", "Stream", "voxlive=maybe"], "voxlive is on or off");
     copy.refused(&["screen", "Stream", "voxlive", "maybe"], "screen SCREEN voxlive on|off");
     assert_eq!(switches(&copy).0, [Value::Bool(true), Value::Bool(false), Value::Bool(true), Value::Null]);
+    // The screen's own switch, as on its card: off keeps where it goes, on brings it back there;
+    // one with nowhere to go yet is told where first.
+    let on = |copy: &Copy<'_>| copy.ok(&["screens"]).data[0]["on"].clone();
+    let off = copy.ok(&["screen", "set", "Room", "on=off"]);
+    assert_eq!(off.text, "The screen Room: switched off, keeping where it goes.");
+    assert_eq!(on(&copy), Value::Bool(false));
+    let back = copy.ok(&["screen", "set", "Room", "on=on"]);
+    assert_eq!(back.text, "The screen Room: switched on, a window.");
+    assert_eq!(on(&copy), Value::Bool(true));
+    assert_eq!(copy.ok(&["screen", "set", "Room", "on=on"]).text, "The screen Room: on already.");
+    copy.refused(&["screen", "set", "Stream", "on=on"], "Stream goes nowhere yet");
     copy.quit().assert_clean(&run);
 }
 

@@ -406,8 +406,8 @@ says where the device stays selected, on the screens or only in the
 Program preview. SoftPresenter keeps trying while the device is needed. A device already known
 to be unplugged is refused before selection. With nowhere showing the Media layer, the command selects an available input
 and replies immediately.
-`sp` neither lists the devices nor adds an input;
-that is done in the Add Video Input window. Media
+`sp inputs` lists the inputs there are, and `sp media input add` makes a tile for one, as the
+Add a video input window does (see below). Media
 playlists use the picture time for NDI items, including any time set for the individual item.
 
 | Command | Does |
@@ -418,6 +418,11 @@ playlists use the picture time for NDI items, including any time set for the ind
 | `media set ITEM scaling=fit\|fill\|stretch loop=on\|off` | How an item fills the screen, and whether a video loops |
 | `media move ITEM earlier\|later` (or `left\|right`), `media move ITEM to N` | Moves an item one place in the bin's order, which All Media shows and `sp media` lists, or to a place by its number, as dragging its tile does. What is on screen stays on screen. The order is kept |
 | `media delete ITEM --yes` | Takes an item out of the bin (the file stays where it is) |
+| `inputs` | The video inputs the Add a video input window offers, numbered in its order: the NDI sources on the network first, then this computer's cameras and capture cards. Each says how it comes in (NDI and its computer, or USB, Card, Built in, Camera), the tiles already made for it, and its trouble where it has one (no signal, not sending, in use elsewhere…). Asking looks for them, on the network and on the computer, as the window does while it is open and for ten seconds after: a source found in the meantime is in the next `inputs`, and the reply says when it is still looking. It says too when NDI isn't installed. JSON: `inputs`, each with `number`, `name`, `source` (an NDI source's whole name, a device's name), `kind` (`ndi`, `usb`, `card`, `builtin`, `other`), `computer`, `tiles` and `trouble`; `looking`, `devices_looking`, and `ndi` (`installed`, `not_installed`, `getting_ready`, `failed`) |
+| `media input add INPUT` | A tile for a video input at the end of the bin (and of the media playlist shown, if it is arranged by hand), named after it, as a card clicked in Add a video input. INPUT by its number in `inputs`, its whole name (`"STREAM-PC (Camera 1)"`) or its own (`"Camera 1"`). An input with a tile already gets one more, as in the window, and the reply says so |
+| `media input set ITEM to INPUT` | Another input for an input tile; the screens follow if it is up. Its name follows only if it was still its old input's |
+| `media input rename ITEM [to NAME]` | An input tile's name; without `to NAME`, its input's own name again. A name with the word "to" in it is given in quotes |
+| `media input mute ITEM on\|off` | Whether an input tile's sound is heard when it is up, kept with the tile (`video mute` changes the one up now) |
 | `backdrop` | The backdrop: the one picture the audience screens show where they would be black, its size (fill the screen, or fit inside it) and whether it always stays up. JSON: `backdrop` with `name`, `size`, `keep` and `missing`, or `null` with none |
 | `backdrop set PICTURE [--fit\|--fill] [--keep\|--no-keep]` | Makes a picture the backdrop. `PICTURE` is a picture file on this computer (it does not go into the media bin) or a picture in the media bin by its name; never a video or a video input. SoftPresenter keeps its own copy, so the file can be moved or the bin's item deleted afterwards. `--fit` shows all of it with black at the sides, `--fill` (the start) fills the screen and may cut the edges; `--no-keep` lets it go when SoftPresenter quits, `--keep` (the start) has it there at every start. The size and whether it stays are kept when the picture changes, and `backdrop set --fit` (options alone) changes them for the backdrop there is. `sp undo` takes a change of picture back. Not from the remote page, and not for AI assistants |
 | `backdrop clear` | Takes the backdrop away: the screens are black again when nothing is showing |
@@ -448,6 +453,14 @@ playlists use the picture time for NDI items, including any time set for the ind
     The video is 3 seconds long.
     $ sp media move bars earlier
     Bars.mp4 is now number 1 in the media bin.
+    $ sp inputs
+    Video inputs (2):
+      1. Camera 1 (NDI · STREAM-PC)
+      2. USB Capture HDMI (USB): no signal
+    $ sp media input add "Camera 1"
+    Added the video input STREAM-PC (Camera 1) to the media bin as Camera 1 (number 3).
+    $ sp media input rename "Camera 1" to Pulpit
+    Camera 1 is called Pulpit now.
     $ sp media set blue loop=on
     Blue.png is a picture: loop is for videos.
     $ sp media-playlist play walk-in
@@ -1406,7 +1419,7 @@ the usual ones.
 | Command | Does |
 |---|---|
 | `screen add audience\|stage NAME [on display NAME\|window\|ndi NAME\|decklink NAME\|automatic]` | A new screen (in a window unless told); a DeckLink output by its name or its number in `sp decklink` |
-| `screen set SCREEN key=value…` | `name=`, `output=display:NAME\|window\|ndi:NAME\|decklink:NAME\|automatic\|off` (`off` switches the screen off, keeping where it goes: a display or window screen shows nothing, an NDI or DeckLink one sends black; any other output switches it on, there, and naming the one it had brings it back as it was), `mode=FORMAT` (a DeckLink screen's format: `1080i59.94`, `720p50`…; for a screen that fills a display, on a box with no window system, the format its display is driven at: `1080p23.98`, `1080p24`, `1080p60`…, matched by the mode's exact clock, `auto` for the one the device asks for, or `usual` for 1080p60 where it is offered; a key leaves at its fill's format), `keyer=off\|external\|internal` (a DeckLink card's keyer: fill and key on two connectors, or over the card's input; keyed, the screen is see-through and premultiplied unless `alpha=` is given too, and `keyer=off` makes it solid), `kind=audience\|stage`, `layers=slides,media,props,messages,announcements` (or `all`), `voxlive=on\|off` (an audience screen's VoxLive captions: off, it shows nothing in place of the slide while VoxLive's captions are on screen, and the slide as usual otherwise; on unless switched off; refused for a stage screen, which never shows them), `color=#RRGGBB`, `edges=L,T,R,B` (0 to 540 each), `theme=THEME\|main`, `layout=STAGE-LAYOUT`; for an audience screen `background=solid\|see-through`, `alpha=straight\|premultiplied` (how a see-through screen sends its soft edges; straight unless told), `key=SCREEN\|none` (shows that screen's key); for a screen sent over NDI `sound=on\|off` (whether the sound the app plays goes out with its picture; on unless switched off) and `rate=29.97\|30\|59.94\|60\|25\|50` (how many pictures a second it sends; 29.97 unless another is chosen) |
+| `screen set SCREEN key=value…` | `name=`, `output=display:NAME\|window\|ndi:NAME\|decklink:NAME\|automatic\|off` (`off` switches the screen off, keeping where it goes: a display or window screen shows nothing, an NDI or DeckLink one sends black; any other output switches it on, there, and naming the one it had brings it back as it was), `mode=FORMAT` (a DeckLink screen's format: `1080i59.94`, `720p50`…; for a screen that fills a display, on a box with no window system, the format its display is driven at: `1080p23.98`, `1080p24`, `1080p60`…, matched by the mode's exact clock, `auto` for the one the device asks for, or `usual` for 1080p60 where it is offered; a key leaves at its fill's format), `keyer=off\|external\|internal` (a DeckLink card's keyer: fill and key on two connectors, or over the card's input; keyed, the screen is see-through and premultiplied unless `alpha=` is given too, and `keyer=off` makes it solid), `kind=audience\|stage`, `layers=slides,media,props,messages,announcements` (or `all`), `voxlive=on\|off` (an audience screen's VoxLive captions: off, it shows nothing in place of the slide while VoxLive's captions are on screen, and the slide as usual otherwise; on unless switched off; refused for a stage screen, which never shows them), `color=#RRGGBB`, `edges=L,T,R,B` (0 to 540 each), `theme=THEME\|main`, `layout=STAGE-LAYOUT`; for an audience screen `background=solid\|see-through`, `alpha=straight\|premultiplied` (how a see-through screen sends its soft edges; straight unless told), `key=SCREEN\|none` (shows that screen's key); for a screen sent over NDI `sound=on\|off` (whether the sound the app plays goes out with its picture; on unless switched off) and `rate=29.97\|30\|59.94\|60\|25\|50` (how many pictures a second it sends; 29.97 unless another is chosen); `on=on\|off` (the screen's switch, as on its card in Settings › Screens: off keeps where it goes, as `output=off` does, and on brings it back there as it was; refused for a screen with nowhere to go yet, which is told where first with `output=`) |
 | `screen SCREEN voxlive on\|off` | The same as `screen set SCREEN voxlive=on\|off`: whether that audience screen shows VoxLive's captions (a livestream that carries the songs and the Bible, say, switched off). SCREEN by its name or number |
 | `screen delete SCREEN --yes` | Deletes a screen (there is always one) |
 | `settings set key=value…` | `transition=KIND[:SECONDS]`, `media_transition=…`, `copyright=never\|first\|last\|every`, `ccli_licence=DIGITS`, `continuous=on\|off`, `end_mark=on\|off` (the end of a song's mark, as Settings › Slides › End of a song: a mark (three stars, unless its theme chose another) under the words of a song's last slide as sung, on the audience screens), `view=grid\|words\|table` (Words Only; `easy` too), `columns=1-12`, `language=auto\|en\|es\|ru\|uk\|de` (the app's own words, as Settings › Language; `auto` follows the computer's; the replies stay in English), `interface_size=auto\|80\|90\|100\|125\|150\|175` (how large the operator's windows draw everything, as Settings › Slides › In your window › Interface size; `auto` draws a window bigger than 1440 × 900 points larger in proportion, up to 125%; a fixed size over 100% goes no larger than the window has room for, which `sp settings` says; 80% and 90% are always what was chosen; a `%` after the number is taken too), `room_name=NAME` (the room's name on the waiting screen of a copy started with `--screens-only`: at most 40 letters, quoted if it has spaces; `room_name=` with nothing after it goes back to the computer's name), `keys_on_buttons=on\|off` (Settings › Keys › Show keys on buttons, the switch at the foot of the key list too: a small tag beside each button with its key, all the time) |
@@ -1433,6 +1446,13 @@ device name (`\\.\DISPLAY2`) where it gives none. A display can still be given b
 name (`screen add audience Lobby on display \\.\DISPLAY2`), and a screen saved under one before
 still finds its display; either is saved under the monitor's name from then on. The main
 display, with the menu bar or the taskbar, is never filled.
+
+`sp ndi status` says how NDI stands on this computer, as the NDI card in Settings › Integrations
+says it: installed or not, its version, whether a newer one may be available, or how far an
+install has got. JSON: `installed`, `version`, `way` (how it is installed here: `sdk`, `package`,
+`sdk5` or `installer`), `removable`, and the card's `line` and `under`. NDI is installed, updated
+and removed on that card, where its licence is read and accepted; `sp ndi install`, `update` and
+`remove` say so. Only at the computer.
 
 ### The keys that run the show
 

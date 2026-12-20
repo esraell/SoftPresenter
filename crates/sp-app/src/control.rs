@@ -29,6 +29,8 @@ use crate::commands::codes::{Code, Warning};
 use crate::host::Host;
 use crate::private_folder;
 
+// The video inputs (`inputs`) and the media bin's input tiles (`media input …`).
+mod inputs;
 // The keys that run the show (Settings › Keys), from the command line.
 mod show_keys;
 
@@ -1566,8 +1568,11 @@ pub fn only_reads(args: &[String]) -> bool {
             (args.len(), word(1).as_str(), word(2).as_str()),
             (2, "status" | "level", _) | (4, "status", "--layer")
         ),
-        // The slide picked, alone; the show keys, alone.
-        "pick" | "keys" => alone,
+        // The slide picked, alone; the show keys, alone; the video inputs (which looks for them,
+        // and changes nothing kept).
+        "pick" | "keys" | "inputs" => alone,
+        // NDI here, as Settings › Integrations' card says it.
+        "ndi" => args.len() == 2 && word(1) == "status",
         "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
         "canva" => alone || (args.len() == 2 && word(1) == "status"),
         "timelychurch" => alone || (args.len() == 2 && matches!(word(1).as_str(), "services" | "newer")),
@@ -1628,8 +1633,9 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         // What the video is doing and every video's level, and the slide picked, read; the
         // window shows them as they are.
         "video" | "pick" => !only_reads(args),
-        // The show keys, read; a change to them shows in Settings › Keys.
-        "keys" => !only_reads(args),
+        // The show keys, read; a change to them shows in Settings › Keys. The video inputs, read:
+        // what the finder comes to find draws the window by itself, where it shows it.
+        "keys" | "inputs" | "ndi" => !only_reads(args),
         _ => true,
     }
 }
@@ -1973,6 +1979,8 @@ const COMMANDS: &[&str] = &[
     "screen",
     "settings",
     "keys",
+    "inputs",
+    "ndi",
     "groups",
     "displays",
     "decklink",
@@ -2093,6 +2101,11 @@ Running the show
 Layers and controls
   media show ITEM | media add FILE… | media samples | media delete ITEM --yes
   media move ITEM earlier|later | media move ITEM to N
+  inputs                       the video inputs to add: NDI sources, cameras, capture cards
+  media input add INPUT        a tile for one, in the media bin (INPUT as inputs lists it)
+  media input set ITEM to INPUT    another input for an input tile
+  media input rename ITEM [to NAME]    its name (left out: its input's own)
+  media input mute ITEM on|off whether its sound is heard when it is up
   backdrop                     the picture the screens show where they would be black
   backdrop set PICTURE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear
   media-playlist play NAME | media-playlist stop
@@ -2409,6 +2422,7 @@ Screens and settings
                                key=SCREEN|none (shows that screen's key: white where solid)
                                sound=on|off (an NDI screen sends what the app plays; on)
                                voxlive=on|off (off: nothing in place of VoxLive's captions)
+                               on=on|off (its switch: off, it keeps where it goes)
   screen SCREEN voxlive on|off the same, the short way
   screen delete SCREEN --yes
   settings                     the choices kept between runs
@@ -2429,6 +2443,7 @@ Screens and settings
   keys reset                   every key back to the layout's, and the keys added out
   keys layout standard|alternative    the key layout: every row does what it says
   keys click one|double        what puts a slide on screen with the pointer
+  ndi status                   NDI on this computer, as Settings › Integrations says it
   view words [SONG]            Edit Words: a song's words as text to change (view reflow too)
   help COMMAND                 the help for one command
 
@@ -2947,6 +2962,9 @@ impl crate::App {
             "show-picked" => self.ctl_show_picked(args),
             // Settings › Keys: what each key that runs the show does.
             "keys" => self.ctl_keys(args),
+            // The video inputs the window's Add a video input offers, and NDI here.
+            "inputs" => self.ctl_inputs(args),
+            "ndi" => self.ctl_ndi(args),
             "test" => self.ctl_test(args),
             "bibles" => self.ctl_bibles(),
             "screen" => self.ctl_screen(args),
@@ -4753,6 +4771,8 @@ impl crate::App {
 
     fn ctl_media(&mut self, args: &[String]) -> Result<Reply, String> {
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
+            // The bin's video input tiles: made, given another input, renamed, muted.
+            Some("input") => return self.ctl_media_input(args),
             Some("next") => return self.media_step(true),
             Some("previous" | "prev" | "back") => return self.media_step(false),
             Some("set") => return self.media_set(args.get(2..).unwrap_or_default()),
@@ -6533,6 +6553,8 @@ mod tests {
             ("pick", false),
             ("show-picked", true),
             ("keys", false),
+            ("inputs", false),
+            ("ndi", true),
             ("outputs", false),
             ("output", false),
         ];
@@ -6567,6 +6589,10 @@ mod tests {
             ("KEYS", false),
             ("keys set esc clear_slide", true),
             ("keys reset", true),
+            ("Inputs", false),
+            ("media input add Camera", true),
+            ("ndi status", false),
+            ("NDI Status", false),
             ("a-command-not-made-yet", true),
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");

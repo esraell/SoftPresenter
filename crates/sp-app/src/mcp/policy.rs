@@ -669,6 +669,29 @@ mod tests {
         assert!(decide(on(), &mute, &not_asked()).is_err(), "no yes, no mute");
     }
 
+    /// The show keys, the video inputs and the bin's input tiles have no tool: an assistant is
+    /// refused every shape of them, reading ones too.
+    #[test]
+    fn the_show_keys_and_the_video_inputs_stay_closed_to_assistants() {
+        for shape in [
+            &["keys"][..],
+            &["keys", "set", "esc", "clear_slide"],
+            &["keys", "add", "b"],
+            &["keys", "reset"],
+            &["keys", "layout", "alternative"],
+            &["keys", "click", "double"],
+            &["inputs"],
+            &["media", "input", "add", "2"],
+            &["media", "input", "set", "Camera", "to", "Wide"],
+            &["media", "input", "rename", "Camera"],
+            &["media", "input", "mute", "Camera", "on"],
+            &["audio", "pause", "on"],
+            &["settings", "set", "keys_on_buttons=on"],
+        ] {
+            assert!(kind_of(&words(shape)).is_err(), "{shape:?} should be refused");
+        }
+    }
+
     /// A name, title or reference is one word in its place; whatever it holds, it is never read
     /// as a flag, a sub-command or a file, and a reading or making shape never becomes one that
     /// changes the screens or takes something out.

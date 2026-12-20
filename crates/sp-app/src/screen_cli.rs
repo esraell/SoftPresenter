@@ -403,7 +403,8 @@ impl crate::App {
     fn screen_set(&mut self, words: &[String]) -> Result<Reply, String> {
         let usage = "screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage \
                      layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT \
-                     background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50";
+                     background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 \
+                     on=on|off";
         let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
         let theme_names: Vec<(sp_model::Uuid, String)> = self.themes.iter().map(|t| (t.id, t.name.clone())).collect();
         let connected = self.connected_displays();
@@ -419,6 +420,7 @@ impl crate::App {
         let (mut background, mut alpha): (Option<bool>, Option<crate::screens::Alpha>) = (None, None);
         let mut keyer_given = None;
         let mut voxlive_given = false;
+        let mut switched = None;
         for setting in &words[at..] {
             let (key, value) = setting.split_once('=').ok_or(usage)?;
             match key.to_lowercase().as_str() {
@@ -461,6 +463,27 @@ impl crate::App {
                 "name" => {
                     screen.name = value.trim().to_owned();
                     said.push(format!("called {}", screen.name));
+                }
+                // The screen's own switch, as on its card in Settings › Screens: off, it keeps
+                // where it goes (a display or window screen shows nothing, an NDI or DeckLink one
+                // sends black); on, it is back as it was. One with nowhere to go yet (a new one)
+                // is told where first, as the switch is greyed for it.
+                "on" => {
+                    let on = on_off(key, value)?;
+                    if on && screen.output == Output::Off {
+                        return Err(format!(
+                            "{} goes nowhere yet: say where first (output=display:NAME|window|ndi:NAME|decklink:NAME|automatic).",
+                            screen.name
+                        ));
+                    }
+                    said.push(match (on, screen.on == on) {
+                        (true, true) => "on already".to_owned(),
+                        (false, true) => "off already".to_owned(),
+                        (true, false) => format!("switched on, {}", output_words(&screen.output, &found)),
+                        (false, false) => "switched off, keeping where it goes".to_owned(),
+                    });
+                    screen.on = on;
+                    switched = Some(on);
                 }
                 "sound" => {
                     screen.sound = on_off(key, value)?;
@@ -661,6 +684,11 @@ impl crate::App {
             said.push("(the rate is for a screen sent over NDI; this one isn't)".to_owned());
         }
         let was = std::mem::replace(&mut state.screens[index], screen);
+        // Switched off, a name being typed for an NDI output in the Screens window is let go,
+        // as the card's switch lets it go.
+        if switched == Some(false) {
+            state.ndi_draft = None;
+        }
         state.screens_changed = true;
         Ok(Reply::done(format!("The screen {}: {}.", was.name, said.join(", "))))
     }

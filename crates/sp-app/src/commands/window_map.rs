@@ -394,12 +394,10 @@ routes! {
     /// The media bin, its media playlists and the video inputs' tiles.
     of_media, media_arm, MEDIA_ARMS: MediaRequest {
         MediaRequest::Choose => Media, Command("media.add");
-        MediaRequest::AddInput(_) => Screens,
-            Missing("`media input add SOURCE`, and a list of the sources to add (O29)");
-        MediaRequest::NdiSource(..) => Screens, Missing("`media input ITEM source=SOURCE` (O30)");
-        MediaRequest::NdiMute(..) => Screens,
-            Missing("`media input ITEM mute on|off`: `video mute` mutes only the input on screen (O32)");
-        MediaRequest::Rename(..) => Screens, Missing("`media rename ITEM NAME` (O31)");
+        MediaRequest::AddInput(_) => Screens, Command("media.input.add");
+        MediaRequest::NdiSource(..) => Screens, Command("media.input.set");
+        MediaRequest::NdiMute(..) => Screens, Command("media.input.mute");
+        MediaRequest::Rename(..) => Screens, Command("media.input.rename");
         MediaRequest::Locate(_) => Media, Missing("`media locate ITEM FILE`, at the computer (M6)");
         MediaRequest::AddSamples => Media, Command("media.samples");
         // part: one item at a time (M10).

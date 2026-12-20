@@ -276,6 +276,21 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line("media move ITEM earlier|later | media move ITEM to N", &["media.move", "media.move-to"], &[]),
+            line("inputs", &["inputs"], &["the video inputs to add: NDI sources, cameras, capture cards"]),
+            line(
+                "media input add INPUT",
+                &["media.input.add"],
+                &["a tile for one, in the media bin (INPUT as inputs lists it)"],
+            ),
+            line("media input set ITEM to INPUT", &["media.input.set"], &["another input for an input tile"]).at(35),
+            line(
+                "media input rename ITEM [to NAME]",
+                &["media.input.rename"],
+                &["its name (left out: its input's own)"],
+            )
+            .at(39),
+            line("media input mute ITEM on|off", &["media.input.mute"], &["whether its sound is heard when it is up"])
+                .at(31),
             line("backdrop", &["backdrop"], &["the picture the screens show where they would be black"]),
             line(
                 "backdrop set PICTURE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear",
@@ -1228,6 +1243,7 @@ pub const SECTIONS: &[Section] = &[
                     "key=SCREEN|none (shows that screen's key: white where solid)",
                     "sound=on|off (an NDI screen sends what the app plays; on)",
                     "voxlive=on|off (off: nothing in place of VoxLive's captions)",
+                    "on=on|off (its switch: off, it keeps where it goes)",
                 ],
             ),
             line("screen SCREEN voxlive on|off", &["screen.voxlive"], &["the same, the short way"]).at(31),
@@ -1268,6 +1284,7 @@ pub const SECTIONS: &[Section] = &[
             )
             .at(38),
             line("keys click one|double", &["keys.click"], &["what puts a slide on screen with the pointer"]),
+            line("ndi status", &["ndi.status"], &["NDI on this computer, as Settings › Integrations says it"]),
             line(
                 "view words [SONG]",
                 &["view.words"],
@@ -1674,9 +1691,10 @@ mod tests {
         }
         // 213 command lines at dev.39, 46 the studio work added, 11 for the switcher's actions and
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
-        // pairing to read and 6 for the show keys, less the one that gives the general names
-        // (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 287, "the help's command lines");
+        // pairing to read, 6 for the show keys, 5 for the video inputs and 1 for NDI's state, less
+        // the one that gives the general names (`presentation …`), which names words, not a shape
+        // of its own.
+        assert_eq!(commands, 293, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

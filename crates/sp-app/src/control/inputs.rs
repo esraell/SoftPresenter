@@ -1,0 +1,403 @@
+//! `inputs` and `media input …`: the video inputs the window's Add a video input lists (NDI
+//! sources on the network first, then this computer's cameras and capture cards), and the media
+//! bin's input tiles made, given another input, renamed and muted as the window does each, by
+//! its own requests (`MediaRequest`) carried out by its own handler.
+
+use serde_json::json;
+
+use crate::control::{Reply, find, find_media};
+use crate::home::MediaRequest;
+use crate::ndi_in::{NdiView, Why};
+
+const USAGE: &str = "media input add INPUT | media input set ITEM to INPUT | media input rename ITEM [to NAME] | media input mute ITEM on|off";
+
+/// How an input comes in, as a word: `ndi`, or how its device is connected (`usb`, `card`,
+/// `builtin`, `other`).
+fn kind_of(source: &str) -> &str {
+    sp_model::capture_input(source).map_or("ndi", |input| input.how)
+}
+
+/// The input as a command names it, and `inputs` gives it as `source`: an NDI source's whole
+/// name ("STREAM-PC (Camera 1)"), a device's name ("USB Capture HDMI"). What a capture input is
+/// kept as inside is the app's, and never said.
+fn source_name(source: &str) -> &str {
+    sp_model::capture_input(source).map_or(source, |input| input.name)
+}
+
+fn why_word(why: Why) -> &'static str {
+    match why {
+        Why::NotConnected => "not_connected",
+        Why::NoSignal => "no_signal",
+        Why::InUse => "in_use",
+        Why::Refused => "refused",
+        Why::Failed => "failed",
+    }
+}
+
+/// Why an input that is wanted gives no picture now, as a word and as the tile's badge says it:
+/// a device's trouble, or an NDI source that stopped sending.
+fn trouble(view: &NdiView, source: &str) -> Option<(&'static str, String)> {
+    if let Some(why) = view.why(source) {
+        return Some((why_word(why), crate::video_inputs::why_words(why).to_owned()));
+    }
+    view.is_stopped(source).then(|| ("not_sending", "Not sending".to_owned()))
+}
+
+/// NDI here, in a word: `installed`, `not_installed`, `getting_ready` (the app is fetching it by
+/// itself) or `failed` (its finder couldn't run).
+fn ndi_word(view: &NdiView) -> &'static str {
+    if view.getting_ready() {
+        "getting_ready"
+    } else if view.not_installed() {
+        "not_installed"
+    } else if view.finder_failure.is_some() {
+        "failed"
+    } else {
+        "installed"
+    }
+}
+
+/// What `inputs` says: each input the window that adds one offers, numbered in its order, with
+/// how it comes in, the tiles already made for it and its trouble; then whether the app is still
+/// looking, and NDI's state, in the window's words.
+pub(crate) fn listing(view: &NdiView, media: &[sp_model::MediaItem]) -> Reply {
+    let mut lines = Vec::new();
+    let mut rows = Vec::new();
+    for (at, source) in view.inputs().enumerate() {
+        let tiles: Vec<&str> = media
+            .iter()
+            .filter(|item| item.ndi_source() == Some(source.as_str()))
+            .map(|item| item.name.as_str())
+            .collect();
+        let short = sp_model::ndi_short_name(source);
+        let comes = match crate::video_inputs::how_words(source) {
+            Some(how) => how.to_owned(),
+            None => crate::video_inputs::comes_from(source),
+        };
+        let trouble = trouble(view, source);
+        let mut line = format!("{:>3}. {short} ({comes})", at + 1);
+        if !tiles.is_empty() {
+            line.push_str(&format!(", in the media bin as {}", tiles.join(", ")));
+        }
+        if let Some((_, says)) = &trouble {
+            line.push_str(&format!(": {}", says.to_lowercase()));
+        }
+        lines.push(line);
+        rows.push(json!({
+            "number": at + 1,
+            "name": short,
+            "source": source_name(source),
+            "kind": kind_of(source),
+            "computer": sp_model::ndi_computer(source),
+            "tiles": tiles,
+            "trouble": trouble.as_ref().map(|(word, _)| *word),
+        }));
+    }
+    let looking = !view.looked && !view.unavailable();
+    let head = if !rows.is_empty() {
+        format!("Video inputs ({}):", rows.len())
+    } else if view.not_installed() || view.looked || view.finder_failure.is_some() {
+        "No video inputs yet.".to_owned()
+    } else {
+        "Looking for video inputs\u{2026}".to_owned()
+    };
+    let mut text = vec![head];
+    text.extend(lines);
+    if looking && !rows.is_empty() {
+        text.push("Still looking on the network\u{2026} Ask again in a few seconds for what it finds.".to_owned());
+    }
+    if view.getting_ready() {
+        text.push(crate::ndi_in::getting_ready_words().to_owned());
+    } else if view.not_installed() {
+        text.push(
+            "NDI isn\u{2019}t installed, so cameras and computers on the network don\u{2019}t show here.".to_owned(),
+        );
+    } else if let Some(reason) = &view.finder_failure {
+        text.push(format!("NDI can\u{2019}t look on the network: {reason}"));
+    }
+    Reply::with(
+        text.join("\n"),
+        json!({
+            "inputs": rows,
+            "looking": looking,
+            "devices_looking": !view.devices_looked,
+            "ndi": ndi_word(view),
+        }),
+    )
+}
+
+/// The words before the first `to` (any case) and after: `None` without it. A name with the
+/// word in it is given quoted, and comes as one word.
+fn split_to(words: &[String]) -> Option<(String, String)> {
+    let at = words.iter().position(|word| word.eq_ignore_ascii_case("to"))?;
+    Some((words[..at].join(" "), words[at + 1..].join(" ")))
+}
+
+impl crate::App {
+    /// `inputs`: the video inputs the window would offer now. Asking looks for them, on the
+    /// network and on this computer, as the window that chooses one does while it is open
+    /// (and a while after), so a second ask a few seconds later has what was found.
+    pub(crate) fn ctl_inputs(&mut self, args: &[String]) -> Result<Reply, String> {
+        if args.len() > 1 {
+            return Err("inputs".to_owned());
+        }
+        self.look_for_inputs();
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        let media = self.show.media();
+        Ok(crate::i18n::with_language(crate::i18n::Language::English, || listing(&state.ndi, media)))
+    }
+
+    /// The finder looks, as for the window that chooses an input (`ndi_media_discovery`), and
+    /// goes on a while by itself after; the flag is the frame's, so it is given back.
+    fn look_for_inputs(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let before = std::mem::replace(&mut running.home_state.ndi_media_discovery, true);
+        self.sync_ndi();
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.ndi_media_discovery = before;
+        }
+    }
+
+    /// An input as `inputs` lists it, by its number there, its whole name or its own: refused,
+    /// naming `inputs`, when none is, or while the app is still looking for it.
+    fn input_typed(&mut self, typed: &str) -> Result<String, String> {
+        self.look_for_inputs();
+        let view = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state.ndi;
+        let sources: Vec<String> = view.inputs().cloned().collect();
+        let names: Vec<String> = sources.iter().map(|source| source_name(source).to_owned()).collect();
+        let still_looking = !view.looked && !view.unavailable();
+        match find("input", &names, typed) {
+            Ok(at) => Ok(sources[at].clone()),
+            Err(why) if still_looking && names.is_empty() => {
+                Err(format!("{why} Still looking for video inputs\u{2026} ask again in a few seconds (sp inputs)."))
+            }
+            Err(why) => Err(format!("{why} sp inputs lists them.")),
+        }
+    }
+
+    /// The media bin's tile for a video input, by its name or number: refused for a picture or
+    /// a video.
+    fn input_tile(&self, typed: &str) -> Result<(sp_model::Uuid, sp_model::MediaItem), String> {
+        let at = find_media(self.show.media(), typed)?;
+        let item = self.show.media()[at].clone();
+        if item.ndi.is_none() {
+            return Err(format!(
+                "{} isn\u{2019}t a video input: media input works on the bin\u{2019}s input tiles.",
+                item.name
+            ));
+        }
+        Ok((item.id, item))
+    }
+
+    /// Carries out a request as the window makes it, by its own handler.
+    fn media_request(&mut self, request: MediaRequest) {
+        self.with_state(|state| state.media_request = Some(request));
+        self.handle_media_request();
+    }
+
+    /// `ndi status`: NDI on this computer, as Settings › Integrations' NDI card says it. It is
+    /// installed, updated and removed there, at the computer, where NDI's licence is read and
+    /// accepted by a person.
+    pub(crate) fn ctl_ndi(&mut self, args: &[String]) -> Result<Reply, String> {
+        match (args.get(1).map(|word| word.to_lowercase()).as_deref(), args.len()) {
+            (Some("status"), 2) => {}
+            (Some("install" | "update" | "remove"), _) => {
+                return Err("NDI is installed, updated and removed in Settings \u{203a} Integrations, where its \
+                            licence is read and accepted; sp ndi status says how it stands."
+                    .to_owned());
+            }
+            _ => return Err("ndi status".to_owned()),
+        }
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let found = state.ndi_available;
+        let download = &mut state.ndi_download;
+        let (row, version) = crate::i18n::with_language(crate::i18n::Language::English, || {
+            (crate::ndi_download::row::row(download, found), download.version())
+        });
+        let removable = download.removable();
+        let way = match crate::ndi_download::way() {
+            crate::ndi_download::Way::Sdk => "sdk",
+            crate::ndi_download::Way::Package => "package",
+            crate::ndi_download::Way::Sdk5 => "sdk5",
+            crate::ndi_download::Way::Installer => "installer",
+        };
+        let text = if row.under.is_empty() { row.line.clone() } else { format!("{}\n{}", row.line, row.under) };
+        Ok(Reply::with(
+            text,
+            json!({
+                "installed": found,
+                "version": version,
+                "way": way,
+                "removable": removable,
+                "line": row.line,
+                "under": row.under,
+            }),
+        ))
+    }
+
+    /// `media input add|set|rename|mute`.
+    pub(crate) fn ctl_media_input(&mut self, args: &[String]) -> Result<Reply, String> {
+        let words = args.get(3..).unwrap_or_default();
+        match args.get(2).map(|word| word.to_lowercase()).as_deref() {
+            // Add a video input: a new tile, at the end of the bin (and of the media playlist
+            // shown, if it is arranged by hand), named after its input and showing it. A card
+            // already in the strip makes a second tile, as a click on it does.
+            Some("add") if !words.is_empty() => {
+                let source = self.input_typed(&words.join(" "))?;
+                let before: Vec<&str> = self
+                    .show
+                    .media()
+                    .iter()
+                    .filter(|item| item.ndi_source() == Some(source.as_str()))
+                    .map(|item| item.name.as_str())
+                    .collect();
+                let already = if before.is_empty() {
+                    String::new()
+                } else {
+                    format!(" It was in the bin already, as {}: there is one tile more for it now.", before.join(", "))
+                };
+                let count = self.show.media().len();
+                self.media_request(MediaRequest::AddInput(source.clone()));
+                let item = self.show.media().get(count).filter(|item| item.ndi_source() == Some(source.as_str()));
+                let item = item.ok_or("The input wasn\u{2019}t added.")?;
+                Ok(Reply::with(
+                    format!(
+                        "Added the video input {} to the media bin as {} (number {}).{already}",
+                        source_name(&source),
+                        item.name,
+                        count + 1
+                    ),
+                    json!({"item": item.name, "number": count + 1, "id": item.id.to_string(), "source": source_name(&source)}),
+                ))
+            }
+            // Choose the input for a tile: its picture follows, on the screens too if it is
+            // up; its name follows only if it was still the old input's.
+            Some("set") => {
+                let (item, input) =
+                    split_to(words).filter(|(item, input)| !item.is_empty() && !input.is_empty()).ok_or(USAGE)?;
+                let (id, item) = self.input_tile(&item)?;
+                let source = self.input_typed(&input)?;
+                let data = |name: &str| json!({"item": name, "id": id.to_string(), "source": source_name(&source)});
+                if item.ndi_source() == Some(source.as_str()) {
+                    return Ok(Reply::with(
+                        format!("{} shows {} already.", item.name, source_name(&source)),
+                        data(&item.name),
+                    ));
+                }
+                self.media_request(MediaRequest::NdiSource(id, source.clone()));
+                let name = self
+                    .show
+                    .media()
+                    .iter()
+                    .find(|kept| kept.id == id)
+                    .map(|kept| kept.name.clone())
+                    .unwrap_or_default();
+                let renamed = if name == item.name { String::new() } else { format!(", named {name} after it") };
+                Ok(Reply::with(format!("{} shows {} now{renamed}.", item.name, source_name(&source)), data(&name)))
+            }
+            // The tile's name; left out, its input's own name again (as the rename field
+            // emptied).
+            Some("rename") if !words.is_empty() => {
+                let (item, name) = split_to(words).unwrap_or_else(|| (words.join(" "), String::new()));
+                let (id, item) = self.input_tile(&item)?;
+                self.media_request(MediaRequest::Rename(id, name));
+                let name = self
+                    .show
+                    .media()
+                    .iter()
+                    .find(|kept| kept.id == id)
+                    .map(|kept| kept.name.clone())
+                    .unwrap_or_default();
+                let data = json!({"item": name, "id": id.to_string()});
+                if name == item.name {
+                    return Ok(Reply::with(format!("The tile is called {name} already."), data));
+                }
+                Ok(Reply::with(format!("{} is called {name} now.", item.name), data))
+            }
+            // The input's sound, kept with its tile: whether it is heard when its input is up.
+            Some("mute") if words.len() >= 2 => {
+                let muted = match words.last().map(|word| word.to_lowercase()).as_deref() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err(USAGE.to_owned()),
+                };
+                let (id, item) = self.input_tile(&words[..words.len() - 1].join(" "))?;
+                let data = json!({"item": item.name, "id": id.to_string(), "muted": muted});
+                let said = |muted| if muted { "muted" } else { "heard" };
+                if item.ndi.as_ref().is_some_and(|ndi| ndi.muted == muted) {
+                    return Ok(Reply::with(format!("{}\u{2019}s sound is {} already.", item.name, said(muted)), data));
+                }
+                self.media_request(MediaRequest::NdiMute(id, muted));
+                Ok(Reply::with(format!("{}\u{2019}s sound is {} now.", item.name, said(muted)), data))
+            }
+            _ => Err(USAGE.to_owned()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn english(view: &NdiView, media: &[sp_model::MediaItem]) -> Reply {
+        crate::i18n::with_language(crate::i18n::Language::English, || listing(view, media))
+    }
+
+    /// The network's sources first, then this computer's devices, each numbered, with how it
+    /// comes in; a device by its name, never as the app keeps it inside.
+    #[test]
+    fn the_inputs_are_listed_in_the_windows_order_with_how_each_comes_in() {
+        let usb = sp_model::capture_source("usb", "USB Capture HDMI", "0x1234");
+        let view = NdiView {
+            sources: vec!["STREAM-PC (Camera 1)".to_owned()],
+            devices: vec![usb.clone()],
+            looked: true,
+            devices_looked: true,
+            troubled: vec![(usb.clone(), Why::NoSignal)],
+            ..NdiView::default()
+        };
+        let reply = english(&view, &[]);
+        assert_eq!(
+            reply.text,
+            "Video inputs (2):\n  1. Camera 1 (NDI \u{b7} STREAM-PC)\n  2. USB Capture HDMI (USB): no signal",
+        );
+        let rows = reply.data["inputs"].as_array().unwrap();
+        assert_eq!(rows[0]["source"], "STREAM-PC (Camera 1)");
+        assert_eq!((&rows[0]["kind"], &rows[0]["computer"]), (&"ndi".into(), &"STREAM-PC".into()));
+        assert_eq!((&rows[1]["source"], &rows[1]["kind"]), (&"USB Capture HDMI".into(), &"usb".into()));
+        assert_eq!(rows[1]["trouble"], "no_signal");
+        assert!(!reply.data.to_string().contains('\u{1}'), "nothing as the app keeps it: {}", reply.data);
+        assert_eq!((&reply.data["looking"], &reply.data["ndi"]), (&false.into(), &"installed".into()));
+    }
+
+    /// Still looking, and NDI not here: said as the window says them.
+    #[test]
+    fn looking_and_no_ndi_are_said() {
+        let looking = english(&NdiView::default(), &[]);
+        assert_eq!(looking.text, "Looking for video inputs\u{2026}");
+        assert_eq!(looking.data["looking"], true);
+        let found = NdiView { sources: vec!["A (B)".to_owned()], ..NdiView::default() };
+        assert!(
+            english(&found, &[])
+                .text
+                .ends_with("Still looking on the network\u{2026} Ask again in a few seconds for what it finds.")
+        );
+        let none = NdiView { not_installed: true, devices_looked: true, ..NdiView::default() };
+        let reply = english(&none, &[]);
+        assert!(reply.text.starts_with("No video inputs yet.\nNDI isn\u{2019}t installed"), "{}", reply.text);
+        assert_eq!((&reply.data["ndi"], &reply.data["looking"]), (&"not_installed".into(), &false.into()));
+    }
+
+    #[test]
+    fn to_splits_the_item_from_what_it_gets() {
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(
+            split_to(&words("Camera 1 to STREAM-PC (Camera 2)")),
+            Some(("Camera 1".into(), "STREAM-PC (Camera 2)".into()))
+        );
+        assert_eq!(split_to(&words("Camera TO Pulpit")), Some(("Camera".into(), "Pulpit".into())));
+        assert_eq!(split_to(&words("Camera 1")), None);
+        let quoted = vec!["Walk to Church".to_owned(), "to".to_owned(), "Wide".to_owned()];
+        assert_eq!(split_to(&quoted), Some(("Walk to Church".into(), "Wide".into())));
+    }
+}

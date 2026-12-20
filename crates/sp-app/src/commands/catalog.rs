@@ -432,6 +432,7 @@ const BIBLE: Param = Param::Name { key: "bible", of: Kind::Bible };
 const VOXLIVE_SCREEN: Param = Param::Name { key: "screen", of: Kind::VoxLiveScreen };
 const ON_OFF: Param = Param::Choice { key: "on", values: &["on", "off"] };
 const SHOW_KEY: Param = Param::Name { key: "key", of: Kind::ShowKey };
+const INPUT: Param = Param::Name { key: "input", of: Kind::Input };
 const YES: Param = Param::Flag { word: "--yes" };
 const WAIT: Param = Param::Optional(&Param::Flag { word: "--wait" });
 const SECONDS: Param = Param::Number { key: "seconds", min: 0.0, max: f64::MAX, unit: Unit::Seconds };
@@ -630,6 +631,8 @@ const SCREEN_KEYS: &[Key] = &[
     Key { key: "key", value: ANY_WORD },
     Key { key: "sound", value: ON_OFF_VALUE },
     Key { key: "voxlive", value: ON_OFF_VALUE },
+    // The screen's own switch, as on its card in Settings › Screens.
+    Key { key: "on", value: ON_OFF_VALUE },
 ];
 
 /// `settings set`'s keys, as its help lists them.
@@ -958,6 +961,32 @@ pub const CATALOG: &[Spec] = &[
         .params(&[MEDIA, PLACE])
         .says("Move a picture or video to a place in the media bin.")
         .ex(&["media move 2 to 1"]),
+    // The video inputs, as the window's Add a video input offers them; asking looks for them
+    // a while, as that window does.
+    row("inputs", Media, &["inputs"], Read, Everyone)
+        .since(UNRELEASED)
+        .says("The video inputs to add: NDI sources on the network, then this computer's cameras and capture cards.")
+        .ex(&["inputs"]),
+    row("media.input.add", Media, &["media", "input", "add"], Prepare, NotButtons)
+        .since(UNRELEASED)
+        .params(&[INPUT])
+        .says("A tile for a video input, at the end of the media bin, named after it.")
+        .ex(&["media input add \"Camera 1\"", "media input add 2"]),
+    row("media.input.set", Media, &["media", "input", "set"], Edit, NotButtons)
+        .since(UNRELEASED)
+        .params(&[MEDIA, Param::Name { key: "to", of: Kind::Input }])
+        .says("Another input for an input tile; on the screens too, if it is up.")
+        .ex(&["media input set \"Camera 1\" to \"STREAM-PC (Camera 2)\""]),
+    row("media.input.rename", Media, &["media", "input", "rename"], Edit, NotButtons)
+        .since(UNRELEASED)
+        .params(&[MEDIA, Param::Optional(&NEW_NAME)])
+        .says("An input tile's name; left out, its input's own name again.")
+        .ex(&["media input rename \"Camera 1\" to Pulpit", "media input rename Pulpit"]),
+    row("media.input.mute", Media, &["media", "input", "mute"], Edit, NotButtons)
+        .since(UNRELEASED)
+        .params(&[MEDIA, ON_OFF])
+        .says("Whether an input tile's sound is heard when it is up.")
+        .ex(&["media input mute Pulpit on"]),
     row("backdrop", Media, &["backdrop"], Read, Everyone)
         .says("The picture the screens show where they would be black.")
         .ex(&["backdrop"]),
@@ -2580,6 +2609,12 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Choice { key: "click", values: &["one", "double"] }])
         .says("What puts a slide on screen with the pointer: one click, or a double-click.")
         .ex(&["keys click double"]),
+    // NDI here, as Settings › Integrations' card says it. Installing, updating and removing it
+    // stay with that card, at the computer: NDI's licence is a person's to read and accept.
+    row("ndi.status", Settings, &["ndi", "status"], Read, Computer)
+        .since(UNRELEASED)
+        .says("NDI on this computer: whether it is installed, its version, and whether a newer one may be available.")
+        .ex(&["ndi status"]),
     // Opened again, it puts the song's words in place of what the operator has typed there.
     row("view.words", Slides, &["view", "words"], Live, NotButtons)
         .params(&[Param::Optional(&SONG)])
