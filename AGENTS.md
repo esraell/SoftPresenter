@@ -255,8 +255,11 @@ process, and nextest gives each test a process of its own). One test alone:
 - **`unsafe` code** is allowed only in `sp-video`'s macOS modules (`mac` for videos and
   pictures, with its `gpu` part that hands a decoded picture's memory to wgpu through wgpu's
   Metal interface, its `cover` part that puts a screen's window on its display and listens for
-  the displays changing, and its `drag` part that reads the system's drag pasteboard as file URLs,
-  for a file dragged out of another program's own folder, `web_mac` for web pages), `sp-video`'s
+  the displays changing, its `drag` part that reads the system's drag pasteboard as file URLs,
+  for a file dragged out of another program's own folder, and its `output` part that plays
+  silence on the sound output for a moment (Core Audio) to see that it runs before a video with
+  sound is made; `mac` also puts the stall watch's block on the main queue (`dispatch_async_f`),
+  `web_mac` for web pages), `sp-video`'s
   `web_windows` module (WebView2, Windows Composition and D3D11 frame capture), its Linux
   `web_linux` module (destroying a web page's GTK offscreen window), `sp-ndi`'s
   `runtime` module (including macOS SystemConfiguration interface types for the NDI network

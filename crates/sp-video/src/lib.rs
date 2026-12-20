@@ -60,8 +60,8 @@ pub mod sound;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, pdf_draw,
-    pdf_sizes, picture, reduce_motion, terminate_app,
+    DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, on_main_queue,
+    pdf_draw, pdf_sizes, picture, reduce_motion, terminate_app,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -444,7 +444,7 @@ impl<'a> Lent<'a> {
 /// A video engine: the system's player, or FFmpeg; or the system's player still opening.
 enum Engine {
     #[cfg(target_os = "macos")]
-    System(mac::Player),
+    System(Box<mac::Player>),
     #[cfg(target_os = "macos")]
     SystemOpening(Box<SystemOpening>),
     Ffmpeg(Box<ffmpeg::Player>),
@@ -482,10 +482,14 @@ fn open_limit() -> Duration {
 
 /// A video the system's player is opening: its file is read on a thread of its own (see
 /// [`mac::Opening`]), and the player is made on the main thread once it has been, by
-/// [`Engine::finish_opening`]. What is asked of it meanwhile is kept, and done then.
+/// [`Engine::finish_opening`]; a file with sound, once the sound's output has been seen running
+/// too (see [`mac::OutputWait`]). What is asked of it meanwhile is kept, and done then.
 #[cfg(target_os = "macos")]
 struct SystemOpening {
     opening: mac::Opening,
+    /// Its file, read, with sound, while the sound's output isn't seen running yet: however long
+    /// that takes, it isn't given to FFmpeg (whose sound would wait for the output too).
+    held: Option<(mac::Loaded, mac::OutputWait)>,
     path: PathBuf,
     since: Instant,
     looping: bool,
@@ -502,6 +506,7 @@ impl SystemOpening {
     fn new(opening: mac::Opening, path: &Path) -> Box<SystemOpening> {
         Box::new(SystemOpening {
             opening,
+            held: None,
             path: path.to_owned(),
             since: Instant::now(),
             looping: false,
@@ -561,8 +566,12 @@ impl SystemOpening {
         self.problem.clone()
     }
 
-    /// Looked at often while its file is read; seldom once it is known it won't play.
+    /// Looked at often while its file is read, or while it waits for the sound's output (as
+    /// often as that wait says); seldom once it is known it won't play.
     fn tick(&mut self) -> Duration {
+        if self.held.is_some() {
+            return Duration::from_millis(5);
+        }
         Duration::from_millis(if self.problem.is_some() { 500 } else { 20 })
     }
 
@@ -624,11 +633,30 @@ impl Engine {
             return None;
         }
         let name = opening.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let (mut engine, note) = match opening.opening.answer() {
+        // A file with sound is held until the sound's output has been seen running.
+        let (answer, waited) = match opening.held.take() {
+            Some((loaded, mut wait)) => {
+                let (again, note) = wait.look(&name);
+                if again.is_some() {
+                    opening.held = Some((loaded, wait));
+                    return note;
+                }
+                (Ok(Some(loaded)), Some(note))
+            }
+            None => (opening.opening.answer(), None),
+        };
+        let (mut engine, note) = match answer {
+            Ok(Some(loaded)) if loaded.has_sound() && waited.is_none() => {
+                opening.held = Some((loaded, mac::OutputWait::begin()));
+                return None;
+            }
             Ok(Some(loaded)) => {
                 let took = loaded.took;
                 match mac::Player::finish(loaded, pace.clone()) {
-                    Ok(player) => {
+                    Ok(mut player) => {
+                        if waited.is_some() {
+                            player.output_seen_running();
+                        }
                         let fps = player.fps();
                         let said = format!(
                             "opened {name} with the system's player in {took:?} (its file read on a thread of its \
@@ -639,7 +667,11 @@ impl Engine {
                                 "its pictures a second not said".to_owned()
                             }
                         );
-                        (Engine::System(player), said)
+                        let said = match waited.flatten() {
+                            Some(started) => format!("{started}; {said}"),
+                            None => said,
+                        };
+                        (Engine::System(Box::new(player)), said)
                     }
                     Err(problem) => {
                         opening.problem = Some(problem.clone());
@@ -984,14 +1016,16 @@ impl Player {
     }
 
     /// Something to say in the log once, if there is something new: that FFmpeg couldn't decode
-    /// on the graphics chip, say.
+    /// on the graphics chip, say, or that the system's player waits for the sound's output.
     pub fn take_note(&mut self) -> Option<String> {
         if let Some(note) = self.note.take() {
             return Some(note);
         }
         match &mut self.engine {
             #[cfg(target_os = "macos")]
-            Engine::System(_) | Engine::SystemOpening(_) => None,
+            Engine::System(player) => player.take_note(),
+            #[cfg(target_os = "macos")]
+            Engine::SystemOpening(_) => None,
             Engine::Ffmpeg(player) => player.take_note(),
         }
     }
