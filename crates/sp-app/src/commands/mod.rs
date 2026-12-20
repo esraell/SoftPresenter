@@ -13,6 +13,7 @@
 
 pub mod catalog;
 pub mod codes;
+pub mod objects;
 pub mod render;
 #[cfg(test)]
 mod window_map;

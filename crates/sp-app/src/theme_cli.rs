@@ -526,7 +526,7 @@ impl crate::App {
     }
 
     /// The template of a theme a name (or number) stands for.
-    fn template_of(&self, theme: usize, typed: &str) -> Result<usize, String> {
+    pub(crate) fn template_of(&self, theme: usize, typed: &str) -> Result<usize, String> {
         let names: Vec<String> = self.themes[theme].templates.iter().map(|t| t.name.clone()).collect();
         find("template", &names, typed)
             .map_err(|problem| format!("{problem} {} has: {}.", self.themes[theme].name, names.join(", ")))

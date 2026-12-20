@@ -4297,6 +4297,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   and item open, the continuous playlist, Identify and the main theme; `timers`, `messages`, `props` and `macros` list each
   with its state, and `slide SONG N` and `slides` show what a slide sets for itself (off, label,
   hot key, transition, template, actions, notes).
+- The objects of a song's slide, a prop, a theme's template or a stage layout, from the command
+  line and the remote page: `object list TARGET` lists them from the bottom up with each one's
+  number, id, name, kind and box, and `object info TARGET OBJECT` gives one with every setting
+  it keeps. An object is named by its number, name, role or `#ID`; a name several objects share
+  is refused as ambiguous, with each that fits and its id.
 - Reading a playlist from the command line, for a script or a control page: `slides item N [in
   PLAYLIST]` lists an item's slides, a saved Bible passage's too (made as opening it would make
   them, leaving the Bible page as it is), `slide item N SLIDE` shows one of them, and `--full`

@@ -406,12 +406,13 @@ impl crate::App {
         for index in &slides {
             let (_, slide) = song.slide(*index).ok_or("No such slide.")?;
             let mut changed = slide.clone();
-            let which = match find_object(&changed, object) {
-                Ok(which) => which,
-                // With all the slides, one without that object is passed over.
-                Err(_) if slides.len() > 1 => continue,
-                Err(problem) => return Err(problem),
+            // With all the slides, one without that object is passed over.
+            let which = if slides.len() > 1 {
+                find_object_if_there(&changed, object)?
+            } else {
+                Some(find_object(&changed, object)?)
             };
+            let Some(which) = which else { continue };
             let ObjectKind::Text { text, style, spans } = &mut changed.objects[which].kind else {
                 return Err(format!("Object {} has no words to style.", which + 1));
             };
@@ -451,12 +452,13 @@ impl crate::App {
         let mut last = None;
         for index in &slides {
             let (_, slide) = song.slide(*index).ok_or("No such slide.")?;
-            let which = match find_object(slide, Some(object)) {
-                Ok(which) => which,
-                // With all the slides, one without that object is passed over.
-                Err(_) if every => continue,
-                Err(problem) => return Err(problem),
+            // With all the slides, one without that object is passed over.
+            let which = if every {
+                find_object_if_there(slide, Some(object))?
+            } else {
+                Some(find_object(slide, Some(object))?)
             };
+            let Some(which) = which else { continue };
             let mut changed = slide.clone();
             let placed = theme.place_on(slide, slide.objects[which].role.as_ref());
             let target = &mut changed.objects[which];
@@ -528,12 +530,13 @@ impl crate::App {
         let mut last = None;
         for index in slides {
             let (_, slide) = changed_song.slide(index).ok_or("No such slide.")?;
-            let which = match find_object(slide, Some(object)) {
-                Ok(which) => which,
-                // With all the slides, one without that object is passed over.
-                Err(_) if every => continue,
-                Err(problem) => return Err(problem),
+            // With all the slides, one without that object is passed over.
+            let which = if every {
+                find_object_if_there(slide, Some(object))?
+            } else {
+                Some(find_object(slide, Some(object))?)
             };
+            let Some(which) = which else { continue };
             let mut changed = slide.clone();
             let target = &mut changed.objects[which];
             match link.put_on(target) {
@@ -625,7 +628,7 @@ Settings for slide style (key=value; key=reset goes back to the theme's; reset a
 ";
 
 /// A slide by its number (from 1).
-fn slide_number(typed: &str, count: usize) -> Result<usize, String> {
+pub(crate) fn slide_number(typed: &str, count: usize) -> Result<usize, String> {
     if count == 0 {
         return Err("That song has no slides.".to_owned());
     }
@@ -636,7 +639,7 @@ fn slide_number(typed: &str, count: usize) -> Result<usize, String> {
 }
 
 /// What an object is called: its name, or its role, or its kind.
-fn object_name(object: &Object) -> String {
+pub(crate) fn object_name(object: &Object) -> String {
     if !object.name.trim().is_empty() {
         return object.name.trim().to_owned();
     }
@@ -739,31 +742,16 @@ pub fn find_object(slide: &Slide, typed: Option<&str>) -> Result<usize, String> 
             .or_else(|| slide.objects.iter().position(is_text))
             .ok_or_else(|| "The slide has no words.".to_owned());
     };
-    if let Ok(n) = typed.parse::<usize>() {
-        return if n >= 1 && n <= slide.objects.len() {
-            Ok(n - 1)
-        } else {
-            Err(format!("Object numbers on this slide go from 1 to {}.", slide.objects.len()))
-        };
+    crate::commands::objects::find(&slide.objects, typed, "This slide")
+}
+
+/// For a change made to every slide: the object on this one, `None` where it has none (the
+/// slide is passed over); a name that fits several objects is refused all the same.
+fn find_object_if_there(slide: &Slide, typed: Option<&str>) -> Result<Option<usize>, String> {
+    match typed.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(typed) => crate::commands::objects::find_if_there(&slide.objects, typed, "This slide"),
+        None => Ok(find_object(slide, None).ok()),
     }
-    let wanted = typed.to_lowercase();
-    let main_words = ["main", "primary"];
-    slide
-        .objects
-        .iter()
-        .position(|o| {
-            o.name.trim().to_lowercase() == wanted
-                || o.role.as_ref().is_some_and(|role| {
-                    role.0.to_lowercase() == wanted
-                        || role.label().to_lowercase() == wanted
-                        || (main_words.contains(&wanted.as_str()) && *role == sp_model::Role::primary())
-                })
-        })
-        .ok_or_else(|| {
-            let names: Vec<String> =
-                slide.objects.iter().enumerate().map(|(n, o)| format!("{} {}", n + 1, object_name(o))).collect();
-            format!("This slide has no object called {typed}. It has: {}.", names.join(", "))
-        })
 }
 
 /// A colour written #RGB, #RRGGBB or #RRGGBBAA.
@@ -1059,6 +1047,7 @@ fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (St
     }
     let mut data = serde_json::json!({
         "object": number + 1,
+        "id": object.id.to_string(),
         "name": object.name,
         "role": role,
         "frame": {"x": place.x, "y": place.y, "w": place.w, "h": place.h, "own": object.frame.is_some()},

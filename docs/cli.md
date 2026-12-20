@@ -1193,6 +1193,41 @@ The settings `slide style keys` lists (`theme box` takes the same):
 A picture slide (from a PDF or a presentation brought in as pictures) has a picture object and no words: `slide` lists
 it and `slide frame` moves it, while `slide text` and `slide style` say "The slide has no words."
 
+## Objects on a slide, a prop, a template or a stage layout
+
+`object` reaches the objects of the four things the editors edit, each named the same way
+(TARGET), each name one word (quoted, spaces and all):
+
+- `slide SONG N`: a song's slide;
+- `prop PROP`: a prop;
+- `template THEME TEMPLATE`: one of a theme's templates;
+- `stage LAYOUT`: a stage layout.
+
+OBJECT is one of its objects: its number (from 1, the bottom one, as `slide SONG N` numbers
+them), its name, its role (`main` is the main words), or its id as `#` and its first 4 or more
+characters, or the whole id with or without `#`. Quote a `#ID`: a shell takes `#` for the start of
+a comment. A name that fits several objects (a copy keeps its name) is refused with the code
+`ambiguous`, and its JSON lists each that fits (`data.candidates`: `id`, `name`, `kind`,
+`number`). A name that fits none is `not_found` and lists the objects there are. `slide text`,
+`slide style`, `slide frame` and `slide link` find their OBJECT the same way.
+
+| Command | Does |
+|---|---|
+| `object list TARGET` | Its objects from the bottom up: number, name, kind (`text`, `linked`, `shape`, `media`, `web`, `ndi`, `airplay`, `screen`), box, hidden or locked, and the start of its id. Its JSON: `of` (`kind`, `name`) and `objects`, each with `number`, `id`, `name`, `kind`, `role`, `box` (`x`, `y`, `w`, `h`, and `own`: false where it follows its theme's place), `hidden` and `locked` |
+| `object info TARGET OBJECT` | One object: the same, with what it shows and each box setting that isn't the usual; its JSON adds `settings`, everything the object keeps (a VoxLive display's address left out) |
+
+A template's boxes for words have ids that stay the same from one command to the next. `slide
+SONG N` and `stage objects LAYOUT` give each object's `id` in their JSON too.
+
+    $ sp object list slide "River Song" 1
+    River Song, slide 1, from the bottom up:
+     1. Main (text) at x=120 y=170 w=1680 h=400  #6f0b2c41
+     2. Translation (text) at x=120 y=610 w=1680 h=320  #c2d95e07
+    $ sp object info prop Welcome Bar
+    the prop Welcome:
+     3. Bar (shape) at x=660 y=340 w=600 h=400  #55556666
+        shape Rectangle, fill #c00000
+
 ## Playlists and libraries
 
 | Command | Does |

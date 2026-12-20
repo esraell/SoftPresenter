@@ -1603,6 +1603,8 @@ pub fn only_reads(args: &[String]) -> bool {
         // `slide SONG N` (whatever the song is called: `slide_cli::reads_a_slide`) and `slide
         // item N SLIDE …`, not `slide text …`.
         "slide" => word(1) == "item" || crate::slide_cli::reads_a_slide(args),
+        // `object list …` and `object info …`, not a change.
+        "object" => matches!(word(1).as_str(), "list" | "info"),
         _ => false,
     }
 }
@@ -1640,6 +1642,8 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         // The show keys, read; a change to them shows in Settings › Keys. The video inputs, read:
         // what the finder comes to find draws the window by itself, where it shows it.
         "keys" | "inputs" | "ndi" => !only_reads(args),
+        // A target's objects, listed or read.
+        "object" => !only_reads(args),
         _ => true,
     }
 }
@@ -1940,6 +1944,7 @@ const COMMANDS: &[&str] = &[
     "songs",
     "slides",
     "slide",
+    "object",
     "playlists",
     "libraries",
     "library",
@@ -2453,6 +2458,13 @@ Changing a slide (each change is saved, can be undone, and shows on screen at on
 
   Put a song name with spaces in quotes: slide style \"Blessed Assurance\" all size=90
 
+Objects on a slide, a prop, a template or a stage layout
+  object list TARGET           its objects from the bottom up, each with its number, name,
+                               kind, box and #ID; TARGET is slide SONG N, prop PROP,
+                               template THEME TEMPLATE or stage LAYOUT
+  object info TARGET OBJECT    one object and every setting it keeps; OBJECT is its number,
+                               name, role or #ID (quoted: \"#3f2a\")
+
 Screens and settings
   screens                      each screen and what it is doing
   displays                     the displays connected now (names for screen add … on display)
@@ -2919,6 +2931,7 @@ impl crate::App {
             }
             "slides" => self.ctl_slides(args),
             "slide" => self.ctl_slide(args),
+            "object" => self.ctl_object(args),
             "playlists" => Ok(self.ctl_playlists(args.get(1).is_some_and(|word| word == "--rev"))),
             "libraries" => Ok(self.ctl_libraries()),
             "library" => self.ctl_library(args),
@@ -6589,6 +6602,7 @@ mod tests {
             ("songs", false),
             ("slides", true),
             ("slide", true),
+            ("object", true),
             ("playlists", false),
             ("libraries", false),
             ("library", true),
@@ -6705,6 +6719,8 @@ mod tests {
             ("media input add Camera", true),
             ("ndi status", false),
             ("NDI Status", false),
+            ("object list prop Welcome", false),
+            ("OBJECT INFO stage Band 2", false),
             ("a-command-not-made-yet", true),
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");

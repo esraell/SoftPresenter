@@ -94,6 +94,7 @@ pub const READ_OPEN: &[&str] = &[
     "songs",
     "slides",
     "slide",
+    "object",
     "playlists",
     "playlist",
     "libraries",
@@ -130,6 +131,7 @@ pub const OPEN: &[&str] = &[
     "songs",
     "slides",
     "slide",
+    "object",
     "playlists",
     "libraries",
     "library",
@@ -225,6 +227,8 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("mixer", &["", "status", "mute", "unmute"]),
     // The window's Hide the Words and Show Again.
     ("words", &["hide", "show"]),
+    // The objects of a slide, a prop, a template or a stage layout, listed and read.
+    ("object", &["list", "info"]),
     // What values hold, and which item of a list shows; making, changing and removing a value
     // is done at the computer.
     ("value", &["set", "set-many", "clear", "list", "next", "prev", "current"]),
@@ -347,6 +351,8 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     // A slide's objects, of a playlist's item or of a song by its number: a song named could be
     // one of the words that change a slide.
     ("slide", &["item", "#"]),
+    // The objects of a slide, a prop, a template or a stage layout, listed and read.
+    ("object", &["list", "info"]),
     ("playlists", &["", "--rev"]),
     ("libraries", &[""]),
     // A library's songs by its number, or shown in the window.
@@ -2570,6 +2576,7 @@ mod tests {
         ("songs", &[]),
         ("slides", &[]),
         ("slide", &[]),
+        ("object", &[]),
         ("playlists", &[]),
         ("libraries", &[]),
         ("library", &["delete"]),

@@ -752,7 +752,7 @@ impl crate::App {
     }
 
     /// A stage layout by its name or number, as `stage layouts` lists them.
-    fn stage_layout_at(&self, typed: &str) -> Result<usize, String> {
+    pub(crate) fn stage_layout_at(&self, typed: &str) -> Result<usize, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let layouts: Vec<String> = state.stage_layouts.iter().map(|l| l.name.clone()).collect();
         find("stage layout", &layouts, typed)
@@ -761,7 +761,7 @@ impl crate::App {
 
     /// Puts a changed stage layout in place, to be saved; the Edit view, if it has the layout
     /// open, opens it again as it now is.
-    fn put_stage_layout(&mut self, at: usize, layout: sp_model::ThemeTemplate) {
+    pub(crate) fn put_stage_layout(&mut self, at: usize, layout: sp_model::ThemeTemplate) {
         self.with_state(|state| {
             state.stage_layouts[at] = layout;
             state.stage_layouts_changed = true;
@@ -812,7 +812,9 @@ impl crate::App {
             };
             data.push(serde_json::json!({
                 "object": number + 1,
+                "id": object.id.to_string(),
                 "name": object.name,
+                "kind": crate::commands::objects::kind_word(object),
                 "shows": shows,
                 "item": crate::stage::item_of(object),
                 "screen": screen,

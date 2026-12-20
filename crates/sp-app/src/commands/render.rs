@@ -1286,6 +1286,28 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        heading: "Objects on a slide, a prop, a template or a stage layout",
+        lines: &[
+            line(
+                "object list TARGET",
+                &["object.list"],
+                &[
+                    "its objects from the bottom up, each with its number, name,",
+                    "kind, box and #ID; TARGET is slide SONG N, prop PROP,",
+                    "template THEME TEMPLATE or stage LAYOUT",
+                ],
+            ),
+            line(
+                "object info TARGET OBJECT",
+                &["object.info"],
+                &[
+                    "one object and every setting it keeps; OBJECT is its number,",
+                    "name, role or #ID (quoted: \"#3f2a\")",
+                ],
+            ),
+        ],
+    },
+    Section {
         heading: "Screens and settings",
         lines: &[
             line("screens", &["screens"], &["each screen and what it is doing"]),
@@ -1845,9 +1867,10 @@ mod tests {
         // `mixer link`, and the window's show moves made commands since, 6 for the outputs, 1 for
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
-        // in one step and 9 for the overlay pages, less the one that gives the general names (`presentation …`), which names
-        // words, not a shape of its own.
-        assert_eq!(commands, 317, "the help's command lines");
+        // in one step, 9 for the overlay pages and 2 for the objects of a slide, a prop, a template
+        // or a stage layout, less the one that gives the general names (`presentation …`), which
+        // names words, not a shape of its own.
+        assert_eq!(commands, 319, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

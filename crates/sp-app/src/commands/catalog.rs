@@ -412,6 +412,9 @@ const VIDEO_LAYER: Param = Param::Optional(&Param::Choice { key: "--layer", valu
 const SLIDES: Param = Param::Name { key: "slide", of: Kind::Slide };
 const OBJECT: Param = Param::Name { key: "object", of: Kind::Object };
 const OPT_OBJECT: Param = Param::Optional(&OBJECT);
+/// What `object …` reaches the objects of: `slide SONG N`, `prop PROP`, `template THEME TEMPLATE`
+/// or `stage LAYOUT`, each name one word (quoted, spaces and all).
+const TARGET: Param = Param::Words { key: "target", most: 3 };
 const LIBRARY: Param = Param::Name { key: "library", of: Kind::Library };
 const THEME: Param = Param::Name { key: "theme", of: Kind::Theme };
 const TEMPLATE: Param = Param::Name { key: "template", of: Kind::Template };
@@ -2646,6 +2649,23 @@ pub const CATALOG: &[Spec] = &[
             "slide link Fundraiser all Photo picture testimonial.photo",
             "slide link Fundraiser 1 Bar off",
         ]),
+    // The objects of a song's slide, a prop, a theme's template or a stage layout, each named by
+    // its number, name, role or id (`commands::objects`).
+    row("object.list", Slides, &["object", "list"], Read, Everyone)
+        .params(&[TARGET])
+        .since(UNRELEASED)
+        .says("The objects of a slide, a prop, a template or a stage layout, with their ids.")
+        .ex(&[
+            "object list slide \"Amazing Grace\" 2",
+            "object list prop Welcome",
+            "object list template Evening Lyrics",
+            "object list stage Band",
+        ]),
+    row("object.info", Slides, &["object", "info"], Read, Everyone)
+        .params(&[TARGET, OBJECT])
+        .since(UNRELEASED)
+        .says("One object and every setting it keeps.")
+        .ex(&["object info prop Welcome Title", "object info slide \"Amazing Grace\" 2 \"#3f2a9c1d\""]),
     // Screens and settings.
     row("displays", Screens, &["displays"], Read, Everyone).says("The displays connected now.").ex(&["displays"]),
     row("decklink", Screens, &["decklink"], Read, Everyone)
