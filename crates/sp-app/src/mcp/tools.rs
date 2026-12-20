@@ -514,7 +514,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "set_screen",
         title: "Set up one screen",
-        description: "Renames a screen, changes the NDI name or frame rate on an existing NDI output, changes the format on an existing DeckLink output, or switches one screen off. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
+        description: "Renames a screen, changes the frame rate on an existing NDI output, changes the format on an existing DeckLink output, or switches one screen off. Only when the person asks for it now; SoftPresenter asks them first, and refuses unless it allows assistants to change the screens.",
         need: Need::Asks,
         screens: true,
         idempotent: false,
@@ -523,7 +523,6 @@ pub const TOOLS: &[Tool] = &[
                 json!({
                     "screen": {"type": "string", "description": "The screen's name or number from get_status."},
                     "name": {"type": "string", "description": "The new name for the screen."},
-                    "ndi_name": {"type": "string", "description": "The new NDI name, for an existing NDI output."},
                     "rate": {"type": "string", "enum": ["29.97", "30", "59.94", "60", "25", "50"], "description": "NDI frames a second."},
                     "mode": {"type": "string", "description": "A format offered by the DeckLink output, such as 1080p29.97."},
                     "off": {"type": "boolean", "description": "Set true to switch the screen off, keeping where it goes."}
@@ -1582,12 +1581,10 @@ fn add_to_playlist(args: &Args, app: &dyn App, tool: &str) -> Result<Answer, Str
 pub fn plan(tool: &Tool, args: &Args, app: &dyn App) -> Result<Plan, String> {
     match tool.name {
         "set_screen" => {
-            only(args, tool, &["screen", "name", "ndi_name", "rate", "mode", "off"])?;
+            only(args, tool, &["screen", "name", "rate", "mode", "off"])?;
             let screen = word(args, "screen", 200)?;
             let mut command = vec!["screen".to_owned(), "set".to_owned(), screen];
-            for (argument, key) in
-                [("name", "name="), ("ndi_name", "output=ndi:"), ("rate", "rate="), ("mode", "mode=")]
-            {
+            for (argument, key) in [("name", "name="), ("rate", "rate="), ("mode", "mode=")] {
                 if let Some(value) = optional_word(args, argument, 200)? {
                     super::policy::check_screen_value(args.get(argument).and_then(Value::as_str).unwrap_or(&value))?;
                     command.push(format!("{key}{value}"));

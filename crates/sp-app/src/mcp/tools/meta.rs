@@ -430,7 +430,6 @@ pub(crate) fn curated(all: &[String]) -> Option<(&'static str, Args)> {
                 match key {
                     "name" => put("name", json!(value)),
                     "output" if value == "off" => put("off", json!(true)),
-                    "output" => put("ndi_name", json!(value.strip_prefix("ndi:")?)),
                     "rate" => put("rate", json!(value)),
                     "mode" => put("mode", json!(value)),
                     _ => return None,
@@ -933,9 +932,11 @@ mod tests {
             Value::Object(args),
             json!({"item": "x", "slide": "2", "playlist": "Sunday", "rev": "0123456789abcdef"})
         );
-        let (tool, args) = curated(&words(&["screen", "set", "NDI", "output=ndi:Band", "rate=30"])).unwrap();
+        let (tool, args) = curated(&words(&["screen", "set", "NDI", "rate=30"])).unwrap();
         assert_eq!(tool, "set_screen");
-        assert_eq!(Value::Object(args), json!({"screen": "NDI", "ndi_name": "Band", "rate": "30"}));
+        assert_eq!(Value::Object(args), json!({"screen": "NDI", "rate": "30"}));
+        // An NDI output's name is set at the computer: no tool of an assistant's sets it.
+        assert!(curated(&words(&["screen", "set", "NDI", "output=ndi:Band"])).is_none());
         let (tool, args) = curated(&words(&["video", "mute", "off", "--layer", "announcements"])).unwrap();
         assert_eq!(tool, "control_video");
         assert_eq!(Value::Object(args), json!({"action": "unmute", "layer": "announcements"}));

@@ -650,8 +650,8 @@ fn screen_setup_refuses_ambiguous_names_and_values_the_question_would_change() {
         (json!({"screen": "NDI", "name": "back wall"}), "Another screen already has that name"),
         (json!({"screen": "NDI", "name": "2"}), "mistaken for a screen number"),
         (json!({"screen": "NDI", "name": "Live  Stream"}), "Use single spaces"),
-        (json!({"screen": "NDI", "ndi_name": "Live \"Stream\""}), "quotation marks"),
-        (json!({"screen": "NDI", "ndi_name": " Stream "}), "no spaces at either end"),
+        (json!({"screen": "NDI", "name": "Live \"Stream\""}), "quotation marks"),
+        (json!({"screen": "NDI", "name": " Stream "}), "no spaces at either end"),
     ] {
         let (written, app) =
             talk(on(), &[modern(1, "tools/call", json!({"name": "set_screen", "arguments": arguments}), elicits())]);

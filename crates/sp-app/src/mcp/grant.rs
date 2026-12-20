@@ -43,10 +43,10 @@
 //!   request; until `Reply` gains its `code`, [`Refusal::reply`] puts it in `data.code`.
 //!
 //! Open for the owner (allowed here, not on the never-list as written): `slide web URL` (a web
-//! page's scripts on the screens, refused to remote pages), `screen set … output=ndi:NAME` (a
-//! screen sent to anyone on the network; turned on at the computer for remote pages, open to
-//! Prepare and run the screens today), `notices clear|seen` (they could clear the notices that
-//! show what an agent did), and `menu Import|SetUp` (they open the computer's own windows).
+//! page's scripts on the screens, refused to remote pages), `notices clear|seen` (they could
+//! clear the notices that show what an agent did), and `menu Import|SetUp` (they open the
+//! computer's own windows). `screen set … output=ndi:NAME` (a screen sent to anyone on the
+//! network) is set at the computer only: the catalog refuses it to every page and agent.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::time::{Duration, Instant};
