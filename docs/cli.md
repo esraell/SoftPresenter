@@ -1439,7 +1439,7 @@ listed, and the other rules alone name them.
 |---|---|
 | `themes`, `theme templates THEME` | The themes; a theme's templates, what each is for, and their boxes (font, size, place) |
 | `theme main THEME` | The theme songs and Bible slides use unless they set their own |
-| `theme duplicate THEME [as NAME]`, `theme rename THEME to NAME`, `theme delete THEME --yes` | Copies, renames or deletes a theme (Built-in and the main theme stay) |
+| `theme duplicate THEME [as NAME]`, `theme rename THEME to NAME`, `theme delete THEME --yes` | Copies, renames or deletes a theme (Built-in stays; the main theme may go, as in the window, and presentations and Bible slides then use the built-in theme) |
 | `theme box THEME TEMPLATE BOX key=value…` | A template box's look (the `slide style` keys) and place (`x= y= w= h=`) |
 | `theme template THEME TEMPLATE for=songs\|bible\|both\|none` | What a template is for (a theme has one Bible template) |
 

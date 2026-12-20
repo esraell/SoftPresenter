@@ -460,7 +460,6 @@ routes! {
         ThemeRequest::New => Themes, Command("theme.duplicate");
         // part: `view themes` can't choose the theme (T2).
         ThemeRequest::Edit(_) => Themes, Command("view");
-        // part: refuses the main theme, which the window deletes (T8).
         ThemeRequest::Delete(_) => Themes, Command("theme.delete");
         ThemeRequest::Move(..) => Themes, Missing("`theme move THEME to N` (T3)");
         // part: the main theme's, as Settings' door sets it (`settings set end_look_…=`); a theme

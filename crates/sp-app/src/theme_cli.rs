@@ -495,17 +495,25 @@ impl crate::App {
                 if self.themes[at].id.is_nil() {
                     return Err("The Built-in theme stays; it can be changed but not deleted.".to_owned());
                 }
-                if at == self.songs_theme {
-                    return Err(format!("{} is the main theme; make another theme the main one first.", names[at]));
-                }
+                // The main theme may go, as the window's Delete lets it: presentations and Bible
+                // slides use the built-in theme instead, as its question says.
+                let main = at == self.songs_theme;
                 if !yes {
-                    return Err(format!(
-                        "This deletes the theme {} for good; songs that use it go back to the main theme. Add --yes to do it.",
-                        names[at]
-                    ));
+                    let after = if main {
+                        "it is the main theme: presentations and Bible slides will use the built-in theme instead"
+                    } else {
+                        "songs that use it go back to the main theme"
+                    };
+                    return Err(format!("This deletes the theme {} for good; {after}. Add --yes to do it.", names[at]));
                 }
                 self.with_state(|state| state.theme_request = Some(crate::home::ThemeRequest::Delete(at)));
                 self.handle_themes();
+                if main {
+                    return Ok(Reply::done(format!(
+                        "Deleted the theme {}; the built-in theme is the main theme now.",
+                        names[at]
+                    )));
+                }
                 Ok(Reply::done(format!("Deleted the theme {}.", names[at])))
             }
             "box" => self.theme_box(words),

@@ -62,7 +62,6 @@ const SOCKET_PATH_MOST: usize = 100;
 const STALE_STYLE_KEYS: &str = "§1.21 the help is stale: `slide style keys`";
 const STALE_SETTINGS_HELP: &str = "§1.21 the help is stale: `settings set`";
 const CCLI_LICENCE: &str = "§1.21 CCLI licence";
-const MAIN_THEME: &str = "§1.21 deleting the main theme";
 const DUPLICATED_FROM_PLAYLIST: &str = "§1.21 duplicating a song from a playlist";
 const AUDIO_PREVIOUS: &str = "§1.21 `audio previous`";
 const MADE_THINGS: &str = "§4.1 `data.changed`: what a command made, with its id";
@@ -636,20 +635,21 @@ fn screens_keep_one_audience_screen_and_a_new_one_goes_nowhere_as_the_window_doe
     copy.quit();
 }
 
-/// The window lets the main theme be deleted; the command refuses.
+/// §1.21: the main theme may be deleted, as the window's Delete lets it; the built-in theme is
+/// the main theme then.
 #[test]
-fn today_the_command_refuses_to_delete_the_main_theme() {
-    let Some(run) = Run::new("today_the_command_refuses_to_delete_the_main_theme") else { return };
-    let why = pinned(MAIN_THEME);
+fn the_main_theme_may_be_deleted_as_the_window_lets_it() {
+    let Some(run) = Run::new("the_main_theme_may_be_deleted_as_the_window_lets_it") else { return };
     let copy = run.start();
     // A theme of its own (the Built-in theme is never deleted, for a reason of its own).
     copy.ok(&["theme", "duplicate", "1", "as", "Sunday Look"]);
     copy.ok(&["theme", "main", "Sunday Look"]);
-    let refused = copy.sp(&["theme", "delete", "Sunday Look", "--yes"]);
-    assert!(!refused.ok() && refused.exit == Some(1), "{why}: {refused:?}");
-    assert!(refused.text().contains("is the main theme"), "{why}: {refused:?}");
+    let asked = copy.sp(&["theme", "delete", "Sunday Look"]);
+    assert!(!asked.ok() && asked.text().contains("built-in theme instead"), "the ask says so: {asked:?}");
+    let deleted = copy.ok(&["theme", "delete", "Sunday Look", "--yes"]);
+    assert!(deleted.text().contains("the built-in theme is the main theme now"), "{deleted:?}");
     let themes = copy.ok(&["themes"]);
-    assert!(themes.text().contains("Sunday Look"), "{why}: the theme is still there: {themes:?}");
+    assert!(!themes.text().contains("Sunday Look"), "the theme is gone: {themes:?}");
     copy.quit();
 }
 
