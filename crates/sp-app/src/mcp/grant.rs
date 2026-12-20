@@ -1232,8 +1232,9 @@ mod tests {
         grants
     }
 
-    /// A session is made at any level assistants are let in at, and names the sender there;
-    /// it holds Full control only while that is the choice. A device holds nothing else.
+    /// A session is made at any level assistants are let in at, and names the sender there; one
+    /// made before Full control is chosen ends as it is, and one made under it holds it until it
+    /// is left. A device holds nothing else.
     #[test]
     fn nothing_is_granted_unless_full_control_is_chosen() {
         let now = Instant::now();

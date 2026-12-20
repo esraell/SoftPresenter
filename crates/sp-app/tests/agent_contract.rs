@@ -1455,6 +1455,12 @@ fn hold_and_the_rate_bound_an_assistants_changes_to_the_screens() {
     assert!(through >= 5, "only {through} let through before the limit");
     let wait = limited["retry_after_ms"].as_u64().expect("how long to wait");
     assert!((1..=1000).contains(&wait), "{limited}");
+    // A deletion counts as they do: one that gets past the rate is carried out (and finds no
+    // such message), and the rate soon refuses the next, as it would a change to the screens.
+    let limited_too = (0..30)
+        .map(|_| assistant(&copy, Some(&token), "run_command", &["message", "delete", "Nobody"]))
+        .find(|reply| reply["code"] == "rate_limited");
+    assert!(limited_too.is_some(), "a deletion is never limited");
     std::thread::sleep(Duration::from_millis(1100));
     // Hold: the screens are refused, a check is told so, and editing goes on.
     assert_eq!(copy.ok(&["agents", "hold", "on"]).data()["hold"], true);

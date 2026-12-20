@@ -206,7 +206,8 @@ impl View {
         self.grants.set_offered(true);
         self.asking = false;
         self.level_said = None;
-        // Whoever is connected holds it from now, and is named the next time one of them asks.
+        // Every session made before ends (`Grants::set_offered`): each `sp mcp` connected says
+        // hello again with its next request, holds it from then, and is named as it does.
         for heard in &mut self.heard {
             heard.told_full = false;
         }

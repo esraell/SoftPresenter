@@ -53,8 +53,9 @@ goes to that `sp mcp` alone (never to the assistant, the log or a notice), sent 
 after, and a random id that names the session. Who sent a request is the session its token
 names, never what the request says of itself: the log, Undo and the notices name it by that.
 While Full control is the choice a request needs a session; at any level a token that names none
-(it ran out after 12 hours, was ended by Stop assistants or another level, or came from before
-the app was last opened) is refused, and `sp mcp` says hello again for a new one.
+(it ran out after 12 hours, was ended by Stop assistants or by choosing a level, Full control
+included, or came from before the app was last opened) is refused, and `sp mcp` says hello again
+for a new one.
 
 **Hold** (`sp agents hold on|off`, at the computer): while on, every assistant's command that
 puts something on the screens, moves on or takes something off (go to a slide, next, clear, show
