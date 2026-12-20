@@ -373,9 +373,11 @@ with what is so now, when its way in lets it through at all.
 ### Revisions and if-rev
 
 Songs, playlists, themes, screens and stage layouts each have a revision, a word that changes
-whenever the thing does: `songs`, `song info`, `screens` and `stage layouts` give it as `rev` in
-their JSON, and `playlists --rev` and `themes --rev` list each playlist and theme with theirs
-(`data.playlists`: `name`, `rev`; `data.themes`: `id`, `name`, `rev`).
+whenever the thing does: `songs`, `song info`, `song text SONG`, `slide SONG N`, `screens` and
+`stage layouts` give it as `rev` in their JSON, and `playlists --rev` and `themes --rev` list
+each playlist and theme with theirs (`data.playlists`: `name`, `rev`; `data.themes`: `id`,
+`name`, `rev`). `slides SONG` and `playlist NAME` give lists without one: read the song's or
+playlist's `rev` first, then the list, so a change made in between is caught.
 
 A change's reply names what it made, changed or removed in `data.changed`, each with its kind
 (`song`, `playlist`, `theme`, `screen`, `layout`), `id` (a playlist's is its name), its name
@@ -2456,7 +2458,7 @@ A word that is no command, with `--json`, is answered the same way: `unknown_com
 | `slides [SONG]`, `slides item N` | `[{"slide": 1, "group": "Verse 1", "words": "…", "on_screen": false, "enabled": true, "label": null, "hot_key": null, "id": "…", "thumb": "/thumb/…/usual/….jpg"}]` (`thumb`: where a remote page gets the slide's picture, drawn in the item's theme version if it has one; null for a passage made only to be listed) |
 | `slides … --full` | The same array, each slide also with what `slide SONG N` gives (`notes`, `transition`, `template`, `actions`, `advance`, `objects`), all but `song` |
 | `slide SONG N`, `slide item N SLIDE` | `song`, `slide`, `group`, `enabled`, `label`, `notes`, `hot_key`, `transition`, `template`, `actions` (what it does when it goes on screen, in words, the macros it runs last), `macros` (their names), `advance`, and `objects`: each with `object` (its number), `name`, `role`, `kind`, `text`, `frame` (`x`, `y`, `w`, `h`, and `own`), `style` (the settings the slide sets itself) and `look` (every setting, the theme's filled in) |
-| `song text SONG` | `{"song": "River Song", "text": "[Verse 1]\n…"}` |
+| `song text SONG` | `{"song": "River Song", "text": "[Verse 1]\n…", "rev": "5c1e…"}` (`rev`: the song's revision) |
 | `songs report` | `ccli_licence` and `songs`, with `title`, `ccli`, `authors` and `count` for each song |
 | `song info SONG` | `id`, `title`, `artist`, `author`, `publisher`, `year`, `ccli`, `slides`, `theme`, `transition`, `loops` |
 | `search WORDS` | `[{"song": "Blessed Assurance", "number": 1, "id": "e698…", "title": false, "slides": [1]}]` |

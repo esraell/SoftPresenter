@@ -909,6 +909,10 @@ fn if_rev_that_has_moved_on_answers_changed_and_changes_nothing() {
     assert_eq!((typed.reply["code"].as_str(), typed.exit), (Some("changed"), Some(5)), "§4.7: {typed:?}");
     assert_eq!(typed.data()["moved"], json!([key]), "§4.6: {}", typed.reply);
     assert_eq!(words_of(&copy, "River", 1), "The river runs", "§4.6: nothing was done");
+    // The song's words and one slide, read by the song, carry the same rev as the list.
+    let listed = song_entry(&copy, "River")["rev"].clone();
+    assert_eq!(copy.ok(&["song", "text", "River"]).data()["rev"], listed, "§4.6: song text carries the rev");
+    assert_eq!(copy.ok(&["slide", "River", "1"]).data()["rev"], listed, "§4.6: slide SONG N carries the rev");
     let fresh = format!("{key}={}", song_entry(&copy, "River")["rev"].as_str().unwrap_or_default());
     copy.ok(&["slide", "text", "River", "1", "The river stops", "--if-rev", &fresh]);
     assert_eq!(words_of(&copy, "River", 1), "The river stops", "§4.6: with the rev read now, it is done");

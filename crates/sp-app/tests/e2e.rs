@@ -9569,6 +9569,33 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     assert_eq!(closed, Some(4000), "the page's socket closes with 4000 (disconnected)");
     copy.refused(&["remote", "disconnect", id], "See Pages connected in sp remote.");
 
+    // A change to something kept (a playlist made) sends the seldom-changing parts with it before
+    // its reply: the playlists, with the new one, come at the reply's version or before.
+    page.send(&mut socket, serde_json::json!({"type": "command", "id": 70, "args": ["playlist", "new", "Page Made"]}));
+    let (mut made, mut listed_at) = (None, None);
+    for _ in 0..200 {
+        let message = page.receive(&mut socket).unwrap_or_else(|code| panic!("closed ({code:?}) before the reply"));
+        match message["type"].as_str() {
+            Some("reply") if message["id"] == 70 => made = Some(message),
+            Some("change") if message["parts"]["playlists"].to_string().contains("Page Made") => {
+                listed_at = message["version"].as_u64();
+            }
+            _ => {}
+        }
+        if made.is_some() && listed_at.is_some() {
+            break;
+        }
+    }
+    let made = made.expect("the reply to playlist new");
+    assert_eq!(made["reply"]["ok"], true, "{made}");
+    let made_version =
+        made["reply"]["data"]["state"]["version"].as_u64().unwrap_or_else(|| panic!("a version: {made}"));
+    let listed_at = listed_at.expect("a change with the new playlist in the playlists part");
+    assert!(
+        listed_at <= made_version,
+        "the playlists ({listed_at}) are in the version the reply gave ({made_version})"
+    );
+
     // Signing out forgets the device, closes its pages, and clears the cookie.
     let out = page.http("POST", "/api/logout", &[("Origin", &origin), ("Cookie", &with_cookie)], "");
     assert_eq!(out.status, 200, "{}", out.body);

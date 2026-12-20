@@ -210,9 +210,22 @@ pub const OPEN: &[&str] = &[
 /// operator's window to the front would take the keyboard from whatever the operator is doing),
 /// `backdrop` (what the screens show where they would be black is set at the computer, and
 /// can name a file on it), and `atem` (the video switcher is connected, and told what it may be
-/// sent, at the computer; pages are sent what it is doing in the `atem` part).
-pub const CLOSED: &[&str] =
-    &["remote", "room", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop", "atem", "ndi"];
+/// sent, at the computer; pages are sent what it is doing in the `atem` part), and `until` (the
+/// command line's wait; a page is sent each change as it happens).
+pub const CLOSED: &[&str] = &[
+    "remote",
+    "room",
+    "timelychurch",
+    "mirror",
+    "mcp",
+    "update",
+    "reports",
+    "front",
+    "backdrop",
+    "atem",
+    "ndi",
+    "until",
+];
 
 /// For the open commands made of sub-commands, the sub-commands open to Control (`""` for the
 /// command alone); any other is closed, so a sub-command added later, or one taking a key, a
