@@ -3229,9 +3229,7 @@ async fn take_message(
                 state.seen = Instant::now();
                 shared.seen(&caller.device, caller.ip);
             }
-            if let Some((code, refusal)) =
-                shared.said(|| policy::refusal_by_coded(caller.role, caller.via, &args))
-            {
+            if let Some((code, refusal)) = shared.said(|| policy::refusal_by_coded(caller.role, caller.via, &args)) {
                 return Some(reply_message(&id, &Reply::refused(code, refusal)));
             }
             let expect = match message.get("expect") {
