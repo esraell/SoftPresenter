@@ -218,6 +218,33 @@ impl Show {
         (at != cursor || step != self.step).then_some(at)
     }
 
+    /// The slide `Previous` would put on screen, as `apply` does it, as [`Show::next_on_screen`]
+    /// says Next's: the one before the cursor in the play order. `None` when Previous would put
+    /// no slide on: it takes back the live slide's last build instead, or the slide on screen is
+    /// the first, or nothing has been shown. With the slide's words hidden, the same slide at
+    /// another place in the play order counts, since Previous brings the words back.
+    pub fn previous_on_screen(&self) -> Option<SlideRef> {
+        if self.live.is_some() && self.build_step > 0 {
+            return None;
+        }
+        let (at, step) = self.previous_target()?;
+        let words_back = self.words_hidden && step != self.step;
+        (self.can_show(at) && (self.live != Some(at) || words_back)).then_some(at)
+    }
+
+    /// The slide `First` (or `Last`, with `last`) puts on screen, as `apply` does it: the
+    /// selected presentation's first (or last) slide in its play order that isn't switched off,
+    /// the live slide again when it is that one; `None` when it has none.
+    pub fn edge_on_screen(&self, last: bool) -> Option<SlideRef> {
+        self.edge_of_selected(last).map(|(at, _)| at).filter(|at| self.can_show(*at))
+    }
+
+    /// Whether `GoTo` would put this slide on screen: a slide that is there and isn't switched
+    /// off.
+    pub fn can_show(&self, at: SlideRef) -> bool {
+        at.slide < self.slide_count(at.presentation) && self.enabled(at)
+    }
+
     /// A presentation's slides, by their places, in the order they are played.
     fn order(&self, presentation: usize) -> Vec<usize> {
         self.presentations.get(presentation).map_or_else(Vec::new, |song| song.order())

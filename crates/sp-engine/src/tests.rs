@@ -864,3 +864,82 @@ fn next_on_screen_says_what_next_puts_on_screen() {
     check(&mut s, None, "a build left");
     check(&mut s, at(0, 1), "then the slide after");
 }
+
+#[test]
+fn previous_on_screen_says_what_previous_puts_on_screen() {
+    // Each time, what it says before Previous is pressed is what Previous then puts on screen
+    // (or nothing, when Previous puts no new slide on).
+    fn check(s: &mut Show, expected: Option<SlideRef>, why: &str) {
+        let said = s.previous_on_screen();
+        assert_eq!(said, expected, "{why}");
+        let changes = s.apply(Command::Previous);
+        assert_eq!(changes.slides.then(|| s.live()).flatten(), said, "{why}: what Previous did");
+    }
+    // Nothing shown yet: nothing to go back to.
+    let mut s = show();
+    check(&mut s, None, "nothing shown yet");
+    // In a song, the slide before; at its start, nothing.
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    check(&mut s, at(0, 1), "the slide before");
+    check(&mut s, at(0, 0), "the first");
+    check(&mut s, None, "the first slide on screen");
+    // Cleared part way, the slide before the one last on screen; cleared at the start, that
+    // slide goes back on.
+    let mut s = show();
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    s.apply(Command::Clear(Layer::Slides));
+    check(&mut s, at(0, 1), "cleared part way");
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+    s.apply(Command::Clear(Layer::Slides));
+    check(&mut s, at(0, 0), "cleared at the start");
+    // A switched-off slide is passed over.
+    let mut song = parse_song_text("Off", "A\n\nB\n\nC\n");
+    song.groups[0].slides[1].enabled = false;
+    let mut s = Show::new(vec![Arc::new(song)]);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    check(&mut s, at(0, 0), "past a switched-off slide");
+    // Hidden words on the first slide stay hidden, and nothing changes.
+    let mut s = show();
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+    s.apply(Command::HideWords);
+    check(&mut s, None, "the first slide, its words hidden");
+    assert!(s.words_hidden());
+    // A click build set going: Previous takes it back, and puts no slide on.
+    let mut song = parse_song_text("Song", "A\n\nB\n");
+    let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+    song.groups[0].slides[1].objects[0].build_in = Some(click);
+    let mut s = Show::new(vec![Arc::new(song)]);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 1 }));
+    s.apply(Command::Next);
+    assert_eq!(s.build_step(), 1);
+    check(&mut s, None, "a build to take back");
+    check(&mut s, at(0, 0), "then the slide before");
+}
+
+#[test]
+fn edge_on_screen_says_what_first_and_last_put_on_screen() {
+    fn check(s: &mut Show, last: bool, expected: Option<SlideRef>, why: &str) {
+        let said = s.edge_on_screen(last);
+        assert_eq!(said, expected, "{why}");
+        let before = s.live();
+        s.apply(if last { Command::Last } else { Command::First });
+        assert_eq!(said.or(before), s.live(), "{why}: what it did");
+    }
+    let mut s = show();
+    check(&mut s, false, at(0, 0), "the selected song's first");
+    check(&mut s, true, at(0, 2), "its last");
+    check(&mut s, true, at(0, 2), "its last again");
+    s.apply(Command::Select(1));
+    check(&mut s, false, at(1, 0), "another song selected");
+    // Switched-off slides at either end are passed over; a song with none to show has none.
+    let mut song = parse_song_text("Off", "A\n\nB\n\nC\n");
+    song.groups[0].slides[0].enabled = false;
+    song.groups[0].slides[2].enabled = false;
+    let mut none = parse_song_text("None", "A\n");
+    none.groups[0].slides[0].enabled = false;
+    let mut s = Show::new(vec![Arc::new(song), Arc::new(none)]);
+    check(&mut s, false, at(0, 1), "past a switched-off first");
+    check(&mut s, true, at(0, 1), "past a switched-off last");
+    s.apply(Command::Select(1));
+    check(&mut s, false, None, "nothing to show");
+}
