@@ -2119,6 +2119,11 @@ Running the show
   stage objects LAYOUT         a stage layout's objects, what each shows and where
   stage picture LAYOUT main|SCREEN|off   a picture of what an audience screen shows, live
   stage frame LAYOUT OBJECT x= y= w= h=  where one of a stage layout's objects sits
+  stage layout new [NAME] | stage layout duplicate LAYOUT [as NAME]
+                               the Stage editor's New (Layout N, as the first built-in one) and
+                               Duplicate (a copy after it)
+  stage layout delete LAYOUT   at once, as the editor's Delete; undo puts it back
+  stage layout rename LAYOUT to NAME | stage layout move LAYOUT up|down|N
   test bars|grid|white|off     a test pattern on the audience screens
   go SONG [SLIDE]              put a slide on screen (SONG by name or number; SLIDE from 1)
   select SONG                  show a song's slides without putting anything on screen
@@ -3038,7 +3043,8 @@ impl crate::App {
             }),
             "stage" if self.ctl_stage_more_applies(args) => self.ctl_stage_more(args).unwrap_or_else(|| {
                 Err("stage on|off | stage message TEXT|clear | stage layout SCREEN LAYOUT | stage objects LAYOUT | \
-                     stage picture LAYOUT main|SCREEN|off | stage frame LAYOUT OBJECT x= y= w= h="
+                     stage picture LAYOUT main|SCREEN|off | stage frame LAYOUT OBJECT x= y= w= h= | \
+                     stage layout new|duplicate|delete|rename|move …"
                     .to_owned())
             }),
             "stage" => on_off(args.get(1)).map(|on| {

@@ -254,6 +254,21 @@ pub const SECTIONS: &[Section] = &[
                 &["where one of a stage layout's objects sits"],
             )
             .at(41),
+            line(
+                "stage layout new [NAME] | stage layout duplicate LAYOUT [as NAME]",
+                &["stage.layout-new", "stage.layout-duplicate"],
+                &["the Stage editor's New (Layout N, as the first built-in one) and", "Duplicate (a copy after it)"],
+            ),
+            line(
+                "stage layout delete LAYOUT",
+                &["stage.layout-delete"],
+                &["at once, as the editor's Delete; undo puts it back"],
+            ),
+            line(
+                "stage layout rename LAYOUT to NAME | stage layout move LAYOUT up|down|N",
+                &["stage.layout-rename", "stage.layout-move"],
+                &[],
+            ),
             line("test bars|grid|white|off", &["test"], &["a test pattern on the audience screens"]),
             line("go SONG [SLIDE]", &["go"], &["put a slide on screen (SONG by name or number; SLIDE from 1)"]),
             line("select SONG", &["select"], &["show a song's slides without putting anything on screen"]),
@@ -1949,9 +1964,10 @@ mod tests {
         // pairing to read, 6 for the show keys, 5 for the video inputs, 1 for NDI's state, 8 for
         // upkeep (updates, retries, a new certificate), 1 for a song's loop, 6 for making things
         // in one step, 9 for the overlay pages and 9 for the objects of a slide, a prop, a template
-        // or a stage layout, 2 for their builds and 5 for a theme's templates, less the one that gives the general names
-        // (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 333, "the help's command lines");
+        // or a stage layout, 2 for their builds, 5 for a theme's templates and 3 for the stage
+        // layouts, less the one that gives the general names (`presentation …`), which names
+        // words, not a shape of its own.
+        assert_eq!(commands, 336, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

@@ -4409,6 +4409,53 @@ fn builds_templates_stage_layouts_and_props_from_the_command_line() {
     assert_eq!(again.data["versions"][0]["name"], "Offering", "{}", again.text);
     copy.refused(&["theme", "template", "add", "Evening", "in", "Christmas"], "Christmas");
 
+    // Stage layouts, as the Stage editor's keys change its list; a delete is one step for undo.
+    let layouts = |reply: &Reply| -> Vec<String> {
+        reply.data["layouts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| l.as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let made = copy.ok(&["stage", "layout", "new", "Band"]);
+    say(&format!("stage layout new: {}", made.text));
+    assert_eq!(layouts(&made).last().map(String::as_str), Some("Band"), "{:?}", made.data);
+    let copied = copy.ok(&["stage", "layout", "duplicate", "Words Only", "as", "Quiet"]);
+    say(&format!("stage layout duplicate: {}", copied.text));
+    let quiet_at = layouts(&copied).iter().position(|name| name == "Quiet").expect("the copy");
+    assert_eq!(layouts(&copied)[quiet_at - 1], "Words Only", "a copy goes after its original");
+    copy.ok(&["stage", "layout", "rename", "Quiet", "to", "Calm"]);
+    let moved = copy.ok(&["stage", "layout", "move", "Calm", "1"]);
+    assert_eq!(layouts(&moved)[0], "Calm", "{:?}", moved.data);
+    let deleted = copy.ok(&["stage", "layout", "delete", "Calm"]);
+    say(&format!("stage layout delete: {}", deleted.text));
+    assert!(!layouts(&deleted).contains(&"Calm".to_owned()));
+    copy.ok(&["undo"]);
+    let back = copy.ok(&["stage", "layouts"]);
+    assert!(back.text.contains("Calm"), "undo puts it back: {}", back.text);
+    copy.refused(&["stage", "layout", "move", "Calm", "sideways"], "stage layout move LAYOUT");
+    // Choosing a stage screen's layout is as it was.
+    copy.refused(&["stage", "layout", "Nowhere", "Calm"], "screen");
+
+    // What a stage layout's boxes show: a box linked to the clock, in 24-hour time with seconds;
+    // the words now choosing their words; a Timer item only which timer.
+    let added = copy.ok(&["object", "add", "stage", "Band", "text", "Later"]);
+    let id = format!("#{}", added.data["object"]["id"].as_str().unwrap_or_default());
+    let linked = copy.ok(&["object", "set", "stage", "Band", &id, "shows=Clock", "clock_hours=24", "clock_seconds=on"]);
+    say(&format!("object set shows=: {}", linked.text));
+    let info = copy.ok(&["object", "info", "stage", "Band", &id]);
+    let settings = info.data.to_string();
+    assert!(settings.contains("twenty_four_hour"), "{settings}");
+    copy.refused(&["object", "set", "stage", "Band", &id, "timer_format=ms"], "a timer");
+    copy.ok(&["object", "set", "stage", "Band", "now", "songs=main"]);
+    copy.refused(&["object", "set", "stage", "Band", "now", "shows=Clock"], "stage item");
+    copy.refused(&["object", "set", "stage", "Band", "timer", "shows=Clock"], "Shows:");
+    copy.ok(&["undo"]);
+    copy.ok(&["undo"]);
+    let unlinked = copy.ok(&["object", "info", "stage", "Band", &id]);
+    assert!(!unlinked.data.to_string().contains("twenty_four_hour"), "undone: {}", unlinked.text);
+
     copy.quit().assert_clean(&run);
 }
 

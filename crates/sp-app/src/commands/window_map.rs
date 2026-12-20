@@ -133,7 +133,6 @@ const SIZE_STEP: &str = "a step bigger or smaller: `slide style … size=` is ab
 const CASE: &str = "`object case upper|lower|capital` on the words picked; `slide text` only retypes them (E41)";
 const STYLE_COPY: &str = "`object copy-style|paste-style`: `slide style` names each key (E36, F7)";
 const ALIGN: &str = "`object align left|centre|right|top|middle|bottom` (K10)";
-const LAYOUTS: &str = "a command that makes, copies, deletes, renames and moves stage layouts (G6-G10)";
 const NDI: &str = "`ndi install|update|cancel|remove`, with the licence's yes, at the computer (S39-S42)";
 const PICKED: &str = "what is picked in the window: commands name what they act on";
 const BROWSER: &str = "opens a page in this computer's browser";
@@ -507,11 +506,11 @@ routes! {
     /// The Stage editor's list of layouts.
     of_stage_list, stage_list_arm, STAGE_LIST_ARMS: ListRequest {
         ListRequest::Open(_) => Stage, Missing(VIEW_EDITOR);
-        ListRequest::New => Stage, Missing(LAYOUTS);
-        ListRequest::Duplicate(_) => Stage, Missing(LAYOUTS);
-        ListRequest::Delete(_) => Stage, Missing(LAYOUTS);
-        ListRequest::Move(..) => Stage, Missing(LAYOUTS);
-        ListRequest::MoveTo(..) => Stage, Missing(LAYOUTS);
+        ListRequest::New => Stage, Command("stage.layout-new");
+        ListRequest::Duplicate(_) => Stage, Command("stage.layout-duplicate");
+        ListRequest::Delete(_) => Stage, Command("stage.layout-delete");
+        ListRequest::Move(..) => Stage, Command("stage.layout-move");
+        ListRequest::MoveTo(..) => Stage, Command("stage.layout-move");
     }
 }
 

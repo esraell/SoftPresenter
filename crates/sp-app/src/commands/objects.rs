@@ -378,7 +378,175 @@ Settings for object set and object add (key=value):
             build_in_seconds=0-10   build_in_delay=0-30   build_in_start=slide|click
             build_in_paragraphs=on|off   build_out=none|dissolve|fly|zoom   build_out_side=…
             build_out_seconds=0-10   build_out_delay=0-30
+  linked    (a text box's Shows row and the link's own rows; object set only)
+            shows=own|WHAT (one of object add's linked text: Clock, Date, Slide Notes, a timer…)
+            timer_format=automatic|hms|ms|minutes|seconds   clock_hours=automatic|12|24
+            clock_seconds=on|off   notes_lines=0-40 (0 all)   songs=all|main|translation
+            bible=all|main (the next slide's words, and a stage layout's words now)
 ";
+
+/// The keys of a text box's Shows row and its link's own rows (the inspector's Text tab).
+pub const LINK_KEYS: &[&str] =
+    &["shows", "timer_format", "clock_hours", "clock_seconds", "notes_lines", "songs", "bible"];
+
+/// Whether a setting is one of [`LINK_KEYS`].
+pub fn is_link_setting(word: &str) -> bool {
+    is_setting(word) && word.split_once('=').is_some_and(|(key, _)| LINK_KEYS.contains(&key.to_lowercase().as_str()))
+}
+
+/// Where a text box is, for its Shows row: a template's box that holds the slide's words has
+/// none, and a stage item shows what it is made for (a Timer item, which timer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkPlace<'a> {
+    /// A song's slide, a prop, or a stage layout's box that is no item.
+    Box,
+    /// A template's box.
+    Template,
+    /// A stage layout's item (`crate::stage::TIMER`, `crate::stage::NOW`…).
+    StageItem(&'a str),
+}
+
+fn stage_words(key: &str, value: &str, translation: bool) -> Result<sp_model::StageWords, String> {
+    match value.trim().to_lowercase().as_str() {
+        "all" | "both" | "every" => Ok(sp_model::StageWords::All),
+        "main" => Ok(sp_model::StageWords::Main),
+        "translation" if translation => Ok(sp_model::StageWords::Translation),
+        _ if translation => Err(format!("{key} is all, main or translation, not {value}.")),
+        _ => Err(format!("{key} is all or main, not {value}.")),
+    }
+}
+
+/// Sets what a text box shows, as its Shows row and the link's rows under it do in every
+/// editor: `shows=` one of `choices` by name (as Add › Linked Text names them) or `own` for its
+/// own words, then a timer's format, a clock's hours and seconds, the notes' lines, and which
+/// words of the next slide (or, for a stage layout's words now, of the slide on screen). Each
+/// row only where the inspector has it. Returns what was set, in words.
+pub fn set_link(
+    object: &mut Object,
+    settings: &[String],
+    choices: &[(sp_model::TextLink, String)],
+    place: LinkPlace,
+) -> Result<Vec<String>, String> {
+    use sp_model::{ClockFormat, ClockHours, TextLink, TimerFormat};
+    let item = match place {
+        LinkPlace::StageItem(item) => Some(item),
+        _ => None,
+    };
+    let ObjectKind::Text { text, spans, .. } = &mut object.kind else {
+        return Err("Only a text box shows linked text.".to_owned());
+    };
+    let mut said = Vec::new();
+    for setting in settings {
+        let (key, value) = setting.split_once('=').unwrap_or((setting, ""));
+        let key = key.to_lowercase();
+        let wrong = |what: &str| format!("{key} is for a box that shows {what}.");
+        match key.as_str() {
+            "shows" => {
+                if place == LinkPlace::Template && object.link.is_none() && object.role.is_some() {
+                    return Err("This box holds the slide's words (its Holds row): it shows nothing else.".to_owned());
+                }
+                let timer_item = item == Some(crate::stage::TIMER);
+                if let Some(item) = item.filter(|_| !timer_item) {
+                    let name = crate::stage::item_name(&sp_model::Role(item.to_owned()));
+                    return Err(format!("{name} is a stage item: it shows what it is made for."));
+                }
+                let wanted = value.trim();
+                let link = if ["own", "none", "words", "off"].contains(&wanted.to_lowercase().as_str()) {
+                    if timer_item {
+                        return Err("A stage Timer item shows a timer: say which (shows=TIMER).".to_owned());
+                    }
+                    None
+                } else {
+                    let offered: Vec<&(TextLink, String)> = choices
+                        .iter()
+                        .filter(|(link, _)| !timer_item || matches!(link, TextLink::Timer { .. }))
+                        .collect();
+                    let names: Vec<String> = offered.iter().map(|(_, name)| name.clone()).collect();
+                    let at = crate::control::find("linked text", &names, wanted)
+                        .map_err(|problem| format!("{problem} Shows: own, {}.", names.join(", ")))?;
+                    Some(crate::inspector::link_taken(object.link, offered[at].0))
+                };
+                if link != object.link {
+                    crate::inspector::relink(text, spans, &mut object.link, link, item.is_some());
+                }
+                said.push(match object.link {
+                    Some(_) => format!("shows {}", offered_name(choices, object.link)),
+                    None => "shows its own words".to_owned(),
+                });
+            }
+            "timer_format" => {
+                let Some(TextLink::Timer { format, .. }) = &mut object.link else { return Err(wrong("a timer")) };
+                *format = match value.trim().to_lowercase().as_str() {
+                    "automatic" => TimerFormat::Automatic,
+                    "hms" | "h:mm:ss" | "hours_minutes_seconds" => TimerFormat::HoursMinutesSeconds,
+                    "ms" | "m:ss" | "minutes_seconds" => TimerFormat::MinutesSeconds,
+                    "minutes" | "minutes_only" => TimerFormat::MinutesOnly,
+                    "seconds" | "seconds_only" => TimerFormat::SecondsOnly,
+                    _ => return Err(format!("timer_format is automatic, hms, ms, minutes or seconds, not {value}.")),
+                };
+                said.push(format!("timer format {}", value.trim().to_lowercase()));
+            }
+            "clock_hours" | "clock_seconds" => {
+                let Some(TextLink::Clock { format }) = &mut object.link else { return Err(wrong("the time")) };
+                // A clock saved before it had a form shows 12-hour time with no seconds.
+                let mut now = format.unwrap_or(ClockFormat::LEGACY);
+                if key == "clock_hours" {
+                    now.hours = match value.trim().to_lowercase().as_str() {
+                        "automatic" => ClockHours::Automatic,
+                        "12" | "12-hour" => ClockHours::TwelveHour,
+                        "24" | "24-hour" => ClockHours::TwentyFourHour,
+                        _ => return Err(format!("clock_hours is automatic, 12 or 24, not {value}.")),
+                    };
+                } else {
+                    now.seconds = on_off(&key, value)?;
+                }
+                *format = Some(now);
+                said.push(format!("{} {}", key.replace('_', " "), value.trim().to_lowercase()));
+            }
+            "notes_lines" => {
+                let Some(TextLink::Notes { lines }) = &mut object.link else { return Err(wrong("the slide's notes")) };
+                let most = f32::from(TextLink::MOST_LINES);
+                // A whole number, as the row's field takes.
+                *lines = number(&key, value, 0.0, most)?.round() as u8;
+                said.push(if *lines == 0 {
+                    "every line of the notes".to_owned()
+                } else {
+                    format!("{lines} lines of the notes")
+                });
+            }
+            "songs" | "bible" => {
+                let translation = key == "songs";
+                let words = stage_words(&key, value, translation)?;
+                match (&mut object.link, item) {
+                    (Some(TextLink::NextSlide { songs, bible }), _) => {
+                        *(if translation { songs } else { bible }) = words;
+                    }
+                    (_, Some(crate::stage::NOW)) => {
+                        *(if translation { &mut object.shows.songs } else { &mut object.shows.bible }) = words;
+                    }
+                    _ => return Err(wrong("the next slide's words (or a stage layout's words now)")),
+                }
+                said.push(format!("{key} {}", value.trim().to_lowercase()));
+            }
+            _ => return Err(format!("{key} isn't one of a linked box's settings.")),
+        }
+    }
+    Ok(said)
+}
+
+/// What a link is called among `choices`, as Add › Linked Text names it.
+fn offered_name(choices: &[(sp_model::TextLink, String)], link: Option<sp_model::TextLink>) -> String {
+    use sp_model::TextLink::Timer;
+    choices
+        .iter()
+        .find(|(option, _)| match (link, option) {
+            (Some(Timer { id, .. }), Timer { id: other, .. }) => id == *other,
+            (Some(link), option) => link.same_kind(*option),
+            (None, _) => false,
+        })
+        .map(|(_, name)| name.clone())
+        .unwrap_or_default()
+}
 
 /// The width a box's outline starts at, switched on with no width given (the inspector's).
 const BOX_OUTLINE: f32 = 4.0;
@@ -1115,6 +1283,71 @@ mod tests {
         assert!(builds_allowed(&stage, &words(&["build_in=fly"])).unwrap_err().contains("has no builds"));
         assert!(builds_allowed(&stage, &words(&["Build_Out_Seconds=2"])).is_err());
         assert_eq!(builds_allowed(&stage, &words(&["opacity=50", "text=build_in=x"])), Ok(()));
+    }
+
+    /// A text box's Shows row and its link's rows, as the Text tab sets them: a link chosen by
+    /// its name, its own rows only where it has them, and a stage item's Shows kept to what it
+    /// is made for.
+    #[test]
+    fn a_box_shows_what_its_shows_row_chooses() {
+        use sp_model::{ClockHours, TextLink, TimerFormat};
+        let sermon = sp_model::Uuid::new_v4();
+        let choices = crate::inspector::link_choices(&[(sermon, "Sermon".to_owned())]);
+        let mut clock = Object::text(Role::primary(), "");
+        let said = set_link(
+            &mut clock,
+            &words(&["shows=Clock", "clock_hours=24", "Clock_Seconds=on"]),
+            &choices,
+            LinkPlace::Box,
+        )
+        .expect("a clock");
+        assert_eq!(said.len(), 3, "{said:?}");
+        let Some(TextLink::Clock { format: Some(format) }) = clock.link else { panic!("{:?}", clock.link) };
+        assert_eq!((format.hours, format.seconds), (ClockHours::TwentyFourHour, true));
+        assert!(
+            set_link(&mut clock, &words(&["timer_format=ms"]), &choices, LinkPlace::Box).is_err(),
+            "a clock has no format"
+        );
+        // A timer by its name, then its format; back to its own words, the sample words again.
+        set_link(&mut clock, &words(&["shows=Sermon", "timer_format=ms"]), &choices, LinkPlace::Box).expect("a timer");
+        assert_eq!(clock.link, Some(TextLink::Timer { id: Some(sermon), format: TimerFormat::MinutesSeconds }));
+        set_link(&mut clock, &words(&["shows=own"]), &choices, LinkPlace::Box).expect("its own words");
+        assert_eq!(clock.link, None);
+        let ObjectKind::Text { text, .. } = &clock.kind else { panic!() };
+        assert!(crate::editor::is_sample_words(text), "{text}");
+        // The notes' lines, and the next slide's words.
+        set_link(&mut clock, &words(&["shows=Slide Notes", "notes_lines=3"]), &choices, LinkPlace::Box).expect("notes");
+        assert_eq!(clock.link, Some(TextLink::Notes { lines: 3 }));
+        assert!(set_link(&mut clock, &words(&["notes_lines=41"]), &choices, LinkPlace::Box).is_err());
+        assert!(set_link(&mut clock, &words(&["songs=main"]), &choices, LinkPlace::Box).is_err());
+        // A template's box for the slide's words holds them, and shows nothing else.
+        let mut main = Object::text(Role::primary(), "");
+        assert!(set_link(&mut main, &words(&["shows=Clock"]), &choices, LinkPlace::Template).is_err());
+        // A stage item: its words now choose their words; a Timer item, only which timer.
+        let mut now = Object::text(Role(crate::stage::NOW.to_owned()), "");
+        set_link(
+            &mut now,
+            &words(&["songs=translation", "bible=main"]),
+            &choices,
+            LinkPlace::StageItem(crate::stage::NOW),
+        )
+        .expect("the words now");
+        assert_eq!((now.shows.songs, now.shows.bible), (sp_model::StageWords::Translation, sp_model::StageWords::Main));
+        assert!(
+            set_link(&mut now, &words(&["bible=translation"]), &choices, LinkPlace::StageItem(crate::stage::NOW))
+                .is_err()
+        );
+        assert!(
+            set_link(&mut now, &words(&["shows=Clock"]), &choices, LinkPlace::StageItem(crate::stage::NOW)).is_err()
+        );
+        let mut timer = Object::text(Role(crate::stage::TIMER.to_owned()), "");
+        timer.link = Some(TextLink::FIRST_TIMER);
+        let item = LinkPlace::StageItem(crate::stage::TIMER);
+        assert!(set_link(&mut timer, &words(&["shows=Clock"]), &choices, item).is_err());
+        assert!(set_link(&mut timer, &words(&["shows=own"]), &choices, item).is_err());
+        set_link(&mut timer, &words(&["shows=Sermon"]), &choices, item).expect("which timer");
+        assert!(matches!(timer.link, Some(TextLink::Timer { id: Some(id), .. }) if id == sermon));
+        assert!(is_link_setting("Shows=Clock") && !is_link_setting("size=40") && !is_link_setting("text=shows=x"));
     }
 
     /// A place in the editors' Objects list (front first, counted before the move) that takes an

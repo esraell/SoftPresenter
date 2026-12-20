@@ -164,10 +164,29 @@ impl App {
             }
             ("set", [object, settings @ ..]) if !settings.is_empty() => {
                 objects::builds_allowed(&target, settings)?;
-                self.change_objects(target, Some(object), |_, opened| {
+                // What a text box shows (its Shows row and the link's rows), then the rest.
+                let (links, rest): (Vec<String>, Vec<String>) =
+                    settings.iter().cloned().partition(|word| objects::is_link_setting(word));
+                self.change_objects(target, Some(object), move |app, opened| {
                     let at = selected(opened)?;
                     let place = opened.place_of(&opened.draft.slide.objects[at]);
-                    let said = objects::set(&mut opened.draft.slide.objects[at], place, settings)?;
+                    let object = &mut opened.draft.slide.objects[at];
+                    let mut said = Vec::new();
+                    if !links.is_empty() {
+                        let state = &app.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+                        let timers: Vec<(Uuid, String)> = state.timers.iter().map(|t| (t.id, t.name.clone())).collect();
+                        let choices = crate::inspector::link_choices(&timers);
+                        let link_place = match opened.place {
+                            Place::Template { .. } => objects::LinkPlace::Template,
+                            Place::Stage { .. } => crate::stage::item_of(object)
+                                .map_or(objects::LinkPlace::Box, objects::LinkPlace::StageItem),
+                            Place::Slide { .. } | Place::Prop { .. } => objects::LinkPlace::Box,
+                        };
+                        said.extend(objects::set_link(object, &links, &choices, link_place)?);
+                    }
+                    if !rest.is_empty() {
+                        said.extend(objects::set(object, place, &rest)?);
+                    }
                     Ok(said.join(", "))
                 })
             }

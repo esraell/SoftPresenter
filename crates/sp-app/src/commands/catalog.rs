@@ -933,6 +933,33 @@ pub const CATALOG: &[Spec] = &[
         .params(&[LAYOUT, OBJECT, FRAME])
         .says("Where one of a stage layout's objects sits.")
         .ex(&["stage frame Lyrics 1 x=0 y=0 w=960 h=540"]),
+    // The Stage editor's keys over its list of layouts.
+    row("stage.layout-new", Stage, &["stage", "layout", "new"], Edit, NotButtons)
+        .params(&[Param::Optional(&TITLE)])
+        .since(UNRELEASED)
+        .says("A stage layout, as the Stage editor's New makes it.")
+        .ex(&["stage layout new", "stage layout new Band"]),
+    row("stage.layout-duplicate", Stage, &["stage", "layout", "duplicate"], Edit, NotButtons)
+        .params(&[LAYOUT, Param::Optional(&Param::Words { key: "as", most: usize::MAX })])
+        .since(UNRELEASED)
+        .says("A copy of a stage layout, after it.")
+        .ex(&["stage layout duplicate Lyrics", "stage layout duplicate Lyrics as Band"]),
+    row("stage.layout-delete", Stage, &["stage", "layout", "delete"], Remove, NotButtons)
+        .params(&[LAYOUT])
+        .undo(Undoable)
+        .since(UNRELEASED)
+        .says("Delete a stage layout at once, as the Stage editor does; undo puts it back.")
+        .ex(&["stage layout delete Band"]),
+    row("stage.layout-rename", Stage, &["stage", "layout", "rename"], Edit, NotButtons)
+        .params(&[LAYOUT, NEW_NAME])
+        .since(UNRELEASED)
+        .says("Rename a stage layout.")
+        .ex(&["stage layout rename Lyrics to Words"]),
+    row("stage.layout-move", Stage, &["stage", "layout", "move"], Edit, NotButtons)
+        .params(&[LAYOUT, Param::Words { key: "to", most: 1 }])
+        .since(UNRELEASED)
+        .says("Move a stage layout up or down the list, or to a place in it.")
+        .ex(&["stage layout move Band up", "stage layout move Band 1"]),
     row("test", Screens, &["test"], Live, Everyone)
         .params(&[Param::Choice { key: "pattern", values: &["bars", "grid", "white", "off"] }])
         .says("A test pattern on the audience screens, or none.")

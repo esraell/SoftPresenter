@@ -70,29 +70,10 @@ pub fn prepare(state: &mut HomeState) {
     }
 }
 
-/// Carries out what the list of layouts asked for.
+/// Carries out what the list of layouts asked for: a layout made is opened.
 pub fn apply(state: &mut HomeState, request: ListRequest) {
-    let open = state.editing.as_ref().filter(|draft| is_stage(draft)).map_or(0, |draft| draft.at.slide);
     let to = match request {
         ListRequest::Open(index) => index,
-        ListRequest::New => {
-            let taken = |name: &str| state.stage_layouts.iter().any(|layout| layout.name == name);
-            let name = (1..)
-                .map(|n: u32| tf("editor.layout.new", "Layout {n}", &[("n", &n.to_string())]))
-                .find(|name| !taken(name))
-                .unwrap_or_default();
-            state.stage_layouts.push(crate::stage::new_layout(name));
-            state.stage_layouts_changed = true;
-            state.stage_layouts.len() - 1
-        }
-        ListRequest::Duplicate(index) => {
-            let Some(original) = state.stage_layouts.get(index) else { return };
-            let copy =
-                crate::stage::copy_of(original, tf("editor.layout.copy", "{name} copy", &[("name", &original.name)]));
-            state.stage_layouts.insert(index + 1, copy);
-            state.stage_layouts_changed = true;
-            index + 1
-        }
         // At once, asking nothing: Undo puts it back.
         ListRequest::Delete(index) => {
             if let Some(layout) = take_out(state, index) {
@@ -101,25 +82,81 @@ pub fn apply(state: &mut HomeState, request: ListRequest) {
             }
             return;
         }
+        request => match change_list(state, request) {
+            Some(made) => made,
+            None => return,
+        },
+    };
+    state.stage_edit = (to, None);
+    state.editing = draft(state, to);
+}
+
+/// The Stage editor's keys over the list of layouts, as `stage layout VERB …` names them.
+pub const LAYOUT_VERBS: &[&str] = &["new", "duplicate", "delete", "rename", "move"];
+
+/// The verb of `stage layout VERB …`, when the words are that shape rather than `stage layout
+/// SCREEN LAYOUT` (a screen called one of the verbs is reached by its number). The handler and
+/// the remote pages' policy both read the shape here.
+pub fn layout_verb(args: &[String]) -> Option<&'static str> {
+    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    if word(0) != "stage" || word(1) != "layout" {
+        return None;
+    }
+    let verb = word(2);
+    LAYOUT_VERBS.iter().copied().find(|have| *have == verb)
+}
+
+/// Changes the list of layouts as the editor's keys and drags ask (New, Duplicate, a move), or
+/// the command line: a layout open in the editor stays open wherever it went, and one made is
+/// not opened here (see [`apply`]). Returns the place of the one made.
+pub fn change_list(state: &mut HomeState, request: ListRequest) -> Option<usize> {
+    let editing = state.editing.as_ref().filter(|draft| is_stage(draft)).map(|draft| draft.at.slide);
+    let open = editing.unwrap_or(state.stage_edit.0);
+    // The layout open, at its place after the change.
+    let keep_open = |state: &mut HomeState, now: usize| {
+        state.stage_edit = (now, None);
+        if let Some(draft) = state.editing.as_mut().filter(|draft| is_stage(draft)) {
+            draft.at.slide = now;
+        }
+    };
+    match request {
+        ListRequest::Open(_) | ListRequest::Delete(_) => None,
+        ListRequest::New => {
+            let taken = |name: &str| state.stage_layouts.iter().any(|layout| layout.name == name);
+            let name = (1..)
+                .map(|n: u32| tf("editor.layout.new", "Layout {n}", &[("n", &n.to_string())]))
+                .find(|name| !taken(name))
+                .unwrap_or_default();
+            state.stage_layouts.push(crate::stage::new_layout(name));
+            state.stage_layouts_changed = true;
+            Some(state.stage_layouts.len() - 1)
+        }
+        ListRequest::Duplicate(index) => {
+            let original = state.stage_layouts.get(index)?;
+            let copy =
+                crate::stage::copy_of(original, tf("editor.layout.copy", "{name} copy", &[("name", &original.name)]));
+            state.stage_layouts.insert(index + 1, copy);
+            state.stage_layouts_changed = true;
+            if open > index {
+                keep_open(state, open + 1);
+            }
+            Some(index + 1)
+        }
         ListRequest::MoveTo(from, to) => {
             if from >= state.stage_layouts.len() || to >= state.stage_layouts.len() {
-                return;
+                return None;
             }
             let layout = state.stage_layouts.remove(from);
             state.stage_layouts.insert(to, layout);
             state.stage_layouts_changed = true;
             state.stage_rename = None;
-            let now = crate::home::place_after_move(open, from, to);
-            state.stage_edit = (now, None);
-            if let Some(draft) = state.editing.as_mut().filter(|draft| is_stage(draft)) {
-                draft.at.slide = now;
-            }
-            return;
+            keep_open(state, crate::home::place_after_move(open, from, to));
+            None
         }
         ListRequest::Move(index, up) => {
-            let Some(to) = (if up { index.checked_sub(1) } else { Some(index + 1) }) else { return };
+            let to = if up { index.checked_sub(1)? } else { index + 1 };
             if to >= state.stage_layouts.len() {
-                return;
+                return None;
             }
             state.stage_layouts.swap(index, to);
             state.stage_layouts_changed = true;
@@ -131,15 +168,10 @@ pub fn apply(state: &mut HomeState, request: ListRequest) {
             } else {
                 open
             };
-            state.stage_edit = (now, None);
-            if let Some(draft) = state.editing.as_mut().filter(|draft| is_stage(draft)) {
-                draft.at.slide = now;
-            }
-            return;
+            keep_open(state, now);
+            None
         }
-    };
-    state.stage_edit = (to, None);
-    state.editing = draft(state, to);
+    }
 }
 
 /// Takes a layout out of the list (never the last one; stage screens that use it show the first

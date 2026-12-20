@@ -696,6 +696,9 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // moving one): made commands after room phones were given what they have, and none of
         // theirs. The shape is read where the handler reads it.
         ("theme", "template") if crate::theme_cli::template_verb(args).is_some() => Some(3),
+        // And the Stage editor's over its list of layouts. Choosing the layout a stage screen
+        // shows (`stage layout SCREEN LAYOUT`) runs the show, and stays open.
+        ("stage", "layout") if crate::stage_editor::layout_verb(args).is_some() => Some(3),
         _ => None,
     }
 }
@@ -749,6 +752,9 @@ fn buttons_refuses(args: &[String]) -> Option<usize> {
         ("song", "info") if args.len() > 3 => Some(4),
         // `voxlive look N setting=value…` saves the settings to VoxLive; the screen alone reads them.
         ("voxlive", "look") => args.iter().skip(2).position(|w| w.contains('=')).map(|at| at + 3),
+        // The Stage editor's keys over its list of layouts keep something; choosing the layout a
+        // stage screen shows runs the show.
+        ("stage", "layout") if crate::stage_editor::layout_verb(args).is_some() => Some(3),
         _ => None,
     }
 }
@@ -1987,6 +1993,9 @@ mod tests {
         "object build prop P Sun in dissolve",
         "theme template add Classic",
         "theme template delete Classic Lyrics",
+        "stage layout new Band",
+        "stage layout delete Band",
+        "stage layout move Band up",
         "undo",
         "redo",
         "notices clear",
@@ -2560,6 +2569,11 @@ mod tests {
         "theme template delete Classic Lyrics in Offering",
         "theme template rename Classic Lyrics to Words",
         "theme template move Classic Lyrics up",
+        "stage layout new",
+        "stage layout duplicate Lyrics as Band",
+        "stage layout delete Band",
+        "stage layout rename Lyrics to Words",
+        "stage layout move Band 1",
     ];
 
     /// What stays with the admin and no page may send: in Control's words, to Room as to any page.
@@ -2700,11 +2714,13 @@ mod tests {
 
     /// Shapes Room's own list refuses by their third word, which [`ROOM_DECISIONS`] can't say by
     /// the second: the Audio tab's playlist chosen or renamed (making and deleting one stay open),
-    /// and the Theme Editor's keys over a theme's templates (`theme template THEME TEMPLATE for=…`
-    /// stays open).
+    /// the Theme Editor's keys over a theme's templates (`theme template THEME TEMPLATE for=…`
+    /// stays open), and the Stage editor's over its layouts (`stage layout SCREEN LAYOUT` stays
+    /// open).
     const ROOM_THIRD_WORDS: &[(&str, &str, &[&str])] = &[
         ("audio", "playlist", &["use", "rename"]),
         ("theme", "template", &["add", "duplicate", "delete", "rename", "move"]),
+        ("stage", "layout", &["new", "duplicate", "delete", "rename", "move"]),
     ];
 
     /// The overlay pages, their listener, their pairing, their corner mark and a person's own
