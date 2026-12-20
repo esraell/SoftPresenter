@@ -84,6 +84,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Whether a video's pictures are coming, for the pace: playing, ready, and not waiting for the
+/// sound's output.
+fn moving(playing: bool, ready: bool, waiting_for_output: bool) -> bool {
+    playing && ready && !waiting_for_output
+}
+
 /// Videos the system's player is asked to play first; anything else goes to FFmpeg.
 const SYSTEM_VIDEOS: [&str; 4] = ["mp4", "mov", "m4v", "3gp"];
 
@@ -791,6 +797,36 @@ impl Engine {
     fn tick(&mut self) -> Duration {
         either!(self, engine => engine.tick())
     }
+
+    /// Whether it was asked to play and waits for the sound's output to run (the system's
+    /// player, see [`mac::OutputWait`]).
+    fn waiting_for_output(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Engine::System(player) => player.waiting_for_output(),
+            #[cfg(target_os = "macos")]
+            Engine::SystemOpening(opening) => opening.held.is_some(),
+            Engine::Ffmpeg(_) => false,
+        }
+    }
+
+    /// Whether its sound plays now through the system's player, so the sound's output runs.
+    fn plays_sound(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Engine::System(player) = self {
+            return player.plays_sound();
+        }
+        false
+    }
+
+    /// The sound's output was just seen running: the system's player doesn't wait for it again
+    /// when next asked to play.
+    fn output_seen_running(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Engine::System(player) = self {
+            player.output_seen_running();
+        }
+    }
 }
 
 /// Where one engine's pictures are taken from.
@@ -980,9 +1016,16 @@ impl Player {
     }
 
     /// Whether its pictures are coming now, for the pace: playing, and past the wait for FFmpeg
-    /// to give its first picture (time spent opening isn't time played).
+    /// to give its first picture and the system's player's for the sound's output (time spent
+    /// opening or waiting isn't time played).
     fn moving(&self) -> bool {
-        self.engine.playing() && self.engine.ready()
+        moving(self.engine.playing(), self.engine.ready(), self.engine.waiting_for_output())
+    }
+
+    /// Whether it was asked to play and waits for the sound's output to run first (a Mac's
+    /// display asleep, with its speakers): its pictures and sound start together once it does.
+    pub fn waiting_for_output(&self) -> bool {
+        self.engine.waiting_for_output()
     }
 
     /// Tells the pace the video's pictures a second once FFmpeg has said them.
@@ -1338,6 +1381,11 @@ impl Player {
                 }
             }
         }
+        // The video playing plays sound, so the output runs: the next one doesn't wait to see it,
+        // which would leave a gap between them.
+        if self.engine.plays_sound() {
+            next.output_seen_running();
+        }
         next.play();
         self.fps_told = next.fps();
         self.pace.set_fps(self.fps_told);
@@ -1559,11 +1607,22 @@ mod tests {
         assert!(refused.is_err(), "the late answer was taken by someone");
     }
 
+    /// The time a video waits for the sound's output isn't counted as time its pictures came
+    /// (a Mac's display asleep showed 554 pictures expected, 83 shown, for a video that hadn't
+    /// started): it counts only once it plays.
+    #[test]
+    fn the_wait_for_the_sound_output_isnt_counted_as_pictures_expected() {
+        assert!(moving(true, true, false));
+        assert!(!moving(true, true, true), "waiting for the output");
+        assert!(!moving(true, false, false), "not ready");
+        assert!(!moving(false, true, false), "paused");
+    }
+
     /// A file lined up takes over where the video playing would go round: the screens' pictures
     /// go from the end of the one to the start of the other, through the same frames, with no
     /// black picture, no gap past a picture or two, and the first not started again. (FFmpeg
-    /// plays both here; `examples/handover.rs` checks the system's player, which must be on the
-    /// main thread.)
+    /// plays both here; `examples/check.rs --handover` checks the system's player, which must be
+    /// on the main thread.)
     #[test]
     fn a_file_lined_up_takes_over_at_the_end_of_the_pass_with_no_black_picture() {
         let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {

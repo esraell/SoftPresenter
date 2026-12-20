@@ -245,10 +245,20 @@ impl crate::App {
                 let mut data = live.points_json(level);
                 data["position"] = serde_json::json!(live.position);
                 data["playing"] = serde_json::json!(live.playing);
+                // Asked to play, and waiting for the sound's output (a Mac's display asleep).
+                let waiting = self.video.as_ref().is_some_and(|(_, player)| player.waiting_for_output());
+                data["waiting_for_sound_output"] = serde_json::json!(waiting);
                 let (start, end) = live.bounds();
                 let end = end.map_or_else(|| "unknown".to_owned(), |end| format!("{end:.2} s"));
                 let action = if live.in_playlist { "" } else { live.end_action.code() };
-                return Ok(Reply::with(format!("At the end: {action}\nStarts at: {start:.2} s\nEnds at: {end}"), data));
+                let mut text = format!("At the end: {action}\nStarts at: {start:.2} s\nEnds at: {end}");
+                if waiting {
+                    text.push_str(
+                        "\nWaiting for the sound's output to start (a display or TV asleep?): the video plays, with \
+                         its sound, once it does.",
+                    );
+                }
+                return Ok(Reply::with(text, data));
             }
             Some("end") => {
                 use sp_model::VideoEnd;
