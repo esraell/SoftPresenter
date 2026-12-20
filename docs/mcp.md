@@ -312,8 +312,8 @@ the tools keep:
   the level the person chose, looks for what it names, and carries nothing out. Nothing is asked:
   a command that needs the person's yes is said to ask first (`data.asks_first`). The answer says
   which command it is, what it changes and whether undo takes it back. For a playlist change it
-  is planned as when it is sent, and the answer says what it would do, in words and in
-  `data.plan` (the playlist, and in `changed` each item it would make, change or take out), with
+  is planned as when it is sent, and the answer says what it would do, in words (`data.plan`,
+  with the playlist) and in `data.changed` (each item it would make, change or take out), with
   `dry_run: "plan"`; for any other command, and a refusal by the level chosen, `dry_run:
   "policy"` ([what each kind looks at](cli.md#the-basics)).
   An app from before dry runs refuses it (`bad_request`, the protocol's version) rather than

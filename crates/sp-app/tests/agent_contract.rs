@@ -1075,8 +1075,8 @@ fn dry_run_says_what_would_change_and_changes_nothing() {
 }
 
 /// §4.5, the plan kind: a dry run of a playlist change is planned as the real call is, and says
-/// what it would do, in words and as data (each item it would take out, by its id), with
-/// `"dry_run": "plan"`; nothing changes. The real call then does what the plan said, and a dry
+/// what it would do, in words (`data.plan`) and as data (`data.changed`: each item it would take
+/// out, by its id), with `"dry_run": "plan"`; nothing changes. The real call then does what the plan said, and a dry
 /// run's refusal is the real call's, with the same code and exit.
 #[test]
 fn a_playlist_changes_dry_run_says_its_plan_and_changes_nothing() {
@@ -1101,9 +1101,12 @@ fn a_playlist_changes_dry_run_says_its_plan_and_changes_nothing() {
     let plan = &tried.data()["plan"];
     assert_eq!(plan["words"], "Remove 2 items from Sunday: Amazing Grace, How Great.", "{}", tried.reply);
     assert!(tried.text().starts_with("Remove 2 items from Sunday: Amazing Grace, How Great."), "{}", tried.text());
-    let planned: Vec<Value> = plan["changed"].as_array().into_iter().flatten().map(|item| item["id"].clone()).collect();
+    let sunday = order_before["playlists"].as_array().into_iter().flatten().find(|list| list["name"] == "Sunday");
+    assert_eq!(plan["playlist"]["rev"], sunday.expect("Sunday")["rev"], "the revision it was planned against");
+    let changed = tried.data()["changed"].as_array().into_iter().flatten();
+    let planned: Vec<Value> = changed.map(|item| item["id"].clone()).collect();
     assert_eq!(planned, [uid(0), uid(2)], "§4.5: the items it would take out, by their ids: {}", tried.reply);
-    assert_eq!((items(&copy), order(&copy)), (items_before.clone(), order_before), "§4.5: nothing changed");
+    assert_eq!((items(&copy), order(&copy)), (items_before.clone(), order_before.clone()), "§4.5: nothing changed");
 
     // A refusal is the real call's, and the real call does what the plan said.
     let refused = copy.sp(&["--dry-run", "playlist", "remove", "1,9", "from", "Sunday"]);

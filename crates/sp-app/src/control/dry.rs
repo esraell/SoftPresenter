@@ -6,8 +6,9 @@
 //! carried out, kept by a key, asked about or shown in the window.
 //!
 //! - `plan`, for a row carried out by plan and apply (`commands::perform`; the playlist rows):
-//!   its plan is made, as when it is sent, and said: what it would change, in words and as data,
-//!   or the very refusal the command would get, with its code.
+//!   its plan is made, as when it is sent, and said: what it would change, in words
+//!   (`data.plan`) and as the real call's reply names it (`data.changed`), or the very refusal
+//!   the command would get, with its code.
 //! - `policy`, for every other row: what needs no change is looked at, the things it names, if
 //!   it depends on them as they were read (`if_rev`), and that the things it names are there.
 //!   Whether the change itself would go through isn't known until it is made.
@@ -82,8 +83,13 @@ impl crate::App {
         } else {
             tf("control.dry_run.plan", "{plan} Nothing was done: this was a dry run.", &[("plan", &words)])
         };
+        // What it would make, change or take out in `data.changed`, where the real call's reply
+        // names them; the plan's words and what it acts on in `data.plan`.
         let mut data = row_data(spec, &parsed.words, &checked, asks_first);
         let mut said = plan.data();
+        if let Some(changed) = said.as_object_mut().and_then(|fields| fields.remove("changed")) {
+            data["changed"] = changed;
+        }
         said["words"] = json!(words);
         data["plan"] = said;
         Reply::with(text, data)
