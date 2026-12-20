@@ -2074,9 +2074,23 @@ impl crate::App {
                         // (`outputs::Asked`).
                         self.remote_admin = caller.via == policy::Via::Password;
                         self.acting_device = Some(caller.device.clone());
-                        self.run_control(el, &args, Some(&from), crate::By::Page(caller.name), true, move |answer| {
-                            let _ = reply.send(reply_for_page(answer));
-                        });
+                        // A change's reply says the state's version with it in, published first
+                        // (`run_control`), so the page can wait for its change to show.
+                        let engine = self.show_state.clone();
+                        let reads = crate::control::only_reads(&args) || crate::live_values::is_reading(&args);
+                        self.run_control(
+                            el,
+                            &args,
+                            Some(&from),
+                            crate::By::Page(caller.name),
+                            true,
+                            move |mut answer| {
+                                if answer.ok && !reads {
+                                    answer.put("state", Self::page_state(&engine));
+                                }
+                                let _ = reply.send(reply_for_page(answer));
+                            },
+                        );
                         self.remote_call = false;
                         self.remote_admin = false;
                     }

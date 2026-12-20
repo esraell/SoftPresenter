@@ -7880,6 +7880,10 @@ impl App {
         // the deck aren't, which keeps their presses as quick as they were.
         // (Not for values set many times a second: `status` each time would cost more than the set.)
         let wants_state = matches!(by, By::CommandLine) && !live_values::is_reading(args);
+        // A remote page's reply is sent once its change is published, with the version that has
+        // it (`data.state`, stamped by `remote_event`), so the page can tell when it shows.
+        let page = self.remote_call;
+        let mut published = false;
         self.history.by = by;
         let mut reply = self.control(el, args);
         // What it deleted goes in the history now, before any later change.
@@ -7928,6 +7932,15 @@ impl App {
             }
         } else {
             log_command(args, from, reply.ok);
+            if page && changed && !live_values::is_reading(args) {
+                let kept = reply
+                    .data
+                    .get("changed")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|list| list.iter().any(serde_json::Value::is_object));
+                self.publish_remote_before_reply(kept);
+                published = true;
+            }
             send(reply);
         }
         // A box following a main desk that has gone gets its own show back at the first command
@@ -7947,7 +7960,7 @@ impl App {
         // And the remote pages hear of what it changed now, not once the window has been drawn
         // for it, which the loop does before it comes round to the state for pages (a second or
         // more on a computer that draws with its processor). A refusal changed nothing.
-        if changed {
+        if changed && !published {
             self.publish_remote_after_command();
         }
     }

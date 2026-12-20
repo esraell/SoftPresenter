@@ -9420,6 +9420,13 @@ fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     assert_eq!(reply["reply"]["ok"], true, "{reply}");
     assert!(change.is_some(), "a change carrying what is on screen came");
     copy.assert_live("Sample song", 2);
+    // The reply says the version of the state with its change in (published before it was sent):
+    // later than the snapshot's, and the change that carried it is at that version or before.
+    let version = reply["reply"]["data"]["state"]["version"].as_u64().unwrap_or_else(|| panic!("a version: {reply}"));
+    assert!(reply["reply"]["data"]["state"]["seq"].is_u64(), "{reply}");
+    assert!(version > snapshot["version"].as_u64().unwrap_or(u64::MAX), "{reply} after {}", snapshot["version"]);
+    let changed_at = change.as_ref().and_then(|change| change["version"].as_u64()).expect("the change's version");
+    assert!(changed_at <= version, "the change ({changed_at}) is in the version the reply gave ({version})");
     // What a page may not do is refused before it reaches the app.
     page.send(&mut socket, serde_json::json!({"type": "command", "id": 8, "args": ["remote", "off"]}));
     let refused = page.receive_type(&mut socket, "reply");
