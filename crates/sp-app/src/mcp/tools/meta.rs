@@ -17,19 +17,14 @@
 //!   `mixer mute|unmute`) is asked about as typed ([`plan_as_typed`]), with each word it names
 //!   quoted, and the yes tied to exactly those words.
 
-use std::collections::BTreeSet;
-
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::{Answer, App, Args, Plan, Tool, bad, find, note, optional_word, quoted_name, seen_of, word};
 use crate::commands::catalog::{Access, CATALOG, Param, Reach, Spec, Undo};
 use crate::commands::codes::Code;
+use crate::commands::structured::{self, Giver};
 use crate::control::McpCall;
 use crate::mcp::policy::{self, Kind, Switches};
-
-/// The most words a command given to `run_command` may have, and the most bytes in all of them.
-const MOST_WORDS: usize = 64;
-const MOST_BYTES: usize = 64 * 1024;
 
 /// A command typed as one line, split into its words as the catalog's examples are written: at
 /// spaces, with a name that has spaces kept whole in double or single quotes.
@@ -66,17 +61,28 @@ pub(crate) fn split_line(line: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// The command `run_command` was given, as its words: `words`, `command` (one line), or `id` with
-/// `params` (the structured form), exactly one of them.
+/// The keys `run_command` takes: the command as `words`, as one line (`command`), or in the
+/// structured form, `cmd` (or `id`) with `params`; and `dry_run`.
+const KEYS: [&str; 6] = ["words", "command", "cmd", "id", "params", "dry_run"];
+
+/// The command `run_command` was given, as its words: `words`, `command` (one line), or `cmd`
+/// (`id` the same) with `params`, the structured form, exactly one of them. The structured form
+/// is turned into words as everywhere else (`commands::structured`), as an assistant gives it: a
+/// file or a secret refused before it is put in any words.
 pub fn command_words(args: &Args) -> Result<Vec<String>, String> {
-    const KEYS: [&str; 4] = ["words", "command", "id", "params"];
     if let Some(key) = args.keys().find(|key| !KEYS.contains(&key.as_str())) {
-        return Err(bad(format!("run_command takes words, command, or id and params, not {}.", quoted_name(key, 40))));
+        return Err(bad(format!(
+            "run_command takes words, command, or cmd and params (and dry_run), not {}.",
+            quoted_name(key, 40)
+        )));
+    }
+    if args.get("dry_run").is_some_and(|value| !value.is_null() && !value.is_boolean()) {
+        return Err(bad("dry_run is true or false.".to_owned()));
     }
     let given: Vec<&str> =
-        KEYS[..3].iter().copied().filter(|key| args.get(*key).is_some_and(|value| !value.is_null())).collect();
-    if args.get("params").is_some_and(|value| !value.is_null()) && given != ["id"] {
-        return Err(bad("params go with id.".to_owned()));
+        KEYS[..4].iter().copied().filter(|key| args.get(*key).is_some_and(|value| !value.is_null())).collect();
+    if args.get("params").is_some_and(|value| !value.is_null()) && !matches!(given.as_slice(), ["cmd"] | ["id"]) {
+        return Err(bad("params go with cmd.".to_owned()));
     }
     let words = match given.as_slice() {
         ["words"] => match &args["words"] {
@@ -92,34 +98,35 @@ pub fn command_words(args: &Args) -> Result<Vec<String>, String> {
             let line = args["command"].as_str().ok_or_else(|| bad("command is one line of words.".to_owned()))?;
             split_line(line).map_err(bad)?
         }
-        ["id"] => {
-            let id = args["id"].as_str().ok_or_else(|| bad("id is a command's id, such as playlist.go.".to_owned()))?;
-            let params = match args.get("params") {
-                None | Some(Value::Null) => Map::new(),
-                Some(Value::Object(params)) => params.clone(),
-                Some(_) => return Err(bad("params is an object of the command's params by key.".to_owned())),
-            };
-            structured(row(id)?, &params)?
+        [key @ ("cmd" | "id")] => {
+            let id =
+                args[*key].as_str().ok_or_else(|| bad(format!("{key} is a command's id, such as playlist.go.")))?;
+            match structured::words_of(id, args.get("params"), Giver::Assistant) {
+                Ok((_, words)) => words,
+                Err(refused) => {
+                    note(&refused.text, refused.code, refused.data());
+                    return Err(refused.text);
+                }
+            }
         }
-        [] => return Err(bad("Give the command: words, command, or id with params.".to_owned())),
-        _ => return Err(bad("Give one of words, command, or id, not more.".to_owned())),
+        [] => return Err(bad("Give the command: words, command, or cmd with params.".to_owned())),
+        _ => return Err(bad("Give one of words, command, or cmd, not more.".to_owned())),
     };
     if words.first().is_none_or(|first| first.trim().is_empty()) {
         return Err(bad("Which command? Give its words.".to_owned()));
     }
-    if words.len() > MOST_WORDS {
-        return Err(bad(format!("A command has at most {MOST_WORDS} words.")));
-    }
-    if words.iter().map(String::len).sum::<usize>() > MOST_BYTES {
-        return Err(bad("That command is too long: at most 64 KB of words.".to_owned()));
-    }
-    if words.iter().any(|word| word.contains('\0')) {
-        return Err(bad("A command's words can't hold a NUL character.".to_owned()));
+    if let Err(refused) = structured::within_limits(&words) {
+        return Err(bad(refused.text));
     }
     Ok(words)
 }
 
-/// The row with that id.
+/// Whether `run_command` was asked only to say what the app would do (`dry_run: true`).
+pub fn dry_run_asked(args: &Args) -> bool {
+    args.get("dry_run").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The row with that id, for `describe_command`.
 fn row(id: &str) -> Result<&'static Spec, String> {
     let id = id.trim();
     CATALOG.iter().find(|spec| spec.id == id).ok_or_else(|| {
@@ -167,162 +174,6 @@ pub(crate) fn row_for(words: &[String]) -> Option<&'static Spec> {
         }
     }
     best.map(|(spec, _)| spec)
-}
-
-/// The structured form: a row's words with its params, given by key, as they are typed. The words
-/// then go on exactly as typed words do, through the same checks.
-fn structured(spec: &Spec, given: &Map<String, Value>) -> Result<Vec<String>, String> {
-    let mut words: Vec<String> = spec.words.iter().map(|word| (*word).to_owned()).collect();
-    let mut used = BTreeSet::new();
-    for param in spec.params {
-        let (param, optional) = match *param {
-            Param::Optional(inner) => (*inner, true),
-            other => (other, false),
-        };
-        typed(spec, param, optional, given, &mut words, &mut used)?;
-    }
-    if let Some(key) = given.keys().find(|key| !used.contains(key.as_str())) {
-        return Err(bad(format!(
-            "{} has no param {}; describe_command gives its params.",
-            spec.id,
-            quoted_name(key, 40)
-        )));
-    }
-    Ok(words)
-}
-
-/// A word given for a name or words: one line, never empty, never a flag.
-fn one_word(spec: &Spec, key: &str, value: &Value) -> Result<String, String> {
-    let text = match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        _ => return Err(bad(format!("{}'s {key} is words.", spec.id))),
-    };
-    if text.trim().is_empty() {
-        return Err(bad(format!("{}'s {key} is empty.", spec.id)));
-    }
-    if text.trim_start().starts_with("--") {
-        return Err(bad(format!("{}'s {key} can't start with \u{201c}--\u{201d}.", spec.id)));
-    }
-    Ok(text)
-}
-
-fn typed(
-    spec: &Spec,
-    param: Param,
-    optional: bool,
-    given: &Map<String, Value>,
-    words: &mut Vec<String>,
-    used: &mut BTreeSet<String>,
-) -> Result<(), String> {
-    // A flag is found by its word, with or without its dashes; settings under `settings`.
-    let keys: Vec<&str> = match param {
-        Param::Name { key, .. }
-        | Param::Number { key, .. }
-        | Param::Choice { key, .. }
-        | Param::File { key, .. }
-        | Param::Secret { key }
-        | Param::Words { key, .. } => vec![key],
-        Param::Flag { word } => vec![word, word.trim_start_matches('-')],
-        Param::Settings { .. } => vec!["settings"],
-        Param::Optional(_) => vec![],
-    };
-    let found = keys.iter().find_map(|key| given.get(*key).filter(|value| !value.is_null()).map(|value| (*key, value)));
-    let Some((key, value)) = found else {
-        return match (optional, param) {
-            (true, _) | (_, Param::Flag { .. }) => Ok(()),
-            _ => Err(bad(format!("Give {}'s {}.", spec.id, keys.first().copied().unwrap_or("params")))),
-        };
-    };
-    used.insert(key.to_owned());
-    // Joining words and options are typed before their value: `in PLAYLIST`, `--layer media`.
-    let before = |key: &str| {
-        key.starts_with("--") || matches!(key, "to" | "in" | "from" | "at" | "as" | "with" | "after" | "group")
-    };
-    match param {
-        Param::Name { key, .. } => {
-            let text = one_word(spec, key, value)?;
-            if before(key) {
-                words.push(key.to_owned());
-            }
-            words.push(text);
-        }
-        Param::Number { key, min, max, .. } => {
-            let number = match value {
-                Value::Number(number) => number.as_f64(),
-                Value::String(text) => text.trim().parse::<f64>().ok(),
-                _ => None,
-            }
-            .filter(|number| number.is_finite() && (min..=max).contains(number))
-            .ok_or_else(|| {
-                let to = if max == f64::MAX { String::new() } else { format!(" to {max}") };
-                bad(format!("{}'s {key} is a number from {min}{to}.", spec.id))
-            })?;
-            if before(key) {
-                words.push(key.to_owned());
-            }
-            words.push(if number.fract() == 0.0 && number.abs() < 1e15 {
-                format!("{}", number as i64)
-            } else {
-                number.to_string()
-            });
-        }
-        Param::Choice { key, values } => {
-            let text = one_word(spec, key, value)?;
-            let chosen = values
-                .iter()
-                .find(|choice| choice.eq_ignore_ascii_case(text.trim()))
-                .ok_or_else(|| bad(format!("{}'s {key} is one of {}.", spec.id, values.join(", "))))?;
-            if key.starts_with("--") {
-                words.push(key.to_owned());
-            }
-            words.push((*chosen).to_owned());
-        }
-        Param::Words { key, most } => {
-            let given: Vec<String> = match value {
-                Value::Array(items) => items.iter().map(|item| one_word(spec, key, item)).collect::<Result<_, _>>()?,
-                other => vec![one_word(spec, key, other)?],
-            };
-            if given.is_empty() || (most != usize::MAX && given.len() > most) {
-                return Err(bad(format!("Give {}'s {key} as one string, or a list of at most {most}.", spec.id)));
-            }
-            if before(key) {
-                words.push(key.to_owned());
-            }
-            words.extend(given);
-        }
-        Param::Flag { word } => match value {
-            Value::Bool(true) => words.push(word.to_owned()),
-            Value::Bool(false) => {}
-            _ => return Err(bad(format!("{}'s {word} is true or false.", spec.id))),
-        },
-        Param::Settings { keys } => {
-            let Value::Object(settings) = value else {
-                return Err(bad(format!("{}'s settings are an object, such as {{\"name\": \"Front\"}}.", spec.id)));
-            };
-            if let Some(unknown) = settings.keys().find(|key| !keys.iter().any(|known| known.key == key.as_str())) {
-                return Err(bad(format!("{} has no setting {}.", spec.id, quoted_name(unknown, 40))));
-            }
-            for known in keys.iter() {
-                if let Some(setting) = settings.get(known.key).filter(|value| !value.is_null()) {
-                    let text = match setting {
-                        Value::Bool(on) => (if *on { "on" } else { "off" }).to_owned(),
-                        other => one_word(spec, known.key, other)?,
-                    };
-                    words.push(format!("{}={text}", known.key));
-                }
-            }
-        }
-        // Files and secrets stay at the computer: never put in an assistant's words, nor sent.
-        Param::File { .. } | Param::Secret { .. } => {
-            let text =
-                format!("{} takes a file or a secret, which stay at the computer: never an AI assistant's.", spec.id);
-            note(&text, Code::RefusedAssistant, Value::Null);
-            return Err(text);
-        }
-        Param::Optional(_) => {}
-    }
-    Ok(())
 }
 
 /// How `run_command` carries out a command, by what the policy says it is.
@@ -530,10 +381,32 @@ pub fn run_now(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
     Answer::with(reply.text, facts)
 }
 
-/// The fixed words of the row a structured `run_command` names by `id`, for the log of a refusal
+/// `run_command`'s dry run: the command sent marked as a dry run, and as a check too, so an app
+/// that doesn't know dry runs only checks it and carries nothing out either. Never asked about,
+/// never carried out by the tool that asks about it; the app's answer, with the row it is, and
+/// which kind of dry run it was (`policy`, or `check` from an app that only checked).
+pub fn dry_run(tool: &Tool, words: &[String], app: &dyn App) -> Answer {
+    if let Err(problem) = as_the_tools_check(words) {
+        let answer = Answer::failed(problem);
+        super::keep_refused_answer(app, tool.name, words, &answer);
+        return answer;
+    }
+    let call = McpCall { tool: tool.name.to_owned(), check: true, dry_run: true, ..McpCall::default() };
+    let reply = match app.send(words, &call) {
+        Ok(reply) => reply,
+        Err(problem) => return Answer::failed(problem),
+    };
+    if !reply.ok {
+        return Answer::of_refusal(&reply);
+    }
+    let kind = reply.data.get("dry_run").cloned().unwrap_or_else(|| json!("check"));
+    Answer::with(reply.text, json!({"id": row_for(words).map(|spec| spec.id), "dry_run": kind, "data": reply.data}))
+}
+
+/// The fixed words of the row a structured `run_command` names by `cmd` (or `id`), for the log of a refusal
 /// made before its words were made (a parameter that is a file or a secret): never its values.
 pub fn named_row_words(args: &Args) -> Option<Vec<String>> {
-    let id = args.get("id").and_then(Value::as_str)?;
+    let id = args.get("cmd").or_else(|| args.get("id")).and_then(Value::as_str)?;
     let spec = CATALOG.iter().find(|spec| spec.id == id)?;
     Some(spec.words.iter().map(|word| (*word).to_owned()).collect())
 }
@@ -709,6 +582,7 @@ fn who_may_words(reach: Reach) -> &'static str {
 fn param_words(param: &Param) -> String {
     match *param {
         Param::Optional(inner) => format!("{} (may be left out)", param_words(inner)),
+        Param::AfterKey(inner) => param_words(inner),
         Param::Name { key, of } => {
             let of = format!("{of:?}").to_lowercase();
             format!("{key}: a {of} by its id, number or name")
@@ -845,7 +719,7 @@ mod tests {
         );
         assert_eq!(typed(json!({"id": "video.mute", "params": {"on": "off"}})).unwrap(), ["video", "mute", "off"]);
         assert_eq!(
-            typed(json!({"id": "bible", "params": {"reference": "John 3:16", "show": true}})).unwrap(),
+            typed(json!({"cmd": "bible", "params": {"reference": "John 3:16", "--show": true}})).unwrap(),
             ["bible", "John 3:16", "--show"]
         );
         assert_eq!(
@@ -880,7 +754,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        let mut params = Map::new();
+        let mut params = serde_json::Map::new();
         for param in secret.params {
             if let Param::Name { key, .. } | Param::Words { key, .. } = param {
                 params.insert((*key).to_owned(), json!("x"));

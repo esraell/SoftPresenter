@@ -17753,6 +17753,13 @@ impl App {
                     self.mcp_control(el, incoming);
                     return;
                 }
+                // A dry run says what would happen, and carries nothing out (`control::dry`): the
+                // computer's own user may send any command, so only what it names is looked at.
+                if incoming.request.dry_run {
+                    let control::Incoming { request, reply } = incoming;
+                    let _ = reply.send(self.dry_run(&request.args, request.if_rev.as_ref(), false));
+                    return;
+                }
                 // A wait for a change, with nothing changed yet, is held and answered later
                 // (`answer_waiting`, from `about_to_wait`).
                 let Some(incoming) = self.hold_wait(incoming) else { return };

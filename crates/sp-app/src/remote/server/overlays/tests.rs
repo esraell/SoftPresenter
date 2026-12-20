@@ -28,6 +28,7 @@ impl Backend for FakeBackend {
         _expect: Option<Expect>,
         _if_rev: Option<serde_json::Value>,
         _ask: Option<String>,
+        _dry_run: bool,
     ) -> oneshot::Receiver<Reply> {
         self.0.asked_more.store(true, Ordering::Release);
         oneshot::channel().1

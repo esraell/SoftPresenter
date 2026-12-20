@@ -816,7 +816,25 @@ Words are somebody's typing, as in the parts, and no event carries a file's path
 
 `args` are the words typed after `sp` ([cli.md](cli.md) lists every command, its words and its
 reply), at most 64 of them; `id` is a number or a word of at most 64 characters, echoed in the
-reply:
+reply. In place of `args` a command may come in the structured form, `cmd` (its id, as
+`sp help --json` gives it) with `params` (its params by key), which the server turns into the
+command's words before anything else reads it, so it is allowed, refused and carried out exactly
+as those words are:
+
+    {"type": "command", "id": 8, "cmd": "playlist.go", "params": {"item": 2, "in": "Sunday"}}
+
+A `cmd` that is no command is refused `unknown_command`; a param missing, one the command hasn't,
+a value of the wrong kind, or params that make another command's words, `usage`, naming the param
+in `data.param`; `args` and `cmd` together, `bad_request`. A param that is a file or a secret is
+never a page's: refused `refused_here` before it is put in any words. With `"dry_run": true` the
+command is only checked, and nothing is done: the role's policy as for any command, then its
+`if_rev`, and that the things it acts on are there. Its reply says which command it is, what it
+changes and whether undo takes it back, with `data.dry_run: "policy"`, or the refusal the command
+would get, marked the same way. A command the window asks about first says so
+(`data.asks_first`); a dry run never asks, and spends or makes no `ask` token. `expect` isn't
+looked at in a dry run.
+
+A reply:
 
     {"type": "reply", "id": 7, "reply": {"ok": true, "text": "On screen: River Song, slide 1 of 6 (Verse 1).", "data": …}}
 

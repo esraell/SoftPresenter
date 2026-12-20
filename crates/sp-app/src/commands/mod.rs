@@ -19,5 +19,6 @@ pub mod objects;
 pub mod policy;
 pub mod render;
 pub mod resolve;
+pub mod structured;
 #[cfg(test)]
 mod window_map;

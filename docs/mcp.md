@@ -224,7 +224,7 @@ screens now?") and goes ahead only on Yes.
 | `set_live_value`, `clear_live_value` | Sets an existing live value, or a part of it such as `fundraiser.raised`, to `value` (at most 500 characters and 10 lines, all of it shown in the question); or empties it | both switches; asks |
 | `list_commands` | Every `sp` command the switches let this assistant send now, from the command catalog (`sp help --json`): each with its usage, what it does, whether it asks first, and the example forms open now; `query` keeps those whose id, words or summary hold it | the first switch |
 | `describe_command` | One command of the catalog by its `id` (`playlist.add`): its words, parameters and their types, examples, what it changes, what `sp undo` does with it, who may send it, and whether this assistant may now and with a question or not | the first switch |
-| `run_command` | Any `sp` command, as `words` (`["go", "River Song", "2"]`), a `command` line (`go "River Song" 2`), or an `id` and `params` (`{"id": "go", "params": {"song": "River Song", "slide": 2}}`). It is held to the same rules as the tools above: see [Every command](#every-command-run_command) | the first switch; asks for what changes the screens or takes something out |
+| `run_command` | Any `sp` command, as `words` (`["go", "River Song", "2"]`), a `command` line (`go "River Song" 2`), or a `cmd` and `params` (`{"cmd": "go", "params": {"song": "River Song", "slide": 2}}`; `id` is taken the same). With `dry_run`, it is only checked. It is held to the same rules as the tools above: see [Every command](#every-command-run_command) | the first switch; asks for what changes the screens or takes something out |
 
 Each tool answers in words and, where it has them, with the same facts as JSON
 (`structuredContent`), which some assistants are shown in place of the words. The facts say what
@@ -276,6 +276,17 @@ the tools keep:
   back.
 - The app's log names the tool as `run_command`, or `run_command:show_song` when `run_command`
   carried a command out through that tool.
+- **The structured form** (`cmd` with `params`) is turned into the command's words by the app's
+  own catalog, with each param by the key `describe_command` gives it (a flag by its word, such
+  as `"--show": true`), and those words go on exactly as typed ones do. A param missing, one the
+  command hasn't, or a value of the wrong kind is refused (`usage`, naming it), and so is a file
+  or a secret (`refused_assistant`), before anything is sent.
+- **`dry_run: true`** sends the command only to be told what would happen: the app decides it at
+  the level the person chose, looks for what it names, and carries nothing out. Nothing is asked:
+  a command that needs the person's yes is said to ask first (`data.asks_first`). The answer says
+  which command it is, what it changes and whether undo takes it back, with `dry_run: "policy"`
+  (an app from before dry runs only checks it, and the answer says `"check"`). A refusal is the
+  one the command would get, and goes in the assistants' log as any refusal does.
 
 ## What is refused, and why
 

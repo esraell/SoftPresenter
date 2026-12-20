@@ -93,7 +93,9 @@ pub struct Words {
 /// What follows a command's words, typed.
 ///
 /// A `key` that is one of the joining words (`to`, `in`, `from`, `at`, `as`, `with`, `after`,
-/// `group`, `on`) or starts with `--` is typed before its value: `in PLAYLIST`, `--to FILE`.
+/// `group`) or starts with `--` is typed before its value: `in PLAYLIST`, `--to FILE`; so is any
+/// other in [`Param::AfterKey`]. The structured form takes each param by its key
+/// (`commands::structured`).
 #[derive(Clone, Copy, Debug)]
 pub enum Param {
     /// One thing, by its id, its number in the list or its name (in part).
@@ -134,6 +136,9 @@ pub enum Param {
         word: &'static str,
     },
     Optional(&'static Param),
+    /// A param typed after its key, as an option is, though its key is neither an option nor a
+    /// joining word: `me 2`, `fill 7 key 8`, `on window`.
+    AfterKey(&'static Param),
 }
 
 /// One `key=value` a [`Param::Settings`] takes.
@@ -541,7 +546,8 @@ const CAMERA: Param = Param::Number { key: "input", min: 1.0, max: f64::MAX, uni
 /// `record`, …), or `all`.
 const ATEM_SWITCHES: Param = Param::Words { key: "switches", most: usize::MAX };
 /// A mix effect other than the first, after the word `me`.
-const ATEM_ME: Param = Param::Optional(&Param::Number { key: "me", min: 1.0, max: f64::MAX, unit: Unit::Place });
+const ATEM_ME: Param =
+    Param::Optional(&Param::AfterKey(&Param::Number { key: "me", min: 1.0, max: f64::MAX, unit: Unit::Place }));
 /// A switcher's input, by its number or its name.
 const ATEM_INPUT: Param = Param::Words { key: "input", most: usize::MAX };
 /// One of a switcher's keyers, the first unless said.
@@ -677,6 +683,10 @@ const FRAME_KEYS: &[Key] = &[
     Key { key: "w", value: PIXELS },
     Key { key: "h", value: PIXELS },
 ];
+
+/// What a template is used for: `for=songs|bible|both|none`.
+const TEMPLATE_FOR_KEYS: &[Key] =
+    &[Key { key: "for", value: Param::Choice { key: "for", values: &["songs", "bible", "both", "none"] } }];
 
 /// A theme box takes both: its look and its place.
 const STYLE_AND_FRAME_KEYS: &[Key] = &[
@@ -955,7 +965,7 @@ pub const CATALOG: &[Spec] = &[
     row("group", Show, &["group"], Live, Everyone)
         .room()
         .params(&[
-            Param::Name { key: "group", of: Kind::Group },
+            Param::Name { key: "name", of: Kind::Group },
             Param::Optional(&Param::Name { key: "in", of: Kind::Song }),
         ])
         .says("A group's first slide on screen.")
@@ -1020,12 +1030,12 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["video end next", "video end loop --layer announcements"]),
     row("video.starts-at", Media, &["video", "starts-at"], Edit, NotButtons)
         .room()
-        .params(&[Param::Words { key: "at", most: 1 }, VIDEO_LAYER])
+        .params(&[Param::Words { key: "where", most: 1 }, VIDEO_LAYER])
         .says("Where the video starts: here, a time, or its own start.")
         .ex(&["video starts-at 5"]),
     row("video.ends-at", Media, &["video", "ends-at"], Edit, NotButtons)
         .room()
-        .params(&[Param::Words { key: "at", most: 1 }, VIDEO_LAYER])
+        .params(&[Param::Words { key: "where", most: 1 }, VIDEO_LAYER])
         .says("Where the video ends: here, a time, or its own end.")
         .ex(&["video ends-at here"]),
     // Every video's level, on either layer, as VOLUME under the preview and Settings › Sound set
@@ -1112,7 +1122,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Rename a stage layout.")
         .ex(&["stage layout rename Lyrics to Words"]),
     row("stage.layout-move", Stage, &["stage", "layout", "move"], Edit, NotButtons)
-        .params(&[LAYOUT, Param::Words { key: "to", most: 1 }])
+        .params(&[LAYOUT, Param::Words { key: "place", most: 1 }])
         .since(UNRELEASED)
         .says("Move a stage layout up or down the list, or to a place in it.")
         .ex(&["stage layout move Band up", "stage layout move Band 1"]),
@@ -1596,7 +1606,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A copy of a prop, after it.")
         .ex(&["prop duplicate Logo"]),
     row("prop.move", Props, &["prop", "move"], Edit, NotButtons)
-        .params(&[PROP, Param::Words { key: "to", most: 1 }])
+        .params(&[PROP, Param::Words { key: "place", most: 1 }])
         .since(UNRELEASED)
         .says("Move a prop up or down the list, or to a place in it.")
         .ex(&["prop move Logo up", "prop move Logo 1"]),
@@ -1647,7 +1657,11 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["macro delete Start"]),
     row("macro.step", Macros, &["macro", "step"], Edit, NotButtons)
         .room()
-        .params(&[MACRO, Param::Number { key: "step", min: 1.0, max: f64::MAX, unit: Unit::Place }, STEP])
+        .params(&[
+            MACRO,
+            Param::Number { key: "step", min: 1.0, max: f64::MAX, unit: Unit::Place },
+            Param::Words { key: "does", most: usize::MAX },
+        ])
         .says("A macro's step does something else, at the same point.")
         .ex(&["macro step Start 1 clear slide"]),
     row("macro.move", Macros, &["macro", "move"], Edit, NotButtons)
@@ -2174,8 +2188,8 @@ pub const CATALOG: &[Spec] = &[
     row("atem.keyer", Settings, &["atem", "keyer"], Configure, Admin)
         .params(&[
             Param::Optional(&Param::Number { key: "keyer", min: 1.0, max: f64::MAX, unit: Unit::Place }),
-            Param::Number { key: "fill", min: 1.0, max: f64::MAX, unit: Unit::Place },
-            Param::Number { key: "key", min: 1.0, max: f64::MAX, unit: Unit::Place },
+            Param::AfterKey(&Param::Number { key: "fill", min: 1.0, max: f64::MAX, unit: Unit::Place }),
+            Param::AfterKey(&Param::Number { key: "key", min: 1.0, max: f64::MAX, unit: Unit::Place }),
             Param::Optional(&Param::Flag { word: "straight" }),
         ])
         .touches(&[])
@@ -2473,6 +2487,8 @@ pub const CATALOG: &[Spec] = &[
     row("song.new-into", Songs, &["song", "new"], Prepare, NotButtons)
         .params(&[
             TITLE,
+            Param::Optional(&Param::Words { key: "--words", most: 1 }),
+            Param::Optional(&Param::Flag { word: "--blank" }),
             Param::Optional(&Param::Name { key: "--theme", of: Kind::Theme }),
             Param::Optional(&Param::Name { key: "--template", of: Kind::Template }),
             Param::Optional(&Param::Name { key: "--playlist", of: Kind::Playlist }),
@@ -2809,7 +2825,7 @@ pub const CATALOG: &[Spec] = &[
         .touches(REDRAW)
         .params(&[
             Param::Name { key: "language", of: Kind::Language },
-            Param::Optional(&Param::Words { key: "from", most: 2 }),
+            Param::Optional(&Param::Words { key: "range", most: 2 }),
         ])
         .says("A language's songs in title order.")
         .ex(&["catalog list en", "catalog list en 100 20"]),
@@ -2909,7 +2925,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["theme box Classic Lyrics 1 size=80 x=0"]),
     row("theme.template", Themes, &["theme", "template"], Edit, NotButtons)
         .room()
-        .params(&[THEME, TEMPLATE, Param::Choice { key: "for", values: &["songs", "bible", "both", "none"] }])
+        .params(&[THEME, TEMPLATE, Param::Settings { keys: TEMPLATE_FOR_KEYS }])
         .says("Whether a template is used for songs, for the Bible, both, or neither.")
         .ex(&["theme template Classic Lyrics for=songs"]),
     // The Theme Editor's keys over the templates shown: the usual ones, or with `in VERSION` a
@@ -2955,7 +2971,7 @@ pub const CATALOG: &[Spec] = &[
             THEME,
             TEMPLATE,
             Param::Optional(&Param::Name { key: "in", of: Kind::Version }),
-            Param::Words { key: "to", most: 1 },
+            Param::Words { key: "place", most: 1 },
         ])
         .since(UNRELEASED)
         .says("Move a template up or down the list, or to a place in it.")
@@ -3304,7 +3320,12 @@ pub const CATALOG: &[Spec] = &[
         .says("The settings object set and object add take.")
         .ex(&["object keys"]),
     row("object.add", Slides, &["object", "add"], Edit, NotButtons)
-        .params(&[TARGET, OBJECT_KIND, Param::Optional(&Param::Words { key: "what", most: usize::MAX }), ANY_SETTINGS])
+        .params(&[
+            TARGET,
+            OBJECT_KIND,
+            Param::Optional(&Param::Words { key: "what", most: usize::MAX }),
+            Param::Optional(&ANY_SETTINGS),
+        ])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("An object, as the editor's Add menu makes it: text, a shape, media, NDI, AirPlay or linked text.")
@@ -3317,7 +3338,12 @@ pub const CATALOG: &[Spec] = &[
         ]),
     // A web page runs its own scripts on the screens: put up at the computer only.
     row("object.add-web", Slides, &["object", "add"], Edit, Computer)
-        .params(&[TARGET, Param::Flag { word: "web" }, Param::Words { key: "url", most: 1 }, ANY_SETTINGS])
+        .params(&[
+            TARGET,
+            Param::Flag { word: "web" },
+            Param::Words { key: "url", most: 1 },
+            Param::Optional(&ANY_SETTINGS),
+        ])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("A live web page box.")
@@ -3351,7 +3377,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Make a copy of an object beside it.")
         .ex(&["object duplicate template Evening Lyrics Logo"]),
     row("object.order", Slides, &["object", "order"], Edit, NotButtons)
-        .params(&[TARGET, OBJECT, Param::Words { key: "to", most: 1 }])
+        .params(&[TARGET, OBJECT, Param::Words { key: "place", most: 1 }])
         .undo(Undoable)
         .since(UNRELEASED)
         .says("Move an object up or down the stack, or to a place in it.")
@@ -3389,7 +3415,7 @@ pub const CATALOG: &[Spec] = &[
             OBJECT,
             Param::Choice { key: "build", values: &["in", "out"] },
             Param::Optional(&Param::Choice { key: "effect", values: &["none", "dissolve", "fly", "zoom"] }),
-            Param::Settings { keys: BUILD_KEYS },
+            Param::Optional(&Param::Settings { keys: BUILD_KEYS }),
         ])
         .undo(Undoable)
         .since(UNRELEASED)
@@ -3408,7 +3434,7 @@ pub const CATALOG: &[Spec] = &[
         .params(&[
             Param::Choice { key: "kind", values: &["audience", "stage"] },
             TITLE,
-            Param::Optional(&Param::Words { key: "on", most: 2 }),
+            Param::Optional(&Param::AfterKey(&Param::Words { key: "on", most: 2 })),
         ])
         .finishes(Output)
         .says("A new screen, on a display, in a window, or on a DeckLink output.")
@@ -3418,7 +3444,7 @@ pub const CATALOG: &[Spec] = &[
         .params(&[
             Param::Choice { key: "kind", values: &["audience", "stage"] },
             TITLE,
-            Param::Words { key: "on", most: 2 },
+            Param::AfterKey(&Param::Words { key: "on", most: 2 }),
         ])
         .finishes(Output)
         .says("A new screen sent over NDI.")
