@@ -2437,7 +2437,7 @@ Presentations (songs among them), libraries and playlists
                                as an import does (lists every change; --apply makes them, keeping a
                                copy of each file; FOLDER: where they were imported from, to name
                                them after their files)
-  song rename SONG to TITLE | song duplicate SONG [as TITLE]
+  song rename SONG to TITLE | song duplicate SONG [as TITLE] [--playlist P [at N]]
   song theme SONG THEME|main | song transition SONG KIND [DIRECTION] [SECONDS] | none
   song info SONG [artist=… author=… publisher=… year=… ccli=…]
   song words SONG TEXT         Edit Words' Done: the song's words replaced by song text in one word

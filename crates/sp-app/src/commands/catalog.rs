@@ -2236,9 +2236,18 @@ pub const CATALOG: &[Spec] = &[
         .says("Rename a song.")
         .ex(&["song rename \"Morning Song\" to \"Evening Song\""]),
     row("song.duplicate", Songs, &["song", "duplicate"], Prepare, NotButtons)
-        .params(&[SONG, Param::Optional(&Param::Words { key: "as", most: 1 })])
-        .says("Make a copy of a song.")
-        .ex(&["song duplicate \"Amazing Grace\"", "song duplicate \"Amazing Grace\" as \"Grace (short)\""]),
+        .params(&[
+            SONG,
+            Param::Optional(&Param::Words { key: "as", most: 1 }),
+            Param::Optional(&Param::Name { key: "--playlist", of: Kind::Playlist }),
+            AT,
+        ])
+        .says("Make a copy of a song, and put it in a playlist too: just after the song there, or at a place.")
+        .ex(&[
+            "song duplicate \"Amazing Grace\"",
+            "song duplicate \"Amazing Grace\" as \"Grace (short)\"",
+            "song duplicate \"Amazing Grace\" --playlist Sunday",
+        ]),
     row("song.theme", Songs, &["song", "theme"], Edit, NotButtons)
         .params(&[SONG, THEME])
         .undo(Undoable)

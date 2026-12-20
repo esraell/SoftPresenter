@@ -419,7 +419,7 @@ routes! {
 routes! {
     /// A song's menu in the library.
     of_song, song_arm, SONG_ARMS: SongRequest {
-        // part: from a playlist, the copy never joins it (L11).
+        // From a playlist, the copy joins it as `--playlist P` puts it (L11).
         SongRequest::Duplicate { .. } => Songs, Command("song.duplicate");
         SongRequest::Delete => Songs, Command("song.delete");
     }

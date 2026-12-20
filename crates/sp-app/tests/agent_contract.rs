@@ -61,7 +61,6 @@ const SOCKET_PATH_MOST: usize = 100;
 
 const STALE_STYLE_KEYS: &str = "§1.21 the help is stale: `slide style keys`";
 const STALE_SETTINGS_HELP: &str = "§1.21 the help is stale: `settings set`";
-const DUPLICATED_FROM_PLAYLIST: &str = "§1.21 duplicating a song from a playlist";
 const AUDIO_PREVIOUS: &str = "§1.21 `audio previous`";
 const MADE_THINGS: &str = "§4.1 `data.changed`: what a command made, with its id";
 
@@ -733,22 +732,27 @@ fn a_passage_looked_up_leaves_the_operators_edit_view_open() {
     copy.quit();
 }
 
-/// Duplicating a song picked in a playlist puts the copy in the playlist too, in the window; the
-/// command's copy never joins the playlist, even with it open.
+/// §1.21: duplicating a song into a playlist puts the copy just after the song's item there, as
+/// Duplicate on that item does in the window, or at the place given; without `--playlist` the
+/// copy stays out of the playlists.
 #[test]
-fn today_a_song_duplicated_by_the_command_stays_out_of_the_open_playlist() {
-    let Some(run) = Run::new("today_a_song_duplicated_by_the_command_stays_out_of_the_open_playlist") else {
-        return;
-    };
-    let why = pinned(DUPLICATED_FROM_PLAYLIST);
+fn a_song_duplicated_into_a_playlist_goes_just_after_it_as_the_window_puts_it() {
+    let Some(run) = Run::new("a_song_duplicated_into_a_playlist_goes_just_after_it") else { return };
     let copy = run.start();
     copy.ok(&["song", "new", "River", "--words", "The river flows"]);
+    copy.ok(&["song", "new", "Hill", "--words", "On the hill"]);
     copy.ok(&["playlist", "new", "Sunday"]);
     copy.ok(&["playlist", "add", "River", "to", "Sunday"]);
-    copy.ok(&["playlist", "open", "Sunday"]);
-    copy.ok(&["song", "duplicate", "River", "as", "River Again"]);
-    assert_eq!(titles_in(&copy, "Sunday"), ["River"], "{why}");
-    assert!(song_titles(&copy).iter().any(|title| title == "River Again"), "the copy is made");
+    copy.ok(&["playlist", "add", "Hill", "to", "Sunday"]);
+    copy.ok(&["song", "duplicate", "River", "as", "River Alone"]);
+    assert_eq!(titles_in(&copy, "Sunday"), ["River", "Hill"], "without --playlist it stays out");
+    let put = copy.ok(&["song", "duplicate", "River", "as", "River Again", "--playlist", "Sunday"]);
+    assert!(put.text().contains("place 2 in Sunday"), "{put:?}");
+    assert_eq!(titles_in(&copy, "Sunday"), ["River", "River Again", "Hill"]);
+    copy.ok(&["song", "duplicate", "Hill", "--playlist", "Sunday", "at", "1"]);
+    assert_eq!(titles_in(&copy, "Sunday").first().map(String::as_str), Some("Hill copy"));
+    let refused = copy.sp(&["song", "duplicate", "Hill", "--playlist", "Sunday", "at", "9"]);
+    assert!(!refused.ok(), "no place 9: {refused:?}");
     copy.quit();
 }
 

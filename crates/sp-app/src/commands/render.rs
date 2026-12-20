@@ -977,7 +977,11 @@ pub const SECTIONS: &[Section] = &[
                 ],
             )
             .at(67),
-            line("song rename SONG to TITLE | song duplicate SONG [as TITLE]", &["song.rename", "song.duplicate"], &[]),
+            line(
+                "song rename SONG to TITLE | song duplicate SONG [as TITLE] [--playlist P [at N]]",
+                &["song.rename", "song.duplicate"],
+                &[],
+            ),
             line(
                 "song theme SONG THEME|main | song transition SONG KIND [DIRECTION] [SECONDS] | none",
                 &["song.theme", "song.transition"],
