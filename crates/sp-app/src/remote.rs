@@ -16,7 +16,7 @@
 
 pub mod announce;
 #[path = "asks.rs"]
-pub(crate) mod asks;
+mod asks;
 pub mod auth;
 pub mod cert;
 pub use crate::showstate::hub;

@@ -845,6 +845,21 @@ mod tests {
         kept
     }
 
+    /// A playlist's place comes just after the playlist, where the handler reads it
+    /// (`--playlist Sunday at 2`).
+    #[test]
+    fn a_place_in_a_playlist_comes_after_the_playlist() {
+        for (id, form) in [
+            ("song.import-into", json!({"files": "hymns.txt", "--playlist": "Sunday", "at": 2, "--name": "Hymns"})),
+            ("song.new-into", json!({"title": "Morning", "--words": "Wake up", "--playlist": "Sunday", "at": 2})),
+            ("song.duplicate", json!({"song": "Amazing Grace", "as": "Copy", "--playlist": "Sunday", "at": 2})),
+        ] {
+            let (_, words) = words_of(id, Some(&form), Giver::Computer).expect(id);
+            let at = words.iter().position(|word| word == "--playlist").expect(id);
+            assert_eq!(words[at..at + 4], ["--playlist", "Sunday", "at", "2"], "{id}: {words:?}");
+        }
+    }
+
     /// Settings come in an order their handler reads: a text box's Shows row before its link's
     /// own rows, and a build's effect before its seconds.
     #[test]

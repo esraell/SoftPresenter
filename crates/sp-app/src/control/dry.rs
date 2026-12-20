@@ -137,6 +137,14 @@ pub(crate) fn refused(code: Code, text: impl Into<String>) -> Reply {
 }
 
 /// A param without its `Optional` and `AfterKey`.
+/// Whether a command the computer's own user sends would be refused for want of its yes: a row
+/// that takes `--yes` (what can't be undone: a delete, a disconnect, a mixer scene), sent without
+/// it. Its dry run says it is allowed with a yes.
+pub(crate) fn wants_yes(args: &[String]) -> bool {
+    let takes_yes = |spec: &Spec| spec.params.iter().any(|param| matches!(bare(param), Param::Flag { word: "--yes" }));
+    resolve(args).is_some_and(|parsed| takes_yes(parsed.spec)) && !args.iter().any(|word| word == "--yes")
+}
+
 fn bare(param: &Param) -> &Param {
     match param {
         Param::Optional(inner) | Param::AfterKey(inner) => bare(inner),
@@ -189,6 +197,30 @@ fn no_row(args: &[String]) -> Reply {
 mod tests {
     use super::*;
     use crate::commands::resolve::by_id;
+
+    /// Every row that takes `--yes`, checked without it, wants its yes; with it, or a row that
+    /// takes none, doesn't.
+    #[test]
+    fn a_command_that_takes_yes_wants_it() {
+        let mut rows = 0;
+        for spec in CATALOG {
+            let takes_yes = spec.params.iter().any(|param| matches!(bare(param), Param::Flag { word: "--yes" }));
+            for example in spec.examples {
+                let typed = crate::commands::resolve::tests::received(spec, example);
+                let without: Vec<String> = typed.iter().filter(|word| *word != "--yes").cloned().collect();
+                if takes_yes {
+                    assert!(wants_yes(&without), "{example}");
+                    let mut with = without.clone();
+                    with.push("--yes".to_owned());
+                    assert!(!wants_yes(&with), "{example}");
+                } else if resolve(&typed).is_some_and(|parsed| parsed.spec.id == spec.id) {
+                    assert!(!wants_yes(&typed), "{example}");
+                }
+            }
+            rows += usize::from(takes_yes);
+        }
+        assert!(rows >= 10, "{rows} rows take --yes");
+    }
 
     /// A dry run looks for what a command acts on, never what it makes or where it puts it.
     #[test]

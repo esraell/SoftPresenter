@@ -17757,11 +17757,10 @@ impl App {
                 }
                 // A dry run says what would happen, and carries nothing out (`control::dry`): the
                 // computer's own user may send any command, so only what it names is looked at,
-                // and whether the window asks first (`--yes` gives the yes).
+                // and whether it wants its yes (`--yes`) and was checked without it.
                 if incoming.request.dry_run {
                     let control::Incoming { request, reply } = incoming;
-                    let asks_first = remote::asks::window_asks(self, &request.args).is_some()
-                        && !request.args.iter().any(|word| word == "--yes");
+                    let asks_first = control::dry::wants_yes(&request.args);
                     let _ = reply.send(self.dry_run(&request.args, request.if_rev.as_ref(), asks_first));
                     return;
                 }
