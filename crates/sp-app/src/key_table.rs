@@ -415,6 +415,48 @@ impl ShowKey {
             .or_else(|| PLACES.iter().find(|(_, have)| *have == name).map(|(place, _)| ShowKey::Other(*place)))
     }
 
+    /// The key a command names (`sp keys set esc clear_slide`): by its name in the preferences
+    /// file, by its cap as this computer's keyboards print it (`mac`), or by a few other ways of
+    /// writing those ("escape", "page down", "full stop"), whatever their case and spaces. Only a
+    /// key the table can have; or, for a key the app keeps (Enter, Tab, ↑, ↓, Delete, Backspace,
+    /// / and ?), why it can't, as Add a Key says it.
+    pub fn typed(typed: &str, mac: bool) -> Result<Option<ShowKey>, Refusal> {
+        let plain = typed.trim().to_lowercase();
+        let squeezed: String = plain.chars().filter(|c| !c.is_whitespace() && *c != '_' && *c != '-').collect();
+        let kept = match squeezed.as_str() {
+            "enter" | "return" | "numpadenter" => Some(Kept::Enter),
+            "tab" => Some(Kept::Tab),
+            "up" | "arrowup" | "\u{2191}" => Some(Kept::Up),
+            "down" | "arrowdown" | "\u{2193}" => Some(Kept::Down),
+            "/" => Some(Kept::Slash),
+            "?" | "questionmark" => Some(Kept::QuestionMark),
+            "delete" | "del" => Some(Kept::Delete),
+            "backspace" | "numpadbackspace" => Some(Kept::Backspace),
+            _ => None,
+        };
+        if let Some(kept) = kept {
+            return Err(Refusal::Kept(kept));
+        }
+        let alias = match squeezed.as_str() {
+            "escape" => Some(ShowKey::Escape),
+            "arrowright" | "\u{2192}" => Some(ShowKey::Right),
+            "arrowleft" | "\u{2190}" => Some(ShowKey::Left),
+            "pgdn" => Some(ShowKey::PageDown),
+            "pgup" => Some(ShowKey::PageUp),
+            "." | "fullstop" | "dot" => Some(ShowKey::Period),
+            _ => None,
+        };
+        let every = ShowKey::ALL.into_iter().chain(PLACES.iter().map(|(place, _)| ShowKey::Other(*place)));
+        Ok(alias.or_else(|| ShowKey::from_name(&squeezed)).or_else(|| {
+            let every: Vec<ShowKey> = every.collect();
+            let caps = |key: &ShowKey| {
+                let cap: String = key.cap_for(mac).to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+                cap == squeezed || key.cap_for(mac).to_lowercase() == plain
+            };
+            every.into_iter().find(caps)
+        }))
+    }
+
     /// The key Add a Key adds for the key pressed, or why it adds none (but for its being in the
     /// list already, which is the table's to say).
     fn to_add(pressed: &Pressed) -> Result<ShowKey, Refusal> {
@@ -1081,6 +1123,12 @@ impl KeyTable {
     /// The key added is returned.
     pub fn add(&mut self, pressed: &Pressed, f_keys: bool) -> Result<ShowKey, Refusal> {
         let key = ShowKey::to_add(pressed)?;
+        self.add_key(key, f_keys)
+    }
+
+    /// Adds `key` as `add` does once it knows which key was pressed: for a key named by a command
+    /// (`ShowKey::typed`, which knows only keys the table can have) rather than pressed.
+    pub fn add_key(&mut self, key: ShowKey, f_keys: bool) -> Result<ShowKey, Refusal> {
         if self.is_listed(key, f_keys) {
             return Err(Refusal::Listed(key));
         }
@@ -1841,5 +1889,68 @@ mod tests {
             assert_eq!(named(key), None, "{key:?} is no row");
         }
         assert_eq!(ShowKey::named(&Key::Character(".".into())), None, "a character goes by its place only");
+    }
+
+    /// A key a command names: by its name in the preferences file or its cap, any case and
+    /// spacing; a key the app keeps says why, as Add a Key does; a key the table can't have is
+    /// none.
+    #[test]
+    fn a_key_is_named_by_its_name_or_its_cap_and_a_kept_one_says_why() {
+        let named = [
+            ("esc", ShowKey::Escape),
+            ("Escape", ShowKey::Escape),
+            ("F5", ShowKey::F5),
+            ("space", ShowKey::Space),
+            ("\u{2192}", ShowKey::Right),
+            ("right", ShowKey::Right),
+            ("Page Down", ShowKey::PageDown),
+            ("pageup", ShowKey::PageUp),
+            (".", ShowKey::Period),
+            ("period", ShowKey::Period),
+            ("b", ShowKey::Other(KeyCode::KeyB)),
+            ("B", ShowKey::Other(KeyCode::KeyB)),
+            ("7", ShowKey::Other(KeyCode::Digit7)),
+            ("numpad1", ShowKey::Other(KeyCode::Numpad1)),
+            ("Num 1", ShowKey::Other(KeyCode::Numpad1)),
+            (",", ShowKey::Other(KeyCode::Comma)),
+            ("f13", ShowKey::Other(KeyCode::F13)),
+            ("media-play-pause", ShowKey::Other(KeyCode::MediaPlayPause)),
+        ];
+        for (typed, key) in named {
+            assert_eq!(ShowKey::typed(typed, false), Ok(Some(key)), "{typed}");
+        }
+        let kept = [
+            ("enter", Kept::Enter),
+            ("Tab", Kept::Tab),
+            ("up", Kept::Up),
+            ("\u{2193}", Kept::Down),
+            ("/", Kept::Slash),
+            ("?", Kept::QuestionMark),
+            ("delete", Kept::Delete),
+            ("backspace", Kept::Backspace),
+        ];
+        for (typed, kept) in kept {
+            assert_eq!(ShowKey::typed(typed, false), Err(Refusal::Kept(kept)), "{typed}");
+        }
+        for typed in ["shift", "capslock", "", "frobnicate", "f25"] {
+            assert_eq!(ShowKey::typed(typed, false), Ok(None), "{typed}");
+        }
+    }
+
+    /// A key named by a command joins the list as one pressed does: at the top, set to Nothing,
+    /// an F key on a Mac to its row's action off one; one listed already is refused.
+    #[test]
+    fn a_key_named_is_added_as_one_pressed_is() {
+        let mut table = KeyTable::default();
+        let b = ShowKey::Other(KeyCode::KeyB);
+        assert_eq!(table.add_key(b, true), Ok(b));
+        assert_eq!(table.action(b), KeyAction::Nothing);
+        assert_eq!(table.listed(true).first(), Some(&b));
+        assert_eq!(table.add_key(b, true), Err(Refusal::Listed(b)));
+        assert_eq!(table.add_key(ShowKey::Escape, true), Err(Refusal::Listed(ShowKey::Escape)));
+        // On a Mac the F rows aren't listed: F2 comes in at what the layout gives it off one.
+        assert_eq!(table.add_key(ShowKey::F2, false), Ok(ShowKey::F2));
+        assert_eq!(table.action(ShowKey::F2), KeyAction::ClearSlide);
+        assert!(table.is_added(ShowKey::F2));
     }
 }

@@ -29,6 +29,11 @@ use crate::commands::codes::{Code, Warning};
 use crate::host::Host;
 use crate::private_folder;
 
+// The video inputs (`inputs`) and the media bin's input tiles (`media input …`).
+mod inputs;
+// The keys that run the show (Settings › Keys), from the command line.
+mod show_keys;
+
 /// Changes when requests or replies change shape, so an older command line is told so. 2: a
 /// request may carry `mcp` (it comes from an AI assistant); an app from before refuses it, rather
 /// than carrying it out unchecked, as it would if it only ignored the field. 3: a request may
@@ -1563,8 +1568,11 @@ pub fn only_reads(args: &[String]) -> bool {
             (args.len(), word(1).as_str(), word(2).as_str()),
             (2, "status" | "level", _) | (4, "status", "--layer")
         ),
-        // The slide picked, alone.
-        "pick" => alone,
+        // The slide picked, alone; the show keys, alone; the video inputs (which looks for them,
+        // and changes nothing kept).
+        "pick" | "keys" | "inputs" => alone,
+        // NDI here, as Settings › Integrations' card says it.
+        "ndi" => args.len() == 2 && word(1) == "status",
         "voxlive" => alone || (args.len() == 2 && word(1) == "screens"),
         "canva" => alone || (args.len() == 2 && word(1) == "status"),
         "timelychurch" => alone || (args.len() == 2 && matches!(word(1).as_str(), "services" | "newer")),
@@ -1625,6 +1633,9 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         // What the video is doing and every video's level, and the slide picked, read; the
         // window shows them as they are.
         "video" | "pick" => !only_reads(args),
+        // The show keys, read; a change to them shows in Settings › Keys. The video inputs, read:
+        // what the finder comes to find draws the window by itself, where it shows it.
+        "keys" | "inputs" | "ndi" => !only_reads(args),
         _ => true,
     }
 }
@@ -1967,6 +1978,9 @@ const COMMANDS: &[&str] = &[
     "bibles",
     "screen",
     "settings",
+    "keys",
+    "inputs",
+    "ndi",
     "groups",
     "displays",
     "decklink",
@@ -2087,6 +2101,11 @@ Running the show
 Layers and controls
   media show ITEM | media add FILE… | media samples | media delete ITEM --yes
   media move ITEM earlier|later | media move ITEM to N
+  inputs                       the video inputs to add: NDI sources, cameras, capture cards
+  media input add INPUT        a tile for one, in the media bin (INPUT as inputs lists it)
+  media input set ITEM to INPUT    another input for an input tile
+  media input rename ITEM [to NAME]    its name (left out: its input's own)
+  media input mute ITEM on|off whether its sound is heard when it is up
   backdrop                     the picture the screens show where they would be black
   backdrop set PICTURE-OR-MEDIA-NAME [--fit|--fill] [--keep|--no-keep] | backdrop clear
   media-playlist play NAME | media-playlist stop
@@ -2133,7 +2152,7 @@ Layers and controls
   macro startup NAME on|off    run it when SoftPresenter opens, or not
   macro run NAME
   announce SONG | announce media ITEM | announce media-playlist NAME | announce stop
-  audio play TRACK | audio pause | audio stop | audio volume 0-100 | audio mute on|off
+  audio play TRACK | audio pause [on|off] | audio stop | audio volume 0-100 | audio mute on|off
   audio next|previous | audio shuffle on|off | audio through on|off | audio crossfade SECONDS
   audio loop on|off            after the last track, the first again (Play through off: the same one)
   audio seek TIME              go to 1:23, 83 (seconds), +15 or -15 in the track playing or paused
@@ -2403,6 +2422,7 @@ Screens and settings
                                key=SCREEN|none (shows that screen's key: white where solid)
                                sound=on|off (an NDI screen sends what the app plays; on)
                                voxlive=on|off (off: nothing in place of VoxLive's captions)
+                               on=on|off (its switch: off, it keeps where it goes)
   screen SCREEN voxlive on|off the same, the short way
   screen delete SCREEN --yes
   settings                     the choices kept between runs
@@ -2414,6 +2434,16 @@ Screens and settings
                                view=grid|words|table columns=1-12
                                language=auto|en|es|ru|uk|de (the app's own words)
                                room_name=NAME (on a screens-only copy's waiting screen)
+                               keys_on_buttons=on|off (a tag beside each button with its key)
+  keys                         every show key and what it does, the key layout and the click
+  keys set KEY ACTION          what a key does: keys set esc clear_slide (keys lists the keys
+                               and the actions)
+  keys add KEY | keys remove KEY    a key into the list, doing nothing until set | a key added,
+                               out of it
+  keys reset                   every key back to the layout's, and the keys added out
+  keys layout standard|alternative    the key layout: every row does what it says
+  keys click one|double        what puts a slide on screen with the pointer
+  ndi status                   NDI on this computer, as Settings › Integrations says it
   view words [SONG]            Edit Words: a song's words as text to change (view reflow too)
   help COMMAND                 the help for one command
 
@@ -2936,6 +2966,11 @@ impl crate::App {
             "words" => self.ctl_words(args),
             "pick" => self.ctl_pick(args),
             "show-picked" => self.ctl_show_picked(args),
+            // Settings › Keys: what each key that runs the show does.
+            "keys" => self.ctl_keys(args),
+            // The video inputs the window's Add a video input offers, and NDI here.
+            "inputs" => self.ctl_inputs(args),
+            "ndi" => self.ctl_ndi(args),
             "test" => self.ctl_test(args),
             "bibles" => self.ctl_bibles(),
             "screen" => self.ctl_screen(args),
@@ -4742,6 +4777,8 @@ impl crate::App {
 
     fn ctl_media(&mut self, args: &[String]) -> Result<Reply, String> {
         match args.get(1).map(|w| w.to_lowercase()).as_deref() {
+            // The bin's video input tiles: made, given another input, renamed, muted.
+            Some("input") => return self.ctl_media_input(args),
             Some("next") => return self.media_step(true),
             Some("previous" | "prev" | "back") => return self.media_step(false),
             Some("set") => return self.media_set(args.get(2..).unwrap_or_default()),
@@ -5235,8 +5272,29 @@ impl crate::App {
                 let at = find("track", &names, &rest(args, 2))?;
                 (AudioRequest::Play(tracks[at].0), format!("Playing {}.", names[at]))
             }
-            Some("pause") => {
+            // Bare, the window's play/pause button; `on` and `off` say which, as a switch
+            // flipped to what it already is changes nothing.
+            Some("pause") if args.len() == 2 => {
                 (AudioRequest::TogglePause, "Paused the audio, or played it on if it was paused.".to_owned())
+            }
+            Some("pause") => {
+                let pause = match args.get(2).map(|word| word.to_lowercase()).as_deref() {
+                    Some("on") if args.len() == 3 => true,
+                    Some("off") if args.len() == 3 => false,
+                    _ => return Err("audio pause [on|off]".to_owned()),
+                };
+                // The player's own state, not the tab's copy of it, which is brought up to date
+                // only each tick: a second `pause on` sent at once is told "already".
+                let playing = self.player.playing();
+                let id = playing.track.ok_or("No track is playing or paused.")?;
+                let name = state.audio.track(id).map_or_else(|| "The audio".to_owned(), |track| track.name.clone());
+                let data = serde_json::json!({"track": name, "paused": playing.paused});
+                match (pause, playing.paused) {
+                    (true, true) => return Ok(Reply::with(format!("{name} is paused already."), data)),
+                    (false, false) => return Ok(Reply::with(format!("{name} is playing already."), data)),
+                    (true, false) => (AudioRequest::TogglePause, format!("Paused {name}.")),
+                    (false, true) => (AudioRequest::TogglePause, format!("Playing {name} on.")),
+                }
             }
             Some("stop") => (AudioRequest::Stop, "Stopped the audio.".to_owned()),
             Some("seek") => {
@@ -6502,6 +6560,9 @@ mod tests {
             ("words", true),
             ("pick", false),
             ("show-picked", true),
+            ("keys", false),
+            ("inputs", false),
+            ("ndi", true),
             ("outputs", false),
             ("output", false),
         ];
@@ -6533,6 +6594,13 @@ mod tests {
             ("video level", false),
             ("video level 80", true),
             ("video play --layer announcements", true),
+            ("KEYS", false),
+            ("keys set esc clear_slide", true),
+            ("keys reset", true),
+            ("Inputs", false),
+            ("media input add Camera", true),
+            ("ndi status", false),
+            ("NDI Status", false),
             ("a-command-not-made-yet", true),
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");

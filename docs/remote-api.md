@@ -381,6 +381,13 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   emptying one and the brightness (`deck set`, `deck clear`, `deck brightness`) are kept, so
   they need Control; a key's picture (`--picture`, a file on the computer) and which decks are
   used or left alone (`deck on`, `deck off`) are done at the computer, for every role.
+- **The video inputs, read:** `inputs` lists the NDI sources, cameras and capture cards there
+  are, and looks for them a while, as the window that adds one does. A tile made for one, given
+  another input, renamed or muted (`media input …`) is kept in the media bin, so it needs
+  Control. `media show` shows an input tile as any other item.
+- **The show keys, read:** `keys` lists what each key that runs the show does, the key layout
+  and the click. Setting them (`keys set`, `add`, `remove`, `reset`, `layout`, `click`) is kept
+  with the settings, so it needs Control.
 - **Outputs:** `outputs` and `output list` read them (each output's id, kind and state, never
   where it sends). Adding, changing, testing, pausing and removing one (OSC and webhooks) needs a
   page signed in with the password: Control alone isn't enough, so a program paired with editing
@@ -410,7 +417,7 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   "--json"]`. Buttons refuses a word it doesn't list after a command, `--json` too, and the
   reply's `data` is there either way. The lists that take nothing after them for Buttons are
   `songs`, `playlists`, `libraries`, `songbooks`, `songbook`, `themes`, `screens`, `timers`,
-  `messages`, `props`, `macros`, `values`, `bibles`, `settings`, `groups`, `displays`, `decklink`, `menu`
+  `messages`, `props`, `macros`, `values`, `bibles`, `settings`, `keys`, `inputs`, `groups`, `displays`, `decklink`, `menu`
   (alone, it lists the menu bar) and `notices`; the rest list theirs in `BUTTONS_OPEN`.
 
 ## Rooms: the QR join and the Room role
@@ -534,6 +541,10 @@ Room may. Room is wider than Buttons (it edits), and isn't built on it.
     `video level` and any `video … --layer`. They became commands after room phones were given
     what they have, and room phones are kept narrow; `video play`, `pause`, `restart`, `seek` and
     `mute` on the media layer stay open;
+  - **the show keys:** every `keys` command, reading them too: the keys are the operator's, kept
+    with the settings, and became commands after room phones were given what they have;
+  - **the video inputs:** `inputs` and every `media input` command, made commands after room
+    phones were given what they have (`media show` of an input tile stays open);
   - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song
     words and notices off the box. `outputs` and `output list` stay open;
   - **quitting, restarting or updating the app:** the menu bar's items and `update`, refused to
@@ -831,8 +842,9 @@ Refused before they reach the app, with words saying so (read as the app would r
   --json` lists it with `"kind": "ndi"`, `source`, `scaling`, `quality` and `sound`);
 - **a web page on a slide** (`slide web … URL`): a page runs its own scripts in the computer's
   web view, on the screens, so it is put up at the computer; `slide web SONG N off` is open;
-- **NDI**: `screen add … on ndi NAME`, `screen set … output=ndi:…` (NDI sends to anyone on the
-  network who asks, with no password);
+- **NDI**: `screen add … on ndi NAME`, `screen set … output=ndi:…`, and `screen set … on=on` for
+  an NDI screen switched off (NDI sends to anyone on the network who asks, with no password);
+  switching one off, or one already on, is open; `ndi` (`ndi status`) is the computer's only;
 - `song reload` without a song (reads every song again), and `status --wait`;
 - **Remote Control itself**: `remote …`; **TimelyChurch**: `timelychurch …`; **Check for
   Updates**: `update …` (it asks the internet from the computer);

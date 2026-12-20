@@ -410,11 +410,15 @@ impl crate::App {
     fn screen_set(&mut self, words: &[String]) -> Result<Reply, String> {
         let usage = "screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage \
                      layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT \
-                     background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50";
+                     background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 \
+                     on=on|off";
         let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
         let theme_names: Vec<(sp_model::Uuid, String)> = self.themes.iter().map(|t| (t.id, t.name.clone())).collect();
         let connected = self.connected_displays();
         let found = self.decklink_found();
+        // Sending over NDI is turned on at the computer (`AtComputer::Ndi`); `on=on` brings back
+        // an NDI screen as `output=ndi:` would, so it is refused where that is.
+        let ndi_elsewhere = self.only_at_the_computer(crate::remote::policy::AtComputer::Ndi).err();
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
         let index = find("screen", &names, &words[..at].join(" "))?;
@@ -426,6 +430,7 @@ impl crate::App {
         let (mut background, mut alpha): (Option<bool>, Option<crate::screens::Alpha>) = (None, None);
         let mut keyer_given = None;
         let mut voxlive_given = false;
+        let mut switched = None;
         for setting in &words[at..] {
             let (key, value) = setting.split_once('=').ok_or(usage)?;
             match key.to_lowercase().as_str() {
@@ -468,6 +473,39 @@ impl crate::App {
                 "name" => {
                     screen.name = value.trim().to_owned();
                     said.push(format!("called {}", screen.name));
+                }
+                // The screen's own switch, as on its card in Settings › Screens: off, it keeps
+                // where it goes (a display or window screen shows nothing, an NDI or DeckLink one
+                // sends black); on, it is back as it was. One with nowhere to go yet (a new one)
+                // is told where first, as the switch is greyed for it.
+                "on" => {
+                    let on = on_off(key, value)?;
+                    if on && screen.output == Output::Off {
+                        return Err(format!(
+                            "{} goes nowhere yet: say where first (output=display:NAME|window|ndi:NAME|decklink:NAME|automatic).",
+                            screen.name
+                        ));
+                    }
+                    if on
+                        && !screen.on
+                        && matches!(screen.output, Output::Ndi(_))
+                        && let Some(why) = &ndi_elsewhere
+                    {
+                        crate::control::note_refusal(
+                            why,
+                            crate::commands::codes::Code::RefusedHere,
+                            serde_json::json!({}),
+                        );
+                        return Err(why.clone());
+                    }
+                    said.push(match (on, screen.on == on) {
+                        (true, true) => "on already".to_owned(),
+                        (false, true) => "off already".to_owned(),
+                        (true, false) => format!("switched on, {}", output_words(&screen.output, &found)),
+                        (false, false) => "switched off, keeping where it goes".to_owned(),
+                    });
+                    screen.on = on;
+                    switched = Some(on);
                 }
                 "sound" => {
                     screen.sound = on_off(key, value)?;
@@ -668,6 +706,11 @@ impl crate::App {
             said.push("(the rate is for a screen sent over NDI; this one isn't)".to_owned());
         }
         let was = std::mem::replace(&mut state.screens[index], screen);
+        // Switched off, a name being typed for an NDI output in the Screens window is let go,
+        // as the card's switch lets it go.
+        if switched == Some(false) {
+            state.ndi_draft = None;
+        }
         state.screens_changed = true;
         Ok(Reply::done(format!("The screen {}: {}.", was.name, said.join(", "))))
     }
@@ -787,7 +830,8 @@ impl crate::App {
     pub(crate) fn ctl_settings(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "settings | settings set transition=KIND[:SECONDS] media_transition=… copyright=never|first|last|every \
                      ccli_licence=NUMBER continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
-                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME";
+                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175 room_name=NAME \
+                     keys_on_buttons=on|off";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         if args.get(1).is_none() {
             let prefs = state.prefs();
@@ -816,6 +860,7 @@ impl crate::App {
                     "room name: {}",
                     if prefs.room_name.is_empty() { "(none: the computer's name)" } else { &prefs.room_name }
                 ),
+                format!("keys on buttons: {}", if prefs.keys_on_buttons { "on" } else { "off" }),
             ];
             let data = serde_json::to_value(&prefs).unwrap_or_default();
             return Ok(Reply::with(lines.join("\n"), data));
@@ -880,6 +925,13 @@ impl crate::App {
                     let on = on_off(key, value)?;
                     said.push(format!("end mark {}", if on { "on" } else { "off" }));
                     changes.push(Box::new(move |state| state.end_mark = on));
+                }
+                // Settings › Keys › Show keys on buttons (and the switch at the foot of the key
+                // list): a small tag beside each button with its key, all the time.
+                "keys_on_buttons" => {
+                    let on = on_off(key, value)?;
+                    said.push(format!("keys on buttons {}", if on { "on" } else { "off" }));
+                    changes.push(Box::new(move |state| state.keys_on_buttons = on));
                 }
                 "start_with" => {
                     return Err("What plays when SoftPresenter opens is a macro now: macro new NAME, macro add NAME \

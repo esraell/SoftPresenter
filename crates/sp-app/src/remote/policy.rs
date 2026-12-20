@@ -184,6 +184,8 @@ pub const OPEN: &[&str] = &[
     "bibles",
     "screen",
     "settings",
+    "keys",
+    "inputs",
     "groups",
     "displays",
     "decklink",
@@ -210,7 +212,7 @@ pub const OPEN: &[&str] = &[
 /// can name a file on it), and `atem` (the video switcher is connected, and told what it may be
 /// sent, at the computer; pages are sent what it is doing in the `atem` part).
 pub const CLOSED: &[&str] =
-    &["remote", "room", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop", "atem"];
+    &["remote", "room", "timelychurch", "mirror", "mcp", "update", "reports", "front", "backdrop", "atem", "ndi"];
 
 /// For the open commands made of sub-commands, the sub-commands open to Control (`""` for the
 /// command alone); any other is closed, so a sub-command added later, or one taking a key, a
@@ -249,6 +251,8 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
     // and bringing them in, are done at the computer.
     ("songs", &["", "report"]),
     ("settings", &["", "set"]),
+    // Settings › Keys: what each key that runs the show does, read and set as the settings are.
+    ("keys", &["", "set", "add", "remove", "reset", "layout", "click"]),
     ("screen", &["add", "set", "delete"]),
     (
         "song",
@@ -267,7 +271,9 @@ pub const OPEN_SUBCOMMANDS: &[(&str, &[&str])] = &[
             "keep",
         ],
     ),
-    ("media", &["", "show", "move", "delete", "next", "previous", "prev", "back", "set"]),
+    ("media", &["", "show", "move", "delete", "next", "previous", "prev", "back", "set", "input"]),
+    // The video inputs the window's Add a video input offers.
+    ("inputs", &[""]),
     // The page's status button mirrors the app's: the list, seen, Clear All, and a question's
     // own answers (which the app checks against the question).
     ("notices", &["", "seen", "clear", "answer"]),
@@ -450,6 +456,11 @@ pub const BUTTONS_OPEN: &[(&str, &[&str])] = &[
     ("test", &["bars", "colorbars", "colourbars", "grid", "white", "off"]),
     ("bibles", &[""]),
     ("settings", &[""]),
+    // The show keys, read: what a key does is kept with the settings.
+    ("keys", &[""]),
+    // The video inputs there are, read (asking looks for them a while, as the window does). A
+    // tile made for one, or changed, is kept in the media bin: that needs Control.
+    ("inputs", &[""]),
     ("groups", &[""]),
     ("displays", &[""]),
     ("decklink", &[""]),
@@ -626,6 +637,13 @@ fn room_refuses(args: &[String]) -> Option<usize> {
         // The room's code is on its screen for anyone to scan, and room phones are kept narrow,
         // so they get none of these.
         ("words" | "pick" | "show-picked", _) => Some(1),
+        // The show keys are the operator's, kept with the settings: made a command after room
+        // phones were given what they have, and none of it for them, not even the list.
+        ("keys", _) => Some(1),
+        // The video inputs and the bin's input tiles: made commands after room phones were given
+        // what they have, and none of it for them. Showing a tile (`media show`) stays open.
+        ("inputs", _) => Some(1),
+        ("media", "input") => Some(2),
         ("video", "level") => Some(2),
         ("video", _) => args.iter().position(|w| w.eq_ignore_ascii_case("--layer")).map(|at| at + 1),
         // The outputs send song words and notices off the box: set up by the admin, listed by all.
@@ -1619,6 +1637,60 @@ mod tests {
         assert_eq!(refusal_on_screen(Role::Buttons, &words("video mute on --layer announcements"), true), None);
     }
 
+    /// The video inputs: a page with Control lists them and makes and changes the bin's input
+    /// tiles; a device paired to run the show only lists them; a room phone and a program paired
+    /// to read get none of it.
+    #[test]
+    fn the_video_inputs_are_listed_by_control_and_buttons_and_their_tiles_changed_by_control() {
+        let changes = [
+            "media input add 2",
+            "media input set Camera to \"STREAM-PC (Camera 2)\"",
+            "media input rename Camera to Pulpit",
+            "media input mute Pulpit on",
+        ];
+        for line in changes {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+            assert!(refusal(Role::Buttons, &words(line)).is_some(), "{line} for a paired device");
+            assert!(refusal(Role::Room, &words(line)).is_some(), "{line} for a room phone");
+            assert!(refusal(Role::Read, &words(line)).is_some(), "{line} for a program paired to read");
+        }
+        assert_eq!(refusal(Role::Control, &words("inputs")), None);
+        assert_eq!(refusal(Role::Buttons, &words("inputs")), None, "a paired device lists them");
+        assert!(refusal(Role::Room, &words("inputs")).is_some(), "a room phone doesn't");
+        assert!(refusal(Role::Read, &words("inputs")).is_some(), "nor a program paired to read");
+        assert!(refusal(Role::Buttons, &words("inputs --json")).is_some(), "bare, as the other lists");
+        // Showing an input tile stays as it was for each.
+        assert_eq!(refusal(Role::Room, &words("media show Camera")), None);
+        assert_eq!(refusal(Role::Buttons, &words("media show Camera")), None);
+    }
+
+    /// The show keys (Settings › Keys): a page with Control reads and sets them as it does the
+    /// settings; a device paired to run the show only reads them; a room phone and a program
+    /// paired to read get none of it.
+    #[test]
+    fn the_show_keys_are_set_by_control_read_by_buttons_and_no_room_phone() {
+        let sets = [
+            "keys set esc clear_slide",
+            "keys set space next",
+            "keys add b",
+            "keys remove b",
+            "keys reset",
+            "keys layout alternative",
+            "keys click double",
+        ];
+        for line in sets {
+            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+            assert!(refusal(Role::Buttons, &words(line)).is_some(), "{line} for a paired device");
+            assert!(refusal(Role::Room, &words(line)).is_some(), "{line} for a room phone");
+            assert!(refusal(Role::Read, &words(line)).is_some(), "{line} for a program paired to read");
+        }
+        assert_eq!(refusal(Role::Control, &words("keys")), None);
+        assert_eq!(refusal(Role::Buttons, &words("KEYS")), None, "a paired device reads them");
+        assert!(refusal(Role::Room, &words("keys")).is_some(), "a room phone doesn't");
+        assert!(refusal(Role::Read, &words("keys")).is_some(), "nor a program paired to read");
+        assert!(refusal(Role::Control, &words("keys frobnicate")).is_some());
+    }
+
     /// The sound desk and the video switcher: a paired device (a Stream Deck or Companion, in
     /// the Buttons role) mutes and unmutes channels and reads how the desk stands, and so does a
     /// page; connecting to either, what may be sent, the rules, levels, scenes and soft keys
@@ -2431,7 +2503,8 @@ mod tests {
         ("libraries", &[]),
         ("library", &["delete"]),
         ("playlist", &[]),
-        ("media", &["delete"]),
+        ("media", &["delete", "input"]),
+        ("inputs", &["*"]),
         ("media-playlist", &[]),
         ("voxlive", &["look"]),
         ("canva", &["divider"]),
@@ -2481,6 +2554,8 @@ mod tests {
         ("bibles", &[]),
         ("screen", &["*"]),
         ("settings", &["set"]),
+        // The show keys: none for a room phone.
+        ("keys", &["*"]),
         ("groups", &[]),
         ("displays", &[]),
         ("decklink", &[]),

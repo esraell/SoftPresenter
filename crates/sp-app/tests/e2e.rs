@@ -4219,6 +4219,131 @@ fn a_song_from_text_runs_slide_by_slide_and_each_layer_clears() {
     assert!(!saved.contains("the day is new"), "{saved}");
 }
 
+/// The video inputs from the command line: listed as Add a video input lists them, and the
+/// bin's input tiles made, given another input (on the screens too), renamed and muted, each by
+/// the window's own request.
+#[test]
+fn video_inputs_are_listed_and_their_tiles_made_and_changed_from_the_command_line() {
+    let Some(run) = Run::new("video_inputs_are_listed_and_their_tiles_made_and_changed_from_the_command_line") else {
+        return;
+    };
+    let copy = run.start(&[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)|PC (Wide)")]);
+    let inputs = copy.ok(&["inputs"]);
+    assert!(inputs.text.contains("1. Lectern (NDI \u{b7} PC)"), "{}", inputs.text);
+    assert_eq!(inputs.data["inputs"][1]["source"], "PC (Wide)", "{:?}", inputs.data);
+    assert_eq!(inputs.data["inputs"][1]["kind"], "ndi");
+    copy.refused(&["inputs", "now"], "inputs");
+
+    let added = copy.ok(&["media", "input", "add", "Lectern"]);
+    assert_eq!(added.text, "Added the video input PC (Lectern) to the media bin as Lectern (number 1).");
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Lectern"]));
+    assert!(copy.ok(&["inputs"]).text.contains("in the media bin as Lectern"));
+    copy.refused(&["media", "input", "add", "Pulpit"], "No input called");
+    copy.refused(&["media", "input", "add"], "media input add INPUT");
+
+    // A name given stays when the input changes; left out, it is the input's own again.
+    let renamed = copy.ok(&["media", "input", "rename", "Lectern", "to", "Pulpit cam"]);
+    assert_eq!(renamed.text, "Lectern is called Pulpit cam now.");
+    copy.ok(&["media", "show", "Pulpit cam"]);
+    assert_eq!(copy.status()["media_ndi_source"], "PC (Lectern)");
+    let set = copy.ok(&["media", "input", "set", "Pulpit cam", "to", "2"]);
+    assert_eq!(set.text, "Pulpit cam shows PC (Wide) now.");
+    assert_eq!(copy.status()["media_ndi_source"], "PC (Wide)", "the screens follow");
+    assert!(copy.ok(&["media", "input", "set", "1", "to", "Wide"]).text.ends_with("already."));
+    assert_eq!(copy.ok(&["media", "input", "rename", "Pulpit cam"]).text, "Pulpit cam is called Wide now.");
+
+    let muted = copy.ok(&["media", "input", "mute", "Wide", "on"]);
+    assert_eq!(muted.text, "Wide\u{2019}s sound is muted now.");
+    assert!(copy.ok(&["media", "input", "mute", "Wide", "on"]).text.ends_with("already."));
+    copy.refused(&["media", "input", "mute", "Wide", "maybe"], "media input add INPUT");
+
+    // A second tile for an input in the bin, as a click on its card makes.
+    let again = copy.ok(&["media", "input", "add", "Wide"]);
+    assert!(
+        again.text.ends_with("It was in the bin already, as Wide: there is one tile more for it now."),
+        "{}",
+        again.text
+    );
+    copy.ok(&["clear", "media"]);
+    // NDI as Settings › Integrations' card says it; installing it stays on that card, where its
+    // licence is read and accepted.
+    let ndi = copy.ok(&["ndi", "status"]);
+    for key in ["installed", "version", "way", "removable", "line", "under"] {
+        assert!(ndi.data.get(key).is_some(), "{key} in {:?}", ndi.data);
+    }
+    assert!(ndi.text.starts_with(ndi.data["line"].as_str().unwrap_or("?")), "{}", ndi.text);
+    copy.refused(&["ndi", "install"], "in Settings \u{203a} Integrations, where its licence is read");
+    copy.refused(&["ndi", "remove"], "sp ndi status says how it stands");
+    copy.refused(&["ndi"], "ndi status");
+    copy.quit().assert_clean(&run);
+    let bin = std::fs::read_to_string(run.data.join("media.json")).expect("the bin's file");
+    assert_eq!(bin.matches("PC (Wide)").count(), 2, "both tiles kept: {bin}");
+}
+
+/// Settings › Keys from the command line: each change said, read back by `keys`, and kept with
+/// the settings as one made in the window is; the audio's pause as a switch.
+#[test]
+fn the_show_keys_are_read_and_set_from_the_command_line() {
+    let Some(run) = Run::new("the_show_keys_are_read_and_set_from_the_command_line") else { return };
+    let copy = run.start(&[]);
+    let row = |data: &Value, key: &str| {
+        data["keys"].as_array().and_then(|keys| keys.iter().find(|row| row["key"] == key).cloned()).unwrap_or_default()
+    };
+    let keys = copy.ok(&["keys"]);
+    assert_eq!((&keys.data["layout"], &keys.data["click"]), (&"standard".into(), &"one".into()), "{:?}", keys.data);
+    assert_eq!(row(&keys.data, "esc")["action"], "clear_all", "{:?}", keys.data);
+
+    let set = copy.ok(&["keys", "set", "esc", "clear_slide"]);
+    assert_eq!(set.text, "Esc does Clear Slide now (the layout's: Clear All).");
+    assert_eq!(copy.ok(&["keys", "set", "Esc", "Clear Slide"]).text, "Esc does Clear Slide already.");
+    copy.refused(&["keys", "set", "esc", "frobnicate"], "No action called");
+    copy.refused(&["keys", "add", "enter"], "Enter always puts the picked slide on screen");
+    copy.refused(&["keys", "set", "frobnicate", "next"], "No key called");
+    let added = copy.ok(&["keys", "add", "b"]);
+    assert!(added.text.starts_with("Added B at the top of the list, doing Nothing"), "{}", added.text);
+    copy.refused(&["keys", "add", "B"], "in the list already");
+    copy.ok(&["keys", "set", "b", "next"]);
+    copy.refused(&["keys", "remove", "space"], "can't be taken out");
+    let keys = copy.ok(&["keys"]);
+    assert_eq!(keys.data["keys"][0]["key"], "b", "the key added comes first: {:?}", keys.data);
+    assert_eq!((&row(&keys.data, "b")["action"], &row(&keys.data, "b")["added"]), (&"next".into(), &true.into()));
+
+    // The layout: every row does what it says, the key added stays, and the click follows the
+    // layout until it is chosen.
+    copy.ok(&["keys", "layout", "alternative"]);
+    let keys = copy.ok(&["keys"]);
+    assert_eq!((&keys.data["layout"], &keys.data["click"]), (&"alternative".into(), &"double".into()));
+    assert_eq!(row(&keys.data, "esc")["changed"], false, "{:?}", keys.data);
+    assert_eq!(row(&keys.data, "b")["action"], "next");
+    assert!(copy.ok(&["keys", "layout", "alternative"]).text.contains("already"));
+    copy.ok(&["keys", "click", "one"]);
+    copy.ok(&["keys", "layout", "standard"]);
+    assert_eq!(copy.ok(&["keys"]).data["click"], "one", "a click chosen stays");
+    copy.ok(&["keys", "remove", "b"]);
+    copy.refused(&["keys", "remove", "b"], "isn't in the list");
+    copy.ok(&["keys", "set", "period", "nothing"]);
+    let reset = copy.ok(&["keys", "reset"]);
+    assert!(reset.text.starts_with("Every key is back to the standard layout's"), "{}", reset.text);
+    assert!(copy.ok(&["keys", "reset"]).text.contains("already"));
+    copy.ok(&["keys", "set", "esc", "clear_slide"]);
+    copy.refused(&["keys", "layout", "frobnicate"], "keys layout standard|alternative");
+
+    // Show keys on buttons, as Settings › Keys' switch.
+    copy.ok(&["settings", "set", "keys_on_buttons=on"]);
+    assert!(copy.ok(&["settings"]).text.contains("keys on buttons: on"));
+
+    // The audio's pause: on and off say what they did, or that it already was.
+    copy.refused(&["audio", "pause", "on"], "No track is playing or paused");
+    copy.refused(&["audio", "pause", "maybe"], "audio pause [on|off]");
+
+    copy.quit().assert_clean(&run);
+    let prefs: Value = serde_json::from_str(&std::fs::read_to_string(run.data.join("preferences.json")).unwrap())
+        .expect("the settings file reads");
+    assert_eq!(prefs["keys"]["changed"]["esc"], "clear_slide", "kept with the settings: {prefs}");
+    assert_eq!(prefs["slide_click"], "one", "{prefs}");
+    assert_eq!(prefs["keys_on_buttons"], true, "{prefs}");
+}
+
 /// The window's own show moves, as commands, each saying what it did, read back from `status`.
 #[test]
 fn the_windows_show_moves_run_from_the_command_line() {
@@ -4363,6 +4488,48 @@ fn sp_switches_a_screens_voxlive_captions() {
     copy.refused(&["screen", "set", "Stream", "voxlive=maybe"], "voxlive is on or off");
     copy.refused(&["screen", "Stream", "voxlive", "maybe"], "screen SCREEN voxlive on|off");
     assert_eq!(switches(&copy).0, [Value::Bool(true), Value::Bool(false), Value::Bool(true), Value::Null]);
+    // The screen's own switch, as on its card: off keeps where it goes, on brings it back there;
+    // one with nowhere to go yet is told where first.
+    let on = |copy: &Copy<'_>| copy.ok(&["screens"]).data[0]["on"].clone();
+    let off = copy.ok(&["screen", "set", "Room", "on=off"]);
+    assert_eq!(off.text, "The screen Room: switched off, keeping where it goes.");
+    assert_eq!(on(&copy), Value::Bool(false));
+    let back = copy.ok(&["screen", "set", "Room", "on=on"]);
+    assert_eq!(back.text, "The screen Room: switched on, a window.");
+    assert_eq!(on(&copy), Value::Bool(true));
+    assert_eq!(copy.ok(&["screen", "set", "Room", "on=on"]).text, "The screen Room: on already.");
+    copy.refused(&["screen", "set", "Stream", "on=on"], "Stream goes nowhere yet");
+    copy.quit().assert_clean(&run);
+}
+
+/// `screen set SCREEN on=` from the remote page: a page may use a screen's switch, but an NDI
+/// screen switched off is brought back at the computer, as `output=ndi:` is (sending over NDI
+/// is turned on there); switching one off, or one already on, is a page's to do.
+#[test]
+fn a_page_switches_a_screen_but_brings_an_ndi_one_back_only_at_the_computer() {
+    let Some(run) = Run::new("a_page_switches_a_screen_but_brings_an_ndi_one_back_only_at_the_computer") else {
+        return;
+    };
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e11","name":"Room","output":"window"},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e12","name":"Feed","output":{"ndi":"Feed"},"on":false}]}"#;
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let copy = run.start(&[]);
+    let on = |copy: &Copy<'_>, at: usize| copy.ok(&["screens"]).data[at]["on"].clone();
+    assert_eq!(on(&copy, 1), Value::Bool(false));
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let off = page.command(&mut socket, 1, &["screen", "set", "Room", "on=off"]);
+    assert_eq!(off["ok"], true, "{off}");
+    assert_eq!(on(&copy, 0), Value::Bool(false));
+    let back = page.command(&mut socket, 2, &["screen", "set", "Room", "on=on"]);
+    assert_eq!(back["ok"], true, "{back}");
+    let refused = page.command(&mut socket, 3, &["screen", "set", "Feed", "on=on"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["text"], "Sending a screen over NDI is done at the computer, not from the remote page.");
+    assert_eq!(on(&copy, 1), Value::Bool(false), "a refusal changes nothing");
+    let already = page.command(&mut socket, 4, &["screen", "set", "Feed", "on=off"]);
+    assert_eq!(already["text"], "The screen Feed: off already.", "{already}");
     copy.quit().assert_clean(&run);
 }
 
@@ -7913,6 +8080,13 @@ fn audio_is_added_played_moved_through_and_stopped() {
         std::thread::sleep(Duration::from_millis(1200));
         assert_eq!(copy.status()["audio"]["seconds"], paused["seconds"], "the place is held while paused");
         copy.ok(&["audio", "pause"]);
+        assert_eq!(copy.status()["audio"]["paused"], false);
+        // `on` and `off` say which, as a controller's switch does: sent twice at once, once.
+        assert_eq!(copy.ok(&["audio", "pause", "on"]).text, "Paused Tone.");
+        assert_eq!(copy.ok(&["audio", "pause", "on"]).text, "Tone is paused already.");
+        assert_eq!(copy.status()["audio"]["paused"], true);
+        assert_eq!(copy.ok(&["audio", "pause", "off"]).text, "Playing Tone on.");
+        assert_eq!(copy.ok(&["audio", "pause", "off"]).text, "Tone is playing already.");
         assert_eq!(copy.status()["audio"]["paused"], false);
         copy.ok(&["audio", "stop"]);
         let stopped = copy.status()["audio"].clone();
